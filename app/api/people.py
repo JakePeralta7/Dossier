@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Response, status
 
 from app.api.deps import MatchServiceDep, PersonServiceDep
 from app.api.schemas.common import Page
@@ -74,6 +74,18 @@ async def list_voiceprints(
 ) -> list[VoiceprintOut]:
     prints = await service.voiceprints(person_id)
     return [VoiceprintOut.model_validate(item) for item in prints]
+
+
+@router.delete(
+    "/api/people/{person_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+)
+async def delete_person(person_id: UUID, service: PersonServiceDep) -> Response:
+    """Forget a person and every biometric sample attached to them."""
+
+    await service.delete(person_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/api/people/{person_id}/enroll", response_model=VoiceprintOut)

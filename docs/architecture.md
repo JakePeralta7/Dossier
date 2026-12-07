@@ -157,26 +157,27 @@ packages. The generator is not a `package.json` dependency because its TS 5 peer
 with this repo's TypeScript 7 toolchain: install it globally (or refresh with `npm run gen:api`)
 before running the type check in a separate CI job.
 
-## Current milestone state
+## Current state
 
-M0, M1, M2 and M3a are implemented. M0 installed the scaffold, security headers, DB base/mixins,
+M0 through M8 are implemented. M0 installed the scaffold, security headers, DB base/mixins,
 the generic registry, Compose topology and the SPA shell. M1 added `app/db/session.py`,
 `app/repositories/unit_of_work.py`, the 14 ORM models and repositories, `app/checks.py`, and
-revision `0001_initial`. M2 added bundle discovery, probing, hashing, `IngestService`, the show/
-episode/people routers, range media playback and the episode page. Revision
-`0002_biometric_fk_indexes` indexes the remaining biometric foreign keys.
+revision `0001_initial`; `0002` indexes the biometric foreign keys and `0003` makes the job input
+index null-safe so show-scoped jobs are also idempotent.
 
-M3a made the queue real: arq workers run `noop`, `probe_source` and `ingest_episode`, a Postgres
-job row follows every run, `/api/jobs` enqueues/lists/cancels idempotently, `/ws/jobs` streams
-recent jobs, and GPU tasks take a per-device Valkey lock. M3b adds the detection
-and embedding backends (YuNet, sherpa-onnx diarization, ERes2Net, Light-ASD,
-optional ArcFace), the audio/frame primitives and backend-name startup
-resolution; model setup is in [`docs/models.md`](models.md).
+M2 added bundle discovery, probing, hashing, `IngestService`, range media playback and the
+show/episode pages. M3 made the queue real (arq, Postgres job rows, `/api/jobs`, `/ws/jobs`,
+per-device GPU locks), added the YuNet/sherpa/ERes2Net/Light-ASD backends, face tracks,
+diarization, voiceprints, thumbnails and the episode timeline. M4 added the mapping page,
+confirmation, enrollment and confirmed-only RTTM/JSON exports. M5 added the evaluation metrics,
+training-run API and train-profile worker; M6 vendorizes Light-ASD and exports a TorchScript/ONNX
+ASD artifact; M7 vendorizes the 3D-Speaker ERes2Net recipe, exports a feature-input ONNX model and
+calibrates `match_floor`/`match_margin`. M8 writes the Pensieve seed, thresholds and weights.
 
-The `lifespan` in `app/main.py` freezes the model, repository and task registries, runs the full
-`app.checks.run()` in dev, opens the arq pool and closes it plus the engine on shutdown. The
-worker performs the same validation in `on_startup`, freezes every registry (models, repositories,
-tasks, backends), and disposes the engine in `on_shutdown`.
+The `lifespan` in `app/main.py` freezes the model, repository, task and backend registries,
+validates configured backend names in every env, runs the full `app.checks.run()` in dev, opens
+the arq pool and closes it plus the engine on shutdown. The worker performs the same validation in
+`on_startup`, freezes every registry, and disposes the engine in `on_shutdown`.
 
 ## Deferred decisions
 

@@ -24,8 +24,9 @@ Named volumes: `pgdata`, `valkeydata`, `datasets`, `models`, `runs`, `uploads`, 
 API/worker staging area (`DOSSIER_UPLOAD_DIR=/data/uploads`); it is separate from masters so large
 multipart bodies never land on the image filesystem.
 
-**M2 deviation:** the API ingests synchronously, so `api` mounts `datasets` **read-write** until M3
-moves ingest into the worker. M3 can restore `:ro` for the API and keep write access on the workers
+**Dataset write access:** the API can ingest synchronously and stage uploads, so `api` mounts
+`datasets` **read-write**; the `ingest_episode` task gives the same path a worker-side option. A
+future revision can restore `:ro` for the API once uploads are handed straight to a worker.
 only.
 
 `docker/postgres/init.sql` creates exactly three extensions: `vector`, `pg_trgm`, `citext`. It does
@@ -120,13 +121,16 @@ pure liveness check.
 
 Each worker imports `app.queue.settings.WorkerSettings`. arq 0.28 has no `--queue` flag, so the
 queue comes from `DOSSIER_QUEUE_NAME` in the service environment (`cpu` for `worker`, `gpu:0` for
-`worker-gpu`). `functions` is derived from `TASK_REGISTRY`; M3a registers `noop`, `probe_source`
-and `ingest_episode`. Enqueue paths must use arq 0.28's `_queue_name` keyword, not the older
+`worker-gpu`). `functions` is derived from `TASK_REGISTRY`: probe/ingest/face detection and
+exports on CPU; diarization, voice/face embedding and ASD on `gpu:0`; eval and fine-tuning on the
+profile-gated `train` queue. Enqueue paths must use arq 0.28's `_queue_name` keyword, not the older
 `_queue` (which would be treated as a task argument).
 
 The API enqueues through `POST /api/jobs` with `{kind, episode_id?, params}`, returns 202, and is
-idempotent per `(episode_id, kind, params)`. Only registered kinds are accepted (unknown kind ->
-422); `POST /api/jobs/{id}/cancel` marks the row cancelled and best-effort aborts the arq job.
+idempotent per `(episode_id, kind, params)`; the index treats NULL episodes as equal, and snapshot
+exports deliberately reset a succeeded job so a changed roster can be re-exported. Only registered
+kinds are accepted (unknown kind -> 422); `POST /api/jobs/{id}/cancel` marks the row cancelled and
+best-effort aborts the arq job.
 `GET /api/jobs` filters by `status`, `kind` and `episode_id`; `/ws/jobs` polls the newest 50 jobs
 once per second.
 

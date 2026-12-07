@@ -213,7 +213,11 @@ export interface paths {
         get: operations["get_person_api_people__person_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete Person
+         * @description Forget a person and every biometric sample attached to them.
+         */
+        delete: operations["delete_person_api_people__person_id__delete"];
         options?: never;
         head?: never;
         /** Update Person */
@@ -312,6 +316,29 @@ export interface paths {
          *     a failed or cancelled export is reset so it can run again.
          */
         post: operations["export_episode_api_episodes__episode_id__export_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/shows/{show_id}/export/pensieve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Export Show Pensieve
+         * @description Write ``exports/<show-slug>/`` (seed, thresholds, weights, README).
+         *
+         *     The body is optional. Repeating an identical request reuses the job; a
+         *     failed or cancelled one is reset so a re-export can run under the same id.
+         */
+        post: operations["export_show_pensieve_api_shows__show_id__export_pensieve_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -888,6 +915,21 @@ export interface components {
             limit: number;
             /** Offset */
             offset: number;
+        };
+        /**
+         * PensieveExportRequest
+         * @description Optional body for ``POST /api/shows/{id}/export/pensieve``.
+         */
+        PensieveExportRequest: {
+            /** Voice Model Id */
+            voice_model_id?: string | null;
+            /** Asd Model Id */
+            asd_model_id?: string | null;
+            /**
+             * Include Weights
+             * @default true
+             */
+            include_weights: boolean;
         };
         /** PersonCreate */
         PersonCreate: {
@@ -1704,6 +1746,35 @@ export interface operations {
             };
         };
     };
+    delete_person_api_people__person_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                person_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     update_person_api_people__person_id__patch: {
         parameters: {
             query?: never;
@@ -1881,6 +1952,41 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_show_pensieve_api_shows__show_id__export_pensieve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                show_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PensieveExportRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             202: {

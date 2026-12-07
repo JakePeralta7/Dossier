@@ -23,7 +23,7 @@ Voiceprints and faceprints are biometric templates:
 - `voiceprint.embedding` is `vector(192)`; `faceprint.embedding` is `vector(512)`.
 - They are stored only in the private Postgres volume and are never committed, exported, or served
   as raw media. `face_track` embeddings are optional and gated by the ArcFace licence decision.
-- `DELETE /api/people/{id}` (M2+) deletes every voiceprint, faceprint, match and seat/mic row for
+- `DELETE /api/people/{id}` deletes every voiceprint, faceprint, match and seat/mic row for
   that person, cascading from `person`.
 - Matching never guesses. A name is accepted only when `score >= match_floor` **and**
   `margin >= match_margin`; otherwise the cluster stays unknown until a human maps it.

@@ -85,6 +85,10 @@ async def test_person_and_episode_routes(client: AsyncClient) -> None:
     assert prints.status_code == 200
     assert prints.json() == []
 
+    deleted = await client.delete(f"/api/people/{person_id}")
+    assert deleted.status_code == 204
+    assert (await client.get(f"/api/people/{person_id}")).status_code == 404
+
     episode = await client.post(
         f"/api/shows/{show['id']}/episodes", json={"title": "Episode One"}
     )

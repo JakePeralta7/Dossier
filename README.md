@@ -60,15 +60,26 @@ needs no override: `tests/conftest.py` defaults to `postgres:5432`.
 
 ## Status
 
-Milestones **M0 (scaffold)**, **M1 (data foundation)** and **M2 (ingest and playback)** are in
-place: settings, FastAPI shell with `/health` and a real `/ready` probe of Postgres and Valkey,
-the 14-table ORM and repositories, Alembic revisions `0001_initial` and
-`0002_biometric_fk_indexes`, import-linter contracts, the arq worker settings stub, Compose
-topology, the SPA shell with show/episode pages, dataset ingest and range media playback, OpenAPI
-export, and docs.
+All milestones are implemented end to end:
 
-Detection, mapping, evaluation and fine-tuning arrive with M3 onward. The worker settings module
-starts with an empty task registry; M3 registers the first tasks.
+- **Scaffold and infrastructure** — Compose topology, Docker images, pgvector/Postgres 19,
+  Valkey/arq, `/health` and a real `/ready`, security headers, SPA mount and CI-style checks.
+- **Data foundation** — 14 typed ORM models, repositories, UnitOfWork, services, registries,
+  Alembic revisions (including biometric FK indexes and null-safe job idempotency).
+- **Ingest and playback** — bundle discovery, ffprobe, hashing, dedupe, dataset storage, range
+  media streaming, and show/episode pages.
+- **Detection** — YuNet face tracks and thumbnails, per-mic VAD + sherpa diarization,
+  ERes2Net voiceprints, Light-ASD scoring, GPU locks, jobs, `/ws/jobs`, and the episode timeline.
+- **Mapping and labels** — cluster ↔ person ↔ face-track mapping, confirmation, voiceprint
+  enrollment, and confirmed-only RTTM/JSON label export.
+- **Evaluation and training** — DER, ID precision/recall/F1, ASD F1/mAP, a train-profile worker,
+  vendored Light-ASD and 3D-Speaker recipes, voice threshold calibration, and a metrics page.
+- **Pensieve export** — `show.db.seed` (people/seats/mics only), `thresholds.toml`, and weights;
+  the seed is verified by importing it with Pensieve.
+
+The automated acceptance suite runs without GPUs or model downloads: 231 tests pass with fakes and
+synthetic media. Real model paths (YuNet/sherpa/ERes2Net) and a full Compose smoke were also
+exercised locally; fine-tuning itself requires the show's dataset, the train image and a GPU.
 
 Read [docs/architecture.md](docs/architecture.md), [docs/infra.md](docs/infra.md), and
 [docs/data-governance.md](docs/data-governance.md) before extending the data layer.
