@@ -1064,6 +1064,67 @@
         }
       }
     },
+    "/api/shows/{show_id}/export/pensieve": {
+      "post": {
+        "tags": [
+          "exports"
+        ],
+        "summary": "Export Show Pensieve",
+        "description": "Write ``exports/<show-slug>/`` (seed, thresholds, weights, README).\n\nThe body is optional. Repeating an identical request reuses the job; a\nfailed or cancelled one is reset so a re-export can run under the same id.",
+        "operationId": "export_show_pensieve_api_shows__show_id__export_pensieve_post",
+        "parameters": [
+          {
+            "name": "show_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Show Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/PensieveExportRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs": {
       "post": {
         "tags": [
@@ -2645,6 +2706,42 @@
           "offset"
         ],
         "title": "Page[SpeakerTurnOut]"
+      },
+      "PensieveExportRequest": {
+        "properties": {
+          "voice_model_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voice Model Id"
+          },
+          "asd_model_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asd Model Id"
+          },
+          "include_weights": {
+            "type": "boolean",
+            "title": "Include Weights",
+            "default": true
+          }
+        },
+        "type": "object",
+        "title": "PensieveExportRequest",
+        "description": "Optional body for ``POST /api/shows/{id}/export/pensieve``."
       },
       "PersonCreate": {
         "properties": {

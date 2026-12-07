@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   ArrowLeft,
   Clapperboard,
+  Download,
   FileUp,
   FolderOpen,
   Plus,
@@ -49,6 +50,9 @@ export function ShowPage() {
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
+  const [exporting, setExporting] = useState(false);
+  const [exportNote, setExportNote] = useState<string | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
 
@@ -78,6 +82,19 @@ export function ShowPage() {
     folderInputRef.current?.setAttribute('webkitdirectory', '');
     folderInputRef.current?.setAttribute('directory', '');
   }, []);
+
+  const exportToPensieve = async () => {
+    setExportNote(null);
+    setExporting(true);
+    try {
+      const job = await api.exportShowPensieve(id);
+      setExportNote(`Pensieve export queued (job ${job.id.slice(0, 8)}).`);
+    } catch (err) {
+      setExportNote(err instanceof Error ? err.message : 'Export failed.');
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const closeDialog = (next: boolean) => {
     setOpen(next);
@@ -138,9 +155,18 @@ export function ShowPage() {
         />
       }
       actions={
-        <Button onClick={() => setOpen(true)}>
-          <Plus size={16} /> New episode
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            onClick={() => void exportToPensieve()}
+            loading={exporting}
+          >
+            <Download size={16} /> Export to Pensieve
+          </Button>
+          <Button onClick={() => setOpen(true)}>
+            <Plus size={16} /> New episode
+          </Button>
+        </div>
       }
     >
       {loading ? (
@@ -307,6 +333,12 @@ export function ShowPage() {
           ) : null}
         </div>
       </Dialog>
+
+      {exportNote ? (
+        <p role="status" className="mt-4 text-sm text-fg-muted">
+          {exportNote}
+        </p>
+      ) : null}
 
       <Link
         className="mt-6 inline-flex items-center gap-1.5 text-sm text-fg-muted hover:text-fg"

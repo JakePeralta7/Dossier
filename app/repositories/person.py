@@ -93,6 +93,20 @@ class PersonRepository(BaseRepository[Person]):
         )
         return list((await self._session.scalars(stmt)).all())
 
+    async def list_by_show(self, show_id: UUID) -> list[Person]:
+        """Every roster member of one show, without pagination.
+
+        The Pensieve export hands off the whole roster; a 100-row page would
+        silently drop the tail of a large ensemble.
+        """
+
+        stmt = (
+            self._select()
+            .where(Person.show_id == show_id)
+            .order_by(*self._order_by())
+        )
+        return list((await self._session.scalars(stmt)).all())
+
 
 @register_repository(Voiceprint)
 class VoiceprintRepository(BaseRepository[Voiceprint]):
@@ -156,6 +170,20 @@ class SeatRepository(BaseRepository[Seat]):
     def _order_by(self) -> Sequence[Any]:
         return (Seat.person_id, Seat.camera_key)
 
+    async def list_for_show(self, show_id: UUID) -> list[Seat]:
+        """Seats of every person on one show, ordered deterministically."""
+
+        stmt = (
+            self._select()
+            .where(
+                Seat.person_id.in_(
+                    select(Person.id).where(Person.show_id == show_id)
+                )
+            )
+            .order_by(*self._order_by())
+        )
+        return list((await self._session.scalars(stmt)).all())
+
 
 @register_repository(Mic)
 class MicRepository(BaseRepository[Mic]):
@@ -163,3 +191,17 @@ class MicRepository(BaseRepository[Mic]):
 
     def _order_by(self) -> Sequence[Any]:
         return (Mic.person_id, Mic.track_title)
+
+    async def list_for_show(self, show_id: UUID) -> list[Mic]:
+        """Microphones of every person on one show, ordered deterministically."""
+
+        stmt = (
+            self._select()
+            .where(
+                Mic.person_id.in_(
+                    select(Person.id).where(Person.show_id == show_id)
+                )
+            )
+            .order_by(*self._order_by())
+        )
+        return list((await self._session.scalars(stmt)).all())

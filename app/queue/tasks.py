@@ -22,6 +22,7 @@ from app.queue.registry import register_task
 from app.services.ingest import IngestService
 from app.services.jobs import JobService
 from app.services.matches import MatchService
+from app.services.pensieve import PensieveExportService
 from app.services.tracks import TrackService
 from app.services.uow import open_uow
 
@@ -201,6 +202,41 @@ async def export_labels(ctx: dict[str, Any], episode_id: str) -> dict[str, objec
         }
 
 
+@register_task("export_pensieve", queue="cpu", timeout_s=600, max_tries=1)
+async def export_pensieve(
+    ctx: dict[str, Any],
+    show_id: str,
+    voice_model_id: str | None = None,
+    asd_model_id: str | None = None,
+    include_weights: bool = True,
+) -> dict[str, object]:
+    """Write the Pensieve handoff for one show (roster seed + thresholds + weights)."""
+
+    await report_progress(ctx, 0.01, "Pensieve export started")
+    async with open_uow() as uow:
+        manifest = await PensieveExportService(uow).export(
+            UUID(str(show_id)),
+            voice_model_id=(
+                None if voice_model_id is None else UUID(str(voice_model_id))
+            ),
+            asd_model_id=(
+                None if asd_model_id is None else UUID(str(asd_model_id))
+            ),
+            include_weights=include_weights,
+            progress=_reporter(ctx),
+        )
+        return {
+            "show_id": str(manifest.show_id),
+            "directory": str(manifest.directory),
+            "person_count": manifest.person_count,
+            "seat_count": manifest.seat_count,
+            "mic_count": manifest.mic_count,
+            "skipped_people": list(manifest.skipped_people),
+            "weights": [weight.filename for weight in manifest.weights],
+            "warnings": list(manifest.warnings),
+        }
+
+
 def _train_profile_only(kind: str) -> RuntimeError:
     return RuntimeError(
         f"{kind} runs in the train profile "
@@ -290,6 +326,7 @@ __all__ = [
     "embed_voices",
     "eval_run",
     "export_labels",
+    "export_pensieve",
     "ingest_episode",
     "noop",
     "probe_source",

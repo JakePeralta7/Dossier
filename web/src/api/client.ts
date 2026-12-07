@@ -170,6 +170,10 @@ export const api = {
     }),
   exportEpisode: (episodeId: string) =>
     jsonRequest<Job>(`/api/episodes/${episodeId}/export`, 'POST', {}),
+  exportShowPensieve: (
+    showId: string,
+    input: { voice_model_id?: string; asd_model_id?: string; include_weights?: boolean } = {},
+  ) => jsonRequest<Job>(`/api/shows/${showId}/export/pensieve`, 'POST', input),
 
   listJobs: ({
     episodeId,
