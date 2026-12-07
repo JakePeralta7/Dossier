@@ -286,3 +286,48 @@ def _asd(path: Path):
     from app.detect.asd import LightAsdScorer
 
     return LightAsdScorer(path)
+
+
+def test_eres2net_accepts_stream_only_is_ready(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """sherpa-onnx 2.x requires a stream for ``is_ready``; construction must not call it bare."""
+
+    import types
+
+    class FakeStream:
+        def accept_waveform(self, rate: int, samples: np.ndarray) -> None:
+            pass
+
+        def input_finished(self) -> None:
+            pass
+
+    class FakeExtractor:
+        dim = 192
+
+        def __init__(self, config: object) -> None:
+            pass
+
+        def is_ready(self, stream: FakeStream) -> bool:
+            return True
+
+        def create_stream(self) -> FakeStream:
+            return FakeStream()
+
+        def compute(self, stream: FakeStream) -> list[float]:
+            return [1.0] + [0.0] * 191
+
+    module = types.ModuleType("sherpa_onnx")
+    module.SpeakerEmbeddingExtractorConfig = lambda **kwargs: object()  # type: ignore[attr-defined]
+    module.SpeakerEmbeddingExtractor = FakeExtractor  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", module)
+
+    model = tmp_path / "voice.onnx"
+    model.write_bytes(b"fake model")
+
+    from app.embed.voice import Eres2NetEmbedder
+
+    embedder = Eres2NetEmbedder(model)
+    vectors = embedder.embed_blocking([np.ones(16_000, dtype=np.float32)])
+    assert len(vectors) == 1
+    assert len(vectors[0]) == 192

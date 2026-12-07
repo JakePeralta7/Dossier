@@ -70,9 +70,11 @@ class Eres2NetEmbedder:
             num_threads=int(num_threads),
         )
         self._extractor: Any = sherpa_onnx.SpeakerEmbeddingExtractor(config)
-        if hasattr(self._extractor, "is_ready") and not self._extractor.is_ready():
-            raise RuntimeError(f"ERes2Net model is not ready: {self.model_path}")
+        # sherpa-onnx 1.x exposes ``is_ready()`` but 2.x requires a stream
+        # argument, so readiness is proven by the extractor's dimension instead.
         self.dimension = int(self._extractor.dim)
+        if self.dimension <= 0:
+            raise RuntimeError(f"ERes2Net model is not ready: {self.model_path}")
         self._lock = threading.Lock()
 
     async def embed(self, samples: Sequence[np.ndarray]) -> list[list[float]]:
