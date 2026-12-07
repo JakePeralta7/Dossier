@@ -101,13 +101,38 @@ after a successful full run.
 
 ## Queue and jobs
 
-Valkey + arq. Queues are `cpu`, `gpu:0` (and later `gpu:1`), `train`. `app/queue/settings.py`
-provides a minimal `WorkerSettings`: `functions` is derived from `TASK_REGISTRY`,
-`queue_name` comes from `DOSSIER_QUEUE_NAME`, and startup/shutdown are no-ops until M3. Tasks
-register with `@register_task`; the arq CLI imports the same class. A job has a Postgres row
-(`job`) for durable state and a Valkey hash for fast progress. GPU work acquires `lock:gpu:0`
-before running, heartbeats, and releases in `finally`. Every handler opens its own `UnitOfWork`
-and calls a service.
+Valkey + arq. Queues are `cpu`, `gpu:0`, `gpu:1` and `train` (`DOSSIER_QUEUE_NAMES`); each
+worker consumes the one named by `DOSSIER_QUEUE_NAME` (`cpu` for `worker`, `gpu:0` for
+`worker-gpu`). arq 0.28 takes `_queue_name` on `enqueue_job`, not the older `_queue`, so every
+enqueue/cancel path passes `_queue_name=spec.queue`; passing the old name would silently become a
+task argument.
+
+A job has a Postgres row (`job`) that is the durable source of truth and an arq job id equal to
+that row's UUID. `TASK_REGISTRY` decides the queue, timeout and retry count; `WorkerSettings`
+derives its arq function list from the registry and wraps each handler so the row transitions
+`queued -> running -> succeeded|failed|cancelled` even when the handler raises. A task only
+reports progress through `JobService`; it never writes the row or a repository directly.
+
+Enqueue is idempotent: `input_hash = sha256(episode_id + kind + params)`, backed by the partial
+unique index `uq_job_input`. A queued/running/succeeded row is returned unchanged; a failed or
+cancelled row is reset to `queued` under the same id and re-enqueued (`keep_result=0`, so arq
+deletes the old key). `POST /api/jobs/{id}/cancel` marks the row `cancelled` first and then asks
+arq to abort with a bounded timeout; only queued/running jobs can be cancelled (otherwise 409).
+The worker wrapper's transitions are compare-and-set, so a late completion cannot overwrite
+`cancelled`.
+
+GPU work wraps its body in `gpu_lock`: `SET lock:gpu:<device> <job-id> NX PX 86400000`, a
+heartbeat extends the TTL, and `finally` releases it only while the job still owns it. A second
+job on the same device fails immediately with a clear `GpuBusyError` and its row stays `failed`.
+
+`/ws/jobs` polls the job table about once per second and pushes `{"type": "jobs", "items": [...]}`
+using the same `JobService` read path; it is read-only and unauthenticated in v1. The FastAPI
+lifespan creates the arq pool on `app.state` and closes it on shutdown, so importing the app and
+exporting OpenAPI still touch neither Postgres nor Valkey. The worker's `on_startup` runs the same
+registry/task checks, freezes the registries and leaves `app.checks.validate_backends()` as the
+M3b seam for resolving configured backend names. The import-linter queue contract forbids direct
+`app.queue -> app.repositories` imports and allows the intended indirect hop through
+`app.services`.
 
 ## Readiness
 
@@ -134,16 +159,22 @@ before running the type check in a separate CI job.
 
 ## Current milestone state
 
-M0, M1 and M2 are implemented. M0 installed the scaffold, security headers, DB base/mixins, the
-generic registry, Compose topology and the SPA shell. M1 added `app/db/session.py`,
+M0, M1, M2 and M3a are implemented. M0 installed the scaffold, security headers, DB base/mixins,
+the generic registry, Compose topology and the SPA shell. M1 added `app/db/session.py`,
 `app/repositories/unit_of_work.py`, the 14 ORM models and repositories, `app/checks.py`, and
 revision `0001_initial`. M2 added bundle discovery, probing, hashing, `IngestService`, the show/
 episode/people routers, range media playback and the episode page. Revision
 `0002_biometric_fk_indexes` indexes the remaining biometric foreign keys.
 
-The `lifespan` in `app/main.py` freezes the registries, runs the full `app.checks.run()` in dev,
-and disposes the engine on shutdown. The worker settings stub does not yet open the engine or
-resolve detection backends; M3 does that as it registers the first tasks.
+M3a made the queue real: arq workers run `noop`, `probe_source` and `ingest_episode`, a Postgres
+job row follows every run, `/api/jobs` enqueues/lists/cancels idempotently, `/ws/jobs` streams
+recent jobs, and GPU tasks take a per-device Valkey lock. M3b still adds the detection backends,
+`face_track`/`speaker_turn` writers and timeline lanes.
+
+The `lifespan` in `app/main.py` freezes the model, repository and task registries, runs the full
+`app.checks.run()` in dev, opens the arq pool and closes it plus the engine on shutdown. The
+worker performs the same validation in `on_startup`, freezes the registries, and disposes the
+engine in `on_shutdown`; backend-name resolution lands in M3b through the checks seam.
 
 ## Deferred decisions
 

@@ -31,6 +31,10 @@ source_modules =
 forbidden_modules =
     app.api
     app.repositories
+# Queue tasks reach the database only through app.services (via
+# app.services.uow), so the forbidden import is deliberately indirect. The
+# contract still fails on any direct import of a repository or the API.
+allow_indirect_imports = true
 
 [importlinter:contract:backends-are-pure]
 name = Detection and embedding backends stay infrastructure-free

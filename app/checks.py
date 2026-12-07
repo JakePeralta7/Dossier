@@ -247,9 +247,65 @@ def check_schema() -> int:
 
 
 def _check_backend_shapes() -> list[str]:
-    # M3 seam: resolve the configured backends and compare ONNX output shapes
+    # M3b seam: resolve the configured backends and compare ONNX output shapes
     # to ``model.dim`` and the Vector columns. Never imported by --schema-only.
     return []
+
+
+def validate_backends() -> list[str]:
+    """Resolve configured backend keys and check their output shapes.
+
+    M3b registers ``FACE_DETECTORS``/``DIARIZERS``/``ASD_BACKENDS`` and the
+    embedder registries; once they exist this resolves each configured name so a
+    typo fails startup rather than the first job. Until then it is a clean seam.
+    """
+
+    return _check_backend_shapes()
+
+
+def freeze_registries() -> None:
+    """Freeze model, repository and task dispatch after validation passed."""
+
+    import app.queue.tasks  # noqa: F401  (populate TASK_REGISTRY)
+    from app.queue.registry import TASK_REGISTRY
+
+    MODEL_REGISTRY.freeze()
+    REPOSITORY_REGISTRY.freeze()
+    TASK_REGISTRY.freeze()
+
+
+def validate_tasks() -> list[str]:
+    """Every registered task must be async, on a configured queue and retryable."""
+
+    import inspect
+
+    from app.config import settings
+    from app.queue.registry import TASK_REGISTRY
+
+    errors: list[str] = []
+    try:
+        import app.queue.tasks  # noqa: F401  (populate TASK_REGISTRY)
+    except Exception as exc:  # noqa: BLE001 - report the offending module
+        return [f"cannot import app.queue.tasks: {exc}"]
+
+    allowed_queues = settings.queue_name_set
+    for kind, spec in TASK_REGISTRY.items():
+        if not kind or not isinstance(kind, str):
+            errors.append(f"task registry has an invalid name {kind!r}")
+        if spec.queue not in allowed_queues:
+            errors.append(
+                f"task {kind!r} uses queue {spec.queue!r}, not one of "
+                f"{sorted(allowed_queues)}"
+            )
+        if not inspect.iscoroutinefunction(spec.func):
+            errors.append(f"task {kind!r} is not an async function")
+        if spec.timeout_s <= 0:
+            errors.append(f"task {kind!r} has a non-positive timeout")
+        if spec.max_tries < 1:
+            errors.append(f"task {kind!r} has max_tries < 1")
+        if spec.keep_result_s < 0:
+            errors.append(f"task {kind!r} has a negative keep_result")
+    return errors
 
 
 def run(*, schema_only: bool = False) -> int:
@@ -263,16 +319,26 @@ def run(*, schema_only: bool = False) -> int:
             print(f"  - {error}", file=sys.stderr)
         return 1
 
-    backend_errors = _check_backend_shapes()
+    task_errors = validate_tasks()
+    if task_errors:
+        print("FAIL: task check found problems:", file=sys.stderr)
+        for error in task_errors:
+            print(f"  - {error}", file=sys.stderr)
+        return 1
+
+    backend_errors = validate_backends()
     if backend_errors:
         print("FAIL: backend check found problems:", file=sys.stderr)
         for error in backend_errors:
             print(f"  - {error}", file=sys.stderr)
         return 1
 
+    from app.queue.registry import TASK_REGISTRY
+
     print(
         f"OK: {len(MODEL_REGISTRY)} models, "
-        f"{len(REPOSITORY_REGISTRY)} repositories"
+        f"{len(REPOSITORY_REGISTRY)} repositories, "
+        f"{len(TASK_REGISTRY)} tasks"
     )
     code = check_schema()
     if code == 0:
@@ -280,6 +346,7 @@ def run(*, schema_only: bool = False) -> int:
         # non-mutating so it can run in a process that may still register.
         MODEL_REGISTRY.freeze()
         REPOSITORY_REGISTRY.freeze()
+        TASK_REGISTRY.freeze()
     return code
 
 

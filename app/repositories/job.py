@@ -1,9 +1,12 @@
-"""Job queries."""
+"""Job queries, including the guarded state transitions used by the worker."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, cast
+from uuid import UUID
+
+from sqlalchemy import Select, func, select, update
 
 from app.models.job import Job
 from app.repositories.base import BaseRepository
@@ -28,3 +31,93 @@ class JobRepository(BaseRepository[Job]):
             .order_by(*self._order_by())
         )
         return list((await self._session.scalars(stmt)).all())
+
+    async def by_input(
+        self, episode_id: UUID | None, kind: str, input_hash: str
+    ) -> Job | None:
+        """The job for one (episode, kind, config) input, if it exists.
+
+        ``Job.episode_id.is_(None)`` is explicit: the partial unique index cannot
+        dedupe null-episode jobs because Postgres treats NULLs as distinct.
+        """
+
+        episode_filter = (
+            Job.episode_id.is_(None)
+            if episode_id is None
+            else Job.episode_id == episode_id
+        )
+        stmt = (
+            self._select()
+            .where(episode_filter, Job.kind == kind, Job.input_hash == input_hash)
+            .order_by(*self._order_by())
+        )
+        return (await self._session.scalars(stmt)).first()
+
+    def _filtered(
+        self,
+        *,
+        status: str | None,
+        kind: str | None,
+        episode_id: UUID | None,
+    ) -> Select[Job]:
+        stmt: Select[Job] = self._select()
+        if status is not None:
+            stmt = stmt.where(Job.status == status)
+        if kind is not None:
+            stmt = stmt.where(Job.kind == kind)
+        if episode_id is not None:
+            stmt = stmt.where(Job.episode_id == episode_id)
+        return stmt
+
+    async def filtered(
+        self,
+        *,
+        status: str | None = None,
+        kind: str | None = None,
+        episode_id: UUID | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[Job]:
+        stmt = (
+            self._filtered(status=status, kind=kind, episode_id=episode_id)
+            .order_by(*self._order_by())
+            .limit(limit)
+            .offset(offset)
+        )
+        return list((await self._session.scalars(stmt)).all())
+
+    async def count_filtered(
+        self,
+        *,
+        status: str | None = None,
+        kind: str | None = None,
+        episode_id: UUID | None = None,
+    ) -> int:
+        stmt = select(func.count()).select_from(
+            self._filtered(status=status, kind=kind, episode_id=episode_id).subquery()
+        )
+        return int((await self._session.scalar(stmt)) or 0)
+
+    async def transition(
+        self,
+        job_id: UUID,
+        *,
+        from_statuses: Sequence[str],
+        **values: Any,
+    ) -> bool:
+        """Compare-and-set one row; returns False when the row moved first.
+
+        The guard is what makes cancellation authoritative: a worker finishing
+        after a cancel cannot overwrite ``cancelled`` with ``succeeded``.
+        """
+
+        stmt = (
+            update(Job)
+            .where(Job.id == job_id, Job.status.in_(tuple(from_statuses)))
+            .values(**values)
+        )
+        result = await self._session.execute(stmt)
+        return bool(cast(Any, result).rowcount)
+
+
+__all__ = ["JobRepository"]

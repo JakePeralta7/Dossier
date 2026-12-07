@@ -45,8 +45,25 @@ class Settings(BaseSettings):
     ui_dir: Path | None = None
 
     # Queue. Each Compose worker pins its queue through DOSSIER_QUEUE_NAME.
+    # ``queue_name`` is the queue *this* worker consumes; ``queue_names`` is the
+    # set the API is allowed to enqueue to (task specs and startup checks).
     valkey_url: str = "redis://localhost:6379/0"
-    queue_name: str = "arq:queue"
+    queue_name: str = "cpu"
+    queue_names: str = "cpu,gpu:0,gpu:1,train"
+    worker_max_jobs: int = 4
+    job_cancel_timeout_s: float = 2.0
+    jobs_ws_poll_s: float = Field(default=1.0, ge=0.1)
+    jobs_ws_limit: int = 50
+    lock_ttl_ms: int = 86_400_000
+    lock_heartbeat_s: float = Field(default=60.0, gt=0.0)
+
+    @property
+    def queue_name_set(self) -> frozenset[str]:
+        """The configured queue names, parsed from the comma-separated value."""
+
+        return frozenset(
+            name.strip() for name in self.queue_names.split(",") if name.strip()
+        )
 
     # Backend selection. Names are resolved from the registries at startup;
     # a typo must fail the process, not the first request.

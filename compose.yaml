@@ -66,8 +66,8 @@ services:
     environment:
       DOSSIER_UPLOAD_DIR: /data/uploads
     volumes:
-      # M2 ingests synchronously in the API; M3 moves ingest to the worker, so
-      # this can go back to :ro then.
+      # M2 ingests synchronously in the API, and the M3a `ingest_episode` task
+      # writes the same volume from the worker.
       - datasets:/data/datasets
       - uploads:/data/uploads
     healthcheck:

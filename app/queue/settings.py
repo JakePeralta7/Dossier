@@ -1,34 +1,113 @@
-"""arq worker settings.
+"""arq worker settings, task wrapping and startup wiring.
 
-This is a deliberately small M0/M1 stub: startup/shutdown do not touch the
-database, and until M3 registers the first real task the worker gets a no-op
-function because arq refuses to start with an empty function list. M3 registers
-tasks through :func:`app.queue.registry.register_task` and replaces the lifespan
-hooks with engine/backend wiring.
-
-Importing this module never connects to Postgres or Valkey.
+Importing this module registers every task (``app.queue.tasks`` is imported for
+its side effects), so ``functions`` is derived from ``TASK_REGISTRY`` and adding a
+task never edits this file. Import never connects to Postgres or Valkey; the
+worker's ``on_startup`` runs the registry checks, freezes the registries and
+leaves a clean seam for M3b backend resolution.
 """
 
 from __future__ import annotations
 
-from typing import cast
+import asyncio
+import logging
+from typing import Any
+from uuid import UUID
 
 from arq.connections import RedisSettings
 from arq.typing import WorkerCoroutine
 from arq.worker import Function, func
 
+from app.checks import (
+    freeze_registries,
+    validate_backends,
+    validate_registries,
+    validate_tasks,
+)
+from app.checks import (
+    run as run_checks,
+)
 from app.config import settings
-from app.queue.registry import TASK_REGISTRY
+from app.db.session import engine
+from app.queue import tasks as _tasks  # noqa: F401  (populate TASK_REGISTRY)
+from app.queue.registry import TASK_REGISTRY, TaskSpec
+from app.services.jobs import JobService
+from app.services.uow import open_uow
+
+logger = logging.getLogger("dossier.worker")
 
 
-async def _noop(ctx: dict[str, object]) -> None:
-    """Placeholder task so arq can start before M3 registers real tasks."""
+def _job_id(ctx: dict[Any, Any]) -> UUID | None:
+    raw = ctx.get("job_id")
+    if not raw:
+        return None
+    try:
+        return UUID(str(raw))
+    except ValueError:
+        logger.warning("task context has a non-UUID job_id %r; no job row", raw)
+        return None
 
 
-def _functions() -> list[Function]:
-    functions = [
+async def _transition(job_id: UUID, outcome: str, message: str = "") -> None:
+    """Move the Postgres row without failing the task on a logging hiccup."""
+
+    try:
+        async with open_uow() as uow:
+            service = JobService(uow)
+            if outcome == "running":
+                await service.mark_running(job_id)
+            elif outcome == "succeeded":
+                await service.mark_succeeded(job_id)
+            elif outcome == "failed":
+                await service.mark_failed(job_id, message)
+            elif outcome == "cancelled":
+                await service.mark_cancelled(job_id)
+            else:  # pragma: no cover - internal misuse
+                raise ValueError(f"unknown job outcome {outcome!r}")
+    except Exception:  # noqa: BLE001 - the task result matters more than the row
+        logger.exception("could not mark job %s %s", job_id, outcome)
+
+
+def wrap_task(kind: str, spec: TaskSpec) -> WorkerCoroutine:
+    """Wrap one registered task so every run transitions its Postgres row.
+
+    queued -> running -> succeeded, or failed with the exception text. A
+    cancellation (arq abort) marks the row ``cancelled`` and re-raises so arq
+    finishes the job cleanly. Only the wrapper writes transitions; the task body
+    reports progress through ``JobService``.
+    """
+
+    async def wrapped(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> Any:
+        job_id = _job_id(ctx)
+        if job_id is not None:
+            await _transition(job_id, "running")
+        try:
+            result = await spec.func(ctx, *args, **kwargs)
+        except asyncio.CancelledError:
+            if job_id is not None:
+                await _transition(job_id, "cancelled")
+            raise
+        except Exception as exc:
+            if job_id is not None:
+                await _transition(
+                    job_id, "failed", f"{type(exc).__name__}: {exc}"
+                )
+            raise
+        else:
+            if job_id is not None:
+                await _transition(job_id, "succeeded")
+            return result
+
+    wrapped.__qualname__ = f"task_{kind}"
+    return wrapped
+
+
+def worker_functions() -> list[Function]:
+    """The arq function list for this worker's registry snapshot."""
+
+    return [
         func(
-            cast(WorkerCoroutine, spec.func),
+            wrap_task(kind, spec),
             name=kind,
             timeout=spec.timeout_s,
             max_tries=spec.max_tries,
@@ -36,29 +115,62 @@ def _functions() -> list[Function]:
         )
         for kind, spec in TASK_REGISTRY.items()
     ]
-    if not functions:
-        functions.append(func(_noop, name="noop"))
-    return functions
 
 
-async def on_startup(ctx: dict[str, object]) -> None:
-    """M3 opens the engine and resolves backends here."""
+async def on_startup(ctx: dict[str, Any]) -> None:
+    """Validate, freeze and resolve once per worker process.
+
+    Dev runs the same full ``app.checks.run()`` as the API (registry + schema).
+    Prod trusts the one-shot ``migrate`` service for schema and validates the
+    model/repository/task registries here. Backend names are validated through
+    ``app.checks.validate_backends()``, which is the M3b seam.
+    """
+
+    if settings.queue_name not in settings.queue_name_set:
+        raise RuntimeError(
+            f"DOSSIER_QUEUE_NAME {settings.queue_name!r} is not one of "
+            f"{sorted(settings.queue_name_set)}"
+        )
+
+    if settings.env == "dev":
+        if run_checks() != 0:
+            raise RuntimeError("worker startup checks failed")
+    else:
+        errors = (
+            validate_registries() + validate_tasks() + validate_backends()
+        )
+        if errors:
+            raise RuntimeError("worker registry check failed: " + "; ".join(errors))
+
+    freeze_registries()
+    ctx["queue_name"] = settings.queue_name
+    logger.info(
+        "worker ready: queue=%s tasks=%d",
+        settings.queue_name,
+        len(TASK_REGISTRY),
+    )
 
 
-async def on_shutdown(ctx: dict[str, object]) -> None:
-    """M3 disposes the engine and closes pools here."""
+async def on_shutdown(_ctx: dict[str, Any]) -> None:
+    await engine.dispose()
 
 
 class WorkerSettings:
-    functions = _functions()
+    functions = worker_functions()
     queue_name = settings.queue_name
     redis_settings = RedisSettings.from_dsn(settings.valkey_url)
     on_startup = on_startup
     on_shutdown = on_shutdown
     allow_abort_jobs = True
-    max_jobs = 4
-    keep_result = 3600
+    max_jobs = settings.worker_max_jobs
+    keep_result = 0
     job_completion_wait = 30
 
 
-__all__ = ["WorkerSettings"]
+__all__ = [
+    "WorkerSettings",
+    "on_shutdown",
+    "on_startup",
+    "wrap_task",
+    "worker_functions",
+]

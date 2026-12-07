@@ -22,6 +22,8 @@ from app.checks import run as run_checks
 from app.config import settings
 from app.db.session import engine
 from app.models.registry import MODEL_REGISTRY
+from app.queue import tasks as _tasks  # noqa: F401  (populate TASK_REGISTRY)
+from app.queue.registry import TASK_REGISTRY
 from app.repositories.registry import REPOSITORY_REGISTRY
 
 logger = logging.getLogger("dossier.api")
@@ -34,23 +36,39 @@ _HOST_HEADER = re.compile(r"^[A-Za-z0-9.\-:\[\]]{1,255}$")
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Application lifespan.
 
-    Imports have already populated the model and repository registries; freeze
-    them so production cannot mutate dispatch after startup. The async engine
-    exists from import time but does not connect until a check or request needs
-    it. Dev runs the full registry/schema check; production relies on the
+    Imports have already populated the model, repository and task registries;
+    freeze them so production cannot mutate dispatch after startup. The async
+    engine exists from import time but does not connect until a check or request
+    needs it. Dev runs the full registry/schema check; production relies on the
     ``migrate`` service having run ``app.checks --schema-only``.
+
+    The arq pool is created here and closed on shutdown, so importing the app
+    (and the OpenAPI export) never touches Valkey.
     """
+
+    from arq import create_pool
+    from arq.connections import RedisSettings
+
     logger.info("dossier %s starting (env=%s)", __version__, settings.env)
     MODEL_REGISTRY.freeze()
     REPOSITORY_REGISTRY.freeze()
+    TASK_REGISTRY.freeze()
+    pool = None
     try:
         if settings.env == "dev" and run_checks() != 0:
             raise RuntimeError("startup checks failed")
+        pool = await create_pool(
+            RedisSettings.from_dsn(settings.valkey_url),
+            default_queue_name=settings.queue_name,
+        )
+        app.state.arq_pool = pool
         yield
     finally:
+        if pool is not None:
+            await pool.aclose()
         await engine.dispose()
         logger.info("dossier stopped")
 

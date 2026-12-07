@@ -120,8 +120,29 @@ pure liveness check.
 
 Each worker imports `app.queue.settings.WorkerSettings`. arq 0.28 has no `--queue` flag, so the
 queue comes from `DOSSIER_QUEUE_NAME` in the service environment (`cpu` for `worker`, `gpu:0` for
-`worker-gpu`). `functions` is derived from `TASK_REGISTRY`; the registry is still empty, so the
-containers stay up and idle until M3 registers tasks.
+`worker-gpu`). `functions` is derived from `TASK_REGISTRY`; M3a registers `noop`, `probe_source`
+and `ingest_episode`. Enqueue paths must use arq 0.28's `_queue_name` keyword, not the older
+`_queue` (which would be treated as a task argument).
+
+The API enqueues through `POST /api/jobs` with `{kind, episode_id?, params}`, returns 202, and is
+idempotent per `(episode_id, kind, params)`. Only registered kinds are accepted (unknown kind ->
+422); `POST /api/jobs/{id}/cancel` marks the row cancelled and best-effort aborts the arq job.
+`GET /api/jobs` filters by `status`, `kind` and `episode_id`; `/ws/jobs` polls the newest 50 jobs
+once per second.
+
+GPU handlers take `lock:gpu:<device>` (`SET ... NX PX 86400000`) with a heartbeat and release it
+in `finally`; a second job on the same device fails fast and stays `failed`. A failed/cancelled
+row can be re-enqueued under the same id after the input is unchanged.
+
+Workers run the registry/schema checks on startup in dev, freeze the registries and dispose the
+engine on shutdown. On a Windows host, psycopg's async driver rejects the default Proactor event
+loop, so a manual worker run must use a Selector loop (Compose workers run Linux and are
+unaffected):
+
+```powershell
+$env:DOSSIER_QUEUE_NAME='cpu'
+uv run python -c "import asyncio; asyncio.set_event_loop(asyncio.SelectorEventLoop()); from arq.worker import run_worker; from app.queue.settings import WorkerSettings; run_worker(WorkerSettings, burst=True)"
+```
 
 ## GPU (Windows / Docker Desktop)
 

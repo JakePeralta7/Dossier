@@ -1,0 +1,188 @@
+"""Job API and WebSocket transport tests."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from typing import Any
+from uuid import UUID
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
+
+from app.api import websocket as websocket_api
+from app.api.deps import get_job_queue, get_uow
+from app.api.websocket import get_job_feed
+from app.core.ids import new_uuid7
+from app.main import app
+from app.repositories.unit_of_work import UnitOfWork
+from app.services.jobs import JobService
+
+
+class FakeJobQueue:
+    def __init__(self) -> None:
+        self.enqueued: list[dict[str, Any]] = []
+        self.aborted: list[dict[str, Any]] = []
+
+    async def enqueue(
+        self,
+        *,
+        kind: str,
+        queue: str,
+        job_id: UUID,
+        params: dict[str, Any] | None = None,
+    ) -> bool:
+        self.enqueued.append(
+            {"kind": kind, "queue": queue, "job_id": job_id, "params": params}
+        )
+        return True
+
+    async def abort(self, *, job_id: UUID, queue: str) -> bool:
+        self.aborted.append({"job_id": job_id, "queue": queue})
+        return True
+
+
+@pytest.fixture
+def queue() -> FakeJobQueue:
+    return FakeJobQueue()
+
+
+@pytest.fixture
+async def client(
+    uow: UnitOfWork, queue: FakeJobQueue
+) -> AsyncIterator[AsyncClient]:
+    async def override_uow() -> AsyncIterator[UnitOfWork]:
+        yield uow
+
+    app.dependency_overrides[get_uow] = override_uow
+    app.dependency_overrides[get_job_queue] = lambda: queue
+    transport = ASGITransport(app=app)
+    try:
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            yield client
+    finally:
+        app.dependency_overrides.clear()
+
+
+async def test_enqueue_is_idempotent(
+    client: AsyncClient, queue: FakeJobQueue
+) -> None:
+    first = await client.post("/api/jobs", json={"kind": "noop"})
+    assert first.status_code == 202
+    job = first.json()
+    assert job["status"] == "queued"
+    assert job["kind"] == "noop"
+    assert job["progress"] == 0
+
+    second = await client.post("/api/jobs", json={"kind": "noop"})
+    assert second.status_code == 202
+    assert second.json()["id"] == job["id"]
+
+    listed = await client.get("/api/jobs")
+    assert listed.status_code == 200
+    assert listed.json()["total"] == 1
+    assert queue.enqueued[0]["queue"] == "cpu"
+
+    detail = await client.get(f"/api/jobs/{job['id']}")
+    assert detail.status_code == 200
+    assert detail.json()["id"] == job["id"]
+
+
+async def test_unknown_kind_is_422(client: AsyncClient) -> None:
+    response = await client.post("/api/jobs", json={"kind": "no-such-task"})
+    assert response.status_code == 422
+    assert response.json()["code"] == "UnknownRegistration"
+
+
+async def test_reserved_param_is_422(client: AsyncClient) -> None:
+    response = await client.post(
+        "/api/jobs", json={"kind": "noop", "params": {"_job_id": "hijack"}}
+    )
+    assert response.status_code == 422
+
+
+async def test_list_filters(client: AsyncClient) -> None:
+    await client.post("/api/jobs", json={"kind": "noop"})
+    await client.post(
+        "/api/jobs", json={"kind": "probe_source", "params": {"path": "a.mp4"}}
+    )
+
+    all_jobs = await client.get("/api/jobs")
+    assert all_jobs.json()["total"] == 2
+
+    noop = await client.get("/api/jobs", params={"kind": "noop"})
+    assert noop.json()["total"] == 1
+    assert noop.json()["items"][0]["kind"] == "noop"
+
+    queued = await client.get("/api/jobs", params={"status": "queued"})
+    assert queued.json()["total"] == 2
+
+    assert (await client.get("/api/jobs", params={"status": "bogus"})).status_code == 422
+
+
+async def test_cancel_marks_and_aborts(
+    client: AsyncClient, queue: FakeJobQueue
+) -> None:
+    job = (await client.post("/api/jobs", json={"kind": "noop"})).json()
+
+    cancelled = await client.post(f"/api/jobs/{job['id']}/cancel")
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "cancelled"
+    assert queue.aborted == [{"job_id": UUID(job["id"]), "queue": "cpu"}]
+
+    again = await client.post(f"/api/jobs/{job['id']}/cancel")
+    assert again.status_code == 409
+    assert again.json()["code"] == "ConflictError"
+
+
+async def test_cancel_finished_job_conflicts(
+    client: AsyncClient, uow: UnitOfWork
+) -> None:
+    job = (await client.post("/api/jobs", json={"kind": "noop"})).json()
+    service = JobService(uow)
+    await service.mark_running(UUID(job["id"]))
+    await service.mark_succeeded(UUID(job["id"]))
+
+    response = await client.post(f"/api/jobs/{job['id']}/cancel")
+    assert response.status_code == 409
+
+
+async def test_missing_job_is_404(client: AsyncClient) -> None:
+    response = await client.get("/api/jobs/01a251e0-0000-7000-8000-000000000000")
+    assert response.status_code == 404
+
+
+def test_websocket_pushes_jobs_message() -> None:
+    app = FastAPI()
+    app.include_router(websocket_api.router)
+
+    async def feed() -> list[dict[str, Any]]:
+        return [
+            {
+                "id": str(new_uuid7()),
+                "episode_id": None,
+                "kind": "noop",
+                "status": "running",
+                "progress": 0.5,
+                "message": "half",
+                "log_path": "",
+                "created_at": "2026-01-01T00:00:00Z",
+                "started_at": "2026-01-01T00:00:00Z",
+                "finished_at": None,
+            }
+        ]
+
+    app.dependency_overrides[get_job_feed] = lambda: feed
+    with TestClient(app) as client, client.websocket_connect("/ws/jobs") as socket:
+        payload = socket.receive_json()
+        assert payload["type"] == "jobs"
+        assert payload["items"][0]["kind"] == "noop"
+        assert payload["items"][0]["status"] == "running"
+
+
+def test_openapi_includes_job_routes() -> None:
+    schema = app.openapi()
+    assert "/api/jobs" in schema["paths"]
+    assert "/api/jobs/{job_id}" in schema["paths"]
+    assert "/api/jobs/{job_id}/cancel" in schema["paths"]

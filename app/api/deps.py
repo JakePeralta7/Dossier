@@ -9,13 +9,15 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, settings
 from app.db.session import SessionFactory
+from app.queue.client import JobQueue
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.episodes import EpisodeService
+from app.services.jobs import JobService
 from app.services.media import MediaService
 from app.services.people import PersonService
 from app.services.shows import ShowService
@@ -60,7 +62,26 @@ def get_media_service(uow: UoWDep) -> MediaService:
     return MediaService(uow)
 
 
+def get_job_service(uow: UoWDep) -> JobService:
+    return JobService(uow)
+
+
+async def get_job_queue(request: Request) -> JobQueue:
+    """The arq pool created in the application lifespan.
+
+    API tests override this dependency with a fake queue; importing the app and
+    building the OpenAPI schema never touch Valkey.
+    """
+
+    pool = getattr(request.app.state, "arq_pool", None)
+    if pool is None:
+        raise RuntimeError("the arq pool is not available (lifespan did not run)")
+    return JobQueue(pool)
+
+
 ShowServiceDep = Annotated[ShowService, Depends(get_show_service)]
 EpisodeServiceDep = Annotated[EpisodeService, Depends(get_episode_service)]
 PersonServiceDep = Annotated[PersonService, Depends(get_person_service)]
 MediaServiceDep = Annotated[MediaService, Depends(get_media_service)]
+JobServiceDep = Annotated[JobService, Depends(get_job_service)]
+JobQueueDep = Annotated[JobQueue, Depends(get_job_queue)]
