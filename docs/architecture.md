@@ -168,13 +168,15 @@ episode/people routers, range media playback and the episode page. Revision
 
 M3a made the queue real: arq workers run `noop`, `probe_source` and `ingest_episode`, a Postgres
 job row follows every run, `/api/jobs` enqueues/lists/cancels idempotently, `/ws/jobs` streams
-recent jobs, and GPU tasks take a per-device Valkey lock. M3b still adds the detection backends,
-`face_track`/`speaker_turn` writers and timeline lanes.
+recent jobs, and GPU tasks take a per-device Valkey lock. M3b adds the detection
+and embedding backends (YuNet, sherpa-onnx diarization, ERes2Net, Light-ASD,
+optional ArcFace), the audio/frame primitives and backend-name startup
+resolution; model setup is in [`docs/models.md`](models.md).
 
 The `lifespan` in `app/main.py` freezes the model, repository and task registries, runs the full
 `app.checks.run()` in dev, opens the arq pool and closes it plus the engine on shutdown. The
-worker performs the same validation in `on_startup`, freezes the registries, and disposes the
-engine in `on_shutdown`; backend-name resolution lands in M3b through the checks seam.
+worker performs the same validation in `on_startup`, freezes every registry (models, repositories,
+tasks, backends), and disposes the engine in `on_shutdown`.
 
 ## Deferred decisions
 

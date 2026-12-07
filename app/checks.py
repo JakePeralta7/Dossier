@@ -2,8 +2,9 @@
 
 ``--schema-only`` inspects the live database through a synchronous engine (the
 migration URL if set) and never imports a detection or embedding backend. The
-full check validates the model/repository registries too and leaves a seam for
-backend output-shape checks in M3.
+full check validates the model/repository registries, resolves the configured
+backend names and exposes the embedder-dimension helper M3c uses after creating
+an embedder.
 
 Usage::
 
@@ -21,6 +22,7 @@ from pathlib import Path
 from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
 
+from app.core.registry import Registry, UnknownRegistration
 from app.db.base import Base
 from app.models.registry import MODEL_REGISTRY
 from app.repositories.registry import REPOSITORY_REGISTRY
@@ -246,25 +248,111 @@ def check_schema() -> int:
     return 0
 
 
-def _check_backend_shapes() -> list[str]:
-    # M3b seam: resolve the configured backends and compare ONNX output shapes
-    # to ``model.dim`` and the Vector columns. Never imported by --schema-only.
+_EMBEDDER_VECTOR_COLUMNS: dict[str, tuple[str, str]] = {
+    "voice": ("voiceprint", "embedding"),
+    "face": ("faceprint", "embedding"),
+}
+
+
+def expected_embedding_dimension(kind: str) -> int:
+    """The ORM ``Vector`` dimension for ``kind`` (``voice`` or ``face``).
+
+    M3c calls this after constructing an embedder and compares it to
+    ``embedder.dimension`` with :func:`embedder_dimension_errors`; the ORM is the
+    single source of truth for the column width (192 voice, 512 face).
+    """
+
+    try:
+        table, column = _EMBEDDER_VECTOR_COLUMNS[kind]
+    except KeyError:
+        raise ValueError(
+            f"unknown embedder kind {kind!r}; expected one of "
+            f"{sorted(_EMBEDDER_VECTOR_COLUMNS)}"
+        ) from None
+    dimension = _vector_dimensions().get((table, column))
+    if dimension is None:
+        raise ValueError(f"{table}.{column} is not a Vector column")
+    return dimension
+
+
+def embedder_dimension_errors(kind: str, dimension: int | None) -> list[str]:
+    """Return a startup-style error when an embedder's width is wrong."""
+
+    if dimension is None:
+        return [f"{kind} embedder did not report a dimension"]
+    try:
+        expected = expected_embedding_dimension(kind)
+    except ValueError as exc:
+        return [str(exc)]
+    if int(dimension) != expected:
+        return [
+            f"{kind} embedder reports dimension {int(dimension)}, "
+            f"but the {kind} Vector column is {expected}"
+        ]
     return []
 
 
 def validate_backends() -> list[str]:
-    """Resolve configured backend keys and check their output shapes.
+    """Resolve every configured backend name against its registry.
 
-    M3b registers ``FACE_DETECTORS``/``DIARIZERS``/``ASD_BACKENDS`` and the
-    embedder registries; once they exist this resolves each configured name so a
-    typo fails startup rather than the first job. Until then it is a clean seam.
+    A typo is a startup failure, not a first-request error. This never imports a
+    heavy library or loads a model: importing a registry imports the backend
+    modules, whose heavy imports are lazy. Embedder dimensions are verified by
+    :func:`embedder_dimension_errors` when M3c constructs the embedder.
     """
 
-    return _check_backend_shapes()
+    from app.config import settings
+
+    try:
+        from app.detect.registry import ASD_BACKENDS, DIARIZERS, FACE_DETECTORS
+        from app.embed.registry import FACE_EMBEDDERS, VOICE_EMBEDDERS
+    except Exception as exc:  # noqa: BLE001 - startup must report, not crash
+        return [f"cannot import backend registries: {type(exc).__name__}: {exc}"]
+
+    selections: list[tuple[str, str | None, Registry[str, type]]] = [
+        ("face", settings.face_backend, FACE_DETECTORS),
+        ("diarizer", settings.diarizer_backend, DIARIZERS),
+        ("asd", settings.asd_backend, ASD_BACKENDS),
+        ("voice", settings.voice_backend, VOICE_EMBEDDERS),
+        ("face-embed", settings.face_embed_backend, FACE_EMBEDDERS),
+    ]
+
+    errors: list[str] = []
+    for label, key, registry in selections:
+        if key is None:
+            continue
+        try:
+            registry.get(key)
+        except UnknownRegistration as exc:
+            errors.append(f"{label} backend: {type(exc).__name__}: {exc}")
+        except Exception as exc:  # noqa: BLE001 - never hide a broken registry
+            errors.append(f"{label} backend: {type(exc).__name__}: {exc}")
+
+    if not errors:
+        kinds = ["voice"] + (["face"] if settings.face_embed_backend else [])
+        for kind in kinds:
+            try:
+                expected_embedding_dimension(kind)
+            except ValueError as exc:
+                errors.append(str(exc))
+    return errors
+
+
+def _backend_registries() -> dict[str, Registry[str, type]]:
+    from app.detect.registry import ASD_BACKENDS, DIARIZERS, FACE_DETECTORS
+    from app.embed.registry import FACE_EMBEDDERS, VOICE_EMBEDDERS
+
+    return {
+        "face detectors": FACE_DETECTORS,
+        "diarizers": DIARIZERS,
+        "asd backends": ASD_BACKENDS,
+        "voice embedders": VOICE_EMBEDDERS,
+        "face embedders": FACE_EMBEDDERS,
+    }
 
 
 def freeze_registries() -> None:
-    """Freeze model, repository and task dispatch after validation passed."""
+    """Freeze model, repository, task and backend dispatch after validation."""
 
     import app.queue.tasks  # noqa: F401  (populate TASK_REGISTRY)
     from app.queue.registry import TASK_REGISTRY
@@ -272,6 +360,8 @@ def freeze_registries() -> None:
     MODEL_REGISTRY.freeze()
     REPOSITORY_REGISTRY.freeze()
     TASK_REGISTRY.freeze()
+    for registry in _backend_registries().values():
+        registry.freeze()
 
 
 def validate_tasks() -> list[str]:
@@ -344,9 +434,7 @@ def run(*, schema_only: bool = False) -> int:
     if code == 0:
         # Freeze only after every check passed; --schema-only stays
         # non-mutating so it can run in a process that may still register.
-        MODEL_REGISTRY.freeze()
-        REPOSITORY_REGISTRY.freeze()
-        TASK_REGISTRY.freeze()
+        freeze_registries()
     return code
 
 

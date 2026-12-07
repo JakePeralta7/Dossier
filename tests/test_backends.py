@@ -1,0 +1,285 @@
+"""Backend import surfaces, registries, filters and startup resolution."""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from app.checks import (
+    embedder_dimension_errors,
+    expected_embedding_dimension,
+    validate_backends,
+)
+from app.config import settings
+from app.core.protocols import FaceDetection, Frame
+from app.core.registry import DuplicateRegistration, UnknownRegistration
+from app.detect.faces import filter_detections
+
+ROOT = Path(__file__).resolve().parents[1]
+HEAVY_MODULES = ("cv2", "sherpa_onnx", "onnxruntime", "torch")
+LAZY_IMPORT_MODULES = (
+    "app.main",
+    "app.detect.faces",
+    "app.detect.diarize",
+    "app.detect.asd",
+    "app.embed.voice",
+    "app.embed.face",
+    "app.queue.settings",
+)
+
+
+def test_import_surface_does_not_touch_heavy_libraries() -> None:
+    """A fresh interpreter blocks the worker libraries at import time."""
+
+    script = f"""
+import builtins, importlib, sys
+blocked = {HEAVY_MODULES!r}
+real_import = builtins.__import__
+
+def guarded(name, *args, **kwargs):
+    if name.split(".")[0] in blocked:
+        raise AssertionError(f"module-scope import of {{name}}")
+    return real_import(name, *args, **kwargs)
+
+builtins.__import__ = guarded
+for module in {LAZY_IMPORT_MODULES!r}:
+    importlib.import_module(module)
+print("ok")
+"""
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=os.environ.copy(),
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert "ok" in completed.stdout
+
+
+def test_every_backend_registry_has_its_default_key() -> None:
+    from app.detect.registry import ASD_BACKENDS, DIARIZERS, FACE_DETECTORS
+    from app.embed.registry import FACE_EMBEDDERS, VOICE_EMBEDDERS
+
+    assert "yunet" in FACE_DETECTORS
+    assert "sherpa" in DIARIZERS
+    assert "light-asd" in ASD_BACKENDS
+    assert "eres2net" in VOICE_EMBEDDERS
+    assert "arcface" in FACE_EMBEDDERS
+
+
+def test_duplicate_unknown_and_thawed() -> None:
+    from app.detect.registry import FACE_DETECTORS
+
+    class FakeDetector:
+        name = "fake"
+
+    with FACE_DETECTORS.thawed():
+        with pytest.raises(DuplicateRegistration):
+            FACE_DETECTORS.add("yunet", FakeDetector)
+        FACE_DETECTORS.add("test-fake", FakeDetector)
+        assert FACE_DETECTORS.get("test-fake") is FakeDetector
+    with pytest.raises(UnknownRegistration):
+        FACE_DETECTORS.get("missing")
+
+
+def _detection(
+    *,
+    score: float = 0.9,
+    x: float = 100.0,
+    y: float = 100.0,
+    w: float = 100.0,
+    h: float = 100.0,
+) -> FaceDetection:
+    frame = Frame(image=np.zeros((1000, 1000, 3), dtype=np.uint8), timestamp_s=0.0)
+    return FaceDetection(frame=frame, x=x, y=y, w=w, h=h, score=score)
+
+
+def _kept(**kwargs: float) -> bool:
+    return bool(
+        filter_detections(
+            [_detection(**kwargs)],
+            frame_width=1000,
+            frame_height=1000,
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        ({"score": 0.8}, True),
+        ({"score": 0.7999}, False),
+        ({"w": 30.0, "h": 30.0}, True),
+        ({"w": 29.9, "h": 29.9}, False),
+        ({"y": 630.0, "h": 100.0}, True),  # cy = 680
+        ({"y": 631.0, "h": 100.0}, False),  # cy = 681
+        ({"w": 90.0, "h": 100.0}, True),  # aspect 0.9
+        ({"w": 89.0, "h": 100.0}, False),
+        ({"w": 340.0, "h": 100.0}, True),  # aspect 3.4
+        ({"w": 341.0, "h": 100.0}, False),
+        ({"x": 10.0}, True),
+        ({"x": 9.9}, False),
+        ({"x": 890.0, "w": 100.0}, True),  # right edge 990
+        ({"x": 891.0, "w": 100.0}, False),
+    ],
+)
+def test_filter_thresholds(kwargs: dict[str, float], expected: bool) -> None:
+    assert _kept(**kwargs) is expected
+
+
+def test_filter_rejects_invalid_geometry() -> None:
+    with pytest.raises(ValueError):
+        filter_detections([], frame_width=0, frame_height=100)
+    with pytest.raises(ValueError):
+        filter_detections([], frame_width=100, frame_height=100, min_aspect=2.0, max_aspect=1.0)
+
+
+def test_embedder_dimensions_match_the_vector_columns() -> None:
+    assert expected_embedding_dimension("voice") == 192
+    assert expected_embedding_dimension("face") == 512
+    assert embedder_dimension_errors("voice", 192) == []
+    assert embedder_dimension_errors("face", 512) == []
+    assert embedder_dimension_errors("voice", 128)
+    assert embedder_dimension_errors("voice", None)
+    with pytest.raises(ValueError):
+        expected_embedding_dimension("audio")
+
+
+def test_light_asd_mfcc_shape() -> None:
+    from app.detect.asd import mfcc
+
+    time = np.arange(16_000) / 16_000
+    features = mfcc(0.5 * np.sin(2 * np.pi * 220 * time).astype(np.float32))
+
+    assert features.shape[1] == 13
+    assert 95 <= features.shape[0] <= 101
+    assert np.isfinite(features).all()
+    assert mfcc(np.zeros(0, dtype=np.float32)).shape == (0, 13)
+    with pytest.raises(ValueError):
+        mfcc(np.zeros(160, dtype=np.float32), sample_rate=8_000)
+
+
+def test_unknown_backend_fails_full_checks(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import app.checks as checks
+
+    monkeypatch.setattr(settings, "face_backend", "typo")
+    errors = validate_backends()
+    assert any("UnknownRegistration" in error and "typo" in error for error in errors)
+
+    # The full run fails before touching the database (validate_backends runs
+    # before check_schema), so this is safe without a live schema.
+    assert checks.run() == 1
+    captured = capsys.readouterr()
+    assert "backend check found problems" in captured.err
+    assert "UnknownRegistration" in captured.err
+
+
+def test_schema_only_ignores_a_bad_backend_name() -> None:
+    script = """
+import sys
+from app.checks import main
+
+assert main(["--schema-only"]) == 0
+loaded = sorted(
+    name
+    for name in sys.modules
+    if name == "app.detect"
+    or name.startswith("app.detect.")
+    or name == "app.embed"
+    or name.startswith("app.embed.")
+)
+assert not loaded, loaded
+print("schema-only did not import backends")
+"""
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=os.environ | {"DOSSIER_FACE_BACKEND": "typo"},
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.startswith("OK:")
+    assert "schema-only did not import backends" in completed.stdout
+
+
+def test_missing_model_files_fail_before_heavy_imports(tmp_path: Path) -> None:
+    from app.detect.asd import LightAsdScorer
+    from app.detect.diarize import SherpaDiarizer
+    from app.detect.faces import YuNetDetector
+    from app.embed.face import ArcFaceEmbedder
+    from app.embed.voice import Eres2NetEmbedder
+
+    missing = tmp_path / "missing.onnx"
+    with pytest.raises(RuntimeError, match="missing"):
+        YuNetDetector(missing)
+    with pytest.raises(RuntimeError, match="missing"):
+        SherpaDiarizer(missing, missing)
+    with pytest.raises(RuntimeError, match="missing"):
+        Eres2NetEmbedder(missing)
+    with pytest.raises(RuntimeError, match="missing"):
+        LightAsdScorer(missing)
+    with pytest.raises(RuntimeError, match="not enabled"):
+        ArcFaceEmbedder()
+    with pytest.raises(RuntimeError, match="missing"):
+        ArcFaceEmbedder(missing)
+
+
+@pytest.mark.parametrize(
+    ("module", "factory", "needle"),
+    [
+        (
+            "cv2",
+            lambda path: _yunet(path),
+            "OpenCV",
+        ),
+        (
+            "sherpa_onnx",
+            lambda path: _eres2net(path),
+            "sherpa-onnx",
+        ),
+        (
+            "onnxruntime",
+            lambda path: _asd(path),
+            "onnxruntime",
+        ),
+    ],
+)
+def test_missing_optional_dependency_is_a_clear_error(
+    module: str, factory, needle: str, tmp_path: Path
+) -> None:
+    if importlib.util.find_spec(module) is not None:
+        pytest.skip(f"{module} is installed; the lazy-import test covers the API image")
+    model = tmp_path / "dummy.onnx"
+    model.write_bytes(b"not a real model")
+    with pytest.raises(RuntimeError, match=needle):
+        factory(model)
+
+
+def _yunet(path: Path):
+    from app.detect.faces import YuNetDetector
+
+    return YuNetDetector(path)
+
+
+def _eres2net(path: Path):
+    from app.embed.voice import Eres2NetEmbedder
+
+    return Eres2NetEmbedder(path)
+
+
+def _asd(path: Path):
+    from app.detect.asd import LightAsdScorer
+
+    return LightAsdScorer(path)

@@ -12,8 +12,17 @@ import tempfile
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Model file names below ``models_dir``. ``tools/fetch_models.py`` downloads the
+# three public artifacts; the ASD artifact comes from M6's export.
+YUNET_MODEL_FILENAME = "face_detection_yunet_2023mar.onnx"
+DIARIZATION_SEGMENTATION_FILENAME = "sherpa-onnx-pyannote-segmentation-3-0/model.onnx"
+DIARIZATION_EMBEDDING_FILENAME = (
+    "3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"
+)
+ASD_MODEL_FILENAME = "pretrain_ava_cvpr.pt"
 
 
 class Settings(BaseSettings):
@@ -72,6 +81,44 @@ class Settings(BaseSettings):
     asd_backend: str = "light-asd"
     voice_backend: str = "eres2net"
     face_embed_backend: str | None = None
+
+    # Backend artifacts. The three public models default under ``models_dir``;
+    # an explicit DOSSIER_*_MODEL_PATH wins. ArcFace is opt-in (non-commercial).
+    face_model_path: Path = Path("/data/models") / YUNET_MODEL_FILENAME
+    diarization_segmentation_model: Path = (
+        Path("/data/models") / DIARIZATION_SEGMENTATION_FILENAME
+    )
+    diarization_embedding_model: Path = (
+        Path("/data/models") / DIARIZATION_EMBEDDING_FILENAME
+    )
+    voice_model_path: Path = Path("/data/models") / DIARIZATION_EMBEDDING_FILENAME
+    asd_model_path: Path = Path("/data/models") / ASD_MODEL_FILENAME
+    face_embed_model_path: Path | None = None
+
+    # Face sampling and the §9.1 acceptance filters.
+    face_sample_every_s: float = Field(default=2.0, gt=0)
+    face_max_frames: int = Field(default=40, ge=1)
+    face_score_floor: float = Field(default=0.8, ge=0.0, le=1.0)
+    face_min_width: float = Field(default=0.03, gt=0.0, le=1.0)
+    face_max_cy: float = Field(default=0.68, gt=0.0, le=1.0)
+    face_min_aspect: float = Field(default=0.9, gt=0.0)
+    face_max_aspect: float = Field(default=3.4, gt=0.0)
+
+    @model_validator(mode="after")
+    def _default_model_paths(self) -> Settings:
+        """Rebase defaults on ``models_dir`` unless a path was set explicitly."""
+
+        defaults = {
+            "face_model_path": YUNET_MODEL_FILENAME,
+            "diarization_segmentation_model": DIARIZATION_SEGMENTATION_FILENAME,
+            "diarization_embedding_model": DIARIZATION_EMBEDDING_FILENAME,
+            "voice_model_path": DIARIZATION_EMBEDDING_FILENAME,
+            "asd_model_path": ASD_MODEL_FILENAME,
+        }
+        for field_name, filename in defaults.items():
+            if field_name not in self.model_fields_set:
+                setattr(self, field_name, self.models_dir / filename)
+        return self
 
     # Matching gates. A wrong name is worse than a missed one.
     match_floor: float = Field(default=0.65, ge=0.0, le=1.0)

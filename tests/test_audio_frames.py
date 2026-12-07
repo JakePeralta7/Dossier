@@ -1,0 +1,142 @@
+"""Audio decoding, energy VAD and frame sampling (ffmpeg/OpenCV optional)."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from app.media.audio import decode_audio, decode_audio_async, duration, energy_vad
+from app.media.frames import sample_frames, sample_frames_async
+from app.media.probe import MediaError
+from tests.media_fixtures import make_audio, make_video, require_ffmpeg
+
+SAMPLE_RATE = 16_000
+
+
+def test_energy_vad_finds_two_tones() -> None:
+    silence = np.zeros(SAMPLE_RATE, dtype=np.float32)
+    tone = (0.5 * np.sin(2 * np.pi * 440 * np.arange(SAMPLE_RATE) / SAMPLE_RATE)).astype(
+        np.float32
+    )
+    samples = np.concatenate([silence, tone, silence, tone])
+
+    intervals = energy_vad(samples, min_speech_s=0.1, min_gap_s=0.1)
+
+    assert len(intervals) == 2
+    assert intervals[0][0] == pytest.approx(1.0, abs=0.05)
+    assert intervals[0][1] == pytest.approx(2.0, abs=0.05)
+    assert intervals[1][0] == pytest.approx(3.0, abs=0.05)
+    assert intervals[1][1] == pytest.approx(4.0, abs=0.05)
+
+
+def test_energy_vad_silence_and_empty() -> None:
+    assert energy_vad(np.zeros(0, dtype=np.float32)) == []
+    assert energy_vad(np.zeros(SAMPLE_RATE, dtype=np.float32)) == []
+
+
+def test_decode_wav_to_16k_mono_float32(tmp_path: Path) -> None:
+    require_ffmpeg()
+    source = make_audio(tmp_path / "tone.wav")
+    samples = decode_audio(source)
+
+    assert samples.dtype == np.float32
+    assert samples.ndim == 1
+    assert samples.size == pytest.approx(SAMPLE_RATE, abs=SAMPLE_RATE // 20)
+    assert float(np.max(np.abs(samples))) > 0.1
+    assert duration(source) == pytest.approx(1.0, abs=0.05)
+
+
+async def test_decode_audio_async(tmp_path: Path) -> None:
+    require_ffmpeg()
+    source = make_audio(tmp_path / "tone-async.wav")
+    samples = await decode_audio_async(source)
+    assert samples.dtype == np.float32
+    assert samples.size > 0
+
+
+def test_decode_video_track(tmp_path: Path) -> None:
+    require_ffmpeg()
+    source = make_video(tmp_path / "clip.mp4", audio=True, duration=1.0)
+    samples = decode_audio(source)
+    assert samples.dtype == np.float32
+    assert samples.size > 0
+
+
+def test_decode_missing_file() -> None:
+    with pytest.raises(MediaError, match="missing"):
+        decode_audio(Path("definitely-not-here.wav"))
+
+
+def test_frames_samples_a_short_clip(tmp_path: Path) -> None:
+    require_ffmpeg()
+    pytest.importorskip("cv2")
+    source = make_video(tmp_path / "clip.mp4", duration=3.0, size=(160, 120))
+
+    frames = sample_frames(source, sample_every_s=1.0, max_frames=2)
+
+    assert len(frames) == 2
+    assert [frame.timestamp_s for frame in frames] == [0.0, 1.0]
+    assert frames[0].image.shape == (120, 160, 3)
+    assert [frame.index for frame in frames] == [0, 1]
+
+
+async def test_frames_async(tmp_path: Path) -> None:
+    require_ffmpeg()
+    pytest.importorskip("cv2")
+    source = make_video(tmp_path / "clip-async.mp4", duration=2.0, size=(64, 48))
+
+    frames = await sample_frames_async(source, sample_every_s=1.0, max_frames=10)
+
+    assert 1 <= len(frames) <= 2
+    assert frames[0].timestamp_s == 0.0
+
+
+def test_frames_reject_bad_options_and_missing_file(tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        sample_frames(tmp_path / "missing.mp4", sample_every_s=0.0)
+    with pytest.raises(MediaError, match="missing"):
+        sample_frames(tmp_path / "missing.mp4")
+
+
+def test_frames_seeks_by_position_without_opencv(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+
+    class FakeCapture:
+        def __init__(self, _path: str) -> None:
+            self.position = 0
+
+        def isOpened(self) -> bool:
+            return True
+
+        def get(self, _prop: int) -> float:
+            return 10.0  # fps
+
+        def set(self, _prop: int, value: float) -> bool:
+            self.position = int(value)
+            return True
+
+        def read(self) -> tuple[bool, np.ndarray]:
+            image = np.full((12, 16, 3), self.position, dtype=np.uint8)
+            return True, image
+
+        def release(self) -> None:
+            pass
+
+    fake_cv2 = SimpleNamespace(
+        CAP_PROP_FPS=1,
+        CAP_PROP_POS_FRAMES=2,
+        VideoCapture=FakeCapture,
+    )
+    monkeypatch.setitem(sys.modules, "cv2", fake_cv2)
+    source = tmp_path / "fake.mp4"
+    source.write_bytes(b"not read by the fake")
+
+    frames = sample_frames(source, sample_every_s=2.0, max_frames=3)
+
+    assert [frame.timestamp_s for frame in frames] == [0.0, 2.0, 4.0]
+    assert [int(frame.image[0, 0, 0]) for frame in frames] == [0, 20, 40]

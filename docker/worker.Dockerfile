@@ -7,11 +7,11 @@ WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
 
 FROM base AS dev
-RUN uv sync --frozen --extra dev
+RUN uv sync --frozen --extra dev --extra worker
 COPY app ./app
 CMD ["uv", "run", "arq", "app.queue.settings.WorkerSettings"]
 
 FROM base AS runtime
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-dev --extra worker
 COPY app ./app
 CMD ["uv", "run", "arq", "app.queue.settings.WorkerSettings"]

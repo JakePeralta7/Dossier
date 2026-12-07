@@ -1,0 +1,176 @@
+"""Decode media audio and run a small energy VAD.
+
+Everything here is deliberately model-free. ``ffmpeg`` is invoked as an argv
+list (never a shell string) and asked for raw little-endian float32 samples, so
+the returned array can go straight into sherpa-onnx or the ASD front end.
+Importing this module does not require ffmpeg: only the functions do.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import anyio
+import numpy as np
+
+from app.media.probe import MediaError, probe
+
+DEFAULT_SAMPLE_RATE = 16_000
+_DEFAULT_TIMEOUT_S = 600.0
+
+
+def decode_audio(
+    path: Path | str,
+    *,
+    sample_rate: int = DEFAULT_SAMPLE_RATE,
+    timeout_s: float = _DEFAULT_TIMEOUT_S,
+) -> np.ndarray:
+    """Decode any audio or video file to mono float32 at ``sample_rate``.
+
+    The first audio stream is used; a file with no audio returns an empty
+    array, which keeps "probe and find out" callers simple. Every failure is a
+    :class:`~app.media.probe.MediaError` with the last ffmpeg line as detail.
+    """
+
+    if sample_rate <= 0:
+        raise ValueError("sample_rate must be positive")
+    media_path = Path(path).expanduser()
+    if not media_path.is_file():
+        raise MediaError(f"media file is missing: {media_path}")
+
+    argv = [
+        "ffmpeg",
+        "-nostdin",
+        "-v",
+        "error",
+        "-i",
+        str(media_path),
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        str(sample_rate),
+        "-f",
+        "f32le",
+        "pipe:1",
+    ]
+    try:
+        completed = subprocess.run(
+            argv,
+            capture_output=True,
+            check=False,
+            timeout=timeout_s,
+        )
+    except FileNotFoundError as exc:
+        raise MediaError("ffmpeg was not found on PATH") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise MediaError(f"ffmpeg timed out decoding {media_path.name}") from exc
+    except OSError as exc:
+        raise MediaError(f"could not run ffmpeg: {exc}") from exc
+
+    if completed.returncode != 0:
+        detail = (completed.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+        reason = detail[-1] if detail else "ffmpeg failed"
+        raise MediaError(f"could not decode audio from {media_path.name}: {reason}")
+
+    raw = completed.stdout or b""
+    if not raw:
+        return np.zeros(0, dtype=np.float32)
+    return np.frombuffer(raw, dtype="<f4").astype(np.float32, copy=True)
+
+
+async def decode_audio_async(
+    path: Path | str,
+    *,
+    sample_rate: int = DEFAULT_SAMPLE_RATE,
+    timeout_s: float = _DEFAULT_TIMEOUT_S,
+) -> np.ndarray:
+    """Run :func:`decode_audio` on a worker thread."""
+
+    return await anyio.to_thread.run_sync(
+        lambda: decode_audio(path, sample_rate=sample_rate, timeout_s=timeout_s)
+    )
+
+
+def duration(path: Path | str) -> float:
+    """Container duration in seconds, through the shared ffprobe helper."""
+
+    return probe(path).duration_s
+
+
+async def duration_async(path: Path | str) -> float:
+    """Run :func:`duration` on a worker thread."""
+
+    return await anyio.to_thread.run_sync(duration, path)
+
+
+def energy_vad(
+    samples: np.ndarray,
+    *,
+    sample_rate: int = DEFAULT_SAMPLE_RATE,
+    window_s: float = 0.03,
+    threshold_db: float = -35.0,
+    absolute_floor: float = 1e-5,
+    min_speech_s: float = 0.25,
+    min_gap_s: float = 0.15,
+) -> list[tuple[float, float]]:
+    """Return speech intervals from a windowed RMS energy gate.
+
+    Windowing is non-overlapping and deliberately simple; M3c uses this for
+    per-microphone turns where one speaker owns a physical mic. Short runs are
+    dropped and nearby runs are merged so a breath does not split a turn.
+    """
+
+    if sample_rate <= 0:
+        raise ValueError("sample_rate must be positive")
+    if window_s <= 0:
+        raise ValueError("window_s must be positive")
+    if min_speech_s < 0 or min_gap_s < 0:
+        raise ValueError("min_speech_s and min_gap_s must be non-negative")
+
+    wave = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if wave.size == 0:
+        return []
+
+    window = max(1, int(round(sample_rate * window_s)))
+    # Pad the tail so the last partial window is still measured.
+    padded = np.pad(wave, (0, (-wave.size) % window))
+    frames = padded.reshape(-1, window)
+    rms = np.sqrt(np.mean(np.square(frames, dtype=np.float64), axis=1))
+    threshold = max(absolute_floor, float(10.0 ** (threshold_db / 20.0)))
+    voiced = rms >= threshold
+
+    runs: list[list[float]] = []
+    start: int | None = None
+    for index, is_voiced in enumerate(voiced):
+        if is_voiced and start is None:
+            start = index
+        elif not is_voiced and start is not None:
+            runs.append([start * window_s, index * window_s])
+            start = None
+    if start is not None:
+        runs.append([start * window_s, min(wave.size / sample_rate, voiced.size * window_s)])
+
+    merged: list[list[float]] = []
+    for run in runs:
+        if merged and run[0] - merged[-1][1] < min_gap_s:
+            merged[-1][1] = run[1]
+        else:
+            merged.append(run)
+
+    return [
+        (round(start_s, 3), round(end_s, 3))
+        for start_s, end_s in merged
+        if end_s - start_s >= min_speech_s
+    ]
+
+
+__all__ = [
+    "DEFAULT_SAMPLE_RATE",
+    "decode_audio",
+    "decode_audio_async",
+    "duration",
+    "duration_async",
+    "energy_vad",
+]

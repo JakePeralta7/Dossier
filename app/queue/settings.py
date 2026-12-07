@@ -2,9 +2,10 @@
 
 Importing this module registers every task (``app.queue.tasks`` is imported for
 its side effects), so ``functions`` is derived from ``TASK_REGISTRY`` and adding a
-task never edits this file. Import never connects to Postgres or Valkey; the
-worker's ``on_startup`` runs the registry checks, freezes the registries and
-leaves a clean seam for M3b backend resolution.
+task never edits this file. Import never connects to Postgres or Valkey;
+``on_startup`` runs the registry checks, freezes the registries (including the
+detection/embedding backend registries) and resolves the configured backend
+names without loading any model.
 """
 
 from __future__ import annotations
