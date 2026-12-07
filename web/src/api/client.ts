@@ -9,6 +9,7 @@ import type {
   ModelKind,
   Page,
   Person,
+  PersonDetail,
   PersonMatch,
   Ready,
   Show,
@@ -158,6 +159,26 @@ export const api = {
     if (search) query.set('search', search);
     return request<Page<Person>>(`/api/people?${query.toString()}`);
   },
+  getPerson: (personId: string) =>
+    request<PersonDetail>(`/api/people/${personId}`),
+  createPerson: (input: {
+    show_id: string;
+    name: string;
+    role?: string;
+    aliases?: string[];
+    consent?: Record<string, unknown>;
+  }) => jsonRequest<Person>('/api/people', 'POST', input),
+  updatePerson: (
+    personId: string,
+    input: {
+      name?: string;
+      role?: string;
+      aliases?: string[];
+      consent?: Record<string, unknown>;
+    },
+  ) => jsonRequest<Person>(`/api/people/${personId}`, 'PATCH', input),
+  listVoiceprints: (personId: string) =>
+    request<Voiceprint[]>(`/api/people/${personId}/voiceprints`),
 
   listMatches: (episodeId: string) =>
     request<MatchOverview[]>(`/api/episodes/${episodeId}/matches`),
@@ -190,6 +211,8 @@ export const api = {
     query.set('offset', String(offset));
     return request<Page<Job>>(`/api/jobs?${query.toString()}`);
   },
+  cancelJob: (jobId: string) =>
+    jsonRequest<Job>(`/api/jobs/${jobId}/cancel`, 'POST', {}),
   enqueueJob: (
     kind: AnalysisJobKind,
     episodeId: string,

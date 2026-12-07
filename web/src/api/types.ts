@@ -24,6 +24,7 @@ export type FaceTrack = Schemas['FaceTrackOut'];
 export type SpeakerTurn = Schemas['SpeakerTurnOut'];
 export type Job = Schemas['JobOut'];
 export type Person = Schemas['PersonOut'];
+export type PersonDetail = Schemas['PersonDetailOut'];
 export type Voiceprint = Schemas['VoiceprintOut'];
 export type MatchOverview = Schemas['MatchOverviewOut'];
 export type PersonMatch = Schemas['MatchOut'];

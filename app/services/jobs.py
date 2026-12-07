@@ -83,6 +83,7 @@ class JobService(BaseService):
         *,
         episode_id: UUID | None = None,
         params: Mapping[str, Any] | None = None,
+        rerun_succeeded: bool = False,
     ) -> Job:
         """Create or reuse the row for one input.
 
@@ -90,6 +91,10 @@ class JobService(BaseService):
         maps to 422. A queued/running/succeeded row is returned unchanged; a
         failed/cancelled row is reset to ``queued`` under the same id so the
         caller can enqueue it again without creating a duplicate.
+
+        ``rerun_succeeded`` is for snapshot jobs such as label and Pensieve
+        exports: asking again after the roster changed must produce a fresh run,
+        not the stale ``succeeded`` row.
         """
 
         _registered_task(kind)  # validate before touching the database
@@ -99,7 +104,9 @@ class JobService(BaseService):
 
         existing = await jobs.by_input(episode_id, kind, digest)
         if existing is not None:
-            return await self._reuse(jobs, existing, digest)
+            return await self._reuse(
+                jobs, existing, digest, rerun_succeeded=rerun_succeeded
+            )
 
         try:
             async with self._uow.transaction():
@@ -122,8 +129,18 @@ class JobService(BaseService):
             return found
         return job
 
-    async def _reuse(self, jobs: JobRepository, existing: Job, digest: str) -> Job:
-        if existing.status not in RETRYABLE_STATUSES:
+    async def _reuse(
+        self,
+        jobs: JobRepository,
+        existing: Job,
+        digest: str,
+        *,
+        rerun_succeeded: bool = False,
+    ) -> Job:
+        rerun = existing.status in RETRYABLE_STATUSES or (
+            rerun_succeeded and existing.status == "succeeded"
+        )
+        if not rerun:
             return existing
 
         async with self._uow.transaction():

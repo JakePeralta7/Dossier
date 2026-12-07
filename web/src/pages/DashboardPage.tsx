@@ -1,19 +1,82 @@
+import { useEffect, useState } from 'react';
+import { Activity, Clapperboard, ListChecks, Users } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import {
-  Activity,
-  Clapperboard,
-  ListChecks,
-  Users,
-} from 'lucide-react';
-import {
+  Badge,
   Card,
   CardBody,
   CardHeader,
   EmptyState,
+  ErrorState,
+  Loading,
   PageLayout,
   StatCard,
 } from '@ui';
+import { api } from '../api/client';
+import type { Episode, Job, Page, Show } from '../api/types';
+
+interface DashboardData {
+  shows: Page<Show>;
+  episodes: Episode[];
+  episodeTotal: number;
+  peopleTotal: number;
+  jobs: Page<Job>;
+}
 
 export function DashboardPage() {
+  const [data, setData] = useState<DashboardData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<unknown>(null);
+
+  const load = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const shows = await api.listShows(100);
+      const perShow = await Promise.all(
+        shows.items.map(async (show) => ({
+          show,
+          episodes: await api.listEpisodes(show.id, 5),
+          people: await api.listPeople(show.id, '', 1),
+        })),
+      );
+      const episodes = perShow
+        .flatMap((entry) => entry.episodes.items)
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))
+        .slice(0, 6);
+      const episodeTotal = perShow.reduce((sum, entry) => sum + entry.episodes.total, 0);
+      const peopleTotal = perShow.reduce((sum, entry) => sum + entry.people.total, 0);
+      const jobs = await api.listJobs({ status: 'running', limit: 6 });
+      setData({ shows, episodes, episodeTotal, peopleTotal, jobs });
+    } catch (err) {
+      setError(err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  if (loading) {
+    return (
+      <PageLayout title="Dashboard" subtitle="Shows, running jobs and recent episodes">
+        <Loading label="Loading dashboard…" />
+      </PageLayout>
+    );
+  }
+
+  if (error || !data) {
+    return (
+      <PageLayout title="Dashboard" subtitle="Shows, running jobs and recent episodes">
+        <ErrorState error={error} onRetry={() => void load()} />
+      </PageLayout>
+    );
+  }
+
+  const showsById = new Map(data.shows.items.map((show) => [show.id, show.name]));
+
   return (
     <PageLayout
       title="Dashboard"
@@ -21,48 +84,108 @@ export function DashboardPage() {
       icon={<Activity className="text-fg-muted" size={22} />}
     >
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard label="Shows" value="0" icon={<Clapperboard size={18} />} to="/shows" />
-        <StatCard label="Episodes" value="0" icon={<Activity size={18} />} to="/shows" />
-        <StatCard label="Running jobs" value="0" icon={<ListChecks size={18} />} to="/jobs" />
-        <StatCard label="People" value="0" icon={<Users size={18} />} to="/shows" />
+        <StatCard
+          label="Shows"
+          value={String(data.shows.total)}
+          icon={<Clapperboard size={18} />}
+          to="/shows"
+        />
+        <StatCard
+          label="Episodes"
+          value={String(data.episodeTotal)}
+          icon={<Activity size={18} />}
+          to="/shows"
+        />
+        <StatCard
+          label="Running jobs"
+          value={String(data.jobs.total)}
+          icon={<ListChecks size={18} />}
+          to="/jobs"
+        />
+        <StatCard
+          label="People"
+          value={String(data.peopleTotal)}
+          icon={<Users size={18} />}
+          to="/shows"
+        />
       </div>
 
       <div className="mt-6 grid gap-4 lg:grid-cols-2">
         <Card variant="bordered" padding="none">
-          <CardHeader title="Recent episodes" description="Ingest a master to begin the roster." />
+          <CardHeader
+            title="Recent episodes"
+            description="Newest masters across every show."
+          />
           <CardBody>
-            <EmptyState
-              title="No episodes yet"
-              description="Episode ingest arrives with milestone M2. This shell is wired to the same API and UI mount the finished app uses."
-            />
+            {data.episodes.length === 0 ? (
+              <EmptyState
+                title="No episodes yet"
+                description="Create a show, then upload or point at a camera/microphone bundle."
+              />
+            ) : (
+              <ul className="divide-y divide-border">
+                {data.episodes.map((episode) => (
+                  <li key={episode.id}>
+                    <Link
+                      to={`/episodes/${episode.id}`}
+                      className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0 hover:text-accent-500"
+                    >
+                      <span className="min-w-0">
+                        <span className="block truncate font-medium text-fg">
+                          {episode.title || 'Untitled episode'}
+                        </span>
+                        <span className="block truncate text-xs text-fg-muted">
+                          {showsById.get(episode.show_id) ?? 'Unknown show'}
+                          {episode.duration_s
+                            ? ` · ${Math.round(episode.duration_s)}s`
+                            : ''}
+                        </span>
+                      </span>
+                      <Badge variant={episode.status === 'ready' ? 'success' : 'neutral'}>
+                        {episode.status}
+                      </Badge>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            )}
           </CardBody>
         </Card>
 
         <Card variant="bordered" padding="none">
           <CardHeader title="Running jobs" description="CPU and GPU queues." />
           <CardBody>
-            <EmptyState
-              title="No jobs running"
-              description="Probe, detection, diarization and export jobs will appear here once the queue is wired in M3."
-            />
+            {data.jobs.items.length === 0 ? (
+              <EmptyState
+                title="No jobs running"
+                description="Probe, detection, diarization, embedding and export jobs appear here while they run."
+              />
+            ) : (
+              <ul className="space-y-3">
+                {data.jobs.items.map((job) => (
+                  <li key={job.id}>
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="truncate font-medium text-fg">{job.kind}</span>
+                      <span className="text-xs text-fg-muted">
+                        {Math.round(job.progress * 100)}%
+                      </span>
+                    </div>
+                    <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-bg-muted">
+                      <div
+                        className="h-full rounded-full bg-accent-500"
+                        style={{ width: `${Math.max(2, job.progress * 100)}%` }}
+                      />
+                    </div>
+                    {job.message ? (
+                      <p className="mt-1 truncate text-xs text-fg-muted">{job.message}</p>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            )}
           </CardBody>
         </Card>
       </div>
-
-      <Card className="mt-6" variant="bordered">
-        <CardHeader
-          title="Scaffold status"
-          description="M0 installs the infrastructure; functionality lands milestone by milestone."
-        />
-        <CardBody>
-          <ul className="grid gap-2 text-sm text-fg-muted sm:grid-cols-2">
-            <li>API, migrations and Compose topology: ready</li>
-            <li>SPA shell and security headers: ready</li>
-            <li>Database models and repositories: M1</li>
-            <li>Ingest and playback: M2</li>
-          </ul>
-        </CardBody>
-      </Card>
     </PageLayout>
   );
 }

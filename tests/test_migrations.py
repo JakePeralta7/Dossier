@@ -112,6 +112,15 @@ def test_upgrade_check_downgrade_upgrade() -> None:
             }
             assert biometric_indexes == EXPECTED_BIOMETRIC_FK_INDEXES
 
+            nulls_not_distinct = connection.execute(
+                text(
+                    "SELECT i.indnullsnotdistinct FROM pg_index i "
+                    "JOIN pg_class c ON c.oid = i.indexrelid "
+                    "WHERE c.relname = 'uq_job_input'"
+                )
+            ).scalar()
+            assert nulls_not_distinct is True
+
             vector_types = {
                 (row[0], row[1]): row[2]
                 for row in connection.execute(

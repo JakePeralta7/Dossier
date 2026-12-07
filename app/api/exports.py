@@ -44,7 +44,9 @@ async def export_episode(
 
     await service.require_episode(episode_id)
     params = {"episode_id": str(episode_id)}
-    job = await jobs.create("export_labels", episode_id=episode_id, params=params)
+    job = await jobs.create(
+        "export_labels", episode_id=episode_id, params=params, rerun_succeeded=True
+    )
     if job.status == "queued":
         await queue.enqueue(
             kind=job.kind,
@@ -87,7 +89,7 @@ async def export_show_pensieve(
         ),
         "include_weights": request.include_weights,
     }
-    job = await jobs.create("export_pensieve", params=params)
+    job = await jobs.create("export_pensieve", params=params, rerun_succeeded=True)
     if job.status == "queued":
         await queue.enqueue(
             kind=job.kind,

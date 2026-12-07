@@ -11,7 +11,7 @@ const backends: SettingRow[] = [
   { label: 'Face detector', value: 'yunet', hint: 'OpenCV YuNet, CPU' },
   { label: 'Diarizer', value: 'sherpa', hint: 'sherpa-onnx segmentation' },
   { label: 'Active speaker', value: 'light-asd', hint: 'Light-ASD, GPU' },
-  { label: 'Voice embedder', value: 'eres2net', hint: 'ERes2Net-base, 192-d' },
+  { label: 'Voice embedder', value: 'eres2net', hint: 'ERes2Net, 192-d' },
   { label: 'Face embedder', value: 'disabled', hint: 'ArcFace is optional and licensed non-commercially' },
 ];
 
@@ -55,9 +55,10 @@ export function SettingsPage() {
       icon={<Cog className="text-fg-muted" size={22} />}
     >
       <p className="mb-4 text-sm text-fg-muted">
-        M0 settings are environment-driven and read-only in the UI. Every value below comes from
-        a <code className="text-xs">DOSSIER_*</code> environment variable; the settings editor
-        arrives after the API exposes a validated settings resource.
+        Settings are environment-driven and read-only in v1. Every value below comes from a{' '}
+        <code className="text-xs">DOSSIER_*</code> environment variable; change it in{' '}
+        <code className="text-xs">.env</code> and restart the stack. Calibrated thresholds written
+        by a voice run are stored with the model and used by the Pensieve export.
       </p>
 
       <div className="grid gap-4 lg:grid-cols-2">

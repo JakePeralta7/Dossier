@@ -82,6 +82,27 @@ async def test_failed_job_is_reset_and_reused(patched_uow: UnitOfWork) -> None:
     assert await patched_uow.repository(Job).count() == 1
 
 
+async def test_succeeded_job_reruns_only_when_requested(
+    patched_uow: UnitOfWork,
+) -> None:
+    """Snapshot exports must be refreshable after the roster changes."""
+
+    service = JobService(patched_uow)
+    job = await service.create("noop")
+    assert await service.mark_running(job.id)
+    assert await service.mark_succeeded(job.id)
+
+    cached = await service.create("noop")
+    assert cached.id == job.id
+    assert cached.status == "succeeded"
+
+    rerun = await service.create("noop", rerun_succeeded=True)
+    assert rerun.id == job.id
+    assert rerun.status == "queued"
+    assert rerun.progress == 0.0
+    assert await patched_uow.repository(Job).count() == 1
+
+
 async def test_params_are_part_of_the_input_key(patched_uow: UnitOfWork) -> None:
     service = JobService(patched_uow)
     first = await service.create("probe_source", params={"path": "a.mp4"})

@@ -42,6 +42,7 @@ class Job(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
             "input_hash",
             unique=True,
             postgresql_where=text("input_hash <> ''"),
+            postgresql_nulls_not_distinct=True,
         ),
     )
 
