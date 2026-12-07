@@ -1,8 +1,8 @@
 # Dossier training (separate environment)
 
 `training/` is never imported by `app/`. The evaluation core needs only
-`numpy`; the train worker adds `arq` and `psycopg`. Torch and model files arrive
-with the M6/M7 fine-tuning recipes.
+`numpy`; the train worker adds `arq` and `psycopg`. The ASD recipe adds
+`opencv-python-headless`, and the train image supplies `torch`.
 
 ## Evaluation CLI (M5a)
 
@@ -62,6 +62,35 @@ service with `docker compose --profile train up train`.
 
 Missing labels, an unknown model or an unreadable report fail the job with the
 exception text instead of leaving it running.
+
+## ASD fine-tune and export (M6)
+
+The `train` worker also serves `train_asd`. It fine-tunes the vendored MIT
+Light-ASD network on confirmed Dossier labels, exports a TorchScript artifact
+to `DOSSIER_MODELS_DIR` (default `/data/models`), and writes `model.path` plus
+`model.metrics` (train loss, validation F1/mAP, held-out episodes, artifact
+paths, dynamic-axis flag). `train_voice` remains the app-side placeholder until
+M7.
+
+```bash
+# CLI (train image or anywhere with torch + OpenCV)
+PYTHONPATH=training python -m dossier_training.run train-asd \
+  --datasets /data/datasets --holdout-episode shows/s/ep12 --epochs 10
+PYTHONPATH=training python -m dossier_training.run export-asd \
+  --checkpoint /data/runs/asd/<run>/best.pt --models-dir /data/models --register
+```
+
+Dataset, label, split, and export-contract details are in
+`dossier_training/asd/README.md`. Frames from one episode never cross the
+train/validation split. Both commands print a clear message and exit non-zero
+when torch/OpenCV is absent; their `--help` works in the base environment.
+
+Worker params for `train_asd`: `holdout_episode` (string or list),
+`holdout_fraction`, `epochs`, `batch_size`, `lr`, `device`, `run_name`,
+`datasets_dir`, `runs_dir`, `models_dir`, `weights`, `window_frames`, `stride`,
+`min_frames`, `num_workers`, `seed`, `limit_windows`, `filename`, `onnx`.
+The run's `episode_id` is ignored: ASD training is dataset-wide and the held-out
+episode is selected by `holdout_episode`.
 
 ## Tests
 

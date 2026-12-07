@@ -11,7 +11,24 @@ dependencies = [
   "numpy>=2.0",
   "arq>=0.28,<0.29",
   "psycopg[binary]>=3.3,<3.4",
+  "opencv-python-headless>=4.10,<5",
 ]
+# torch is deliberately not pinned: the train image
+# (pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime) provides it. Install torch in
+# any other environment before `train-asd`/`export-asd`.
+# ONNX export is optional and only used when `onnx` is installed.
+
+[project.optional-dependencies]
+onnx = ["onnx>=1.16,<2"]
 
 [tool.setuptools.packages.find]
 include = ["dossier_training*"]
+
+[tool.setuptools.package-data]
+"dossier_training.asd" = ["README.md"]
+"dossier_training.asd.vendor.light_asd" = [
+  "README.md",
+  "LICENSE",
+  "NOTICE.md",
+  "weight/*.pt",
+]

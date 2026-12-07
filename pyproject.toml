@@ -64,6 +64,8 @@ known-first-party = ["app", "dossier_training"]
 [tool.ruff.lint.per-file-ignores]
 # Keep the registry faithful to the plan's Generic/TypeVar form.
 "app/core/registry.py" = ["UP046", "UP047"]
+# Vendored third-party code keeps its upstream style; only the imports changed.
+"training/dossier_training/asd/vendor/**" = ["UP", "B", "SIM", "E501"]
 
 [tool.mypy]
 python_version = "3.14"
@@ -77,5 +79,10 @@ plugins = ["pydantic.mypy"]
 # The worker-only inference libraries are intentionally absent from the base
 # environment; mypy should not require stubs for code it never sees.
 [[tool.mypy.overrides]]
-module = ["cv2", "sherpa_onnx", "onnxruntime", "torch"]
+module = ["cv2", "sherpa_onnx", "onnxruntime", "torch", "torch.*", "onnx"]
 ignore_missing_imports = true
+
+# Vendored MIT recipes keep their upstream (untyped) style.
+[[tool.mypy.overrides]]
+module = ["dossier_training.asd.vendor.*"]
+ignore_errors = true

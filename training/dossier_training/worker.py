@@ -1,15 +1,15 @@
-"""Train-profile arq worker: evaluate a held-out episode and store the report.
+"""Train-profile arq worker: evaluate a held-out episode and fine-tune ASD.
 
 This module lives in the separate ``training/`` environment. ``app/`` never
 imports it; it talks to Postgres through psycopg directly instead of the app's
-ORM. It is deliberately torch-free: the M5 eval run reads labels and diarization
-rows, builds the reference/hypothesis pair, and calls the numpy-only
-:mod:`dossier_training.eval` core.
+ORM. Importing it is torch-free and OpenCV-free: the eval task is pure numpy and
+the ASD task imports the trainer inside the task body.
 
 The API creates the ``model`` row and the ``job`` row, then enqueues ``eval_run``
-on the ``train`` queue. This worker marks the job running, loads
-``<episode>/labels/turns.rttm`` and the hypothesis from ``speaker_turn`` +
-``person_match``, evaluates, writes ``model.metrics`` and finishes the job.
+or ``train_asd`` on the ``train`` queue. This worker marks the job running, does
+the work in a thread, writes ``model.path``/``model.metrics``, and finishes the
+job. ``train_asd`` fine-tunes on the dataset, exports a TorchScript artifact to
+the models directory, and records its held-out episode and F1/mAP.
 
 Run it with::
 
@@ -17,6 +17,7 @@ Run it with::
     # or, in Compose
     docker compose --profile train up train
 """
+
 
 from __future__ import annotations
 
@@ -42,6 +43,8 @@ DEFAULT_DATABASE_URL = (
 )
 DEFAULT_VALKEY_URL = "redis://localhost:6379/0"
 DEFAULT_DATASETS_DIR = Path("/data/datasets")
+DEFAULT_MODELS_DIR = Path("/data/models")
+DEFAULT_RUNS_DIR = Path("/data/runs")
 DEFAULT_QUEUE_NAME = "train"
 SPEC_NAME = "episode.toml"
 LABELS_NAME = "turns.rttm"
@@ -89,6 +92,14 @@ def database_dsn() -> str:
 
 def datasets_root() -> Path:
     return Path(os.environ.get("DOSSIER_DATASETS_DIR", str(DEFAULT_DATASETS_DIR)))
+
+
+def models_root() -> Path:
+    return Path(os.environ.get("DOSSIER_MODELS_DIR", str(DEFAULT_MODELS_DIR)))
+
+
+def runs_root() -> Path:
+    return Path(os.environ.get("DOSSIER_RUNS_DIR", str(DEFAULT_RUNS_DIR)))
 
 
 def build_hypothesis(
@@ -395,6 +406,176 @@ def _uuid_or_none(value: Any) -> UUID | None:
     return UUID(str(value))
 
 
+# --------------------------------------------------------------- ASD training
+
+
+def _model_row(conn: psycopg.Connection[Any], model_id: UUID) -> dict[str, Any]:
+    with conn.cursor() as cursor:
+        cursor.execute(
+            "SELECT kind, name, version FROM model WHERE id = %s", (model_id,)
+        )
+        row = cursor.fetchone()
+    if row is None:
+        raise WorkerError(f"model {model_id} was not found")
+    return row
+
+
+def _int(value: Any, label: str, *, positive: bool = True) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise WorkerError(f"params.{label} must be an integer")
+    if positive and value <= 0:
+        raise WorkerError(f"params.{label} must be positive")
+    return value
+
+
+def _string_list(value: Any, label: str) -> list[str]:
+    if value is None or value == "":
+        return []
+    if isinstance(value, str):
+        return [value]
+    if not isinstance(value, list) or not all(
+        isinstance(item, str) and item for item in value
+    ):
+        raise WorkerError(f"params.{label} must be a string or a list of strings")
+    return list(value)
+
+
+def _train_params(params: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate the arq ``params`` for one ASD fine-tune."""
+
+    holdout = _string_list(
+        params.get("holdout_episode", params.get("holdout_episodes")),
+        "holdout_episode",
+    )
+    fraction = _number(params.get("holdout_fraction", 0.0), "holdout_fraction")
+    if fraction > 1.0:
+        raise WorkerError("params.holdout_fraction must be at most 1")
+    run_name = params.get("run_name", "")
+    if not isinstance(run_name, str):
+        raise WorkerError("params.run_name must be a string")
+    device = params.get("device", "auto")
+    if not isinstance(device, str):
+        raise WorkerError("params.device must be a string")
+    filename = params.get("filename", "asd.pt")
+    if not isinstance(filename, str) or not filename.endswith((".pt", ".pth", ".torchscript")):
+        raise WorkerError("params.filename must end in .pt/.pth/.torchscript")
+    weights = params.get("weights")
+    if weights is not None and (not isinstance(weights, str) or not weights):
+        raise WorkerError("params.weights must be a non-empty path")
+    stride = params.get("stride")
+    return {
+        "datasets_dir": params.get("datasets_dir"),
+        "runs_dir": params.get("runs_dir"),
+        "holdout_episodes": holdout,
+        "holdout_fraction": fraction,
+        "epochs": _int(params.get("epochs", 5), "epochs"),
+        "batch_size": _int(params.get("batch_size", 2), "batch_size"),
+        "lr": _number(params.get("lr", 1e-4), "lr", positive=True),
+        "device": device,
+        "run_name": run_name,
+        "weights": None if weights is None else Path(weights),
+        "window_frames": _int(params.get("window_frames", 100), "window_frames"),
+        "stride": None if stride is None else _int(stride, "stride"),
+        "min_frames": _int(params.get("min_frames", 1), "min_frames"),
+        "num_workers": _int(params.get("num_workers", 0), "num_workers", positive=False),
+        "seed": _int(params.get("seed", 0), "seed", positive=False),
+        "limit_windows": _int(
+            params.get("limit_windows", 0), "limit_windows", positive=False
+        ),
+        "filename": filename,
+        "onnx": bool(params.get("onnx", True)),
+        "models_dir": params.get("models_dir"),
+    }
+
+
+def _resolve_dir(value: Any, label: str, default: Path, base: Path) -> Path:
+    if value is None:
+        return default
+    if not isinstance(value, str) or not value:
+        raise WorkerError(f"params.{label} must be a non-empty string")
+    candidate = Path(value)
+    if not candidate.is_absolute():
+        candidate = base / candidate
+    return candidate.resolve()
+
+
+def train_asd_and_store(
+    model_id: UUID, params: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Fine-tune, export the artifact, and update the model row."""
+
+    from .asd.config import VENDOR_WEIGHTS, TrainConfig
+    from .asd.dataset import AsdDataError
+    from .asd.export import ExportError, export_checkpoint
+    from .asd.train import AsdTrainError, run_training
+
+    with _connect() as conn:
+        row = _model_row(conn, model_id)
+    if row["kind"] != "asd":
+        raise WorkerError(
+            f"model {model_id} has kind {row['kind']!r}; train_asd needs kind 'asd'"
+        )
+
+    clean = _train_params(params)
+    datasets = _resolve_dir(
+        clean["datasets_dir"], "datasets_dir", datasets_root(), datasets_root()
+    )
+    runs = _resolve_dir(clean["runs_dir"], "runs_dir", runs_root(), runs_root())
+    models = _resolve_dir(
+        clean["models_dir"], "models_dir", models_root(), models_root()
+    )
+    if not datasets.is_dir():
+        raise WorkerError(f"dataset root does not exist: {datasets}")
+    if clean["weights"] is not None and not clean["weights"].is_file():
+        raise WorkerError(f"pretrained weights are missing: {clean['weights']}")
+
+    config = TrainConfig(
+        datasets_dir=datasets,
+        runs_dir=runs,
+        holdout_episodes=tuple(clean["holdout_episodes"]),
+        holdout_fraction=clean["holdout_fraction"],
+        epochs=clean["epochs"],
+        batch_size=clean["batch_size"],
+        lr=clean["lr"],
+        device=clean["device"],
+        run_name=clean["run_name"],
+        weights=clean["weights"] or VENDOR_WEIGHTS,
+        window_frames=clean["window_frames"],
+        stride=clean["stride"],
+        min_frames=clean["min_frames"],
+        num_workers=clean["num_workers"],
+        seed=clean["seed"],
+        limit_windows=clean["limit_windows"],
+    )
+    try:
+        result = run_training(config)
+        exported = export_checkpoint(
+            result.checkpoint, models, filename=clean["filename"], onnx=clean["onnx"]
+        )
+    except (AsdTrainError, AsdDataError, ExportError, OSError) as exc:
+        raise WorkerError(str(exc)) from exc
+
+    metrics = dict(result.metrics)
+    metrics.update(
+        {
+            "checkpoint": str(result.checkpoint),
+            "artifact": str(exported.torchscript),
+            "onnx": None if exported.onnx is None else str(exported.onnx),
+            "dynamic_time_axis": exported.dynamic_time_axis,
+        }
+    )
+    if exported.warnings:
+        metrics["warnings"] = list(exported.warnings)
+    with _connect() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            "UPDATE model SET path = %s, metrics = %s WHERE id = %s",
+            (str(exported.torchscript), Jsonb(metrics), model_id),
+        )
+        if cursor.rowcount == 0:
+            raise WorkerError(f"model {model_id} disappeared during training")
+    return metrics
+
+
 # -------------------------------------------------------------------- arq task
 
 
@@ -438,10 +619,55 @@ async def eval_run(
         raise
 
 
-class WorkerSettings:
-    """arq settings for the ``train`` queue (M6/M7 add their tasks here)."""
+async def train_asd(
+    ctx: dict[str, Any],
+    model_id: str,
+    episode_id: str | None = None,
+    params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Fine-tune ASD on the dataset, export the artifact, and store the metrics.
 
-    functions = [eval_run]
+    ``episode_id`` is part of the shared run-task signature; ASD training is
+    dataset-wide, so the episode is selected by ``params.holdout_episode``.
+    """
+
+    del episode_id
+    job_id = _uuid_or_none(ctx.get("job_id"))
+    run_params = dict(params or {})
+    try:
+        if job_id is not None:
+            await asyncio.to_thread(
+                set_job_status, job_id, "running", "fine-tuning ASD"
+            )
+        metrics = await asyncio.to_thread(
+            train_asd_and_store, UUID(str(model_id)), run_params
+        )
+        if job_id is not None:
+            await asyncio.to_thread(
+                set_job_status,
+                job_id,
+                "succeeded",
+                "ASD fine-tune and export stored",
+            )
+        return metrics
+    except Exception as exc:
+        if job_id is not None:
+            try:
+                await asyncio.to_thread(
+                    set_job_status,
+                    job_id,
+                    "failed",
+                    f"{type(exc).__name__}: {exc}",
+                )
+            except Exception:  # noqa: BLE001 - keep the task's real failure
+                logger.exception("could not mark train_asd job %s failed", job_id)
+        raise
+
+
+class WorkerSettings:
+    """arq settings for the ``train`` queue."""
+
+    functions = [eval_run, train_asd]
     queue_name = DEFAULT_QUEUE_NAME
     redis_settings = RedisSettings.from_dsn(
         os.environ.get("DOSSIER_VALKEY_URL", DEFAULT_VALKEY_URL)

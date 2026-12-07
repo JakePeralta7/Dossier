@@ -1,2 +1,4 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# Vendored Light-ASD weights are binary; never apply line-ending conversion.
+training/dossier_training/asd/vendor/light_asd/weight/*.pt binary

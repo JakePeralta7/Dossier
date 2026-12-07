@@ -1,0 +1,318 @@
+"""M6 ASD dataset/label helpers plus a torch-gated export smoke test.
+
+The pure half never imports torch or OpenCV: it exercises episode parsing,
+the half-open label rule, episode-held-out splitting, window planning, and the
+copied MFCC/crop front end. The export test skips cleanly in the base
+environment (`pytest.importorskip('torch')`) and, when torch is present, proves
+the app's own `LightAsdScorer` loads the TorchScript artifact.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from dossier_training import worker as train_worker
+from dossier_training.asd import mfcc as mfcc_module
+from dossier_training.asd.config import VENDOR_WEIGHTS
+from dossier_training.asd.dataset import (
+    AsdDataError,
+    FaceClip,
+    frame_labels,
+    load_episode,
+    load_face_clips,
+    load_people,
+    load_turns,
+    split_episodes,
+    windows_for_clip,
+)
+from dossier_training.asd.mfcc import prepare_crop
+from dossier_training.eval import Segment
+
+
+def _bundle(root: Path, *, name: str = "ep1") -> Path:
+    episode = root / "shows" / "show" / name
+    (episode / "angles").mkdir(parents=True)
+    (episode / "labels").mkdir()
+    (episode / "episode.toml").write_text(
+        'kind = "bundle"\n'
+        "[[angles]]\n"
+        'key = "wide"\n'
+        'path = "angles/wide.mp4"\n'
+        'role = "program"\n',
+        encoding="utf-8",
+    )
+    (episode / "angles" / "wide.mp4").write_bytes(b"")
+    (episode / "labels" / "people.json").write_text(
+        json.dumps([{"id": "person-a", "name": "Dana", "role": "host"}]) + "\n",
+        encoding="utf-8",
+    )
+    (episode / "labels" / "turns.rttm").write_text(
+        "SPEAKER ep 1 0.000 1.000 <NA> <NA> person-a <NA> <NA>\n", encoding="utf-8"
+    )
+    (episode / "labels" / "faces.json").write_text(
+        json.dumps(
+            [
+                {
+                    "person_id": "person-a",
+                    "track_id": "track-1",
+                    "source_id": "source-1",
+                    "source_key": "wide",
+                    "start_s": 0.0,
+                    "end_s": 2.0,
+                    "box": {"cx": 0.5, "cy": 0.4, "w": 0.2, "h": 0.3},
+                    "quality": 0.9,
+                }
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return episode
+
+
+def test_episode_and_face_clips_parse(tmp_path: Path) -> None:
+    episode = _bundle(tmp_path)
+
+    spec = load_episode(episode, root=tmp_path)
+    clips = load_face_clips(spec)
+
+    assert spec.key == "shows/show/ep1"
+    assert [angle.key for angle in spec.angles] == ["wide"]
+    assert load_people(spec) == ("person-a",)
+    assert len(clips) == 1
+    clip = clips[0]
+    assert clip.person_id == "person-a"
+    assert clip.media == (episode / "angles" / "wide.mp4").resolve()
+    assert clip.audio == clip.media  # no audio[] block: the angle's audio is used
+    assert clip.frame_count == 50
+    assert load_turns(spec)[0].speaker == "person-a"
+
+
+def test_frame_labels_use_half_open_confirmed_turns(tmp_path: Path) -> None:
+    turns = (
+        # Adjacent turns must not label the shared boundary twice.
+        Segment(start_s=1.0, end_s=1.2, speaker="person-a"),
+        Segment(start_s=1.2, end_s=1.4, speaker="person-b"),
+    )
+    times = [1.0, 1.16, 1.2, 1.36, 1.4]
+
+    assert frame_labels(times, "person-a", turns).tolist() == [1, 1, 0, 0, 0]
+    assert frame_labels(times, "person-b", turns).tolist() == [0, 0, 1, 1, 0]
+    assert frame_labels(times, "person-c", turns).tolist() == [0, 0, 0, 0, 0]
+
+
+def test_split_episodes_is_disjoint_and_deterministic() -> None:
+    keys = ["e1", "e2", "e3", "e4", "e5"]
+
+    train, validation = split_episodes(
+        keys, holdout_episodes=["e5"], holdout_fraction=0.5
+    )
+    assert train == ["e1", "e2"]
+    assert validation == ["e3", "e4", "e5"]
+    assert set(train).isdisjoint(validation)
+
+    assert split_episodes(keys, holdout_fraction=0.5) == split_episodes(
+        keys, holdout_fraction=0.5
+    )
+    train, validation = split_episodes(keys, holdout_episodes=["shows/s/show/e2"])
+    assert train == ["e1", "e3", "e4", "e5"]
+    assert validation == ["e2"]
+
+
+def test_split_rejects_unknown_or_all_holdout() -> None:
+    with pytest.raises(AsdDataError, match="not found"):
+        split_episodes(["e1", "e2"], holdout_episodes=["missing"])
+    with pytest.raises(AsdDataError, match="holds out every"):
+        split_episodes(["e1", "e2"], holdout_episodes=["e1", "e2"])
+    with pytest.raises(AsdDataError, match="no episodes"):
+        split_episodes([], holdout_fraction=0.5)
+    with pytest.raises(AsdDataError, match="no episodes"):
+        split_episodes(["e1"], holdout_fraction=0.0)
+
+
+def test_windows_cover_the_clip_once_each() -> None:
+    clip = FaceClip(
+        episode="e",
+        track_id="t",
+        person_id="p",
+        source_key="wide",
+        media=Path("wide.mp4"),
+        audio=Path("wide.mp4"),
+        start_s=0.0,
+        end_s=2.0,
+        cx=0.5,
+        cy=0.5,
+        w=0.2,
+        h=0.2,
+    )
+    windows = windows_for_clip(clip, window_frames=20, stride=20)
+    assert [(window.start_frame, window.end_frame) for window in windows] == [
+        (0, 20),
+        (20, 40),
+        (30, 50),
+    ]
+    assert windows[1].start_s == pytest.approx(0.8)
+
+
+def test_malformed_faces_are_rejected(tmp_path: Path) -> None:
+    episode = _bundle(tmp_path)
+    spec = load_episode(episode, root=tmp_path)
+
+    (episode / "labels" / "faces.json").write_text(
+        json.dumps([{"person_id": "p", "track_id": "t"}]), encoding="utf-8"
+    )
+    with pytest.raises(AsdDataError, match="box"):
+        load_face_clips(spec)
+
+    (episode / "labels" / "faces.json").write_text(
+        json.dumps(
+            [
+                {
+                    "person_id": "p",
+                    "track_id": "t",
+                    "source_key": "missing-angle",
+                    "start_s": 0.0,
+                    "end_s": 1.0,
+                    "box": {"cx": 0.5, "cy": 0.5, "w": 0.2, "h": 0.2},
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(AsdDataError, match="source_key"):
+        load_face_clips(spec)
+
+    (episode / "labels" / "turns.rttm").write_text("not an rttm\n", encoding="utf-8")
+    with pytest.raises(AsdDataError, match="turns.rttm"):
+        load_turns(spec)
+
+
+def test_mfcc_and_crop_match_the_app_contract() -> None:
+    features = mfcc_module.mfcc(np.zeros(16_000, dtype=np.float32))
+
+    assert features.shape == (98, 13)
+    assert features.dtype == np.float32
+    crop = prepare_crop(np.zeros((112, 112), dtype=np.uint8))
+    assert crop.shape == (112, 112)
+    assert crop.dtype == np.float32
+    assert float(crop.mean()) == pytest.approx(-0.4161 / 0.1688)
+
+
+def test_vendored_light_asd_notice_and_weights_exist() -> None:
+    vendor = Path(mfcc_module.__file__).resolve().parent / "vendor" / "light_asd"
+    assert (vendor / "LICENSE").is_file()
+    assert "MIT License" in (vendor / "LICENSE").read_text(encoding="utf-8")
+    assert (vendor / "NOTICE.md").is_file()
+    assert (vendor / "README.md").is_file()
+    assert VENDOR_WEIGHTS.is_file()
+    assert VENDOR_WEIGHTS.stat().st_size > 1_000_000
+    assert (vendor / "model" / "Encoder.py").is_file()
+
+
+def test_train_params_defaults_and_validation() -> None:
+    params = train_worker._train_params(
+        {"holdout_episode": ["e1"], "epochs": 2, "lr": 0.001}
+    )
+    assert params["holdout_episodes"] == ["e1"]
+    assert params["epochs"] == 2
+    assert params["lr"] == pytest.approx(0.001)
+    assert params["filename"] == "asd.pt"
+
+    with pytest.raises(train_worker.WorkerError, match="epochs"):
+        train_worker._train_params({"epochs": 0})
+    with pytest.raises(train_worker.WorkerError, match="holdout_fraction"):
+        train_worker._train_params({"holdout_fraction": 2.0})
+    with pytest.raises(train_worker.WorkerError, match="filename"):
+        train_worker._train_params({"filename": "asd.onnx"})
+
+
+def test_train_and_eval_are_both_worker_functions() -> None:
+    assert train_worker.WorkerSettings.functions == [
+        train_worker.eval_run,
+        train_worker.train_asd,
+    ]
+
+
+def test_register_artifact_upserts_the_model_row(tmp_path: Path) -> None:
+    import uuid
+
+    import psycopg
+
+    from dossier_training.asd.export import register_artifact
+
+    artifact = tmp_path / "asd.pt"
+    artifact.write_bytes(b"synthetic artifact")
+    name = f"synthetic-asd-{uuid.uuid4().hex[:8]}"
+    model_id = None
+    try:
+        first = register_artifact(
+            artifact,
+            name=name,
+            version="v1",
+            metrics={"val_f1": 0.1, "heldout_episodes": ["e1"]},
+        )
+        second = register_artifact(
+            artifact,
+            name=name,
+            version="v1",
+            metrics={"val_f1": 0.2, "heldout_episodes": ["e1"]},
+        )
+        model_id = first
+        assert first == second
+
+        with psycopg.connect(train_worker.database_dsn()) as conn, conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT kind, path, metrics FROM model WHERE id = %s", (first,)
+            )
+            kind, path, metrics = cursor.fetchone()
+        assert kind == "asd"
+        assert path == str(artifact.resolve())
+        assert metrics["val_f1"] == 0.2
+        assert metrics["artifact"] == "asd.pt"
+    finally:
+        if model_id is not None:
+            with psycopg.connect(train_worker.database_dsn()) as conn, conn.cursor() as cursor:
+                cursor.execute("DELETE FROM model WHERE id = %s", (model_id,))
+
+
+def test_vendored_weights_load_into_the_finetune_model() -> None:
+    pytest.importorskip("torch")
+    from dossier_training.asd.model import LightAsdModel, load_pretrained
+
+    model = LightAsdModel()
+    report = load_pretrained(model, VENDOR_WEIGHTS)
+
+    assert report.loaded > 100
+    assert not report.unexpected
+
+
+def test_torchscript_export_loads_in_the_app_scorer(tmp_path: Path) -> None:
+    pytest.importorskip("torch")
+    import torch
+
+    from app.detect.asd import LightAsdScorer
+    from dossier_training.asd.export import export_checkpoint
+    from dossier_training.asd.model import LightAsdModel, save_checkpoint
+
+    checkpoint = save_checkpoint(
+        tmp_path / "best.pt", LightAsdModel(), metrics={"val_f1": 0.5, "val_map": 0.5}
+    )
+    result = export_checkpoint(checkpoint, tmp_path / "models", onnx=False)
+
+    assert result.torchscript.is_file()
+    assert result.metrics["val_f1"] == 0.5
+    loaded = torch.jit.load(str(result.torchscript), map_location="cpu")
+    frames = 16 if not result.dynamic_time_axis else 8
+    output = loaded(
+        torch.zeros(1, frames * 4, 13), torch.zeros(1, frames, 1, 112, 112)
+    )
+    assert tuple(output.shape) == (1, frames)
+
+    scorer = LightAsdScorer(result.torchscript, device="cpu")
+    crops = [np.zeros((112, 112, 3), dtype=np.uint8) for _ in range(frames)]
+    score = scorer.score_track_blocking(crops, np.zeros(frames * 640, dtype=np.float32))
+    assert 0.0 <= score <= 1.0
