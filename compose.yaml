@@ -97,6 +97,7 @@ services:
       - datasets:/data/datasets
       - models:/data/models
       - uploads:/data/uploads
+      - exports:/data/exports
     restart: unless-stopped
 
   worker-gpu:
@@ -119,6 +120,7 @@ services:
       - datasets:/data/datasets
       - models:/data/models
       - uploads:/data/uploads
+      - exports:/data/exports
     <<: *gpu
     restart: unless-stopped
 
@@ -150,3 +152,4 @@ volumes:
   models: {}
   runs: {}
   uploads: {}
+  exports: {}

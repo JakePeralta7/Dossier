@@ -19,8 +19,8 @@ on the internal Compose network. `migrate` runs before `api`; both workers also 
 `docker/train.Dockerfile` exposes `dev` and `runtime` stages; `runtime` is the default, so the
 profile-gated `train` service builds without a target override.
 
-Named volumes: `pgdata`, `valkeydata`, `datasets`, `models`, `runs`, `uploads`. Workers mount
-`datasets`, `models` and `uploads` read-write. Training additionally mounts `runs`. `uploads` is the
+Named volumes: `pgdata`, `valkeydata`, `datasets`, `models`, `runs`, `uploads`, `exports`. Workers mount
+`datasets`, `models`, `uploads` and `exports` read-write. Training additionally mounts `runs`. `uploads` is the
 API/worker staging area (`DOSSIER_UPLOAD_DIR=/data/uploads`); it is separate from masters so large
 multipart bodies never land on the image filesystem.
 
@@ -178,7 +178,7 @@ docker compose -f compose.yaml -f compose.dev.yaml exec -T postgres \
 docker compose -f compose.yaml -f compose.dev.yaml up -d
 ```
 
-The `datasets`, `models` and `runs` volumes are separate backups. Masters are large and are not
+The `datasets`, `models`, `runs` and `exports` volumes are separate backups. Masters are large and are not
 inside Postgres; snapshot or sync those volumes with the storage system that owns them.
 
 HNSW indexes are built after bulk loads when possible. `maintenance_work_mem` and
