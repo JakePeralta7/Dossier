@@ -1,0 +1,400 @@
+"""Analysis services, track/turn APIs and task wiring."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator, Sequence
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+import numpy as np
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from app.api.deps import get_uow
+from app.config import settings
+from app.core.ids import new_uuid7
+from app.core.protocols import FaceDetection, Frame, SpeakerTurnData
+from app.detect.registry import DIARIZERS, FACE_DETECTORS
+from app.embed.registry import VOICE_EMBEDDERS
+from app.main import app, lifespan
+from app.models.face_track import FaceTrack
+from app.models.speaker_turn import SpeakerTurn
+from app.models.voiceprint import Voiceprint
+from app.queue.registry import TASK_REGISTRY
+from app.queue.tasks import diarize_episode
+from app.repositories.track import FaceTrackRepository, SpeakerTurnRepository
+from app.repositories.unit_of_work import UnitOfWork
+from app.services.ingest import IngestService
+from app.services.paths import thumbnail_file
+from app.services.shows import ShowService
+from app.services.tracks import TrackService
+from tests.media_fixtures import make_bundle, require_ffmpeg
+
+
+class FakeFaceDetector:
+    """Two stable clusters plus one that never reaches the support floor."""
+
+    name = "fake-face"
+
+    def __init__(self, *_args: object, **_kwargs: object) -> None:
+        pass
+
+    async def detect(self, frames: Sequence[Frame]) -> list[FaceDetection]:
+        detections: list[FaceDetection] = []
+        for frame in frames:
+            height, width = np.asarray(frame.image).shape[:2]
+            detections.append(_detection(frame, width, height, cx=0.5, score=0.9))
+            if frame.index >= 3:
+                detections.append(_detection(frame, width, height, cx=0.2, score=0.8))
+            if frame.index == 0:
+                detections.append(_detection(frame, width, height, cx=0.15, score=0.8))
+        return detections
+
+
+def _detection(
+    frame: Frame, width: int, height: int, *, cx: float, score: float
+) -> FaceDetection:
+    box_w = 0.2 * width
+    box_h = 0.2 * height
+    return FaceDetection(
+        frame=frame,
+        x=cx * width - box_w / 2,
+        y=0.4 * height - box_h / 2,
+        w=box_w,
+        h=box_h,
+        score=score,
+    )
+
+
+class FakeVoiceEmbedder:
+    name = "fake-voice"
+    dimension = 192
+
+    def __init__(self, *_args: object, **_kwargs: object) -> None:
+        pass
+
+    async def embed(self, samples: Sequence[np.ndarray]) -> list[list[float]]:
+        vector = np.zeros(self.dimension, dtype=np.float32)
+        vector[0] = 1.0
+        return [vector.tolist() for _ in samples]
+
+
+class FakeDiarizer:
+    name = "fake-diarizer"
+
+    def __init__(self, *_args: object, **_kwargs: object) -> None:
+        pass
+
+    async def turns(
+        self, _audio: Path, *, speakers: int | None = None
+    ) -> list[SpeakerTurnData]:
+        return [
+            SpeakerTurnData(
+                cluster="S0", start_s=0.1, end_s=0.7, confidence=0.8
+            )
+        ]
+
+
+def _add_backend(registry, key: str, backend: type) -> None:  # type: ignore[no-untyped-def]
+    if key not in registry:
+        registry.add(key, backend)
+
+
+async def _make_episode(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    *,
+    angles: int = 1,
+    mics: int = 2,
+) -> tuple[Any, Path]:
+    datasets = tmp_path / "datasets"
+    bundle = make_bundle(datasets / "incoming" / "bundle", angles=angles, mics=mics)
+    show = await ShowService(uow).create(f"Analysis {new_uuid7().hex[:8]}")
+    episode = await IngestService(
+        uow, datasets_dir=datasets, upload_dir=tmp_path / "uploads"
+    ).create(show.id, "Analysis Episode", source_path=bundle)
+    return episode, datasets
+
+
+def test_analysis_tasks_are_registered_on_expected_queues() -> None:
+    assert TASK_REGISTRY.get("detect_faces").queue == "cpu"
+    for kind in ("diarize_episode", "embed_voices", "detect_asd", "embed_faces"):
+        assert TASK_REGISTRY.get(kind).queue == "gpu:0"
+
+
+async def test_detect_faces_clusters_replaces_rows_and_writes_thumbnails(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=2)
+    source = next(item for item in episode.sources if item.kind == "angle")
+    old = await uow.repo(FaceTrackRepository).add(
+        FaceTrack(
+            episode_id=episode.id,
+            source_id=source.id,
+            start_s=0.0,
+            end_s=0.0,
+            cx=0.5,
+            cy=0.5,
+            w=0.2,
+            h=0.2,
+            cluster="old",
+            quality=1.0,
+        )
+    )
+
+    async def fake_sample(
+        _path: Path,
+        *,
+        source_id: UUID | None = None,
+        **_kwargs: object,
+    ) -> list[Frame]:
+        return [
+            Frame(
+                image=np.zeros((120, 160, 3), dtype=np.uint8),
+                timestamp_s=index * 0.2,
+                source_id=source_id,
+                index=index,
+            )
+            for index in range(5)
+        ]
+
+    monkeypatch.setattr("app.services.tracks.sample_frames_async", fake_sample)
+    monkeypatch.setattr(settings, "face_backend", "fake-face")
+    with FACE_DETECTORS.thawed():
+        _add_backend(FACE_DETECTORS, "fake-face", FakeFaceDetector)
+        tracks = await TrackService(uow, datasets_dir=datasets).detect_faces(
+            episode.id
+        )
+
+    assert len(tracks) == 2
+    assert {track.cluster for track in tracks} == {f"{source.key}:c1", f"{source.key}:c2"}
+    assert all(track.id != old.id for track in tracks)
+    assert all(0.0 <= track.cx <= 1.0 and 0.0 <= track.w <= 1.0 for track in tracks)
+    stored = await uow.repo(FaceTrackRepository).list_for_episode(episode.id)
+    assert {track.id for track in stored} == {track.id for track in tracks}
+
+    episode_root = (datasets / source.path).parent.parent
+    for track in tracks:
+        thumb = thumbnail_file(episode_root, track.id)
+        assert thumb.is_file()
+        assert thumb.stat().st_size > 0
+
+
+async def test_energy_vad_diarization_makes_one_turn_per_mic(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=2)
+    mic_keys = sorted(
+        source.key for source in episode.sources if source.kind == "mic"
+    )
+    await uow.repo(SpeakerTurnRepository).add(
+        SpeakerTurn(
+            episode_id=episode.id,
+            cluster="stale",
+            start_s=0.0,
+            end_s=0.1,
+            origin="model",
+            confidence=1.0,
+        )
+    )
+
+    turns = await TrackService(uow, datasets_dir=datasets).diarize(episode.id)
+
+    assert {turn.cluster for turn in turns} == {f"mic:{key}" for key in mic_keys}
+    assert all(turn.origin == "model" for turn in turns)
+    assert all(0.0 <= turn.start_s <= turn.end_s <= 1.1 for turn in turns)
+    stored = await uow.repo(SpeakerTurnRepository).list_for_episode(episode.id)
+    assert {turn.cluster for turn in stored} == {f"mic:{key}" for key in mic_keys}
+
+
+async def test_diarizer_backend_is_used_with_a_single_mic(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=1)
+
+    monkeypatch.setattr(settings, "diarizer_backend", "fake-diarizer")
+    with DIARIZERS.thawed():
+        _add_backend(DIARIZERS, "fake-diarizer", FakeDiarizer)
+        turns = await TrackService(uow, datasets_dir=datasets).diarize(episode.id)
+
+    assert [turn.cluster for turn in turns] == ["S0"]
+    assert turns[0].confidence == pytest.approx(0.8)
+    assert turns[0].origin == "model"
+
+
+async def test_embed_voices_writes_normalised_analysis_file(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=2)
+    service = TrackService(uow, datasets_dir=datasets)
+    await service.diarize(episode.id)
+
+    monkeypatch.setattr(settings, "voice_backend", "fake-voice")
+    with VOICE_EMBEDDERS.thawed():
+        _add_backend(VOICE_EMBEDDERS, "fake-voice", FakeVoiceEmbedder)
+        entries = await service.embed_voices(episode.id)
+
+    assert len(entries) == 2
+    assert {entry["cluster"] for entry in entries} == {"mic:mic0", "mic:mic1"}
+    for entry in entries:
+        assert entry["model"] == "fake-voice"
+        assert entry["dim"] == 192
+        assert np.linalg.norm(entry["vector"]) == pytest.approx(1.0, abs=1e-5)
+
+    source = next(item for item in episode.sources if item.kind == "mic")
+    episode_root = (datasets / source.path).parent.parent
+    payload = json.loads(
+        (episode_root / "analysis" / "voiceprints.json").read_text(encoding="utf-8")
+    )
+    assert payload == entries
+    assert await uow.repository(Voiceprint).count() == 0
+
+
+async def test_gpu_task_takes_and_releases_the_device_lock(
+    uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import asynccontextmanager
+
+    class FakeLockClient:
+        def __init__(self) -> None:
+            self.values: dict[str, bytes] = {}
+
+        async def set(
+            self, name: str, value: str, *, nx: bool = False, px: int | None = None
+        ) -> bool | None:
+            if nx and name in self.values:
+                return None
+            self.values[name] = value.encode()
+            return True
+
+        async def get(self, name: str) -> bytes | None:
+            return self.values.get(name)
+
+        async def pexpire(self, name: str, time: int) -> bool:
+            return name in self.values
+
+        async def delete(self, *names: str) -> int:
+            removed = 0
+            for name in names:
+                if self.values.pop(name, None) is not None:
+                    removed += 1
+            return removed
+
+    class FakeTracks:
+        def __init__(self, _uow: object) -> None:
+            pass
+
+        async def diarize(self, _episode_id: UUID, progress=None):  # noqa: ANN001
+            return []
+
+    @asynccontextmanager
+    async def fake_open_uow() -> AsyncIterator[UnitOfWork]:
+        yield uow
+
+    async def no_progress(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr("app.queue.tasks.open_uow", fake_open_uow)
+    monkeypatch.setattr("app.queue.tasks.TrackService", FakeTracks)
+    monkeypatch.setattr("app.queue.tasks.report_progress", no_progress)
+
+    client = FakeLockClient()
+    ctx = {"redis": client, "job_id": str(new_uuid7())}
+    await diarize_episode(ctx, str(new_uuid7()))
+
+    assert "lock:gpu:0" not in client.values
+
+
+@pytest.fixture
+async def client(uow: UnitOfWork) -> AsyncIterator[AsyncClient]:
+    async def override_uow() -> AsyncIterator[UnitOfWork]:
+        yield uow
+
+    app.dependency_overrides[get_uow] = override_uow
+    transport = ASGITransport(app=app)
+    try:
+        async with AsyncClient(transport=transport, base_url="http://test") as test_client:
+            yield test_client
+    finally:
+        app.dependency_overrides.clear()
+
+
+async def test_tracks_and_turns_api_and_thumbnail(
+    client: AsyncClient,
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=2)
+    monkeypatch.setattr(settings, "datasets_dir", datasets)
+    source = next(item for item in episode.sources if item.kind == "angle")
+    track = await uow.repo(FaceTrackRepository).add(
+        FaceTrack(
+            episode_id=episode.id,
+            source_id=source.id,
+            start_s=0.2,
+            end_s=0.8,
+            cx=0.4,
+            cy=0.3,
+            w=0.2,
+            h=0.2,
+            cluster=f"{source.key}:c1",
+            quality=0.9,
+        )
+    )
+    await uow.repo(SpeakerTurnRepository).add(
+        SpeakerTurn(
+            episode_id=episode.id,
+            cluster="mic:mic0",
+            start_s=0.1,
+            end_s=0.9,
+            origin="model",
+            confidence=1.0,
+        )
+    )
+
+    tracks = await client.get(f"/api/episodes/{episode.id}/tracks")
+    assert tracks.status_code == 200
+    body = tracks.json()
+    assert body["total"] == 1
+    assert body["items"][0]["cluster"] == f"{source.key}:c1"
+    assert body["items"][0]["cx"] == pytest.approx(0.4)
+
+    turns = await client.get(f"/api/episodes/{episode.id}/turns")
+    assert turns.status_code == 200
+    assert turns.json()["items"][0]["cluster"] == "mic:mic0"
+
+    missing = await client.get(f"/api/face-tracks/{track.id}/thumb")
+    assert missing.status_code == 404
+
+    episode_root = (datasets / source.path).parent.parent
+    thumb = thumbnail_file(episode_root, track.id)
+    thumb.parent.mkdir(parents=True, exist_ok=True)
+    thumb.write_bytes(b"\xff\xd8\xff\xd9")
+    served = await client.get(f"/api/face-tracks/{track.id}/thumb")
+    assert served.status_code == 200
+    assert served.headers["content-type"] == "image/jpeg"
+    assert served.content == b"\xff\xd8\xff\xd9"
+
+
+async def test_unknown_backend_fails_prod_startup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "env", "prod")
+    monkeypatch.setattr(settings, "face_backend", "typo")
+
+    with pytest.raises(RuntimeError, match="backend check failed"):
+        async with lifespan(app):
+            pass

@@ -18,13 +18,11 @@ from app import models as _models  # noqa: F401  (populate MODEL_REGISTRY)
 from app import repositories as _repositories  # noqa: F401  (populate REPOSITORY_REGISTRY)
 from app.api import api_router
 from app.api.errors import install_error_handlers
+from app.checks import freeze_registries, validate_backends
 from app.checks import run as run_checks
 from app.config import settings
 from app.db.session import engine
-from app.models.registry import MODEL_REGISTRY
 from app.queue import tasks as _tasks  # noqa: F401  (populate TASK_REGISTRY)
-from app.queue.registry import TASK_REGISTRY
-from app.repositories.registry import REPOSITORY_REGISTRY
 
 logger = logging.getLogger("dossier.api")
 
@@ -53,13 +51,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from arq.connections import RedisSettings
 
     logger.info("dossier %s starting (env=%s)", __version__, settings.env)
-    MODEL_REGISTRY.freeze()
-    REPOSITORY_REGISTRY.freeze()
-    TASK_REGISTRY.freeze()
+    if settings.env == "dev" and run_checks() != 0:
+        raise RuntimeError("startup checks failed")
+    if settings.env != "dev":
+        # Prod trusts the migrate service for schema, but a typo in a backend
+        # name is still a startup failure, not a first-request surprise.
+        backend_errors = validate_backends()
+        if backend_errors:
+            raise RuntimeError(
+                "backend check failed: " + "; ".join(backend_errors)
+            )
+    # Every env freezes dispatch after validation, including the detection and
+    # embedding registries that M3c resolves from tasks.
+    freeze_registries()
     pool = None
     try:
-        if settings.env == "dev" and run_checks() != 0:
-            raise RuntimeError("startup checks failed")
         pool = await create_pool(
             RedisSettings.from_dsn(settings.valkey_url),
             default_queue_name=settings.queue_name,

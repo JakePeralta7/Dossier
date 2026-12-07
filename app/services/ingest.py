@@ -39,7 +39,6 @@ from app.media.bundle import (
     KIND_ANGLE,
     KIND_MIC,
     KIND_MIXED,
-    SPEC_NAME,
     Bundle,
     BundleError,
     BundlePathError,
@@ -51,7 +50,6 @@ from app.media.storage import (
     UploadItem,
     ensure_episode_dir,
     relative_to,
-    resolve_under,
     sha256_file,
     sha256_file_async,
     slugify,
@@ -65,6 +63,7 @@ from app.models.source import Source
 from app.repositories.episode import EpisodeRepository, SourceRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
+from app.services.paths import find_episode_root
 
 logger = logging.getLogger("dossier.ingest")
 
@@ -394,18 +393,7 @@ class IngestService(BaseService):
         return episode
 
     def _episode_root(self, sources: Sequence[Source]) -> Path | None:
-        base = self._datasets_dir.resolve()
-        for source in sources:
-            try:
-                path = resolve_under(base, source.path)
-            except ValueError:
-                continue
-            for parent in (path.parent, *path.parents):
-                if not parent.is_relative_to(base):
-                    break
-                if (parent / SPEC_NAME).is_file():
-                    return parent
-        return None
+        return find_episode_root(self._datasets_dir, sources)
 
     @staticmethod
     def _source_row(

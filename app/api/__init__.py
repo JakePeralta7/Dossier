@@ -7,6 +7,7 @@ from app.api.health import router as health_router
 from app.api.jobs import router as jobs_router
 from app.api.people import router as people_router
 from app.api.shows import router as shows_router
+from app.api.tracks import router as tracks_router
 from app.api.websocket import router as websocket_router
 
 api_router = APIRouter()
@@ -15,6 +16,7 @@ api_router.include_router(shows_router)
 api_router.include_router(episodes_router)
 api_router.include_router(people_router)
 api_router.include_router(jobs_router)
+api_router.include_router(tracks_router)
 api_router.include_router(websocket_router)
 
 __all__ = [
@@ -24,5 +26,6 @@ __all__ = [
     "jobs_router",
     "people_router",
     "shows_router",
+    "tracks_router",
     "websocket_router",
 ]

@@ -1,11 +1,14 @@
 import type {
   Episode,
   EpisodeDetail,
+  FaceTrack,
   Health,
+  Job,
   Page,
   Ready,
   Show,
   ShowDetail,
+  SpeakerTurn,
 } from './types';
 
 export class ApiError extends Error {
@@ -72,6 +75,21 @@ export interface UploadEpisodeInput {
   paths: string[];
 }
 
+export interface ListJobsParams {
+  episodeId?: string;
+  status?: Job['status'];
+  kind?: string;
+  limit?: number;
+  offset?: number;
+}
+
+/** Job kinds that the episode timeline can enqueue from the UI. */
+export type AnalysisJobKind =
+  | 'detect_faces'
+  | 'diarize_episode'
+  | 'embed_voices'
+  | 'detect_asd';
+
 export const api = {
   health: () => request<Health>('/health'),
   ready: () => request<Ready>('/ready'),
@@ -109,4 +127,40 @@ export const api = {
 
   mediaUrl: (episodeId: string, sourceId: string) =>
     `/api/episodes/${episodeId}/media/${sourceId}`,
+
+  listTracks: (episodeId: string, limit = 500, offset = 0) =>
+    request<Page<FaceTrack>>(
+      `/api/episodes/${episodeId}/tracks?limit=${limit}&offset=${offset}`,
+    ),
+  listTurns: (episodeId: string, limit = 500, offset = 0) =>
+    request<Page<SpeakerTurn>>(
+      `/api/episodes/${episodeId}/turns?limit=${limit}&offset=${offset}`,
+    ),
+  faceThumbUrl: (trackId: string) => `/api/face-tracks/${trackId}/thumb`,
+
+  listJobs: ({
+    episodeId,
+    status,
+    kind,
+    limit = 100,
+    offset = 0,
+  }: ListJobsParams = {}) => {
+    const query = new URLSearchParams();
+    if (episodeId) query.set('episode_id', episodeId);
+    if (status) query.set('status', status);
+    if (kind) query.set('kind', kind);
+    query.set('limit', String(limit));
+    query.set('offset', String(offset));
+    return request<Page<Job>>(`/api/jobs?${query.toString()}`);
+  },
+  enqueueJob: (
+    kind: AnalysisJobKind,
+    episodeId: string,
+    params: Record<string, unknown> = {},
+  ) =>
+    jsonRequest<Job>('/api/jobs', 'POST', {
+      kind,
+      episode_id: episodeId,
+      params,
+    }),
 };

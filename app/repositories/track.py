@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import text
+from sqlalchemy import delete, text
 
 from app.models.face_track import FaceTrack
 from app.models.person_match import PersonMatch
@@ -29,6 +29,20 @@ class FaceTrackRepository(BaseRepository[FaceTrack]):
             .order_by(*self._order_by())
         )
         return list((await self._session.scalars(stmt)).all())
+
+    async def delete_for_sources(
+        self, episode_id: UUID, source_ids: Sequence[UUID]
+    ) -> None:
+        """Drop the previous tracks for the sources a detection run covers."""
+
+        if not source_ids:
+            return
+        await self._session.execute(
+            delete(FaceTrack).where(
+                FaceTrack.episode_id == episode_id,
+                FaceTrack.source_id.in_(list(source_ids)),
+            )
+        )
 
     async def nearest(
         self, episode_id: UUID, query: Sequence[float], *, limit: int = 40
@@ -65,6 +79,11 @@ class SpeakerTurnRepository(BaseRepository[SpeakerTurn]):
             .order_by(*self._order_by())
         )
         return list((await self._session.scalars(stmt)).all())
+
+    async def delete_for_episode(self, episode_id: UUID) -> None:
+        await self._session.execute(
+            delete(SpeakerTurn).where(SpeakerTurn.episode_id == episode_id)
+        )
 
 
 @register_repository(PersonMatch)

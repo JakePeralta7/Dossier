@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Film, Scissors, Users } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Film, Scissors } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import {
   Breadcrumbs,
@@ -19,8 +19,17 @@ import {
   type BadgeVariant,
 } from '@ui';
 import { api } from '../api/client';
-import type { EpisodeDetail, Source } from '../api/types';
+import type {
+  EpisodeDetail,
+  FaceTrack,
+  Source,
+  SpeakerTurn,
+} from '../api/types';
 import { formatDuration, isVideoSource, sourceDetail } from '../api/format';
+import { AnalysisPanel } from '../features/timeline/AnalysisPanel';
+import { FaceGallery } from '../features/timeline/FaceGallery';
+import { Timeline } from '../features/timeline/Timeline';
+import { useEpisodeJobs } from '../features/timeline/useEpisodeJobs';
 
 const EPISODE_TONES: Record<string, BadgeVariant> = {
   pending: 'neutral',
@@ -35,6 +44,13 @@ export function EpisodePage() {
   const [selectedId, setSelectedId] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
+  const [tracks, setTracks] = useState<FaceTrack[]>([]);
+  const [turns, setTurns] = useState<SpeakerTurn[]>([]);
+  const [analysisError, setAnalysisError] = useState<unknown>(null);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const mediaRef = useRef<HTMLMediaElement | null>(null);
+  const { jobs, enqueue } = useEpisodeJobs(id);
 
   const [open, setOpen] = useState(false);
   const [serverPath, setServerPath] = useState('');
@@ -48,6 +64,7 @@ export function EpisodePage() {
     try {
       const detail = await api.getEpisode(id);
       setEpisode(detail);
+      setDuration(detail.duration_s ?? 0);
       setSelectedId((current) => {
         if (detail.sources.some((source) => source.id === current)) return current;
         return (detail.sources.find((source) => source.kind === 'angle') ?? detail.sources[0])?.id ?? '';
@@ -59,12 +76,48 @@ export function EpisodePage() {
     }
   };
 
+  const loadAnalysis = async () => {
+    if (!id) return;
+    try {
+      const [trackPage, turnPage] = await Promise.all([
+        api.listTracks(id),
+        api.listTurns(id),
+      ]);
+      setTracks(trackPage.items);
+      setTurns(turnPage.items);
+      setAnalysisError(null);
+    } catch (err) {
+      setAnalysisError(err);
+    }
+  };
+
   useEffect(() => {
     void load();
+    void loadAnalysis();
   }, [id]);
+
+  const completedJobs = jobs
+    .filter((job) => job.status === 'succeeded')
+    .map((job) => job.id)
+    .join(',');
+  useEffect(() => {
+    if (completedJobs) void loadAnalysis();
+  }, [completedJobs]);
+
+  useEffect(() => {
+    setCurrentTime(0);
+  }, [selectedId]);
 
   const selected = episode?.sources.find((source) => source.id === selectedId) ?? null;
   const canReingest = episode?.status === 'pending' || episode?.status === 'failed';
+
+  const seek = (seconds: number) => {
+    const media = mediaRef.current;
+    if (media) {
+      media.currentTime = Math.max(0, seconds);
+    }
+    setCurrentTime(Math.max(0, seconds));
+  };
 
   const reingest = async () => {
     setSaving(true);
@@ -134,19 +187,35 @@ export function EpisodePage() {
                     {isVideoSource(selected) ? (
                       <video
                         key={selected.id}
+                        ref={(node) => {
+                          mediaRef.current = node;
+                        }}
                         className="aspect-video w-full rounded-lg bg-overlay-scrim"
                         controls
                         preload="metadata"
                         src={api.mediaUrl(episode.id, selected.id)}
+                        onLoadedMetadata={(event) => {
+                          const value = event.currentTarget.duration;
+                          setDuration(Number.isFinite(value) && value > 0 ? value : episode.duration_s ?? 0);
+                        }}
+                        onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
                       />
                     ) : (
                       <div className="rounded-lg border border-border bg-bg-inset p-6">
                         <audio
                           key={selected.id}
+                          ref={(node) => {
+                            mediaRef.current = node;
+                          }}
                           className="w-full"
                           controls
                           preload="metadata"
                           src={api.mediaUrl(episode.id, selected.id)}
+                          onLoadedMetadata={(event) => {
+                            const value = event.currentTarget.duration;
+                            setDuration(Number.isFinite(value) && value > 0 ? value : episode.duration_s ?? 0);
+                          }}
+                          onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
                         />
                       </div>
                     )}
@@ -189,19 +258,29 @@ export function EpisodePage() {
             </Card>
           </div>
 
-          <div className="mt-4 grid gap-4 lg:grid-cols-2">
-            <Card variant="bordered" padding="none">
-              <CardHeader title="Speaker turns" description="Diarized clusters, before human mapping." />
-              <CardBody>
-                <EmptyState title="No turns" description="Diarization arrives in M3." icon={<Users size={24} />} />
-              </CardBody>
-            </Card>
-            <Card variant="bordered" padding="none">
-              <CardHeader title="Face tracks" description="Detections per camera angle." />
-              <CardBody>
-                <EmptyState title="No tracks" description="Face detection arrives in M3." icon={<Users size={24} />} />
-              </CardBody>
-            </Card>
+          <div className="mt-4 space-y-4">
+            <AnalysisPanel jobs={jobs} onEnqueue={(kind) => enqueue(kind)} />
+            <Timeline
+              duration={duration}
+              currentTime={currentTime}
+              tracks={tracks}
+              turns={turns}
+              sources={episode.sources}
+              selectedSourceId={selectedId}
+              onSeek={seek}
+            />
+            <FaceGallery
+              tracks={tracks}
+              sources={episode.sources}
+              selectedSourceId={selectedId}
+              onSelect={(track) => seek((track.start_s + track.end_s) / 2)}
+            />
+            {analysisError ? (
+              <p role="alert" className="text-sm text-danger-700">
+                Could not load tracks and turns. The analysis routes are available; retry
+                after the queue finishes.
+              </p>
+            ) : null}
           </div>
         </>
       ) : null}

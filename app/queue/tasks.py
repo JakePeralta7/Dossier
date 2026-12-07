@@ -9,6 +9,7 @@ function list from :data:`~app.queue.registry.TASK_REGISTRY`.
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -16,9 +17,11 @@ from uuid import UUID
 from app.config import settings
 from app.media.probe import ProbeResult, probe_async
 from app.media.storage import resolve_under
+from app.queue.locks import gpu_lock
 from app.queue.registry import register_task
 from app.services.ingest import IngestService
 from app.services.jobs import JobService
+from app.services.tracks import TrackService
 from app.services.uow import open_uow
 
 logger = logging.getLogger("dossier.tasks")
@@ -42,6 +45,15 @@ async def report_progress(
             await JobService(uow).progress(UUID(str(job_id)), progress, message)
     except Exception:  # noqa: BLE001 - progress is diagnostic, not the result
         logger.warning("could not record progress for job %s", job_id, exc_info=True)
+
+
+def _reporter(
+    ctx: dict[str, Any],
+) -> Callable[[float, str], Awaitable[None]]:
+    async def report(value: float, message: str = "") -> None:
+        await report_progress(ctx, value, message)
+
+    return report
 
 
 @register_task("noop", queue="cpu", timeout_s=60, max_tries=1)
@@ -90,6 +102,87 @@ async def ingest_episode(
         }
 
 
+@register_task("detect_faces", queue="cpu", timeout_s=3600, max_tries=1)
+async def detect_faces(
+    ctx: dict[str, Any],
+    episode_id: str,
+    source_id: str | None = None,
+) -> dict[str, object]:
+    """Sample the angles, cluster faces and write thumbnails (CPU only)."""
+
+    await report_progress(ctx, 0.01, "face detection started")
+    async with open_uow() as uow:
+        tracks = await TrackService(uow).detect_faces(
+            UUID(str(episode_id)),
+            source_id=None if source_id is None else UUID(str(source_id)),
+            progress=_reporter(ctx),
+        )
+        return {
+            "episode_id": str(episode_id),
+            "track_count": len(tracks),
+        }
+
+
+@register_task("diarize_episode", queue="gpu:0", timeout_s=3600, max_tries=1)
+async def diarize_episode(
+    ctx: dict[str, Any], episode_id: str
+) -> dict[str, object]:
+    async with gpu_lock(ctx, "0"):
+        await report_progress(ctx, 0.01, "diarization started")
+        async with open_uow() as uow:
+            turns = await TrackService(uow).diarize(
+                UUID(str(episode_id)), progress=_reporter(ctx)
+            )
+            return {
+                "episode_id": str(episode_id),
+                "turn_count": len(turns),
+            }
+
+
+@register_task("embed_voices", queue="gpu:0", timeout_s=3600, max_tries=1)
+async def embed_voices(
+    ctx: dict[str, Any], episode_id: str
+) -> dict[str, object]:
+    async with gpu_lock(ctx, "0"):
+        await report_progress(ctx, 0.01, "voice embedding started")
+        async with open_uow() as uow:
+            entries = await TrackService(uow).embed_voices(
+                UUID(str(episode_id)), progress=_reporter(ctx)
+            )
+            return {
+                "episode_id": str(episode_id),
+                "cluster_count": len(entries),
+            }
+
+
+@register_task("detect_asd", queue="gpu:0", timeout_s=3600, max_tries=1)
+async def detect_asd(ctx: dict[str, Any], episode_id: str) -> dict[str, object]:
+    async with gpu_lock(ctx, "0"):
+        await report_progress(ctx, 0.01, "active-speaker scoring started")
+        async with open_uow() as uow:
+            scores = await TrackService(uow).detect_asd(
+                UUID(str(episode_id)), progress=_reporter(ctx)
+            )
+            return {
+                "episode_id": str(episode_id),
+                "scored_count": len(scores),
+            }
+
+
+@register_task("embed_faces", queue="gpu:0", timeout_s=3600, max_tries=1)
+async def embed_faces(ctx: dict[str, Any], episode_id: str) -> dict[str, object]:
+    async with gpu_lock(ctx, "0"):
+        await report_progress(ctx, 0.01, "face embedding started")
+        async with open_uow() as uow:
+            updated = await TrackService(uow).embed_faces(
+                UUID(str(episode_id)), progress=_reporter(ctx)
+            )
+            return {
+                "episode_id": str(episode_id),
+                "embedded_count": len(updated),
+            }
+
+
 def _probe_payload(path: str, result: ProbeResult) -> dict[str, object]:
     video = result.video
     audio = result.audio
@@ -121,4 +214,14 @@ def _probe_payload(path: str, result: ProbeResult) -> dict[str, object]:
     }
 
 
-__all__ = ["ingest_episode", "noop", "probe_source", "report_progress"]
+__all__ = [
+    "detect_asd",
+    "detect_faces",
+    "diarize_episode",
+    "embed_faces",
+    "embed_voices",
+    "ingest_episode",
+    "noop",
+    "probe_source",
+    "report_progress",
+]

@@ -20,6 +20,9 @@ export type Episode = Schemas['EpisodeOut'];
 export type EpisodeDetail = Schemas['EpisodeDetailOut'];
 export type EpisodeStatus = Schemas['EpisodeStatus'];
 export type Source = Schemas['SourceOut'];
+export type FaceTrack = Schemas['FaceTrackOut'];
+export type SpeakerTurn = Schemas['SpeakerTurnOut'];
+export type Job = Schemas['JobOut'];
 
 export interface Page<T> {
   items: T[];

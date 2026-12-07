@@ -21,6 +21,7 @@ from app.services.jobs import JobService
 from app.services.media import MediaService
 from app.services.people import PersonService
 from app.services.shows import ShowService
+from app.services.tracks import TrackService
 
 
 def get_settings() -> Settings:
@@ -66,6 +67,10 @@ def get_job_service(uow: UoWDep) -> JobService:
     return JobService(uow)
 
 
+def get_track_service(uow: UoWDep) -> TrackService:
+    return TrackService(uow)
+
+
 async def get_job_queue(request: Request) -> JobQueue:
     """The arq pool created in the application lifespan.
 
@@ -85,3 +90,4 @@ PersonServiceDep = Annotated[PersonService, Depends(get_person_service)]
 MediaServiceDep = Annotated[MediaService, Depends(get_media_service)]
 JobServiceDep = Annotated[JobService, Depends(get_job_service)]
 JobQueueDep = Annotated[JobQueue, Depends(get_job_queue)]
+TrackServiceDep = Annotated[TrackService, Depends(get_track_service)]
