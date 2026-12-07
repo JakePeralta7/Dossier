@@ -1,9 +1,10 @@
 """arq worker settings.
 
-This is a deliberately small M0/M1 stub: there are no registered tasks yet, so
-``functions`` is empty and startup/shutdown do not touch the database. M3
-registers tasks through :func:`app.queue.registry.register_task` and replaces the
-lifespan hooks with engine/backend wiring.
+This is a deliberately small M0/M1 stub: startup/shutdown do not touch the
+database, and until M3 registers the first real task the worker gets a no-op
+function because arq refuses to start with an empty function list. M3 registers
+tasks through :func:`app.queue.registry.register_task` and replaces the lifespan
+hooks with engine/backend wiring.
 
 Importing this module never connects to Postgres or Valkey.
 """
@@ -20,8 +21,12 @@ from app.config import settings
 from app.queue.registry import TASK_REGISTRY
 
 
+async def _noop(ctx: dict[str, object]) -> None:
+    """Placeholder task so arq can start before M3 registers real tasks."""
+
+
 def _functions() -> list[Function]:
-    return [
+    functions = [
         func(
             cast(WorkerCoroutine, spec.func),
             name=kind,
@@ -31,6 +36,9 @@ def _functions() -> list[Function]:
         )
         for kind, spec in TASK_REGISTRY.items()
     ]
+    if not functions:
+        functions.append(func(_noop, name="noop"))
+    return functions
 
 
 async def on_startup(ctx: dict[str, object]) -> None:
