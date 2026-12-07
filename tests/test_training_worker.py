@@ -31,6 +31,7 @@ def test_worker_settings_use_the_train_queue() -> None:
     assert train_worker.WorkerSettings.functions == [
         train_worker.eval_run,
         train_worker.train_asd,
+        train_worker.train_voice,
     ]
 
 

@@ -1,15 +1,17 @@
-"""Train-profile arq worker: evaluate a held-out episode and fine-tune ASD.
+"""Train-profile arq worker: evaluate a held-out episode and fine-tune models.
 
 This module lives in the separate ``training/`` environment. ``app/`` never
 imports it; it talks to Postgres through psycopg directly instead of the app's
 ORM. Importing it is torch-free and OpenCV-free: the eval task is pure numpy and
-the ASD task imports the trainer inside the task body.
+the ASD/voice tasks import their trainers inside the task body.
 
-The API creates the ``model`` row and the ``job`` row, then enqueues ``eval_run``
-or ``train_asd`` on the ``train`` queue. This worker marks the job running, does
-the work in a thread, writes ``model.path``/``model.metrics``, and finishes the
-job. ``train_asd`` fine-tunes on the dataset, exports a TorchScript artifact to
-the models directory, and records its held-out episode and F1/mAP.
+The API creates the ``model`` row and the ``job`` row, then enqueues ``eval_run``,
+``train_asd`` or ``train_voice`` on the ``train`` queue. This worker marks the
+job running, does the work in a thread, writes ``model.path``/``model.metrics``,
+and finishes the job. ``train_asd`` fine-tunes on the dataset and exports a
+TorchScript artifact; ``train_voice`` fine-tunes ERes2Net, exports ``voice.onnx``,
+calibrates ``match_floor``/``match_margin`` leave-one-episode-out, and records
+the identification metrics and thresholds on the model row.
 
 Run it with::
 
@@ -576,6 +578,181 @@ def train_asd_and_store(
     return metrics
 
 
+# --------------------------------------------------------------- voice training
+
+
+def _voice_train_params(params: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate the arq ``params`` for one voice fine-tune and calibration."""
+
+    holdout = _string_list(
+        params.get("holdout_episode", params.get("holdout_episodes")),
+        "holdout_episode",
+    )
+    fraction = _number(params.get("holdout_fraction", 0.0), "holdout_fraction")
+    if fraction > 1.0:
+        raise WorkerError("params.holdout_fraction must be at most 1")
+    run_name = params.get("run_name", "")
+    if not isinstance(run_name, str):
+        raise WorkerError("params.run_name must be a string")
+    device = params.get("device", "auto")
+    if not isinstance(device, str):
+        raise WorkerError("params.device must be a string")
+    filename = params.get("filename", "voice.onnx")
+    if not isinstance(filename, str) or not filename.endswith(".onnx"):
+        raise WorkerError("params.filename must end in .onnx")
+    weights = params.get("weights")
+    if weights is not None and (not isinstance(weights, str) or not weights):
+        raise WorkerError("params.weights must be a non-empty path")
+    aug_prob = _number(params.get("aug_prob", 0.0), "aug_prob")
+    if aug_prob > 1.0:
+        raise WorkerError("params.aug_prob must be at most 1")
+    precision_floor = _number(
+        params.get("precision_floor", 0.8), "precision_floor"
+    )
+    if precision_floor > 1.0:
+        raise WorkerError("params.precision_floor must be at most 1")
+    return {
+        "datasets_dir": params.get("datasets_dir"),
+        "runs_dir": params.get("runs_dir"),
+        "models_dir": params.get("models_dir"),
+        "holdout_episodes": holdout,
+        "holdout_fraction": fraction,
+        "epochs": _int(params.get("epochs", 7), "epochs"),
+        "batch_size": _int(params.get("batch_size", 16), "batch_size"),
+        "lr": _number(params.get("lr", 1e-4), "lr", positive=True),
+        "fbank_dim": _int(params.get("fbank_dim", 80), "fbank_dim"),
+        "embedding_size": _int(params.get("embedding_size", 192), "embedding_size"),
+        "m_channels": _int(params.get("m_channels", 32), "m_channels"),
+        "device": device,
+        "run_name": run_name,
+        "weights": None if weights is None else Path(weights),
+        "seed": _int(params.get("seed", 0), "seed", positive=False),
+        "num_workers": _int(params.get("num_workers", 0), "num_workers", positive=False),
+        "wav_len_s": _number(params.get("wav_len_s", 6.0), "wav_len_s", positive=True),
+        "aug_prob": aug_prob,
+        "filename": filename,
+        "windows": _int(params.get("windows", 300), "windows"),
+        "precision_floor": precision_floor,
+        "limit_utterances": _int(
+            params.get("limit_utterances", 0), "limit_utterances", positive=False
+        ),
+    }
+
+
+def train_voice_and_store(
+    model_id: UUID, params: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Fine-tune, export ``voice.onnx``, calibrate thresholds and update the row."""
+
+    from .voice.calibrate import AsdConfig, FramingConfig, calibrate, write_outputs
+    from .voice.config import VoiceExportConfig, VoiceTrainConfig
+    from .voice.dataset import VoiceDataError
+    from .voice.export import ExportError, export_checkpoint
+    from .voice.train import VoiceTrainError, run_training
+
+    with _connect() as conn:
+        row = _model_row(conn, model_id)
+    if row["kind"] != "voice":
+        raise WorkerError(
+            f"model {model_id} has kind {row['kind']!r}; train_voice needs kind 'voice'"
+        )
+
+    clean = _voice_train_params(params)
+    datasets = _resolve_dir(
+        clean["datasets_dir"], "datasets_dir", datasets_root(), datasets_root()
+    )
+    runs = _resolve_dir(clean["runs_dir"], "runs_dir", runs_root(), runs_root())
+    models = _resolve_dir(
+        clean["models_dir"], "models_dir", models_root(), models_root()
+    )
+    if not datasets.is_dir():
+        raise WorkerError(f"dataset root does not exist: {datasets}")
+    if clean["weights"] is not None and not clean["weights"].exists():
+        raise WorkerError(f"pretrained weights are missing: {clean['weights']}")
+
+    config = VoiceTrainConfig(
+        datasets_dir=datasets,
+        runs_dir=runs,
+        models_dir=models,
+        holdout_episodes=tuple(clean["holdout_episodes"]),
+        holdout_fraction=clean["holdout_fraction"],
+        epochs=clean["epochs"],
+        batch_size=clean["batch_size"],
+        lr=clean["lr"],
+        fbank_dim=clean["fbank_dim"],
+        embedding_size=clean["embedding_size"],
+        m_channels=clean["m_channels"],
+        device=clean["device"],
+        run_name=clean["run_name"],
+        weights=clean["weights"],
+        seed=clean["seed"],
+        num_workers=clean["num_workers"],
+        wav_len_s=clean["wav_len_s"],
+        aug_prob=clean["aug_prob"],
+        filename=clean["filename"],
+        windows=clean["windows"],
+        precision_floor=clean["precision_floor"],
+        limit_utterances=clean["limit_utterances"],
+    )
+    try:
+        result = run_training(config)
+    except (VoiceTrainError, VoiceDataError, OSError) as exc:
+        raise WorkerError(str(exc)) from exc
+
+    try:
+        calibration = calibrate(
+            result.samples, precision_floor=clean["precision_floor"]
+        )
+        thresholds, calibration_path = write_outputs(
+            models,
+            calibration,
+            framing=FramingConfig(),
+            asd=AsdConfig(),
+        )
+    except (ValueError, OSError) as exc:
+        raise WorkerError(f"threshold calibration failed: {exc}") from exc
+
+    try:
+        export = export_checkpoint(
+            VoiceExportConfig(
+                checkpoint=result.checkpoint,
+                models_dir=models,
+                filename=clean["filename"],
+                embedding_size=clean["embedding_size"],
+                fbank_dim=clean["fbank_dim"],
+                m_channels=clean["m_channels"],
+                windows=clean["windows"],
+            )
+        )
+    except (ExportError, VoiceTrainError, OSError) as exc:
+        raise WorkerError(f"voice ONNX export failed: {exc}") from exc
+    metrics = dict(result.metrics)
+    metrics.update(
+        {
+            "identification": dict(calibration.identification),
+            "thresholds": calibration.thresholds(),
+            "precision_floor_met": calibration.precision_floor_met,
+            "worst_failure": calibration.worst_failure,
+            "calibration": str(calibration_path),
+            "thresholds_path": str(thresholds),
+            "onnx": str(export.onnx),
+            "onnx_metadata": dict(export.metadata),
+            "calibration_clusters": calibration.n,
+        }
+    )
+    if export.warnings:
+        metrics["warnings"] = list(export.warnings)
+    with _connect() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            "UPDATE model SET path = %s, dim = %s, normalized = true, metrics = %s "
+            "WHERE id = %s",
+            (str(export.onnx), int(clean["embedding_size"]), Jsonb(metrics), model_id),
+        )
+        if cursor.rowcount == 0:
+            raise WorkerError(f"model {model_id} disappeared during training")
+    return metrics
+
+
 # -------------------------------------------------------------------- arq task
 
 
@@ -664,10 +841,55 @@ async def train_asd(
         raise
 
 
+async def train_voice(
+    ctx: dict[str, Any],
+    model_id: str,
+    episode_id: str | None = None,
+    params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Fine-tune ERes2Net, export and calibrate, then store path and metrics.
+
+    ``episode_id`` is part of the shared run-task signature; voice training is
+    dataset-wide, so episodes are selected by the holdout parameters.
+    """
+
+    del episode_id
+    job_id = _uuid_or_none(ctx.get("job_id"))
+    run_params = dict(params or {})
+    try:
+        if job_id is not None:
+            await asyncio.to_thread(
+                set_job_status, job_id, "running", "fine-tuning voice embeddings"
+            )
+        metrics = await asyncio.to_thread(
+            train_voice_and_store, UUID(str(model_id)), run_params
+        )
+        if job_id is not None:
+            await asyncio.to_thread(
+                set_job_status,
+                job_id,
+                "succeeded",
+                "voice fine-tune, export and calibration stored",
+            )
+        return metrics
+    except Exception as exc:
+        if job_id is not None:
+            try:
+                await asyncio.to_thread(
+                    set_job_status,
+                    job_id,
+                    "failed",
+                    f"{type(exc).__name__}: {exc}",
+                )
+            except Exception:  # noqa: BLE001 - keep the task's real failure
+                logger.exception("could not mark train_voice job %s failed", job_id)
+        raise
+
+
 class WorkerSettings:
     """arq settings for the ``train`` queue."""
 
-    functions = [eval_run, train_asd]
+    functions = [eval_run, train_asd, train_voice]
     queue_name = DEFAULT_QUEUE_NAME
     redis_settings = RedisSettings.from_dsn(
         os.environ.get("DOSSIER_VALKEY_URL", DEFAULT_VALKEY_URL)

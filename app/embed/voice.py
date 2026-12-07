@@ -1,8 +1,23 @@
-"""ERes2Net speaker embeddings through sherpa-onnx.
+"""ERes2Net speaker embeddings.
 
-The extractor is the same ONNX model Pensieve uses
-(``3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx``, 192-d).
-sherpa-onnx is imported lazily; blocking inference runs in a worker thread.
+Two registered backends share the 192-d ERes2Net contract:
+
+``eres2net``
+    sherpa-onnx's speaker-embedding extractor, the same model Pensieve uses
+    (``3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx``). sherpa
+    owns the waveform front end.
+
+``eres2net-onnx``
+    Dossier's own fine-tuned ``voice.onnx`` export from M7. The 3D-Speaker
+    exporter writes a feature-input graph ``(batch, frames, 80) -> 192``, which
+    sherpa-onnx does not read; this backend computes the Kaldi-compatible fbank
+    front end locally, honours the graph's metadata (``sample_rate``,
+    ``fbank_dim``, ``mean_norm``, ``input_frames``, ``output_dim``) and
+    unit-normalises the output. The published Pensieve model keeps using
+    ``eres2net``.
+
+Heavy libraries are imported lazily. Blocking inference runs in a worker
+thread; importing this module in the API image needs only numpy/anyio.
 """
 
 from __future__ import annotations
@@ -16,6 +31,7 @@ import anyio
 import numpy as np
 
 from app.core.registry import register
+from app.embed.fbank import fit_frames, log_mel_fbank, mean_normalise
 from app.embed.registry import VOICE_EMBEDDERS
 from app.media.audio import DEFAULT_SAMPLE_RATE, decode_audio_async
 
@@ -98,4 +114,139 @@ class Eres2NetEmbedder:
         return vectors[0]
 
 
-__all__ = ["Eres2NetEmbedder"]
+@register(VOICE_EMBEDDERS, "eres2net-onnx")
+class Eres2NetOnnxEmbedder:
+    """``Embedder`` for Dossier's fine-tuned 3D-Speaker ONNX export.
+
+    The graph is the vendor ``speakerlab/bin/export_speaker_embedding_onnx.py``
+    contract: input ``feature`` of shape ``(batch, frames, fbank_dim)`` and
+    output ``embedding`` of shape ``(batch, 192)``. Because the app's front end
+    must match the training one, the model metadata written by
+    :mod:`dossier_training.voice.export` describes the expected features.
+    """
+
+    name = "eres2net-onnx"
+
+    def __init__(
+        self,
+        model_path: Path | str,
+        *,
+        name: str = "eres2net-onnx",
+        num_threads: int = 1,
+    ) -> None:
+        self.name = name
+        self.model_path = Path(model_path)
+        if not self.model_path.is_file():
+            raise RuntimeError(
+                f"ERes2Net ONNX model file is missing: {self.model_path}; export "
+                "the fine-tuned voice model with `dossier_training.run export-voice`"
+            )
+
+        try:
+            import onnxruntime
+        except ImportError as exc:
+            raise RuntimeError(
+                "onnxruntime is not installed; install the Dossier worker extra "
+                "(`uv sync --extra worker`) or use the `eres2net` sherpa backend"
+            ) from exc
+
+        options = onnxruntime.SessionOptions()
+        options.intra_op_num_threads = max(1, int(num_threads))
+        options.inter_op_num_threads = 1
+        try:
+            self._session: Any = onnxruntime.InferenceSession(
+                str(self.model_path),
+                sess_options=options,
+                providers=["CPUExecutionProvider"],
+            )
+        except Exception as exc:  # noqa: BLE001 - onnxruntime raises many types
+            raise RuntimeError(
+                f"onnxruntime could not load {self.model_path}: {exc}"
+            ) from exc
+
+        metadata = dict(self._session.get_modelmeta().custom_metadata_map or {})
+        inputs = self._session.get_inputs()
+        outputs = self._session.get_outputs()
+        if not inputs or not outputs:
+            raise RuntimeError(f"{self.model_path} is not a speaker embedding graph")
+        self._input_name = str(inputs[0].name)
+        input_shape = list(inputs[0].shape or [])
+        output_shape = list(outputs[0].shape or [])
+
+        self.sample_rate = int(metadata.get("sample_rate", DEFAULT_SAMPLE_RATE))
+        self.fbank_dim = int(metadata.get("fbank_dim") or _static_dim(input_shape, 2) or 80)
+        self.dimension = int(
+            metadata.get("output_dim") or _static_dim(output_shape, -1) or 192
+        )
+        self.mean_norm = str(metadata.get("mean_norm", "true")).lower() != "false"
+        frames = metadata.get("input_frames")
+        if frames is None:
+            frames = _static_dim(input_shape, 1)
+        self.input_frames = int(frames) if frames not in (None, 0, "") else None
+        self._lock = threading.Lock()
+
+    async def embed(self, samples: Sequence[np.ndarray]) -> list[list[float]]:
+        batch = list(samples)
+        if not batch:
+            return []
+        return await anyio.to_thread.run_sync(self.embed_blocking, batch)
+
+    def embed_blocking(self, samples: Sequence[np.ndarray]) -> list[list[float]]:
+        """Embed on the calling thread; one unit-norm vector per sample."""
+
+        return [self._embed_one(sample) for sample in samples]
+
+    def _features(self, sample: np.ndarray) -> np.ndarray:
+        waveform = np.asarray(sample, dtype=np.float32).reshape(-1)
+        if waveform.size == 0:
+            raise ValueError("cannot embed an empty audio segment")
+        features = log_mel_fbank(
+            waveform, sample_rate=self.sample_rate, n_mels=self.fbank_dim
+        )
+        if features.shape[0] == 0:
+            raise ValueError("audio segment is shorter than one fbank frame")
+        if self.mean_norm:
+            features = mean_normalise(features)
+        if self.input_frames is not None:
+            features = fit_frames(features, self.input_frames)
+        return features
+
+    def _embed_one(self, sample: np.ndarray) -> list[float]:
+        features = self._features(sample)
+        tensor = features[np.newaxis, :, :].astype(np.float32)
+        with self._lock:
+            outputs = self._session.run(None, {self._input_name: tensor})
+        if not outputs:
+            raise RuntimeError("ERes2Net ONNX graph returned no outputs")
+        vector = np.asarray(outputs[0], dtype=np.float32).reshape(-1)
+        if vector.size != self.dimension:
+            raise RuntimeError(
+                f"ERes2Net ONNX returned {vector.size} dimensions, "
+                f"expected {self.dimension}"
+            )
+        norm = float(np.linalg.norm(vector))
+        if norm == 0.0:
+            raise RuntimeError("ERes2Net ONNX returned a zero vector")
+        return (vector / norm).tolist()
+
+    async def embed_file(self, path: Path | str) -> list[float]:
+        """Decode a media file to 16 kHz mono and embed it."""
+
+        samples = await decode_audio_async(path, sample_rate=self.sample_rate)
+        vectors = await self.embed([samples])
+        return vectors[0]
+
+
+def _static_dim(shape: Sequence[Any], index: int) -> int | None:
+    """Return an int dimension when the graph shape is static, else ``None``."""
+
+    try:
+        value = shape[index]
+    except IndexError:
+        return None
+    if isinstance(value, int) and value > 0:
+        return value
+    return None
+
+
+__all__ = ["Eres2NetEmbedder", "Eres2NetOnnxEmbedder"]

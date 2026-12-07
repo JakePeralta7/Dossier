@@ -2,7 +2,8 @@
 
 `training/` is never imported by `app/`. The evaluation core needs only
 `numpy`; the train worker adds `arq` and `psycopg`. The ASD recipe adds
-`opencv-python-headless`, and the train image supplies `torch`.
+`opencv-python-headless`; the voice recipe adds `pyyaml`; the train image
+supplies `torch`/`torchaudio`.
 
 ## Evaluation CLI (M5a)
 
@@ -69,8 +70,7 @@ The `train` worker also serves `train_asd`. It fine-tunes the vendored MIT
 Light-ASD network on confirmed Dossier labels, exports a TorchScript artifact
 to `DOSSIER_MODELS_DIR` (default `/data/models`), and writes `model.path` plus
 `model.metrics` (train loss, validation F1/mAP, held-out episodes, artifact
-paths, dynamic-axis flag). `train_voice` remains the app-side placeholder until
-M7.
+paths, dynamic-axis flag).
 
 ```bash
 # CLI (train image or anywhere with torch + OpenCV)
@@ -91,6 +91,39 @@ Worker params for `train_asd`: `holdout_episode` (string or list),
 `min_frames`, `num_workers`, `seed`, `limit_windows`, `filename`, `onnx`.
 The run's `episode_id` is ignored: ASD training is dataset-wide and the held-out
 episode is selected by `holdout_episode`.
+
+## Voice fine-tune and calibration (M7)
+
+The `train` worker also serves `train_voice`. It builds 1–8 s confirmed
+utterances from `labels/` (split by episode), fine-tunes the vendored
+Apache-2.0 3D-Speaker ERes2Net, exports a fixed-shape 192-d `voice.onnx`, runs
+leave-one-episode-out threshold calibration, then writes `model.path` and
+`model.metrics` (identification P/R/F1/unknown, measured `match_floor` /
+`match_margin`, calibration paths, worst failure).
+
+```bash
+# CLI (train image: GPU + torch/torchaudio)
+PYTHONPATH=training python -m dossier_training.run train-voice \
+  --voice-datasets /data/datasets --voice-holdout-episode shows/s/ep12
+PYTHONPATH=training python -m dossier_training.run export-voice \
+  --export-voice-checkpoint /data/runs/voice/<run>/best.ckpt --export-voice-register
+# Torch-free calibration from cluster embeddings
+PYTHONPATH=training python -m dossier_training.run calibrate \
+  --clusters clusters.json --calibrate-out exports/show
+```
+
+`calibrate` is pure numpy and deterministic; `train-voice`/`export-voice
+--help` work without torch. The app loads the artifact through the
+`eres2net-onnx` backend (`app/embed/voice.py`), which computes the
+Kaldi-compatible 80-dim fbank front end; the published Pensieve model keeps
+using sherpa's `eres2net` backend. Dataset, provenance, Apache-2.0 obligations
+and the GPU/data caveat are documented in `training/voice/README.md`.
+
+Worker params for `train_voice`: `holdout_episode`, `holdout_fraction`,
+`epochs`, `batch_size`, `lr`, `fbank_dim`, `embedding_size`, `m_channels`,
+`device`, `run_name`, `weights`, `seed`, `num_workers`, `wav_len_s`,
+`aug_prob`, `filename`, `windows`, `precision_floor`, `limit_utterances`,
+`datasets_dir`, `runs_dir`, `models_dir`.
 
 ## Tests
 

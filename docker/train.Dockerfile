@@ -3,7 +3,7 @@ WORKDIR /training
 # OpenCV (headless) needs libgl/libglib at import time; the clip loader shells
 # out to ffmpeg to decode audio at 16 kHz mono.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 ffmpeg \
+    && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libsndfile1 ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 # The package must exist before `pip install -e .` resolves the source tree.
 # This copies dossier_training/asd/vendor (Light-ASD source, weights, notices).
@@ -11,8 +11,8 @@ COPY training/pyproject.toml ./pyproject.toml
 COPY training/dossier_training ./dossier_training
 RUN pip install --no-cache-dir -e .
 COPY training ./
-# The profile-gated Compose service consumes the `train` queue (eval and ASD
-# fine-tune). `python -m dossier_training.run` remains the CLI.
+# The profile-gated Compose service consumes the `train` queue (eval, ASD and
+# voice fine-tune). `python -m dossier_training.run` remains the CLI.
 CMD ["python", "-m", "dossier_training.worker"]
 
 # Compose dev target. Training dependencies come from training/pyproject.toml;

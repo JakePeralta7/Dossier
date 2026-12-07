@@ -23,6 +23,10 @@ DIARIZATION_EMBEDDING_FILENAME = (
     "3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"
 )
 ASD_MODEL_FILENAME = "pretrain_ava_cvpr.pt"
+# M7's fine-tuned export (written by `dossier_training.run export-voice`). It is
+# a feature-input graph and therefore uses the `eres2net-onnx` backend rather
+# than `eres2net` (sherpa's waveform front end).
+VOICE_EXPORT_FILENAME = "voice.onnx"
 
 
 class Settings(BaseSettings):
@@ -79,6 +83,9 @@ class Settings(BaseSettings):
     face_backend: str = "yunet"
     diarizer_backend: str = "sherpa"
     asd_backend: str = "light-asd"
+    # ``voice_backend`` selects the extractor. Keep ``eres2net`` (sherpa) for
+    # the published Pensieve model; use ``eres2net-onnx`` with
+    # ``DOSSIER_VOICE_MODEL_PATH=/data/models/voice.onnx`` for M7's fine-tune.
     voice_backend: str = "eres2net"
     face_embed_backend: str | None = None
 

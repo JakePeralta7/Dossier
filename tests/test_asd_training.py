@@ -234,6 +234,7 @@ def test_train_and_eval_are_both_worker_functions() -> None:
     assert train_worker.WorkerSettings.functions == [
         train_worker.eval_run,
         train_worker.train_asd,
+        train_worker.train_voice,
     ]
 
 

@@ -72,6 +72,7 @@ def test_every_backend_registry_has_its_default_key() -> None:
     assert "sherpa" in DIARIZERS
     assert "light-asd" in ASD_BACKENDS
     assert "eres2net" in VOICE_EMBEDDERS
+    assert "eres2net-onnx" in VOICE_EMBEDDERS
     assert "arcface" in FACE_EMBEDDERS
 
 
@@ -219,7 +220,7 @@ def test_missing_model_files_fail_before_heavy_imports(tmp_path: Path) -> None:
     from app.detect.diarize import SherpaDiarizer
     from app.detect.faces import YuNetDetector
     from app.embed.face import ArcFaceEmbedder
-    from app.embed.voice import Eres2NetEmbedder
+    from app.embed.voice import Eres2NetEmbedder, Eres2NetOnnxEmbedder
 
     missing = tmp_path / "missing.onnx"
     with pytest.raises(RuntimeError, match="missing"):
@@ -228,6 +229,8 @@ def test_missing_model_files_fail_before_heavy_imports(tmp_path: Path) -> None:
         SherpaDiarizer(missing, missing)
     with pytest.raises(RuntimeError, match="missing"):
         Eres2NetEmbedder(missing)
+    with pytest.raises(RuntimeError, match="missing"):
+        Eres2NetOnnxEmbedder(missing)
     with pytest.raises(RuntimeError, match="missing"):
         LightAsdScorer(missing)
     with pytest.raises(RuntimeError, match="not enabled"):

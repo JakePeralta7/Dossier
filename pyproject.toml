@@ -66,6 +66,8 @@ known-first-party = ["app", "dossier_training"]
 "app/core/registry.py" = ["UP046", "UP047"]
 # Vendored third-party code keeps its upstream style; only the imports changed.
 "training/dossier_training/asd/vendor/**" = ["UP", "B", "SIM", "E501"]
+# 3D-Speaker keeps its upstream style verbatim (Apache-2.0 notice in-tree).
+"training/dossier_training/voice/vendor/**" = ["E", "F", "I", "UP", "B", "SIM"]
 
 [tool.mypy]
 python_version = "3.14"
