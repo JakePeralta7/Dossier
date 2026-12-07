@@ -23,6 +23,7 @@ class Voiceprint(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     __table_args__ = (
         CheckConstraint("quality >= 0 AND quality <= 1", name="ck_voiceprint_quality"),
         Index("ix_voiceprint_person_id_model", "person_id", "model"),
+        Index("ix_voiceprint_episode_id", "episode_id"),
         Index(
             "voiceprint_hnsw",
             "embedding",

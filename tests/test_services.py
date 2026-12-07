@@ -79,6 +79,20 @@ async def test_rollback_hides_writes(uow) -> None:  # type: ignore[no-untyped-de
     assert await shows.find_by(name="Rolled Back") is None
 
 
+async def test_nested_integrity_error_is_contained(uow) -> None:  # type: ignore[no-untyped-def]
+    await uow.repository(Show).add(Show(name="Existing"))
+
+    async with uow.transaction():
+        with pytest.raises(ConflictError):
+            # Depth 2: the inner savepoint rolls back, the service converts the
+            # IntegrityError, and the outer unit stays usable.
+            await ShowService(uow).create("Existing")
+        await ShowService(uow).create("After Failure")
+
+    assert await uow.repository(Show).find_by(name="After Failure") is not None
+    assert await uow.repository(Show).count() == 2
+
+
 async def test_nested_services_commit_once(uow, monkeypatch) -> None:  # type: ignore[no-untyped-def]
     calls = 0
     original = uow.commit

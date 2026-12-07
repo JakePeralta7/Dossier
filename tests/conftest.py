@@ -35,9 +35,12 @@ def pytest_asyncio_loop_factories(config: object, item: object):  # noqa: ARG001
     return {"default": asyncio.new_event_loop}
 
 ROOT = Path(__file__).resolve().parents[1]
+# Default matches `docker compose exec api pytest`: the Compose network reaches
+# Postgres as `postgres:5432`. Host runs must export
+# DOSSIER_TEST_DATABASE_URL (127.0.0.1:55432 with compose.test.yaml).
 TEST_DATABASE_URL = os.environ.get(
     "DOSSIER_TEST_DATABASE_URL",
-    "postgresql+psycopg://dossier:devpassword@127.0.0.1:55432/dossier_test",
+    "postgresql+psycopg://dossier:devpassword@postgres:5432/dossier_test",
 )
 
 # Settings are instantiated at import time, so point every URL at the test

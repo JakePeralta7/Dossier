@@ -1,0 +1,16 @@
+# Test-only override. Use it with compose.yaml (and optionally compose.dev.yaml)
+# to publish Postgres on the host and create the disposable dossier_test database.
+#
+#   docker compose -f compose.yaml -f compose.dev.yaml -f compose.test.yaml up -d postgres
+#
+# The init script runs only when the pgdata volume is created for the first
+# time. On an existing volume, create the database manually once:
+#   docker compose exec postgres createdb -U dossier dossier_test
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:${POSTGRES_TEST_PORT:-55432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - ./docker/postgres/test-init.sql:/docker-entrypoint-initdb.d/test-init.sql:ro

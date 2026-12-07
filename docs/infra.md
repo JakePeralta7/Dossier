@@ -16,12 +16,21 @@ Compose is the only runtime. Dev and prod are both built images; the API serves 
 
 Only `api` publishes a port, bound to `${API_BIND_HOST:-127.0.0.1}:8000`. Postgres and Valkey stay
 on the internal Compose network. `migrate` runs before `api`; both workers also depend on it.
+`docker/train.Dockerfile` exposes `dev` and `runtime` stages; `runtime` is the default, so the
+profile-gated `train` service builds without a target override.
 
-Named volumes: `pgdata`, `valkeydata`, `datasets`, `models`, `runs`. `api` mounts `datasets`
-read-only. Workers mount `datasets` and `models` read-write. Training additionally mounts `runs`.
+Named volumes: `pgdata`, `valkeydata`, `datasets`, `models`, `runs`, `uploads`. Workers mount
+`datasets`, `models` and `uploads` read-write. Training additionally mounts `runs`. `uploads` is the
+API/worker staging area (`DOSSIER_UPLOAD_DIR=/data/uploads`); it is separate from masters so large
+multipart bodies never land on the image filesystem.
+
+**M2 deviation:** the API ingests synchronously, so `api` mounts `datasets` **read-write** until M3
+moves ingest into the worker. M3 can restore `:ro` for the API and keep write access on the workers
+only.
 
 `docker/postgres/init.sql` creates exactly three extensions: `vector`, `pg_trgm`, `citext`. It does
-not create a test database; CI or a test-only init script creates `dossier_test`.
+not create a test database. `docker/postgres/test-init.sql` (mounted only by `compose.test.yaml`)
+creates `dossier_test`; CI or a fresh test volume is the only place it runs.
 
 ## Run
 
@@ -57,12 +66,40 @@ Key runtime settings:
 - `DOSSIER_DATABASE_URL` — async psycopg URL, e.g.
   `postgresql+psycopg://dossier:${POSTGRES_PASSWORD}@postgres:5432/dossier`
 - `DOSSIER_VALKEY_URL` — `redis://valkey:6379/0`
+- `DOSSIER_QUEUE_NAME` — arq queue for this worker (`cpu`, `gpu:0`); Compose sets it per service
 - `DOSSIER_FACE_BACKEND`, `DOSSIER_DIARIZER_BACKEND`, `DOSSIER_ASD_BACKEND`,
   `DOSSIER_VOICE_BACKEND` — registry keys resolved at startup
 - `DOSSIER_MATCH_FLOOR`, `DOSSIER_MATCH_MARGIN`, `DOSSIER_ASD_*` — matching/ASD gates
 - `DOSSIER_DATASETS_DIR`, `DOSSIER_MODELS_DIR`, `DOSSIER_RUNS_DIR`, `DOSSIER_EXPORTS_DIR` — data roots
-- `DOSSIER_UPLOAD_DIR` — where multipart uploads are staged before moving into the datasets volume
-  (defaults to `<system temp>/dossier-uploads`)
+- `DOSSIER_UPLOAD_DIR` — multipart staging; Compose sets `/data/uploads` on `api` and the workers
+
+## Test database
+
+Tests need a disposable `dossier_test` database; never point them at `dossier`.
+
+Host (publishes Postgres on `127.0.0.1:${POSTGRES_TEST_PORT:-55432}`):
+
+```bash
+docker compose -f compose.yaml -f compose.dev.yaml -f compose.test.yaml up -d postgres
+$env:DOSSIER_TEST_DATABASE_URL='postgresql+psycopg://dossier:devpassword@127.0.0.1:55432/dossier_test'
+uv run pytest -q
+```
+
+Container (the default `postgres:5432`, matching `docker compose exec api`):
+
+```bash
+docker compose -f compose.yaml -f compose.dev.yaml exec api uv run pytest
+```
+
+`test-init.sql` is a Docker entrypoint script: it runs **only when the `pgdata` volume is created**.
+On an existing volume create the database once yourself:
+
+```bash
+docker compose exec postgres createdb -U dossier dossier_test
+```
+
+`tests/conftest.py` runs `alembic upgrade head` against the test database, so revision `0001`
+creates the extensions inside it.
 
 ## Database roles
 
@@ -76,7 +113,15 @@ exposing or upgrading a non-empty production database, create the separate roles
 migration URL out of the API environment.
 
 Migrations never run in the API process. The API can start while Postgres is briefly unavailable;
-`/ready` reports dependency state instead of crashing.
+`/ready` returns 503 with `database`/`valkey` state instead of crashing, while `/health` stays a
+pure liveness check.
+
+## Worker queues
+
+Each worker imports `app.queue.settings.WorkerSettings`. arq 0.28 has no `--queue` flag, so the
+queue comes from `DOSSIER_QUEUE_NAME` in the service environment (`cpu` for `worker`, `gpu:0` for
+`worker-gpu`). `functions` is derived from `TASK_REGISTRY`; the registry is still empty, so the
+containers stay up and idle until M3 registers tasks.
 
 ## GPU (Windows / Docker Desktop)
 
@@ -122,13 +167,21 @@ HNSW indexes are built after bulk loads when possible. `maintenance_work_mem` an
 
 ```bash
 uv run python -c "import app.main"
+uv run alembic upgrade head
+uv run alembic check
+uv run python -m app.checks --schema-only
+uv run pytest -q
+uv run ruff check app tests tools migrations
+uv run mypy app
 uv run lint-imports
-uv run ruff check app tools migrations
 uv run python tools/export_openapi.py --check
 cd web && npm run typecheck && npm run build && npm run lint:tokens
 docker compose -f compose.yaml -f compose.dev.yaml config
+docker compose -f compose.yaml -f compose.dev.yaml -f compose.test.yaml config
 docker compose -f compose.yaml -f compose.dev.yaml build
 ```
 
-In M1 and later the verification set adds `alembic check`, `app.checks --schema-only`, pytest and
-mypy, all through the dev image.
+The API dev image contains `tests/` and `.importlinter`, so every check also runs inside the
+container with `docker compose ... exec api uv run <command>`. The runtime image stays lean (no
+tests). `--check-types` is a separate Node job after installing `openapi-typescript` globally (or
+after `npm run gen:api`), since its TS 5 peer range conflicts with the repo's TypeScript 7.

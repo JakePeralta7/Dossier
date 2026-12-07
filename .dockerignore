@@ -12,7 +12,6 @@ __pycache__
 datasets
 runs
 exports
-tests
 docs
 web/node_modules
 web/dist

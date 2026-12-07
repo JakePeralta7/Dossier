@@ -23,6 +23,7 @@ class Faceprint(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     __table_args__ = (
         CheckConstraint("quality >= 0 AND quality <= 1", name="ck_faceprint_quality"),
         Index("ix_faceprint_person_id_model", "person_id", "model"),
+        Index("ix_faceprint_episode_id", "episode_id"),
         Index(
             "faceprint_hnsw",
             "embedding",

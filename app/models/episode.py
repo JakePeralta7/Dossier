@@ -46,7 +46,7 @@ class Episode(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
     )
     title: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
     source_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
-    duration_s: Mapped[Double | None] = mapped_column(Double, nullable=True)
+    duration_s: Mapped[float | None] = mapped_column(Double, nullable=True)
     status: Mapped[str] = mapped_column(
         Text, nullable=False, server_default=text("'pending'")
     )

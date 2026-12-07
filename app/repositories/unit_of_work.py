@@ -55,19 +55,26 @@ class UnitOfWork:
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[None]:
-        # Nested service calls share the UoW and commit exactly once, at the
-        # outermost boundary. A failure propagates to that boundary, which
-        # rolls the whole unit back.
+        # Nested service calls share the UoW. The outermost boundary commits
+        # exactly once; deeper calls use savepoints so an inner failure that the
+        # caller catches leaves the session usable for the rest of the unit.
         self._transaction_depth += 1
+        savepoint = None
         try:
+            if self._transaction_depth > 1:
+                savepoint = await self._session.begin_nested()
             yield
         except BaseException:
             if self._transaction_depth == 1:
                 await self.rollback()
+            elif savepoint is not None:
+                await savepoint.rollback()
             raise
         else:
             if self._transaction_depth == 1:
                 await self.commit()
+            elif savepoint is not None:
+                await savepoint.commit()
         finally:
             self._transaction_depth -= 1
 

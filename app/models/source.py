@@ -52,7 +52,7 @@ class Source(UUIDPrimaryKeyMixin, Base):
     )
     width: Mapped[int | None] = mapped_column(Integer, nullable=True)
     height: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    fps: Mapped[Double | None] = mapped_column(Double, nullable=True)
+    fps: Mapped[float | None] = mapped_column(Double, nullable=True)
     sample_rate: Mapped[int | None] = mapped_column(Integer, nullable=True)
     channels: Mapped[int | None] = mapped_column(Integer, nullable=True)
 

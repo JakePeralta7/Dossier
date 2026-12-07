@@ -41,17 +41,17 @@ class FaceTrack(UUIDPrimaryKeyMixin, Base):
     source_id: Mapped[UUID] = mapped_column(
         ForeignKey("source.id", ondelete="CASCADE"), nullable=False
     )
-    start_s: Mapped[Double] = mapped_column(Double, nullable=False)
-    end_s: Mapped[Double] = mapped_column(Double, nullable=False)
-    cx: Mapped[Double] = mapped_column(REAL, nullable=False)
-    cy: Mapped[Double] = mapped_column(REAL, nullable=False)
-    w: Mapped[Double] = mapped_column(REAL, nullable=False)
-    h: Mapped[Double] = mapped_column(REAL, nullable=False)
+    start_s: Mapped[float] = mapped_column(Double, nullable=False)
+    end_s: Mapped[float] = mapped_column(Double, nullable=False)
+    cx: Mapped[float] = mapped_column(REAL, nullable=False)
+    cy: Mapped[float] = mapped_column(REAL, nullable=False)
+    w: Mapped[float] = mapped_column(REAL, nullable=False)
+    h: Mapped[float] = mapped_column(REAL, nullable=False)
     cluster: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
-    quality: Mapped[Double] = mapped_column(
+    quality: Mapped[float] = mapped_column(
         REAL, nullable=False, server_default=text("0")
     )
-    embedding: Mapped[list[Double] | None] = mapped_column(Vector(512), nullable=True)
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(512), nullable=True)
 
     episode: Mapped[Episode] = relationship(
         back_populates="face_tracks", lazy="raise_on_sql"

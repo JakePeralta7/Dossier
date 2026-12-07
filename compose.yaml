@@ -63,8 +63,13 @@ services:
       postgres: { condition: service_healthy }
       valkey: { condition: service_healthy }
     ports: ["${API_BIND_HOST:-127.0.0.1}:8000:8000"]
+    environment:
+      DOSSIER_UPLOAD_DIR: /data/uploads
     volumes:
-      - datasets:/data/datasets:ro
+      # M2 ingests synchronously in the API; M3 moves ingest to the worker, so
+      # this can go back to :ro then.
+      - datasets:/data/datasets
+      - uploads:/data/uploads
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).read()"]
       interval: 30s
@@ -78,8 +83,11 @@ services:
       context: .
       dockerfile: docker/worker.Dockerfile
       target: runtime
-    command: ["uv", "run", "arq", "app.queue.settings.WorkerSettings", "--queue", "cpu"]
+    command: ["uv", "run", "arq", "app.queue.settings.WorkerSettings"]
     env_file: .env
+    environment:
+      DOSSIER_QUEUE_NAME: cpu
+      DOSSIER_UPLOAD_DIR: /data/uploads
     depends_on:
       migrate: { condition: service_completed_successfully }
       api: { condition: service_healthy }
@@ -88,6 +96,7 @@ services:
     volumes:
       - datasets:/data/datasets
       - models:/data/models
+      - uploads:/data/uploads
     restart: unless-stopped
 
   worker-gpu:
@@ -95,9 +104,11 @@ services:
       context: .
       dockerfile: docker/worker.Dockerfile
       target: runtime
-    command: ["uv", "run", "arq", "app.queue.settings.WorkerSettings", "--queue", "gpu:0"]
+    command: ["uv", "run", "arq", "app.queue.settings.WorkerSettings"]
     env_file: .env
     environment:
+      DOSSIER_QUEUE_NAME: "gpu:0"
+      DOSSIER_UPLOAD_DIR: /data/uploads
       NVIDIA_VISIBLE_DEVICES: "0"
     depends_on:
       migrate: { condition: service_completed_successfully }
@@ -107,6 +118,7 @@ services:
     volumes:
       - datasets:/data/datasets
       - models:/data/models
+      - uploads:/data/uploads
     <<: *gpu
     restart: unless-stopped
 
@@ -131,3 +143,4 @@ volumes:
   datasets: {}
   models: {}
   runs: {}
+  uploads: {}

@@ -32,6 +32,10 @@ EXPECTED_TABLES = {
     "voiceprint",
 }
 EXPECTED_HNSW = {"face_track_hnsw", "faceprint_hnsw", "voiceprint_hnsw"}
+EXPECTED_BIOMETRIC_FK_INDEXES = {
+    "ix_voiceprint_episode_id",
+    "ix_faceprint_episode_id",
+}
 
 
 def _migration_url() -> str:
@@ -94,6 +98,19 @@ def test_upgrade_check_downgrade_upgrade() -> None:
                 )
             }
             assert hnsw == EXPECTED_HNSW
+
+            biometric_indexes = {
+                row[0]
+                for row in connection.execute(
+                    text(
+                        "SELECT indexname FROM pg_indexes "
+                        "WHERE schemaname = 'public' "
+                        "AND indexname IN ('ix_voiceprint_episode_id', "
+                        "'ix_faceprint_episode_id')"
+                    )
+                )
+            }
+            assert biometric_indexes == EXPECTED_BIOMETRIC_FK_INDEXES
 
             vector_types = {
                 (row[0], row[1]): row[2]

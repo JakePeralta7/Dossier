@@ -13,8 +13,10 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import importlib
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
@@ -25,29 +27,43 @@ from app.repositories.registry import REPOSITORY_REGISTRY
 
 EXPECTED_EXTENSIONS = ("vector", "pg_trgm", "citext")
 
-EXPECTED_VECTOR_DIMS: dict[tuple[str, str], int] = {
-    ("voiceprint", "embedding"): 192,
-    ("faceprint", "embedding"): 512,
-    ("face_track", "embedding"): 512,
-}
-
 _FALLBACK_TYPE_NAMES = {
     "varchar": "character varying",
     "timestamptz": "timestamp with time zone",
 }
 
 
-def _import_registrations() -> None:
+def _model_module_names() -> list[str]:
+    """Every ``app/models/*.py`` module except the package and the registry."""
+    import app.models as models_pkg
+
+    root = Path(models_pkg.__file__).resolve().parent
+    return [
+        f"{models_pkg.__name__}.{path.stem}"
+        for path in sorted(root.glob("*.py"))
+        if path.name not in {"__init__.py", "registry.py"}
+    ]
+
+
+def _import_registrations() -> list[str]:
     # Import surfaces are part of the contract: an unimported module is an
-    # unregistered module.
+    # unregistered module. Scan the directory so adding a file without wiring it
+    # into ``app/models/__init__.py`` is visible here.
+    errors: list[str] = []
+    for module_name in _model_module_names():
+        try:
+            importlib.import_module(module_name)
+        except Exception as exc:  # noqa: BLE001 - report the offending module
+            errors.append(f"cannot import model module {module_name}: {exc}")
     import app.models  # noqa: F401
     import app.repositories  # noqa: F401
+
+    return errors
 
 
 def validate_registries() -> list[str]:
     """Return a list of human-readable registry errors (empty means good)."""
-    _import_registrations()
-    errors: list[str] = []
+    errors: list[str] = _import_registrations()
 
     mapper_classes = {mapper.class_ for mapper in Base.registry.mappers}
     registered_classes = {model for _, model in MODEL_REGISTRY.items()}
@@ -92,27 +108,27 @@ def validate_registries() -> list[str]:
     return vector_errors
 
 
-def _validate_vector_columns() -> list[str]:
+def _vector_dimensions() -> dict[tuple[str, str], int]:
+    """Vector dimensions declared on the ORM ``Vector`` columns.
+
+    The metadata is the source of truth; schema comparison then checks the live
+    database against these derived dimensions.
+    """
     from pgvector.sqlalchemy import Vector
 
-    errors: list[str] = []
-    seen: set[tuple[str, str]] = set()
+    dimensions: dict[tuple[str, str], int] = {}
     for table in Base.metadata.sorted_tables:
         for column in table.columns:
             if isinstance(column.type, Vector):
-                key = (table.name, column.name)
-                seen.add(key)
-                expected = EXPECTED_VECTOR_DIMS.get(key)
-                if expected is None:
-                    errors.append(f"unexpected vector column {table.name}.{column.name}")
-                elif column.type.dim != expected:
-                    errors.append(
-                        f"{table.name}.{column.name} is vector({column.type.dim}), "
-                        f"expected vector({expected})"
-                    )
-    for key in EXPECTED_VECTOR_DIMS:
-        if key not in seen:
-            errors.append(f"missing expected vector column {key[0]}.{key[1]}")
+                dimensions[(table.name, column.name)] = int(column.type.dim or 0)
+    return dimensions
+
+
+def _validate_vector_columns() -> list[str]:
+    errors: list[str] = []
+    for (table, column), dimension in _vector_dimensions().items():
+        if dimension <= 0:
+            errors.append(f"{table}.{column} has no vector dimension")
     return errors
 
 
@@ -151,6 +167,7 @@ def check_schema() -> int:
     """Compare the live database to model metadata. Returns a process code."""
     expected_tables = set(Base.metadata.tables)
     expected_columns = _expected_columns()
+    vector_dimensions = _vector_dimensions()
     engine = create_engine(_sync_url(), poolclass=NullPool)
     errors: list[str] = []
     try:
@@ -201,6 +218,14 @@ def check_schema() -> int:
                         f"{table}.{column} is {actual_type!r}, "
                         f"expected {expected_type!r}"
                     )
+            for (table, column), dimension in vector_dimensions.items():
+                actual_type = actual_columns.get((table, column))
+                expected_type = f"vector({dimension})"
+                if actual_type is not None and actual_type != expected_type:
+                    errors.append(
+                        f"{table}.{column} is {actual_type!r}, "
+                        f"expected {expected_type!r} from the ORM Vector"
+                    )
     except Exception as exc:  # noqa: BLE001 - the CLI must print a clear failure
         print(f"FAIL: cannot inspect database: {exc}", file=sys.stderr)
         return 1
@@ -216,7 +241,7 @@ def check_schema() -> int:
     print(
         f"OK: {len(expected_tables)} tables, "
         f"{len(expected_columns)} columns, {len(EXPECTED_EXTENSIONS)} extensions, "
-        f"{len(EXPECTED_VECTOR_DIMS)} vector columns"
+        f"{len(vector_dimensions)} vector columns"
     )
     return 0
 
@@ -249,7 +274,13 @@ def run(*, schema_only: bool = False) -> int:
         f"OK: {len(MODEL_REGISTRY)} models, "
         f"{len(REPOSITORY_REGISTRY)} repositories"
     )
-    return check_schema()
+    code = check_schema()
+    if code == 0:
+        # Freeze only after every check passed; --schema-only stays
+        # non-mutating so it can run in a process that may still register.
+        MODEL_REGISTRY.freeze()
+        REPOSITORY_REGISTRY.freeze()
+    return code
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -96,7 +96,7 @@ class EpisodeService(BaseService):
             if status is not None:
                 episode.status = status
             if duration_s is not None:
-                episode.duration_s = duration_s  # type: ignore[assignment]
+                episode.duration_s = duration_s
             await self._uow.session.flush()
             await self._uow.session.refresh(episode)
         return episode

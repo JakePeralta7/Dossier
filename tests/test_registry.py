@@ -75,3 +75,12 @@ def test_every_model_has_a_repository() -> None:
 
 def test_registry_validation_is_clean() -> None:
     assert validate_registries() == []
+
+
+def test_model_directory_is_scanned() -> None:
+    from app.checks import _model_module_names
+
+    names = set(_model_module_names())
+    assert "app.models.voiceprint" in names
+    assert "app.models.face_track" in names
+    assert "app.models.registry" not in names

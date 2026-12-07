@@ -44,8 +44,9 @@ class Settings(BaseSettings):
     api_port: int = 8000
     ui_dir: Path | None = None
 
-    # Queue.
+    # Queue. Each Compose worker pins its queue through DOSSIER_QUEUE_NAME.
     valkey_url: str = "redis://localhost:6379/0"
+    queue_name: str = "arq:queue"
 
     # Backend selection. Names are resolved from the registries at startup;
     # a typo must fail the process, not the first request.

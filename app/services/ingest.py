@@ -304,7 +304,7 @@ class IngestService(BaseService):
                         )
                     )
                 current.status = EpisodeStatus.READY.value
-                current.duration_s = bundle.duration_s  # type: ignore[assignment]
+                current.duration_s = bundle.duration_s
                 current.source_hash = source_hash
                 await self._uow.session.flush()
         except DomainError:
@@ -336,7 +336,7 @@ class IngestService(BaseService):
                     )
                 )
             episode.status = EpisodeStatus.READY.value
-            episode.duration_s = bundle.duration_s  # type: ignore[assignment]
+            episode.duration_s = bundle.duration_s
             episode.source_hash = source_hash
             await self._uow.session.flush()
 

@@ -22,6 +22,7 @@ RUN uv sync --frozen --extra dev
 COPY app ./app
 COPY migrations ./migrations
 COPY tools ./tools
+COPY tests ./tests
 COPY .importlinter ./
 COPY --from=web-builder /web/dist ./app/ui
 ENV DOSSIER_UI_DIR=/app/app/ui
