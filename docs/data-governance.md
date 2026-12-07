@@ -7,6 +7,10 @@ This document states the rules the software enforces and the rules the operator 
 
 - `person.consent` is a JSONB record of what each person agreed to: recording, model training,
   export, and any expiry. It is part of the roster, not an afterthought.
+- M4 label exports (`labels/turns.rttm`, `people.json`, `faces.json`) include the consent object
+  verbatim but do not block on it: a confirmed mapping is already a human decision. The M8 Pensieve
+  export is the gate that refuses a person whose consent is not granted (`granted is true` or
+  `status == "granted"`).
 - An export refuses a person without recorded consent. The seed exported to Pensieve contains only
   `person`, `seat` and `mic` rows; voiceprints and faceprints never leave Dossier.
 - Consent can be withdrawn. Withdrawal is a deletion request for derived biometric samples (see

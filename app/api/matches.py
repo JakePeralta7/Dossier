@@ -1,0 +1,40 @@
+"""Cluster mapping routes: overview and the human upsert/confirm action."""
+
+from __future__ import annotations
+
+from uuid import UUID
+
+from fastapi import APIRouter
+
+from app.api.deps import MatchServiceDep
+from app.api.schemas.matches import MatchOut, MatchOverviewOut, MatchUpsert
+
+router = APIRouter(tags=["matches"])
+
+
+@router.get(
+    "/api/episodes/{episode_id}/matches",
+    response_model=list[MatchOverviewOut],
+)
+async def list_matches(
+    episode_id: UUID, service: MatchServiceDep
+) -> list[MatchOverviewOut]:
+    rows = await service.overview(episode_id)
+    return [MatchOverviewOut.model_validate(row) for row in rows]
+
+
+@router.post("/api/episodes/{episode_id}/match", response_model=MatchOut)
+async def upsert_match(
+    episode_id: UUID, payload: MatchUpsert, service: MatchServiceDep
+) -> MatchOut:
+    match = await service.upsert(
+        episode_id,
+        payload.cluster,
+        person_id=payload.person_id,
+        face_track_id=payload.face_track_id,
+        confirmed=payload.confirmed,
+    )
+    return MatchOut.model_validate(match)
+
+
+__all__ = ["router"]

@@ -7,8 +7,9 @@ from uuid import UUID
 
 from fastapi import APIRouter, Query
 
-from app.api.deps import PersonServiceDep
+from app.api.deps import MatchServiceDep, PersonServiceDep
 from app.api.schemas.common import Page
+from app.api.schemas.matches import EnrollRequest
 from app.api.schemas.people import (
     PersonCreate,
     PersonDetailOut,
@@ -73,3 +74,18 @@ async def list_voiceprints(
 ) -> list[VoiceprintOut]:
     prints = await service.voiceprints(person_id)
     return [VoiceprintOut.model_validate(item) for item in prints]
+
+
+@router.post("/api/people/{person_id}/enroll", response_model=VoiceprintOut)
+async def enroll_voiceprint(
+    person_id: UUID, payload: EnrollRequest, service: MatchServiceDep
+) -> VoiceprintOut:
+    """Store the episode's cluster voiceprint for this person.
+
+    ``analysis/voiceprints.json`` must exist (the ``embed_voices`` task writes
+    it). The sample-per-episode rule replaces the previous row from the same
+    episode and leaves samples from other episodes alone.
+    """
+
+    voiceprint = await service.enroll(person_id, payload.episode_id, payload.cluster)
+    return VoiceprintOut.model_validate(voiceprint)

@@ -100,3 +100,12 @@ class PersonMatchRepository(BaseRepository[PersonMatch]):
             .order_by(*self._order_by())
         )
         return list((await self._session.scalars(stmt)).all())
+
+    async def for_cluster(
+        self, episode_id: UUID, cluster: str
+    ) -> PersonMatch | None:
+        stmt = self._select().where(
+            PersonMatch.episode_id == episode_id,
+            PersonMatch.cluster == cluster,
+        )
+        return await self._session.scalar(stmt)

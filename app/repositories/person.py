@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, func, or_, select
+from sqlalchemy import ColumnElement, delete, func, or_, select
 from sqlalchemy.orm import selectinload
 
 from app.models.faceprint import Faceprint
@@ -83,6 +83,16 @@ class PersonRepository(BaseRepository[Person]):
         )
         return await self._session.scalar(stmt)
 
+    async def list_by_ids(self, person_ids: Collection[UUID]) -> list[Person]:
+        if not person_ids:
+            return []
+        stmt = (
+            self._select()
+            .where(Person.id.in_(list(person_ids)))
+            .order_by(*self._order_by())
+        )
+        return list((await self._session.scalars(stmt)).all())
+
 
 @register_repository(Voiceprint)
 class VoiceprintRepository(BaseRepository[Voiceprint]):
@@ -98,6 +108,29 @@ class VoiceprintRepository(BaseRepository[Voiceprint]):
             .order_by(*self._order_by())
         )
         return list((await self._session.scalars(stmt)).all())
+
+    async def list_for_episode(
+        self, person_id: UUID, episode_id: UUID
+    ) -> list[Voiceprint]:
+        stmt = (
+            self._select()
+            .where(
+                Voiceprint.person_id == person_id,
+                Voiceprint.episode_id == episode_id,
+            )
+            .order_by(*self._order_by())
+        )
+        return list((await self._session.scalars(stmt)).all())
+
+    async def delete_for_episode(self, person_id: UUID, episode_id: UUID) -> None:
+        """Drop the sample-per-episode rows before storing a fresh one."""
+
+        await self._session.execute(
+            delete(Voiceprint).where(
+                Voiceprint.person_id == person_id,
+                Voiceprint.episode_id == episode_id,
+            )
+        )
 
 
 @register_repository(Faceprint)

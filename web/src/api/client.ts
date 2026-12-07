@@ -4,11 +4,15 @@ import type {
   FaceTrack,
   Health,
   Job,
+  MatchOverview,
   Page,
+  Person,
+  PersonMatch,
   Ready,
   Show,
   ShowDetail,
   SpeakerTurn,
+  Voiceprint,
 } from './types';
 
 export class ApiError extends Error {
@@ -83,6 +87,13 @@ export interface ListJobsParams {
   offset?: number;
 }
 
+export interface MatchUpsertInput {
+  cluster: string;
+  person_id?: string | null;
+  face_track_id?: string | null;
+  confirmed: boolean;
+}
+
 /** Job kinds that the episode timeline can enqueue from the UI. */
 export type AnalysisJobKind =
   | 'detect_faces'
@@ -137,6 +148,24 @@ export const api = {
       `/api/episodes/${episodeId}/turns?limit=${limit}&offset=${offset}`,
     ),
   faceThumbUrl: (trackId: string) => `/api/face-tracks/${trackId}/thumb`,
+
+  listPeople: (showId: string, search = '', limit = 500) => {
+    const query = new URLSearchParams({ show_id: showId, limit: String(limit) });
+    if (search) query.set('search', search);
+    return request<Page<Person>>(`/api/people?${query.toString()}`);
+  },
+
+  listMatches: (episodeId: string) =>
+    request<MatchOverview[]>(`/api/episodes/${episodeId}/matches`),
+  upsertMatch: (episodeId: string, input: MatchUpsertInput) =>
+    jsonRequest<PersonMatch>(`/api/episodes/${episodeId}/match`, 'POST', input),
+  enrollVoice: (personId: string, episodeId: string, cluster: string) =>
+    jsonRequest<Voiceprint>(`/api/people/${personId}/enroll`, 'POST', {
+      episode_id: episodeId,
+      cluster,
+    }),
+  exportEpisode: (episodeId: string) =>
+    jsonRequest<Job>(`/api/episodes/${episodeId}/export`, 'POST', {}),
 
   listJobs: ({
     episodeId,

@@ -76,6 +76,12 @@ def analysis_file(root: Path, *parts: str) -> Path:
     return analysis_dir(root).joinpath(*parts)
 
 
+def labels_dir(root: Path) -> Path:
+    """``<episode>/labels``: the exportable, human-confirmed ground truth."""
+
+    return root / "labels"
+
+
 def thumbnail_file(root: Path, track_id: object) -> Path:
     return analysis_file(root, "thumbs", f"{track_id}.jpg")
 
@@ -84,6 +90,7 @@ __all__ = [
     "analysis_dir",
     "analysis_file",
     "find_episode_root",
+    "labels_dir",
     "require_episode_root",
     "source_file",
     "thumbnail_file",

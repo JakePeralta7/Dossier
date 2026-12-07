@@ -23,6 +23,10 @@ export type Source = Schemas['SourceOut'];
 export type FaceTrack = Schemas['FaceTrackOut'];
 export type SpeakerTurn = Schemas['SpeakerTurnOut'];
 export type Job = Schemas['JobOut'];
+export type Person = Schemas['PersonOut'];
+export type Voiceprint = Schemas['VoiceprintOut'];
+export type MatchOverview = Schemas['MatchOverviewOut'];
+export type PersonMatch = Schemas['MatchOut'];
 
 export interface Page<T> {
   items: T[];

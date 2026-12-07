@@ -866,6 +866,204 @@
         }
       }
     },
+    "/api/people/{person_id}/enroll": {
+      "post": {
+        "tags": [
+          "people"
+        ],
+        "summary": "Enroll Voiceprint",
+        "description": "Store the episode's cluster voiceprint for this person.\n\n``analysis/voiceprints.json`` must exist (the ``embed_voices`` task writes\nit). The sample-per-episode rule replaces the previous row from the same\nepisode and leaves samples from other episodes alone.",
+        "operationId": "enroll_voiceprint_api_people__person_id__enroll_post",
+        "parameters": [
+          {
+            "name": "person_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Person Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrollRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceprintOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/episodes/{episode_id}/matches": {
+      "get": {
+        "tags": [
+          "matches"
+        ],
+        "summary": "List Matches",
+        "operationId": "list_matches_api_episodes__episode_id__matches_get",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MatchOverviewOut"
+                  },
+                  "title": "Response List Matches Api Episodes  Episode Id  Matches Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/episodes/{episode_id}/match": {
+      "post": {
+        "tags": [
+          "matches"
+        ],
+        "summary": "Upsert Match",
+        "operationId": "upsert_match_api_episodes__episode_id__match_post",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MatchUpsert"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MatchOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/episodes/{episode_id}/export": {
+      "post": {
+        "tags": [
+          "exports"
+        ],
+        "summary": "Export Episode",
+        "description": "Export confirmed labels to ``<episode>/labels/`` via the queue.\n\nRepeating the request returns the existing queued/running/succeeded job;\na failed or cancelled export is reset so it can run again.",
+        "operationId": "export_episode_api_episodes__episode_id__export_post",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs": {
       "post": {
         "tags": [
@@ -1314,6 +1512,27 @@
         ],
         "title": "Body_upload_episode_api_shows__show_id__episodes_upload_post"
       },
+      "EnrollRequest": {
+        "properties": {
+          "episode_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Episode Id"
+          },
+          "cluster": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Cluster"
+          }
+        },
+        "type": "object",
+        "required": [
+          "episode_id",
+          "cluster"
+        ],
+        "title": "EnrollRequest"
+      },
       "EpisodeCreate": {
         "properties": {
           "title": {
@@ -1753,6 +1972,210 @@
           "created_at"
         ],
         "title": "JobOut"
+      },
+      "MatchOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "episode_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Episode Id"
+          },
+          "cluster": {
+            "type": "string",
+            "title": "Cluster"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Person Id"
+          },
+          "face_track_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Face Track Id"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "margin": {
+            "type": "number",
+            "title": "Margin"
+          },
+          "method": {
+            "type": "string",
+            "title": "Method"
+          },
+          "confirmed": {
+            "type": "boolean",
+            "title": "Confirmed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "episode_id",
+          "cluster",
+          "score",
+          "margin",
+          "method",
+          "confirmed"
+        ],
+        "title": "MatchOut"
+      },
+      "MatchOverviewOut": {
+        "properties": {
+          "cluster": {
+            "type": "string",
+            "title": "Cluster"
+          },
+          "match_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Match Id"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Person Id"
+          },
+          "person_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Person Name"
+          },
+          "face_track_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Face Track Id"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "margin": {
+            "type": "number",
+            "title": "Margin"
+          },
+          "method": {
+            "type": "string",
+            "title": "Method"
+          },
+          "confirmed": {
+            "type": "boolean",
+            "title": "Confirmed"
+          },
+          "turn_count": {
+            "type": "integer",
+            "title": "Turn Count"
+          },
+          "duration_s": {
+            "type": "number",
+            "title": "Duration S"
+          }
+        },
+        "type": "object",
+        "required": [
+          "cluster",
+          "score",
+          "margin",
+          "method",
+          "confirmed",
+          "turn_count",
+          "duration_s"
+        ],
+        "title": "MatchOverviewOut"
+      },
+      "MatchUpsert": {
+        "properties": {
+          "cluster": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Cluster"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Person Id"
+          },
+          "face_track_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Face Track Id"
+          },
+          "confirmed": {
+            "type": "boolean",
+            "title": "Confirmed",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "cluster"
+        ],
+        "title": "MatchUpsert",
+        "description": "Replace the match for ``cluster``.\n\n``person_id``/``face_track_id`` are assignments as a whole: omitting or\nsending ``null`` clears that side. ``confirmed=true`` requires a person."
       },
       "MicOut": {
         "properties": {

@@ -237,6 +237,87 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/people/{person_id}/enroll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Enroll Voiceprint
+         * @description Store the episode's cluster voiceprint for this person.
+         *
+         *     ``analysis/voiceprints.json`` must exist (the ``embed_voices`` task writes
+         *     it). The sample-per-episode rule replaces the previous row from the same
+         *     episode and leaves samples from other episodes alone.
+         */
+        post: operations["enroll_voiceprint_api_people__person_id__enroll_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/matches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Matches */
+        get: operations["list_matches_api_episodes__episode_id__matches_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/match": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upsert Match */
+        post: operations["upsert_match_api_episodes__episode_id__match_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Export Episode
+         * @description Export confirmed labels to ``<episode>/labels/`` via the queue.
+         *
+         *     Repeating the request returns the existing queued/running/succeeded job;
+         *     a failed or cancelled export is reset so it can run again.
+         */
+        post: operations["export_episode_api_episodes__episode_id__export_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs": {
         parameters: {
             query?: never;
@@ -365,6 +446,16 @@ export interface components {
             title: string;
             /** Paths */
             paths?: string | null;
+        };
+        /** EnrollRequest */
+        EnrollRequest: {
+            /**
+             * Episode Id
+             * Format: uuid
+             */
+            episode_id: string;
+            /** Cluster */
+            cluster: string;
         };
         /** EpisodeCreate */
         EpisodeCreate: {
@@ -564,6 +655,78 @@ export interface components {
             started_at?: string | null;
             /** Finished At */
             finished_at?: string | null;
+        };
+        /** MatchOut */
+        MatchOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Episode Id
+             * Format: uuid
+             */
+            episode_id: string;
+            /** Cluster */
+            cluster: string;
+            /** Person Id */
+            person_id?: string | null;
+            /** Face Track Id */
+            face_track_id?: string | null;
+            /** Score */
+            score: number;
+            /** Margin */
+            margin: number;
+            /** Method */
+            method: string;
+            /** Confirmed */
+            confirmed: boolean;
+        };
+        /** MatchOverviewOut */
+        MatchOverviewOut: {
+            /** Cluster */
+            cluster: string;
+            /** Match Id */
+            match_id?: string | null;
+            /** Person Id */
+            person_id?: string | null;
+            /** Person Name */
+            person_name?: string | null;
+            /** Face Track Id */
+            face_track_id?: string | null;
+            /** Score */
+            score: number;
+            /** Margin */
+            margin: number;
+            /** Method */
+            method: string;
+            /** Confirmed */
+            confirmed: boolean;
+            /** Turn Count */
+            turn_count: number;
+            /** Duration S */
+            duration_s: number;
+        };
+        /**
+         * MatchUpsert
+         * @description Replace the match for ``cluster``.
+         *
+         *     ``person_id``/``face_track_id`` are assignments as a whole: omitting or
+         *     sending ``null`` clears that side. ``confirmed=true`` requires a person.
+         */
+        MatchUpsert: {
+            /** Cluster */
+            cluster: string;
+            /** Person Id */
+            person_id?: string | null;
+            /** Face Track Id */
+            face_track_id?: string | null;
+            /**
+             * Confirmed
+             * @default false
+             */
+            confirmed: boolean;
         };
         /** MicOut */
         MicOut: {
@@ -1467,6 +1630,138 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VoiceprintOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    enroll_voiceprint_api_people__person_id__enroll_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                person_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EnrollRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VoiceprintOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_matches_api_episodes__episode_id__matches_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MatchOverviewOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upsert_match_api_episodes__episode_id__match_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MatchUpsert"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MatchOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_episode_api_episodes__episode_id__export_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobOut"];
                 };
             };
             /** @description Validation Error */

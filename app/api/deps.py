@@ -18,6 +18,7 @@ from app.queue.client import JobQueue
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.episodes import EpisodeService
 from app.services.jobs import JobService
+from app.services.matches import MatchService
 from app.services.media import MediaService
 from app.services.people import PersonService
 from app.services.shows import ShowService
@@ -71,6 +72,10 @@ def get_track_service(uow: UoWDep) -> TrackService:
     return TrackService(uow)
 
 
+def get_match_service(uow: UoWDep) -> MatchService:
+    return MatchService(uow)
+
+
 async def get_job_queue(request: Request) -> JobQueue:
     """The arq pool created in the application lifespan.
 
@@ -91,3 +96,4 @@ MediaServiceDep = Annotated[MediaService, Depends(get_media_service)]
 JobServiceDep = Annotated[JobService, Depends(get_job_service)]
 JobQueueDep = Annotated[JobQueue, Depends(get_job_queue)]
 TrackServiceDep = Annotated[TrackService, Depends(get_track_service)]
+MatchServiceDep = Annotated[MatchService, Depends(get_match_service)]

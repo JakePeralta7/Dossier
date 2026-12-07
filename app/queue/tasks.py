@@ -21,6 +21,7 @@ from app.queue.locks import gpu_lock
 from app.queue.registry import register_task
 from app.services.ingest import IngestService
 from app.services.jobs import JobService
+from app.services.matches import MatchService
 from app.services.tracks import TrackService
 from app.services.uow import open_uow
 
@@ -183,6 +184,23 @@ async def embed_faces(ctx: dict[str, Any], episode_id: str) -> dict[str, object]
             }
 
 
+@register_task("export_labels", queue="cpu", timeout_s=600, max_tries=1)
+async def export_labels(ctx: dict[str, Any], episode_id: str) -> dict[str, object]:
+    """Write the confirmed labels to ``<episode>/labels/`` (CPU only)."""
+
+    await report_progress(ctx, 0.01, "label export started")
+    async with open_uow() as uow:
+        result = await MatchService(uow).export_labels(
+            UUID(str(episode_id)), progress=_reporter(ctx)
+        )
+        return {
+            "episode_id": str(episode_id),
+            "turn_count": result.turn_count,
+            "person_count": result.person_count,
+            "face_count": result.face_count,
+        }
+
+
 def _probe_payload(path: str, result: ProbeResult) -> dict[str, object]:
     video = result.video
     audio = result.audio
@@ -220,6 +238,7 @@ __all__ = [
     "diarize_episode",
     "embed_faces",
     "embed_voices",
+    "export_labels",
     "ingest_episode",
     "noop",
     "probe_source",
