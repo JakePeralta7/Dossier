@@ -1,0 +1,142 @@
+"""FastAPI application: API wiring plus the bundled SPA."""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, RedirectResponse, Response
+from starlette.middleware.base import RequestResponseEndpoint
+from starlette.staticfiles import StaticFiles
+
+from app import __version__
+from app import models as _models  # noqa: F401  (populate MODEL_REGISTRY)
+from app import repositories as _repositories  # noqa: F401  (populate REPOSITORY_REGISTRY)
+from app.api import api_router
+from app.api.errors import install_error_handlers
+from app.checks import run as run_checks
+from app.config import settings
+from app.db.session import engine
+from app.models.registry import MODEL_REGISTRY
+from app.repositories.registry import REPOSITORY_REGISTRY
+
+logger = logging.getLogger("dossier.api")
+
+# The built SPA is copied to app/ui by the image build. Locally, point
+# DOSSIER_UI_DIR at web/dist to exercise the same mount.
+UI_DIR = Path(settings.ui_dir) if settings.ui_dir else Path(__file__).parent / "ui"
+
+_HOST_HEADER = re.compile(r"^[A-Za-z0-9.\-:\[\]]{1,255}$")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Application lifespan.
+
+    Imports have already populated the model and repository registries; freeze
+    them so production cannot mutate dispatch after startup. The async engine
+    exists from import time but does not connect until a check or request needs
+    it. Dev runs the full registry/schema check; production relies on the
+    ``migrate`` service having run ``app.checks --schema-only``.
+    """
+    logger.info("dossier %s starting (env=%s)", __version__, settings.env)
+    MODEL_REGISTRY.freeze()
+    REPOSITORY_REGISTRY.freeze()
+    try:
+        if settings.env == "dev" and run_checks() != 0:
+            raise RuntimeError("startup checks failed")
+        yield
+    finally:
+        await engine.dispose()
+        logger.info("dossier stopped")
+
+
+app = FastAPI(
+    title="Dossier",
+    version=__version__,
+    lifespan=lifespan,
+    # The schema is exported at build time for the UI's types; it is not served.
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
+
+install_error_handlers(app)
+
+
+def _content_security_policy(request: Request) -> str:
+    # Some browsers do not let 'self' cover WebSockets, so name this host.
+    connect = "'self'"
+    host = request.headers.get("host", "")
+    if _HOST_HEADER.fullmatch(host):
+        connect += f" ws://{host} wss://{host}"
+    return "; ".join(
+        (
+            "default-src 'self'",
+            "script-src 'self'",
+            "style-src 'self' 'unsafe-inline'",
+            "img-src 'self' data: blob:",
+            "media-src 'self' blob:",
+            "font-src 'self' data:",
+            f"connect-src {connect}",
+            "worker-src 'self' blob:",
+            "object-src 'none'",
+            "base-uri 'self'",
+            "form-action 'self'",
+            "frame-ancestors 'none'",
+        )
+    )
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next: RequestResponseEndpoint) -> Response:
+    response: Response = await call_next(request)
+    path = request.url.path
+
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    if path == "/" or path.startswith("/ui"):
+        response.headers.setdefault(
+            "Content-Security-Policy", _content_security_policy(request)
+        )
+    if path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
+
+app.include_router(api_router)
+
+# The built SPA is copied to app/ui by the image build. When it is absent
+# (development and tests) the JSON root endpoint remains available.
+if (UI_DIR / "index.html").is_file():
+    assets = UI_DIR / "assets"
+    if assets.is_dir():
+        app.mount("/ui/assets", StaticFiles(directory=assets), name="ui-assets")
+
+    @app.get("/ui", include_in_schema=False)
+    def ui_redirect() -> RedirectResponse:
+        return RedirectResponse("/ui/", status_code=307)
+
+    @app.get("/ui/{path:path}", include_in_schema=False)
+    def ui_app(path: str) -> FileResponse:
+        root = UI_DIR.resolve()
+        target = (UI_DIR / path).resolve()
+        if root in target.parents and target.is_file():
+            return FileResponse(target)
+        # Client-side routes: always revalidate the shell so upgrades take effect.
+        return FileResponse(root / "index.html", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/", include_in_schema=False)
+    def root() -> RedirectResponse:
+        return RedirectResponse("/ui/", status_code=307)
+
+else:
+
+    @app.get("/", include_in_schema=False)
+    def index() -> dict[str, str]:
+        return {"service": "dossier", "version": __version__}

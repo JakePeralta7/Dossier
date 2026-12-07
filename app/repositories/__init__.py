@@ -1,0 +1,43 @@
+"""Import every repository module so the registry covers every model."""
+
+from app.repositories.base import BaseRepository
+from app.repositories.episode import EpisodeRepository, SourceRepository
+from app.repositories.job import JobRepository
+from app.repositories.label import LabelRepository
+from app.repositories.model import ModelRepository
+from app.repositories.person import (
+    FaceprintRepository,
+    MicRepository,
+    PersonRepository,
+    SeatRepository,
+    VoiceprintRepository,
+)
+from app.repositories.registry import REPOSITORY_REGISTRY, register_repository
+from app.repositories.show import ShowRepository
+from app.repositories.track import (
+    FaceTrackRepository,
+    PersonMatchRepository,
+    SpeakerTurnRepository,
+)
+from app.repositories.unit_of_work import UnitOfWork
+
+__all__ = [
+    "REPOSITORY_REGISTRY",
+    "BaseRepository",
+    "EpisodeRepository",
+    "FaceTrackRepository",
+    "FaceprintRepository",
+    "JobRepository",
+    "LabelRepository",
+    "MicRepository",
+    "ModelRepository",
+    "PersonMatchRepository",
+    "PersonRepository",
+    "SeatRepository",
+    "ShowRepository",
+    "SourceRepository",
+    "SpeakerTurnRepository",
+    "UnitOfWork",
+    "VoiceprintRepository",
+    "register_repository",
+]

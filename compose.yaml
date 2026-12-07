@@ -1,0 +1,133 @@
+name: dossier
+
+x-gpu: &gpu
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: all
+            capabilities: [gpu]
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg19
+    environment:
+      POSTGRES_DB: dossier
+      POSTGRES_USER: dossier
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      # Postgres 18+ images keep versioned data under /var/lib/postgresql.
+      - pgdata:/var/lib/postgresql
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dossier -d dossier"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    command: ["valkey-server", "--appendonly", "yes"]
+    volumes: [valkeydata:/data]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+      target: runtime
+    command:
+      - sh
+      - -c
+      - uv run alembic upgrade head && uv run python -m app.checks --schema-only
+    env_file:
+      - .env
+      - .env.migrate
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+      target: runtime
+    env_file: .env
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      postgres: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+    ports: ["${API_BIND_HOST:-127.0.0.1}:8000:8000"]
+    volumes:
+      - datasets:/data/datasets:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).read()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: docker/worker.Dockerfile
+      target: runtime
+    command: ["uv", "run", "arq", "app.queue.settings.WorkerSettings", "--queue", "cpu"]
+    env_file: .env
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      api: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+    volumes:
+      - datasets:/data/datasets
+      - models:/data/models
+    restart: unless-stopped
+
+  worker-gpu:
+    build:
+      context: .
+      dockerfile: docker/worker.Dockerfile
+      target: runtime
+    command: ["uv", "run", "arq", "app.queue.settings.WorkerSettings", "--queue", "gpu:0"]
+    env_file: .env
+    environment:
+      NVIDIA_VISIBLE_DEVICES: "0"
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      api: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+    volumes:
+      - datasets:/data/datasets
+      - models:/data/models
+    <<: *gpu
+    restart: unless-stopped
+
+  train:
+    profiles: ["train"]
+    build:
+      context: .
+      dockerfile: docker/train.Dockerfile
+      target: runtime
+    command: ["python", "-m", "dossier_training.run"]
+    env_file: .env
+    volumes:
+      - datasets:/data/datasets
+      - models:/data/models
+      - runs:/data/runs
+    <<: *gpu
+    restart: "no"
+
+volumes:
+  pgdata: {}
+  valkeydata: {}
+  datasets: {}
+  models: {}
+  runs: {}

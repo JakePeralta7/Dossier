@@ -1,0 +1,160 @@
+"""Person use cases: roster CRUD, seats, mics and biometric prints."""
+
+from __future__ import annotations
+
+import builtins
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy.exc import IntegrityError
+
+from app.core.exceptions import ConflictError, InvalidOperationError, NotFoundError
+from app.models.mic import Mic
+from app.models.person import Person
+from app.models.seat import Seat
+from app.models.show import Show
+from app.models.voiceprint import Voiceprint
+from app.repositories.person import (
+    MicRepository,
+    PersonRepository,
+    SeatRepository,
+    VoiceprintRepository,
+)
+from app.services.base import BaseService, PageResult
+
+
+class PersonService(BaseService):
+    async def create(
+        self,
+        show_id: UUID,
+        name: str,
+        *,
+        role: str = "",
+        aliases: list[str] | None = None,
+        consent: dict[str, Any] | None = None,
+    ) -> Person:
+        await self._uow.repository(Show).require(show_id)
+        people = self._uow.repository(Person)
+        try:
+            async with self._uow.transaction():
+                person = await people.add(
+                    Person(
+                        show_id=show_id,
+                        name=name,
+                        role=role,
+                        aliases=aliases or [],
+                        consent=consent or {},
+                    )
+                )
+        except IntegrityError as exc:
+            raise ConflictError(f"person {name!r} already exists on this show") from exc
+        return person
+
+    async def list(
+        self,
+        *,
+        show_id: UUID | None = None,
+        search: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> PageResult[Person]:
+        people = self._uow.repo(PersonRepository)
+        return PageResult(
+            items=await people.search(
+                show_id=show_id, search=search, limit=limit, offset=offset
+            ),
+            total=await people.count_search(show_id=show_id, search=search),
+        )
+
+    async def detail(self, person_id: UUID) -> Person:
+        person = await self._uow.repo(PersonRepository).with_prints(person_id)
+        if person is None:
+            raise NotFoundError("person", person_id)
+        return person
+
+    async def update(
+        self,
+        person_id: UUID,
+        *,
+        name: str | None = None,
+        role: str | None = None,
+        aliases: builtins.list[str] | None = None,
+        consent: dict[str, Any] | None = None,
+    ) -> Person:
+        people = self._uow.repository(Person)
+        try:
+            async with self._uow.transaction():
+                person = await people.require(person_id)
+                if name is not None:
+                    person.name = name
+                if role is not None:
+                    person.role = role
+                if aliases is not None:
+                    person.aliases = aliases
+                if consent is not None:
+                    person.consent = consent
+                if name is not None or role is not None or aliases is not None or consent is not None:
+                    await self._uow.session.flush()
+                    await self._uow.session.refresh(person)
+        except IntegrityError as exc:
+            raise ConflictError(f"person {name!r} already exists on this show") from exc
+        return person
+
+    async def add_seat(
+        self,
+        person_id: UUID,
+        camera_key: str,
+        cx: float,
+        cy: float,
+        confidence: float = 0.0,
+    ) -> Seat:
+        if not 0.0 <= confidence <= 1.0:
+            raise InvalidOperationError("seat confidence must be between 0 and 1")
+        await self._uow.repository(Person).require(person_id)
+        seats = self._uow.repo(SeatRepository)
+        try:
+            async with self._uow.transaction():
+                seat = await seats.add(
+                    Seat(
+                        person_id=person_id,
+                        camera_key=camera_key,
+                        cx=cx,
+                        cy=cy,
+                        confidence=confidence,
+                    )
+                )
+        except IntegrityError as exc:
+            raise ConflictError(
+                f"seat {camera_key!r} already exists for this person"
+            ) from exc
+        return seat
+
+    async def add_mic(
+        self, person_id: UUID, track_title: str, gain_db: float | None = None
+    ) -> Mic:
+        await self._uow.repository(Person).require(person_id)
+        mics = self._uow.repo(MicRepository)
+        try:
+            async with self._uow.transaction():
+                mic = await mics.add(
+                    Mic(
+                        person_id=person_id,
+                        track_title=track_title,
+                        gain_db=gain_db,
+                    )
+                )
+        except IntegrityError as exc:
+            raise ConflictError(
+                f"mic {track_title!r} already exists for this person"
+            ) from exc
+        return mic
+
+    async def voiceprints(self, person_id: UUID) -> builtins.list[Voiceprint]:
+        await self._uow.repository(Person).require(person_id)
+        return await self._uow.repo(VoiceprintRepository).list_for_person(person_id)
+
+    async def delete(self, person_id: UUID) -> None:
+        people = self._uow.repository(Person)
+        async with self._uow.transaction():
+            person = await people.require(person_id)
+            await people.delete(person)

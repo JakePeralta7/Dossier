@@ -1,0 +1,46 @@
+"""SpeakerTurn: a diarized speaker interval in an episode."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+from uuid import UUID
+
+from sqlalchemy import REAL, CheckConstraint, Double, ForeignKey, Index, Text, text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db.base import Base, UUIDPrimaryKeyMixin
+from app.models.registry import register_model
+
+if TYPE_CHECKING:
+    from app.models.episode import Episode
+
+
+@register_model("speaker_turn")
+class SpeakerTurn(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "speaker_turn"
+    __table_args__ = (
+        CheckConstraint("end_s >= start_s", name="ck_speaker_turn_interval"),
+        CheckConstraint("origin IN ('model','human')", name="ck_speaker_turn_origin"),
+        CheckConstraint(
+            "confidence >= 0 AND confidence <= 1", name="ck_speaker_turn_confidence"
+        ),
+        Index("ix_speaker_turn_episode_id_start_s", "episode_id", "start_s"),
+        Index("ix_speaker_turn_episode_id_cluster", "episode_id", "cluster"),
+    )
+
+    episode_id: Mapped[UUID] = mapped_column(
+        ForeignKey("episode.id", ondelete="CASCADE"), nullable=False
+    )
+    cluster: Mapped[str] = mapped_column(Text, nullable=False)
+    start_s: Mapped[Double] = mapped_column(Double, nullable=False)
+    end_s: Mapped[Double] = mapped_column(Double, nullable=False)
+    origin: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'model'")
+    )
+    confidence: Mapped[Double] = mapped_column(
+        REAL, nullable=False, server_default=text("0")
+    )
+
+    episode: Mapped[Episode] = relationship(
+        back_populates="speaker_turns", lazy="raise_on_sql"
+    )

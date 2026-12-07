@@ -1,0 +1,69 @@
+[build-system]
+requires = ["setuptools>=84"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dossier"
+version = "0.1.0"
+description = "The workshop where a show's roster is built: ingest masters, detect faces and voices, map them, measure, then fine-tune."
+readme = "README.md"
+requires-python = ">=3.14"
+license = { text = "MIT" }
+dependencies = [
+  "sqlalchemy[asyncio]>=2.1,<2.2",
+  "alembic>=1.20,<1.21",
+  "psycopg[binary,pool]>=3.3,<3.4",
+  "pgvector>=0.5,<0.6",
+  "fastapi>=0.165,<0.166",
+  "uvicorn>=0.56,<0.57",
+  "arq>=0.28,<0.29",
+  "pydantic>=2,<3",
+  "pydantic-settings>=2,<3",
+  "python-multipart>=0.0.20",
+  "uuid-utils>=0.11",
+  "numpy>=2.3",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.4",
+  "pytest-asyncio>=1.5,<2",
+  "httpx>=0.28",
+  "ruff>=0.17",
+  "mypy>=1.18",
+  "import-linter>=2.17,<3",
+  "polyfactory>=3,<4",
+]
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+
+[tool.ruff]
+target-version = "py314"
+line-length = 100
+src = ["app", "tools", "migrations", "tests"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B", "SIM"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]
+
+[tool.ruff.lint.per-file-ignores]
+# Keep the registry faithful to the plan's Generic/TypeVar form.
+"app/core/registry.py" = ["UP046", "UP047"]
+
+[tool.mypy]
+python_version = "3.14"
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+warn_unused_configs = true
+disallow_untyped_defs = true
+plugins = ["pydantic.mypy"]

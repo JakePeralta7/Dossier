@@ -1,0 +1,101 @@
+"""Thin router tests: schemas serialise ORM entities and domain errors map."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from app.api.deps import get_uow
+from app.main import app
+from app.repositories.unit_of_work import UnitOfWork
+
+
+@pytest.fixture
+async def client(uow: UnitOfWork) -> AsyncIterator[AsyncClient]:
+    async def override_uow() -> AsyncIterator[UnitOfWork]:
+        yield uow
+
+    app.dependency_overrides[get_uow] = override_uow
+    transport = ASGITransport(app=app)
+    try:
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            yield client
+    finally:
+        app.dependency_overrides.clear()
+
+
+async def test_show_routes(client: AsyncClient) -> None:
+    created = await client.post("/api/shows", json={"name": "API Show"})
+    assert created.status_code == 201
+    show = created.json()
+    assert show["name"] == "API Show"
+
+    listed = await client.get("/api/shows")
+    assert listed.status_code == 200
+    assert listed.json()["total"] == 1
+    assert listed.json()["items"][0]["id"] == show["id"]
+
+    detail = await client.get(f"/api/shows/{show['id']}")
+    assert detail.status_code == 200
+    assert detail.json()["people"] == []
+
+    people = await client.get(f"/api/shows/{show['id']}/people")
+    assert people.status_code == 200
+    assert people.json()["items"] == []
+
+    conflict = await client.post("/api/shows", json={"name": "API Show"})
+    assert conflict.status_code == 409
+    assert conflict.json()["code"] == "ConflictError"
+
+    missing = await client.get("/api/shows/01a251e0-0000-7000-8000-000000000000")
+    assert missing.status_code == 404
+
+
+async def test_person_and_episode_routes(client: AsyncClient) -> None:
+    show = (await client.post("/api/shows", json={"name": "Roster API"})).json()
+
+    person = await client.post(
+        "/api/people",
+        json={
+            "show_id": show["id"],
+            "name": "Dana",
+            "role": "host",
+            "aliases": ["Dani"],
+            "consent": {"signed": True},
+        },
+    )
+    assert person.status_code == 201
+    person_id = person.json()["id"]
+
+    patched = await client.patch(
+        f"/api/people/{person_id}", json={"role": "guest", "name": "Dana B"}
+    )
+    assert patched.status_code == 200
+    assert patched.json()["role"] == "guest"
+    assert patched.json()["name"] == "Dana B"
+
+    detail = await client.get(f"/api/people/{person_id}")
+    assert detail.status_code == 200
+    assert detail.json()["voiceprints"] == []
+    assert detail.json()["seats"] == []
+
+    prints = await client.get(f"/api/people/{person_id}/voiceprints")
+    assert prints.status_code == 200
+    assert prints.json() == []
+
+    episode = await client.post(
+        f"/api/shows/{show['id']}/episodes", json={"title": "Episode One"}
+    )
+    assert episode.status_code == 201
+    episode_id = episode.json()["id"]
+    assert episode.json()["status"] == "pending"
+
+    episodes = await client.get(f"/api/shows/{show['id']}/episodes")
+    assert episodes.status_code == 200
+    assert episodes.json()["total"] == 1
+
+    episode_detail = await client.get(f"/api/episodes/{episode_id}")
+    assert episode_detail.status_code == 200
+    assert episode_detail.json()["sources"] == []

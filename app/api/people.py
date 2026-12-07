@@ -1,0 +1,75 @@
+"""People routes."""
+
+from __future__ import annotations
+
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Query
+
+from app.api.deps import PersonServiceDep
+from app.api.schemas.common import Page
+from app.api.schemas.people import (
+    PersonCreate,
+    PersonDetailOut,
+    PersonOut,
+    PersonUpdate,
+    VoiceprintOut,
+)
+
+router = APIRouter(tags=["people"])
+
+
+@router.get("/api/people", response_model=Page[PersonOut])
+async def list_people(
+    service: PersonServiceDep,
+    show_id: Annotated[UUID | None, Query()] = None,
+    search: Annotated[str | None, Query(max_length=200)] = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> Page[PersonOut]:
+    result = await service.list(
+        show_id=show_id, search=search, limit=limit, offset=offset
+    )
+    return Page(
+        items=[PersonOut.model_validate(person) for person in result.items],
+        total=result.total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.post("/api/people", response_model=PersonOut, status_code=201)
+async def create_person(payload: PersonCreate, service: PersonServiceDep) -> PersonOut:
+    person = await service.create(
+        payload.show_id,
+        payload.name,
+        role=payload.role,
+        aliases=payload.aliases,
+        consent=payload.consent,
+    )
+    return PersonOut.model_validate(person)
+
+
+@router.get("/api/people/{person_id}", response_model=PersonDetailOut)
+async def get_person(
+    person_id: UUID, service: PersonServiceDep
+) -> PersonDetailOut:
+    person = await service.detail(person_id)
+    return PersonDetailOut.model_validate(person)
+
+
+@router.patch("/api/people/{person_id}", response_model=PersonOut)
+async def update_person(
+    person_id: UUID, payload: PersonUpdate, service: PersonServiceDep
+) -> PersonOut:
+    person = await service.update(person_id, **payload.model_dump(exclude_unset=True))
+    return PersonOut.model_validate(person)
+
+
+@router.get("/api/people/{person_id}/voiceprints", response_model=list[VoiceprintOut])
+async def list_voiceprints(
+    person_id: UUID, service: PersonServiceDep
+) -> list[VoiceprintOut]:
+    prints = await service.voiceprints(person_id)
+    return [VoiceprintOut.model_validate(item) for item in prints]

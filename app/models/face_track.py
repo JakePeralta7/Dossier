@@ -1,0 +1,66 @@
+"""FaceTrack: a clustered face in an episode's camera source."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+from uuid import UUID
+
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import REAL, CheckConstraint, Double, ForeignKey, Index, Text, text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db.base import Base, UUIDPrimaryKeyMixin
+from app.models.registry import register_model
+
+if TYPE_CHECKING:
+    from app.models.episode import Episode
+    from app.models.person_match import PersonMatch
+    from app.models.source import Source
+
+
+@register_model("face_track")
+class FaceTrack(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "face_track"
+    __table_args__ = (
+        CheckConstraint("end_s >= start_s", name="ck_face_track_interval"),
+        CheckConstraint("quality >= 0 AND quality <= 1", name="ck_face_track_quality"),
+        Index("ix_face_track_episode_id_start_s", "episode_id", "start_s"),
+        Index("ix_face_track_source_id", "source_id"),
+        Index(
+            "face_track_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+            postgresql_with={"m": 16, "ef_construction": 64},
+        ),
+    )
+
+    episode_id: Mapped[UUID] = mapped_column(
+        ForeignKey("episode.id", ondelete="CASCADE"), nullable=False
+    )
+    source_id: Mapped[UUID] = mapped_column(
+        ForeignKey("source.id", ondelete="CASCADE"), nullable=False
+    )
+    start_s: Mapped[Double] = mapped_column(Double, nullable=False)
+    end_s: Mapped[Double] = mapped_column(Double, nullable=False)
+    cx: Mapped[Double] = mapped_column(REAL, nullable=False)
+    cy: Mapped[Double] = mapped_column(REAL, nullable=False)
+    w: Mapped[Double] = mapped_column(REAL, nullable=False)
+    h: Mapped[Double] = mapped_column(REAL, nullable=False)
+    cluster: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
+    quality: Mapped[Double] = mapped_column(
+        REAL, nullable=False, server_default=text("0")
+    )
+    embedding: Mapped[list[Double] | None] = mapped_column(Vector(512), nullable=True)
+
+    episode: Mapped[Episode] = relationship(
+        back_populates="face_tracks", lazy="raise_on_sql"
+    )
+    source: Mapped[Source] = relationship(
+        back_populates="face_tracks", lazy="raise_on_sql"
+    )
+    person_matches: Mapped[list[PersonMatch]] = relationship(
+        back_populates="face_track",
+        passive_deletes=True,
+        lazy="raise_on_sql",
+    )

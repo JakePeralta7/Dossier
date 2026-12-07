@@ -1,0 +1,40 @@
+"""Schema package: one module per router plus shared transport types."""
+
+from app.api.schemas.common import APIModel, Page
+from app.api.schemas.episodes import (
+    EpisodeCreate,
+    EpisodeDetailOut,
+    EpisodeOut,
+    SourceOut,
+)
+from app.api.schemas.people import (
+    FaceprintOut,
+    MicOut,
+    PersonCreate,
+    PersonDetailOut,
+    PersonOut,
+    PersonUpdate,
+    SeatOut,
+    VoiceprintOut,
+)
+from app.api.schemas.shows import ShowCreate, ShowDetailOut, ShowOut
+
+__all__ = [
+    "APIModel",
+    "EpisodeCreate",
+    "EpisodeDetailOut",
+    "EpisodeOut",
+    "FaceprintOut",
+    "MicOut",
+    "Page",
+    "PersonCreate",
+    "PersonDetailOut",
+    "PersonOut",
+    "PersonUpdate",
+    "SeatOut",
+    "ShowCreate",
+    "ShowDetailOut",
+    "ShowOut",
+    "SourceOut",
+    "VoiceprintOut",
+]

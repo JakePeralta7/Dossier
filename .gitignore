@@ -179,3 +179,18 @@ cython_debug/
 #  refer to https://docs.cursor.com/context/ignore-files
 .cursorignore
 .cursorindexingignore
+# --- Dossier -----------------------------------------------------------------
+# Media, derived artifacts and model output never enter git.
+datasets/
+runs/
+exports/
+web/node_modules/
+web/dist/
+app/ui/
+.env
+.env.migrate
+*.tsbuildinfo
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.import_linter_cache/

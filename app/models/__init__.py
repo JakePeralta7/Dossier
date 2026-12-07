@@ -1,0 +1,36 @@
+"""Import every model module so all mappers and registry entries exist."""
+
+from app.models.episode import Episode
+from app.models.face_track import FaceTrack
+from app.models.faceprint import Faceprint
+from app.models.job import Job
+from app.models.label import Label
+from app.models.mic import Mic
+from app.models.model import Model
+from app.models.person import Person
+from app.models.person_match import PersonMatch
+from app.models.registry import MODEL_REGISTRY, register_model
+from app.models.seat import Seat
+from app.models.show import Show
+from app.models.source import Source
+from app.models.speaker_turn import SpeakerTurn
+from app.models.voiceprint import Voiceprint
+
+__all__ = [
+    "MODEL_REGISTRY",
+    "Episode",
+    "FaceTrack",
+    "Faceprint",
+    "Job",
+    "Label",
+    "Mic",
+    "Model",
+    "Person",
+    "PersonMatch",
+    "Seat",
+    "Show",
+    "Source",
+    "SpeakerTurn",
+    "Voiceprint",
+    "register_model",
+]

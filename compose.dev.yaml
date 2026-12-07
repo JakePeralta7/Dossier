@@ -1,0 +1,27 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+      target: dev
+    environment:
+      DOSSIER_ENV: dev
+    ports: ["${API_BIND_HOST:-127.0.0.1}:8000:8000"]
+
+  worker:
+    build:
+      context: .
+      dockerfile: docker/worker.Dockerfile
+      target: dev
+
+  worker-gpu:
+    build:
+      context: .
+      dockerfile: docker/worker.Dockerfile
+      target: dev
+
+  train:
+    build:
+      context: .
+      dockerfile: docker/train.Dockerfile
+      target: dev

@@ -1,0 +1,43 @@
+/**
+ * HTTP types used by the UI.
+ *
+ * Request and response shapes come from `schema.d.ts`, generated from the
+ * backend's OpenAPI schema with `npm run gen:api`. WebSocket messages are not
+ * part of OpenAPI and are declared by hand below; keep them in step with
+ * `app/api/websocket.py` when it lands.
+ */
+import type { components } from './schema';
+
+type Schemas = components['schemas'];
+
+export type Health = Schemas['HealthOut'];
+export type Ready = Schemas['ReadyOut'];
+export type ReadyChecks = Schemas['ReadyChecks'];
+
+export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+export type JobKind =
+  | 'ingest_episode'
+  | 'probe_source'
+  | 'detect_faces'
+  | 'diarize_episode'
+  | 'detect_asd'
+  | 'embed_voices'
+  | 'embed_faces'
+  | 'export_labels'
+  | 'train_asd'
+  | 'train_voice'
+  | 'eval_run';
+
+export interface JobStatusMessage {
+  type: 'job';
+  job_id: string;
+  status: JobStatus;
+  progress: number;
+  message: string;
+}
+
+export interface JobHeartbeatMessage {
+  type: 'heartbeat';
+}
+
+export type JobMessage = JobStatusMessage | JobHeartbeatMessage;

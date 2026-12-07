@@ -1,0 +1,45 @@
+[importlinter]
+root_package = app
+include_external_packages = true
+
+[importlinter:contract:layers]
+name = Data layers
+type = layers
+layers =
+    app.api
+    app.services
+    app.repositories
+    app.models
+    app.db
+
+[importlinter:contract:no-framework-in-domain]
+name = Domain stays framework-free
+type = forbidden
+source_modules =
+    app.services
+    app.repositories
+    app.models
+forbidden_modules =
+    fastapi
+    app.api
+
+[importlinter:contract:queue-boundary]
+name = Queue composes services, not repositories
+type = forbidden
+source_modules =
+    app.queue
+forbidden_modules =
+    app.api
+    app.repositories
+
+[importlinter:contract:backends-are-pure]
+name = Detection and embedding backends stay infrastructure-free
+type = forbidden
+source_modules =
+    app.detect
+    app.embed
+forbidden_modules =
+    app.api
+    app.services
+    app.repositories
+    app.models

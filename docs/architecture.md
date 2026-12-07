@@ -1,0 +1,133 @@
+# Architecture
+
+Dossier is a self-hosted workshop for building a show's **roster**: the people, their voices,
+their faces, and the models that recognise them. It ingests multi-camera masters with one
+microphone per speaker, detects faces and voices, lets a human confirm the mapping, measures the
+result, and fine-tunes models only after the measurement says it is worth it.
+
+The project is a single FastAPI process serving a built React SPA, one or more arq workers, a
+Postgres 19 + pgvector database, and Valkey 8. Compose is the only supported runtime.
+
+## Repository shape
+
+```
+app/                  FastAPI application, domain layers, workers
+migrations/           Alembic environment and revisions (sync, DDL role)
+web/                  React 19 SPA, built into the API image
+web/ui-components/    shared UI source (git submodule, pinned)
+web/icons/            shared SVG icons (git submodule, pinned)
+docker/               API, worker and training images
+training/             separate PyTorch environment; never imported by app/
+tools/                developer tools (OpenAPI export)
+tests/                Postgres-backed tests
+docs/                 this document, infrastructure and governance
+compose.yaml          production-shaped topology
+compose.dev.yaml      build-based dev overrides
+```
+
+`datasets/`, `runs/`, `exports/` and `app/ui/` are gitignored. In Compose they are named volumes.
+
+## Layers
+
+```
+app/api          HTTP only: routers, Pydantic schemas, dependency wiring
+   |
+app/services     use cases, transaction boundaries, domain errors
+   |
+app/repositories SQLAlchemy queries only: no commit, no HTTP, no policy
+   |
+app/models       ORM mappings only: no I/O, no service imports
+   |
+app/db/base      Declarative Base, naming convention, mixins
+```
+
+Hard rules, enforced by `import-linter` (`.importlinter`):
+
+- A router never touches an `AsyncSession` or `select()`. It calls one service method and returns a
+  Pydantic model.
+- A service never imports `fastapi` and never calls `select()`. It composes repositories through the
+  `UnitOfWork` and raises `DomainError` subclasses.
+- A repository never commits and never raises HTTP errors. It returns entities or raises
+  `NotFoundError` from `require()`.
+- A model imports only `app.db.base`, `app.models.registry` and SQLAlchemy.
+- `app/db` is the lowest layer and imports nothing above it.
+- `app/detect`, `app/embed` and `app/annotate` implement protocols in `app/core/protocols.py` and
+  are selected through a registry. They never import API, services, repositories or models.
+- Queue tasks call services; they never call repositories directly.
+- `app/checks.py` and `migrations/` sit outside the layer graph because they deliberately inspect
+  models and schema.
+
+`UnitOfWork` lives in `app/repositories/unit_of_work.py`; cross-cutting checks live in
+`app/checks.py`; Alembic lives in top-level `migrations/`.
+
+## Registries
+
+`app/core/registry.py` defines one generic `Registry[K, T]` with `add`, `get`, `try_get`,
+`freeze`, `thawed` and `items`, plus a `register()` decorator. Duplicate keys raise at import;
+unknown keys raise `UnknownRegistration`; production freezes the registries after startup.
+
+| Registry | Defined in | Key | Value | Consumer |
+|---|---|---|---|---|
+| `MODEL_REGISTRY` | `app/models/registry.py` | model name | ORM class | checks, seed/export |
+| `REPOSITORY_REGISTRY` | `app/repositories/registry.py` | model class | repository class | `UnitOfWork` |
+| `TASK_REGISTRY` | `app/queue/registry.py` | job kind | `TaskSpec` | API enqueue, worker settings |
+| `FACE_DETECTORS`, `DIARIZERS`, `ASD_BACKENDS` | `app/detect/registry.py` | backend name | implementation | pipeline, tests |
+| `VOICE_EMBEDDERS`, `FACE_EMBEDDERS` | `app/embed/registry.py` | backend name | implementation | pipeline, tests |
+
+Adding a backend or task is one decorated class or function. API and worker dispatch never grow
+`if kind == "..."` chains. An unknown user-supplied name maps to HTTP 422; the same error while
+resolving configured settings is a startup failure.
+
+## Database
+
+- SQLAlchemy 2.1 typed ORM (`Mapped` / `mapped_column`), async `AsyncSession` on psycopg 3.
+- Primary keys are `uuidv7()` server defaults; timestamps are timezone-aware.
+- Closed sets (`status`, `kind`, `origin`) are `text` + `CheckConstraint`, with matching `StrEnum`s
+  in `app/core/enums.py`.
+- `show.name` and `person.name` are `citext`. Names and aliases have trigram/array indexes.
+- Embeddings use `pgvector` (`vector(192)` voice, `vector(512)` face) with HNSW indexes.
+- Relationships default to `lazy="raise_on_sql"`; repositories eager-load what they return.
+- The session factory uses `expire_on_commit=False` and `autoflush=False`.
+
+Migrations are synchronous Alembic revisions against `Base.metadata`. Model change → new revision →
+review → `upgrade head`. Applied revisions are never edited. The extension preamble
+(`vector`, `pg_trgm`, `citext`) is the only hand-written SQL in revision `0001`.
+
+## Queue and jobs
+
+Valkey + arq. Queues are `cpu`, `gpu:0` (and later `gpu:1`), `train`. A job has a Postgres row
+(`job`) for durable state and a Valkey hash for fast progress. GPU work acquires
+`lock:gpu:0` before running, heartbeats, and releases in `finally`. Every handler opens its own
+`UnitOfWork` and calls a service.
+
+## Frontend
+
+React 19 + Vite 8 + Tailwind 4. The shared `ui-components` and `icons` submodules are consumed as
+source through the `@ui` alias; they are pinned to the same commits as Plogger. The SPA is built to
+`web/dist` and copied to `app/ui` in the API image. The API serves it under `/ui/`; there is no
+separate frontend server.
+
+`tools/export_openapi.py` writes `web/src/api/openapi.json`; `npm run gen:api` turns it into
+`web/src/api/schema.d.ts`. Both are checked for freshness in CI.
+
+## Milestone seams
+
+M0 installs the scaffold: config, FastAPI app, security headers, DB base/mixins, the generic
+registry, Alembic environment with no revision yet, import-linter contracts, the Compose topology,
+the SPA shell, docs and OpenAPI export.
+
+The `lifespan` in `app/main.py` is intentionally a no-op in M0. M1 must:
+
+- create `app/db/session.py` and `app/repositories/unit_of_work.py`;
+- resolve every configured backend/task key, freeze the registries, open the Valkey/arq pool;
+- run `app.checks.run()` in dev, dispose the engine and pool on shutdown;
+- implement `app/checks.py --schema-only`;
+- add the ORM models, repositories, services and Alembic revision `0001`.
+
+## Deferred decisions
+
+Auth is deferred for v1 behind localhost/VPN; if the API is exposed, copy Plogger's Argon2 +
+server-side sessions + CSRF rather than inventing a second scheme. Single GPU (`gpu:0`) for v1.
+ArcFace face identity is optional and non-commercial; seats plus manual mapping are the v1 path.
+ASR is deferred in favour of importing Pensieve transcripts. Content-addressed storage is not in v1;
+dedupe uses the partial unique `(show_id, source_hash)` index.

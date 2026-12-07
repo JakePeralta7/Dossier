@@ -1,0 +1,35 @@
+"""Domain exceptions. Services raise these; the API layer maps them to HTTP.
+
+No FastAPI or ``HTTPException`` is imported here or in any service.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+class DomainError(Exception):
+    """Base class for expected, user-facing domain failures."""
+
+    status_code = 422
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+class NotFoundError(DomainError):
+    status_code = 404
+
+    def __init__(self, resource: str, key: Any) -> None:
+        super().__init__(f"{resource} {key!r} was not found")
+        self.resource = resource
+        self.key = key
+
+
+class ConflictError(DomainError):
+    status_code = 409
+
+
+class InvalidOperationError(DomainError):
+    status_code = 422
