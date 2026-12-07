@@ -1,7 +1,191 @@
-import { Boxes } from 'lucide-react';
-import { Card, CardBody, CardHeader, EmptyState, PageLayout } from '@ui';
+import { useEffect, useMemo, useState } from 'react';
+import { Boxes, ChevronDown, ChevronRight } from 'lucide-react';
+import {
+  Badge,
+  Card,
+  CardBody,
+  CardHeader,
+  DataTable,
+  EmptyState,
+  PageLayout,
+  SelectField,
+  type Column,
+} from '@ui';
+import { api } from '../api/client';
+import type { Model, ModelKind } from '../api/types';
+
+type KindFilter = '' | ModelKind;
+
+interface MetricSummary {
+  der: number | null;
+  precision: number | null;
+  recall: number | null;
+  f1: number | null;
+  asdF1: number | null;
+  asdMap: number | null;
+  worstFailure: string | null;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value != null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function asNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function summarize(metrics: Record<string, unknown>): MetricSummary {
+  const der = asRecord(metrics.der);
+  const identification = asRecord(metrics.identification);
+  const micro = asRecord(identification?.micro);
+  const asd = asRecord(metrics.asd);
+  const asdAvailable = asd?.available === true;
+  return {
+    der: asNumber(der?.der),
+    precision: asNumber(micro?.precision),
+    recall: asNumber(micro?.recall),
+    f1: asNumber(micro?.f1),
+    asdF1: asdAvailable ? asNumber(asd?.f1) : null,
+    asdMap: asdAvailable ? asNumber(asd?.map) : null,
+    worstFailure:
+      typeof metrics.worst_failure === 'string' ? metrics.worst_failure : null,
+  };
+}
+
+function percent(value: number | null): string {
+  return value == null ? '—' : `${(value * 100).toFixed(1)}%`;
+}
+
+const KIND_TONE: Record<ModelKind, 'info' | 'neutral' | 'warning'> = {
+  voice: 'info',
+  face: 'neutral',
+  asd: 'warning',
+};
 
 export function ModelsPage() {
+  const [runs, setRuns] = useState<Model[]>([]);
+  const [kind, setKind] = useState<KindFilter>('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<unknown>(null);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      setLoading(true);
+      setError(null);
+      try {
+        const page = await api.listTrainingRuns(kind || undefined);
+        if (active) setRuns(page.items);
+      } catch (err) {
+        if (active) setError(err);
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    void load();
+    return () => {
+      active = false;
+    };
+  }, [kind, reload]);
+
+  const columns = useMemo<Column<Model>[]>(
+    () => [
+      {
+        id: 'name',
+        header: 'Run',
+        sortable: true,
+        sortValue: (model) => `${model.name} ${model.version}`,
+        filterable: true,
+        filterValue: (model) => `${model.name} ${model.version}`,
+        cell: (model) => (
+          <span className="inline-flex items-center gap-1.5 text-start">
+            {expanded === model.id ? (
+              <ChevronDown size={14} className="text-fg-subtle" />
+            ) : (
+              <ChevronRight size={14} className="text-fg-subtle" />
+            )}
+            <span className="min-w-0">
+              <span className="block truncate font-medium text-fg">{model.name}</span>
+              <span className="block text-xs text-fg-muted">v{model.version}</span>
+            </span>
+          </span>
+        ),
+      },
+      {
+        id: 'kind',
+        header: 'Kind',
+        sortable: true,
+        filterable: true,
+        cell: (model) => (
+          <Badge variant={KIND_TONE[model.kind]}>{model.kind}</Badge>
+        ),
+      },
+      {
+        id: 'metrics',
+        header: 'Metrics',
+        cell: (model) => {
+          const summary = summarize(model.metrics);
+          const hasMetrics =
+            summary.der != null ||
+            summary.f1 != null ||
+            summary.asdF1 != null;
+          if (!hasMetrics) {
+            return <span className="text-xs text-fg-muted">No metrics yet</span>;
+          }
+          return (
+            <div className="space-y-1">
+              <div className="flex flex-wrap gap-1.5">
+                {summary.der != null ? (
+                  <Badge variant="neutral" title="Diarization error rate">
+                    DER {percent(summary.der)}
+                  </Badge>
+                ) : null}
+                {summary.f1 != null ? (
+                  <Badge
+                    variant="info"
+                    title={`Precision ${percent(summary.precision)} · Recall ${percent(summary.recall)}`}
+                  >
+                    ID F1 {percent(summary.f1)}
+                  </Badge>
+                ) : null}
+                {summary.asdF1 != null ? (
+                  <Badge variant="warning" title={`Average precision ${percent(summary.asdMap)}`}>
+                    ASD F1 {percent(summary.asdF1)} · mAP {percent(summary.asdMap)}
+                  </Badge>
+                ) : null}
+              </div>
+              {summary.worstFailure ? (
+                <p className="max-w-md truncate text-xs text-fg-muted" title={summary.worstFailure}>
+                  {summary.worstFailure}
+                </p>
+              ) : null}
+            </div>
+          );
+        },
+      },
+      {
+        id: 'created_at',
+        header: 'Created',
+        sortable: true,
+        sortValue: (model) => model.created_at,
+        cell: (model) => (
+          <span className="whitespace-nowrap text-xs text-fg-muted">
+            {new Date(model.created_at).toLocaleString()}
+          </span>
+        ),
+      },
+    ],
+    [expanded],
+  );
+
+  const toggle = (model: Model) => {
+    setExpanded((current) => (current === model.id ? null : model.id));
+  };
+
   return (
     <PageLayout
       title="Models"
@@ -11,14 +195,55 @@ export function ModelsPage() {
       <Card variant="bordered" padding="none">
         <CardHeader
           title="Training runs"
-          description="Fine-tune only when the eval says the model, not the thresholds, is the bottleneck."
+          description="Eval runs store DER and identification metrics from the held-out episode; the train profile writes them."
+          actions={
+            <div className="w-40">
+              <SelectField
+                id="run-kind"
+                label="Kind"
+                value={kind}
+                onChange={(value) => setKind(value as KindFilter)}
+                options={[
+                  { value: '', label: 'All kinds' },
+                  { value: 'voice', label: 'Voice' },
+                  { value: 'face', label: 'Face' },
+                  { value: 'asd', label: 'ASD' },
+                ]}
+              />
+            </div>
+          }
         />
         <CardBody>
-          <EmptyState
-            title="No model runs"
-            description="The eval harness and training runs arrive in M5–M7. This page already owns the stable route."
-            icon={<Boxes size={28} />}
-          />
+          {!loading && !error && runs.length === 0 ? (
+            <EmptyState
+              title="No model runs"
+              description="Create an eval run through POST /api/training/runs; the train profile evaluates the held-out episode and writes the report here."
+              icon={<Boxes size={28} />}
+            />
+          ) : (
+            <DataTable
+              data={runs}
+              columns={columns}
+              keyExtractor={(model) => model.id}
+              loading={loading}
+              error={error}
+              onRetry={() => setReload((current) => current + 1)}
+              onRowClick={toggle}
+              isRowExpanded={(model) => expanded === model.id}
+              renderExpandedRow={(model) => (
+                <div className="space-y-2">
+                  <p className="text-xs text-fg-muted">
+                    id {model.id} · path {model.path || '—'} · dim{' '}
+                    {model.dim ?? '—'} · normalized {model.normalized ? 'yes' : 'no'}
+                  </p>
+                  <pre className="max-h-80 overflow-auto rounded-lg bg-bg-inset p-3 text-xs text-fg">
+                    {JSON.stringify(model.metrics, null, 2)}
+                  </pre>
+                </div>
+              )}
+              pageSize={25}
+            />
+          )}
         </CardBody>
       </Card>
     </PageLayout>

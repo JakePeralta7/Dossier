@@ -128,14 +128,20 @@ services:
       context: .
       dockerfile: docker/train.Dockerfile
       target: runtime
-    command: ["python", "-m", "dossier_training.run"]
+    command: ["python", "-m", "dossier_training.worker"]
     env_file: .env
+    environment:
+      DOSSIER_QUEUE_NAME: train
+      DOSSIER_DATASETS_DIR: /data/datasets
+    depends_on:
+      postgres: { condition: service_healthy }
+      valkey: { condition: service_healthy }
     volumes:
       - datasets:/data/datasets
       - models:/data/models
       - runs:/data/runs
     <<: *gpu
-    restart: "no"
+    restart: unless-stopped
 
 volumes:
   pgdata: {}

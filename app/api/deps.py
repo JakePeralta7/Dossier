@@ -20,6 +20,7 @@ from app.services.episodes import EpisodeService
 from app.services.jobs import JobService
 from app.services.matches import MatchService
 from app.services.media import MediaService
+from app.services.models import TrainingRunService
 from app.services.people import PersonService
 from app.services.shows import ShowService
 from app.services.tracks import TrackService
@@ -76,6 +77,10 @@ def get_match_service(uow: UoWDep) -> MatchService:
     return MatchService(uow)
 
 
+def get_training_run_service(uow: UoWDep) -> TrainingRunService:
+    return TrainingRunService(uow)
+
+
 async def get_job_queue(request: Request) -> JobQueue:
     """The arq pool created in the application lifespan.
 
@@ -97,3 +102,6 @@ JobServiceDep = Annotated[JobService, Depends(get_job_service)]
 JobQueueDep = Annotated[JobQueue, Depends(get_job_queue)]
 TrackServiceDep = Annotated[TrackService, Depends(get_track_service)]
 MatchServiceDep = Annotated[MatchService, Depends(get_match_service)]
+TrainingRunServiceDep = Annotated[
+    TrainingRunService, Depends(get_training_run_service)
+]

@@ -201,6 +201,56 @@ async def export_labels(ctx: dict[str, Any], episode_id: str) -> dict[str, objec
         }
 
 
+def _train_profile_only(kind: str) -> RuntimeError:
+    return RuntimeError(
+        f"{kind} runs in the train profile "
+        "(docker compose --profile train up train), not in an app worker; "
+        "start the train service to consume the 'train' queue"
+    )
+
+
+@register_task("eval_run", queue="train", timeout_s=6 * 3600, max_tries=1)
+async def eval_run(
+    ctx: dict[str, Any],
+    model_id: str,
+    episode_id: str | None = None,
+    params: dict[str, Any] | None = None,
+) -> dict[str, object]:
+    """Placeholder for the train-profile evaluator.
+
+    The task is registered here so the API can validate the kind and enqueue
+    it, but its implementation lives in ``training/dossier_training/worker.py``
+    (the app never imports the training package). If an app worker ever claims
+    it, fail loudly instead of silently succeeding.
+    """
+
+    raise _train_profile_only("eval_run")
+
+
+@register_task("train_voice", queue="train", timeout_s=7 * 24 * 3600, max_tries=1)
+async def train_voice(
+    ctx: dict[str, Any],
+    model_id: str,
+    episode_id: str | None = None,
+    params: dict[str, Any] | None = None,
+) -> dict[str, object]:
+    """Voice fine-tune placeholder; M7 implements it in the train profile."""
+
+    raise _train_profile_only("train_voice")
+
+
+@register_task("train_asd", queue="train", timeout_s=7 * 24 * 3600, max_tries=1)
+async def train_asd(
+    ctx: dict[str, Any],
+    model_id: str,
+    episode_id: str | None = None,
+    params: dict[str, Any] | None = None,
+) -> dict[str, object]:
+    """ASD fine-tune placeholder; M6 implements it in the train profile."""
+
+    raise _train_profile_only("train_asd")
+
+
 def _probe_payload(path: str, result: ProbeResult) -> dict[str, object]:
     video = result.video
     audio = result.audio
@@ -238,9 +288,12 @@ __all__ = [
     "diarize_episode",
     "embed_faces",
     "embed_voices",
+    "eval_run",
     "export_labels",
     "ingest_episode",
     "noop",
     "probe_source",
     "report_progress",
+    "train_asd",
+    "train_voice",
 ]

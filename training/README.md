@@ -1,8 +1,8 @@
 # Dossier training (separate environment)
 
 `training/` is never imported by `app/`. The evaluation core needs only
-`numpy`; torch, the worker libraries, a database, and model files arrive with
-the later training milestones.
+`numpy`; the train worker adds `arq` and `psycopg`. Torch and model files arrive
+with the M6/M7 fine-tuning recipes.
 
 ## Evaluation CLI (M5a)
 
@@ -42,6 +42,26 @@ best threshold, average precision (`map`), and the full threshold sweep.
 Exact definitions (frame grid, collar, overlap, AP ranking, and the
 micro/macro conventions) are in the module docstrings under
 `dossier_training/eval/`.
+
+## Train worker (M5b)
+
+The `train` profile runs `python -m dossier_training.worker` (arq,
+`queue_name="train"`). The API enqueues `eval_run` there after creating the
+`model` and `job` rows. The worker is torch-free for eval:
+
+* reads the reference from `<episode>/labels/turns.rttm` (M4 export);
+* reads the hypothesis from `speaker_turn` + `person_match` (unconfirmed rows
+  included, a NULL person is unknown);
+* resolves the episode directory from `source.path` and `episode.toml`, or an
+  explicit `params.dataset_dir`;
+* writes the eval report verbatim to `model.metrics` and finishes the job.
+
+Environment: `DOSSIER_DATABASE_URL` (the SQLAlchemy suffix is stripped for
+psycopg), `DOSSIER_VALKEY_URL`, `DOSSIER_DATASETS_DIR`. Compose starts the
+service with `docker compose --profile train up train`.
+
+Missing labels, an unknown model or an unreadable report fail the job with the
+exception text instead of leaving it running.
 
 ## Tests
 

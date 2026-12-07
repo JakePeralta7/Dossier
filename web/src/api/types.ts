@@ -27,6 +27,10 @@ export type Person = Schemas['PersonOut'];
 export type Voiceprint = Schemas['VoiceprintOut'];
 export type MatchOverview = Schemas['MatchOverviewOut'];
 export type PersonMatch = Schemas['MatchOut'];
+export type Model = Schemas['ModelOut'];
+export type TrainingRun = Schemas['TrainingRunOut'];
+export type TrainingRunCreate = Schemas['TrainingRunCreate'];
+export type ModelKind = Model['kind'];
 
 export interface Page<T> {
   items: T[];

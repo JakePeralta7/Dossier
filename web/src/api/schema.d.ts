@@ -431,6 +431,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/training/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Training Runs */
+        get: operations["list_training_runs_api_training_runs_get"];
+        put?: never;
+        /**
+         * Create Training Run
+         * @description Create/reuse the model and job, then enqueue the run.
+         *
+         *     Repeating an identical request returns the same model and job. A
+         *     failed/cancelled run is reset to queued under the same id and enqueued
+         *     again.
+         */
+        post: operations["create_training_run_api_training_runs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/training/runs/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Training Run */
+        get: operations["get_training_run_api_training_runs__run_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -735,6 +777,41 @@ export interface components {
             /** Gain Db */
             gain_db?: number | null;
         };
+        /**
+         * ModelOut
+         * @description A model/run row. Metrics are the train worker's report, verbatim.
+         */
+        ModelOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "voice" | "face" | "asd";
+            /** Name */
+            name: string;
+            /** Version */
+            version: string;
+            /** Path */
+            path: string;
+            /** Dim */
+            dim?: number | null;
+            /** Normalized */
+            normalized: boolean;
+            /** Metrics */
+            metrics: {
+                [key: string]: unknown;
+            };
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
         /** Page[EpisodeOut] */
         Page_EpisodeOut_: {
             /** Items */
@@ -761,6 +838,17 @@ export interface components {
         Page_JobOut_: {
             /** Items */
             items: components["schemas"]["JobOut"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+        };
+        /** Page[ModelOut] */
+        Page_ModelOut_: {
+            /** Items */
+            items: components["schemas"]["ModelOut"][];
             /** Total */
             total: number;
             /** Limit */
@@ -1055,6 +1143,45 @@ export interface components {
             origin: string;
             /** Confidence */
             confidence: number;
+        };
+        /**
+         * TrainingRunCreate
+         * @description Start an eval or train run.
+         *
+         *     ``params`` is passed to the train worker unchanged. Eval needs either
+         *     ``episode_id`` or ``params.dataset_dir``; the worker fails clearly when it
+         *     has neither. Training support is per kind: voice and asd only.
+         */
+        TrainingRunCreate: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "voice" | "face" | "asd";
+            /** Name */
+            name: string;
+            /** Version */
+            version: string;
+            /**
+             * Task
+             * @default eval
+             * @enum {string}
+             */
+            task: "eval" | "train";
+            /** Episode Id */
+            episode_id?: string | null;
+            /** Params */
+            params?: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * TrainingRunOut
+         * @description The accepted run: the durable model row and its queue job.
+         */
+        TrainingRunOut: {
+            model: components["schemas"]["ModelOut"];
+            job: components["schemas"]["JobOut"];
         };
         /** ValidationError */
         ValidationError: {
@@ -1991,6 +2118,103 @@ export interface operations {
                 };
                 content: {
                     "image/jpeg": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_training_runs_api_training_runs_get: {
+        parameters: {
+            query?: {
+                kind?: ("voice" | "face" | "asd") | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_ModelOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_training_run_api_training_runs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrainingRunCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrainingRunOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_training_run_api_training_runs__run_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelOut"];
                 };
             };
             /** @description Validation Error */

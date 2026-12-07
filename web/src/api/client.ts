@@ -5,6 +5,8 @@ import type {
   Health,
   Job,
   MatchOverview,
+  Model,
+  ModelKind,
   Page,
   Person,
   PersonMatch,
@@ -12,6 +14,8 @@ import type {
   Show,
   ShowDetail,
   SpeakerTurn,
+  TrainingRun,
+  TrainingRunCreate,
   Voiceprint,
 } from './types';
 
@@ -192,4 +196,17 @@ export const api = {
       episode_id: episodeId,
       params,
     }),
+
+  listTrainingRuns: (kind?: ModelKind, limit = 100, offset = 0) => {
+    const query = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset),
+    });
+    if (kind) query.set('kind', kind);
+    return request<Page<Model>>(`/api/training/runs?${query.toString()}`);
+  },
+  createTrainingRun: (input: TrainingRunCreate) =>
+    jsonRequest<TrainingRun>('/api/training/runs', 'POST', input),
+  getTrainingRun: (runId: string) =>
+    request<Model>(`/api/training/runs/${runId}`),
 };
