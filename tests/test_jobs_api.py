@@ -16,8 +16,11 @@ from app.api.deps import get_job_queue, get_uow
 from app.api.websocket import get_job_feed
 from app.core.ids import new_uuid7
 from app.main import app
+from app.models.episode import Episode
+from app.queue.registry import TASK_REGISTRY, TaskSpec
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.jobs import JobService
+from app.services.shows import ShowService
 
 
 class FakeJobQueue:
@@ -100,6 +103,79 @@ async def test_reserved_param_is_422(client: AsyncClient) -> None:
         "/api/jobs", json={"kind": "noop", "params": {"_job_id": "hijack"}}
     )
     assert response.status_code == 422
+
+
+async def test_enqueue_injects_episode_id_from_task_signature(
+    client: AsyncClient,
+    queue: FakeJobQueue,
+    uow: UnitOfWork,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A kind that declares ``episode_id`` gets it from the job row.
+
+    The generic ``/api/jobs`` request carries the id once, not once in the body
+    and again in ``params``. Kinds without the parameter stay untouched, and an
+    explicit param value always wins.
+    """
+
+    received: list[str] = []
+
+    async def episode_echo(ctx: dict[str, Any], episode_id: str) -> None:
+        received.append(episode_id)
+
+    async def plain_echo(ctx: dict[str, Any], path: str) -> None:
+        received.append(path)
+
+    # Tests may add kinds without mutating the module-level registry for later
+    # tests; monkeypatch restores the dict after this test.
+    monkeypatch.setitem(
+        TASK_REGISTRY._items,  # noqa: SLF001 - no public test-only registration
+        "test_episode_echo",
+        TaskSpec(func=episode_echo, queue="cpu"),
+    )
+    monkeypatch.setitem(
+        TASK_REGISTRY._items,  # noqa: SLF001 - no public test-only registration
+        "test_plain_echo",
+        TaskSpec(func=plain_echo, queue="cpu"),
+    )
+
+    show = await ShowService(uow).create(f"Queue Show {new_uuid7().hex[:8]}")
+    episode = await uow.repository(Episode).add(
+        Episode(show_id=show.id, title="Queue Episode")
+    )
+
+    injected = await client.post(
+        "/api/jobs",
+        json={"kind": "test_episode_echo", "episode_id": str(episode.id)},
+    )
+    assert injected.status_code == 202
+    assert queue.enqueued[-1]["params"] == {"episode_id": str(episode.id)}
+    await episode_echo({}, **queue.enqueued[-1]["params"])
+
+    plain = await client.post(
+        "/api/jobs",
+        json={
+            "kind": "test_plain_echo",
+            "episode_id": str(episode.id),
+            "params": {"path": "angles/a.mp4"},
+        },
+    )
+    assert plain.status_code == 202
+    assert queue.enqueued[-1]["params"] == {"path": "angles/a.mp4"}
+    await plain_echo({}, **queue.enqueued[-1]["params"])
+
+    explicit = await client.post(
+        "/api/jobs",
+        json={
+            "kind": "test_episode_echo",
+            "episode_id": str(episode.id),
+            "params": {"episode_id": "explicit"},
+        },
+    )
+    assert explicit.status_code == 202
+    assert queue.enqueued[-1]["params"] == {"episode_id": "explicit"}
+
+    assert received == [str(episode.id), "angles/a.mp4"]
 
 
 async def test_list_filters(client: AsyncClient) -> None:

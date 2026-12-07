@@ -43,7 +43,7 @@ async def enqueue_job(
             kind=job.kind,
             queue=service.queue_for(job.kind),
             job_id=job.id,
-            params=payload.params,
+            params=service.enqueue_kwargs(job, payload.params),
         )
     return JobOut.model_validate(job)
 

@@ -50,7 +50,7 @@ async def export_episode(
             kind=job.kind,
             queue=jobs.queue_for(job.kind),
             job_id=job.id,
-            params=params,
+            params=jobs.enqueue_kwargs(job, params),
         )
     return JobOut.model_validate(job)
 
@@ -93,7 +93,7 @@ async def export_show_pensieve(
             kind=job.kind,
             queue=jobs.queue_for(job.kind),
             job_id=job.id,
-            params=params,
+            params=jobs.enqueue_kwargs(job, params),
         )
     return JobOut.model_validate(job)
 

@@ -13,7 +13,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Query, status
 
-from app.api.deps import JobQueueDep, TrainingRunServiceDep
+from app.api.deps import JobQueueDep, JobServiceDep, TrainingRunServiceDep
 from app.api.schemas.common import Page
 from app.api.schemas.jobs import JobOut
 from app.api.schemas.models import (
@@ -34,6 +34,7 @@ router = APIRouter(tags=["training"])
 async def create_training_run(
     payload: TrainingRunCreate,
     service: TrainingRunServiceDep,
+    jobs: JobServiceDep,
     queue: JobQueueDep,
 ) -> TrainingRunOut:
     """Create/reuse the model and job, then enqueue the run.
@@ -56,7 +57,7 @@ async def create_training_run(
             kind=run.job.kind,
             queue=service.queue_for(run.job.kind),
             job_id=run.job.id,
-            params=run.task_params,
+            params=jobs.enqueue_kwargs(run.job, run.task_params),
         )
     return TrainingRunOut(
         model=ModelOut.model_validate(run.model),

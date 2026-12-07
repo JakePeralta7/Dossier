@@ -9,6 +9,7 @@ wrapper in :mod:`app.queue.settings` calls the ``mark_*`` methods from its
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -267,6 +268,36 @@ class JobService(BaseService):
             )
 
     # ------------------------------------------------------------------ helpers
+
+    def enqueue_kwargs(
+        self, job: Job, params: Mapping[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Build the arq keyword arguments for one job.
+
+        Episode-scoped tasks declare ``episode_id`` in their signature, but some
+        callers (the generic ``POST /api/jobs`` route) only know the id on the
+        job row. Injecting it here, generically, keeps every router free of
+        per-kind argument tables and never overrides an explicit value.
+
+        A task without an ``episode_id`` parameter is untouched, so kinds such
+        as ``export_pensieve`` keep exactly the params their router built.
+        """
+
+        kwargs = dict(params or {})
+        if job.episode_id is None or "episode_id" in kwargs:
+            return kwargs
+
+        _ensure_tasks()
+        spec = TASK_REGISTRY.try_get(job.kind)
+        if spec is None:
+            return kwargs
+        try:
+            parameters = inspect.signature(spec.func).parameters
+        except (TypeError, ValueError):  # pragma: no cover - builtins have no signature
+            return kwargs
+        if "episode_id" in parameters:
+            kwargs["episode_id"] = str(job.episode_id)
+        return kwargs
 
     @staticmethod
     def queue_for(kind: str) -> str:
