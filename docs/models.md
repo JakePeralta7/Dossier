@@ -12,7 +12,7 @@ volume in Compose).
 |---|---|---|---|
 | Face detection (YuNet) | `DOSSIER_FACE_MODEL_PATH` | `face_detection_yunet_2023mar.onnx` | [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) |
 | Diarization segmentation (pyannote 3.0) | `DOSSIER_DIARIZATION_SEGMENTATION_MODEL` | `sherpa-onnx-pyannote-segmentation-3-0/model.onnx` | [sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-segmentation-models) |
-| Diarization/voice embeddings (ERes2Net-base) | `DOSSIER_DIARIZATION_EMBEDDING_MODEL`, `DOSSIER_VOICE_MODEL_PATH` | `3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx` | [sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) |
+| Diarization/voice embeddings (ERes2Net, 192-d) | `DOSSIER_DIARIZATION_EMBEDDING_MODEL`, `DOSSIER_VOICE_MODEL_PATH` | `3dspeaker_speech_eres2net_sv_zh-cn_16k-common.onnx` | [sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) |
 | Active speaker (Light-ASD) | `DOSSIER_ASD_MODEL_PATH` | `pretrain_ava_cvpr.pt` | M6 export (`training/asd/export.py`); an ONNX export is preferred |
 | Face identity (ArcFace, optional) | `DOSSIER_FACE_EMBED_MODEL_PATH` | none | operator-supplied ONNX artifact |
 

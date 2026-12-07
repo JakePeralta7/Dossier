@@ -20,8 +20,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 YUNET_MODEL_FILENAME = "face_detection_yunet_2023mar.onnx"
 DIARIZATION_SEGMENTATION_FILENAME = "sherpa-onnx-pyannote-segmentation-3-0/model.onnx"
 DIARIZATION_EMBEDDING_FILENAME = (
-    "3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"
+    "3dspeaker_speech_eres2net_sv_zh-cn_16k-common.onnx"
 )
+# The upstream *base* artifact is 512-d; the plan's vector(192) column and the
+# startup dimension check require this 192-d ERes2Net variant.
 ASD_MODEL_FILENAME = "pretrain_ava_cvpr.pt"
 # M7's fine-tuned export (written by `dossier_training.run export-voice`). It is
 # a feature-input graph and therefore uses the `eres2net-onnx` backend rather
