@@ -7,7 +7,9 @@ name = "dossier-training"
 version = "0.1.0"
 description = "Separate training environment for Dossier (ASD, voice, eval)."
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+  "numpy>=2.0",
+]
 
 [tool.setuptools.packages.find]
 include = ["dossier_training*"]

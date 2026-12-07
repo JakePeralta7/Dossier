@@ -35,6 +35,11 @@ def pytest_asyncio_loop_factories(config: object, item: object):  # noqa: ARG001
     return {"default": asyncio.new_event_loop}
 
 ROOT = Path(__file__).resolve().parents[1]
+# The training package is deliberately not installed into the app environment;
+# eval tests import it from the checkout instead. Nothing in app/ may import it.
+TRAINING_ROOT = ROOT / "training"
+if str(TRAINING_ROOT) not in sys.path:
+    sys.path.insert(0, str(TRAINING_ROOT))
 # Default matches `docker compose exec api pytest`: the Compose network reaches
 # Postgres as `postgres:5432`. Host runs must export
 # DOSSIER_TEST_DATABASE_URL (127.0.0.1:55432 with compose.test.yaml).

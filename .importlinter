@@ -47,3 +47,11 @@ forbidden_modules =
     app.services
     app.repositories
     app.models
+
+[importlinter:contract:training-is-separate]
+name = The app never imports the training package
+type = forbidden
+source_modules =
+    app
+forbidden_modules =
+    dossier_training
