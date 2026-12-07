@@ -367,7 +367,61 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/EpisodeOut"
+                  "$ref": "#/components/schemas/EpisodeDetailOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/shows/{show_id}/episodes/upload": {
+      "post": {
+        "tags": [
+          "episodes"
+        ],
+        "summary": "Upload Episode",
+        "description": "Upload a bundle from the browser.\n\n``paths`` is a JSON array matching ``files`` one-for-one. It carries the\nbrowser's ``webkitRelativePath`` so a folder upload keeps its\n``angles/``/``audio/`` layout on the server. When it is omitted the uploaded\nfilenames are used.",
+        "operationId": "upload_episode_api_shows__show_id__episodes_upload_post",
+        "parameters": [
+          {
+            "name": "show_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Show Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_episode_api_shows__show_id__episodes_upload_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EpisodeDetailOut"
                 }
               }
             }
@@ -412,6 +466,110 @@
                 "schema": {
                   "$ref": "#/components/schemas/EpisodeDetailOut"
                 }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/episodes/{episode_id}/ingest": {
+      "post": {
+        "tags": [
+          "episodes"
+        ],
+        "summary": "Ingest Episode",
+        "operationId": "ingest_episode_api_episodes__episode_id__ingest_post",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EpisodeIngest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EpisodeDetailOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/episodes/{episode_id}/media/{source_id}": {
+      "get": {
+        "tags": [
+          "episodes"
+        ],
+        "summary": "Stream Source",
+        "operationId": "stream_source_api_episodes__episode_id__media__source_id__get",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          },
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           },
@@ -701,6 +859,40 @@
   },
   "components": {
     "schemas": {
+      "Body_upload_episode_api_shows__show_id__episodes_upload_post": {
+        "properties": {
+          "files": {
+            "items": {
+              "type": "string",
+              "format": "binary",
+              "contentMediaType": "application/octet-stream"
+            },
+            "type": "array",
+            "title": "Files"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "default": ""
+          },
+          "paths": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paths"
+          }
+        },
+        "type": "object",
+        "required": [
+          "files"
+        ],
+        "title": "Body_upload_episode_api_shows__show_id__episodes_upload_post"
+      },
       "EpisodeCreate": {
         "properties": {
           "title": {
@@ -708,6 +900,18 @@
             "maxLength": 500,
             "title": "Title",
             "default": ""
+          },
+          "source_path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Path"
           }
         },
         "type": "object",
@@ -783,6 +987,24 @@
           "sources"
         ],
         "title": "EpisodeDetailOut"
+      },
+      "EpisodeIngest": {
+        "properties": {
+          "source_path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Path"
+          }
+        },
+        "type": "object",
+        "title": "EpisodeIngest"
       },
       "EpisodeOut": {
         "properties": {

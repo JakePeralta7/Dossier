@@ -1,0 +1,499 @@
+"""What a dropped folder or file actually contains.
+
+An episode arrives as one of four shapes:
+
+* a **cut episode** — one finished video with the camera cuts burned in and the
+  audio already mixed;
+* a **cut episode with separated audio** — one program video plus one file per
+  microphone;
+* **original footage** — one file per camera angle plus separated microphones;
+* an **audio-only** episode — a mixed file or one file per speaker.
+
+``discover`` answers which without side effects. It probes the files, reads the
+optional ``episode.toml`` beside them, and returns a :class:`Bundle`. Nothing is
+copied or moved; ingest does that.
+
+The discovery semantics follow Pensieve's ``media/bundle.py`` closely, but the
+value objects are Dossier's own so this package stays free of ORM models.
+"""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import cast
+
+import anyio
+
+from app.media.probe import ProbeResult, probe
+
+VIDEO_SUFFIXES = frozenset({".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".mts", ".mxf"})
+AUDIO_SUFFIXES = frozenset({".wav", ".flac", ".aif", ".aiff", ".m4a", ".mp3", ".opus", ".ogg"})
+
+SPEC_NAME = "episode.toml"
+# Where a drop may keep its pieces. Flat files at the root work for a
+# single-file ingest; a bundle separates the two streams it is made of.
+ANGLE_DIRS = ("angles", "cameras", "video")
+AUDIO_DIRS = ("audio", "mics", "audio/speakers")
+
+KIND_ANGLE = "angle"
+KIND_MIC = "mic"
+KIND_MIXED = "mixed"
+
+ROLE_PROGRAM = "program"
+ROLE_ANGLE = "angle"
+
+_MULTICAM = "multicam"
+_PROGRAM = "program"
+_BUNDLE = "bundle"
+
+_SPEC_KEYS = frozenset({"kind", "language", "title", "angles", "audio"})
+_ANGLE_KEYS = frozenset({"key", "path", "role"})
+_AUDIO_SPEC_KEYS = frozenset({"speaker", "path", "gain_db"})
+_ANGLE_ROLES = frozenset({ROLE_PROGRAM, ROLE_ANGLE, "wide", "tight"})
+_KINDS = frozenset({"", "auto", _BUNDLE, _PROGRAM, _MULTICAM})
+
+
+class BundleError(ValueError):
+    """The folder cannot be read as an episode: a missing file or a bad spec."""
+
+
+class BundlePathError(BundleError):
+    """A path in ``episode.toml`` (or a symlink during a scan) escapes the root."""
+
+
+@dataclass(frozen=True, slots=True)
+class BundleSource:
+    """One file the episode is made of, described without touching the database."""
+
+    kind: str
+    key: str
+    path: Path
+    relative_path: str
+    role: str = ""
+    width: int = 0
+    height: int = 0
+    fps: float = 0.0
+    sample_rate: int = 0
+    channels: int = 0
+    duration_s: float = 0.0
+    stream_index: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Bundle:
+    """A probed episode bundle, ready for the ingest service."""
+
+    root: Path
+    sources: tuple[BundleSource, ...]
+    kind: str = _PROGRAM
+    language: str = ""
+    title: str = ""
+    warnings: tuple[str, ...] = ()
+    single_file: bool = False
+
+    @property
+    def angles(self) -> tuple[BundleSource, ...]:
+        return tuple(source for source in self.sources if source.kind == KIND_ANGLE)
+
+    @property
+    def mics(self) -> tuple[BundleSource, ...]:
+        return tuple(source for source in self.sources if source.kind == KIND_MIC)
+
+    @property
+    def mixed(self) -> tuple[BundleSource, ...]:
+        return tuple(source for source in self.sources if source.kind == KIND_MIXED)
+
+    @property
+    def program(self) -> BundleSource | None:
+        for source in self.angles:
+            if source.role == ROLE_PROGRAM:
+                return source
+        return self.angles[0] if self.angles else None
+
+    @property
+    def hash_source(self) -> BundleSource | None:
+        """The file whose hash identifies the episode: program, else first track."""
+
+        return self.program or (self.sources[0] if self.sources else None)
+
+    @property
+    def suggested_title(self) -> str:
+        if self.title.strip():
+            return self.title.strip()
+        if not self.single_file and (
+            len(self.sources) > 1 or (self.root / SPEC_NAME).is_file()
+        ):
+            name = self.root.name.strip()
+            if name and name not in {".", ".."}:
+                return name
+        if self.program is not None:
+            return self.program.path.stem
+        if self.sources:
+            return self.sources[0].path.stem
+        return ""
+
+    @property
+    def duration_s(self) -> float:
+        program = self.program
+        if program is not None and program.duration_s > 0:
+            return program.duration_s
+        return max((source.duration_s for source in self.sources), default=0.0)
+
+
+def discover(source: Path | str) -> Bundle:
+    """Probe a file or a bundle directory and describe how it should be ingested."""
+
+    path = Path(source).expanduser()
+    if path.is_file():
+        return _from_file(path.resolve())
+    if path.is_dir():
+        root = path.resolve()
+        spec = root / SPEC_NAME
+        if spec.is_file():
+            return _from_spec(root, spec)
+        return _from_scan(root)
+    raise BundleError(f"no such file or folder: {path}")
+
+
+async def discover_async(source: Path | str) -> Bundle:
+    """Run :func:`discover` on a worker thread; it spawns ``ffprobe`` per file."""
+
+    return await anyio.to_thread.run_sync(discover, Path(source))
+
+
+# --------------------------------------------------------------------------- inference
+
+
+def _from_file(path: Path) -> Bundle:
+    result = probe(path)
+    root = path.parent
+    key = _key(path.stem)
+    sources: list[BundleSource] = []
+    if result.video is not None:
+        sources.append(_source(KIND_ANGLE, key, path, root, result, role=ROLE_PROGRAM))
+    if result.audio is not None:
+        sources.append(_source(KIND_MIXED, _unique_key(f"{key}-mix", {key}), path, root, result))
+
+    warnings = list(result.warnings)
+    if result.video is None:
+        warnings.append("audio-only ingest; there is no picture to frame")
+    if result.audio is None:
+        warnings.append("no audio; supply the mix or the microphone files")
+    return Bundle(
+        root=root,
+        sources=tuple(sources),
+        kind=_PROGRAM,
+        warnings=tuple(warnings),
+        single_file=True,
+    )
+
+
+def _from_scan(root: Path) -> Bundle:
+    videos = _files_in(root, ANGLE_DIRS, VIDEO_SUFFIXES) or _files(root, VIDEO_SUFFIXES)
+    audio_files = _audio_files(root)
+    if not videos and not audio_files:
+        raise BundleError(f"no video or audio files in {root}")
+
+    warnings: list[str] = []
+    angle_probes = [(path, probe(path)) for path in videos]
+    for path, result in angle_probes:
+        if result.video is None:
+            raise BundleError(f"{path.name} is in an angle folder but has no video stream")
+
+    angle_keys: set[str] = set()
+    sources: list[BundleSource] = []
+    for index, (path, result) in enumerate(angle_probes):
+        key = _unique_key(_key(path.stem), angle_keys)
+        role = ROLE_PROGRAM if index == 0 else ROLE_ANGLE
+        sources.append(_source(KIND_ANGLE, key, path, root, result, role=role))
+
+    if not videos:
+        warnings.append("audio-only ingest; there is no picture to frame")
+        if len(audio_files) == 1:
+            path = audio_files[0]
+            sources.append(_source(KIND_MIXED, "mix", path, root, probe(path)))
+        else:
+            sources.extend(_mic_sources(root, audio_files))
+        return Bundle(
+            root=root,
+            sources=tuple(sources),
+            kind=_PROGRAM,
+            warnings=tuple(warnings),
+        )
+
+    if audio_files:
+        sources.extend(_mic_sources(root, audio_files))
+    else:
+        _maybe_embedded_audio(root, angle_probes[0], sources, warnings)
+
+    kind = _MULTICAM if len(videos) > 1 else _PROGRAM
+    return Bundle(root=root, sources=tuple(sources), kind=kind, warnings=tuple(warnings))
+
+
+def _mic_sources(root: Path, files: list[Path]) -> list[BundleSource]:
+    keys: set[str] = set()
+    sources: list[BundleSource] = []
+    for path in files:
+        result = probe(path)
+        if result.audio is None:
+            raise BundleError(f"{path.name} is in an audio folder but has no audio stream")
+        key = _unique_key(_key(path.stem), keys)
+        sources.append(_source(KIND_MIC, key, path, root, result))
+    return sources
+
+
+def _maybe_embedded_audio(
+    root: Path,
+    program: tuple[Path, ProbeResult],
+    sources: list[BundleSource],
+    warnings: list[str],
+) -> None:
+    path, result = program
+    if result.audio is None:
+        warnings.append(f"{path.name} has no audio; supply the mix or the microphone files")
+        return
+    if len(result.audio_streams) > 1:
+        warnings.append(
+            f"{len(result.audio_streams)} embedded audio streams in {path.name}; "
+            "M2 keeps the container as one mixed source"
+        )
+    sources.append(
+        _source(KIND_MIXED, "mix", path, root, result, stream_index=result.audio.index)
+    )
+
+
+# --------------------------------------------------------------------------- episode.toml
+
+
+def _from_spec(root: Path, spec_path: Path) -> Bundle:
+    try:
+        data = tomllib.loads(spec_path.read_text("utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        raise BundleError(f"{spec_path.name}: {exc}") from exc
+
+    unknown = sorted(set(data) - _SPEC_KEYS)
+    if unknown:
+        raise BundleError(
+            f"{SPEC_NAME}: unknown key(s) {unknown}; known: {sorted(_SPEC_KEYS)}"
+        )
+
+    angle_specs = _list(data, "angles")
+    audio_specs = _list(data, "audio")
+    if not angle_specs and not audio_specs:
+        return _from_scan(root)
+
+    angles = _angle_specs(root, angle_specs)
+    if not any(angle.role == ROLE_PROGRAM for angle in angles) and angles:
+        angles[0] = replace(angles[0], role=ROLE_PROGRAM)
+    if sum(1 for angle in angles if angle.role == ROLE_PROGRAM) > 1:
+        raise BundleError(f"{SPEC_NAME}: at most one angle may have role = 'program'")
+
+    tracks = _audio_specs(root, audio_specs)
+    kind = _kind(data, angles)
+
+    warnings: list[str] = []
+    if not angles:
+        warnings.append("no angles in the spec; the episode is audio-only")
+
+    return Bundle(
+        root=root,
+        sources=tuple(angles) + tuple(tracks),
+        kind=kind,
+        language=str(data.get("language", "") or ""),
+        title=str(data.get("title", "") or ""),
+        warnings=tuple(warnings),
+    )
+
+
+def _angle_specs(root: Path, items: list[dict[str, object]]) -> list[BundleSource]:
+    keys: set[str] = set()
+    sources: list[BundleSource] = []
+    for item in items:
+        unknown = sorted(set(item) - _ANGLE_KEYS)
+        if unknown:
+            raise BundleError(f"{SPEC_NAME}: angle has unknown key(s) {unknown}")
+        key = str(item.get("key", "") or "").strip()
+        if not key:
+            raise BundleError(f"{SPEC_NAME}: every angle needs a key")
+        if key in keys:
+            raise BundleError(f"{SPEC_NAME}: duplicate angle key {key!r}")
+        keys.add(key)
+
+        raw_role = str(item.get("role", "") or "").strip().lower()
+        if raw_role and raw_role not in _ANGLE_ROLES:
+            raise BundleError(
+                f"{SPEC_NAME}: angle {key!r} has role {raw_role!r}; "
+                "expected program, angle, wide or tight"
+            )
+        role = ROLE_PROGRAM if raw_role == ROLE_PROGRAM else ROLE_ANGLE
+
+        path = _inside(root, item.get("path"), f"angle {key!r}")
+        result = probe(path)
+        if result.video is None:
+            raise BundleError(f"{SPEC_NAME}: angle {key!r} has no video stream: {path.name}")
+        sources.append(_source(KIND_ANGLE, key, path, root, result, role=role))
+    return sources
+
+
+def _audio_specs(root: Path, items: list[dict[str, object]]) -> list[BundleSource]:
+    speakers: set[str] = set()
+    sources: list[BundleSource] = []
+    for item in items:
+        unknown = sorted(set(item) - _AUDIO_SPEC_KEYS)
+        if unknown:
+            raise BundleError(f"{SPEC_NAME}: audio track has unknown key(s) {unknown}")
+        speaker = str(item.get("speaker", "") or "").strip()
+        if not speaker:
+            raise BundleError(f"{SPEC_NAME}: every audio track needs a speaker")
+        if speaker in speakers:
+            raise BundleError(f"{SPEC_NAME}: duplicate audio speaker {speaker!r}")
+        speakers.add(speaker)
+
+        path = _inside(root, item.get("path"), f"audio track {speaker!r}")
+        result = probe(path)
+        if result.audio is None:
+            raise BundleError(
+                f"{SPEC_NAME}: audio track {speaker!r} has no audio stream: {path.name}"
+            )
+        sources.append(_source(KIND_MIC, _key(speaker), path, root, result))
+    return sources
+
+
+def _kind(data: dict[str, object], angles: list[BundleSource]) -> str:
+    raw = str(data.get("kind", "") or "").strip().lower()
+    if raw not in _KINDS:
+        raise BundleError(
+            f"{SPEC_NAME}: kind must be program, multicam, bundle or auto, got {raw!r}"
+        )
+    if raw in ("", "auto", _BUNDLE):
+        return _MULTICAM if len(angles) > 1 else _PROGRAM
+    if raw == _MULTICAM and len(angles) < 2:
+        raise BundleError(f"{SPEC_NAME}: kind = 'multicam' needs at least two angles")
+    return raw
+
+
+# --------------------------------------------------------------------------- helpers
+
+
+def _source(
+    kind: str,
+    key: str,
+    path: Path,
+    root: Path,
+    result: ProbeResult,
+    *,
+    role: str = "",
+    stream_index: int | None = None,
+) -> BundleSource:
+    video = result.video
+    audio = result.audio
+    try:
+        relative = path.relative_to(root).as_posix()
+    except ValueError:
+        relative = path.name
+    return BundleSource(
+        kind=kind,
+        key=key,
+        path=path,
+        relative_path=relative,
+        role=role,
+        width=video.width if video else 0,
+        height=video.height if video else 0,
+        fps=video.fps if video else 0.0,
+        sample_rate=audio.sample_rate if audio else 0,
+        channels=audio.channels if audio else 0,
+        duration_s=result.duration_s,
+        stream_index=stream_index,
+    )
+
+
+def _inside(root: Path, value: object, label: str) -> Path:
+    if not value or not isinstance(value, str):
+        raise BundleError(f"{SPEC_NAME}: {label} needs a path")
+    candidate = Path(value)
+    if candidate.is_absolute():
+        raise BundlePathError(f"{SPEC_NAME}: {label} points outside the bundle: {value}")
+    path = (root / candidate).resolve()
+    if not path.is_relative_to(root.resolve()):
+        raise BundlePathError(f"{SPEC_NAME}: {label} points outside the bundle: {value}")
+    if not path.is_file():
+        raise BundleError(f"{SPEC_NAME}: {label} file is missing: {value}")
+    return path
+
+
+def _list(data: dict[str, object], name: str) -> list[dict[str, object]]:
+    value = data.get(name, [])
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        raise BundleError(f"{SPEC_NAME}: [[{name}]] must be a list of tables")
+    return cast(list[dict[str, object]], value)
+
+
+def _files(directory: Path, suffixes: frozenset[str]) -> list[Path]:
+    root = directory.resolve()
+    entries: list[Path] = []
+    for item in directory.iterdir():
+        if not item.is_file() or item.suffix.lower() not in suffixes:
+            continue
+        if item.name.startswith("."):
+            continue
+        resolved = item.resolve()
+        if not resolved.is_relative_to(root):
+            raise BundlePathError(f"{item} points outside the bundle")
+        entries.append(resolved)
+    return sorted(entries, key=lambda entry: entry.name.lower())
+
+
+def _files_in(root: Path, names: tuple[str, ...], suffixes: frozenset[str]) -> list[Path]:
+    found: list[Path] = []
+    for name in names:
+        directory = root / name
+        if directory.is_dir():
+            found.extend(_files(directory, suffixes))
+    return found
+
+
+def _audio_files(root: Path) -> list[Path]:
+    """Separated microphones, whether beside the angles or in their own folder."""
+
+    nested = _files_in(root, AUDIO_DIRS, AUDIO_SUFFIXES)
+    if nested:
+        return nested
+    return _files(root, AUDIO_SUFFIXES)
+
+
+def _key(stem: str) -> str:
+    """A stable, path-safe name for an angle or microphone from its filename."""
+
+    text = re.sub(r"[^\w.-]+", "-", stem.strip().lower(), flags=re.UNICODE).strip("-._")
+    return text or "source"
+
+
+def _unique_key(base: str, used: set[str]) -> str:
+    key = base
+    index = 2
+    while key in used:
+        key = f"{base}-{index}"
+        index += 1
+    used.add(key)
+    return key
+
+
+__all__ = [
+    "AUDIO_SUFFIXES",
+    "Bundle",
+    "BundleError",
+    "BundlePathError",
+    "BundleSource",
+    "KIND_ANGLE",
+    "KIND_MIC",
+    "KIND_MIXED",
+    "ROLE_ANGLE",
+    "ROLE_PROGRAM",
+    "SPEC_NAME",
+    "VIDEO_SUFFIXES",
+    "discover",
+    "discover_async",
+]

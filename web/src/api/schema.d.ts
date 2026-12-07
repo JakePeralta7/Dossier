@@ -108,6 +108,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/shows/{show_id}/episodes/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Episode
+         * @description Upload a bundle from the browser.
+         *
+         *     ``paths`` is a JSON array matching ``files`` one-for-one. It carries the
+         *     browser's ``webkitRelativePath`` so a folder upload keeps its
+         *     ``angles/``/``audio/`` layout on the server. When it is omitted the uploaded
+         *     filenames are used.
+         */
+        post: operations["upload_episode_api_shows__show_id__episodes_upload_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/episodes/{episode_id}": {
         parameters: {
             query?: never;
@@ -117,6 +142,40 @@ export interface paths {
         };
         /** Get Episode */
         get: operations["get_episode_api_episodes__episode_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/ingest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ingest Episode */
+        post: operations["ingest_episode_api_episodes__episode_id__ingest_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/media/{source_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stream Source */
+        get: operations["stream_source_api_episodes__episode_id__media__source_id__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -182,6 +241,18 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** Body_upload_episode_api_shows__show_id__episodes_upload_post */
+        Body_upload_episode_api_shows__show_id__episodes_upload_post: {
+            /** Files */
+            files: string[];
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+            /** Paths */
+            paths?: string | null;
+        };
         /** EpisodeCreate */
         EpisodeCreate: {
             /**
@@ -189,6 +260,8 @@ export interface components {
              * @default
              */
             title: string;
+            /** Source Path */
+            source_path?: string | null;
         };
         /** EpisodeDetailOut */
         EpisodeDetailOut: {
@@ -221,6 +294,11 @@ export interface components {
             updated_at: string;
             /** Sources */
             sources: components["schemas"]["SourceOut"][];
+        };
+        /** EpisodeIngest */
+        EpisodeIngest: {
+            /** Source Path */
+            source_path?: string | null;
         };
         /** EpisodeOut */
         EpisodeOut: {
@@ -829,7 +907,42 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["EpisodeOut"];
+                    "application/json": components["schemas"]["EpisodeDetailOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_episode_api_shows__show_id__episodes_upload_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                show_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_episode_api_shows__show_id__episodes_upload_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EpisodeDetailOut"];
                 };
             };
             /** @description Validation Error */
@@ -861,6 +974,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EpisodeDetailOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ingest_episode_api_episodes__episode_id__ingest_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EpisodeIngest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EpisodeDetailOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stream_source_api_episodes__episode_id__media__source_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

@@ -1,0 +1,221 @@
+"""Episode HTTP surface: JSON ingest, multipart upload, ranged playback."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from pathlib import Path
+from uuid import UUID
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from app.api.deps import get_uow
+from app.config import settings
+from app.core.ids import new_uuid7
+from app.main import app
+from app.models.source import Source
+from app.repositories.unit_of_work import UnitOfWork
+from tests.media_fixtures import make_bundle
+
+
+@pytest.fixture
+async def client(uow: UnitOfWork) -> AsyncIterator[AsyncClient]:
+    async def override_uow() -> AsyncIterator[UnitOfWork]:
+        yield uow
+
+    app.dependency_overrides[get_uow] = override_uow
+    transport = ASGITransport(app=app)
+    try:
+        async with AsyncClient(transport=transport, base_url="http://test") as test_client:
+            yield test_client
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def datasets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = tmp_path / "datasets"
+    monkeypatch.setattr(settings, "datasets_dir", root)
+    monkeypatch.setattr(settings, "upload_dir", tmp_path / "uploads")
+    return root
+
+
+async def _show(client: AsyncClient, name: str = "Media Show") -> dict[str, object]:
+    response = await client.post("/api/shows", json={"name": name})
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+async def _ingest(
+    client: AsyncClient, show_id: object, source: Path
+) -> dict[str, object]:
+    response = await client.post(
+        f"/api/shows/{show_id}/episodes",
+        json={"title": "Media Episode", "source_path": str(source)},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+async def test_media_full_and_ranged_playback(
+    client: AsyncClient, datasets: Path
+) -> None:
+    source_dir = make_bundle(datasets / "incoming" / "bundle", spec=True)
+    show = await _show(client)
+    episode = await _ingest(client, show["id"], source_dir)
+
+    assert episode["status"] == "ready"
+    sources = episode["sources"]
+    assert len(sources) == 4
+    source = sources[0]
+    url = f"/api/episodes/{episode['id']}/media/{source['id']}"
+    path = datasets / source["path"]
+    body = path.read_bytes()
+    size = len(body)
+
+    full = await client.get(url)
+    assert full.status_code == 200
+    assert full.headers["accept-ranges"] == "bytes"
+    assert int(full.headers["content-length"]) == size
+    assert full.content == body
+
+    partial = await client.get(url, headers={"Range": "bytes=10-29"})
+    assert partial.status_code == 206
+    assert partial.headers["content-range"] == f"bytes 10-29/{size}"
+    assert int(partial.headers["content-length"]) == 20
+    assert partial.content == body[10:30]
+
+    suffix = await client.get(url, headers={"Range": "bytes=-8"})
+    assert suffix.status_code == 206
+    assert suffix.headers["content-range"] == f"bytes {size - 8}-{size - 1}/{size}"
+    assert suffix.content == body[-8:]
+
+    bad = await client.get(url, headers={"Range": f"bytes={size}-"})
+    assert bad.status_code == 416
+    assert bad.headers["content-range"] == f"bytes */{size}"
+
+    malformed = await client.get(url, headers={"Range": "bytes=abc"})
+    assert malformed.status_code == 416
+
+
+async def test_media_rejects_wrong_episode_and_missing_source(
+    client: AsyncClient, datasets: Path
+) -> None:
+    source_dir = make_bundle(datasets / "incoming" / "bundle", spec=True)
+    show = await _show(client)
+    episode = await _ingest(client, show["id"], source_dir)
+    source_id = episode["sources"][0]["id"]
+
+    other = (
+        await client.post(
+            f"/api/shows/{show['id']}/episodes", json={"title": "No media"}
+        )
+    ).json()
+
+    wrong_episode = await client.get(
+        f"/api/episodes/{other['id']}/media/{source_id}"
+    )
+    assert wrong_episode.status_code == 404
+
+    missing = await client.get(
+        f"/api/episodes/{episode['id']}/media/{new_uuid7()}"
+    )
+    assert missing.status_code == 404
+
+
+async def test_media_rejects_traversal(
+    client: AsyncClient, uow: UnitOfWork, datasets: Path
+) -> None:
+    source_dir = make_bundle(datasets / "incoming" / "bundle", spec=True)
+    show = await _show(client)
+    episode = await _ingest(client, show["id"], source_dir)
+
+    evil = await uow.repository(Source).add(
+        Source(
+            episode_id=UUID(str(episode["id"])),
+            kind="angle",
+            key="evil",
+            path="../outside.mp4",
+            sha256="",
+        )
+    )
+
+    response = await client.get(
+        f"/api/episodes/{episode['id']}/media/{evil.id}"
+    )
+    assert response.status_code == 422
+    assert response.json()["code"] == "InvalidOperationError"
+
+
+async def test_multipart_upload_route(client: AsyncClient, datasets: Path) -> None:
+    source_dir = make_bundle(datasets / "incoming" / "bundle", spec=True)
+    show = await _show(client)
+
+    relatives: list[str] = []
+    files: list[tuple[str, tuple[str, bytes, str]]] = []
+    for path in sorted(source_dir.rglob("*")):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(source_dir).as_posix()
+        relatives.append(relative)
+        files.append(
+            ("files", (relative, path.read_bytes(), "application/octet-stream"))
+        )
+
+    response = await client.post(
+        f"/api/shows/{show['id']}/episodes/upload",
+        data={"title": "Uploaded Episode", "paths": json.dumps(relatives)},
+        files=files,
+    )
+
+    assert response.status_code == 201, response.text
+    episode = response.json()
+    assert episode["title"] == "Uploaded Episode"
+    assert episode["status"] == "ready"
+    assert len(episode["sources"]) == 4
+    for source in episode["sources"]:
+        assert (datasets / source["path"]).is_file()
+
+
+async def test_multipart_upload_rejects_path_escape(
+    client: AsyncClient, datasets: Path
+) -> None:
+    show = await _show(client, "Upload Escape Show")
+
+    response = await client.post(
+        f"/api/shows/{show['id']}/episodes/upload",
+        data={"title": "Evil", "paths": json.dumps(["../evil.mp4"])},
+        files=[("files", ("../evil.mp4", b"not media", "video/mp4"))],
+    )
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "InvalidOperationError"
+
+
+async def test_ingest_route_reruns_a_pending_episode(
+    client: AsyncClient, datasets: Path
+) -> None:
+    source_dir = make_bundle(datasets / "incoming" / "bundle", spec=True)
+    show = await _show(client, "Reingest Show")
+
+    created = await client.post(
+        f"/api/shows/{show['id']}/episodes", json={"title": "Pending"}
+    )
+    assert created.status_code == 201
+    pending = created.json()
+    assert pending["status"] == "pending"
+    assert pending["sources"] == []
+
+    ingested = await client.post(
+        f"/api/episodes/{pending['id']}/ingest",
+        json={"source_path": str(source_dir)},
+    )
+    assert ingested.status_code == 200, ingested.text
+    assert ingested.json()["status"] == "ready"
+    assert len(ingested.json()["sources"]) == 4
+
+    missing_path = await client.post(
+        f"/api/episodes/{pending['id']}/ingest", json={}
+    )
+    assert missing_path.status_code == 422

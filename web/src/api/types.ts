@@ -14,6 +14,20 @@ export type Health = Schemas['HealthOut'];
 export type Ready = Schemas['ReadyOut'];
 export type ReadyChecks = Schemas['ReadyChecks'];
 
+export type Show = Schemas['ShowOut'];
+export type ShowDetail = Schemas['ShowDetailOut'];
+export type Episode = Schemas['EpisodeOut'];
+export type EpisodeDetail = Schemas['EpisodeDetailOut'];
+export type EpisodeStatus = Schemas['EpisodeStatus'];
+export type Source = Schemas['SourceOut'];
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 export type JobKind =
   | 'ingest_episode'

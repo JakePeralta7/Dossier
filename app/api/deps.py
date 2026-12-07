@@ -16,6 +16,7 @@ from app.config import Settings, settings
 from app.db.session import SessionFactory
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.episodes import EpisodeService
+from app.services.media import MediaService
 from app.services.people import PersonService
 from app.services.shows import ShowService
 
@@ -55,6 +56,11 @@ def get_person_service(uow: UoWDep) -> PersonService:
     return PersonService(uow)
 
 
+def get_media_service(uow: UoWDep) -> MediaService:
+    return MediaService(uow)
+
+
 ShowServiceDep = Annotated[ShowService, Depends(get_show_service)]
 EpisodeServiceDep = Annotated[EpisodeService, Depends(get_episode_service)]
 PersonServiceDep = Annotated[PersonService, Depends(get_person_service)]
+MediaServiceDep = Annotated[MediaService, Depends(get_media_service)]

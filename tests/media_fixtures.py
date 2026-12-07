@@ -1,0 +1,121 @@
+"""Helpers that build tiny real media files with ffmpeg.
+
+Skipping is explicit: a machine without ffmpeg still runs the rest of the suite,
+but every test that needs a probe says why it was skipped.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+
+def require_ffmpeg() -> None:
+    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+        pytest.skip("ffmpeg and ffprobe are required for media tests")
+
+
+def make_video(
+    path: Path,
+    *,
+    audio: bool = False,
+    duration: float = 1.0,
+    size: tuple[int, int] = (160, 120),
+) -> Path:
+    require_ffmpeg()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    width, height = size
+    argv = [
+        "ffmpeg",
+        "-y",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        f"testsrc=size={width}x{height}:rate=10:duration={duration}",
+    ]
+    if audio:
+        argv += [
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=440:duration={duration}",
+        ]
+    argv += ["-c:v", "libx264", "-pix_fmt", "yuv420p"]
+    if audio:
+        argv += ["-c:a", "aac", "-shortest"]
+    argv.append(str(path))
+    subprocess.run(argv, check=True, capture_output=True)
+    return path
+
+
+def make_audio(path: Path, *, frequency: int = 330) -> Path:
+    require_ffmpeg()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency={frequency}:duration=1",
+            "-c:a",
+            "pcm_s16le",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return path
+
+
+def make_bundle(
+    root: Path,
+    *,
+    spec: bool = False,
+    angles: int = 2,
+    mics: int = 2,
+) -> Path:
+    """A two-angle, two-microphone bundle under ``root``."""
+
+    angle_dir = root / "angles"
+    audio_dir = root / ("audio" if spec else "mics")
+    for index in range(angles):
+        # Vary the frame size: two byte-identical angles would collapse under the
+        # (episode, kind, sha256) unique index, and real cameras never match.
+        make_video(angle_dir / f"cam{index}.mp4", size=(160 + index * 16, 120))
+    for index in range(mics):
+        make_audio(audio_dir / f"mic{index}.wav", frequency=330 + index * 20)
+
+    if spec:
+        lines = [
+            'kind = "bundle"',
+            'language = "he"',
+            'title = "Episode 12"',
+        ]
+        for index in range(angles):
+            role = "program" if index == 0 else "angle"
+            lines += [
+                "",
+                "[[angles]]",
+                f'key = "cam{index}"',
+                f'path = "angles/cam{index}.mp4"',
+                f'role = "{role}"',
+            ]
+        for index in range(mics):
+            lines += [
+                "",
+                "[[audio]]",
+                f'speaker = "speaker{index}"',
+                f'path = "audio/mic{index}.wav"',
+                "gain_db = 0.0",
+            ]
+        (root / "episode.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return root

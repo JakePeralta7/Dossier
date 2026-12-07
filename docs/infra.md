@@ -61,6 +61,8 @@ Key runtime settings:
   `DOSSIER_VOICE_BACKEND` — registry keys resolved at startup
 - `DOSSIER_MATCH_FLOOR`, `DOSSIER_MATCH_MARGIN`, `DOSSIER_ASD_*` — matching/ASD gates
 - `DOSSIER_DATASETS_DIR`, `DOSSIER_MODELS_DIR`, `DOSSIER_RUNS_DIR`, `DOSSIER_EXPORTS_DIR` — data roots
+- `DOSSIER_UPLOAD_DIR` — where multipart uploads are staged before moving into the datasets volume
+  (defaults to `<system temp>/dossier-uploads`)
 
 ## Database roles
 

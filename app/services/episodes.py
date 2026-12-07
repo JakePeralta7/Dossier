@@ -1,26 +1,61 @@
-"""Episode use cases. Ingest itself arrives in M2."""
+"""Episode use cases, including the M2 synchronous ingest entry point."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from pathlib import Path
 from uuid import UUID
 
 from app.core.enums import EpisodeStatus
 from app.core.exceptions import InvalidOperationError, NotFoundError
+from app.media.storage import UploadItem
 from app.models.episode import Episode
 from app.models.show import Show
 from app.repositories.episode import EpisodeRepository
 from app.services.base import BaseService, PageResult
+from app.services.ingest import IngestService
 
 _VALID_STATUSES = {status.value for status in EpisodeStatus}
 
 
 class EpisodeService(BaseService):
-    async def create(self, show_id: UUID, title: str = "") -> Episode:
+    async def create(
+        self,
+        show_id: UUID,
+        title: str = "",
+        *,
+        source_path: str | Path | None = None,
+    ) -> Episode:
         await self._uow.repository(Show).require(show_id)
+        if source_path:
+            return await IngestService(self._uow).create(
+                show_id, title, source_path=source_path
+            )
+
         episodes = self._uow.repository(Episode)
         async with self._uow.transaction():
             episode = await episodes.add(Episode(show_id=show_id, title=title))
-        return episode
+        return await self.detail(episode.id)
+
+    async def create_from_upload(
+        self,
+        show_id: UUID,
+        title: str,
+        uploads: Sequence[UploadItem],
+    ) -> Episode:
+        return await IngestService(self._uow).create_from_upload(
+            show_id, title, uploads
+        )
+
+    async def ingest(
+        self,
+        episode_id: UUID,
+        *,
+        source_path: str | Path | None = None,
+    ) -> Episode:
+        return await IngestService(self._uow).ingest(
+            episode_id, source_path=source_path
+        )
 
     async def list_for_show(
         self, show_id: UUID, *, limit: int = 100, offset: int = 0

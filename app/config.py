@@ -8,6 +8,7 @@ for the API schema to load in CI and for ``tools/export_openapi.py`` to run.
 
 from __future__ import annotations
 
+import tempfile
 from pathlib import Path
 from typing import Literal
 
@@ -67,6 +68,11 @@ class Settings(BaseSettings):
     # Data roots. These are volume mounts in Compose, never repository paths.
     data_dir: Path = Path("/data")
     datasets_dir: Path = Path("/data/datasets")
+    # Multipart uploads are staged here, then moved into datasets_dir. The
+    # system temporary directory is deliberately outside the dataset volume.
+    upload_dir: Path = Field(
+        default_factory=lambda: Path(tempfile.gettempdir()) / "dossier-uploads"
+    )
     models_dir: Path = Path("/data/models")
     runs_dir: Path = Path("/data/runs")
     exports_dir: Path = Path("/data/exports")

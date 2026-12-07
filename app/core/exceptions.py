@@ -33,3 +33,9 @@ class ConflictError(DomainError):
 
 class InvalidOperationError(DomainError):
     status_code = 422
+
+
+class InvalidMediaError(DomainError):
+    """The supplied file or bundle cannot be read as media."""
+
+    status_code = 422

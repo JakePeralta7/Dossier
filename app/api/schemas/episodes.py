@@ -13,6 +13,12 @@ from app.core.enums import EpisodeStatus
 
 class EpisodeCreate(APIModel):
     title: str = Field(default="", max_length=500)
+    # A server-side bundle path. When present, ingest runs synchronously.
+    source_path: str | None = Field(default=None, max_length=4096)
+
+
+class EpisodeIngest(APIModel):
+    source_path: str | None = Field(default=None, max_length=4096)
 
 
 class SourceOut(APIModel):
