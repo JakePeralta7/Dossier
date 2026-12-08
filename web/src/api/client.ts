@@ -165,6 +165,24 @@ export const api = {
     request<Page<SpeakerTurn>>(
       `/api/episodes/${episodeId}/turns?limit=${limit}&offset=${offset}`,
     ),
+  listAllTurns: async (
+    episodeId: string,
+    pageSize = 500,
+  ): Promise<SpeakerTurn[]> => {
+    const turns: SpeakerTurn[] = [];
+    let total = Number.POSITIVE_INFINITY;
+    let offset = 0;
+    for (;;) {
+      const page = await request<Page<SpeakerTurn>>(
+        `/api/episodes/${episodeId}/turns?limit=${pageSize}&offset=${offset}`,
+      );
+      if (offset === 0) total = page.total;
+      turns.push(...page.items);
+      offset += page.items.length;
+      if (page.items.length < pageSize || turns.length >= total) break;
+    }
+    return turns;
+  },
   faceThumbUrl: (trackId: string) => `/api/face-tracks/${trackId}/thumb`,
 
   listPeople: (showId: string, search = '', limit = 500) => {

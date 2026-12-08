@@ -389,8 +389,11 @@ export interface paths {
          * Export Episode
          * @description Export confirmed labels to ``<episode>/labels/`` via the queue.
          *
-         *     Repeating the request returns the existing queued/running/succeeded job;
-         *     a failed or cancelled export is reset so it can run again.
+         *     Every cluster must be cleared first: a confirmed match with a person, an
+         *     episode face track and a voiceprint. Otherwise the request is a 409 that
+         *     names what is missing. Repeating the request returns the existing
+         *     queued/running/succeeded job; a failed or cancelled export is reset so it
+         *     can run again.
          */
         post: operations["export_episode_api_episodes__episode_id__export_post"];
         delete?: never;
@@ -894,6 +897,8 @@ export interface components {
             turn_count: number;
             /** Duration S */
             duration_s: number;
+            /** Voiceprint */
+            voiceprint: boolean;
         };
         /**
          * MatchUpsert

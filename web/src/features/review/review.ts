@@ -1,0 +1,225 @@
+import { api } from '../../api/client';
+import type {
+  FaceTrack,
+  Source,
+  SpeakerTurn,
+  Voiceprint,
+} from '../../api/types';
+import type {
+  BuildSubjectsInput,
+  Clearance,
+  ClipRange,
+  FaceCandidate,
+  ReviewDraft,
+  Subject,
+} from './types';
+
+/** Stable display code for the queue: `SUBJECT 01`, `SUBJECT 02`, … */
+export function subjectCode(index: number): string {
+  return `SUBJECT ${String(index + 1).padStart(2, '0')}`;
+}
+
+/**
+ * Shape the episode's clusters into review subjects.
+ *
+ * Clusters come from turns or an existing match. Rows are ordered by their
+ * first turn start (clusters without turns go last) and then by cluster name,
+ * so `SUBJECT nn` numbering survives reloads. Face tracks are not part of a
+ * subject row; the evidence sheet builds candidates with `faceCandidates`.
+ */
+export function buildSubjects({
+  episode,
+  matches,
+  turns,
+}: BuildSubjectsInput): Subject[] {
+  const matchByCluster = new Map(matches.map((match) => [match.cluster, match]));
+  const turnsByCluster = new Map<string, SpeakerTurn[]>();
+  for (const turn of turns) {
+    const bucket = turnsByCluster.get(turn.cluster);
+    if (bucket) bucket.push(turn);
+    else turnsByCluster.set(turn.cluster, [turn]);
+  }
+
+  const clusters = new Set([...turnsByCluster.keys(), ...matchByCluster.keys()]);
+
+  const subjects = [...clusters].map((cluster): Subject => {
+    const clusterTurns = [...(turnsByCluster.get(cluster) ?? [])].sort(
+      (left, right) => left.start_s - right.start_s || left.end_s - right.end_s,
+    );
+    let durationS = 0;
+    let firstS = 0;
+    let lastS = 0;
+    clusterTurns.forEach((turn, index) => {
+      durationS += Math.max(0, turn.end_s - turn.start_s);
+      if (index === 0) {
+        firstS = turn.start_s;
+        lastS = turn.end_s;
+      } else {
+        firstS = Math.min(firstS, turn.start_s);
+        lastS = Math.max(lastS, turn.end_s);
+      }
+    });
+
+    const match = matchByCluster.get(cluster);
+    const personId = match?.person_id ?? null;
+    const confirmed = match?.confirmed ?? false;
+
+    return {
+      cluster,
+      code: '',
+      turns: clusterTurns,
+      turnCount: clusterTurns.length,
+      durationS,
+      firstS,
+      lastS,
+      personId,
+      personName: match?.person_name ?? null,
+      faceTrackId: match?.face_track_id ?? null,
+      score: match?.score ?? 0,
+      margin: match?.margin ?? 0,
+      method: match?.method ?? '',
+      confirmed,
+      voiceprint: match?.voiceprint ?? false,
+      micSourceId: micSourceFor(episode.sources, cluster)?.id ?? null,
+      suggested: !confirmed && personId !== null,
+    };
+  });
+
+  subjects.sort((left, right) => {
+    const leftFirst = left.turns.length > 0 ? left.firstS : Number.POSITIVE_INFINITY;
+    const rightFirst = right.turns.length > 0 ? right.firstS : Number.POSITIVE_INFINITY;
+    if (leftFirst !== rightFirst) return leftFirst - rightFirst;
+    return left.cluster.localeCompare(right.cluster);
+  });
+
+  return subjects.map((subject, index) => ({
+    ...subject,
+    code: subjectCode(index),
+  }));
+}
+
+/** The evidence checklist for a draft; an empty draft field is missing. */
+export function clearance(draft: ReviewDraft, voiceOnFile: boolean): Clearance {
+  const identity = draft.personId.trim().length > 0;
+  const face = draft.faceTrackId.trim().length > 0;
+  const voice = voiceOnFile;
+  return { identity, face, voice, cleared: identity && face && voice };
+}
+
+/**
+ * One face candidate per face cluster (the highest quality track), across
+ * every camera angle, best quality first.
+ */
+export function faceCandidates(
+  tracks: FaceTrack[],
+  sources: Source[],
+): FaceCandidate[] {
+  const sourceById = new Map(sources.map((source) => [source.id, source]));
+  const bestByCluster = new Map<string, FaceTrack>();
+  for (const track of tracks) {
+    const existing = bestByCluster.get(track.cluster);
+    if (!existing || track.quality > existing.quality) {
+      bestByCluster.set(track.cluster, track);
+    }
+  }
+
+  return [...bestByCluster.values()]
+    .map((track) => ({
+      trackId: track.id,
+      cluster: track.cluster,
+      angleKey: sourceById.get(track.source_id)?.key ?? track.source_id,
+      startS: track.start_s,
+      endS: track.end_s,
+      quality: track.quality,
+      thumbUrl: api.faceThumbUrl(track.id),
+    }))
+    .sort((left, right) => right.quality - left.quality);
+}
+
+/**
+ * Speaking coverage per bin, as a 0..1 fraction of each bin covered by any
+ * turn. Turns are clipped to the episode and overlapping turns never exceed 1.
+ */
+export function presenceBins(
+  turns: SpeakerTurn[],
+  durationS: number,
+  binCount = 180,
+): number[] {
+  if (!Number.isFinite(binCount) || binCount <= 0) return [];
+  const bins = new Array<number>(Math.floor(binCount)).fill(0);
+  if (!Number.isFinite(durationS) || durationS <= 0) return bins;
+
+  const binWidth = durationS / bins.length;
+  for (const turn of turns) {
+    const start = Math.max(0, Math.min(turn.start_s, durationS));
+    const end = Math.max(0, Math.min(turn.end_s, durationS));
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    const firstBin = Math.floor(start / binWidth);
+    const lastBin = Math.min(bins.length - 1, Math.ceil(end / binWidth) - 1);
+    for (let bin = firstBin; bin <= lastBin; bin += 1) {
+      const binStart = bin * binWidth;
+      const overlap =
+        Math.min(end, binStart + binWidth) - Math.max(start, binStart);
+      if (overlap > 0) bins[bin] += overlap;
+    }
+  }
+
+  return bins.map((covered) => Math.min(1, covered / binWidth));
+}
+
+/** The longest turn as a playable window, capped at `maxSeconds`. */
+export function clipRange(
+  turns: SpeakerTurn[],
+  maxSeconds = 12,
+): ClipRange | null {
+  if (turns.length === 0) return null;
+
+  let longest = turns[0];
+  let longestLength = Math.max(0, longest.end_s - longest.start_s);
+  for (const turn of turns) {
+    const length = Math.max(0, turn.end_s - turn.start_s);
+    if (length > longestLength) {
+      longest = turn;
+      longestLength = length;
+    }
+  }
+
+  const startS = Math.max(0, longest.start_s);
+  const cap = Math.max(0, maxSeconds);
+  const endS = Math.min(Math.max(longest.end_s, startS), startS + cap);
+  return { startS, endS };
+}
+
+/** The mic source feeding a `mic:<key>` cluster, if the episode has one. */
+export function micSourceFor(sources: Source[], cluster: string): Source | null {
+  if (!cluster.startsWith('mic:')) return null;
+  const key = cluster.slice('mic:'.length);
+  return (
+    sources.find((source) => source.kind === 'mic' && source.key === key) ?? null
+  );
+}
+
+/** The newest voiceprint by `created_at`, flagged when it is from this episode. */
+export function latestVoiceprint(
+  prints: Voiceprint[],
+  episodeId: string,
+): { print: Voiceprint; current: boolean } | null {
+  if (prints.length === 0) return null;
+
+  const createdAt = (print: Voiceprint) => {
+    const time = Date.parse(print.created_at);
+    return Number.isNaN(time) ? 0 : time;
+  };
+
+  let newest = prints[0];
+  let newestTime = createdAt(newest);
+  for (const print of prints.slice(1)) {
+    const time = createdAt(print);
+    if (time > newestTime) {
+      newest = print;
+      newestTime = time;
+    }
+  }
+
+  return { print: newest, current: newest.episode_id === episodeId };
+}
