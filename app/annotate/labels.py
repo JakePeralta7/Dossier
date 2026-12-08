@@ -17,18 +17,6 @@ class LabelParseError(ValueError):
     """A label JSON file does not have the expected shape."""
 
 
-def consent_granted(consent: Mapping[str, Any] | None) -> bool:
-    """Whether a ``person.consent`` object records a grant.
-
-    M4 label exports include the consent object but do not block on it; the M8
-    Pensieve export will refuse a person whose consent is not granted.
-    """
-
-    if not consent:
-        return False
-    return consent.get("granted") is True or consent.get("status") == "granted"
-
-
 @dataclass(frozen=True, slots=True)
 class PersonLabel:
     id: str
@@ -209,7 +197,6 @@ __all__ = [
     "FaceLabel",
     "LabelParseError",
     "PersonLabel",
-    "consent_granted",
     "parse_faces",
     "parse_people",
     "render_faces",

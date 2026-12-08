@@ -8,6 +8,7 @@ from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
 
+from app.core.consent import ConsentError, normalize_consent
 from app.core.exceptions import ConflictError, InvalidOperationError, NotFoundError
 from app.models.mic import Mic
 from app.models.person import Person
@@ -33,6 +34,7 @@ class PersonService(BaseService):
         aliases: list[str] | None = None,
         consent: dict[str, Any] | None = None,
     ) -> Person:
+        record = _consent_or_422(consent)
         await self._uow.repository(Show).require(show_id)
         people = self._uow.repository(Person)
         try:
@@ -43,7 +45,7 @@ class PersonService(BaseService):
                         name=name,
                         role=role,
                         aliases=aliases or [],
-                        consent=consent or {},
+                        consent=record,
                     )
                 )
         except IntegrityError as exc:
@@ -81,6 +83,7 @@ class PersonService(BaseService):
         aliases: builtins.list[str] | None = None,
         consent: dict[str, Any] | None = None,
     ) -> Person:
+        record = _consent_or_422(consent) if consent is not None else None
         people = self._uow.repository(Person)
         try:
             async with self._uow.transaction():
@@ -91,9 +94,9 @@ class PersonService(BaseService):
                     person.role = role
                 if aliases is not None:
                     person.aliases = aliases
-                if consent is not None:
-                    person.consent = consent
-                if name is not None or role is not None or aliases is not None or consent is not None:
+                if record is not None:
+                    person.consent = record
+                if name is not None or role is not None or aliases is not None or record is not None:
                     await self._uow.session.flush()
                     await self._uow.session.refresh(person)
         except IntegrityError as exc:
@@ -158,3 +161,13 @@ class PersonService(BaseService):
         async with self._uow.transaction():
             person = await people.require(person_id)
             await people.delete(person)
+
+
+def _consent_or_422(consent: dict[str, Any] | None) -> dict[str, Any]:
+    """Validate a consent write; a bad record is a 422, like other bad input."""
+
+    try:
+        return normalize_consent(consent)
+    except ConsentError as exc:
+        raise InvalidOperationError(str(exc)) from exc
+

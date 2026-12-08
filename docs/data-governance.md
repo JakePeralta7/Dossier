@@ -5,16 +5,29 @@ This document states the rules the software enforces and the rules the operator 
 
 ## Consent
 
-- `person.consent` is a JSONB record of what each person agreed to: recording, model training,
-  export, and any expiry. It is part of the roster, not an afterthought.
-- M4 label exports (`labels/turns.rttm`, `people.json`, `faces.json`) include the consent object
-  verbatim but do not block on it: a confirmed mapping is already a human decision. The M8 Pensieve
-  export is the gate that refuses a person whose consent is not granted (`granted is true` or
-  `status == "granted"`).
-- An export refuses a person without recorded consent. The seed exported to Pensieve contains only
-  `person`, `seat` and `mic` rows; voiceprints and faceprints never leave Dossier.
-- Consent can be withdrawn. Withdrawal is a deletion request for derived biometric samples (see
-  below), not only a flag.
+- `person.consent` is a JSONB record of what each person agreed to. It is part of the roster,
+  not an afterthought. `app/core/consent.py` is the single reader and writer of the schema.
+- Known keys: `granted` (bool), `status` (string), `scopes` (list of purpose strings),
+  `granted_at`, `expires_at`, `withdrawn_at` (ISO 8601 dates) and `evidence` (free-form proof,
+  such as a signed form). Unknown keys are dropped when the record is written. Evidence, dates
+  and unknown keys stay in the database and never reach an export.
+- The state is derived, never trusted: `missing`, `active`, `withdrawn`, `expired` or `invalid`.
+  Withdrawal (`withdrawn_at`, or `status` `withdrawn`/`revoked`) wins over everything; then
+  `status: expired` or an `expires_at` at/before now is `expired`; `granted: false` is `invalid`;
+  `granted: true` or `status: granted` is `active`; anything else is `missing`. A non-object
+  record is `invalid`. An unreadable `expires_at` is `invalid`, never `active`.
+- The legacy `{"granted": true}` record stays active for every purpose. When `scopes` is
+  present, a purpose must be listed to use the record; the purposes in use are `labels` and
+  `pensieve`.
+- Withdrawal makes a record inactive everywhere. It is also a deletion request for derived
+  biometric samples (see below), not only a flag.
+- Both exports gate on consent. Label export refuses (`409`) when any confirmed person is not
+  active for `labels`, naming every offender and writing nothing. The Pensieve export skips a
+  person who is not active for `pensieve` and reports each state in its warnings and README.
+  The Pensieve seed contains only `person`, `seat` and `mic` rows; voiceprints and faceprints
+  never leave Dossier.
+- Exported label consent is minimal and stable: `{"granted": <bool>, "status": <state>}`,
+  plus `"scopes": [<sorted strings>]` only when the stored record had a `scopes` key.
 
 ## Biometrics
 

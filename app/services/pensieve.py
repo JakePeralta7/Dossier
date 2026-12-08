@@ -13,8 +13,9 @@ writes the one-way handoff described in plan §11::
 Only ``person``, ``seat`` and ``mic`` rows leave Dossier. Voiceprints and
 faceprints are biometric data and are never read here; the seed still carries
 Pensieve's empty ``voiceprint``/``faceprint`` tables so the file opens as a
-show database. People without a recorded consent grant are skipped, and the
-skip is reported in the README and the returned manifest.
+show database. People without active consent for the Pensieve purpose are
+skipped, and the skip is reported (with each person's consent state) in the
+README and the returned manifest.
 
 ``show.db.seed`` is SQLite built with Pensieve's SHOW_V1 schema. The DDL below
 is a deliberately frozen copy of ``E:\\Git\\Pensieve\\src\\pensieve\\store\\schema.py``
@@ -40,8 +41,8 @@ from uuid import UUID, uuid4
 
 import anyio
 
-from app.annotate.labels import consent_granted
 from app.config import settings
+from app.core.consent import ConsentError, consent_state, require_active
 from app.core.exceptions import InvalidOperationError
 from app.media.storage import slugify
 from app.models.mic import Mic
@@ -229,8 +230,8 @@ class PensieveExportService(BaseService):
         warnings: list[str] = []
         if skipped:
             warnings.append(
-                f"skipped {len(skipped)} person(s) without a consent grant: "
-                + ", ".join(skipped)
+                f"skipped {len(skipped)} person(s) without active consent for "
+                "pensieve: " + ", ".join(skipped)
             )
 
         await report(0.25, "reading thresholds and weights")
@@ -426,15 +427,25 @@ class PensieveExportService(BaseService):
 def _split_by_consent(
     people: Sequence[Person],
 ) -> tuple[list[Person], list[str]]:
-    """Partition the roster; the skip list is human-readable and stable."""
+    """Partition the roster for the Pensieve purpose.
+
+    Each skipped entry names the person, their id and why: the derived consent
+    state, or that an active record is not scoped for Pensieve.
+    """
 
     exported: list[Person] = []
     skipped: list[str] = []
     for person in sorted(people, key=lambda row: (row.name.casefold(), str(row.id))):
-        if consent_granted(person.consent):
-            exported.append(person)
-        else:
-            skipped.append(f"{person.name} ({person.id})")
+        state = consent_state(person.consent)
+        if state != "active":
+            skipped.append(f"{person.name} ({person.id}): {state}")
+            continue
+        try:
+            require_active(person.consent, purpose="pensieve")
+        except ConsentError as exc:
+            skipped.append(f"{person.name} ({person.id}): {exc}")
+            continue
+        exported.append(person)
     return exported, skipped
 
 
@@ -577,7 +588,7 @@ def _render_readme(
         f"- People: {person_count}",
         f"- Seats: {seat_count}",
         f"- Microphones: {mic_count}",
-        f"- Skipped (no consent grant): {len(skipped)}",
+        f"- Skipped (no active consent for pensieve): {len(skipped)}",
     ]
     lines.extend(f"  - {name}" for name in skipped)
     lines += [

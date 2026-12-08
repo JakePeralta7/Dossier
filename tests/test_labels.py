@@ -18,7 +18,6 @@ from app.annotate.labels import (
     FaceLabel,
     LabelParseError,
     PersonLabel,
-    consent_granted,
     parse_faces,
     parse_people,
     render_faces,
@@ -27,6 +26,7 @@ from app.annotate.labels import (
 from app.annotate.rttm import RttmParseError, RttmTurn, format_rttm, parse_rttm
 from app.api.deps import get_job_queue, get_uow
 from app.config import settings
+from app.core.consent import consent_state
 from app.core.exceptions import (
     ConflictError,
     InvalidOperationError,
@@ -190,7 +190,7 @@ async def _cleared_episode(
 
     show, episode, sources, datasets, root = await _setup(uow, tmp_path)
     await _turn(uow, episode.id, "mic:mic0", 0.0, 1.0)
-    dana = await _person(uow, show.id, "Dana")
+    dana = await _person(uow, show.id, "Dana", consent={"granted": True})
     track = await _track(uow, episode.id, sources[0].id)
     await uow.repo(VoiceprintRepository).add(
         Voiceprint(
@@ -244,7 +244,7 @@ def test_people_and_faces_round_trip_and_consent_rule() -> None:
             name="Dana",
             role="host",
             aliases=("Dani",),
-            consent={"granted": True, "scope": ["training"]},
+            consent={"granted": True, "scopes": ["training"]},
         )
     ]
     assert parse_people(render_people(people)) == people
@@ -271,10 +271,10 @@ def test_people_and_faces_round_trip_and_consent_rule() -> None:
     with pytest.raises(LabelParseError):
         parse_faces('[{"person_id": "p1"}]')
 
-    assert consent_granted({"granted": True})
-    assert consent_granted({"status": "granted"})
-    assert not consent_granted({"status": "pending"})
-    assert not consent_granted(None)
+    assert consent_state({"granted": True}) == "active"
+    assert consent_state({"status": "granted"}) == "active"
+    assert consent_state({"status": "pending"}) == "missing"
+    assert consent_state(None) == "missing"
 
 
 def test_label_modules_import_without_worker_extras() -> None:
@@ -508,7 +508,7 @@ async def test_export_contains_only_confirmed_rows_and_round_trips(
 
     people = parse_people(people_text)
     assert [person.id for person in people] == [str(dana.id)]
-    assert people[0].consent == {"granted": True}
+    assert people[0].consent == {"granted": True, "status": "active"}
     assert "Noa" not in people_text
 
     faces = parse_faces(faces_text)
@@ -545,6 +545,39 @@ async def test_export_of_an_unconfirmed_only_episode_is_empty(
     assert parse_people(
         (root / "labels" / "people.json").read_text(encoding="utf-8")
     ) == []
+
+
+async def test_export_blocks_on_consent_and_names_every_offender(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    """A withdrawn or unscoped person stops the export before any file write."""
+
+    show, episode, _, datasets, root = await _setup(uow, tmp_path)
+    withdrawn = await _person(
+        uow, show.id, "Withdrawn", consent={"status": "withdrawn"}
+    )
+    unscoped = await _person(
+        uow, show.id, "Unscoped", consent={"granted": True, "scopes": ["pensieve"]}
+    )
+    active = await _person(uow, show.id, "Active", consent={"granted": True})
+    service = MatchService(uow, datasets_dir=datasets)
+    for index, person in enumerate((withdrawn, unscoped, active)):
+        cluster = f"mic:mic{index}"
+        await _turn(uow, episode.id, cluster, float(index), float(index) + 1.0)
+        await service.upsert(
+            episode.id, cluster, person_id=person.id, confirmed=True
+        )
+
+    with pytest.raises(ConflictError) as raised:
+        await LabelService(uow, datasets_dir=datasets).export(episode.id)
+
+    message = str(raised.value)
+    assert "Withdrawn" in message and str(withdrawn.id) in message
+    assert "withdrawn" in message
+    assert "Unscoped" in message and str(unscoped.id) in message
+    assert "does not cover" in message
+    assert "Active" not in message
+    assert not (root / "labels").exists()
 
 
 async def test_export_labels_rechecks_clearance_at_execution(

@@ -159,12 +159,40 @@ async def test_person_update_and_voiceprint_listing(uow) -> None:  # type: ignor
     person = await people.create(show.id, "Old Name", role="guest")
 
     updated = await people.update(
-        person.id, name="New Name", role="host", consent={"signed": True}
+        person.id, name="New Name", role="host", consent={"status": "granted"}
     )
     assert updated.name == "New Name"
     assert updated.role == "host"
-    assert updated.consent == {"signed": True}
+    assert updated.consent == {"status": "granted"}
     assert await people.voiceprints(person.id) == []
+
+
+async def test_person_consent_is_normalized_and_validated(uow) -> None:  # type: ignore[no-untyped-def]
+    show = await ShowService(uow).create("Consent Show")
+    people = PersonService(uow)
+
+    created = await people.create(
+        show.id, "Dana", consent={"granted": True, "signed": True}
+    )
+    assert created.consent == {"granted": True, "status": "granted"}
+
+    updated = await people.update(
+        created.id, consent={"granted": True, "scopes": ["pensieve", "labels"]}
+    )
+    assert updated.consent == {
+        "granted": True,
+        "status": "granted",
+        "scopes": ["labels", "pensieve"],
+    }
+
+    cleared = await people.update(created.id, consent={})
+    assert cleared.consent == {}
+
+    contradiction = {"granted": True, "withdrawn_at": "2026-01-01T00:00:00Z"}
+    with pytest.raises(InvalidOperationError, match="granted and withdrawn"):
+        await people.create(show.id, "Noa", consent=contradiction)
+    with pytest.raises(InvalidOperationError, match="granted and withdrawn"):
+        await people.update(created.id, consent=contradiction)
 
 async def test_merge_clusters_moves_turns_and_match(uow) -> None:  # type: ignore[no-untyped-def]
     show = await ShowService(uow).create("Merge Show")

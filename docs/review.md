@@ -65,8 +65,13 @@ POST /api/episodes/{episode_id}/export
   resolve every cluster first:` and lists each cluster with its missing
   evidence (`no match`, `unconfirmed`, `no person`, `no face track`,
   `no voiceprint`). No job is created.
+- Consent is a second gate, checked by the export task before it writes:
+  every confirmed person must have an active consent record for the `labels`
+  purpose (see `docs/data-governance.md`). A withdrawn, expired, missing or
+  unscoped record fails with **409**, names every offending person, and writes
+  no label files.
 - To resolve it, clear every listed cluster on the review page (person, face
-  and voice), then export again.
+  and voice) and record active consent for each person, then export again.
 - When every cluster is cleared the route returns **202** with the
   `export_labels` job, and the export job card appears on the page. A repeated
   request reuses the existing job; a failed export can be re-requested.

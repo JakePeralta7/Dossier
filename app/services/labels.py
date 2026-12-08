@@ -4,8 +4,12 @@ Only rows with ``person_match.confirmed`` reach the three files. The service
 reads through repositories, writes files off the event loop, and never creates
 a transaction â€” the caller (a task or a request) owns the unit of work.
 
-``people.json`` carries the consent object verbatim. M4 does not block on
-consent; M8's Pensieve export is the gate that refuses an ungranted person.
+Consent is a gate, not metadata: every confirmed person must hold an active
+consent record for the ``labels`` purpose, otherwise the export raises
+:class:`~app.core.exceptions.ConflictError` naming every offender and writes
+nothing. ``people.json`` carries only the minimal, stable consent shape from
+:func:`app.core.consent.minimal_consent`; evidence, dates and unknown keys
+never leave the database.
 """
 
 from __future__ import annotations
@@ -29,6 +33,8 @@ from app.annotate.labels import (
 )
 from app.annotate.rttm import RttmTurn, format_rttm
 from app.config import settings
+from app.core.consent import ConsentError, minimal_consent, require_active
+from app.core.exceptions import ConflictError
 from app.models.episode import Episode
 from app.models.face_track import FaceTrack
 from app.models.person import Person
@@ -96,6 +102,7 @@ class LabelService(BaseService):
         confirmed = [
             match for match in matches if match.person_id in people_by_id
         ]
+        _require_consent(people)
 
         rttm_turns = _rttm_turns(episode, confirmed, turns)
         person_labels = _people_labels(people)
@@ -157,6 +164,22 @@ def _rttm_turns(
     return rows
 
 
+def _require_consent(people: Sequence[Person]) -> None:
+    """Raise once, naming every confirmed person whose consent blocks export."""
+
+    blocked: list[str] = []
+    for person in people:
+        try:
+            require_active(person.consent, purpose="labels")
+        except ConsentError as exc:
+            blocked.append(f"{person.name} ({person.id}): {exc}")
+    if blocked:
+        raise ConflictError(
+            "label export is blocked by consent; resolve every listed person "
+            "first: " + "; ".join(blocked)
+        )
+
+
 def _people_labels(people: Sequence[Person]) -> list[PersonLabel]:
     ordered = sorted(people, key=lambda person: (person.name.casefold(), str(person.id)))
     return [
@@ -165,7 +188,7 @@ def _people_labels(people: Sequence[Person]) -> list[PersonLabel]:
             name=person.name,
             role=person.role,
             aliases=tuple(person.aliases),
-            consent=dict(person.consent),
+            consent=minimal_consent(person.consent),
         )
         for person in ordered
     ]

@@ -63,11 +63,18 @@ async def test_person_and_episode_routes(client: AsyncClient) -> None:
             "name": "Dana",
             "role": "host",
             "aliases": ["Dani"],
-            "consent": {"signed": True},
+            "consent": {"status": "granted"},
         },
     )
     assert person.status_code == 201
     person_id = person.json()["id"]
+
+    refused = await client.patch(
+        f"/api/people/{person_id}",
+        json={"consent": {"granted": True, "withdrawn_at": "2026-01-01T00:00:00Z"}},
+    )
+    assert refused.status_code == 422
+    assert refused.json()["code"] == "InvalidOperationError"
 
     patched = await client.patch(
         f"/api/people/{person_id}", json={"role": "guest", "name": "Dana B"}

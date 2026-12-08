@@ -310,7 +310,7 @@ async def test_unconsented_people_never_reach_the_seed(
 
     readme = (manifest.directory / "README.md").read_text(encoding="utf-8")
     assert "Unasked" in readme and "Missing" in readme
-    assert "Skipped (no consent grant): 2" in readme
+    assert "Skipped (no active consent for pensieve): 2" in readme
 
     connection = _connect(manifest.directory / "show.db.seed")
     try:
@@ -320,6 +320,36 @@ async def test_unconsented_people_never_reach_the_seed(
         assert names == ["Granted"]
     finally:
         connection.close()
+
+
+async def test_expired_consent_is_skipped_and_reported(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    show = await _show(uow)
+    expired = await _person(
+        uow,
+        show.id,
+        "Expired",
+        consent={"granted": True, "expires_at": "2020-01-01T00:00:00Z"},
+    )
+    active = await _person(uow, show.id, "Active", consent={"granted": True})
+    await _seat(uow, expired.id)
+    await _seat(uow, active.id)
+    await _mic(uow, expired.id)
+
+    manifest = await PensieveExportService(
+        uow, exports_dir=tmp_path / "exports"
+    ).export(show.id)
+
+    assert manifest.person_count == 1
+    assert manifest.seat_count == 1
+    assert manifest.mic_count == 0
+    joined = "\n".join(manifest.skipped_people)
+    assert "Expired" in joined and str(expired.id) in joined
+    assert "expired" in joined
+    assert any("expired" in warning for warning in manifest.warnings)
+    readme = (manifest.directory / "README.md").read_text(encoding="utf-8")
+    assert "Expired" in readme and "expired" in readme
 
 
 # --------------------------------------------------------------------------- thresholds
