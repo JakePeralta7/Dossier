@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -12,8 +13,9 @@ from uuid import UUID
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
+from app import __version__
 from app.annotate.labels import (
     FaceLabel,
     LabelParseError,
@@ -50,7 +52,7 @@ from app.repositories.track import (
     SpeakerTurnRepository,
 )
 from app.repositories.unit_of_work import UnitOfWork
-from app.services.labels import LabelService
+from app.services.labels import LABEL_FILES, LabelService
 from app.services.matches import MatchService
 from app.services.people import PersonService
 from app.services.shows import ShowService
@@ -225,9 +227,15 @@ def test_rttm_round_trip_and_rejects_bad_lines() -> None:
     ]
     text = format_rttm(turns)
     assert text.splitlines()[0] == (
-        "SPEAKER episode-1 1 0.500000 1.250000 <NA> <NA> p1 <NA> <NA>"
+        "SPEAKER episode-1 1 0.500 1.250 <NA> <NA> p1 <NA> <NA>"
     )
     assert parse_rttm(text) == turns
+
+    # The trailing confidence field is optional: the 9-field form round-trips.
+    nine = "SPEAKER episode-1 1 3.000 2.500 <NA> <NA> p3 <NA>\n"
+    assert parse_rttm(nine) == [
+        RttmTurn(file_id="episode-1", start_s=3.0, duration_s=2.5, person_id="p3")
+    ]
 
     with pytest.raises(RttmParseError):
         parse_rttm("SPEAKER too few fields\n")
@@ -505,6 +513,7 @@ async def test_export_contains_only_confirmed_rows_and_round_trips(
 
     directory = root / "labels"
     rttm_text = (directory / "turns.rttm").read_text(encoding="utf-8")
+    uem_text = (directory / "turns.uem").read_text(encoding="utf-8")
     people_text = (directory / "people.json").read_text(encoding="utf-8")
     faces_text = (directory / "faces.json").read_text(encoding="utf-8")
 
@@ -529,10 +538,12 @@ async def test_export_contains_only_confirmed_rows_and_round_trips(
     assert faces[0].source_key == "wide"
     assert faces[0].quality == pytest.approx(0.75)
 
-    # Re-export is byte-identical (no timestamps, no reordering).
+    # Re-export keeps the data files byte-identical; only the manifest carries
+    # a fresh timestamp.
     again = await labels.export(episode.id)
     assert again.turn_count == 2
     assert (directory / "turns.rttm").read_text(encoding="utf-8") == rttm_text
+    assert (directory / "turns.uem").read_text(encoding="utf-8") == uem_text
     assert (directory / "people.json").read_text(encoding="utf-8") == people_text
     assert (directory / "faces.json").read_text(encoding="utf-8") == faces_text
 
@@ -602,7 +613,13 @@ async def test_export_labels_rechecks_clearance_at_execution(
 
     directory = root / "labels"
     before = {path.name: path.stat().st_mtime_ns for path in directory.iterdir()}
-    assert set(before) == {"turns.rttm", "people.json", "faces.json"}
+    assert set(before) == {
+        "turns.rttm",
+        "turns.uem",
+        "people.json",
+        "faces.json",
+        "manifest.json",
+    }
 
     await service.unconfirm(episode.id, "mic:mic0")
 
@@ -613,6 +630,201 @@ async def test_export_labels_rechecks_clearance_at_execution(
 
     after = {path.name: path.stat().st_mtime_ns for path in directory.iterdir()}
     assert after == before
+
+
+async def test_export_manifest_matches_files_clearance_and_roster(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    show, episode, sources, datasets, root = await _setup(uow, tmp_path)
+    await _turn(uow, episode.id, "mic:mic0", 0.0, 1.0)
+    await _turn(uow, episode.id, "mic:mic1", 2.0, 3.5)
+    dana = await _person(
+        uow,
+        show.id,
+        "Dana",
+        consent={"granted": True, "evidence": "signed-form-42"},
+    )
+    noa = await _person(uow, show.id, "Noa", consent={"granted": True})
+    track = await _track(uow, episode.id, sources[0].id)
+    # A sample from another episode still counts: voiceprints are show-scoped.
+    other_episode = await uow.repository(Episode).add(
+        Episode(show_id=show.id, title="Other")
+    )
+    await uow.repo(VoiceprintRepository).add(
+        Voiceprint(
+            person_id=dana.id,
+            model=MODEL,
+            embedding=[0.123456] + [0.0] * 191,
+            quality=0.9,
+            episode_id=other_episode.id,
+        )
+    )
+    service = MatchService(uow, datasets_dir=datasets)
+    await service.upsert(
+        episode.id,
+        "mic:mic0",
+        person_id=dana.id,
+        face_track_id=track.id,
+        confirmed=True,
+    )
+    await service.upsert(episode.id, "mic:mic1", person_id=noa.id, confirmed=True)
+
+    await LabelService(uow, datasets_dir=datasets).export(episode.id)
+
+    directory = root / "labels"
+    manifest = json.loads(
+        (directory / "manifest.json").read_text(encoding="utf-8")
+    )
+    assert manifest["schema"] == 1
+    assert manifest["episode_id"] == str(episode.id)
+    assert manifest["dossier_version"] == __version__
+    assert manifest["generated_at"].endswith("+00:00")
+
+    assert set(manifest["files"]) == set(LABEL_FILES)
+    for name, entry in manifest["files"].items():
+        body = (directory / name).read_bytes()
+        assert entry == {
+            "sha256": hashlib.sha256(body).hexdigest(),
+            "bytes": len(body),
+        }
+
+    clusters = manifest["clearance"]["clusters"]
+    assert [row["cluster"] for row in clusters] == ["mic:mic0", "mic:mic1"]
+    assert clusters[0] == {
+        "cluster": "mic:mic0",
+        "person_id": str(dana.id),
+        "face_track_id": str(track.id),
+        "voiceprint": True,
+        "confirmed": True,
+    }
+    assert clusters[1]["person_id"] == str(noa.id)
+    assert clusters[1]["face_track_id"] is None
+    assert clusters[1]["voiceprint"] is False
+
+    rows = [
+        [
+            row["cluster"],
+            row["person_id"],
+            row["face_track_id"],
+            row["voiceprint"],
+            row["confirmed"],
+        ]
+        for row in clusters
+    ]
+    canonical = json.dumps(rows, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    assert manifest["clearance"]["digest"] == hashlib.sha256(canonical).hexdigest()
+
+    roster = sorted([str(dana.id), str(noa.id)])
+    assert manifest["roster"]["person_ids"] == roster
+    assert manifest["roster"]["digest"] == hashlib.sha256(
+        json.dumps(roster, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+    # The manifest is an identity snapshot, never consent evidence or biometrics.
+    raw = json.dumps(manifest)
+    assert "signed-form-42" not in raw
+    assert "granted" not in raw and "consent" not in raw
+    assert "0.123456" not in raw
+    assert "embedding" not in raw
+
+
+async def test_export_writes_uem_with_episode_duration_or_last_turn(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    show, episode, _, datasets, root = await _setup(uow, tmp_path)
+    await _turn(uow, episode.id, "mic:mic0", 1.0, 4.25)
+    service = LabelService(uow, datasets_dir=datasets)
+    uem = root / "labels" / "turns.uem"
+
+    await service.export(episode.id)
+    assert uem.read_text(encoding="utf-8") == f"{episode.id} 1 0.000 4.250\n"
+
+    episode.duration_s = 12.3456
+    await uow.session.flush()
+    await service.export(episode.id)
+    assert uem.read_text(encoding="utf-8") == f"{episode.id} 1 0.000 12.346\n"
+
+    episode.duration_s = None
+    await uow.session.execute(delete(SpeakerTurn))
+    await uow.session.flush()
+    await service.export(episode.id)
+    assert uem.read_text(encoding="utf-8") == f"{episode.id} 1 0.000 0.000\n"
+
+
+async def test_export_rttm_skips_zero_length_turns_and_uses_three_decimals(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    show, episode, _, datasets, root = await _setup(uow, tmp_path)
+    await _turn(uow, episode.id, "mic:mic0", 0.0, 2.0)
+    await _turn(uow, episode.id, "mic:mic0", 2.0, 2.0)
+    dana = await _person(uow, show.id, "Dana", consent={"granted": True})
+    await MatchService(uow, datasets_dir=datasets).upsert(
+        episode.id, "mic:mic0", person_id=dana.id, confirmed=True
+    )
+
+    await LabelService(uow, datasets_dir=datasets).export(episode.id)
+
+    lines = (root / "labels" / "turns.rttm").read_text(
+        encoding="utf-8"
+    ).splitlines()
+    assert len(lines) == 1
+    fields = lines[0].split()
+    assert fields[3] == "0.000"
+    assert fields[4] == "2.000"
+    for line in lines:
+        fields = line.split()
+        assert fields[3].count(".") == 1 and len(fields[3].split(".")[1]) == 3
+        assert fields[4].count(".") == 1 and len(fields[4].split(".")[1]) == 3
+        assert float(fields[4]) > 0.0
+
+
+async def test_export_failure_mid_write_keeps_the_previous_set(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    episode, datasets, root = await _cleared_episode(uow, tmp_path)
+    service = LabelService(uow, datasets_dir=datasets)
+    await service.export(episode.id)
+    directory = root / "labels"
+    before = {path.name: path.read_bytes() for path in directory.iterdir()}
+
+    from app.services import labels as labels_module
+
+    original = labels_module._write_if_changed
+
+    def failing(target: Path, body: str) -> None:
+        if target.name == "faces.json":
+            raise RuntimeError("simulated disk failure")
+        original(target, body)
+
+    monkeypatch.setattr(labels_module, "_write_if_changed", failing)
+
+    with pytest.raises(RuntimeError, match="simulated disk failure"):
+        await service.export(episode.id)
+
+    after = {path.name: path.read_bytes() for path in directory.iterdir()}
+    assert after == before
+    assert not [
+        path
+        for path in directory.parent.iterdir()
+        if path.name.startswith(".labels.tmp-")
+    ]
+
+
+async def test_reexport_preserves_data_file_mtimes(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    episode, datasets, root = await _cleared_episode(uow, tmp_path)
+    service = LabelService(uow, datasets_dir=datasets)
+    await service.export(episode.id)
+    directory = root / "labels"
+
+    before = {
+        name: (directory / name).stat().st_mtime_ns for name in LABEL_FILES
+    }
+    await service.export(episode.id)
+    after = {name: (directory / name).stat().st_mtime_ns for name in LABEL_FILES}
+    assert after == before
+    assert (directory / "manifest.json").is_file()
 
 
 async def test_export_task_refuses_after_unconfirm(

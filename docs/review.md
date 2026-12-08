@@ -76,6 +76,31 @@ POST /api/episodes/{episode_id}/export
   `export_labels` job, and the export job card appears on the page. A repeated
   request reuses the existing job; a failed export can be re-requested.
 
+## Export integrity
+
+An export is a set, not a pile of files. `labels/` always contains all five of
+`turns.rttm`, `turns.uem`, `people.json`, `faces.json` and `manifest.json`, or
+none of them: the service writes a complete sibling temporary tree, fsyncs it,
+and swaps it into place with directory renames. A crash before the swap leaves
+the previous complete set untouched.
+
+- `manifest.json` records the Dossier version, the export time, each data
+  file's SHA-256 and byte size, a clearance snapshot (cluster, person, face
+  track, whether a voiceprint exists, confirmed) and a roster digest. It never
+  contains embeddings, face geometry, consent evidence or consent dates.
+- The clearance and roster digests are SHA-256 over canonical JSON, so two
+  exports can be compared without reading the roster itself.
+- `turns.rttm` writes NIST's three decimal places and drops turns whose end is
+  not after their start, so there are no zero-duration records.
+- `turns.uem` has one line, `<episode id> 1 0.000 <duration>`: the episode
+  duration when known, else the last turn end, else `0.000`.
+- The Pensieve handoff gets the same treatment: `manifest.json` hashes every
+  file in the tree, `THIRD_PARTY_NOTICES.md` carries the licence list, and the
+  seed is opened with foreign keys on and verified (`integrity_check`,
+  `foreign_key_check`, `application_id`, `user_version`) before it is
+  published. Stale temporary trees older than a day are swept after a
+  successful publish.
+
 ## Identity writes are serialized and audited
 
 Every write that changes a cluster's identity - stamping or clearing a match,

@@ -28,6 +28,8 @@ This document states the rules the software enforces and the rules the operator 
   never leave Dossier.
 - Exported label consent is minimal and stable: `{"granted": <bool>, "status": <state>}`,
   plus `"scopes": [<sorted strings>]` only when the stored record had a `scopes` key.
+- Export manifests carry no consent record at all: only person ids, a roster digest and
+  booleans such as "has a voiceprint". Consent evidence, dates and scopes stay in the database.
 
 ## Biometrics
 
@@ -42,6 +44,9 @@ Voiceprints and faceprints are biometric templates:
   `margin >= match_margin`; otherwise the cluster stays unknown until a human maps it.
 - `person_match.confirmed` is the boundary between a model guess and ground truth. Exports include
   only confirmed rows.
+- Export manifests describe identity without exposing templates: cluster and person ids, a face
+  track id, "has a voiceprint" booleans and SHA-256 digests. Embedding vectors and face geometry
+  never appear in a manifest.
 
 ## Masters and derived artifacts
 
@@ -87,6 +92,15 @@ Voiceprints and faceprints are biometric templates:
 ## Licences
 
 - 3D-Speaker and Light-ASD are friendly licences; keep their notices in `training/*/vendor/`.
+- The licences recorded for the components Dossier uses:
+  - Light-ASD (active speaker detection): MIT.
+  - 3D-Speaker (speaker embeddings, ERes2Net): Apache-2.0.
+  - YuNet face detection (OpenCV Zoo): MIT.
+  - sherpa-onnx (segmentation and embedding runtime): Apache-2.0.
+  - ffmpeg (media decode): LGPL by default; builds with GPL components are GPL. Dossier
+    invokes ffmpeg but does not redistribute it.
+- The Pensieve handoff includes `THIRD_PARTY_NOTICES.md` with exactly this list. It makes no
+  new claims; update this section first if an upstream licence changes.
 - InsightFace pretrained models are **non-commercial**. Do not ship them in a commercial build.
   Enable ArcFace only if the licence is acceptable for the deployment.
 - The dataset's own release terms override everything above.

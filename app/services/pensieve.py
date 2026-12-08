@@ -9,6 +9,8 @@ writes the one-way handoff described in plan §11::
       thresholds.toml
       show.db.seed
       README.md
+      THIRD_PARTY_NOTICES.md
+      manifest.json
 
 Only ``person``, ``seat`` and ``mic`` rows leave Dossier. Voiceprints and
 faceprints are biometric data and are never read here; the seed still carries
@@ -28,19 +30,22 @@ into place, so a failed export never leaves a half-written handoff.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import shutil
 import sqlite3
+import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import anyio
 
+from app import __version__
 from app.config import settings
 from app.core.consent import ConsentError, consent_state, require_active
 from app.core.exceptions import InvalidOperationError
@@ -58,6 +63,11 @@ from app.repositories.person import (
 )
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
+from app.services.exporting import (
+    canonical_digest,
+    file_digest,
+    publish_directory,
+)
 
 logger = logging.getLogger("dossier.pensieve")
 
@@ -136,6 +146,12 @@ CREATE TABLE profile (
 """
 
 WEIGHT_NAMES: dict[str, str] = {"voice": "voice.onnx", "asd": "asd.pt"}
+
+MANIFEST_NAME = "manifest.json"
+THIRD_PARTY_NOTICES = "THIRD_PARTY_NOTICES.md"
+
+STALE_EXPORT_AGE_S = 24 * 60 * 60
+"""A leftover ``.old``/``.tmp`` export directory older than this is removed."""
 
 FRAMING_MIN_TRACK_SUPPORT = 0.25
 """``[edit.framing] min_track_support``; plan §11 fixes it and Settings has
@@ -254,6 +270,8 @@ class PensieveExportService(BaseService):
 
         target = export_directory(self._exports_dir, show.name)
         temporary = target.parent / f".{target.name}.tmp-{uuid4().hex}"
+        generated_at = datetime.now(UTC).isoformat()
+        roster_ids = sorted(str(person.id) for person in exported)
         await report(0.4, "writing export tree")
 
         try:
@@ -261,6 +279,9 @@ class PensieveExportService(BaseService):
                 partial(
                     _write_tree,
                     temporary,
+                    show_id=show.id,
+                    roster_ids=roster_ids,
+                    generated_at=generated_at,
                     person_rows=_person_rows(exported),
                     seat_rows=_seat_rows(seat_rows),
                     mic_rows=_mic_rows(mic_rows),
@@ -626,8 +647,14 @@ def _render_readme(
         "`show.db.seed` is a SQLite database with Pensieve's SHOW_V1 schema "
         f"(`application_id = {PENSIEVE_APPLICATION_ID:#x}`, `user_version = "
         f"{PENSIEVE_SHOW_SCHEMA_VERSION}`). It contains only `person`, `seat` "
-        "and `mic` rows. The `voiceprint` and `faceprint` tables exist but are "
-        "empty: those vectors are biometric data and stay in Dossier.",
+        "and `mic` roster rows, plus a `profile` metadata row naming the "
+        "Dossier version and export time. The `voiceprint` and `faceprint` "
+        "tables exist but are empty: those vectors are biometric data and stay "
+        "in Dossier.",
+        "",
+        "`manifest.json` lists every file in this handoff with its SHA-256 and "
+        "byte size. `THIRD_PARTY_NOTICES.md` records the licences of the tools "
+        "and model families Dossier builds on.",
         "",
         "No media, no masters and no embeddings are included.",
         "",
@@ -635,9 +662,36 @@ def _render_readme(
     return "\n".join(lines)
 
 
+def _render_notices() -> str:
+    """The licences already recorded in ``docs/data-governance.md``."""
+
+    return (
+        "# Third-party notices\n"
+        "\n"
+        "This handoff was produced by Dossier. The following third-party "
+        "components and model families are used by Dossier's analysis and "
+        "training pipeline. Read each upstream model card and licence before "
+        "redistributing anything listed here.\n"
+        "\n"
+        "- **Light-ASD** (active speaker detection): MIT.\n"
+        "- **3D-Speaker** (speaker embeddings, ERes2Net): Apache-2.0.\n"
+        "- **YuNet** face detection (OpenCV Zoo): MIT.\n"
+        "- **sherpa-onnx** (segmentation and embedding runtime): Apache-2.0.\n"
+        "- **ffmpeg** (media decode): LGPL by default; builds with GPL "
+        "components are GPL. Dossier invokes ffmpeg but does not redistribute "
+        "it.\n"
+        "\n"
+        "Model weights are not part of Dossier's source and keep their upstream "
+        "terms; this file makes no new licence claims.\n"
+    )
+
+
 def _write_tree(
     root: Path,
     *,
+    show_id: UUID,
+    roster_ids: Sequence[str],
+    generated_at: str,
     person_rows: Sequence[tuple[str, str, str, str, str]],
     seat_rows: Sequence[tuple[str, str, float, float, float, str, str]],
     mic_rows: Sequence[tuple[str, str, float | None]],
@@ -649,9 +703,19 @@ def _write_tree(
     """Materialise the complete tree under ``root`` (blocking; call in a thread)."""
 
     root.mkdir(parents=True, exist_ok=False)
-    _write_seed(root / "show.db.seed", person_rows, seat_rows, mic_rows)
+    _write_seed(
+        root / "show.db.seed",
+        person_rows,
+        seat_rows,
+        mic_rows,
+        version=__version__,
+        exported_at=generated_at,
+    )
     (root / "thresholds.toml").write_text(thresholds, encoding="utf-8", newline="\n")
     (root / "README.md").write_text(readme, encoding="utf-8", newline="\n")
+    (root / THIRD_PARTY_NOTICES).write_text(
+        _render_notices(), encoding="utf-8", newline="\n"
+    )
 
     weights_dir = root / "weights"
     weights_dir.mkdir()
@@ -666,15 +730,64 @@ def _write_tree(
             note.rstrip("\n") + "\n", encoding="utf-8", newline="\n"
         )
 
+    # The manifest is written last: it describes every other file in the tree,
+    # so it cannot describe itself.
+    manifest = {
+        "schema": 1,
+        "show_id": str(show_id),
+        "generated_at": generated_at,
+        "dossier_version": __version__,
+        "pensieve_schema": {
+            "application_id": PENSIEVE_APPLICATION_ID,
+            "user_version": PENSIEVE_SHOW_SCHEMA_VERSION,
+            "ddl_sha256": _ddl_sha256(),
+        },
+        "roster": {
+            "digest": canonical_digest(list(roster_ids)),
+            "person_ids": list(roster_ids),
+        },
+        "files": _tree_digests(root),
+    }
+    (root / MANIFEST_NAME).write_text(
+        json.dumps(manifest, sort_keys=True, indent=2) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+
+def _ddl_sha256() -> str:
+    return hashlib.sha256(SHOW_V1.encode("utf-8")).hexdigest()
+
+
+def _tree_digests(root: Path) -> dict[str, dict[str, int | str]]:
+    """SHA-256 and size of every file under ``root``, keyed by POSIX path."""
+
+    digests: dict[str, dict[str, int | str]] = {}
+    for path in sorted(path for path in root.rglob("*") if path.is_file()):
+        digests[path.relative_to(root).as_posix()] = file_digest(path)
+    return digests
+
 
 def _write_seed(
     path: Path,
     person_rows: Sequence[tuple[str, str, str, str, str]],
     seat_rows: Sequence[tuple[str, str, float, float, float, str, str]],
     mic_rows: Sequence[tuple[str, str, float | None]],
+    *,
+    version: str,
+    exported_at: str,
 ) -> None:
+    """Build the seed with foreign keys enforced, then verify it by reading back.
+
+    ``PRAGMA foreign_keys`` is per connection and off by default, so it is set
+    before the DDL and stays on for the inserts. Integrity, foreign keys and the
+    two schema pragmas are checked before the file can be published; any
+    failure raises :class:`InvalidOperationError`.
+    """
+
     connection = sqlite3.connect(path)
     try:
+        connection.execute("PRAGMA foreign_keys = ON")
         connection.executescript(SHOW_V1)
         connection.execute(f"PRAGMA application_id = {PENSIEVE_APPLICATION_ID}")
         connection.execute(f"PRAGMA user_version = {PENSIEVE_SHOW_SCHEMA_VERSION}")
@@ -682,31 +795,89 @@ def _write_seed(
             connection.executemany(_INSERT_PERSON, person_rows)
             connection.executemany(_INSERT_SEAT, seat_rows)
             connection.executemany(_INSERT_MIC, mic_rows)
+            _write_profile_metadata(connection, version=version, exported_at=exported_at)
+        _verify_seed(connection)
+    except sqlite3.Error as exc:
+        raise InvalidOperationError(f"could not write the Pensieve seed: {exc}") from exc
     finally:
         connection.close()
 
 
-def _publish(temporary: Path, target: Path) -> None:
-    """Swap ``temporary`` in for ``target`` with directory renames.
+def _write_profile_metadata(
+    connection: sqlite3.Connection, *, version: str, exported_at: str
+) -> None:
+    """Record the writer and time in ``profile`` when it is key/value shaped."""
 
-    ``os.replace`` cannot replace a non-empty directory on Windows, so an
-    existing export is first renamed aside, then removed. Both renames are
-    atomic; a failure between them restores the old tree.
+    columns = {str(row[1]) for row in connection.execute("PRAGMA table_info(profile)")}
+    if not {"key", "value_json"} <= columns:
+        return
+    connection.execute(
+        "INSERT INTO profile (key, value_json) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+        (
+            "dossier",
+            json.dumps(
+                {"version": version, "exported_at": exported_at}, sort_keys=True
+            ),
+        ),
+    )
+
+
+def _verify_seed(connection: sqlite3.Connection) -> None:
+    integrity = [str(row[0]) for row in connection.execute("PRAGMA integrity_check")]
+    if integrity != ["ok"]:
+        raise InvalidOperationError(
+            "the Pensieve seed failed SQLite integrity_check: " + "; ".join(integrity)
+        )
+    violations = connection.execute("PRAGMA foreign_key_check").fetchall()
+    if violations:
+        raise InvalidOperationError(
+            f"the Pensieve seed has {len(violations)} foreign key violation(s)"
+        )
+    application_id = int(connection.execute("PRAGMA application_id").fetchone()[0])
+    if application_id != PENSIEVE_APPLICATION_ID:
+        raise InvalidOperationError(
+            "the Pensieve seed has application_id "
+            f"{application_id:#x}, expected {PENSIEVE_APPLICATION_ID:#x}"
+        )
+    user_version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+    if user_version != PENSIEVE_SHOW_SCHEMA_VERSION:
+        raise InvalidOperationError(
+            f"the Pensieve seed has user_version {user_version}, "
+            f"expected {PENSIEVE_SHOW_SCHEMA_VERSION}"
+        )
+
+
+def _publish(temporary: Path, target: Path) -> None:
+    """Fsync and swap the finished tree in, then sweep stale leftovers.
+
+    The swap itself lives in :func:`app.services.exporting.publish_directory`;
+    cleanup is best effort and never fails the export.
     """
 
-    backup = target.parent / f".{target.name}.old-{uuid4().hex}"
-    moved_aside = False
-    if target.exists():
-        target.rename(backup)
-        moved_aside = True
+    publish_directory(temporary, target)
+    _cleanup_stale(target.parent, target.name)
+
+
+def _cleanup_stale(root: Path, name: str) -> None:
+    """Remove this export's old/temp directories after they are a day old."""
+
+    cutoff = time.time() - STALE_EXPORT_AGE_S
     try:
-        temporary.rename(target)
-    except BaseException:
-        if moved_aside and backup.exists() and not target.exists():
-            backup.rename(target)
-        raise
-    if moved_aside:
-        shutil.rmtree(backup, ignore_errors=True)
+        entries = list(root.iterdir())
+    except OSError as exc:
+        logger.warning("could not list %s for stale export cleanup: %s", root, exc)
+        return
+    prefixes = (f".{name}.old-", f".{name}.tmp-")
+    for entry in entries:
+        if not entry.is_dir() or not entry.name.startswith(prefixes):
+            continue
+        try:
+            if entry.stat().st_mtime >= cutoff:
+                continue
+            shutil.rmtree(entry)
+        except OSError as exc:
+            logger.warning("could not remove stale export directory %s: %s", entry, exc)
 
 
 async def _noop_progress(_value: float, _message: str) -> None:
@@ -714,9 +885,11 @@ async def _noop_progress(_value: float, _message: str) -> None:
 
 
 __all__ = [
+    "MANIFEST_NAME",
     "PENSIEVE_APPLICATION_ID",
     "PENSIEVE_SHOW_SCHEMA_VERSION",
     "SHOW_V1",
+    "THIRD_PARTY_NOTICES",
     "PensieveExportManifest",
     "PensieveExportService",
     "WeightSource",

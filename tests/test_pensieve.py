@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
 import subprocess
 import sys
+import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -15,8 +17,10 @@ from uuid import UUID
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from app import __version__
 from app.api.deps import get_job_queue, get_uow
 from app.config import settings
+from app.core.exceptions import InvalidOperationError
 from app.core.ids import new_uuid7
 from app.main import app
 from app.models.faceprint import Faceprint
@@ -35,9 +39,13 @@ from app.repositories.person import (
 )
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.pensieve import (
+    MANIFEST_NAME,
     PENSIEVE_APPLICATION_ID,
+    PENSIEVE_SHOW_SCHEMA_VERSION,
     SHOW_V1,
+    THIRD_PARTY_NOTICES,
     PensieveExportService,
+    export_directory,
 )
 from app.services.people import PersonService
 from app.services.shows import ShowService
@@ -242,10 +250,17 @@ async def test_seed_is_show_v1_with_only_roster_rows(
         assert mics["Mic 2"]["gain_db"] is None
         assert mics["Mic 1"]["person_id"] == str(dana.id)
 
-        for table in ("voiceprint", "faceprint", "term", "profile"):
+        for table in ("voiceprint", "faceprint", "term"):
             assert connection.execute(
                 f"SELECT COUNT(*) FROM {table}"  # noqa: S608 - fixed table names
             ).fetchone()[0] == 0
+        profile = {
+            row["key"]: json.loads(row["value_json"])
+            for row in connection.execute("SELECT * FROM profile")
+        }
+        assert set(profile) == {"dossier"}
+        assert profile["dossier"]["version"] == __version__
+        assert "T" in profile["dossier"]["exported_at"]
         assert list(connection.execute("PRAGMA foreign_key_check")) == []
     finally:
         connection.close()
@@ -504,8 +519,237 @@ async def test_show_name_is_slugged_and_contained(
     assert manifest.directory.is_relative_to(exports.resolve())
 
 
-def test_schema_copy_is_verbatim_show_v1() -> None:
-    """The frozen DDL still has every SHOW_V1 table and index."""
+async def test_manifest_lists_every_written_file_with_digest(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    show = await _show(uow)
+    dana = await _person(
+        uow,
+        show.id,
+        "Dana",
+        consent={"granted": True, "evidence": "signed-form-42"},
+    )
+    await _seat(uow, dana.id)
+    await _mic(uow, dana.id)
+    await uow.repo(VoiceprintRepository).add(
+        Voiceprint(
+            person_id=dana.id,
+            model="fake-voice",
+            embedding=[0.123456] * 192,
+            quality=0.9,
+            episode_id=None,
+        )
+    )
+    await uow.repo(FaceprintRepository).add(
+        Faceprint(
+            person_id=dana.id,
+            model="fake-face",
+            embedding=[0.654321] * 512,
+            quality=0.9,
+            episode_id=None,
+        )
+    )
+
+    manifest = await PensieveExportService(
+        uow, exports_dir=tmp_path / "exports"
+    ).export(show.id)
+    payload = json.loads(
+        (manifest.directory / MANIFEST_NAME).read_text(encoding="utf-8")
+    )
+
+    written = {
+        path.relative_to(manifest.directory).as_posix()
+        for path in manifest.directory.rglob("*")
+        if path.is_file()
+    } - {MANIFEST_NAME}
+    assert set(payload["files"]) == written
+    for name, entry in payload["files"].items():
+        body = (manifest.directory / name).read_bytes()
+        assert entry == {
+            "sha256": hashlib.sha256(body).hexdigest(),
+            "bytes": len(body),
+        }
+
+    assert payload["schema"] == 1
+    assert payload["show_id"] == str(show.id)
+    assert payload["dossier_version"] == __version__
+    assert payload["generated_at"].endswith("+00:00")
+    assert payload["pensieve_schema"] == {
+        "application_id": PENSIEVE_APPLICATION_ID,
+        "user_version": PENSIEVE_SHOW_SCHEMA_VERSION,
+        "ddl_sha256": hashlib.sha256(SHOW_V1.encode("utf-8")).hexdigest(),
+    }
+    assert payload["roster"]["person_ids"] == [str(dana.id)]
+    assert payload["roster"]["digest"] == hashlib.sha256(
+        json.dumps(
+            [str(dana.id)], sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+    ).hexdigest()
+
+    # The manifest is an identity snapshot, never consent evidence or biometrics.
+    raw = json.dumps(payload)
+    assert "signed-form-42" not in raw
+    assert "consent" not in raw
+    assert "0.123456" not in raw and "0.654321" not in raw
+    assert "embedding" not in raw and "faceprint" not in raw
+
+    notices = (manifest.directory / THIRD_PARTY_NOTICES).read_text(encoding="utf-8")
+    for fragment in (
+        "Light-ASD",
+        "3D-Speaker",
+        "Apache-2.0",
+        "YuNet",
+        "MIT",
+        "sherpa-onnx",
+        "ffmpeg",
+        "LGPL",
+    ):
+        assert fragment in notices
+
+
+def test_write_seed_verifies_and_records_profile_metadata(tmp_path: Path) -> None:
+    from app.services.pensieve import _write_seed
+
+    path = tmp_path / "show.db.seed"
+    _write_seed(
+        path,
+        [("p1", "Dana", "host", "[]", "2026-01-01T00:00:00+00:00")],
+        [("p1", "wide", 0.4, 0.3, 0.8, "", "2026-01-01T00:00:00+00:00")],
+        [("p1", "Mic 1", -6.0)],
+        version="9.9.9",
+        exported_at="2026-01-02T03:04:05+00:00",
+    )
+
+    connection = sqlite3.connect(path)
+    try:
+        assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert list(connection.execute("PRAGMA foreign_key_check")) == []
+        assert connection.execute("PRAGMA application_id").fetchone()[0] == (
+            PENSIEVE_APPLICATION_ID
+        )
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == (
+            PENSIEVE_SHOW_SCHEMA_VERSION
+        )
+        row = connection.execute(
+            "SELECT value_json FROM profile WHERE key = 'dossier'"
+        ).fetchone()
+        assert row is not None
+        assert json.loads(row[0]) == {
+            "version": "9.9.9",
+            "exported_at": "2026-01-02T03:04:05+00:00",
+        }
+    finally:
+        connection.close()
+
+
+def test_write_seed_rejects_an_invalid_foreign_key(tmp_path: Path) -> None:
+    from app.services.pensieve import _write_seed
+
+    with pytest.raises(InvalidOperationError, match="Pensieve seed"):
+        _write_seed(
+            tmp_path / "bad.seed",
+            [],
+            [("missing", "wide", 0.4, 0.3, 0.8, "", "2026-01-01T00:00:00+00:00")],
+            [],
+            version="0.1.0",
+            exported_at="2026-01-01T00:00:00+00:00",
+        )
+
+
+async def test_failed_export_keeps_the_previous_tree(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    show = await _show(uow)
+    await _person(uow, show.id, "Dana", consent={"granted": True})
+    exports = tmp_path / "exports"
+    service = PensieveExportService(uow, exports_dir=exports)
+    first = await service.export(show.id)
+    before = {
+        path.relative_to(first.directory).as_posix(): path.read_bytes()
+        for path in first.directory.rglob("*")
+        if path.is_file()
+    }
+
+    def failing_write_seed(path: Path, *_args: object, **_kwargs: object) -> None:
+        Path(path).write_bytes(b"partial")
+        raise RuntimeError("simulated seed failure")
+
+    monkeypatch.setattr("app.services.pensieve._write_seed", failing_write_seed)
+
+    with pytest.raises(RuntimeError, match="simulated seed failure"):
+        await service.export(show.id)
+
+    after = {
+        path.relative_to(first.directory).as_posix(): path.read_bytes()
+        for path in first.directory.rglob("*")
+        if path.is_file()
+    }
+    assert after == before
+    assert not [path for path in exports.iterdir() if path.name.startswith(".")]
+
+
+async def test_publish_removes_stale_leftovers_but_keeps_fresh_ones(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    show = await _show(uow)
+    await _person(uow, show.id, "Dana", consent={"granted": True})
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    target = export_directory(exports, show.name)
+    stale_old = exports / f".{target.name}.old-stale"
+    stale_tmp = exports / f".{target.name}.tmp-stale"
+    fresh_old = exports / f".{target.name}.old-fresh"
+    for path in (stale_old, stale_tmp, fresh_old):
+        path.mkdir()
+        (path / "leftover.txt").write_text("old", encoding="utf-8")
+    two_days_ago = time.time() - 2 * 24 * 60 * 60
+    os.utime(stale_old, (two_days_ago, two_days_ago))
+    os.utime(stale_tmp, (two_days_ago, two_days_ago))
+
+    await PensieveExportService(uow, exports_dir=exports).export(show.id)
+
+    assert not stale_old.exists()
+    assert not stale_tmp.exists()
+    assert fresh_old.exists()
+
+
+async def test_cleanup_failure_does_not_fail_the_export(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    show = await _show(uow)
+    await _person(uow, show.id, "Dana", consent={"granted": True})
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    target = export_directory(exports, show.name)
+    stale = exports / f".{target.name}.old-stale"
+    stale.mkdir()
+    two_days_ago = time.time() - 2 * 24 * 60 * 60
+    os.utime(stale, (two_days_ago, two_days_ago))
+    original_rmtree = shutil.rmtree
+
+    def failing_rmtree(path: object, *args: object, **kwargs: object) -> None:
+        if Path(str(path)) == stale:
+            raise OSError("directory is locked")
+        original_rmtree(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("app.services.pensieve.shutil.rmtree", failing_rmtree)
+
+    manifest = await PensieveExportService(
+        uow, exports_dir=exports
+    ).export(show.id)
+
+    assert (manifest.directory / "show.db.seed").is_file()
+    assert stale.exists()
+
+
+def test_schema_copy_is_structurally_show_v1() -> None:
+    """The frozen DDL still has every SHOW_V1 table and index.
+
+    The exact text is compared with a real checkout in
+    ``tests/test_pensieve_contract.py``; this structural check always runs.
+    """
 
     assert "CREATE TABLE person" in SHOW_V1
     for table in SHOW_TABLES:

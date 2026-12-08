@@ -1,8 +1,10 @@
 """RTTM speaker-turn writer and parser.
 
 RTTM is the interchange format for the label export. The writer emits the
-standard ten-column ``SPEAKER`` record and the parser accepts exactly what the
-writer produces, so an exported file can be read back without loss.
+standard ten-column ``SPEAKER`` record with NIST's three decimal places, and
+the parser accepts both the ten-field record and the nine-field form where the
+trailing confidence field is omitted, so an exported file can be read back
+without loss.
 """
 
 from __future__ import annotations
@@ -11,8 +13,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 NA = "<NA>"
-_DECIMALS = 6
-_FIELDS = 10
+_DECIMALS = 3
+_MIN_FIELDS = 9
+_MAX_FIELDS = 10
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,9 +55,10 @@ def parse_rttm(text: str) -> list[RttmTurn]:
         if not line or line.startswith("#"):
             continue
         fields = line.split()
-        if len(fields) != _FIELDS or fields[0] != "SPEAKER":
+        if not _MIN_FIELDS <= len(fields) <= _MAX_FIELDS or fields[0] != "SPEAKER":
             raise RttmParseError(
-                f"line {lineno}: expected a {_FIELDS}-field SPEAKER record"
+                f"line {lineno}: expected a {_MIN_FIELDS}- or {_MAX_FIELDS}-field "
+                "SPEAKER record"
             )
         try:
             start_s = float(fields[3])
