@@ -131,7 +131,11 @@ export function EpisodePage() {
       setSelectedId(updated.sources[0]?.id ?? '');
       setOpen(false);
       setServerPath('');
-      await api.enqueueJob('analyze_episode', id);
+      try {
+        await api.enqueueJob('analyze_episode', id);
+      } catch {
+        // Ingest is complete; analysis can be started from the panel.
+      }
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Re-ingest failed.');
     } finally {

@@ -30,6 +30,13 @@ The UI lists roots from `GET /api/storage/roots`, browses them through
 `GET /api/storage/roots/{name}/browse`, and creates a reference episode by
 posting `storage_root` and a root-relative `source_path`.
 
+In the New episode dialog: choose the root, open the episode folder, then press
+**Ingest episode**. Dossier creates the local workspace, detects angles and
+speaker tracks, and starts `analyze_episode`. When the job finishes, **Review
+lineup** shows one row per speaker; create people, assign faces, merge splits and
+confirm. Re-ingesting a ready reference episode is allowed and picks up changed
+files on the mount.
+
 ## Keeping Docker off C:
 
 `compose.storage.yaml` binds the mutable volumes under `DOSSIER_DATA_HOST`
@@ -96,9 +103,15 @@ angle's tracks when several angles carry the same audio, so a three-camera
 recording does not become fifteen speakers.
 
 The first analysis extracts each speaker stream to a small FLAC under
-`analysis/audio/` and uses that cache for VAD, voiceprints and per-speaker
-playback. This avoids reading a large network container once per speaker. The
+`analysis/audio/` (disable with `DOSSIER_AUDIO_CACHE=false`) and uses that cache
+for VAD, voiceprints and per-speaker playback. This avoids reading a large network container once per speaker. The
 cache is derived data and can be deleted; the next analysis recreates it.
 
 `episode.toml` remains an optional import format for unusual bundles. It is no
 longer required for normal UI ingest.
+
+Training (M6/M7) still discovers local episodes by scanning `episode.toml` and
+audio paths. Reference episodes and embedded speaker streams need the local
+speaker cache or an extracted FLAC before a fine-tuning run; app analysis and
+playback already handle them through the cache. This is a training follow-up,
+not an ingest limitation.
