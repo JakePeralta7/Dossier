@@ -29,7 +29,7 @@ from app.repositories.unit_of_work import UnitOfWork
 from app.services.ingest import IngestService
 from app.services.paths import thumbnail_file
 from app.services.shows import ShowService
-from app.services.tracks import TrackService
+from app.services.tracks import TrackService, _face_sampling
 from tests.media_fixtures import make_bundle, require_ffmpeg
 
 
@@ -398,3 +398,19 @@ async def test_unknown_backend_fails_prod_startup(
     with pytest.raises(RuntimeError, match="backend check failed"):
         async with lifespan(app):
             pass
+
+
+def test_face_sampling_covers_long_episodes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "face_sample_every_s", 2.0)
+    monkeypatch.setattr(settings, "face_max_frames", 40)
+    monkeypatch.setattr(settings, "face_max_coverage_frames", 600)
+
+    assert _face_sampling(None) == (2.0, 40)
+    assert _face_sampling(60.0) == (2.0, 40)
+
+    every_s, frames = _face_sampling(5580.0)
+    assert frames == 600
+    assert every_s * frames >= 5580.0 - every_s
+    assert every_s > 2.0

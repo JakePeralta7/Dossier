@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import statistics
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Sequence
@@ -77,6 +78,23 @@ CLUSTER_CX_TOLERANCE = 0.035
 CLUSTER_MIN_SUPPORT = 0.25
 VOICE_UTTERANCE_S = 8.0
 VOICE_MAX_UTTERANCES = 12
+
+
+def _face_sampling(duration_s: float | None) -> tuple[float, int]:
+    """Pick a sample interval that covers the whole reel, not just its intro.
+
+    The configured interval is kept while it fits inside ``face_max_frames``.
+    Longer media widen the interval so the last sample still lands near the
+    end, capped at ``face_max_coverage_frames`` samples per angle.
+    """
+
+    every = settings.face_sample_every_s
+    limit = settings.face_max_frames
+    if not duration_s or duration_s <= every * limit:
+        return every, limit
+    ceiling = max(limit, settings.face_max_coverage_frames)
+    frames = min(ceiling, max(limit, math.ceil(duration_s / every)))
+    return round(duration_s / frames, 3), frames
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,14 +185,15 @@ class TrackService(BaseService):
 
         drafts: list[_TrackDraft] = []
         paths: dict[UUID, Path] = {}
+        every_s, max_frames = _face_sampling(episode.duration_s)
         await report(0.05, "sampling angle frames")
         for index, source in enumerate(targets):
             path = source_file(self._datasets_dir, source)
             paths[source.id] = path
             frames = await sample_frames_async(
                 path,
-                sample_every_s=settings.face_sample_every_s,
-                max_frames=settings.face_max_frames,
+                sample_every_s=every_s,
+                max_frames=max_frames,
                 source_id=source.id,
             )
             if not frames:

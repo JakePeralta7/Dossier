@@ -380,7 +380,11 @@ class IngestService(BaseService):
         episode_dir: Path | None = None
         try:
             episode_dir = await anyio.to_thread.run_sync(
-                ensure_episode_dir, self._datasets_dir, show.name, episode_title
+                _reuse_or_create_workspace,
+                self._datasets_dir,
+                show.name,
+                episode_title,
+                episode.workspace,
             )
             workspace = await anyio.to_thread.run_sync(
                 relative_to, self._datasets_dir, episode_dir
@@ -657,6 +661,25 @@ def _hash_in_place(bundle: Bundle, root: Path) -> tuple[_StoredSource, ...]:
         sha = "" if source.stream_index is not None else digest
         stored.append(_StoredSource(source=source, relative=relative, sha256=sha))
     return tuple(stored)
+
+
+def _reuse_or_create_workspace(
+    datasets_dir: Path, show_name: str, title: str, workspace: str
+) -> Path:
+    """Keep a reference episode's workspace across refreshes.
+
+    The directory holds the speaker audio cache and thumbnails; reusing it
+    avoids leaking another numbered directory on every re-ingest.
+    """
+
+    if workspace:
+        try:
+            existing = resolve_under(datasets_dir, workspace)
+        except ValueError:
+            existing = None
+        if existing is not None and existing.is_dir():
+            return existing
+    return ensure_episode_dir(datasets_dir, show_name, title)
 
 
 def _reference_stored(

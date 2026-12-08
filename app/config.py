@@ -107,6 +107,9 @@ class Settings(BaseSettings):
     # Face sampling and the Â§9.1 acceptance filters.
     face_sample_every_s: float = Field(default=2.0, gt=0)
     face_max_frames: int = Field(default=40, ge=1)
+    # Long episodes widen the interval instead of stopping after the intro;
+    # this ceiling bounds how many frames one angle may sample.
+    face_max_coverage_frames: int = Field(default=600, ge=1)
     face_score_floor: float = Field(default=0.8, ge=0.0, le=1.0)
     face_min_width: float = Field(default=0.03, gt=0.0, le=1.0)
     face_max_cy: float = Field(default=0.68, gt=0.0, le=1.0)

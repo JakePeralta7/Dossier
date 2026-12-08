@@ -119,5 +119,8 @@ async def test_reference_ingest_keeps_media_outside_dataset(
 
     refreshed = await _service(uow, tmp_path).ingest(episode.id)
     assert refreshed.status == "ready"
+    assert refreshed.workspace == episode.workspace
+    workspaces = [path for path in (datasets / "shows").glob("*/*") if path.is_dir()]
+    assert len(workspaces) == 1
     assert len([item for item in refreshed.sources if item.kind == KIND_ANGLE]) == 2
     assert len([item for item in refreshed.sources if item.kind == KIND_MIC]) == 2

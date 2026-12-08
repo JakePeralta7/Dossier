@@ -90,7 +90,7 @@ All milestones are implemented end to end:
 - **Pensieve export** — `show.db.seed` (people/seats/mics only), `thresholds.toml`, and weights;
   the seed is verified by importing it with Pensieve.
 
-The automated acceptance suite runs without GPUs or model downloads: 237 tests pass with fakes and
+The automated acceptance suite runs without GPUs or model downloads: 238 tests pass with fakes and
 synthetic media. Real model paths (YuNet/sherpa/ERes2Net) and a full Compose smoke were also
 exercised locally; fine-tuning itself requires the show's dataset, the train image and a GPU.
 
