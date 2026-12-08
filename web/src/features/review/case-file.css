@@ -79,10 +79,6 @@
   color: hsl(var(--fg-muted));
 }
 
-.case-file .case-meta-strong {
-  color: hsl(var(--fg-default));
-}
-
 /* Redaction bar over an unidentified name. */
 .case-file .case-redaction {
   display: inline-block;

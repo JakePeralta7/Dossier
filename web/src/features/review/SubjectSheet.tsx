@@ -10,7 +10,7 @@ import {
 import { api } from '../../api/client';
 import { formatDuration, speakerLabel } from '../../api/format';
 import type { FaceTrack } from '../../api/types';
-import { clearance } from './review';
+import { clearance, clearedSubject } from './review';
 import type { ReviewDraft, Subject } from './types';
 
 export interface SubjectSheetProps {
@@ -31,7 +31,7 @@ function timestamp(seconds: number): string {
 }
 
 function metric(value: number): string {
-  return Number.isFinite(value) && value > 0 ? value.toFixed(3) : '—';
+  return Number.isFinite(value) ? value.toFixed(3) : '—';
 }
 
 function statusFor(cleared: boolean, identified: boolean): { label: string; variant: BadgeVariant } {
@@ -66,7 +66,7 @@ function FacePhoto({ trackId, label }: { trackId: string; label: string }) {
  */
 export function SubjectSheet({ subject, draft, tracks }: SubjectSheetProps) {
   const gate = clearance(draft, subject.voiceprint);
-  const status = statusFor(gate.cleared, draft.personId.trim().length > 0);
+  const status = statusFor(clearedSubject(subject), draft.personId.trim().length > 0);
   const faceTrackId = draft.faceTrackId || subject.faceTrackId;
   const faceTrack = tracks.find((track) => track.id === faceTrackId) ?? null;
   const gateLine = [
@@ -151,7 +151,7 @@ export function SubjectSheet({ subject, draft, tracks }: SubjectSheetProps) {
                 </p>
                 <p className="case-meta">{gateLine} · Task 7</p>
               </div>
-              <span className="case-stamp">{gate.cleared ? 'cleared' : 'unstamped'}</span>
+              <span className="case-stamp">{clearedSubject(subject) ? 'cleared' : 'unstamped'}</span>
             </div>
           </CardBody>
         </Card>

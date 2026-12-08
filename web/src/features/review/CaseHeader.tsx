@@ -5,6 +5,7 @@ import type { Subject } from './types';
 
 export interface CaseHeaderProps {
   episode: EpisodeDetail;
+  showName: string;
   subjects: Subject[];
   clearedCount: number;
   faceCount: number;
@@ -37,6 +38,7 @@ function filedDate(value: string): string {
  */
 export function CaseHeader({
   episode,
+  showName,
   subjects,
   clearedCount,
   faceCount,
@@ -52,7 +54,9 @@ export function CaseHeader({
     <header className="case-jacket">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
-          <p className="case-meta">Case file · {caseNumber(episode.id)}</p>
+          <p className="case-meta">
+            {showName} · case file {caseNumber(episode.id)}
+          </p>
           <h2 className="mt-1 truncate text-section-title text-fg">
             {episode.title || 'Untitled episode'}
           </h2>

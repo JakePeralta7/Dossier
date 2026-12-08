@@ -19,7 +19,7 @@ import type {
   Person,
 } from '../api/types';
 import { useEpisodeJobs } from '../features/timeline/useEpisodeJobs';
-import { buildSubjects, clearance } from '../features/review/review';
+import { buildSubjects, clearedSubject } from '../features/review/review';
 import type { ReviewDraft, Subject } from '../features/review/types';
 import { CaseHeader } from '../features/review/CaseHeader';
 import { SubjectQueue } from '../features/review/SubjectQueue';
@@ -35,6 +35,7 @@ function draftFromRow(row: MatchOverview): ReviewDraft {
 export function MappingPage() {
   const { id = '' } = useParams<{ id: string }>();
   const [episode, setEpisode] = useState<EpisodeDetail | null>(null);
+  const [showName, setShowName] = useState('');
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [rows, setRows] = useState<MatchOverview[]>([]);
   // The roster is loaded with the case file and consumed by the identity panel.
@@ -57,7 +58,8 @@ export function MappingPage() {
     setError(null);
     try {
       const detail = await api.getEpisode(id);
-      const [matches, peoplePage, trackPage, turns] = await Promise.all([
+      const [show, matches, peoplePage, trackPage, turns] = await Promise.all([
+        api.getShow(detail.show_id),
         api.listMatches(id),
         api.listPeople(detail.show_id),
         api.listTracks(id),
@@ -75,6 +77,7 @@ export function MappingPage() {
       );
 
       setEpisode(detail);
+      setShowName(show.name);
       setRows(matches);
       setPeople(peoplePage.items);
       setTracks(trackPage.items);
@@ -85,9 +88,7 @@ export function MappingPage() {
           return current;
         }
         const firstUncleared = nextSubjects.find(
-          (subject) =>
-            !clearance(nextDrafts[subject.cluster] ?? EMPTY_DRAFT, subject.voiceprint)
-              .cleared,
+          (subject) => !clearedSubject(subject),
         );
         return (firstUncleared ?? nextSubjects[0])?.cluster ?? null;
       });
@@ -134,10 +135,7 @@ export function MappingPage() {
       draft.faceTrackId !== (row?.face_track_id ?? '')
     );
   });
-  const clearedCount = subjects.filter(
-    (subject) =>
-      clearance(drafts[subject.cluster] ?? EMPTY_DRAFT, subject.voiceprint).cleared,
-  ).length;
+  const clearedCount = subjects.filter(clearedSubject).length;
   const faceCount = subjects.filter(
     (subject) => (drafts[subject.cluster]?.faceTrackId ?? '').length > 0,
   ).length;
@@ -250,6 +248,7 @@ export function MappingPage() {
             <div className="case-file">
               <CaseHeader
                 episode={episode}
+                showName={showName}
                 subjects={subjects}
                 clearedCount={clearedCount}
                 faceCount={faceCount}

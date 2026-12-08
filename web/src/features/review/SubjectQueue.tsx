@@ -3,6 +3,7 @@ import { User } from 'lucide-react';
 import { Badge, type BadgeVariant } from '@ui';
 import { api } from '../../api/client';
 import { formatDuration } from '../../api/format';
+import { clearedSubject } from './review';
 import type { Subject } from './types';
 
 export interface SubjectQueueProps {
@@ -19,9 +20,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 /** Persisted file status; draft edits belong to the sheet, not the queue. */
 function statusFor(subject: Subject): { label: string; variant: BadgeVariant } {
-  if (subject.confirmed && subject.personId && subject.faceTrackId && subject.voiceprint) {
-    return { label: 'Cleared', variant: 'success' };
-  }
+  if (clearedSubject(subject)) return { label: 'Cleared', variant: 'success' };
   if (subject.personId) return { label: 'Identified', variant: 'warning' };
   return { label: 'Unreviewed', variant: 'neutral' };
 }
@@ -117,7 +116,11 @@ export function SubjectQueue({ subjects, selectedCluster, onSelect }: SubjectQue
           >
             <span className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-sm border border-border bg-bg-muted">
               {subject.faceTrackId ? (
-                <FaceThumb trackId={subject.faceTrackId} label={subject.code} />
+                <FaceThumb
+                  key={subject.faceTrackId}
+                  trackId={subject.faceTrackId}
+                  label={subject.code}
+                />
               ) : (
                 <span className="case-silhouette flex h-full w-full items-center justify-center">
                   <User size={22} aria-hidden="true" />

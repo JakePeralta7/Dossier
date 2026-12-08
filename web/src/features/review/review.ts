@@ -106,6 +106,16 @@ export function clearance(draft: ReviewDraft, voiceOnFile: boolean): Clearance {
   return { identity, face, voice, cleared: identity && face && voice };
 }
 
+/** A committed subject is cleared only when the match is confirmed and carries all three evidence gates. */
+export function clearedSubject(subject: Subject): boolean {
+  return (
+    subject.confirmed &&
+    Boolean(subject.personId) &&
+    Boolean(subject.faceTrackId) &&
+    subject.voiceprint
+  );
+}
+
 /**
  * One face candidate per face cluster (the highest quality track), across
  * every camera angle, best quality first.
