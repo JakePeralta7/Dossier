@@ -179,17 +179,44 @@ async def test_media_if_range_uses_the_validator(
     assert stale.content == body
 
 
-async def test_media_multi_range_is_never_unsatisfiable(
+async def test_media_if_range_accepts_last_modified(
+    client: AsyncClient, datasets: Path
+) -> None:
+    url, body = await _media_target(client, datasets)
+    last_modified = (await client.get(url)).headers["last-modified"]
+
+    matching = await client.get(
+        url, headers={"Range": "bytes=0-3", "If-Range": last_modified}
+    )
+    assert matching.status_code == 206
+    assert matching.content == body[:4]
+
+    stale = await client.get(
+        url,
+        headers={
+            "Range": "bytes=0-3",
+            "If-Range": "Thu, 01 Jan 1970 00:00:00 GMT",
+        },
+    )
+    assert stale.status_code == 200
+    assert stale.content == body
+
+
+async def test_media_multi_range_returns_the_full_body(
     client: AsyncClient, datasets: Path
 ) -> None:
     url, body = await _media_target(client, datasets)
 
-    response = await client.get(url, headers={"Range": "bytes=0-1,3-4"})
-    assert response.status_code in (200, 206)
-    if response.status_code == 206:
-        assert response.headers["content-type"].startswith("multipart/byteranges")
-    else:
-        assert response.content == body
+    valid = await client.get(url, headers={"Range": "bytes=0-1,3-4"})
+    assert valid.status_code == 200
+    assert valid.headers["content-length"] == str(len(body))
+    assert valid.content == body
+
+    partially_unsatisfiable = await client.get(
+        url, headers={"Range": "bytes=0-1,999999999-"}
+    )
+    assert partially_unsatisfiable.status_code == 200
+    assert partially_unsatisfiable.content == body
 
 
 async def test_media_rejects_wrong_episode_and_missing_source(

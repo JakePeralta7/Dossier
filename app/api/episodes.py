@@ -28,12 +28,11 @@ from app.services.media import MediaHandle
 router = APIRouter(tags=["episodes"])
 
 # Only gate obviously malformed ``Range`` values: Starlette's FileResponse owns
-# the real parsing (single/multi ranges, clamping, 206/416) but answers a
-# syntactically broken header with 400, while HTTP allows ignoring it.
-_PLAUSIBLE_RANGE = re.compile(
-    r"\s*bytes=\s*(?:\d+-\d*|-\d+)(?:\s*,\s*(?:\d+-\d*|-\d+))*\s*",
-    re.IGNORECASE,
-)
+# the real parsing (clamping, 206/416) but answers a syntactically broken header
+# with 400, while HTTP allows ignoring it. Multi-range headers are dropped too:
+# FileResponse answers a multi-range whose parts are not all satisfiable with
+# 416, and the contract accepts a plain 200 for multi-range playback.
+_PLAUSIBLE_RANGE = re.compile(r"\s*bytes=\s*(?:\d+-\d*|-\d+)\s*", re.IGNORECASE)
 
 
 @router.get("/api/shows/{show_id}/episodes", response_model=Page[EpisodeOut])
@@ -178,10 +177,10 @@ def _file_response(handle: MediaHandle) -> FileResponse:
 
 
 def _drop_implausible_range(request: Request) -> None:
-    """Hide a malformed ``Range`` header so FileResponse ignores it (200)."""
+    """Hide a malformed or multi-range ``Range`` header so FileResponse ignores it (200)."""
 
     value = request.headers.get("range")
-    if value is None or _PLAUSIBLE_RANGE.fullmatch(value):
+    if value is None or ("," not in value and _PLAUSIBLE_RANGE.fullmatch(value)):
         return
     request.scope["headers"] = [
         (name, header)
