@@ -117,8 +117,6 @@ async def test_reference_ingest_keeps_media_outside_dataset(
     assert all(not (datasets / item.path).exists() for item in episode.sources)
     assert await uow.repo(EpisodeRepository).count_for_show(show.id) == 1
 
-    episode.status = "failed"
-    await uow.session.flush()
     refreshed = await _service(uow, tmp_path).ingest(episode.id)
     assert refreshed.status == "ready"
     assert len([item for item in refreshed.sources if item.kind == KIND_ANGLE]) == 2

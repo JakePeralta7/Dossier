@@ -203,7 +203,10 @@ class IngestService(BaseService):
 
         episodes = self._uow.repository(Episode)
         episode = await episodes.require(episode_id)
-        if episode.status not in _ACTIVE_STATUSES:
+        refresh_reference = (
+            episode.storage == "reference" and episode.status == "ready"
+        )
+        if episode.status not in _ACTIVE_STATUSES and not refresh_reference:
             raise InvalidOperationError(
                 f"episode {episode_id} is {episode.status!r}; only pending or failed "
                 "episodes can be re-ingested"

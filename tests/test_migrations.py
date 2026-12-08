@@ -112,6 +112,26 @@ def test_upgrade_check_downgrade_upgrade() -> None:
             }
             assert biometric_indexes == EXPECTED_BIOMETRIC_FK_INDEXES
 
+            columns = {
+                (row[0], row[1])
+                for row in connection.execute(
+                    text(
+                        "SELECT table_name, column_name "
+                        "FROM information_schema.columns "
+                        "WHERE table_schema = 'public'"
+                    )
+                )
+            }
+            assert {
+                ("source", "stream_index"),
+                ("source", "root"),
+                ("source", "role"),
+                ("episode", "storage"),
+                ("episode", "workspace"),
+                ("episode", "media_root"),
+                ("episode", "media_path"),
+            } <= columns
+
             nulls_not_distinct = connection.execute(
                 text(
                     "SELECT i.indnullsnotdistinct FROM pg_index i "

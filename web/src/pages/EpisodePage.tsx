@@ -109,7 +109,10 @@ export function EpisodePage() {
   }, [selectedId]);
 
   const selected = episode?.sources.find((source) => source.id === selectedId) ?? null;
-  const canReingest = episode?.status === 'pending' || episode?.status === 'failed';
+  const canReingest =
+    episode?.status === 'pending' ||
+    episode?.status === 'failed' ||
+    (episode?.status === 'ready' && episode.storage === 'reference');
 
   const seek = (seconds: number) => {
     const media = mediaRef.current;
@@ -128,6 +131,7 @@ export function EpisodePage() {
       setSelectedId(updated.sources[0]?.id ?? '');
       setOpen(false);
       setServerPath('');
+      await api.enqueueJob('analyze_episode', id);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Re-ingest failed.');
     } finally {
