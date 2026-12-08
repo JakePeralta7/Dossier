@@ -126,6 +126,14 @@ export function MappingPage() {
     }
   };
 
+  /** Merge a patch into one subject's unsaved draft; Task 7 stamps it. */
+  const updateDraft = (cluster: string, patch: Partial<ReviewDraft>) => {
+    setDrafts((current) => ({
+      ...current,
+      [cluster]: { ...(current[cluster] ?? EMPTY_DRAFT), ...patch },
+    }));
+  };
+
   const rowByCluster = new Map(rows.map((row) => [row.cluster, row]));
   const dirty = subjects.some((subject) => {
     const draft = drafts[subject.cluster] ?? EMPTY_DRAFT;
@@ -155,9 +163,6 @@ export function MappingPage() {
     (selected?.personId
       ? (people.find((person) => person.id === selected.personId)?.name ?? null)
       : null);
-  const selectedSubject = selected
-    ? { ...selected, personName: selectedPersonName }
-    : null;
   const selectedDraft = selected
     ? (drafts[selected.cluster] ?? EMPTY_DRAFT)
     : EMPTY_DRAFT;
@@ -267,11 +272,15 @@ export function MappingPage() {
                   />
                 </div>
                 <div className="lg:col-span-3">
-                  {selectedSubject ? (
+                  {selected ? (
                     <SubjectSheet
-                      subject={selectedSubject}
+                      subject={{ ...selected, personName: selectedPersonName }}
                       draft={selectedDraft}
                       tracks={tracks}
+                      sources={episode.sources}
+                      onFaceChange={(trackId) =>
+                        updateDraft(selected.cluster, { faceTrackId: trackId })
+                      }
                     />
                   ) : null}
                 </div>

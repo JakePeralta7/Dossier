@@ -110,6 +110,26 @@
     hsl(var(--bg-surface));
 }
 
+/* Contact-sheet mugshot: a pressable tile with a selected ring. */
+.case-file .case-face-candidate {
+  border: 1px solid hsl(var(--border-default));
+  border-radius: var(--token-radius-sm);
+  background: hsl(var(--bg-surface));
+  transition:
+    border-color var(--motion-fast) ease,
+    background-color var(--motion-fast) ease;
+}
+
+.case-file .case-face-candidate:hover {
+  border-color: hsl(var(--border-strong));
+}
+
+.case-file .case-face-candidate[aria-pressed='true'] {
+  border-color: hsl(var(--accent-500));
+  background: color-mix(in srgb, hsl(var(--accent-50)) 60%, hsl(var(--bg-surface)));
+  box-shadow: inset 0 0 0 1px hsl(var(--accent-500));
+}
+
 /* Oxide-red stamp ink, drawn from the shared danger tone. */
 .case-file .case-stamp {
   display: inline-flex;

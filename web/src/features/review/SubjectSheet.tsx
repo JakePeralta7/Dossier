@@ -1,5 +1,4 @@
-import { useState } from 'react';
-import { Mic, ScanFace, User } from 'lucide-react';
+import { Mic, ScanFace } from 'lucide-react';
 import {
   Badge,
   Card,
@@ -7,16 +6,18 @@ import {
   CardHeader,
   type BadgeVariant,
 } from '@ui';
-import { api } from '../../api/client';
 import { formatDuration, speakerLabel } from '../../api/format';
-import type { FaceTrack } from '../../api/types';
+import type { FaceTrack, Source } from '../../api/types';
 import { clearance, clearedSubject } from './review';
+import { FaceEvidence } from './FaceEvidence';
 import type { ReviewDraft, Subject } from './types';
 
 export interface SubjectSheetProps {
   subject: Subject;
   draft: ReviewDraft;
   tracks: FaceTrack[];
+  sources: Source[];
+  onFaceChange: (trackId: string) => void;
 }
 
 function timestamp(seconds: number): string {
@@ -40,35 +41,20 @@ function statusFor(cleared: boolean, identified: boolean): { label: string; vari
   return { label: 'Unreviewed', variant: 'neutral' };
 }
 
-function FacePhoto({ trackId, label }: { trackId: string; label: string }) {
-  const [failed, setFailed] = useState(false);
-  if (failed) {
-    return (
-      <div className="case-silhouette flex h-full w-full items-center justify-center">
-        <User size={28} aria-hidden="true" />
-      </div>
-    );
-  }
-  return (
-    <img
-      src={api.faceThumbUrl(trackId)}
-      alt={`Face exhibit for ${label}`}
-      className="h-full w-full object-cover"
-      onError={() => setFailed(true)}
-    />
-  );
-}
-
 /**
- * The subject's file page. This task lays out the shell only: the face, voice
- * and identity/stamp panels are placeholder bays filled by Tasks 5–7, and the
+ * The subject's file page. The face exhibit is live; the voice and
+ * identity/stamp panels are placeholder bays filled by Tasks 6–7, and the
  * ledger already reports everything the data layer knows.
  */
-export function SubjectSheet({ subject, draft, tracks }: SubjectSheetProps) {
+export function SubjectSheet({
+  subject,
+  draft,
+  tracks,
+  sources,
+  onFaceChange,
+}: SubjectSheetProps) {
   const gate = clearance(draft, subject.voiceprint);
   const status = statusFor(clearedSubject(subject), draft.personId.trim().length > 0);
-  const faceTrackId = draft.faceTrackId || subject.faceTrackId;
-  const faceTrack = tracks.find((track) => track.id === faceTrackId) ?? null;
   const gateLine = [
     `Identity ${gate.identity ? 'ready' : 'pending'}`,
     `Face ${gate.face ? 'ready' : 'pending'}`,
@@ -104,23 +90,14 @@ export function SubjectSheet({ subject, draft, tracks }: SubjectSheetProps) {
         <Card variant="bordered" padding="none">
           <CardHeader title="Face exhibit" description="Photo line-up and track selection." />
           <CardBody>
-            <div className="flex flex-wrap items-start gap-4">
-              <div className="photo-mount h-28 w-24 shrink-0">
-                {faceTrack ? (
-                  <FacePhoto key={faceTrack.id} trackId={faceTrack.id} label={subject.code} />
-                ) : (
-                  <div className="case-silhouette flex h-full w-full items-center justify-center">
-                    <User size={28} aria-hidden="true" />
-                  </div>
-                )}
-              </div>
-              <div className="min-w-0 flex-1 space-y-1">
-                <p className="text-sm text-fg-muted">The face evidence panel mounts here.</p>
-                <p className="case-meta">
-                  {tracks.length} face track(s) on file · Task 5
-                </p>
-              </div>
-            </div>
+            <FaceEvidence
+              key={subject.cluster}
+              subject={subject}
+              draft={draft}
+              tracks={tracks}
+              sources={sources}
+              onFaceChange={onFaceChange}
+            />
           </CardBody>
         </Card>
 
