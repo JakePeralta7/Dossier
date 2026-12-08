@@ -359,6 +359,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/episodes/{episode_id}/matches/{cluster}/split": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Split Cluster
+         * @description Move selected turns out of ``cluster`` into a new cluster.
+         */
+        post: operations["split_cluster_api_episodes__episode_id__matches__cluster__split_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/episodes/{episode_id}/match": {
         parameters: {
             query?: never;
@@ -899,6 +919,23 @@ export interface components {
             duration_s: number;
             /** Voiceprint */
             voiceprint: boolean;
+        };
+        /**
+         * MatchSplit
+         * @description Move selected turns of a cluster into a new (or named) cluster.
+         */
+        MatchSplit: {
+            /** Turn Ids */
+            turn_ids: string[];
+            /** New Cluster */
+            new_cluster?: string | null;
+        };
+        /** MatchSplitOut */
+        MatchSplitOut: {
+            /** Cluster */
+            cluster: string;
+            /** Moved */
+            moved: number;
         };
         /**
          * MatchUpsert
@@ -2152,6 +2189,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MatchMergeOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    split_cluster_api_episodes__episode_id__matches__cluster__split_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+                cluster: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MatchSplit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MatchSplitOut"];
                 };
             };
             /** @description Validation Error */

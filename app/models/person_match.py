@@ -44,7 +44,7 @@ class PersonMatch(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
     )
     cluster: Mapped[str] = mapped_column(Text, nullable=False)
     person_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("person.id", ondelete="SET NULL"), nullable=True
+        ForeignKey("person.id", ondelete="CASCADE"), nullable=True
     )
     face_track_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("face_track.id", ondelete="SET NULL"), nullable=True

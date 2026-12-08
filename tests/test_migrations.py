@@ -21,6 +21,7 @@ EXPECTED_TABLES = {
     "faceprint",
     "job",
     "label",
+    "match_event",
     "mic",
     "model",
     "person",

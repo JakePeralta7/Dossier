@@ -20,7 +20,7 @@ from typing import Any, cast
 from uuid import UUID
 
 import anyio
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.checks import expected_embedding_dimension
 from app.config import settings
@@ -31,10 +31,13 @@ from app.core.exceptions import (
 )
 from app.models.episode import Episode
 from app.models.face_track import FaceTrack
+from app.models.match_event import MatchEvent
 from app.models.person import Person
 from app.models.person_match import PersonMatch
+from app.models.speaker_turn import SpeakerTurn
 from app.models.voiceprint import Voiceprint
-from app.repositories.episode import SourceRepository
+from app.repositories.episode import EpisodeRepository, SourceRepository
+from app.repositories.match_event import MatchEventRepository
 from app.repositories.person import PersonRepository, VoiceprintRepository
 from app.repositories.track import (
     PersonMatchRepository,
@@ -64,6 +67,14 @@ class MatchOverview:
     turn_count: int
     duration_s: float
     voiceprint: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SplitResult:
+    """The cluster a split produced and how many turns moved into it."""
+
+    cluster: str
+    moved: int
 
 
 class MatchService(BaseService):
@@ -197,34 +208,39 @@ class MatchService(BaseService):
         if not name:
             raise InvalidOperationError("cluster must not be empty")
 
-        episode = await self.require_episode(episode_id)
-        await self._require_known_cluster(episode_id, name)
         matches = self._uow.repo(PersonMatchRepository)
-        existing = await matches.for_cluster(episode_id, name)
-
-        person = None
-        if person_id is not None:
-            person = await self._uow.repository(Person).require(person_id)
-            if person.show_id != episode.show_id:
-                raise InvalidOperationError(
-                    "the person belongs to a different show"
-                )
-
-        track = None
-        if face_track_id is not None:
-            track = await self._uow.repository(FaceTrack).require(face_track_id)
-            if track.episode_id != episode_id:
-                raise InvalidOperationError(
-                    "the face track belongs to a different episode"
-                )
-
-        if confirmed and person is None:
-            raise InvalidOperationError(
-                "a match must name a person before it can be confirmed"
-            )
-
         try:
             async with self._uow.transaction():
+                # Lock first, then read: a concurrent stamp or merge for this
+                # episode cannot change the row between our read and write.
+                episode = await self._lock_episode(episode_id)
+                await self._require_known_cluster(episode_id, name)
+                existing = await matches.for_cluster(episode_id, name)
+
+                person = None
+                if person_id is not None:
+                    person = await self._uow.repository(Person).require(person_id)
+                    if person.show_id != episode.show_id:
+                        raise InvalidOperationError(
+                            "the person belongs to a different show"
+                        )
+
+                track = None
+                if face_track_id is not None:
+                    track = await self._uow.repository(FaceTrack).require(
+                        face_track_id
+                    )
+                    if track.episode_id != episode_id:
+                        raise InvalidOperationError(
+                            "the face track belongs to a different episode"
+                        )
+
+                if confirmed and person is None:
+                    raise InvalidOperationError(
+                        "a match must name a person before it can be confirmed"
+                    )
+
+                before = _match_snapshot(existing)
                 match = existing
                 if match is None:
                     match = await matches.add(
@@ -239,9 +255,22 @@ class MatchService(BaseService):
                     match.margin = 1.0
                 await self._uow.session.flush()
                 await self._uow.session.refresh(match)
-        except IntegrityError as exc:
+                await self._record_event(
+                    episode_id=episode_id,
+                    cluster=match.cluster,
+                    action="confirm" if confirmed else "assign",
+                    person_id=match.person_id,
+                    face_track_id=match.face_track_id,
+                    payload={
+                        "before": before,
+                        "after": _match_snapshot(match),
+                    },
+                )
+        except DBAPIError as exc:
+            if not _is_retryable(exc):
+                raise
             raise ConflictError(
-                f"cluster {name!r} was updated concurrently; retry the match"
+                f"cluster {name!r} was updated concurrently; retry the operation"
             ) from exc
         return match
 
@@ -261,53 +290,106 @@ class MatchService(BaseService):
             raise InvalidOperationError("both clusters are required")
         if source == target:
             raise InvalidOperationError("choose two different clusters")
-        await self.require_episode(episode_id)
-        await self._require_known_cluster(episode_id, source)
-        await self._require_known_cluster(episode_id, target)
 
-        turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(
-            episode_id
-        )
-        matches = await self._uow.repo(
-            PersonMatchRepository
-        ).list_for_episode(episode_id)
-        source_match = next(
-            (match for match in matches if match.cluster == source), None
-        )
-        target_match = next(
-            (match for match in matches if match.cluster == target), None
-        )
-        if (
-            source_match is not None
-            and target_match is not None
-            and source_match.person_id is not None
-            and target_match.person_id is not None
-            and source_match.person_id != target_match.person_id
-        ):
-            raise InvalidOperationError(
-                "the clusters are already mapped to different people; "
-                "clear one match before merging"
-            )
-
+        turns_repo = self._uow.repo(SpeakerTurnRepository)
+        matches_repo = self._uow.repo(PersonMatchRepository)
         moved = 0
-        async with self._uow.transaction():
-            for turn in turns:
-                if turn.cluster == source:
-                    turn.cluster = target
-                    moved += 1
-            if source_match is not None:
-                if target_match is None:
-                    source_match.cluster = target
-                else:
-                    if target_match.person_id is None:
-                        target_match.person_id = source_match.person_id
-                        target_match.face_track_id = source_match.face_track_id
-                        target_match.confirmed = source_match.confirmed
-                        target_match.method = source_match.method
-                        target_match.score = source_match.score
-                        target_match.margin = source_match.margin
-                    await self._uow.session.delete(source_match)
-            await self._uow.session.flush()
+        try:
+            async with self._uow.transaction():
+                await self._lock_episode(episode_id)
+                turns = await turns_repo.list_for_episode(episode_id)
+                matches = await matches_repo.list_for_episode(episode_id)
+                known = {turn.cluster for turn in turns} | {
+                    match.cluster for match in matches
+                }
+                # A duplicate merge that lost the race finds the source gone
+                # after waiting for the lock; that is a retryable conflict.
+                if source not in known:
+                    raise ConflictError(
+                        f"cluster {source!r} no longer exists in this episode; "
+                        "retry the operation"
+                    )
+                if target not in known:
+                    raise InvalidOperationError(
+                        f"cluster {target!r} has no speaker turns in this episode"
+                    )
+
+                source_match = next(
+                    (match for match in matches if match.cluster == source), None
+                )
+                target_match = next(
+                    (match for match in matches if match.cluster == target), None
+                )
+                if (
+                    source_match is not None
+                    and target_match is not None
+                    and source_match.person_id is not None
+                    and target_match.person_id is not None
+                    and source_match.person_id != target_match.person_id
+                ):
+                    raise InvalidOperationError(
+                        "the clusters are already mapped to different people; "
+                        "clear one match before merging"
+                    )
+
+                before = {
+                    "source": _match_snapshot(source_match),
+                    "target": _match_snapshot(target_match),
+                }
+                moved_turn_ids = [
+                    turn.id for turn in turns if turn.cluster == source
+                ]
+                for turn in turns:
+                    if turn.cluster == source:
+                        turn.cluster = target
+                if source_match is not None:
+                    if target_match is None:
+                        source_match.cluster = target
+                        target_match = source_match
+                    else:
+                        if target_match.person_id is None:
+                            target_match.person_id = source_match.person_id
+                            target_match.face_track_id = (
+                                source_match.face_track_id
+                            )
+                            target_match.confirmed = source_match.confirmed
+                            target_match.method = source_match.method
+                            target_match.score = source_match.score
+                            target_match.margin = source_match.margin
+                        await self._uow.session.delete(source_match)
+                await self._uow.session.flush()
+                await self._record_event(
+                    episode_id=episode_id,
+                    cluster=target,
+                    action="merge",
+                    person_id=(
+                        target_match.person_id
+                        if target_match is not None
+                        else None
+                    ),
+                    face_track_id=(
+                        target_match.face_track_id
+                        if target_match is not None
+                        else None
+                    ),
+                    from_cluster=source,
+                    payload={
+                        "moved_turn_ids": [
+                            str(turn_id) for turn_id in moved_turn_ids
+                        ],
+                        "moved": len(moved_turn_ids),
+                        "before": before,
+                        "after": _match_snapshot(target_match),
+                    },
+                )
+                moved = len(moved_turn_ids)
+        except DBAPIError as exc:
+            if not _is_retryable(exc):
+                raise
+            raise ConflictError(
+                f"merge of {source!r} into {target!r} was updated concurrently; "
+                "retry the operation"
+            ) from exc
         logger.info(
             "merged cluster %s into %s for episode %s (%d turns)",
             source,
@@ -323,18 +405,143 @@ class MatchService(BaseService):
         name = cluster.strip()
         if not name:
             raise InvalidOperationError("cluster must not be empty")
-        existing = await self._uow.repo(PersonMatchRepository).for_cluster(
-            episode_id, name
-        )
-        if existing is None:
-            raise NotFoundError("match", f"{episode_id}/{name}")
-        return await self.upsert(
-            episode_id,
-            name,
-            person_id=existing.person_id,
-            face_track_id=existing.face_track_id,
-            confirmed=False,
-        )
+        matches = self._uow.repo(PersonMatchRepository)
+        try:
+            async with self._uow.transaction():
+                await self._lock_episode(episode_id)
+                existing = await matches.for_cluster(episode_id, name)
+                if existing is None:
+                    raise NotFoundError("match", f"{episode_id}/{name}")
+                before = _match_snapshot(existing)
+                existing.confirmed = False
+                await self._uow.session.flush()
+                await self._uow.session.refresh(existing)
+                await self._record_event(
+                    episode_id=episode_id,
+                    cluster=name,
+                    action="unconfirm",
+                    person_id=existing.person_id,
+                    face_track_id=existing.face_track_id,
+                    payload={
+                        "before": before,
+                        "after": _match_snapshot(existing),
+                    },
+                )
+        except DBAPIError as exc:
+            if not _is_retryable(exc):
+                raise
+            raise ConflictError(
+                f"cluster {name!r} was updated concurrently; retry the operation"
+            ) from exc
+        return existing
+
+    async def split_cluster(
+        self,
+        episode_id: UUID,
+        cluster: str,
+        turn_ids: list[UUID],
+        new_cluster: str | None = None,
+    ) -> SplitResult:
+        """Move selected turns of one cluster into a new cluster.
+
+        Every turn must belong to ``cluster``. The new cluster gets a
+        deterministic free name (``<cluster>:s<n>``) unless one is supplied and
+        keeps an unconfirmed match with no person or face so the reviewer must
+        identify it again.
+        """
+
+        source = cluster.strip()
+        if not source:
+            raise InvalidOperationError("cluster must not be empty")
+        requested = new_cluster.strip() if new_cluster is not None else None
+        if new_cluster is not None and not requested:
+            raise InvalidOperationError("new cluster must not be empty")
+        ordered = list(dict.fromkeys(turn_ids))
+        if not ordered:
+            raise InvalidOperationError("choose at least one turn to split")
+
+        turns_repo = self._uow.repo(SpeakerTurnRepository)
+        matches_repo = self._uow.repo(PersonMatchRepository)
+        try:
+            async with self._uow.transaction():
+                await self._lock_episode(episode_id)
+                turns = await turns_repo.list_for_episode(episode_id)
+                matches = await matches_repo.list_for_episode(episode_id)
+                known = {turn.cluster for turn in turns} | {
+                    match.cluster for match in matches
+                }
+                # A merge that won the race removed the source while this split
+                # waited for the lock: retry against the new layout.
+                if source not in known:
+                    raise ConflictError(
+                        f"cluster {source!r} no longer exists in this episode; "
+                        "retry the operation"
+                    )
+
+                by_id = {turn.id: turn for turn in turns}
+                selected: list[SpeakerTurn] = []
+                for turn_id in ordered:
+                    turn = by_id.get(turn_id)
+                    if turn is None or turn.cluster != source:
+                        raise InvalidOperationError(
+                            f"turn {turn_id} does not belong to cluster "
+                            f"{source!r}"
+                        )
+                    selected.append(turn)
+
+                target = requested
+                if target is None:
+                    index = 1
+                    while f"{source}:s{index}" in known:
+                        index += 1
+                    target = f"{source}:s{index}"
+                elif target == source:
+                    raise InvalidOperationError(
+                        "choose a different cluster name"
+                    )
+
+                source_match = next(
+                    (match for match in matches if match.cluster == source), None
+                )
+                target_match = next(
+                    (match for match in matches if match.cluster == target), None
+                )
+                before = {
+                    "source": _match_snapshot(source_match),
+                    "target": _match_snapshot(target_match),
+                }
+                for turn in selected:
+                    turn.cluster = target
+                if target_match is None:
+                    target_match = await matches_repo.add(
+                        PersonMatch(episode_id=episode_id, cluster=target)
+                    )
+                target_match.person_id = None
+                target_match.face_track_id = None
+                target_match.confirmed = False
+                await self._uow.session.flush()
+                await self._uow.session.refresh(target_match)
+                await self._record_event(
+                    episode_id=episode_id,
+                    cluster=target,
+                    action="split",
+                    from_cluster=source,
+                    payload={
+                        "moved_turn_ids": [
+                            str(turn.id) for turn in selected
+                        ],
+                        "moved": len(selected),
+                        "before": before,
+                        "after": _match_snapshot(target_match),
+                    },
+                )
+                return SplitResult(cluster=target, moved=len(selected))
+        except DBAPIError as exc:
+            if not _is_retryable(exc):
+                raise
+            raise ConflictError(
+                f"split of {source!r} was updated concurrently; retry the operation"
+            ) from exc
 
     # ------------------------------------------------------------------ enrollment
 
@@ -432,6 +639,40 @@ class MatchService(BaseService):
 
     # ------------------------------------------------------------------ helpers
 
+    async def _lock_episode(self, episode_id: UUID) -> Episode:
+        """Take the per-episode write lock before reading match rows."""
+
+        return await self._uow.repo(EpisodeRepository).lock(episode_id)
+
+    async def _record_event(
+        self,
+        *,
+        episode_id: UUID,
+        cluster: str,
+        action: str,
+        person_id: UUID | None = None,
+        face_track_id: UUID | None = None,
+        from_cluster: str | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> MatchEvent:
+        """Append one audit row in the caller's transaction.
+
+        The payload only carries ids, cluster names, booleans, scores and moved
+        turn ids: never embeddings, voiceprints or face images.
+        """
+
+        return await self._uow.repo(MatchEventRepository).add(
+            MatchEvent(
+                episode_id=episode_id,
+                cluster=cluster,
+                action=action,
+                person_id=person_id,
+                face_track_id=face_track_id,
+                from_cluster=from_cluster,
+                payload=payload or {},
+            )
+        )
+
     async def _require_known_cluster(self, episode_id: UUID, cluster: str) -> None:
         turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(
             episode_id
@@ -472,6 +713,35 @@ class MatchService(BaseService):
                 "run embed_voices first"
             )
         return [entry for entry in payload if isinstance(entry, dict)]
+
+
+def _match_snapshot(match: PersonMatch | None) -> dict[str, Any] | None:
+    """A small, non-biometric snapshot of one match row for the audit payload."""
+
+    if match is None:
+        return None
+    return {
+        "cluster": match.cluster,
+        "person_id": str(match.person_id) if match.person_id is not None else None,
+        "face_track_id": (
+            str(match.face_track_id) if match.face_track_id is not None else None
+        ),
+        "score": float(match.score),
+        "margin": float(match.margin),
+        "method": match.method,
+        "confirmed": bool(match.confirmed),
+    }
+
+
+_RETRYABLE_SQLSTATES = {"40P01", "40001"}
+
+
+def _is_retryable(exc: DBAPIError) -> bool:
+    """True for unique violations, deadlocks and serialization failures."""
+
+    if isinstance(exc, IntegrityError):
+        return True
+    return getattr(exc.orig, "sqlstate", None) in _RETRYABLE_SQLSTATES
 
 
 def _missing_evidence(row: MatchOverview) -> list[str]:
@@ -527,4 +797,4 @@ async def _noop_progress(_value: float, _message: str) -> None:
     return None
 
 
-__all__ = ["MatchOverview", "MatchService"]
+__all__ = ["MatchOverview", "MatchService", "SplitResult"]

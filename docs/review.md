@@ -76,6 +76,35 @@ POST /api/episodes/{episode_id}/export
   `export_labels` job, and the export job card appears on the page. A repeated
   request reuses the existing job; a failed export can be re-requested.
 
+## Identity writes are serialized and audited
+
+Every write that changes a cluster's identity - stamping or clearing a match,
+unconfirming, merging two clusters or splitting turns out of one - takes a
+per-episode row lock before it reads. Two reviewers working on the same episode
+therefore queue up instead of overwriting each other, and a confirmation is
+never silently lost. A write that loses a race with a database conflict or
+deadlock returns **409** with `retry the operation` in the detail; retrying
+shows the current state.
+
+Merging and splitting are the reversible pair of repairs:
+
+- `POST /api/episodes/{episode_id}/clusters/merge` moves every turn of one
+  cluster into another and carries the match over.
+- `POST /api/episodes/{episode_id}/matches/{cluster}/split` with
+  `{"turn_ids": [...], "new_cluster": null}` moves only the named turns into a
+  new cluster (`<cluster>:s<n>` by default) and leaves an unconfirmed match
+  with no person or face there for review.
+
+Each write also appends a `match_event` audit row in the same transaction:
+the action (`assign`, `confirm`, `unconfirm`, `merge`, `split`), the cluster
+(and the merge/split source), the person and face track ids, and a payload with
+the before/after match snapshots and moved turn ids. The payload never contains
+embeddings, voiceprints or face images.
+
+Deleting a person cascades to their matches and biometric samples
+(`person_match.person_id` is `ON DELETE CASCADE`), so a deleted person can
+never leave a confirmed match with no person behind it.
+
 ## Low-signal warning
 
 The voice exhibit warns when a subject has less than a minute of speech across

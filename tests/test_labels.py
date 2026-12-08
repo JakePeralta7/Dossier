@@ -337,46 +337,57 @@ async def test_upsert_rejects_invalid_entities(uow: UnitOfWork, tmp_path: Path) 
     outsider = await _person(uow, other_show.id, "Outsider")
     service = MatchService(uow, datasets_dir=tmp_path / "datasets")
 
+    # A failed write rolls its transaction back and expires loaded objects, so
+    # keep the ids the rest of the test needs.
+    show_id = show.id
+    episode_id = episode.id
+    source_id = sources[0].id
+    dana_id = dana.id
+    outsider_id = outsider.id
+    missing = new_uuid7()
+
     with pytest.raises(InvalidOperationError, match="different show"):
         await service.upsert(
-            episode.id, "mic:mic0", person_id=outsider.id, confirmed=False
+            episode_id, "mic:mic0", person_id=outsider_id, confirmed=False
         )
 
     with pytest.raises(InvalidOperationError, match="must name a person"):
-        await service.upsert(episode.id, "mic:mic0", confirmed=True)
+        await service.upsert(episode_id, "mic:mic0", confirmed=True)
 
     with pytest.raises(InvalidOperationError, match="no speaker turns"):
         await service.upsert(
-            episode.id, "does-not-exist", person_id=dana.id, confirmed=False
+            episode_id, "does-not-exist", person_id=dana_id, confirmed=False
         )
 
     with pytest.raises(InvalidOperationError, match="must not be empty"):
-        await service.upsert(episode.id, "   ", person_id=dana.id, confirmed=False)
+        await service.upsert(episode_id, "   ", person_id=dana_id, confirmed=False)
 
     with pytest.raises(NotFoundError):
         await service.upsert(
-            episode.id, "mic:mic0", person_id=new_uuid7(), confirmed=False
+            episode_id, "mic:mic0", person_id=missing, confirmed=False
         )
 
     other_episode = await uow.repository(Episode).add(
-        Episode(show_id=show.id, title="Other")
+        Episode(show_id=show_id, title="Other")
     )
-    await _turn(uow, other_episode.id, "S0", 0.0, 1.0)
-    track = await _track(uow, episode.id, sources[0].id)
+    other_episode_id = other_episode.id
+    await _turn(uow, other_episode_id, "S0", 0.0, 1.0)
+    track = await _track(uow, episode_id, source_id)
+    track_id = track.id
     with pytest.raises(InvalidOperationError, match="different episode"):
         await service.upsert(
-            other_episode.id,
+            other_episode_id,
             "S0",
-            person_id=dana.id,
-            face_track_id=track.id,
+            person_id=dana_id,
+            face_track_id=track_id,
             confirmed=False,
         )
     with pytest.raises(NotFoundError):
         await service.upsert(
-            episode.id,
+            episode_id,
             "mic:mic0",
-            person_id=dana.id,
-            face_track_id=new_uuid7(),
+            person_id=dana_id,
+            face_track_id=missing,
             confirmed=False,
         )
 
@@ -804,56 +815,62 @@ async def test_match_api_status_codes_and_export_enqueue(
     track = await _track(uow, episode.id, sources[0].id)
     _write_voiceprints(root, [_voiceprint_entry("mic:mic0")])
 
-    listed = await http.get(f"/api/episodes/{episode.id}/matches")
+    # A rejected write rolls its transaction back and expires loaded objects,
+    # so keep the ids used after the first 422.
+    episode_id = episode.id
+    dana_id = dana.id
+    track_id = track.id
+
+    listed = await http.get(f"/api/episodes/{episode_id}/matches")
     assert listed.status_code == 200
     assert listed.json()[0]["cluster"] == "mic:mic0"
     assert listed.json()[0]["confirmed"] is False
     assert listed.json()[0]["voiceprint"] is False
 
     confirmed = await http.post(
-        f"/api/episodes/{episode.id}/match",
+        f"/api/episodes/{episode_id}/match",
         json={
             "cluster": "mic:mic0",
-            "person_id": str(dana.id),
-            "face_track_id": str(track.id),
+            "person_id": str(dana_id),
+            "face_track_id": str(track_id),
             "confirmed": True,
         },
     )
     assert confirmed.status_code == 200
-    assert confirmed.json()["person_id"] == str(dana.id)
+    assert confirmed.json()["person_id"] == str(dana_id)
     assert confirmed.json()["method"] == "human"
 
     unnamed = await http.post(
-        f"/api/episodes/{episode.id}/match",
+        f"/api/episodes/{episode_id}/match",
         json={"cluster": "mic:mic0", "confirmed": True},
     )
     assert unnamed.status_code == 422
     assert unnamed.json()["code"] == "InvalidOperationError"
 
     cross_show = await http.post(
-        f"/api/episodes/{episode.id}/match",
+        f"/api/episodes/{episode_id}/match",
         json={"cluster": "mic:mic0", "person_id": str(new_uuid7()), "confirmed": False},
     )
     assert cross_show.status_code == 404
 
     enrolled = await http.post(
-        f"/api/people/{dana.id}/enroll",
-        json={"episode_id": str(episode.id), "cluster": "mic:mic0"},
+        f"/api/people/{dana_id}/enroll",
+        json={"episode_id": str(episode_id), "cluster": "mic:mic0"},
     )
     assert enrolled.status_code == 200
-    assert enrolled.json()["episode_id"] == str(episode.id)
+    assert enrolled.json()["episode_id"] == str(episode_id)
     assert enrolled.json()["model"] == MODEL
 
-    exported = await http.post(f"/api/episodes/{episode.id}/export")
+    exported = await http.post(f"/api/episodes/{episode_id}/export")
     assert exported.status_code == 202
     job = exported.json()
     assert job["kind"] == "export_labels"
     assert job["status"] == "queued"
     assert queue.enqueued[0]["kind"] == "export_labels"
     assert queue.enqueued[0]["queue"] == "cpu"
-    assert queue.enqueued[0]["params"] == {"episode_id": str(episode.id)}
+    assert queue.enqueued[0]["params"] == {"episode_id": str(episode_id)}
 
-    repeated = await http.post(f"/api/episodes/{episode.id}/export")
+    repeated = await http.post(f"/api/episodes/{episode_id}/export")
     assert repeated.status_code == 202
     assert repeated.json()["id"] == job["id"]
     # arq deduplicates by job id; the fake queue records both attempts, but

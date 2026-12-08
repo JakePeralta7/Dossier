@@ -62,6 +62,18 @@ class MatchMergeOut(APIModel):
     moved_turns: int
 
 
+class MatchSplit(APIModel):
+    """Move selected turns of a cluster into a new (or named) cluster."""
+
+    turn_ids: list[UUID] = Field(min_length=1)
+    new_cluster: str | None = Field(default=None, min_length=1, max_length=200)
+
+
+class MatchSplitOut(APIModel):
+    cluster: str
+    moved: int
+
+
 class EnrollRequest(APIModel):
     episode_id: UUID
     cluster: str = Field(min_length=1, max_length=200)
@@ -73,5 +85,7 @@ __all__ = [
     "MatchMergeOut",
     "MatchOut",
     "MatchOverviewOut",
+    "MatchSplit",
+    "MatchSplitOut",
     "MatchUpsert",
 ]

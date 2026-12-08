@@ -9,7 +9,10 @@ from httpx import ASGITransport, AsyncClient
 
 from app.api.deps import get_uow
 from app.main import app
+from app.models.speaker_turn import SpeakerTurn
 from app.repositories.unit_of_work import UnitOfWork
+from app.services.episodes import EpisodeService
+from app.services.shows import ShowService
 
 
 @pytest.fixture
@@ -158,3 +161,55 @@ async def test_storage_roots_and_browse(
         "/api/storage/roots/podcasts/browse", params={"path": "../"}
     )
     assert escaped.status_code == 422
+
+
+async def test_split_route(client: AsyncClient, uow: UnitOfWork) -> None:
+    show = await ShowService(uow).create("Split API Show")
+    episode = await EpisodeService(uow).create(show.id, "Split API Episode")
+    first = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0)
+    second = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=1.0, end_s=2.0)
+    third = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=2.0, end_s=3.0)
+    async with uow.transaction():
+        uow.session.add_all([first, second, third])
+        await uow.session.flush()
+    episode_id = episode.id
+    first_id, second_id, third_id = first.id, second.id, third.id
+
+    response = await client.post(
+        f"/api/episodes/{episode_id}/matches/S0/split",
+        json={"turn_ids": [str(first_id)]},
+    )
+    assert response.status_code == 200
+    assert response.json() == {"cluster": "S0:s1", "moved": 1}
+
+    named = await client.post(
+        f"/api/episodes/{episode_id}/matches/S0/split",
+        json={"turn_ids": [str(second_id)], "new_cluster": "S0:manual"},
+    )
+    assert named.status_code == 200
+    assert named.json() == {"cluster": "S0:manual", "moved": 1}
+
+    foreign = await client.post(
+        f"/api/episodes/{episode_id}/matches/S0/split",
+        json={"turn_ids": [str(first_id)]},
+    )
+    assert foreign.status_code == 422
+    assert foreign.json()["code"] == "InvalidOperationError"
+
+    vanished = await client.post(
+        f"/api/episodes/{episode_id}/matches/S9/split",
+        json={"turn_ids": [str(third_id)]},
+    )
+    assert vanished.status_code == 409
+    assert vanished.json()["code"] == "ConflictError"
+
+    empty = await client.post(
+        f"/api/episodes/{episode_id}/matches/S0/split",
+        json={"turn_ids": []},
+    )
+    assert empty.status_code == 422
+
+
+def test_openapi_includes_split_route() -> None:
+    schema = app.openapi()
+    assert "/api/episodes/{episode_id}/matches/{cluster}/split" in schema["paths"]

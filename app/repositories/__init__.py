@@ -4,6 +4,7 @@ from app.repositories.base import BaseRepository
 from app.repositories.episode import EpisodeRepository, SourceRepository
 from app.repositories.job import JobRepository
 from app.repositories.label import LabelRepository
+from app.repositories.match_event import MatchEventRepository
 from app.repositories.model import ModelRepository
 from app.repositories.person import (
     FaceprintRepository,
@@ -29,6 +30,7 @@ __all__ = [
     "FaceprintRepository",
     "JobRepository",
     "LabelRepository",
+    "MatchEventRepository",
     "MicRepository",
     "ModelRepository",
     "PersonMatchRepository",

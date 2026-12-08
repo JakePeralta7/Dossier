@@ -5,6 +5,7 @@ from app.models.face_track import FaceTrack
 from app.models.faceprint import Faceprint
 from app.models.job import Job
 from app.models.label import Label
+from app.models.match_event import MatchEvent
 from app.models.mic import Mic
 from app.models.model import Model
 from app.models.person import Person
@@ -23,6 +24,7 @@ __all__ = [
     "Faceprint",
     "Job",
     "Label",
+    "MatchEvent",
     "Mic",
     "Model",
     "Person",

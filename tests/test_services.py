@@ -2,16 +2,27 @@
 
 from __future__ import annotations
 
+import asyncio
+from uuid import UUID
+
 import pytest
 from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core.exceptions import ConflictError, InvalidOperationError, NotFoundError
 from app.core.ids import new_uuid7
+from app.models.episode import Episode
+from app.models.faceprint import Faceprint
+from app.models.person import Person
 from app.models.person_match import PersonMatch
+from app.models.seat import Seat
 from app.models.show import Show
 from app.models.speaker_turn import SpeakerTurn
 from app.models.voiceprint import Voiceprint
-from app.repositories.track import SpeakerTurnRepository
+from app.repositories.episode import EpisodeRepository
+from app.repositories.match_event import MatchEventRepository
+from app.repositories.track import PersonMatchRepository, SpeakerTurnRepository
+from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.episodes import EpisodeService
 from app.services.matches import MatchService
@@ -235,3 +246,335 @@ async def test_merge_clusters_moves_turns_and_match(uow) -> None:  # type: ignor
         )
     }
     assert clusters == {"S0"}
+
+
+async def test_delete_person_cascades_matches_and_biometrics(uow) -> None:  # type: ignore[no-untyped-def]
+    show = await ShowService(uow).create("Cascade Show")
+    episode = await EpisodeService(uow).create(show.id, "Cascade Episode")
+    person = await PersonService(uow).create(show.id, "Cascade Person")
+    uow.session.add(
+        SpeakerTurn(
+            episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0
+        )
+    )
+    await uow.session.flush()
+    uow.session.add_all(
+        [
+            PersonMatch(
+                episode_id=episode.id,
+                cluster="S0",
+                person_id=person.id,
+                confirmed=True,
+                method="human",
+                score=1.0,
+                margin=1.0,
+            ),
+            Voiceprint(
+                person_id=person.id,
+                model="test",
+                embedding=[0.0] * 191 + [1.0],
+                quality=0.5,
+            ),
+            Faceprint(
+                person_id=person.id,
+                model="test",
+                embedding=[0.0] * 511 + [1.0],
+                quality=0.5,
+            ),
+            Seat(
+                person_id=person.id,
+                camera_key="cam",
+                cx=0.5,
+                cy=0.5,
+                confidence=0.5,
+            ),
+        ]
+    )
+    await uow.session.flush()
+
+    await PersonService(uow).delete(person.id)
+
+    for model in (PersonMatch, Voiceprint, Faceprint, Seat):
+        remaining = await uow.session.scalar(
+            select(func.count()).select_from(model)
+        )
+        assert remaining == 0, model.__name__
+
+    dangling = await uow.session.scalar(
+        select(func.count())
+        .select_from(PersonMatch)
+        .where(PersonMatch.confirmed.is_(True), PersonMatch.person_id.is_(None))
+    )
+    assert dangling == 0
+
+
+async def test_merge_and_split_record_audit_events(uow) -> None:  # type: ignore[no-untyped-def]
+    show = await ShowService(uow).create("Audit Show")
+    episode = await EpisodeService(uow).create(show.id, "Audit Episode")
+    person = await PersonService(uow).create(show.id, "Audit Person")
+    first = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0)
+    second = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=1.0, end_s=2.0)
+    third = SpeakerTurn(episode_id=episode.id, cluster="S1", start_s=2.0, end_s=3.0)
+    uow.session.add_all(
+        [
+            first,
+            second,
+            third,
+            PersonMatch(
+                episode_id=episode.id,
+                cluster="S0",
+                person_id=person.id,
+                confirmed=True,
+                method="human",
+                score=1.0,
+                margin=1.0,
+            ),
+        ]
+    )
+    await uow.session.flush()
+    service = MatchService(uow)
+
+    moved = await service.merge_clusters(episode.id, "S0", "S1")
+    assert moved == 2
+
+    events = await uow.repo(MatchEventRepository).list_for_episode(episode.id)
+    assert [event.action for event in events] == ["merge"]
+    merge_event = events[0]
+    assert merge_event.cluster == "S1"
+    assert merge_event.from_cluster == "S0"
+    assert merge_event.person_id == person.id
+    assert merge_event.payload["moved_turn_ids"] == [str(first.id), str(second.id)]
+    assert merge_event.payload["before"]["source"]["cluster"] == "S0"
+    assert merge_event.payload["after"]["cluster"] == "S1"
+    assert "embedding" not in str(merge_event.payload)
+
+    result = await service.split_cluster(episode.id, "S1", [first.id, second.id])
+    assert result.cluster == "S1:s1"
+    assert result.moved == 2
+
+    clusters = {
+        turn.id: turn.cluster
+        for turn in await uow.repo(SpeakerTurnRepository).list_for_episode(
+            episode.id
+        )
+    }
+    assert clusters == {first.id: "S1:s1", second.id: "S1:s1", third.id: "S1"}
+
+    by_action = {
+        event.action: event
+        for event in await uow.repo(MatchEventRepository).list_for_episode(
+            episode.id
+        )
+    }
+    assert set(by_action) == {"merge", "split"}
+    split_event = by_action["split"]
+    assert split_event.cluster == "S1:s1"
+    assert split_event.from_cluster == "S1"
+    assert split_event.payload["moved_turn_ids"] == [str(first.id), str(second.id)]
+
+    new_match = await uow.repo(PersonMatchRepository).for_cluster(
+        episode.id, "S1:s1"
+    )
+    assert new_match is not None
+    assert new_match.confirmed is False
+    assert new_match.person_id is None
+    assert new_match.face_track_id is None
+
+
+async def test_split_rejects_foreign_turns_and_moves_nothing(uow) -> None:  # type: ignore[no-untyped-def]
+    show = await ShowService(uow).create("Split Guard Show")
+    episode = await EpisodeService(uow).create(show.id, "Split Guard Episode")
+    source = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0)
+    other = SpeakerTurn(episode_id=episode.id, cluster="S1", start_s=1.0, end_s=2.0)
+    async with uow.transaction():
+        uow.session.add_all([source, other])
+        await uow.session.flush()
+    service = MatchService(uow)
+    episode_id = episode.id
+    source_id, other_id = source.id, other.id
+
+    with pytest.raises(InvalidOperationError, match="does not belong"):
+        await service.split_cluster(episode_id, "S0", [source_id, other_id])
+    with pytest.raises(InvalidOperationError, match="does not belong"):
+        await service.split_cluster(episode_id, "S0", [new_uuid7()])
+    with pytest.raises(InvalidOperationError, match="at least one turn"):
+        await service.split_cluster(episode_id, "S0", [])
+
+    clusters = {
+        turn.id: turn.cluster
+        for turn in await uow.repo(SpeakerTurnRepository).list_for_episode(
+            episode_id
+        )
+    }
+    assert clusters == {source_id: "S0", other_id: "S1"}
+    assert await uow.repo(PersonMatchRepository).count() == 0
+    assert await uow.repo(MatchEventRepository).count() == 0
+
+
+async def test_merge_and_split_of_a_vanished_cluster_conflict(uow) -> None:  # type: ignore[no-untyped-def]
+    show = await ShowService(uow).create("Vanished Show")
+    episode = await EpisodeService(uow).create(show.id, "Vanished Episode")
+    turn = SpeakerTurn(episode_id=episode.id, cluster="S1", start_s=0.0, end_s=1.0)
+    async with uow.transaction():
+        uow.session.add(turn)
+        await uow.session.flush()
+    service = MatchService(uow)
+    episode_id = episode.id
+    turn_id = turn.id
+
+    with pytest.raises(ConflictError, match="no longer exists"):
+        await service.merge_clusters(episode_id, "S0", "S1")
+    with pytest.raises(ConflictError, match="no longer exists"):
+        await service.split_cluster(episode_id, "S0", [turn_id])
+
+
+async def test_identity_write_maps_deadlock_to_conflict(uow, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from sqlalchemy.exc import OperationalError
+
+    show = await ShowService(uow).create("Deadlock Show")
+    episode = await EpisodeService(uow).create(show.id, "Deadlock Episode")
+    uow.session.add(
+        SpeakerTurn(
+            episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0
+        )
+    )
+    await uow.session.flush()
+
+    class Deadlock(Exception):
+        sqlstate = "40P01"
+
+    async def deadlock(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        raise OperationalError("SELECT 1", {}, Deadlock("deadlock detected"))
+
+    monkeypatch.setattr(uow.session, "flush", deadlock)
+    with pytest.raises(ConflictError, match="retry the operation"):
+        await MatchService(uow).upsert(episode.id, "S0")
+
+
+async def test_identity_write_maps_integrity_error_to_conflict(uow, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from sqlalchemy.exc import IntegrityError
+
+    show = await ShowService(uow).create("Integrity Show")
+    episode = await EpisodeService(uow).create(show.id, "Integrity Episode")
+    uow.session.add(
+        SpeakerTurn(
+            episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0
+        )
+    )
+    await uow.session.flush()
+
+    async def duplicate(*_args, **_kwargs):  # type: ignore[no-untyped-def]
+        raise IntegrityError("INSERT", {}, Exception("duplicate key"))
+
+    monkeypatch.setattr(uow.session, "flush", duplicate)
+    with pytest.raises(ConflictError, match="retry the operation"):
+        await MatchService(uow).upsert(episode.id, "S0")
+
+
+async def test_confirm_and_merge_serialize_per_episode(engine, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """Two real connections: the merge waits for the episode lock.
+
+    The confirmation is paused after taking ``FOR UPDATE``; the merge blocks on
+    the same row. Once released, the merge must read the committed stamp rather
+    than the stale pre-stamp rows, so the confirmation survives on the merged
+    target (or the merge loses with a 409) - never silently lost.
+    """
+
+    maker = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
+    setup = maker()
+    show = Show(name=f"Lock {new_uuid7().hex[:8]}")
+    try:
+        setup.add(show)
+        await setup.flush()
+        episode = Episode(show_id=show.id, title="Locked")
+        person = Person(show_id=show.id, name="Locked Person")
+        setup.add_all([episode, person])
+        await setup.flush()
+        setup.add_all(
+            [
+                SpeakerTurn(
+                    episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0
+                ),
+                SpeakerTurn(
+                    episode_id=episode.id, cluster="S1", start_s=1.0, end_s=2.0
+                ),
+                PersonMatch(
+                    episode_id=episode.id,
+                    cluster="S0",
+                    person_id=person.id,
+                    confirmed=False,
+                ),
+            ]
+        )
+        await setup.commit()
+        episode_id = episode.id
+        person_id = person.id
+    finally:
+        await setup.close()
+
+    try:
+        async with maker() as session_a, maker() as session_b:
+            uow_a = UnitOfWork(session_a)
+            uow_b = UnitOfWork(session_b)
+            locked = asyncio.Event()
+            release = asyncio.Event()
+            attempting = asyncio.Event()
+
+            repo_a = uow_a.repo(EpisodeRepository)
+            acquire_a = repo_a.lock
+
+            async def paused_lock(target: UUID) -> Episode:
+                episode_row = await acquire_a(target)
+                locked.set()
+                await release.wait()
+                return episode_row
+
+            repo_b = uow_b.repo(EpisodeRepository)
+            acquire_b = repo_b.lock
+
+            async def waiting_lock(target: UUID) -> Episode:
+                attempting.set()
+                return await acquire_b(target)
+
+            monkeypatch.setattr(repo_a, "lock", paused_lock)
+            monkeypatch.setattr(repo_b, "lock", waiting_lock)
+
+            confirm = asyncio.create_task(
+                MatchService(uow_a).upsert(
+                    episode_id, "S0", person_id=person_id, confirmed=True
+                )
+            )
+            await asyncio.wait_for(locked.wait(), timeout=10)
+            merge = asyncio.create_task(
+                MatchService(uow_b).merge_clusters(episode_id, "S0", "S1")
+            )
+            await asyncio.wait_for(attempting.wait(), timeout=10)
+            await asyncio.sleep(0.1)
+            assert not merge.done()
+            release.set()
+            await asyncio.wait_for(confirm, timeout=10)
+            merge_conflict = False
+            try:
+                await asyncio.wait_for(merge, timeout=10)
+            except ConflictError:
+                merge_conflict = True
+
+        async with maker() as check:
+            rows = (
+                await check.scalars(
+                    select(PersonMatch).where(
+                        PersonMatch.episode_id == episode_id
+                    )
+                )
+            ).all()
+            survivors = {
+                row.cluster: (row.confirmed, row.person_id) for row in rows
+            }
+        expected_cluster = "S0" if merge_conflict else "S1"
+        assert survivors.get(expected_cluster) == (True, person_id)
+    finally:
+        async with maker() as cleanup:
+            stored = await cleanup.get(Show, show.id)
+            if stored is not None:
+                await cleanup.delete(stored)
+                await cleanup.commit()

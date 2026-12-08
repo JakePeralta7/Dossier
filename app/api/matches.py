@@ -12,6 +12,8 @@ from app.api.schemas.matches import (
     MatchMergeOut,
     MatchOut,
     MatchOverviewOut,
+    MatchSplit,
+    MatchSplitOut,
     MatchUpsert,
 )
 
@@ -44,6 +46,24 @@ async def merge_clusters(
         into_cluster=payload.into_cluster,
         moved_turns=moved,
     )
+
+
+@router.post(
+    "/api/episodes/{episode_id}/matches/{cluster}/split",
+    response_model=MatchSplitOut,
+)
+async def split_cluster(
+    episode_id: UUID,
+    cluster: str,
+    payload: MatchSplit,
+    service: MatchServiceDep,
+) -> MatchSplitOut:
+    """Move selected turns out of ``cluster`` into a new cluster."""
+
+    result = await service.split_cluster(
+        episode_id, cluster, payload.turn_ids, payload.new_cluster
+    )
+    return MatchSplitOut(cluster=result.cluster, moved=result.moved)
 
 
 @router.post("/api/episodes/{episode_id}/match", response_model=MatchOut)

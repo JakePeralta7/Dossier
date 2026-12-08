@@ -9,6 +9,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
+from app.core.exceptions import NotFoundError
 from app.models.episode import Episode
 from app.models.source import Source
 from app.repositories.base import BaseRepository
@@ -51,6 +52,19 @@ class EpisodeRepository(BaseRepository[Episode]):
             Episode.show_id == show_id, Episode.source_hash == source_hash
         )
         return await self._session.scalar(stmt)
+
+    async def lock(self, episode_id: UUID) -> Episode:
+        """Select the episode row ``FOR UPDATE``.
+
+        Identity writes (stamp, unconfirm, merge, split) take this lock first
+        so their read-then-write sequences for one episode serialize.
+        """
+
+        stmt = self._select().where(Episode.id == episode_id).with_for_update()
+        episode = await self._session.scalar(stmt)
+        if episode is None:
+            raise NotFoundError(Episode.__name__, episode_id)
+        return episode
 
     async def with_sources(self, episode_id: UUID) -> Episode | None:
         stmt = (
