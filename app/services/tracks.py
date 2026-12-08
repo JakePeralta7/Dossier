@@ -1042,14 +1042,16 @@ def _agglomerate(tracklets: Sequence[_Tracklet]) -> list[list[_Tracklet]]:
 def _clusters_overlap(
     first: Sequence[_Tracklet], second: Sequence[_Tracklet]
 ) -> bool:
-    """Whether any tracklet of one cluster co-existed with one of the other.
+    """Whether any tracklet of one cluster shares a timestamp with one of the other.
 
-    Touching endpoints do not count as overlap: intervals are inclusive and
-    ``[0, 1]`` may merge with ``[1, 2]``.
+    Bounds are inclusive: a tracklet ending at ``t`` and one starting at ``t``
+    both have a detection at that timestamp, so they may be two co-visible
+    faces and never merge. A split tracklet resumes at a later timestamp, so
+    inclusive bounds do not prevent re-joining separate appearances.
     """
 
     return any(
-        a.start_s < b.end_s and b.start_s < a.end_s for a in first for b in second
+        a.start_s <= b.end_s and b.start_s <= a.end_s for a in first for b in second
     )
 
 

@@ -31,7 +31,13 @@ from app.repositories.unit_of_work import UnitOfWork
 from app.services.ingest import IngestService
 from app.services.paths import thumbnail_file
 from app.services.shows import ShowService
-from app.services.tracks import TrackService, _face_sampling
+from app.services.tracks import (
+    TrackService,
+    _agglomerate,
+    _face_sampling,
+    _NormalisedDetection,
+    _Tracklet,
+)
 from tests.media_fixtures import make_bundle, require_ffmpeg
 
 
@@ -119,6 +125,30 @@ def _angle_source() -> Source:
         kind="angle",
         key="angle0",
         path="angle0.mp4",
+    )
+
+
+def _tracklet(
+    index: int, timestamps: Sequence[float], *, cx: float = 0.5
+) -> _Tracklet:
+    """A tracklet with one identical detection per timestamp."""
+
+    return _Tracklet(
+        index=index,
+        detections=[
+            _NormalisedDetection(
+                ts=timestamp,
+                cx=cx,
+                cy=0.4,
+                w=0.2,
+                h=0.2,
+                score=0.9,
+                frame_width=160,
+                frame_height=120,
+                landmarks=None,
+            )
+            for timestamp in timestamps
+        ],
     )
 
 
@@ -470,6 +500,35 @@ async def test_cluster_source_merges_same_face_across_a_gap(
     assert len(drafts) == 1
     assert drafts[0].start_s == pytest.approx(0.0)
     assert drafts[0].end_s == pytest.approx(0.6)
+
+
+def test_agglomerate_keeps_same_frame_faces_apart() -> None:
+    # Two faces in one frame: both intervals are [0, 0] and must not merge.
+    first = _tracklet(0, [0.0], cx=0.48)
+    second = _tracklet(1, [0.0], cx=0.52)
+
+    clusters = _agglomerate([first, second])
+
+    assert len(clusters) == 2
+
+
+def test_agglomerate_keeps_touching_tracklets_apart() -> None:
+    # One tracklet ends where the other starts: both were seen at t=0.2.
+    first = _tracklet(0, [0.0, 0.2])
+    second = _tracklet(1, [0.2, 0.4])
+
+    clusters = _agglomerate([first, second])
+
+    assert len(clusters) == 2
+
+
+def test_agglomerate_merges_tracklets_with_a_gap() -> None:
+    first = _tracklet(0, [0.0, 0.2])
+    second = _tracklet(1, [0.3, 0.4])
+
+    clusters = _agglomerate([first, second])
+
+    assert len(clusters) == 1
 
 
 async def test_cluster_source_track_fields_use_documented_statistics(

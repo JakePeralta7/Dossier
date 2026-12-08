@@ -114,14 +114,14 @@ per frame, so two faces visible together can never share a tracklet.
 
 **Constrained agglomeration.** Each tracklet has an interval
 `[min timestamp, max timestamp]` and a median `(cx, cy, w, h)` feature. Two
-tracklets may merge only when they do not overlap in time: overlap is
-`a.start < b.end and b.start < a.end`, so touching endpoints are allowed.
-Tracklet distance is the Euclidean distance over the four medians and cluster
-distance is average linkage (the mean pairwise tracklet distance). The closest
-pair merges repeatedly while it is below
-`AGGLOMERATION_MAX_DISTANCE = 0.20`; ties prefer the earliest start then a
-stable tuple of member creation indexes. Overlapping tracklets are a hard
-cannot-link even when they are close.
+tracklets may merge only when they share no timestamp: overlap is
+`a.start <= b.end and b.start <= a.end`, so a tracklet ending where another
+starts is a cannot-link (both were detected at that timestamp). Tracklet
+distance is the Euclidean distance over the four medians and cluster distance
+is average linkage (the mean pairwise tracklet distance). The closest pair
+merges repeatedly while it is below `AGGLOMERATION_MAX_DISTANCE = 0.20`; ties
+prefer the earliest start then a stable tuple of member creation indexes.
+Overlapping tracklets are a hard cannot-link even when they are close.
 
 A cluster survives when it holds at least two detections, or one detection
 when that is the only detection for the source; there is no fraction-of-frames
