@@ -9,6 +9,7 @@ from uuid import UUID
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from starlette.responses import FileResponse
 
 from app.api.deps import get_uow
 from app.config import settings
@@ -58,6 +59,19 @@ async def _ingest(
     return response.json()
 
 
+async def _media_target(
+    client: AsyncClient, datasets: Path, *, name: str = "Media Show"
+) -> tuple[str, bytes]:
+    """Ingest a bundle and return the first source's media URL and bytes."""
+
+    source_dir = make_bundle(datasets / "incoming" / "bundle", spec=True)
+    show = await _show(client, name)
+    episode = await _ingest(client, show["id"], source_dir)
+    source = episode["sources"][0]
+    url = f"/api/episodes/{episode['id']}/media/{source['id']}"
+    return url, (datasets / source["path"]).read_bytes()
+
+
 async def test_media_full_and_ranged_playback(
     client: AsyncClient, datasets: Path
 ) -> None:
@@ -95,8 +109,87 @@ async def test_media_full_and_ranged_playback(
     assert bad.status_code == 416
     assert bad.headers["content-range"] == f"bytes */{size}"
 
+    # Malformed ranges are ignored, not answered with 400 or 416.
     malformed = await client.get(url, headers={"Range": "bytes=abc"})
-    assert malformed.status_code == 416
+    assert malformed.status_code == 200
+    assert malformed.content == body
+
+
+async def test_media_head_returns_get_headers_without_a_body(
+    client: AsyncClient, datasets: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url, _ = await _media_target(client, datasets)
+    get = await client.get(url)
+    assert get.status_code == 200
+
+    async def refuse(self: FileResponse, scope: object, receive: object, send: object) -> None:
+        raise AssertionError("HEAD must not run the FileResponse body")
+
+    monkeypatch.setattr(FileResponse, "__call__", refuse)
+
+    head = await client.head(url)
+    assert head.status_code == 200
+    assert head.content == b""
+    assert head.headers["content-disposition"] == "inline"
+    for name in (
+        "accept-ranges",
+        "content-length",
+        "content-type",
+        "etag",
+        "last-modified",
+        "content-disposition",
+    ):
+        assert head.headers[name] == get.headers[name], name
+
+
+async def test_media_single_range_and_unsatisfiable(
+    client: AsyncClient, datasets: Path
+) -> None:
+    url, body = await _media_target(client, datasets)
+    size = len(body)
+
+    ranged = await client.get(url, headers={"Range": "bytes=0-3"})
+    assert ranged.status_code == 206
+    assert ranged.headers["content-range"] == f"bytes 0-3/{size}"
+    assert ranged.headers["content-length"] == "4"
+    assert ranged.content == body[:4]
+
+    unsatisfiable = await client.get(url, headers={"Range": "bytes=999999999-"})
+    assert unsatisfiable.status_code == 416
+    assert unsatisfiable.headers["content-range"] == f"bytes */{size}"
+
+
+async def test_media_if_range_uses_the_validator(
+    client: AsyncClient, datasets: Path
+) -> None:
+    url, body = await _media_target(client, datasets)
+    initial = await client.get(url)
+    etag = initial.headers["etag"]
+
+    matching = await client.get(
+        url, headers={"Range": "bytes=0-3", "If-Range": etag}
+    )
+    assert matching.status_code == 206
+    assert matching.content == body[:4]
+
+    stale = await client.get(
+        url, headers={"Range": "bytes=0-3", "If-Range": '"stale"'}
+    )
+    assert stale.status_code == 200
+    assert stale.content == body
+
+
+async def test_media_multi_range_is_never_unsatisfiable(
+    client: AsyncClient, datasets: Path
+) -> None:
+    url, body = await _media_target(client, datasets)
+
+    response = await client.get(url, headers={"Range": "bytes=0-1,3-4"})
+    assert response.status_code in (200, 206)
+    if response.status_code == 206:
+        assert response.headers["content-type"].startswith("multipart/byteranges")
+    else:
+        assert response.content == body
 
 
 async def test_media_rejects_wrong_episode_and_missing_source(

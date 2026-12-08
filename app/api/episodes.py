@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
-from pathlib import Path
+import re
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import FileResponse, Response
 
 from app.api.deps import EpisodeServiceDep, JobServiceDep, MediaServiceDep
 from app.api.schemas.common import Page
@@ -20,15 +19,21 @@ from app.api.schemas.episodes import (
     EpisodeOut,
 )
 from app.api.schemas.jobs import JobOut
-from app.media.range import RangeNotSatisfiable, parse_range
 from app.media.storage import UploadItem
 from app.models.episode import Episode
 from app.models.job import Job
 from app.queue.client import JobQueue
+from app.services.media import MediaHandle
 
 router = APIRouter(tags=["episodes"])
 
-_READ_CHUNK = 64 * 1024
+# Only gate obviously malformed ``Range`` values: Starlette's FileResponse owns
+# the real parsing (single/multi ranges, clamping, 206/416) but answers a
+# syntactically broken header with 400, while HTTP allows ignoring it.
+_PLAUSIBLE_RANGE = re.compile(
+    r"\s*bytes=\s*(?:\d+-\d*|-\d+)(?:\s*,\s*(?:\d+-\d*|-\d+))*\s*",
+    re.IGNORECASE,
+)
 
 
 @router.get("/api/shows/{show_id}/episodes", response_model=Page[EpisodeOut])
@@ -147,40 +152,42 @@ async def stream_source(
     request: Request,
 ) -> Response:
     handle = await service.resolve(episode_id, source_id)
-    try:
-        window = parse_range(request.headers.get("range"), handle.size)
-    except RangeNotSatisfiable:
-        return Response(
-            status_code=416,
-            headers={
-                "Accept-Ranges": "bytes",
-                "Content-Range": f"bytes */{handle.size}",
-            },
-        )
+    _drop_implausible_range(request)
+    return _file_response(handle)
 
-    if window is None:
-        return StreamingResponse(
-            _read_file(handle.path, 0, handle.size),
-            status_code=200,
-            media_type=handle.content_type,
-            headers={
-                "Accept-Ranges": "bytes",
-                "Content-Length": str(handle.size),
-            },
-        )
 
-    return StreamingResponse(
-        _read_file(handle.path, window.start, window.length),
-        status_code=206,
+@router.head("/api/episodes/{episode_id}/media/{source_id}")
+async def probe_source(
+    episode_id: UUID,
+    source_id: UUID,
+    service: MediaServiceDep,
+) -> Response:
+    handle = await service.resolve(episode_id, source_id)
+    # Reuse FileResponse's header computation, but never run its body.
+    file = _file_response(handle)
+    return Response(status_code=200, headers=dict(file.headers))
+
+
+def _file_response(handle: MediaHandle) -> FileResponse:
+    return FileResponse(
+        handle.path,
         media_type=handle.content_type,
-        headers={
-            "Accept-Ranges": "bytes",
-            "Content-Length": str(window.length),
-            "Content-Range": (
-                f"bytes {window.start}-{window.end}/{handle.size}"
-            ),
-        },
+        stat_result=handle.path.stat(),
+        headers={"Content-Disposition": "inline"},
     )
+
+
+def _drop_implausible_range(request: Request) -> None:
+    """Hide a malformed ``Range`` header so FileResponse ignores it (200)."""
+
+    value = request.headers.get("range")
+    if value is None or _PLAUSIBLE_RANGE.fullmatch(value):
+        return
+    request.scope["headers"] = [
+        (name, header)
+        for name, header in request.scope["headers"]
+        if name.lower() != b"range"
+    ]
 
 
 async def _enqueue_analysis(
@@ -235,17 +242,3 @@ def _relative_paths(paths: str | None, files: list[UploadFile]) -> list[str]:
             status_code=422, detail="paths must match files one-for-one"
         )
     return decoded
-
-
-def _read_file(path: Path, start: int, length: int) -> Iterator[bytes]:
-    """Yield a byte window; Starlette runs a sync iterator in a worker thread."""
-
-    remaining = length
-    with path.open("rb") as handle:
-        handle.seek(start)
-        while remaining > 0:
-            chunk = handle.read(min(_READ_CHUNK, remaining))
-            if not chunk:
-                break
-            remaining -= len(chunk)
-            yield chunk
