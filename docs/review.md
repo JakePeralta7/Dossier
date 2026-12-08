@@ -18,8 +18,9 @@ shows them in a queue, one sheet at a time.
 - Selecting a card opens that subject's case file: the face exhibit, the voice
   exhibit, the identity and stamp panel, and the evidence ledger.
 - `j`/`k` and the arrow keys move through the queue when focus is not inside a
-  text field; clicking a card selects it. The queue roving focus follows the
-  selection, and every control in the sheet is a normal tab stop.
+  text field; the shortcuts are inactive while focus is inside a dialog.
+  Clicking a card selects it. The queue roving focus follows the selection, and
+  every control in the sheet is a normal tab stop.
 
 ## Clearance is strict
 

@@ -58,6 +58,14 @@ export function SubjectQueue({ subjects, selectedCluster, onSelect }: SubjectQue
       if (event.defaultPrevented) return;
       if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       if (isEditableTarget(event.target)) return;
+      // A modal owns the keyboard: never move the selection behind it (the
+      // merge dialog reads the selected subject as its source).
+      if (
+        event.target instanceof Element &&
+        event.target.closest('[role="dialog"], [role="alertdialog"]')
+      ) {
+        return;
+      }
 
       const key = event.key.toLowerCase();
       const step =
