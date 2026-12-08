@@ -203,6 +203,10 @@ export function VoiceEvidence({
   };
 
   const handleEnded = () => {
+    // Natural end (the source ran out before the clip window): rewind so the
+    // next press starts from the beginning of the audition.
+    const audio = audioRef.current;
+    if (audio && clip) audio.currentTime = clip.startS;
     setPlaying(false);
     setElapsed(0);
   };
@@ -237,6 +241,7 @@ export function VoiceEvidence({
             <audio
               ref={audioRef}
               preload="none"
+              aria-label={`Voice audition for ${subjectCode}`}
               src={api.mediaUrl(episodeId, micSource.id)}
               onTimeUpdate={handleTimeUpdate}
               onEnded={handleEnded}

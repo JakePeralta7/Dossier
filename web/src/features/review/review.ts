@@ -7,7 +7,6 @@ import type {
 } from '../../api/types';
 import type {
   BuildSubjectsInput,
-  Clearance,
   ClipRange,
   FaceCandidate,
   ReviewDraft,
@@ -96,14 +95,6 @@ export function buildSubjects({
     ...subject,
     code: subjectCode(index),
   }));
-}
-
-/** The evidence checklist for a draft; an empty draft field is missing. */
-export function clearance(draft: ReviewDraft, voiceOnFile: boolean): Clearance {
-  const identity = draft.personId.trim().length > 0;
-  const face = draft.faceTrackId.trim().length > 0;
-  const voice = voiceOnFile;
-  return { identity, face, voice, cleared: identity && face && voice };
 }
 
 /** A committed subject is cleared only when the match is confirmed and carries all three evidence gates. */

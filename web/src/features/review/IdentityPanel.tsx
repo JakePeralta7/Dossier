@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Combine, UserPlus } from 'lucide-react';
 import {
   Badge,
@@ -67,6 +67,13 @@ export function IdentityPanel({
     people.find((person) => person.id === draft.personId) ?? null;
   const state = identityState(subject, draft, dirty);
   const method = subject.method || 'none';
+
+  // A create dialog opened for one subject must never create a person for a
+  // different subject the user has since selected.
+  useEffect(() => {
+    setCreateOpen(false);
+    setCreateError(null);
+  }, [subject.cluster]);
 
   const options: ComboboxOption[] = [
     {

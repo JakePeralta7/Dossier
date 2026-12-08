@@ -1,0 +1,87 @@
+# Identity review
+
+The review page is the human step between diarization and label export: every
+speaker cluster in an episode must be identified and cleared before its labels
+can leave the system. It lives at `/episodes/:id/mapping` in the SPA (the
+`Review lineup` link on an episode) and is titled **Identity review**.
+
+## One subject at a time
+
+The page turns each cluster with turns or a match row into a **subject** and
+shows them in a queue, one sheet at a time.
+
+- Subjects are numbered `SUBJECT 01`, `SUBJECT 02`, … by their first turn, so
+  the numbering is stable across reloads.
+- The queue card carries the assigned face thumbnail (or a silhouette), the
+  tentative person or a redaction bar, the filed status (`Cleared`,
+  `Identified`, `Unreviewed`) and the airtime.
+- Selecting a card opens that subject's case file: the face exhibit, the voice
+  exhibit, the identity and stamp panel, and the evidence ledger.
+- `j`/`k` and the arrow keys move through the queue when focus is not inside a
+  text field; clicking a card selects it. The queue roving focus follows the
+  selection, and every control in the sheet is a normal tab stop.
+
+## Clearance is strict
+
+A subject is cleared only when all of these hold:
+
+- a match row exists and is **confirmed**,
+- the match names a **person**,
+- the match names an **episode face track**,
+- the person has at least one **voiceprint**.
+
+There are no waivers and no forced confirmations. If a subject cannot meet all
+three gates, the export stays blocked.
+
+## Voiceprints are show-scoped
+
+A voiceprint belongs to a person, and a person belongs to a show. A sample from
+**any** episode of the show satisfies the voice gate for every episode of that
+show, not only the one being reviewed. Enrolling the episode currently under
+review is therefore optional enrichment: the voice exhibit shows the newest
+sample's date and whether it came from this episode. When the person has no
+sample at all, stamping enrolls this episode first (which needs an isolated mic
+source for the subject); a subject without a mic source cannot produce voice
+evidence and cannot be stamped.
+
+## The export gate
+
+`Export labels` stays disabled until every subject is cleared, no draft has
+unsaved changes and no stamp is in progress. The reason under the button names
+each unresolved subject and what it is missing (for example
+`Moran has no face track`).
+
+The API enforces the same rule, so a direct request cannot bypass the UI:
+
+```
+POST /api/episodes/{episode_id}/export
+```
+
+- While any cluster is unresolved the route returns **409** with the normal
+  domain-error body. Its `detail` starts `the episode is not ready to export;
+  resolve every cluster first:` and lists each cluster with its missing
+  evidence (`no match`, `unconfirmed`, `no person`, `no face track`,
+  `no voiceprint`). No job is created.
+- To resolve it, clear every listed cluster on the review page (person, face
+  and voice), then export again.
+- When every cluster is cleared the route returns **202** with the
+  `export_labels` job, and the export job card appears on the page. A repeated
+  request reuses the existing job; a failed export can be re-requested.
+
+## Low-signal warning
+
+The voice exhibit warns when a subject has less than a minute of speech across
+all of its turns:
+
+> Low signal: only 12s of speech across 3 turns. Treat this voice exhibit as
+> weak evidence.
+
+The warning is advisory; it does not itself block stamping. A short or quiet
+sample makes the voiceprint less trustworthy, so:
+
+- audition the clip and confirm the voice is really intelligible before relying
+  on it;
+- corroborate the voice with a face that clearly matches the same person;
+- for a genuinely quiet mic, fix the source (gain, cabling, re-record) and
+  re-run ingest/analysis rather than forcing a clearance;
+- if the clip is silent because the source is wrong, do not clear the subject.

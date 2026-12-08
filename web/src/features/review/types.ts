@@ -40,14 +40,6 @@ export interface FaceCandidate {
   thumbUrl: string;
 }
 
-/** The three evidence gates for stamping an identity. */
-export interface Clearance {
-  identity: boolean;
-  face: boolean;
-  voice: boolean;
-  cleared: boolean;
-}
-
 /** A playable window inside one speaker turn. */
 export type ClipRange = { startS: number; endS: number };
 

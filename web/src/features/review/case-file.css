@@ -188,13 +188,6 @@
   border-bottom: 1px solid hsl(var(--border-strong));
 }
 
-/* Evidence placeholder bays. */
-.case-file .case-exhibit {
-  border: 1px dashed hsl(var(--border-strong));
-  border-radius: var(--token-radius-sm);
-  background: color-mix(in srgb, hsl(var(--bg-muted)) 50%, transparent);
-}
-
 /* Ledger: a dotted leader between each label and its value. */
 .case-file .case-ledger > div {
   display: flex;

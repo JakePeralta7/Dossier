@@ -116,17 +116,20 @@ export function MappingPage() {
       setSubjects(nextSubjects);
       setDrafts((currentDrafts) => {
         if (!options.preserveDrafts) return nextDrafts;
-        // A stamp/withdraw reload must not silently discard edits the user has
-        // pending on other subjects.
+        // A stamp/withdraw/merge reload must not silently discard edits the
+        // user has pending on other subjects, including clusters that have
+        // turns but no match row yet (they are absent from `nextDrafts`).
         const preserved = { ...nextDrafts };
         const previousRows = new Map(rows.map((row) => [row.cluster, row]));
+        const liveClusters = new Set(
+          nextSubjects.map((subject) => subject.cluster),
+        );
         for (const [cluster, draft] of Object.entries(currentDrafts)) {
-          if (!(cluster in preserved)) continue;
+          if (!liveClusters.has(cluster)) continue;
           const row = previousRows.get(cluster);
-          if (!row) continue;
           const edited =
-            draft.personId !== (row.person_id ?? '') ||
-            draft.faceTrackId !== (row.face_track_id ?? '');
+            draft.personId !== (row?.person_id ?? '') ||
+            draft.faceTrackId !== (row?.face_track_id ?? '');
           if (edited) preserved[cluster] = draft;
         }
         return preserved;
@@ -219,7 +222,6 @@ export function MappingPage() {
       draft.faceTrackId !== (row?.face_track_id ?? '')
     );
   });
-  const dirty = dirtySubjects.length > 0;
   const clearedCount = subjects.filter(clearedSubject).length;
   const faceCount = subjects.filter(
     (subject) => (drafts[subject.cluster]?.faceTrackId ?? '').length > 0,
@@ -284,7 +286,9 @@ export function MappingPage() {
   const canEnroll = selected
     ? micSourceFor(episode?.sources ?? [], selected.cluster) !== null
     : false;
-  const selectedSaving = savingCluster !== null && savingCluster === selected?.cluster;
+  // One save slot: while any stamp/withdraw is in flight the sheet stays busy
+  // even after the user switches subjects, so a second save cannot start.
+  const savingAny = savingCluster !== null;
   const selectedError =
     stampError && stampError.cluster === selectedCluster ? stampError.message : null;
   const exportJob = jobs.find((job) => job.kind === 'export_labels');
@@ -295,7 +299,7 @@ export function MappingPage() {
   }, [selectedCluster, selectedDraft.personId, selectedDraft.faceTrackId]);
 
   const stamp = async () => {
-    if (!selected) return;
+    if (!selected || savingCluster) return;
     const draft = drafts[selected.cluster] ?? EMPTY_DRAFT;
     const personId = draft.personId.trim();
     const faceTrackId = draft.faceTrackId.trim();
@@ -308,9 +312,21 @@ export function MappingPage() {
       // enrollment must abort the confirmation.
       if (!voiceOnFile) {
         await api.enrollVoice(personId, id, cluster);
+        try {
+          const prints = await api.listVoiceprints(personId);
+          handleVoiceprintsChange(personId, prints);
+        } catch {
+          // The enrollment itself succeeded, so a failed refresh must not
+          // abort the confirmation. Drop the cached list; the reload below
+          // reads the voiceprint flag from the match overview instead.
+          setVoiceprintsByPerson((current) => {
+            if (!(personId in current)) return current;
+            const next = { ...current };
+            delete next[personId];
+            return next;
+          });
+        }
       }
-      const prints = await api.listVoiceprints(personId);
-      handleVoiceprintsChange(personId, prints);
       await api.upsertMatch(id, {
         cluster,
         person_id: personId,
@@ -330,7 +346,7 @@ export function MappingPage() {
   };
 
   const withdraw = async () => {
-    if (!selected) return;
+    if (!selected || savingCluster) return;
     const cluster = selected.cluster;
     setSavingCluster(cluster);
     setStampError(null);
@@ -355,7 +371,7 @@ export function MappingPage() {
 
   const handleMerged = async (intoCluster: string) => {
     setMergeOpen(false);
-    await load();
+    await load({ preserveDrafts: true, quiet: true });
     setSelectedCluster(intoCluster);
   };
 
@@ -455,14 +471,14 @@ export function MappingPage() {
               />
 
               <div className="mt-4 grid gap-4 lg:grid-cols-4">
-                <div className="lg:col-span-1">
+                <div className="min-w-0 lg:col-span-1">
                   <SubjectQueue
                     subjects={subjects}
                     selectedCluster={selectedCluster}
                     onSelect={setSelectedCluster}
                   />
                 </div>
-                <div className="lg:col-span-3">
+                <div className="min-w-0 lg:col-span-3">
                   {selected ? (
                     <SubjectSheet
                       subject={{ ...selected, personName: selectedPersonName }}
@@ -477,7 +493,7 @@ export function MappingPage() {
                       voiceprints={selectedVoiceprints}
                       voiceOnFile={voiceOnFile}
                       canEnroll={canEnroll}
-                      saving={selectedSaving}
+                      saving={savingAny}
                       stampError={selectedError}
                       onPersonChange={(personId) =>
                         updateDraft(selected.cluster, { personId })
