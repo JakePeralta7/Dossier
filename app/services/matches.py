@@ -20,6 +20,7 @@ from typing import Any, cast
 from uuid import UUID
 
 import anyio
+import numpy as np
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.checks import expected_embedding_dimension
@@ -31,6 +32,7 @@ from app.core.exceptions import (
 )
 from app.models.episode import Episode
 from app.models.face_track import FaceTrack
+from app.models.faceprint import Faceprint
 from app.models.match_event import MatchEvent
 from app.models.person import Person
 from app.models.person_match import PersonMatch
@@ -38,7 +40,11 @@ from app.models.speaker_turn import SpeakerTurn
 from app.models.voiceprint import Voiceprint
 from app.repositories.episode import EpisodeRepository, SourceRepository
 from app.repositories.match_event import MatchEventRepository
-from app.repositories.person import PersonRepository, VoiceprintRepository
+from app.repositories.person import (
+    FaceprintRepository,
+    PersonRepository,
+    VoiceprintRepository,
+)
 from app.repositories.track import (
     PersonMatchRepository,
     SpeakerTurnRepository,
@@ -49,6 +55,11 @@ from app.services.labels import LabelExportResult, LabelService, Progress
 from app.services.paths import analysis_file, require_workspace
 
 logger = logging.getLogger("dossier.matches")
+
+# A stored Faceprint this close (cosine) to a new sample is the same face; the
+# higher-quality vector wins. Not configurable: the dedupe rule is a property of
+# the data model, not an operator preference.
+FACE_PRINT_DEDUPE_COSINE = 0.90
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,6 +266,18 @@ class MatchService(BaseService):
                     match.margin = 1.0
                 await self._uow.session.flush()
                 await self._uow.session.refresh(match)
+                if (
+                    confirmed
+                    and settings.face_embed_backend
+                    and match.person_id is not None
+                    and track is not None
+                    and track.embedding is not None
+                ):
+                    await self._sync_faceprint(
+                        person_id=match.person_id,
+                        episode_id=episode_id,
+                        track=track,
+                    )
                 await self._record_event(
                     episode_id=episode_id,
                     cluster=match.cluster,
@@ -666,6 +689,58 @@ class MatchService(BaseService):
 
         return await self._uow.repo(EpisodeRepository).lock(episode_id)
 
+    async def _sync_faceprint(
+        self, *, person_id: UUID, episode_id: UUID, track: FaceTrack
+    ) -> Faceprint | None:
+        """Keep one face sample per ``(person, model, episode)``.
+
+        A stored sample at cosine similarity >= ``FACE_PRINT_DEDUPE_COSINE`` is
+        the same face: it is updated only when the new quality is strictly
+        higher, otherwise left untouched. With no such sample the vector is
+        appended. Faceprints are internal and never exported.
+        """
+
+        model = str(settings.face_embed_backend or "arcface")
+        vector = np.asarray(track.embedding, dtype=np.float32)
+        norm = float(np.linalg.norm(vector))
+        if norm == 0.0:
+            # A broken model artifact must not block a human confirmation.
+            logger.warning(
+                "not storing a faceprint for track %s: zero embedding", track.id
+            )
+            return None
+        vector = vector / norm
+        quality = float(track.quality)
+
+        faceprints = self._uow.repo(FaceprintRepository)
+        best: Faceprint | None = None
+        best_similarity = -1.0
+        for row in await faceprints.list_for_scope(person_id, model, episode_id):
+            candidate = np.asarray(row.embedding, dtype=np.float32)
+            candidate_norm = float(np.linalg.norm(candidate))
+            similarity = (
+                float(np.dot(vector, candidate)) / candidate_norm
+                if candidate_norm > 0.0
+                else 0.0
+            )
+            if similarity > best_similarity:
+                best = row
+                best_similarity = similarity
+        if best is not None and best_similarity >= FACE_PRINT_DEDUPE_COSINE:
+            if quality > float(best.quality):
+                best.embedding = vector.tolist()
+                best.quality = quality
+            return best
+        return await faceprints.add(
+            Faceprint(
+                person_id=person_id,
+                model=model,
+                embedding=vector.tolist(),
+                quality=quality,
+                episode_id=episode_id,
+            )
+        )
+
     async def _record_event(
         self,
         *,
@@ -819,4 +894,9 @@ async def _noop_progress(_value: float, _message: str) -> None:
     return None
 
 
-__all__ = ["MatchOverview", "MatchService", "SplitResult"]
+__all__ = [
+    "FACE_PRINT_DEDUPE_COSINE",
+    "MatchOverview",
+    "MatchService",
+    "SplitResult",
+]

@@ -14,6 +14,7 @@ from httpx import ASGITransport, AsyncClient
 
 from app.api.deps import get_uow
 from app.config import settings
+from app.core.exceptions import InvalidOperationError
 from app.core.ids import new_uuid7
 from app.core.protocols import FaceDetection, Frame, SpeakerTurnData
 from app.detect.registry import DIARIZERS, FACE_DETECTORS
@@ -79,6 +80,89 @@ class FakeVoiceEmbedder:
         vector = np.zeros(self.dimension, dtype=np.float32)
         vector[0] = 1.0
         return [vector.tolist() for _ in samples]
+
+
+class SamplingFaceDetector:
+    """One detection per frame, recording which frames were sampled."""
+
+    name = "sampling-face"
+
+    def __init__(self, scores: Sequence[float] | None = None) -> None:
+        self.frames: list[Frame] = []
+        self._scores = list(scores or [])
+
+    async def detect(self, frames: Sequence[Frame]) -> list[FaceDetection]:
+        detections: list[FaceDetection] = []
+        for frame in frames:
+            self.frames.append(frame)
+            index = len(self.frames) - 1
+            score = self._scores[index] if index < len(self._scores) else 0.9
+            height, width = np.asarray(frame.image).shape[:2]
+            detections.append(_detection(frame, width, height, cx=0.5, score=score))
+        return detections
+
+
+class FakeFaceEmbedder:
+    name = "fake-face"
+    dimension = 512
+
+    def __init__(self, *_args: object, **_kwargs: object) -> None:
+        self.batches: list[list[np.ndarray]] = []
+
+    async def embed(self, samples: Sequence[np.ndarray]) -> list[list[float]]:
+        batch = list(samples)
+        self.batches.append(batch)
+        return [np.ones(self.dimension, dtype=np.float32).tolist() for _ in batch]
+
+
+async def _face_track(
+    uow: UnitOfWork,
+    episode: Any,
+    *,
+    start_s: float,
+    end_s: float,
+    quality: float = 0.7,
+) -> FaceTrack:
+    source = next(item for item in episode.sources if item.kind == "angle")
+    return await uow.repo(FaceTrackRepository).add(
+        FaceTrack(
+            episode_id=episode.id,
+            source_id=source.id,
+            start_s=start_s,
+            end_s=end_s,
+            cx=0.5,
+            cy=0.4,
+            w=0.2,
+            h=0.2,
+            cluster=f"{source.key}:c1",
+            quality=quality,
+        )
+    )
+
+
+def _patch_face_pipeline(
+    monkeypatch: pytest.MonkeyPatch,
+    detector: SamplingFaceDetector,
+    embedder: FakeFaceEmbedder,
+    *,
+    variance: Any = None,
+) -> None:
+    monkeypatch.setattr(TrackService, "_make_detector", lambda self: detector)
+    monkeypatch.setattr(TrackService, "_make_face_embedder", lambda self: embedder)
+    monkeypatch.setattr(settings, "face_embed_backend", "fake-face")
+    monkeypatch.setattr(
+        "app.services.tracks._read_frame",
+        lambda _path, _timestamp: np.zeros((120, 160, 3), dtype=np.uint8),
+    )
+    monkeypatch.setattr(
+        "app.services.tracks._face_crop",
+        lambda _image, _detection, size=(112, 112): np.full(
+            (112, 112, 3), 128, dtype=np.uint8
+        ),
+    )
+    monkeypatch.setattr(
+        "app.services.tracks.laplacian_variance", variance or (lambda _crop: 100.0)
+    )
 
 
 class FakeDiarizer:
@@ -183,6 +267,152 @@ async def test_detect_faces_clusters_replaces_rows_and_writes_thumbnails(
         thumb = thumbnail_file(episode_root, track.id)
         assert thumb.is_file()
         assert thumb.stat().st_size > 0
+
+
+async def test_cluster_source_keeps_normalised_landmarks_of_best_detection(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    source = next(item for item in episode.sources if item.kind == "angle")
+    service = TrackService(uow, datasets_dir=datasets)
+    frames = [
+        Frame(image=np.zeros((100, 200, 3), dtype=np.uint8), timestamp_s=0.0, index=0),
+        Frame(image=np.zeros((100, 200, 3), dtype=np.uint8), timestamp_s=1.0, index=1),
+    ]
+    detections = [
+        FaceDetection(
+            frame=frames[0],
+            x=90,
+            y=30,
+            w=20,
+            h=20,
+            score=0.8,
+            landmarks=((-10.0, 40.0),) * 5,
+        ),
+        FaceDetection(
+            frame=frames[1],
+            x=90,
+            y=30,
+            w=20,
+            h=20,
+            score=0.9,
+            landmarks=(
+                (240.0, 10.0),
+                (140.0, 10.0),
+                (120.0, 20.0),
+                (110.0, 30.0),
+                (130.0, 30.0),
+            ),
+        ),
+    ]
+
+    drafts = service._cluster_source(source, frames, detections)
+
+    assert len(drafts) == 1
+    # The higher-score detection wins; pixel points are divided by the frame
+    # size and clamped into 0..1.
+    assert np.allclose(
+        np.asarray(drafts[0].landmarks),
+        np.array(
+            [
+                [1.0, 0.1],
+                [0.7, 0.1],
+                [0.6, 0.2],
+                [0.55, 0.3],
+                [0.65, 0.3],
+            ]
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("start_s", "end_s", "expected"),
+    [
+        (0.0, 10.0, [0.0, 2.5, 5.0, 7.5, 10.0]),
+        (3.0, 3.0, [3.0]),
+    ],
+)
+async def test_embed_faces_samples_at_most_five_timestamps(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    start_s: float,
+    end_s: float,
+    expected: list[float],
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    track = await _face_track(uow, episode, start_s=start_s, end_s=end_s)
+    detector = SamplingFaceDetector()
+    embedder = FakeFaceEmbedder()
+    _patch_face_pipeline(monkeypatch, detector, embedder)
+
+    updated = await TrackService(uow, datasets_dir=datasets).embed_faces(episode.id)
+
+    assert updated == [track.id]
+    assert [frame.timestamp_s for frame in detector.frames] == pytest.approx(expected)
+    assert len(embedder.batches) == 1
+    assert len(embedder.batches[0]) == len(expected)
+    assert track.embedding is not None
+    assert len(track.embedding) == 512
+    assert np.linalg.norm(np.asarray(track.embedding)) == pytest.approx(1.0, abs=1e-5)
+
+
+async def test_embed_faces_skips_low_score_and_blurred_samples(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    track = await _face_track(uow, episode, start_s=0.0, end_s=10.0)
+    detector = SamplingFaceDetector(scores=[0.9, 0.9, 0.5, 0.9, 0.9])
+    embedder = FakeFaceEmbedder()
+    calls = {"count": 0}
+
+    def variance(_crop: np.ndarray) -> float:
+        calls["count"] += 1
+        return 0.0 if calls["count"] == 2 else 100.0
+
+    _patch_face_pipeline(monkeypatch, detector, embedder, variance=variance)
+    monkeypatch.setattr(settings, "face_blur_min_variance", 30.0)
+
+    updated = await TrackService(uow, datasets_dir=datasets).embed_faces(episode.id)
+
+    assert updated == [track.id]
+    # Five samples: one low score and one blurred crop are dropped.
+    assert len(embedder.batches[0]) == 3
+
+
+async def test_embed_faces_leaves_a_track_without_accepted_samples_empty(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    track = await _face_track(uow, episode, start_s=0.0, end_s=10.0)
+    detector = SamplingFaceDetector(scores=[0.2] * 5)
+    embedder = FakeFaceEmbedder()
+    _patch_face_pipeline(monkeypatch, detector, embedder)
+
+    updated = await TrackService(uow, datasets_dir=datasets).embed_faces(episode.id)
+
+    assert updated == []
+    assert track.embedding is None
+    assert embedder.batches == []
+
+
+async def test_embed_faces_requires_face_identity(
+    uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "face_embed_backend", None)
+
+    with pytest.raises(InvalidOperationError) as raised:
+        await TrackService(uow).embed_faces(new_uuid7())
+
+    assert raised.value.status_code == 422
 
 
 async def test_energy_vad_diarization_makes_one_turn_per_mic(

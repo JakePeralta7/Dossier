@@ -28,7 +28,13 @@ class Frame:
 
 @dataclass(frozen=True, slots=True)
 class FaceDetection:
-    """A face box in pixel coordinates plus the detector's confidence."""
+    """A face box in pixel coordinates plus the detector's confidence.
+
+    ``landmarks`` are the detector's five facial points in pixel coordinates
+    (right eye, left eye, nose, right mouth corner, left mouth corner, matching
+    YuNet and the ArcFace template order). They are optional because a detector
+    or a malformed row may not provide them.
+    """
 
     frame: Frame
     x: float
@@ -36,6 +42,7 @@ class FaceDetection:
     w: float
     h: float
     score: float
+    landmarks: tuple[tuple[float, float], ...] | None = None
 
     @property
     def cx(self) -> float:

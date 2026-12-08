@@ -176,6 +176,22 @@ class FaceprintRepository(BaseRepository[Faceprint]):
         )
         return list((await self._session.scalars(stmt)).all())
 
+    async def list_for_scope(
+        self, person_id: UUID, model: str, episode_id: UUID
+    ) -> list[Faceprint]:
+        """One person's face samples for a model and episode."""
+
+        stmt = (
+            self._select()
+            .where(
+                Faceprint.person_id == person_id,
+                Faceprint.model == model,
+                Faceprint.episode_id == episode_id,
+            )
+            .order_by(*self._order_by())
+        )
+        return list((await self._session.scalars(stmt)).all())
+
 
 @register_repository(Seat)
 class SeatRepository(BaseRepository[Seat]):

@@ -74,6 +74,23 @@ def filter_detections(
     return kept
 
 
+def _landmarks(values: np.ndarray) -> tuple[tuple[float, float], ...] | None:
+    """Five finite x/y pairs from a YuNet row, or ``None``.
+
+    YuNet emits the landmarks between the box and the score. A short or
+    non-finite row is not a detection failure: the face is still usable
+    without alignment, so the field is simply left empty.
+    """
+
+    points = np.asarray(values, dtype=np.float32).reshape(-1)
+    if points.size != 10 or not np.isfinite(points).all():
+        return None
+    return tuple(
+        (float(points[index]), float(points[index + 1]))
+        for index in range(0, 10, 2)
+    )
+
+
 @register(FACE_DETECTORS, "yunet")
 class YuNetDetector:
     """``FaceDetector`` backed by OpenCV Zoo's YuNet ONNX model."""
@@ -175,7 +192,7 @@ class YuNetDetector:
             return detections
         for row in raw:
             values = np.asarray(row, dtype=np.float32).reshape(-1)
-            if values.size < 15:
+            if values.size < 5:
                 continue
             x, y, w, h = (float(value) for value in values[:4])
             score = float(values[-1])
@@ -187,6 +204,7 @@ class YuNetDetector:
                     w=w,
                     h=h,
                     score=score,
+                    landmarks=_landmarks(values[4:14]),
                 )
             )
 

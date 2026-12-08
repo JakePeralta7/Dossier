@@ -143,6 +143,111 @@ def test_filter_rejects_invalid_geometry() -> None:
         filter_detections([], frame_width=100, frame_height=100, min_aspect=2.0, max_aspect=1.0)
 
 
+_LANDMARK_ROW = [
+    100.0,
+    100.0,
+    100.0,
+    100.0,
+    110.0,
+    120.0,
+    150.0,
+    120.0,
+    130.0,
+    140.0,
+    115.0,
+    170.0,
+    145.0,
+    170.0,
+    0.9,
+]
+
+
+def _yunet_with_rows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rows: list[list[float]]
+):
+    from types import SimpleNamespace
+
+    from app.detect.faces import YuNetDetector
+
+    class FakeDetector:
+        def setInputSize(self, _size: tuple[int, int]) -> None:
+            pass
+
+        def detect(self, _image: np.ndarray):
+            return None, np.asarray(rows, dtype=np.float32)
+
+    monkeypatch.setitem(
+        sys.modules,
+        "cv2",
+        SimpleNamespace(
+            FaceDetectorYN_create=lambda *_args, **_kwargs: FakeDetector()
+        ),
+    )
+    model = tmp_path / "yunet.onnx"
+    model.write_bytes(b"fake model")
+    return YuNetDetector(model)
+
+
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        (
+            _LANDMARK_ROW,
+            (
+                (110.0, 120.0),
+                (150.0, 120.0),
+                (130.0, 140.0),
+                (115.0, 170.0),
+                (145.0, 170.0),
+            ),
+        ),
+        (
+            [100.0, 100.0, 100.0, 100.0] + [float("nan")] * 10 + [0.9],
+            None,
+        ),
+        ([100.0, 100.0, 100.0, 100.0, 0.9], None),
+    ],
+)
+def test_yunet_landmarks_are_parsed_or_left_empty(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    row: list[float],
+    expected: tuple[tuple[float, float], ...] | None,
+) -> None:
+    detector = _yunet_with_rows(monkeypatch, tmp_path, [row])
+    frame = Frame(image=np.zeros((480, 640, 3), dtype=np.uint8), timestamp_s=0.0)
+
+    [detection] = detector.detect_blocking([frame])
+
+    assert detection.score == pytest.approx(0.9)
+    assert detection.landmarks == expected
+
+
+def test_face_affine_maps_landmarks_onto_the_arcface_template() -> None:
+    cv2 = pytest.importorskip("cv2")
+    from app.media.crops import ARCFACE_TEMPLATE, _face_affine
+
+    # A pure similarity transform of the template must be recovered exactly.
+    source = ARCFACE_TEMPLATE * np.float32(1.75) + np.array(
+        [12.0, -20.0], dtype=np.float32
+    )
+    matrix = _face_affine(source, (112, 112))
+
+    assert matrix.shape == (2, 3)
+    mapped = cv2.transform(source.reshape(1, -1, 2), matrix).reshape(-1, 2)
+    assert np.allclose(mapped, ARCFACE_TEMPLATE, atol=1.0)
+
+
+def test_face_affine_rejects_invalid_landmarks() -> None:
+    pytest.importorskip("cv2")
+    from app.media.crops import _face_affine
+
+    with pytest.raises(ValueError):
+        _face_affine([(1.0, 2.0)] * 4)
+    with pytest.raises(ValueError):
+        _face_affine([(float("nan"), 2.0)] * 5)
+
+
 def test_embedder_dimensions_match_the_vector_columns() -> None:
     assert expected_embedding_dimension("voice") == 192
     assert expected_embedding_dimension("face") == 512

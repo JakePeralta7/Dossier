@@ -111,6 +111,9 @@ class Settings(BaseSettings):
     # this ceiling bounds how many frames one angle may sample.
     face_max_coverage_frames: int = Field(default=600, ge=1)
     face_score_floor: float = Field(default=0.8, ge=0.0, le=1.0)
+    # Laplacian variance below this is treated as motion blur and skipped when
+    # averaging a track's embedding samples.
+    face_blur_min_variance: float = Field(default=30.0, ge=0.0)
     face_min_width: float = Field(default=0.03, gt=0.0, le=1.0)
     face_max_cy: float = Field(default=0.68, gt=0.0, le=1.0)
     face_min_aspect: float = Field(default=0.55, gt=0.0)

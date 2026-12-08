@@ -50,7 +50,14 @@ from app.media.audio import (
     extract_audio_stream,
     extract_audio_streams,
 )
-from app.media.crops import crop_at, make_track_crop_provider
+from app.media.crops import (
+    FACE_SIZE,
+    _crop,
+    _read_frame,
+    align_face,
+    laplacian_variance,
+    make_track_crop_provider,
+)
 from app.media.frames import sample_frames_async
 from app.media.thumbnails import ThumbnailError, write_thumbnail_async
 from app.models.episode import Episode
@@ -78,6 +85,13 @@ CLUSTER_CX_TOLERANCE = 0.035
 CLUSTER_MIN_SUPPORT = 0.25
 VOICE_UTTERANCE_S = 8.0
 VOICE_MAX_UTTERANCES = 12
+FACE_SAMPLE_COUNT = 5
+
+# One accepted detection after normalisation: timestamp, cx, cy, w, h, score,
+# frame width, frame height and the normalised five-point landmarks.
+_NormalisedDetection = tuple[
+    float, float, float, float, float, float, int, int, list[list[float]] | None
+]
 
 
 def _face_sampling(duration_s: float | None) -> tuple[float, int]:
@@ -111,6 +125,7 @@ class _TrackDraft:
     quality: float
     frame_width: int
     frame_height: int
+    landmarks: list[list[float]] | None = None
 
 
 class TrackService(BaseService):
@@ -229,6 +244,7 @@ class TrackService(BaseService):
                     h=draft.h,
                     cluster=draft.cluster,
                     quality=draft.quality,
+                    landmarks=draft.landmarks,
                 )
                 rows.append(await tracks.add(row))
         await report(0.99, f"stored {len(rows)} tracks")
@@ -242,7 +258,7 @@ class TrackService(BaseService):
             key = (detection.frame.index, round(detection.frame.timestamp_s, 6))
             by_frame[key].append(detection)
 
-        normalised: list[tuple[float, float, float, float, float, float, int, int]] = []
+        normalised: list[_NormalisedDetection] = []
         for frame in frames:
             image = np.asarray(frame.image)
             if image.ndim < 2:
@@ -270,10 +286,11 @@ class TrackService(BaseService):
                         detection.score,
                         width,
                         height,
+                        _normalise_landmarks(detection.landmarks, width, height),
                     )
                 )
 
-        clusters: list[list[tuple[float, float, float, float, float, float, int, int]]] = []
+        clusters: list[list[_NormalisedDetection]] = []
         for item in sorted(normalised, key=lambda entry: entry[0]):
             cx = item[1]
             best = _nearest_cluster(clusters, cx, CLUSTER_CX_TOLERANCE)
@@ -294,6 +311,9 @@ class TrackService(BaseService):
         drafts: list[_TrackDraft] = []
         for number, cluster in enumerate(accepted, start=1):
             first = cluster[0]
+            # Score picks the representative detection; on a tie the earliest
+            # timestamp wins, so the landmark choice is deterministic.
+            representative = max(cluster, key=lambda item: (item[5], -item[0]))
             drafts.append(
                 _TrackDraft(
                     id=new_uuid7(),
@@ -308,6 +328,7 @@ class TrackService(BaseService):
                     quality=min(1.0, max(0.0, _median(item[5] for item in cluster))),
                     frame_width=first[6],
                     frame_height=first[7],
+                    landmarks=representative[8],
                 )
             )
         return drafts
@@ -568,7 +589,15 @@ class TrackService(BaseService):
     async def embed_faces(
         self, episode_id: UUID, progress: Progress | None = None
     ) -> list[UUID]:
-        """Populate ``face_track.embedding`` when ArcFace is opted in."""
+        """Populate ``face_track.embedding`` from up to five quality-gated crops.
+
+        Each track is sampled at five evenly spaced timestamps (one for a
+        zero-length track). Every sample is detected again, the detection with
+        the best IoU against the track box is kept when its score clears the
+        floor and its aligned crop is sharp enough, and the accepted crops are
+        L2-normalised, averaged and normalised once more. A track without an
+        accepted sample keeps a NULL embedding.
+        """
 
         report = progress or _noop_progress
         if not settings.face_embed_backend:
@@ -579,35 +608,84 @@ class TrackService(BaseService):
         episode = await self._episode(episode_id)
         sources = await self._sources(episode.id)
         tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(episode.id)
-        source_paths = {source.id: source_file(self._datasets_dir, source) for source in sources}
+        source_paths = {
+            source.id: source_file(self._datasets_dir, source) for source in sources
+        }
         embedder = self._make_face_embedder()
         dimension = int(getattr(embedder, "dimension", 0) or 0)
         errors = embedder_dimension_errors("face", dimension)
         if errors:
             raise InvalidOperationError("; ".join(errors))
+        if not tracks:
+            return []
+        detector = self._make_detector()
+        total = max(1, len(tracks))
 
         updated: list[UUID] = []
         for index, track in enumerate(tracks):
             path = source_paths.get(track.source_id)
             if path is None:
+                logger.warning("no source media for face track %s", track.id)
                 continue
-            crop = await anyio.to_thread.run_sync(
-                partial(
-                    crop_at,
-                    path,
-                    timestamp_s=(track.start_s + track.end_s) / 2.0,
-                    cx=track.cx,
-                    cy=track.cy,
-                    w=track.w,
-                    h=track.h,
+            timestamps = _sample_timestamps(track.start_s, track.end_s)
+            crops: list[np.ndarray] = []
+            detected = 0
+            for timestamp_s in timestamps:
+                image = await anyio.to_thread.run_sync(
+                    partial(_read_frame, path, timestamp_s)
                 )
+                if image is None:
+                    continue
+                frame = Frame(
+                    image=image,
+                    timestamp_s=timestamp_s,
+                    source_id=track.source_id,
+                )
+                detections = await detector.detect([frame])
+                if not detections:
+                    continue
+                detected += 1
+                best = _best_detection(detections, track, image)
+                if best is None or best.score < settings.face_score_floor:
+                    continue
+                crop = await anyio.to_thread.run_sync(
+                    partial(_face_crop, image, best)
+                )
+                variance = await anyio.to_thread.run_sync(
+                    partial(laplacian_variance, crop)
+                )
+                if variance < settings.face_blur_min_variance:
+                    continue
+                crops.append(crop)
+
+            if not crops:
+                # Counts only: never log vectors or other biometric values.
+                logger.info(
+                    "skipping face track %s: sampled=%d detected=%d accepted=0",
+                    track.id,
+                    len(timestamps),
+                    detected,
+                )
+            else:
+                vectors = [
+                    np.asarray(vector, dtype=np.float32)
+                    for vector in await embedder.embed(crops)
+                ]
+                if any(vector.size != dimension for vector in vectors):
+                    raise InvalidOperationError(
+                        "the face embedder returned vectors that do not match "
+                        f"dimension {dimension}"
+                    )
+                mean = np.mean(
+                    [vector / _norm(vector) for vector in vectors], axis=0
+                ).astype(np.float32)
+                mean /= _norm(mean)
+                track.embedding = mean.tolist()
+                updated.append(track.id)
+            await report(
+                0.05 + 0.9 * (index + 1) / total,
+                f"embedded {track.id}" if crops else f"skipped {track.id}",
             )
-            vectors = await embedder.embed([crop])
-            if not vectors:
-                continue
-            track.embedding = vectors[0]
-            updated.append(track.id)
-            await report(0.05 + 0.9 * (index + 1) / len(tracks), f"embedded {track.id}")
 
         async with self._uow.transaction():
             await self._uow.session.flush()
@@ -792,7 +870,7 @@ class TrackService(BaseService):
 
 
 def _nearest_cluster(
-    clusters: Sequence[Sequence[tuple[float, float, float, float, float, float, int, int]]],
+    clusters: Sequence[Sequence[_NormalisedDetection]],
     cx: float,
     tolerance: float,
 ) -> int | None:
@@ -809,6 +887,107 @@ def _nearest_cluster(
 
 def _median(values: Any) -> float:
     return float(statistics.median(values))
+
+
+def _sample_timestamps(
+    start_s: float, end_s: float, count: int = FACE_SAMPLE_COUNT
+) -> list[float]:
+    """Evenly spaced timestamps across a track, clamped to >= 0.
+
+    ``np.linspace`` repeats the same value for a zero-length interval;
+    deduplicating keeps that case at exactly one sample.
+    """
+
+    return list(
+        dict.fromkeys(
+            max(0.0, float(value))
+            for value in np.linspace(float(start_s), float(end_s), count)
+        )
+    )
+
+
+def _normalise_landmarks(
+    landmarks: Sequence[tuple[float, float]] | None,
+    width: int,
+    height: int,
+) -> list[list[float]] | None:
+    """Five pixel landmarks as clamped 0..1 points, or ``None`` when unusable."""
+
+    if landmarks is None or len(landmarks) != 5 or width <= 0 or height <= 0:
+        return None
+    points: list[list[float]] = []
+    for x, y in landmarks:
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return None
+        points.append(
+            [
+                min(1.0, max(0.0, float(x) / width)),
+                min(1.0, max(0.0, float(y) / height)),
+            ]
+        )
+    return points
+
+
+def _iou(first: Sequence[float], second: Sequence[float]) -> float:
+    """Intersection over union of two ``(x, y, w, h)`` boxes."""
+
+    ax2, ay2 = first[0] + first[2], first[1] + first[3]
+    bx2, by2 = second[0] + second[2], second[1] + second[3]
+    intersection_w = max(0.0, min(ax2, bx2) - max(first[0], second[0]))
+    intersection_h = max(0.0, min(ay2, by2) - max(first[1], second[1]))
+    intersection = intersection_w * intersection_h
+    union = (
+        max(0.0, first[2]) * max(0.0, first[3])
+        + max(0.0, second[2]) * max(0.0, second[3])
+        - intersection
+    )
+    return intersection / union if union > 0.0 else 0.0
+
+
+def _best_detection(
+    detections: Sequence[FaceDetection], track: FaceTrack, image: np.ndarray
+) -> FaceDetection | None:
+    """The detection overlapping the track box most, ties by score."""
+
+    height, width = image.shape[:2]
+    if width <= 0 or height <= 0:
+        return None
+    track_box = (track.cx - track.w / 2.0, track.cy - track.h / 2.0, track.w, track.h)
+    best: FaceDetection | None = None
+    best_key = (-1.0, -1.0)
+    for detection in detections:
+        box = (
+            detection.x / width,
+            detection.y / height,
+            detection.w / width,
+            detection.h / height,
+        )
+        key = (_iou(box, track_box), detection.score)
+        if best is None or key > best_key:
+            best = detection
+            best_key = key
+    return best
+
+
+def _face_crop(
+    image: np.ndarray,
+    detection: FaceDetection,
+    size: tuple[int, int] = FACE_SIZE,
+) -> np.ndarray:
+    """Align on five landmarks, else resize the detection's own box."""
+
+    height, width = image.shape[:2]
+    if detection.landmarks is not None and len(detection.landmarks) == 5:
+        return align_face(image, detection.landmarks, size=size)
+    return _crop(
+        image,
+        cx=detection.cx / width,
+        cy=detection.cy / height,
+        w=detection.w / width,
+        h=detection.h / height,
+        size=size,
+        scale=1.0,
+    )
 
 
 def _norm(vector: np.ndarray) -> float:

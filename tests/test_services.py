@@ -9,19 +9,27 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from app.config import settings
 from app.core.exceptions import ConflictError, InvalidOperationError, NotFoundError
 from app.core.ids import new_uuid7
 from app.models.episode import Episode
+from app.models.face_track import FaceTrack
 from app.models.faceprint import Faceprint
 from app.models.person import Person
 from app.models.person_match import PersonMatch
 from app.models.seat import Seat
 from app.models.show import Show
+from app.models.source import Source
 from app.models.speaker_turn import SpeakerTurn
 from app.models.voiceprint import Voiceprint
 from app.repositories.episode import EpisodeRepository
 from app.repositories.match_event import MatchEventRepository
-from app.repositories.track import PersonMatchRepository, SpeakerTurnRepository
+from app.repositories.person import FaceprintRepository
+from app.repositories.track import (
+    FaceTrackRepository,
+    PersonMatchRepository,
+    SpeakerTurnRepository,
+)
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.episodes import EpisodeService
@@ -700,3 +708,125 @@ async def test_confirm_and_merge_serialize_per_episode(engine, monkeypatch) -> N
             if stored is not None:
                 await cleanup.delete(stored)
                 await cleanup.commit()
+
+
+async def _faceprint_fixture(
+    uow,  # type: ignore[no-untyped-def]
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    quality: float = 0.7,
+) -> tuple[Episode, Person, FaceTrack]:
+    monkeypatch.setattr(settings, "face_embed_backend", "arcface")
+    show = await ShowService(uow).create(f"Faceprint Show {new_uuid7().hex[:8]}")
+    episode = await EpisodeService(uow).create(show.id, "Faceprint Episode")
+    person = await PersonService(uow).create(show.id, "Faceprint Person")
+    source = Source(episode_id=episode.id, kind="angle", key="cam0", path="cam0.mp4")
+    turn = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0)
+    uow.session.add_all([source, turn])
+    await uow.session.flush()
+    track = await uow.repo(FaceTrackRepository).add(
+        FaceTrack(
+            episode_id=episode.id,
+            source_id=source.id,
+            start_s=0.0,
+            end_s=1.0,
+            cx=0.5,
+            cy=0.5,
+            w=0.2,
+            h=0.2,
+            cluster="cam0:c1",
+            quality=quality,
+            embedding=[1.0] + [0.0] * 511,
+        )
+    )
+    return episode, person, track
+
+
+async def test_confirming_a_match_writes_exactly_one_faceprint(
+    uow, monkeypatch  # type: ignore[no-untyped-def]
+) -> None:
+    episode, person, track = await _faceprint_fixture(uow, monkeypatch)
+    service = MatchService(uow)
+    faceprints = uow.repo(FaceprintRepository)
+
+    await service.upsert(
+        episode.id, "S0", person_id=person.id, face_track_id=track.id, confirmed=True
+    )
+    first = await faceprints.list_for_scope(person.id, "arcface", episode.id)
+    assert len(first) == 1
+    assert first[0].episode_id == episode.id
+    assert first[0].quality == pytest.approx(0.7)
+
+    await service.upsert(
+        episode.id, "S0", person_id=person.id, face_track_id=track.id, confirmed=True
+    )
+    repeated = await faceprints.list_for_scope(person.id, "arcface", episode.id)
+    assert [row.id for row in repeated] == [first[0].id]
+
+
+async def test_faceprint_dedupe_replaces_only_a_higher_quality_sample(
+    uow, monkeypatch  # type: ignore[no-untyped-def]
+) -> None:
+    episode, person, track = await _faceprint_fixture(uow, monkeypatch, quality=0.4)
+    service = MatchService(uow)
+    faceprints = uow.repo(FaceprintRepository)
+    await service.upsert(
+        episode.id, "S0", person_id=person.id, face_track_id=track.id, confirmed=True
+    )
+    [stored] = await faceprints.list_for_scope(person.id, "arcface", episode.id)
+
+    # A near-duplicate with lower quality leaves the stored row untouched.
+    track.quality = 0.3
+    track.embedding = [1.0, 0.05] + [0.0] * 510
+    await service.upsert(
+        episode.id, "S0", person_id=person.id, face_track_id=track.id, confirmed=True
+    )
+    [unchanged] = await faceprints.list_for_scope(person.id, "arcface", episode.id)
+    assert unchanged.id == stored.id
+    assert unchanged.quality == pytest.approx(0.4)
+    assert unchanged.embedding[1] == pytest.approx(0.0)
+
+    # A higher-quality near-duplicate replaces both vector and quality.
+    track.quality = 0.9
+    track.embedding = [1.0, 0.1] + [0.0] * 510
+    await service.upsert(
+        episode.id, "S0", person_id=person.id, face_track_id=track.id, confirmed=True
+    )
+    [replaced] = await faceprints.list_for_scope(person.id, "arcface", episode.id)
+    assert replaced.id == stored.id
+    assert replaced.quality == pytest.approx(0.9)
+    assert replaced.embedding[1] > 0.0
+
+    # A different face is a new sample.
+    track.quality = 0.95
+    track.embedding = [0.0, 1.0] + [0.0] * 510
+    await service.upsert(
+        episode.id, "S0", person_id=person.id, face_track_id=track.id, confirmed=True
+    )
+    assert len(await faceprints.list_for_scope(person.id, "arcface", episode.id)) == 2
+
+
+async def test_faceprint_hook_needs_confirmation_embedding_and_face_identity(
+    uow, monkeypatch  # type: ignore[no-untyped-def]
+) -> None:
+    episode, person, track = await _faceprint_fixture(uow, monkeypatch)
+    service = MatchService(uow)
+    faceprints = uow.repo(FaceprintRepository)
+
+    await service.upsert(
+        episode.id, "S0", person_id=person.id, face_track_id=track.id, confirmed=False
+    )
+    assert await faceprints.count() == 0
+
+    track.embedding = None
+    await service.upsert(
+        episode.id, "S0", person_id=person.id, face_track_id=track.id, confirmed=True
+    )
+    assert await faceprints.count() == 0
+
+    track.embedding = [1.0] + [0.0] * 511
+    monkeypatch.setattr(settings, "face_embed_backend", None)
+    await service.upsert(
+        episode.id, "S0", person_id=person.id, face_track_id=track.id, confirmed=True
+    )
+    assert await faceprints.count() == 0

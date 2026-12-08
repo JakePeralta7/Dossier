@@ -7,6 +7,7 @@ from uuid import UUID
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import REAL, CheckConstraint, Double, ForeignKey, Index, Text, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, UUIDPrimaryKeyMixin
@@ -52,6 +53,9 @@ class FaceTrack(UUIDPrimaryKeyMixin, Base):
         REAL, nullable=False, server_default=text("0")
     )
     embedding: Mapped[list[float] | None] = mapped_column(Vector(512), nullable=True)
+    # Five normalised [x, y] points from the track's best detection; NULL when
+    # the detector returned no usable landmarks.
+    landmarks: Mapped[list[list[float]] | None] = mapped_column(JSONB, nullable=True)
 
     episode: Mapped[Episode] = relationship(
         back_populates="face_tracks", lazy="raise_on_sql"

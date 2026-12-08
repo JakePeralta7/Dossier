@@ -56,6 +56,45 @@ multicam recordings Dossier was built against), so the default
 value rejected every face in the E10 smoke test. Raise it for stricter framing,
 or lower it for unusually wide boxes.
 
+## Face alignment, sampling and Faceprints
+
+`app.media.crops.align_face()` performs ArcFace's five-point similarity warp
+(OpenCV `estimateAffinePartial2D` with `LMEDS`, then `warpAffine` with linear
+interpolation and replicated borders) onto the canonical 112x112 template:
+
+```
+(38.2946, 51.6963)  right eye
+(73.5318, 51.5014)  left eye
+(56.0252, 71.7366)  nose
+(41.5493, 92.3655)  right mouth corner
+(70.7299, 92.2041)  left mouth corner
+```
+
+YuNet reports those five points; `FaceDetection.landmarks` carries them in pixel
+coordinates and `crop_at(..., landmarks=...)` aligns when exactly five finite
+points are supplied. Without usable landmarks it falls back to resizing a
+1.5x-expanded box around `(cx, cy)`.
+
+`TrackService.embed_faces()` samples at most five timestamps per track
+(`np.linspace(start_s, end_s, 5)`, clamped to >= 0; a zero-length track yields
+one timestamp). On each frame it re-detects faces, keeps the detection with the
+highest IoU against the track box (ties by score), and rejects the sample when:
+
+- its score is below `DOSSIER_FACE_SCORE_FLOOR` (default 0.8), or
+- the grayscale Laplacian variance of the aligned crop is below
+  `DOSSIER_FACE_BLUR_MIN_VARIANCE` (default 30, i.e. motion blur).
+
+Accepted 512-d vectors are L2-normalised, averaged and normalised again into
+`face_track.embedding`; a track with no accepted sample keeps a NULL embedding.
+The track quality is the median detection score of its cluster.
+
+On a confirmed match that references a face track with an embedding,
+`MatchService.upsert()` keeps one Faceprint per `(person, model, episode)`.
+A stored row with cosine similarity >= 0.90 (`FACE_PRINT_DEDUPE_COSINE`) is the
+same face: it is replaced only when the new quality is strictly higher.
+Otherwise a new sample is inserted. Faceprints are internal biometric data and
+never appear in label or Pensieve exports.
+
 ## Licenses
 
 Read each upstream model card before redistribution. YuNet and sherpa-onnx are
