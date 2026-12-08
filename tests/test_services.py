@@ -411,6 +411,128 @@ async def test_split_rejects_foreign_turns_and_moves_nothing(uow) -> None:  # ty
     assert await uow.repo(MatchEventRepository).count() == 0
 
 
+async def test_split_emptying_an_unconfirmed_cluster_deletes_its_match(uow) -> None:  # type: ignore[no-untyped-def]
+    show = await ShowService(uow).create("Empty Unconfirmed Show")
+    episode = await EpisodeService(uow).create(show.id, "Empty Unconfirmed Episode")
+    person = await PersonService(uow).create(show.id, "Solo Person")
+    turn = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0)
+    uow.session.add(turn)
+    await uow.session.flush()
+    uow.session.add(
+        PersonMatch(
+            episode_id=episode.id,
+            cluster="S0",
+            person_id=person.id,
+            confirmed=False,
+        )
+    )
+    await uow.session.flush()
+    service = MatchService(uow)
+    episode_id = episode.id
+    turn_id = turn.id
+
+    result = await service.split_cluster(episode_id, "S0", [turn_id])
+
+    assert result.cluster == "S0:s1"
+    assert result.moved == 1
+    assert await uow.repo(PersonMatchRepository).for_cluster(episode_id, "S0") is None
+    overview = await service.overview(episode_id)
+    assert {row.cluster for row in overview} == {"S0:s1"}
+    event = (await uow.repo(MatchEventRepository).list_for_episode(episode_id))[0]
+    assert event.payload["source_match"] == "deleted"
+
+
+async def test_split_emptying_a_confirmed_cluster_is_refused(uow) -> None:  # type: ignore[no-untyped-def]
+    show = await ShowService(uow).create("Empty Confirmed Show")
+    episode = await EpisodeService(uow).create(show.id, "Empty Confirmed Episode")
+    person = await PersonService(uow).create(show.id, "Cleared Person")
+    turn = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0)
+    async with uow.transaction():
+        uow.session.add(turn)
+        await uow.session.flush()
+        uow.session.add(
+            PersonMatch(
+                episode_id=episode.id,
+                cluster="S0",
+                person_id=person.id,
+                confirmed=True,
+                method="human",
+                score=1.0,
+                margin=1.0,
+            )
+        )
+        await uow.session.flush()
+    service = MatchService(uow)
+    episode_id = episode.id
+    person_id = person.id
+    turn_id = turn.id
+
+    with pytest.raises(InvalidOperationError, match="merge"):
+        await service.split_cluster(episode_id, "S0", [turn_id])
+
+    clusters = {
+        row.id: row.cluster
+        for row in await uow.repo(SpeakerTurnRepository).list_for_episode(
+            episode_id
+        )
+    }
+    assert clusters == {turn_id: "S0"}
+    match = await uow.repo(PersonMatchRepository).for_cluster(episode_id, "S0")
+    assert match is not None
+    assert match.confirmed is True
+    assert match.person_id == person_id
+    assert await uow.repo(PersonMatchRepository).for_cluster(
+        episode_id, "S0:s1"
+    ) is None
+    assert await uow.repo(MatchEventRepository).count() == 0
+
+
+async def test_split_into_an_existing_cluster_is_refused(uow) -> None:  # type: ignore[no-untyped-def]
+    show = await ShowService(uow).create("Split Collision Show")
+    episode = await EpisodeService(uow).create(show.id, "Split Collision Episode")
+    person = await PersonService(uow).create(show.id, "Collision Person")
+    first = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0)
+    second = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=1.0, end_s=2.0)
+    third = SpeakerTurn(episode_id=episode.id, cluster="S1", start_s=2.0, end_s=3.0)
+    async with uow.transaction():
+        uow.session.add_all([first, second, third])
+        await uow.session.flush()
+        uow.session.add(
+            PersonMatch(
+                episode_id=episode.id,
+                cluster="S1",
+                person_id=person.id,
+                confirmed=True,
+                method="human",
+                score=1.0,
+                margin=1.0,
+            )
+        )
+        await uow.session.flush()
+    service = MatchService(uow)
+    episode_id = episode.id
+    person_id = person.id
+    first_id = first.id
+
+    with pytest.raises(InvalidOperationError, match="already exists"):
+        await service.split_cluster(
+            episode_id, "S0", [first_id], new_cluster="S1"
+        )
+
+    clusters = {
+        row.id: row.cluster
+        for row in await uow.repo(SpeakerTurnRepository).list_for_episode(
+            episode_id
+        )
+    }
+    assert clusters[first_id] == "S0"
+    match = await uow.repo(PersonMatchRepository).for_cluster(episode_id, "S1")
+    assert match is not None
+    assert match.confirmed is True
+    assert match.person_id == person_id
+    assert await uow.repo(MatchEventRepository).count() == 0
+
+
 async def test_merge_and_split_of_a_vanished_cluster_conflict(uow) -> None:  # type: ignore[no-untyped-def]
     show = await ShowService(uow).create("Vanished Show")
     episode = await EpisodeService(uow).create(show.id, "Vanished Episode")

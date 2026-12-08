@@ -499,28 +499,49 @@ class MatchService(BaseService):
                     raise InvalidOperationError(
                         "choose a different cluster name"
                     )
+                elif target in known:
+                    # Never reuse a cluster that already has turns or a match:
+                    # resetting its match would discard a human identification.
+                    raise InvalidOperationError(
+                        f"cluster {target!r} already exists in this episode"
+                    )
 
                 source_match = next(
                     (match for match in matches if match.cluster == source), None
                 )
-                target_match = next(
-                    (match for match in matches if match.cluster == target), None
-                )
                 before = {
                     "source": _match_snapshot(source_match),
-                    "target": _match_snapshot(target_match),
+                    "target": None,
                 }
+                selected_ids = {turn.id for turn in selected}
+                emptied = not any(
+                    turn.cluster == source and turn.id not in selected_ids
+                    for turn in turns
+                )
+                if (
+                    emptied
+                    and source_match is not None
+                    and source_match.confirmed
+                ):
+                    raise InvalidOperationError(
+                        f"cluster {source!r} is confirmed and would be emptied; "
+                        "merge it into another cluster instead"
+                    )
+
                 for turn in selected:
                     turn.cluster = target
-                if target_match is None:
-                    target_match = await matches_repo.add(
-                        PersonMatch(episode_id=episode_id, cluster=target)
-                    )
-                target_match.person_id = None
-                target_match.face_track_id = None
-                target_match.confirmed = False
+                target_match = await matches_repo.add(
+                    PersonMatch(episode_id=episode_id, cluster=target)
+                )
                 await self._uow.session.flush()
                 await self._uow.session.refresh(target_match)
+                source_outcome = None
+                if source_match is not None:
+                    if emptied:
+                        await matches_repo.delete(source_match)
+                        source_outcome = "deleted"
+                    else:
+                        source_outcome = "kept"
                 await self._record_event(
                     episode_id=episode_id,
                     cluster=target,
@@ -531,6 +552,7 @@ class MatchService(BaseService):
                             str(turn.id) for turn in selected
                         ],
                         "moved": len(selected),
+                        "source_match": source_outcome,
                         "before": before,
                         "after": _match_snapshot(target_match),
                     },

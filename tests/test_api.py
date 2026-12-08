@@ -189,6 +189,13 @@ async def test_split_route(client: AsyncClient, uow: UnitOfWork) -> None:
     assert named.status_code == 200
     assert named.json() == {"cluster": "S0:manual", "moved": 1}
 
+    collision = await client.post(
+        f"/api/episodes/{episode_id}/matches/S0/split",
+        json={"turn_ids": [str(third_id)], "new_cluster": "S0:manual"},
+    )
+    assert collision.status_code == 422
+    assert collision.json()["code"] == "InvalidOperationError"
+
     foreign = await client.post(
         f"/api/episodes/{episode_id}/matches/S0/split",
         json={"turn_ids": [str(first_id)]},
