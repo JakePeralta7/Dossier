@@ -63,6 +63,7 @@ class MatchOverview:
     confirmed: bool
     turn_count: int
     duration_s: float
+    voiceprint: bool
 
 
 class MatchService(BaseService):
@@ -116,6 +117,14 @@ class MatchService(BaseService):
                 person_ids
             )
         }
+        # A voiceprint is show-scoped evidence: any episode of the person
+        # counts, not only the episode being reviewed.
+        voiceprint_person_ids = {
+            voiceprint.person_id
+            for voiceprint in await self._uow.repo(
+                VoiceprintRepository
+            ).list_for_persons(person_ids)
+        }
 
         rows: list[MatchOverview] = []
         for cluster in sorted(set(stats) | set(matches)):
@@ -138,9 +147,33 @@ class MatchService(BaseService):
                     confirmed=bool(match.confirmed) if match is not None else False,
                     turn_count=count,
                     duration_s=duration,
+                    voiceprint=pid is not None and pid in voiceprint_person_ids,
                 )
             )
         return rows
+
+    async def unresolved(self, episode_id: UUID) -> list[str]:
+        """Clusters that are not cleared for export, with the missing evidence.
+
+        One entry per cluster, ordered like :meth:`overview` so the 409 message
+        is stable between calls.
+        """
+
+        return [
+            f"{row.cluster} ({', '.join(missing)})"
+            for row in await self.overview(episode_id)
+            if (missing := _missing_evidence(row))
+        ]
+
+    async def require_cleared(self, episode_id: UUID) -> None:
+        """Refuse export until every cluster has a complete, confirmed match."""
+
+        blocked = await self.unresolved(episode_id)
+        if blocked:
+            raise ConflictError(
+                "the episode is not ready to export; resolve every cluster "
+                "first: " + "; ".join(blocked)
+            )
 
     # ------------------------------------------------------------------ writes
 
@@ -433,6 +466,23 @@ class MatchService(BaseService):
                 "run embed_voices first"
             )
         return [entry for entry in payload if isinstance(entry, dict)]
+
+
+def _missing_evidence(row: MatchOverview) -> list[str]:
+    """Why one cluster is not cleared for export, in a stable order."""
+
+    missing: list[str] = []
+    if row.match_id is None:
+        missing.append("no match")
+    elif not row.confirmed:
+        missing.append("unconfirmed")
+    if row.person_id is None:
+        missing.append("no person")
+    if row.face_track_id is None:
+        missing.append("no face track")
+    if not row.voiceprint:
+        missing.append("no voiceprint")
+    return missing
 
 
 def _normalised_vector(raw: Any, cluster: str) -> list[float]:

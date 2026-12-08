@@ -27,11 +27,16 @@ from app.annotate.labels import (
 from app.annotate.rttm import RttmParseError, RttmTurn, format_rttm, parse_rttm
 from app.api.deps import get_job_queue, get_uow
 from app.config import settings
-from app.core.exceptions import InvalidOperationError, NotFoundError
+from app.core.exceptions import (
+    ConflictError,
+    InvalidOperationError,
+    NotFoundError,
+)
 from app.core.ids import new_uuid7
 from app.main import app
 from app.models.episode import Episode
 from app.models.face_track import FaceTrack
+from app.models.job import Job
 from app.models.person import Person
 from app.models.person_match import PersonMatch
 from app.models.source import Source
@@ -367,9 +372,68 @@ async def test_overview_merges_turns_and_matches(uow: UnitOfWork, tmp_path: Path
     assert rows["S0"].duration_s == pytest.approx(2.0)
     assert rows["S0"].person_name == "Dana"
     assert rows["S0"].confirmed is True
+    assert rows["S0"].voiceprint is False
     assert rows["S1"].turn_count == 1
     assert rows["S1"].person_id is None
     assert rows["ghost"].turn_count == 0
+
+
+async def test_overview_voiceprint_is_show_scoped(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    """A sample from any episode counts; a person without one stays false."""
+
+    show, episode, _, _, _ = await _setup(uow, tmp_path)
+    await _turn(uow, episode.id, "S0", 0.0, 1.0)
+    await _turn(uow, episode.id, "S1", 1.0, 2.0)
+    dana = await _person(uow, show.id, "Dana")
+    noa = await _person(uow, show.id, "Noa")
+    other_episode = await uow.repository(Episode).add(
+        Episode(show_id=show.id, title="Other")
+    )
+    await uow.repo(VoiceprintRepository).add(
+        Voiceprint(
+            person_id=dana.id,
+            model=MODEL,
+            embedding=[1.0] + [0.0] * 191,
+            quality=0.9,
+            episode_id=other_episode.id,
+        )
+    )
+    service = MatchService(uow, datasets_dir=tmp_path / "datasets")
+    await service.upsert(episode.id, "S0", person_id=dana.id, confirmed=False)
+    await service.upsert(episode.id, "S1", person_id=noa.id, confirmed=False)
+
+    rows = {row.cluster: row for row in await service.overview(episode.id)}
+    assert rows["S0"].voiceprint is True
+    assert rows["S1"].voiceprint is False
+
+
+async def test_require_cleared_names_every_unresolved_cluster(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    show, episode, _, datasets, _ = await _setup(uow, tmp_path)
+    await _turn(uow, episode.id, "mic:moran", 0.0, 1.0)
+    await _turn(uow, episode.id, "mic:noa", 1.0, 2.0)
+    dana = await _person(uow, show.id, "Dana")
+    service = MatchService(uow, datasets_dir=datasets)
+    await service.upsert(episode.id, "mic:noa", person_id=dana.id, confirmed=True)
+
+    assert await service.unresolved(episode.id) == [
+        "mic:moran (no match, no person, no face track, no voiceprint)",
+        "mic:noa (no face track, no voiceprint)",
+    ]
+    with pytest.raises(ConflictError) as raised:
+        await service.require_cleared(episode.id)
+    message = str(raised.value)
+    for fragment in (
+        "mic:moran",
+        "mic:noa",
+        "no person",
+        "no face track",
+        "no voiceprint",
+    ):
+        assert fragment in message
 
 
 # --------------------------------------------------------------------------- export
@@ -621,16 +685,23 @@ async def test_match_api_status_codes_and_export_enqueue(
     monkeypatch.setattr(settings, "datasets_dir", datasets)
     await _turn(uow, episode.id, "mic:mic0", 0.0, 1.0)
     dana = await _person(uow, show.id, "Dana")
+    track = await _track(uow, episode.id, sources[0].id)
     _write_voiceprints(root, [_voiceprint_entry("mic:mic0")])
 
     listed = await http.get(f"/api/episodes/{episode.id}/matches")
     assert listed.status_code == 200
     assert listed.json()[0]["cluster"] == "mic:mic0"
     assert listed.json()[0]["confirmed"] is False
+    assert listed.json()[0]["voiceprint"] is False
 
     confirmed = await http.post(
         f"/api/episodes/{episode.id}/match",
-        json={"cluster": "mic:mic0", "person_id": str(dana.id), "confirmed": True},
+        json={
+            "cluster": "mic:mic0",
+            "person_id": str(dana.id),
+            "face_track_id": str(track.id),
+            "confirmed": True,
+        },
     )
     assert confirmed.status_code == 200
     assert confirmed.json()["person_id"] == str(dana.id)
@@ -682,6 +753,67 @@ async def test_match_api_status_codes_and_export_enqueue(
         "/api/episodes/01a251e0-0000-7000-8000-000000000000/export"
     )
     assert missing_export.status_code == 404
+
+
+async def test_export_route_is_gated_on_clearance(
+    client: tuple[AsyncClient, FakeJobQueue],
+    uow: UnitOfWork,
+    tmp_path: Path,
+) -> None:
+    http, queue = client
+    show, episode, sources, _, _ = await _setup(uow, tmp_path)
+    await _turn(uow, episode.id, "mic:moran", 0.0, 1.0)
+    dana = await _person(uow, show.id, "Dana")
+    track = await _track(uow, episode.id, sources[0].id)
+
+    blocked = await http.post(f"/api/episodes/{episode.id}/export")
+    assert blocked.status_code == 409
+    assert blocked.json()["code"] == "ConflictError"
+    assert "mic:moran" in blocked.json()["detail"]
+    assert queue.enqueued == []
+    # The guard runs before the durable job row is created.
+    assert await uow.session.scalar(select(func.count()).select_from(Job)) == 0
+
+    service = MatchService(uow, datasets_dir=tmp_path / "datasets")
+    await service.upsert(
+        episode.id,
+        "mic:moran",
+        person_id=dana.id,
+        face_track_id=track.id,
+        confirmed=True,
+    )
+    missing_voiceprint = await http.post(f"/api/episodes/{episode.id}/export")
+    assert missing_voiceprint.status_code == 409
+    assert "no voiceprint" in missing_voiceprint.json()["detail"]
+
+    await uow.repo(VoiceprintRepository).add(
+        Voiceprint(
+            person_id=dana.id,
+            model=MODEL,
+            embedding=[1.0] + [0.0] * 191,
+            quality=0.9,
+            episode_id=episode.id,
+        )
+    )
+    exported = await http.post(f"/api/episodes/{episode.id}/export")
+    assert exported.status_code == 202
+    assert exported.json()["kind"] == "export_labels"
+    assert queue.enqueued[-1]["kind"] == "export_labels"
+
+
+async def test_export_route_allows_an_episode_without_clusters(
+    client: tuple[AsyncClient, FakeJobQueue],
+    uow: UnitOfWork,
+    tmp_path: Path,
+) -> None:
+    """Zero turns means nothing is unresolved; the task exports empty files."""
+
+    http, queue = client
+    _, episode, _, _, _ = await _setup(uow, tmp_path)
+    exported = await http.post(f"/api/episodes/{episode.id}/export")
+    assert exported.status_code == 202
+    assert exported.json()["kind"] == "export_labels"
+    assert queue.enqueued[0]["kind"] == "export_labels"
 
 
 def test_export_task_is_registered_on_cpu() -> None:

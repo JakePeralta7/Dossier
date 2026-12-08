@@ -21,6 +21,7 @@ class MatchOverviewOut(APIModel):
     confirmed: bool
     turn_count: int
     duration_s: float
+    voiceprint: bool
 
 
 class MatchUpsert(APIModel):

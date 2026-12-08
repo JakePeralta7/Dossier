@@ -38,11 +38,15 @@ async def export_episode(
 ) -> JobOut:
     """Export confirmed labels to ``<episode>/labels/`` via the queue.
 
-    Repeating the request returns the existing queued/running/succeeded job;
-    a failed or cancelled export is reset so it can run again.
+    Every cluster must be cleared first: a confirmed match with a person, an
+    episode face track and a voiceprint. Otherwise the request is a 409 that
+    names what is missing. Repeating the request returns the existing
+    queued/running/succeeded job; a failed or cancelled export is reset so it
+    can run again.
     """
 
     await service.require_episode(episode_id)
+    await service.require_cleared(episode_id)
     params = {"episode_id": str(episode_id)}
     job = await jobs.create(
         "export_labels", episode_id=episode_id, params=params, rerun_succeeded=True

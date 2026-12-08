@@ -123,6 +123,20 @@ class VoiceprintRepository(BaseRepository[Voiceprint]):
         )
         return list((await self._session.scalars(stmt)).all())
 
+    async def list_for_persons(
+        self, person_ids: Collection[UUID]
+    ) -> list[Voiceprint]:
+        """Every voiceprint of a set of people, across all their episodes."""
+
+        if not person_ids:
+            return []
+        stmt = (
+            self._select()
+            .where(Voiceprint.person_id.in_(list(person_ids)))
+            .order_by(*self._order_by())
+        )
+        return list((await self._session.scalars(stmt)).all())
+
     async def list_for_episode(
         self, person_id: UUID, episode_id: UUID
     ) -> list[Voiceprint]:
