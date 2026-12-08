@@ -21,6 +21,7 @@ from app.detect.registry import DIARIZERS, FACE_DETECTORS
 from app.embed.registry import VOICE_EMBEDDERS
 from app.main import app, lifespan
 from app.models.face_track import FaceTrack
+from app.models.source import Source
 from app.models.speaker_turn import SpeakerTurn
 from app.models.voiceprint import Voiceprint
 from app.queue.registry import TASK_REGISTRY
@@ -66,6 +67,58 @@ def _detection(
         w=box_w,
         h=box_h,
         score=score,
+    )
+
+
+def _sampled_frame(
+    index: int,
+    *,
+    every_s: float = 0.2,
+    width: int = 160,
+    height: int = 120,
+) -> Frame:
+    """A synthetic frame at ``index * every_s`` seconds."""
+
+    return Frame(
+        image=np.zeros((height, width, 3), dtype=np.uint8),
+        timestamp_s=round(index * every_s, 6),
+        index=index,
+    )
+
+
+def _face(
+    frame: Frame,
+    *,
+    cx: float,
+    cy: float = 0.4,
+    w: float = 0.2,
+    h: float = 0.2,
+    score: float = 0.9,
+    landmarks: tuple[tuple[float, float], ...] | None = None,
+) -> FaceDetection:
+    """A face box given in normalised coordinates."""
+
+    height, width = np.asarray(frame.image).shape[:2]
+    return FaceDetection(
+        frame=frame,
+        x=(cx - w / 2.0) * width,
+        y=(cy - h / 2.0) * height,
+        w=w * width,
+        h=h * height,
+        score=score,
+        landmarks=landmarks,
+    )
+
+
+def _angle_source() -> Source:
+    """An unsaved angle source; ``_cluster_source`` only reads its id and key."""
+
+    return Source(
+        id=new_uuid7(),
+        episode_id=new_uuid7(),
+        kind="angle",
+        key="angle0",
+        path="angle0.mp4",
     )
 
 
@@ -307,7 +360,7 @@ async def test_cluster_source_keeps_normalised_landmarks_of_best_detection(
         ),
     ]
 
-    drafts = service._cluster_source(source, frames, detections)
+    drafts = service._cluster_source(source, frames, detections, every_s=1.0)
 
     assert len(drafts) == 1
     # The higher-score detection wins; pixel points are divided by the frame
@@ -324,6 +377,188 @@ async def test_cluster_source_keeps_normalised_landmarks_of_best_detection(
             ]
         ),
     )
+
+
+async def test_cluster_source_keeps_co_visible_faces_separate(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    service = TrackService(uow, datasets_dir=tmp_path)
+    source = _angle_source()
+    every_s = 0.2
+    frames = [_sampled_frame(index, every_s=every_s) for index in range(4)]
+    # Two faces at almost the same cx in every frame: the same-frame
+    # cannot-link must keep them in separate tracklets.
+    detections = [
+        _face(frame, cx=cx, score=score)
+        for frame in frames
+        for cx, score in ((0.48, 0.9), (0.52, 0.85))
+    ]
+
+    drafts = service._cluster_source(source, frames, detections, every_s=every_s)
+
+    assert len(drafts) == 2
+    assert [draft.cluster for draft in drafts] == [
+        f"{source.key}:c1",
+        f"{source.key}:c2",
+    ]
+    assert drafts[0].cx == pytest.approx(0.48)
+    assert drafts[1].cx == pytest.approx(0.52)
+
+
+async def test_cluster_source_follows_one_moving_face(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    service = TrackService(uow, datasets_dir=tmp_path)
+    source = _angle_source()
+    every_s = 0.2
+    frames = [_sampled_frame(index, every_s=every_s) for index in range(6)]
+    detections = [
+        _face(frame, cx=0.2 + 0.06 * index) for index, frame in enumerate(frames)
+    ]
+
+    drafts = service._cluster_source(source, frames, detections, every_s=every_s)
+
+    assert len(drafts) == 1
+    assert drafts[0].start_s == pytest.approx(0.0)
+    assert drafts[0].end_s == pytest.approx(1.0)
+    assert drafts[0].cx == pytest.approx(0.35)
+
+
+async def test_cluster_source_keeps_a_face_seen_in_two_frames(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    service = TrackService(uow, datasets_dir=tmp_path)
+    source = _angle_source()
+    frames = [_sampled_frame(0), _sampled_frame(1)]
+    detections = [_face(frame, cx=0.5) for frame in frames]
+
+    drafts = service._cluster_source(source, frames, detections, every_s=0.2)
+
+    assert len(drafts) == 1
+    assert drafts[0].start_s == pytest.approx(0.0)
+    assert drafts[0].end_s == pytest.approx(0.2)
+
+
+async def test_cluster_source_keeps_simultaneous_tracklets_apart(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    service = TrackService(uow, datasets_dir=tmp_path)
+    source = _angle_source()
+    frames = [_sampled_frame(0), _sampled_frame(1)]
+    # Two detections per frame at the same position: two tracklets whose
+    # intervals overlap, so agglomeration must not merge them.
+    detections = [_face(frame, cx=0.5) for frame in frames for _ in range(2)]
+
+    drafts = service._cluster_source(source, frames, detections, every_s=0.2)
+
+    assert len(drafts) == 2
+    assert [draft.cx for draft in drafts] == pytest.approx([0.5, 0.5])
+
+
+async def test_cluster_source_merges_same_face_across_a_gap(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    service = TrackService(uow, datasets_dir=tmp_path)
+    source = _angle_source()
+    # The 0.6 s gap exceeds 2 x 0.2 s, so these are two tracklets; they never
+    # overlap in time, so agglomeration joins them back into one track.
+    frames = [_sampled_frame(0), _sampled_frame(3)]
+    detections = [_face(frame, cx=0.5) for frame in frames]
+
+    drafts = service._cluster_source(source, frames, detections, every_s=0.2)
+
+    assert len(drafts) == 1
+    assert drafts[0].start_s == pytest.approx(0.0)
+    assert drafts[0].end_s == pytest.approx(0.6)
+
+
+async def test_cluster_source_track_fields_use_documented_statistics(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    service = TrackService(uow, datasets_dir=tmp_path)
+    source = _angle_source()
+    frames = [
+        _sampled_frame(0, width=160, height=120),
+        _sampled_frame(1, width=200, height=150),
+        _sampled_frame(2, width=180, height=140),
+    ]
+    detections = [
+        _face(
+            frames[0],
+            cx=0.50,
+            cy=0.40,
+            w=0.20,
+            h=0.20,
+            score=0.80,
+            landmarks=((80.0, 60.0),) * 5,
+        ),
+        _face(
+            frames[1],
+            cx=0.51,
+            cy=0.42,
+            w=0.22,
+            h=0.24,
+            score=0.95,
+            landmarks=((100.0, 30.0),) * 5,
+        ),
+        _face(
+            frames[2],
+            cx=0.52,
+            cy=0.41,
+            w=0.24,
+            h=0.22,
+            score=0.90,
+            landmarks=((90.0, 70.0),) * 5,
+        ),
+    ]
+
+    drafts = service._cluster_source(source, frames, detections, every_s=0.2)
+
+    assert len(drafts) == 1
+    draft = drafts[0]
+    # Box fields are medians over every member detection.
+    assert draft.cx == pytest.approx(0.51)
+    assert draft.cy == pytest.approx(0.41)
+    assert draft.w == pytest.approx(0.22)
+    assert draft.h == pytest.approx(0.22)
+    # Quality is the maximum score; landmarks and frame size come from the
+    # highest-score detection (frame 1 here).
+    assert draft.quality == pytest.approx(0.95)
+    assert draft.landmarks == [[0.5, 0.2]] * 5
+    assert (draft.frame_width, draft.frame_height) == (200, 150)
+
+
+async def test_cluster_source_keeps_a_single_detection_source(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    service = TrackService(uow, datasets_dir=tmp_path)
+    source = _angle_source()
+    frames = [_sampled_frame(0)]
+
+    drafts = service._cluster_source(
+        source, frames, [_face(frames[0], cx=0.5)], every_s=0.2
+    )
+
+    assert len(drafts) == 1
+    assert drafts[0].cx == pytest.approx(0.5)
+
+
+async def test_cluster_source_drops_a_lone_detection_among_many(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    service = TrackService(uow, datasets_dir=tmp_path)
+    source = _angle_source()
+    frames = [_sampled_frame(index) for index in range(3)]
+    detections = [
+        _face(frames[0], cx=0.5),
+        _face(frames[1], cx=0.5),
+        _face(frames[0], cx=0.8),
+    ]
+
+    drafts = service._cluster_source(source, frames, detections, every_s=0.2)
+
+    assert len(drafts) == 1
+    assert drafts[0].cx == pytest.approx(0.5)
 
 
 @pytest.mark.parametrize(

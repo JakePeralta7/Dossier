@@ -86,7 +86,7 @@ highest IoU against the track box (ties by score), and rejects the sample when:
 
 Accepted 512-d vectors are L2-normalised, averaged and normalised again into
 `face_track.embedding`; a track with no accepted sample keeps a NULL embedding.
-The track quality is the median detection score of its cluster.
+The track quality is the maximum detection score of its cluster.
 
 On a confirmed match that references a face track with an embedding,
 `MatchService.upsert()` keeps one Faceprint per `(person, model, episode)`.
@@ -94,6 +94,42 @@ A stored row with cosine similarity >= 0.90 (`FACE_PRINT_DEDUPE_COSINE`) is the
 same face: it is replaced only when the new quality is strictly higher.
 Otherwise a new sample is inserted. Faceprints are internal biometric data and
 never appear in label or Pensieve exports.
+
+## Face track clustering
+
+`TrackService.detect_faces()` turns each angle's detections into tracks in two
+stages (`app/services/tracks.py`).
+
+**Tracklets.** Detections are visited in timestamp order and, within a frame,
+left to right by centre then by descending score. A detection joins an open
+tracklet only when the tracklet's last detection is from an earlier frame, the
+gap is at most `TRACKLET_MAX_GAP_FACTOR = 2.0` sampling intervals, and the
+association cost is at most `TRACKLET_MAX_COST = 0.6`. The cost over
+frame-normalised boxes is
+`TRACKLET_IOU_WEIGHT * (1 - IoU) + TRACKLET_CENTER_WEIGHT * min(1, centre_distance / TRACKLET_CENTER_SCALE)`
+with weights `0.5`/`0.5` and `TRACKLET_CENTER_SCALE = 0.5`. The cheapest match
+wins; ties prefer the earliest tracklet start, then creation order. Unmatched
+detections open new tracklets, and each tracklet accepts at most one detection
+per frame, so two faces visible together can never share a tracklet.
+
+**Constrained agglomeration.** Each tracklet has an interval
+`[min timestamp, max timestamp]` and a median `(cx, cy, w, h)` feature. Two
+tracklets may merge only when they do not overlap in time: overlap is
+`a.start < b.end and b.start < a.end`, so touching endpoints are allowed.
+Tracklet distance is the Euclidean distance over the four medians and cluster
+distance is average linkage (the mean pairwise tracklet distance). The closest
+pair merges repeatedly while it is below
+`AGGLOMERATION_MAX_DISTANCE = 0.20`; ties prefer the earliest start then a
+stable tuple of member creation indexes. Overlapping tracklets are a hard
+cannot-link even when they are close.
+
+A cluster survives when it holds at least two detections, or one detection
+when that is the only detection for the source; there is no fraction-of-frames
+support rule. Track start/end are the first/last member timestamps, `cx/cy/w/h`
+are medians over all members, quality is the maximum detection score clamped
+to `[0, 1]`, and landmarks plus frame size come from the highest-score
+detection (ties by earliest timestamp). Names remain `{source.key}:c{n}`,
+numbered by ascending median `cx`.
 
 ## Licenses
 

@@ -14,7 +14,7 @@ import logging
 import math
 import statistics
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -81,17 +81,68 @@ logger = logging.getLogger("dossier.tracks")
 
 Progress = Callable[[float, str], Awaitable[None]]
 
-CLUSTER_CX_TOLERANCE = 0.035
-CLUSTER_MIN_SUPPORT = 0.25
+# Tracklet association. A detection joins an open tracklet only when the gap
+# since its last detection is at most this many sampling intervals.
+TRACKLET_MAX_GAP_FACTOR = 2.0
+# Association cost weights: overlap (IoU) and normalised centre distance.
+TRACKLET_IOU_WEIGHT = 0.5
+TRACKLET_CENTER_WEIGHT = 0.5
+# Centre distance at which the centre term saturates at 1.0.
+TRACKLET_CENTER_SCALE = 0.5
+# A detection joins a tracklet only when its association cost is at most this.
+TRACKLET_MAX_COST = 0.6
+# Average-linkage distance below which two non-overlapping tracklets merge.
+AGGLOMERATION_MAX_DISTANCE = 0.20
+
 VOICE_UTTERANCE_S = 8.0
 VOICE_MAX_UTTERANCES = 12
 FACE_SAMPLE_COUNT = 5
 
-# One accepted detection after normalisation: timestamp, cx, cy, w, h, score,
-# frame width, frame height and the normalised five-point landmarks.
-_NormalisedDetection = tuple[
-    float, float, float, float, float, float, int, int, list[list[float]] | None
-]
+
+@dataclass(frozen=True, slots=True)
+class _NormalisedDetection:
+    """One accepted detection in normalised frame coordinates."""
+
+    ts: float
+    cx: float
+    cy: float
+    w: float
+    h: float
+    score: float
+    frame_width: int
+    frame_height: int
+    landmarks: list[list[float]] | None
+
+    @property
+    def box(self) -> tuple[float, float, float, float]:
+        """The box as ``(x, y, w, h)`` for IoU."""
+
+        return (self.cx - self.w / 2.0, self.cy - self.h / 2.0, self.w, self.h)
+
+
+@dataclass(slots=True)
+class _Tracklet:
+    """A temporally ordered run of detections that may be one face."""
+
+    index: int
+    detections: list[_NormalisedDetection]
+
+    @property
+    def start_s(self) -> float:
+        return self.detections[0].ts
+
+    @property
+    def end_s(self) -> float:
+        return self.detections[-1].ts
+
+    @property
+    def last(self) -> _NormalisedDetection:
+        return self.detections[-1]
+
+    def feature(self) -> tuple[float, float, float, float]:
+        """Median ``(cx, cy, w, h)`` over the tracklet's detections."""
+
+        return _feature(self.detections)
 
 
 def _face_sampling(duration_s: float | None) -> tuple[float, int]:
@@ -215,7 +266,9 @@ class TrackService(BaseService):
                 logger.warning("no frames sampled from %s", source.path)
                 continue
             detections = await detector.detect(frames)
-            drafts.extend(self._cluster_source(source, frames, detections))
+            drafts.extend(
+                self._cluster_source(source, frames, detections, every_s=every_s)
+            )
             await report(
                 0.05 + 0.7 * (index + 1) / len(targets),
                 f"detected {source.key}",
@@ -251,84 +304,59 @@ class TrackService(BaseService):
         return rows
 
     def _cluster_source(
-        self, source: Source, frames: Sequence[Frame], detections: Sequence[FaceDetection]
+        self,
+        source: Source,
+        frames: Sequence[Frame],
+        detections: Sequence[FaceDetection],
+        *,
+        every_s: float,
     ) -> list[_TrackDraft]:
-        by_frame: dict[tuple[int, float], list[FaceDetection]] = defaultdict(list)
-        for detection in detections:
-            key = (detection.frame.index, round(detection.frame.timestamp_s, 6))
-            by_frame[key].append(detection)
+        """Turn one angle's detections into face tracks.
 
-        normalised: list[_NormalisedDetection] = []
-        for frame in frames:
-            image = np.asarray(frame.image)
-            if image.ndim < 2:
-                continue
-            height, width = int(image.shape[0]), int(image.shape[1])
-            raw = by_frame.get((frame.index, round(frame.timestamp_s, 6)), [])
-            kept = filter_detections(
-                raw,
-                frame_width=width,
-                frame_height=height,
-                score_floor=settings.face_score_floor,
-                min_width_ratio=settings.face_min_width,
-                max_cy_ratio=settings.face_max_cy,
-                min_aspect=settings.face_min_aspect,
-                max_aspect=settings.face_max_aspect,
+        Tracklets follow a face frame to frame; agglomeration then joins
+        tracklets that never co-existed in time. Same-frame detections can
+        never share a tracklet, and overlapping tracklets never merge.
+        """
+
+        normalised = _normalise_detections(frames, detections)
+        tracklets = _associate_tracklets(normalised, every_s)
+        clusters = _agglomerate(tracklets)
+
+        accepted: list[list[_Tracklet]] = []
+        for cluster in clusters:
+            count = sum(len(tracklet.detections) for tracklet in cluster)
+            # A single detection is a track only when it is the whole source;
+            # otherwise it is a spurious one-frame face.
+            if count >= 2 or (count == 1 and len(normalised) == 1):
+                accepted.append(cluster)
+        accepted.sort(
+            key=lambda cluster: (
+                _median(d.cx for tracklet in cluster for d in tracklet.detections),
+                min(d.ts for tracklet in cluster for d in tracklet.detections),
             )
-            for detection in kept:
-                normalised.append(
-                    (
-                        frame.timestamp_s,
-                        detection.cx / width,
-                        detection.cy / height,
-                        detection.w / width,
-                        detection.h / height,
-                        detection.score,
-                        width,
-                        height,
-                        _normalise_landmarks(detection.landmarks, width, height),
-                    )
-                )
-
-        clusters: list[list[_NormalisedDetection]] = []
-        for item in sorted(normalised, key=lambda entry: entry[0]):
-            cx = item[1]
-            best = _nearest_cluster(clusters, cx, CLUSTER_CX_TOLERANCE)
-            if best is None:
-                clusters.append([item])
-            else:
-                clusters[best].append(item)
-
-        total_frames = max(1, len(frames))
-        accepted = [
-            cluster
-            for cluster in clusters
-            if len({round(item[0], 6) for item in cluster}) / total_frames
-            >= CLUSTER_MIN_SUPPORT
-        ]
-        accepted.sort(key=lambda cluster: statistics.median(item[1] for item in cluster))
+        )
 
         drafts: list[_TrackDraft] = []
         for number, cluster in enumerate(accepted, start=1):
-            first = cluster[0]
-            # Score picks the representative detection; on a tie the earliest
-            # timestamp wins, so the landmark choice is deterministic.
-            representative = max(cluster, key=lambda item: (item[5], -item[0]))
+            members = [d for tracklet in cluster for d in tracklet.detections]
+            # Score picks the representative; ties go to the earliest frame so
+            # landmarks and frame size are deterministic.
+            representative = max(members, key=lambda d: (d.score, -d.ts))
             drafts.append(
                 _TrackDraft(
                     id=new_uuid7(),
                     source=source,
                     cluster=f"{source.key}:c{number}",
-                    start_s=min(item[0] for item in cluster),
-                    end_s=max(item[0] for item in cluster),
-                    cx=_median(item[1] for item in cluster),
-                    cy=_median(item[2] for item in cluster),
-                    w=_median(item[3] for item in cluster),
-                    h=_median(item[4] for item in cluster),
-                    quality=min(1.0, max(0.0, _median(item[5] for item in cluster))),
-                    frame_width=first[6],
-                    frame_height=first[7],
-                    landmarks=representative[8],
+                    start_s=min(d.ts for d in members),
+                    end_s=max(d.ts for d in members),
+                    cx=_median(d.cx for d in members),
+                    cy=_median(d.cy for d in members),
+                    w=_median(d.w for d in members),
+                    h=_median(d.h for d in members),
+                    quality=min(1.0, max(0.0, max(d.score for d in members))),
+                    frame_width=representative.frame_width,
+                    frame_height=representative.frame_height,
+                    landmarks=representative.landmarks,
                 )
             )
         return drafts
@@ -869,23 +897,190 @@ class TrackService(BaseService):
         return cast(ActiveSpeakerDetector, scorer)
 
 
-def _nearest_cluster(
-    clusters: Sequence[Sequence[_NormalisedDetection]],
-    cx: float,
-    tolerance: float,
-) -> int | None:
-    best: int | None = None
-    distance = tolerance
-    for index, cluster in enumerate(clusters):
-        centroid = statistics.fmean(item[1] for item in cluster)
-        current = abs(centroid - cx)
-        if current <= distance:
-            best = index
-            distance = current
-    return best
+def _normalise_detections(
+    frames: Sequence[Frame], detections: Sequence[FaceDetection]
+) -> list[_NormalisedDetection]:
+    """Apply the detector's acceptance filters and normalise to the frame."""
+
+    by_frame: dict[tuple[int, float], list[FaceDetection]] = defaultdict(list)
+    for detection in detections:
+        key = (detection.frame.index, round(detection.frame.timestamp_s, 6))
+        by_frame[key].append(detection)
+
+    normalised: list[_NormalisedDetection] = []
+    for frame in frames:
+        image = np.asarray(frame.image)
+        if image.ndim < 2:
+            continue
+        height, width = int(image.shape[0]), int(image.shape[1])
+        raw = by_frame.get((frame.index, round(frame.timestamp_s, 6)), [])
+        kept = filter_detections(
+            raw,
+            frame_width=width,
+            frame_height=height,
+            score_floor=settings.face_score_floor,
+            min_width_ratio=settings.face_min_width,
+            max_cy_ratio=settings.face_max_cy,
+            min_aspect=settings.face_min_aspect,
+            max_aspect=settings.face_max_aspect,
+        )
+        for detection in kept:
+            normalised.append(
+                _NormalisedDetection(
+                    ts=frame.timestamp_s,
+                    cx=detection.cx / width,
+                    cy=detection.cy / height,
+                    w=detection.w / width,
+                    h=detection.h / height,
+                    score=detection.score,
+                    frame_width=width,
+                    frame_height=height,
+                    landmarks=_normalise_landmarks(
+                        detection.landmarks, width, height
+                    ),
+                )
+            )
+    return normalised
 
 
-def _median(values: Any) -> float:
+def _associate_tracklets(
+    detections: Sequence[_NormalisedDetection], every_s: float
+) -> list[_Tracklet]:
+    """Greedily follow faces across frames, one detection per tracklet per frame.
+
+    Detections are visited timestamp by timestamp and, within a frame, left to
+    right by centre then by descending score, so association is deterministic.
+    A tracklet is a candidate only when its last detection is from an earlier
+    frame and at most ``TRACKLET_MAX_GAP_FACTOR`` sampling intervals ago.
+    """
+
+    by_timestamp: dict[float, list[_NormalisedDetection]] = defaultdict(list)
+    for detection in detections:
+        by_timestamp[detection.ts].append(detection)
+
+    max_gap = TRACKLET_MAX_GAP_FACTOR * every_s
+    tracklets: list[_Tracklet] = []
+    for timestamp in sorted(by_timestamp):
+        group = sorted(by_timestamp[timestamp], key=lambda item: (item.cx, -item.score))
+        for detection in group:
+            best_key: tuple[float, float, int] | None = None
+            best_tracklet: _Tracklet | None = None
+            for tracklet in tracklets:
+                if tracklet.end_s >= timestamp:
+                    continue
+                if timestamp - tracklet.end_s > max_gap:
+                    continue
+                cost = _association_cost(tracklet.last, detection)
+                if cost > TRACKLET_MAX_COST:
+                    continue
+                # Cheapest match wins; ties prefer the earliest tracklet and
+                # then the one created first.
+                key = (cost, tracklet.start_s, tracklet.index)
+                if best_key is None or key < best_key:
+                    best_key = key
+                    best_tracklet = tracklet
+            if best_tracklet is None:
+                tracklets.append(
+                    _Tracklet(index=len(tracklets), detections=[detection])
+                )
+            else:
+                best_tracklet.detections.append(detection)
+    return tracklets
+
+
+def _association_cost(
+    first: _NormalisedDetection, second: _NormalisedDetection
+) -> float:
+    """Weighted IoU and centre-distance cost between two normalised boxes."""
+
+    iou = _iou(first.box, second.box)
+    center_distance = math.hypot(first.cx - second.cx, first.cy - second.cy)
+    center_term = min(1.0, center_distance / TRACKLET_CENTER_SCALE)
+    return TRACKLET_IOU_WEIGHT * (1.0 - iou) + TRACKLET_CENTER_WEIGHT * center_term
+
+
+def _agglomerate(tracklets: Sequence[_Tracklet]) -> list[list[_Tracklet]]:
+    """Average-linkage merge of tracklets that never overlap in time.
+
+    Temporal overlap is a hard cannot-link: two tracklets that co-existed may
+    only be the same person after an association split, so they stay apart.
+    Cluster statistics are derived from the members on demand, so a merge is
+    reflected immediately.
+    """
+
+    clusters: list[list[_Tracklet]] = [[tracklet] for tracklet in tracklets]
+    while True:
+        best_key: tuple[float, float, tuple[int, ...]] | None = None
+        best_pair: tuple[int, int] | None = None
+        for left in range(len(clusters)):
+            for right in range(left + 1, len(clusters)):
+                if _clusters_overlap(clusters[left], clusters[right]):
+                    continue
+                distance = _average_linkage(clusters[left], clusters[right])
+                members = clusters[left] + clusters[right]
+                # Stable tie-break: earliest start, then member creation order.
+                key = (
+                    distance,
+                    min(tracklet.start_s for tracklet in members),
+                    tuple(sorted(tracklet.index for tracklet in members)),
+                )
+                if best_key is None or key < best_key:
+                    best_key = key
+                    best_pair = (left, right)
+        if (
+            best_key is None
+            or best_pair is None
+            or best_key[0] >= AGGLOMERATION_MAX_DISTANCE
+        ):
+            break
+        left, right = best_pair
+        clusters[left] = clusters[left] + clusters[right]
+        del clusters[right]
+    return clusters
+
+
+def _clusters_overlap(
+    first: Sequence[_Tracklet], second: Sequence[_Tracklet]
+) -> bool:
+    """Whether any tracklet of one cluster co-existed with one of the other.
+
+    Touching endpoints do not count as overlap: intervals are inclusive and
+    ``[0, 1]`` may merge with ``[1, 2]``.
+    """
+
+    return any(
+        a.start_s < b.end_s and b.start_s < a.end_s for a in first for b in second
+    )
+
+
+def _average_linkage(
+    first: Sequence[_Tracklet], second: Sequence[_Tracklet]
+) -> float:
+    """Mean pairwise tracklet distance between two clusters."""
+
+    return statistics.fmean(_tracklet_distance(a, b) for a in first for b in second)
+
+
+def _tracklet_distance(first: _Tracklet, second: _Tracklet) -> float:
+    """Euclidean distance between the median ``(cx, cy, w, h)`` features."""
+
+    return math.dist(first.feature(), second.feature())
+
+
+def _feature(
+    detections: Sequence[_NormalisedDetection],
+) -> tuple[float, float, float, float]:
+    """Median ``(cx, cy, w, h)`` of the detections."""
+
+    return (
+        _median(item.cx for item in detections),
+        _median(item.cy for item in detections),
+        _median(item.w for item in detections),
+        _median(item.h for item in detections),
+    )
+
+
+def _median(values: Iterable[float]) -> float:
     return float(statistics.median(values))
 
 
@@ -1025,7 +1220,11 @@ async def _noop_progress(_value: float, _message: str) -> None:
 
 
 __all__ = [
-    "CLUSTER_CX_TOLERANCE",
-    "CLUSTER_MIN_SUPPORT",
+    "AGGLOMERATION_MAX_DISTANCE",
+    "TRACKLET_CENTER_SCALE",
+    "TRACKLET_CENTER_WEIGHT",
+    "TRACKLET_IOU_WEIGHT",
+    "TRACKLET_MAX_COST",
+    "TRACKLET_MAX_GAP_FACTOR",
     "TrackService",
 ]
