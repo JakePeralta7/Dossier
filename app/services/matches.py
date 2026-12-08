@@ -419,8 +419,14 @@ class MatchService(BaseService):
     async def export_labels(
         self, episode_id: UUID, *, progress: Progress | None = None
     ) -> LabelExportResult:
-        """Coordinate the label export; :class:`LabelService` owns the files."""
+        """Coordinate the label export; :class:`LabelService` owns the files.
 
+        Clearance is re-checked here, at execution time, because the queue is
+        asynchronous: a withdrawal, unconfirm, merge or person deletion between
+        enqueue and execution must not export stale or invalid labels.
+        """
+
+        await self.require_cleared(episode_id)
         service = LabelService(self._uow, datasets_dir=self._datasets_dir)
         return await service.export(episode_id, progress=progress)
 

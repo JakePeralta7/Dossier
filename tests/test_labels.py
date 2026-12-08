@@ -50,6 +50,7 @@ from app.repositories.track import (
     SpeakerTurnRepository,
 )
 from app.repositories.unit_of_work import UnitOfWork
+from app.services.labels import LabelService
 from app.services.matches import MatchService
 from app.services.people import PersonService
 from app.services.shows import ShowService
@@ -180,6 +181,34 @@ def _voiceprint_entry(
         "quality": quality,
         "vector": values,
     }
+
+
+async def _cleared_episode(
+    uow: UnitOfWork, tmp_path: Path
+) -> tuple[Episode, Path, Path]:
+    """A fully cleared episode, with its datasets directory and bundle root."""
+
+    show, episode, sources, datasets, root = await _setup(uow, tmp_path)
+    await _turn(uow, episode.id, "mic:mic0", 0.0, 1.0)
+    dana = await _person(uow, show.id, "Dana")
+    track = await _track(uow, episode.id, sources[0].id)
+    await uow.repo(VoiceprintRepository).add(
+        Voiceprint(
+            person_id=dana.id,
+            model=MODEL,
+            embedding=[1.0] + [0.0] * 191,
+            quality=0.9,
+            episode_id=episode.id,
+        )
+    )
+    await MatchService(uow, datasets_dir=datasets).upsert(
+        episode.id,
+        "mic:mic0",
+        person_id=dana.id,
+        face_track_id=track.id,
+        confirmed=True,
+    )
+    return episode, datasets, root
 
 
 # --------------------------------------------------------------------------- parsers
@@ -460,7 +489,8 @@ async def test_export_contains_only_confirmed_rows_and_round_trips(
     # A suggestion for another cluster must never reach the export.
     await service.upsert(episode.id, "mic:mic1", person_id=noa.id, confirmed=False)
 
-    result = await service.export_labels(episode.id)
+    labels = LabelService(uow, datasets_dir=datasets)
+    result = await labels.export(episode.id)
 
     directory = root / "labels"
     rttm_text = (directory / "turns.rttm").read_text(encoding="utf-8")
@@ -489,7 +519,7 @@ async def test_export_contains_only_confirmed_rows_and_round_trips(
     assert faces[0].quality == pytest.approx(0.75)
 
     # Re-export is byte-identical (no timestamps, no reordering).
-    again = await service.export_labels(episode.id)
+    again = await labels.export(episode.id)
     assert again.turn_count == 2
     assert (directory / "turns.rttm").read_text(encoding="utf-8") == rttm_text
     assert (directory / "people.json").read_text(encoding="utf-8") == people_text
@@ -505,7 +535,9 @@ async def test_export_of_an_unconfirmed_only_episode_is_empty(
     service = MatchService(uow, datasets_dir=datasets)
     await service.upsert(episode.id, "mic:mic0", person_id=dana.id, confirmed=False)
 
-    result = await service.export_labels(episode.id)
+    # MatchService would refuse the export; only confirmed rows may reach the
+    # files, which LabelService is responsible for.
+    result = await LabelService(uow, datasets_dir=datasets).export(episode.id)
     assert result.turn_count == 0
     assert result.person_count == 0
     assert result.face_count == 0
@@ -515,6 +547,62 @@ async def test_export_of_an_unconfirmed_only_episode_is_empty(
     ) == []
 
 
+async def test_export_labels_rechecks_clearance_at_execution(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    """An unconfirm between enqueue and execution blocks the export."""
+
+    episode, datasets, root = await _cleared_episode(uow, tmp_path)
+    service = MatchService(uow, datasets_dir=datasets)
+    await service.export_labels(episode.id)
+
+    directory = root / "labels"
+    before = {path.name: path.stat().st_mtime_ns for path in directory.iterdir()}
+    assert set(before) == {"turns.rttm", "people.json", "faces.json"}
+
+    await service.unconfirm(episode.id, "mic:mic0")
+
+    with pytest.raises(ConflictError) as raised:
+        await service.export_labels(episode.id)
+    assert "mic:mic0" in str(raised.value)
+    assert "unconfirmed" in str(raised.value)
+
+    after = {path.name: path.stat().st_mtime_ns for path in directory.iterdir()}
+    assert after == before
+
+
+async def test_export_task_refuses_after_unconfirm(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worker re-checks clearance: a withdrawn cluster raises, writes nothing."""
+
+    from contextlib import asynccontextmanager
+
+    from app.queue.tasks import export_labels
+
+    episode, datasets, root = await _cleared_episode(uow, tmp_path)
+    await MatchService(uow, datasets_dir=datasets).unconfirm(
+        episode.id, "mic:mic0"
+    )
+    monkeypatch.setattr(settings, "datasets_dir", datasets)
+
+    @asynccontextmanager
+    async def fake_open_uow() -> AsyncIterator[UnitOfWork]:
+        yield uow
+
+    async def no_progress(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr("app.queue.tasks.open_uow", fake_open_uow)
+    monkeypatch.setattr("app.queue.tasks.report_progress", no_progress)
+
+    with pytest.raises(ConflictError) as raised:
+        await export_labels({"job_id": None}, str(episode.id))
+
+    assert "mic:mic0" in str(raised.value)
+    assert not (root / "labels").exists()
+
+
 async def test_export_task_calls_the_service(
     uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -522,12 +610,7 @@ async def test_export_task_calls_the_service(
 
     from app.queue.tasks import export_labels
 
-    show, episode, _, datasets, root = await _setup(uow, tmp_path)
-    await _turn(uow, episode.id, "mic:mic0", 0.0, 1.0)
-    dana = await _person(uow, show.id, "Dana")
-    await MatchService(uow, datasets_dir=datasets).upsert(
-        episode.id, "mic:mic0", person_id=dana.id, confirmed=True
-    )
+    episode, datasets, root = await _cleared_episode(uow, tmp_path)
     monkeypatch.setattr(settings, "datasets_dir", datasets)
 
     @asynccontextmanager
