@@ -440,7 +440,7 @@ export function MappingPage() {
                   />
                 </div>
                 {exportJob.message ? (
-                  <p className="mt-1 truncate text-xs text-fg-subtle">{exportJob.message}</p>
+                  <p className="mt-1 truncate text-xs text-fg-muted">{exportJob.message}</p>
                 ) : null}
               </CardBody>
             </Card>

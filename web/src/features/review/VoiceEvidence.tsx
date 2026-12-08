@@ -218,10 +218,17 @@ export function VoiceEvidence({
     setEnrollError(null);
     setEnrollNote(null);
     try {
-      await api.enrollVoice(target, episodeId, cluster);
-      const prints = await api.listVoiceprints(target);
-      onVoiceprintsChange(target, prints);
+      const created = await api.enrollVoice(target, episodeId, cluster);
       if (personRef.current === target) setEnrollNote('Enrolled this episode.');
+      try {
+        const prints = await api.listVoiceprints(target);
+        onVoiceprintsChange(target, prints);
+      } catch {
+        // The enrollment succeeded; keep the created sample as the cache
+        // entry so a failed refresh cannot revert the exhibit to "Not
+        // enrolled" or report the enrollment as failed.
+        onVoiceprintsChange(target, [created]);
+      }
     } catch (error) {
       if (personRef.current === target) {
         setEnrollError(

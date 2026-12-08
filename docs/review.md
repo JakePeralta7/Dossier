@@ -41,8 +41,10 @@ show, not only the one being reviewed. Enrolling the episode currently under
 review is therefore optional enrichment: the voice exhibit shows the newest
 sample's date and whether it came from this episode. When the person has no
 sample at all, stamping enrolls this episode first (which needs an isolated mic
-source for the subject); a subject without a mic source cannot produce voice
-evidence and cannot be stamped.
+source for the subject). A subject without a mic source cannot enroll a new
+sample, but it can still be stamped when that person already has a show-scoped
+voiceprint; without either, voice evidence is unavailable and stamping is
+blocked.
 
 ## The export gate
 
