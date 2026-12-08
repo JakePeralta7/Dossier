@@ -1,0 +1,237 @@
+/*
+ * Case-file skin for the identity review workspace.
+ *
+ * Every rule is scoped under `.case-file` so no other page is restyled, and
+ * every color resolves through the shared semantic tokens in
+ * ui-components/src/styles/tokens.css. Tints are mixed with color-mix() rather
+ * than new custom properties, because apps may only override --accent-*.
+ */
+
+/* The desk the jacket rests on. */
+.case-file {
+  border-radius: var(--token-radius-lg);
+  background: color-mix(in srgb, hsl(var(--bg-muted)) 45%, hsl(var(--bg-app)));
+  padding: var(--space-4);
+}
+
+/* Manila jacket with a folder tab and two punch holes. */
+.case-file .case-jacket {
+  position: relative;
+  margin-top: var(--space-3);
+  padding: var(--space-5) var(--space-4) var(--space-4) var(--space-12);
+  border: 1px solid hsl(var(--border-strong));
+  border-radius: var(--token-radius-md);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, hsl(var(--warning-50)) 65%, hsl(var(--bg-surface))) 0%,
+    color-mix(in srgb, hsl(var(--warning-50)) 30%, hsl(var(--bg-surface))) 100%
+  );
+  box-shadow: var(--token-shadow-sm);
+}
+
+.case-file .case-jacket::before {
+  content: '';
+  position: absolute;
+  top: calc(-1 * var(--space-2) - 1px);
+  left: var(--space-8);
+  width: 9rem;
+  height: calc(var(--space-2) + 1px);
+  border: 1px solid hsl(var(--border-strong));
+  border-bottom: 0;
+  border-radius: var(--token-radius-sm) var(--token-radius-sm) 0 0;
+  background: color-mix(in srgb, hsl(var(--warning-50)) 65%, hsl(var(--bg-surface)));
+}
+
+.case-file .case-jacket::after {
+  content: '';
+  position: absolute;
+  top: var(--space-6);
+  left: var(--space-4);
+  width: var(--space-3);
+  height: var(--space-3);
+  border-radius: 50%;
+  background: hsl(var(--bg-app));
+  box-shadow:
+    0 calc(var(--space-6) + var(--space-4)) 0 hsl(var(--bg-app)),
+    inset 0 1px 2px hsl(var(--border-strong));
+}
+
+.dark .case-file .case-jacket {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, hsl(var(--warning-50)) 60%, hsl(var(--bg-surface))) 0%,
+    color-mix(in srgb, hsl(var(--warning-50)) 25%, hsl(var(--bg-surface))) 100%
+  );
+}
+
+.dark .case-file .case-jacket::before {
+  background: color-mix(in srgb, hsl(var(--warning-50)) 60%, hsl(var(--bg-surface)));
+}
+
+/* Typewriter metadata: case numbers, timestamps, scores and statuses. */
+.case-file .case-meta {
+  font-family: ui-monospace, 'Cascadia Mono', 'Segoe UI Mono', Consolas, monospace;
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-caption);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: hsl(var(--fg-muted));
+}
+
+.case-file .case-meta-strong {
+  color: hsl(var(--fg-default));
+}
+
+/* Redaction bar over an unidentified name. */
+.case-file .case-redaction {
+  display: inline-block;
+  width: 5.5rem;
+  max-width: 100%;
+  height: 0.8em;
+  border-radius: 1px;
+  vertical-align: middle;
+  background: repeating-linear-gradient(
+    90deg,
+    hsl(var(--fg-default)) 0 7px,
+    hsl(var(--fg-muted)) 7px 8px
+  );
+}
+
+/* Photo-corner mount for the face exhibit. */
+.case-file .photo-mount {
+  padding: var(--space-2);
+  border: 1px solid hsl(var(--border-default));
+  background:
+    linear-gradient(135deg, hsl(var(--border-strong)) 0 50%, transparent 50%) top left / 12px 12px
+      no-repeat,
+    linear-gradient(225deg, hsl(var(--border-strong)) 0 50%, transparent 50%) top right / 12px 12px
+      no-repeat,
+    linear-gradient(315deg, hsl(var(--border-strong)) 0 50%, transparent 50%) bottom right / 12px
+      12px no-repeat,
+    linear-gradient(45deg, hsl(var(--border-strong)) 0 50%, transparent 50%) bottom left / 12px 12px
+      no-repeat,
+    hsl(var(--bg-surface));
+}
+
+/* Oxide-red stamp ink, drawn from the shared danger tone. */
+.case-file .case-stamp {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-1) var(--space-3);
+  border: 2px double hsl(var(--danger-700));
+  border-radius: 2px;
+  color: hsl(var(--danger-700));
+  font-family: ui-monospace, 'Cascadia Mono', 'Segoe UI Mono', Consolas, monospace;
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-caption);
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  transform: rotate(-2deg);
+  opacity: 0.9;
+}
+
+/* Queue cards: file tabs in the rail. */
+.case-file .case-queue-item {
+  position: relative;
+  border: 1px solid hsl(var(--border-default));
+  border-radius: var(--token-radius-sm);
+  background: hsl(var(--bg-surface));
+  transition:
+    border-color var(--motion-fast) ease,
+    background-color var(--motion-fast) ease;
+}
+
+.case-file .case-queue-item:hover {
+  border-color: hsl(var(--border-strong));
+}
+
+.case-file .case-queue-item[aria-selected='true'] {
+  border-color: hsl(var(--accent-500));
+  background: color-mix(in srgb, hsl(var(--accent-50)) 60%, hsl(var(--bg-surface)));
+  box-shadow: inset 3px 0 0 hsl(var(--accent-500));
+}
+
+/* Masked portrait placeholder. */
+.case-file .case-silhouette {
+  color: hsl(var(--fg-subtle));
+  background: repeating-linear-gradient(
+    135deg,
+    hsl(var(--bg-muted)) 0 6px,
+    hsl(var(--bg-inset)) 6px 12px
+  );
+}
+
+/* Archival sheet: the subject's file page. */
+.case-file .case-sheet {
+  padding: var(--space-4);
+  border: 1px solid hsl(var(--border-default));
+  border-radius: var(--token-radius-md);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, hsl(var(--bg-surface)) 94%, hsl(var(--warning-50))) 0%,
+    hsl(var(--bg-surface)) 100%
+  );
+  box-shadow: var(--token-shadow-sm);
+}
+
+.dark .case-file .case-sheet {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, hsl(var(--bg-surface)) 92%, hsl(var(--warning-50))) 0%,
+    hsl(var(--bg-surface)) 100%
+  );
+}
+
+.case-file .case-sheet-header {
+  padding-bottom: var(--space-3);
+  margin-bottom: var(--space-4);
+  border-bottom: 1px solid hsl(var(--border-strong));
+}
+
+/* Evidence placeholder bays. */
+.case-file .case-exhibit {
+  border: 1px dashed hsl(var(--border-strong));
+  border-radius: var(--token-radius-sm);
+  background: color-mix(in srgb, hsl(var(--bg-muted)) 50%, transparent);
+}
+
+/* Ledger: a dotted leader between each label and its value. */
+.case-file .case-ledger > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-1) 0;
+  border-bottom: 1px dotted hsl(var(--border-default));
+}
+
+.case-file .case-ledger dd {
+  font-family: ui-monospace, 'Cascadia Mono', 'Segoe UI Mono', Consolas, monospace;
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-small);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  color: hsl(var(--fg-default));
+}
+
+/* Header counters. */
+.case-file .case-stat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border: 1px solid hsl(var(--border-default));
+  border-radius: var(--token-radius-sm);
+  background: color-mix(in srgb, hsl(var(--bg-surface)) 70%, transparent);
+}
+
+.case-file .case-stat-value {
+  font-family: ui-monospace, 'Cascadia Mono', 'Segoe UI Mono', Consolas, monospace;
+  font-size: var(--font-size-section-title);
+  line-height: var(--line-height-section-title);
+  font-variant-numeric: tabular-nums;
+  color: hsl(var(--fg-default));
+}
