@@ -233,6 +233,26 @@
   color: hsl(var(--fg-default));
 }
 
+/* Presence strip: one bar per time bin across the whole episode. */
+.case-file .case-presence {
+  display: grid;
+  align-items: end;
+  gap: 1px;
+  height: var(--space-12);
+  padding-bottom: var(--space-1);
+  border-bottom: 1px solid hsl(var(--border-default));
+}
+
+.case-file .case-presence-bar {
+  min-height: 2px;
+  border-radius: 1px 1px 0 0;
+  background: hsl(var(--accent-500));
+}
+
+.case-file .case-presence-bar[data-empty='true'] {
+  background: hsl(var(--border-default));
+}
+
 /* Header counters. */
 .case-file .case-stat {
   display: flex;

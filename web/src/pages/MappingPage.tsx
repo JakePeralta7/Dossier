@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Mic, ScanFace } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import {
@@ -17,6 +17,7 @@ import type {
   FaceTrack,
   MatchOverview,
   Person,
+  Voiceprint,
 } from '../api/types';
 import { useEpisodeJobs } from '../features/timeline/useEpisodeJobs';
 import { buildSubjects, clearedSubject } from '../features/review/review';
@@ -42,6 +43,10 @@ export function MappingPage() {
   const [people, setPeople] = useState<Person[]>([]);
   const [tracks, setTracks] = useState<FaceTrack[]>([]);
   const [drafts, setDrafts] = useState<Record<string, ReviewDraft>>({});
+  // Voiceprints are fetched lazily by the voice exhibit and cached per person.
+  const [voiceprintsByPerson, setVoiceprintsByPerson] = useState<
+    Record<string, Voiceprint[] | undefined>
+  >({});
   const [selectedCluster, setSelectedCluster] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
@@ -134,6 +139,13 @@ export function MappingPage() {
     }));
   };
 
+  const handleVoiceprintsChange = useCallback(
+    (personId: string, prints: Voiceprint[]) => {
+      setVoiceprintsByPerson((current) => ({ ...current, [personId]: prints }));
+    },
+    [],
+  );
+
   const rowByCluster = new Map(rows.map((row) => [row.cluster, row]));
   const dirty = subjects.some((subject) => {
     const draft = drafts[subject.cluster] ?? EMPTY_DRAFT;
@@ -166,6 +178,17 @@ export function MappingPage() {
   const selectedDraft = selected
     ? (drafts[selected.cluster] ?? EMPTY_DRAFT)
     : EMPTY_DRAFT;
+  // Only the selected draft person's cache is shown; a fetch that has not
+  // resolved yet falls back to the committed row's voiceprint so the gate
+  // does not flicker on first render.
+  const selectedVoiceprints = selectedDraft.personId
+    ? voiceprintsByPerson[selectedDraft.personId]
+    : undefined;
+  const voiceOnFile = selectedDraft.personId
+    ? selectedVoiceprints !== undefined
+      ? selectedVoiceprints.length > 0
+      : selected?.personId === selectedDraft.personId && selected.voiceprint === true
+    : false;
   const exportJob = jobs.find((job) => job.kind === 'export_labels');
 
   return (
@@ -278,9 +301,14 @@ export function MappingPage() {
                       draft={selectedDraft}
                       tracks={tracks}
                       sources={episode.sources}
+                      episodeId={episode.id}
+                      episodeDurationS={episode.duration_s ?? 0}
+                      voiceprints={selectedVoiceprints}
+                      voiceOnFile={voiceOnFile}
                       onFaceChange={(trackId) =>
                         updateDraft(selected.cluster, { faceTrackId: trackId })
                       }
+                      onVoiceprintsChange={handleVoiceprintsChange}
                     />
                   ) : null}
                 </div>

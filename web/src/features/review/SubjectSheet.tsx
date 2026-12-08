@@ -1,4 +1,4 @@
-import { Mic, ScanFace } from 'lucide-react';
+import { ScanFace } from 'lucide-react';
 import {
   Badge,
   Card,
@@ -7,9 +7,10 @@ import {
   type BadgeVariant,
 } from '@ui';
 import { formatDuration, speakerLabel } from '../../api/format';
-import type { FaceTrack, Source } from '../../api/types';
-import { clearance, clearedSubject } from './review';
+import type { FaceTrack, Source, Voiceprint } from '../../api/types';
+import { clearance, clearedSubject, micSourceFor } from './review';
 import { FaceEvidence } from './FaceEvidence';
+import { VoiceEvidence } from './VoiceEvidence';
 import type { ReviewDraft, Subject } from './types';
 
 export interface SubjectSheetProps {
@@ -17,7 +18,12 @@ export interface SubjectSheetProps {
   draft: ReviewDraft;
   tracks: FaceTrack[];
   sources: Source[];
+  episodeId: string;
+  episodeDurationS: number;
+  voiceprints: Voiceprint[] | undefined;
+  voiceOnFile: boolean;
   onFaceChange: (trackId: string) => void;
+  onVoiceprintsChange: (personId: string, prints: Voiceprint[]) => void;
 }
 
 function timestamp(seconds: number): string {
@@ -42,18 +48,24 @@ function statusFor(cleared: boolean, identified: boolean): { label: string; vari
 }
 
 /**
- * The subject's file page. The face exhibit is live; the voice and
- * identity/stamp panels are placeholder bays filled by Tasks 6–7, and the
- * ledger already reports everything the data layer knows.
+ * The subject's file page. The face and voice exhibits are live; the
+ * identity/stamp panel is a placeholder bay filled by Task 7, and the ledger
+ * already reports everything the data layer knows.
  */
 export function SubjectSheet({
   subject,
   draft,
   tracks,
   sources,
+  episodeId,
+  episodeDurationS,
+  voiceprints,
+  voiceOnFile,
   onFaceChange,
+  onVoiceprintsChange,
 }: SubjectSheetProps) {
-  const gate = clearance(draft, subject.voiceprint);
+  const micSource = micSourceFor(sources, subject.cluster);
+  const gate = clearance(draft, voiceOnFile);
   const status = statusFor(clearedSubject(subject), draft.personId.trim().length > 0);
   const gateLine = [
     `Identity ${gate.identity ? 'ready' : 'pending'}`,
@@ -104,13 +116,18 @@ export function SubjectSheet({
         <Card variant="bordered" padding="none">
           <CardHeader title="Voice exhibit" description="Voiceprint comparison and playback." />
           <CardBody>
-            <div className="case-exhibit flex flex-col items-center gap-2 px-4 py-6 text-center">
-              <Mic size={24} className="text-fg-subtle" aria-hidden="true" />
-              <p className="text-sm text-fg-muted">The voice evidence panel mounts here.</p>
-              <p className="case-meta">
-                {subject.voiceprint ? 'Voiceprint on file' : 'No voiceprint on file'} · Task 6
-              </p>
-            </div>
+            <VoiceEvidence
+              subjectCode={subject.code}
+              personId={draft.personId}
+              episodeId={episodeId}
+              cluster={subject.cluster}
+              turns={subject.turns}
+              speakingS={subject.durationS}
+              episodeDurationS={episodeDurationS}
+              micSource={micSource}
+              voiceprints={voiceprints}
+              onVoiceprintsChange={onVoiceprintsChange}
+            />
           </CardBody>
         </Card>
 
