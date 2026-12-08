@@ -35,6 +35,8 @@ class VideoInfo:
     width: int
     height: int
     fps: float
+    language: str | None = None
+    disposition: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +46,17 @@ class AudioInfo:
     sample_rate: int
     channels: int
     title: str | None = None
+    language: str | None = None
+    disposition: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True, slots=True)
+class ProgramInfo:
+    """One container program (MPEG-TS and friends) and the streams it carries."""
+
+    program_id: int | None
+    video_stream_indices: tuple[int, ...] = ()
+    audio_stream_indices: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +69,7 @@ class ProbeResult:
     audio: AudioInfo | None
     extra_audio_streams: tuple[AudioInfo, ...] = ()
     warnings: tuple[str, ...] = ()
+    programs: tuple[ProgramInfo, ...] = ()
 
     @property
     def audio_streams(self) -> tuple[AudioInfo, ...]:
@@ -91,6 +105,7 @@ def probe(path: Path | str, *, timeout_s: float = _DEFAULT_TIMEOUT_S) -> ProbeRe
         "json",
         "-show_format",
         "-show_streams",
+        "-show_programs",
         str(media_path),
     ]
     try:
@@ -132,12 +147,16 @@ def _describe(path: Path, payload: dict[str, Any]) -> ProbeResult:
     if not isinstance(container, dict):
         container = {}
 
+    stream_types: dict[int, str] = {}
     video: VideoInfo | None = None
     audio: list[AudioInfo] = []
     for raw in streams:
         if not isinstance(raw, dict):
             continue
         kind = raw.get("codec_type")
+        index = _optional_int(raw.get("index"))
+        if index is not None:
+            stream_types[index] = str(kind or "")
         if kind == "video" and video is None:
             disposition = raw.get("disposition")
             attached = bool(
@@ -178,6 +197,7 @@ def _describe(path: Path, payload: dict[str, Any]) -> ProbeResult:
         audio=audio[0] if audio else None,
         extra_audio_streams=tuple(audio[1:]),
         warnings=tuple(warnings),
+        programs=_programs(payload, stream_types),
     )
 
 
@@ -189,6 +209,8 @@ def _video(raw: dict[str, Any]) -> VideoInfo:
         width=_int(raw.get("width")),
         height=_int(raw.get("height")),
         fps=_rate(raw),
+        language=_language(raw),
+        disposition=_disposition(raw),
     )
 
 
@@ -203,7 +225,62 @@ def _audio(raw: dict[str, Any]) -> AudioInfo:
         sample_rate=_int(raw.get("sample_rate")),
         channels=_int(raw.get("channels")),
         title=title,
+        language=_language(raw),
+        disposition=_disposition(raw),
     )
+
+
+def _language(raw: dict[str, Any]) -> str | None:
+    tags = raw.get("tags")
+    if isinstance(tags, dict):
+        value = tags.get("language")
+        if value is not None:
+            return str(value).strip() or None
+    return None
+
+
+def _disposition(raw: dict[str, Any]) -> frozenset[str]:
+    value = raw.get("disposition")
+    if not isinstance(value, dict):
+        return frozenset()
+    return frozenset(str(name) for name, flag in value.items() if flag)
+
+
+def _programs(
+    payload: dict[str, Any], stream_types: dict[int, str]
+) -> tuple[ProgramInfo, ...]:
+    raw_programs = payload.get("programs")
+    if not isinstance(raw_programs, list):
+        return ()
+    programs: list[ProgramInfo] = []
+    for raw in raw_programs:
+        if not isinstance(raw, dict):
+            continue
+        video: list[int] = []
+        audio: list[int] = []
+        streams = raw.get("streams")
+        if isinstance(streams, list):
+            for stream in streams:
+                if not isinstance(stream, dict):
+                    continue
+                index = _optional_int(stream.get("index"))
+                if index is None:
+                    continue
+                kind = str(
+                    stream.get("codec_type") or stream_types.get(index) or ""
+                )
+                if kind == "video":
+                    video.append(index)
+                elif kind == "audio":
+                    audio.append(index)
+        programs.append(
+            ProgramInfo(
+                program_id=_optional_int(raw.get("program_id")),
+                video_stream_indices=tuple(video),
+                audio_stream_indices=tuple(audio),
+            )
+        )
+    return tuple(programs)
 
 
 def _rate(raw: dict[str, Any]) -> float:
@@ -243,6 +320,19 @@ def _int(value: object) -> int:
     return 0
 
 
+def _optional_int(value: object) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    if isinstance(value, str):
+        try:
+            return int(value)
+        except ValueError:
+            return None
+    return None
+
+
 def _float(value: object) -> float:
     if isinstance(value, bool):
         return float(value)
@@ -270,6 +360,7 @@ __all__ = [
     "AudioInfo",
     "MediaError",
     "ProbeResult",
+    "ProgramInfo",
     "VideoInfo",
     "probe",
     "probe_async",

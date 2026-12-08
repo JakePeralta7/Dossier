@@ -93,6 +93,63 @@ def make_multitrack_video(
     return path
 
 
+def make_mixed_multitrack_video(
+    path: Path,
+    *,
+    speakers: tuple[str, ...] = ("Illor", "Vered"),
+    duration: float = 1.0,
+) -> Path:
+    """A video with a stereo program mix followed by one titled mono mic per speaker.
+
+    The mix is the first audio stream, so it carries ffmpeg's automatic
+    ``default`` disposition; the speaker tracks do not.
+    """
+
+    require_ffmpeg()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    argv = [
+        "ffmpeg",
+        "-y",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        f"testsrc=size=160x120:rate=10:duration={duration}",
+        "-f",
+        "lavfi",
+        "-i",
+        f"sine=frequency=220:duration={duration}",
+    ]
+    for index in range(len(speakers)):
+        argv += [
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency={300 + index * 40}:duration={duration}",
+        ]
+    argv += [
+        "-map",
+        "0:v",
+        "-map",
+        "1:a",
+        "-ac:a:0",
+        "2",
+        "-metadata:s:a:0",
+        "handler_name=Program Mix",
+    ]
+    for index in range(len(speakers)):
+        argv += [
+            "-map",
+            f"{index + 2}:a",
+            f"-metadata:s:a:{index + 1}",
+            f"handler_name={speakers[index]}",
+        ]
+    argv += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(path)]
+    subprocess.run(argv, check=True, capture_output=True)
+    return path
+
+
 def make_audio(path: Path, *, frequency: int = 330) -> Path:
     require_ffmpeg()
     path.parent.mkdir(parents=True, exist_ok=True)

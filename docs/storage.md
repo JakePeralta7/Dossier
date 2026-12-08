@@ -51,6 +51,17 @@ It moves Postgres, Valkey, datasets, uploads, models, runs and exports. Create
 the directories first if your Docker version does not. This is the quickest fix
 when the Docker WSL disk is filling C:.
 
+## Uploads
+
+Browser uploads are staged under `upload_dir` before ingest. One request is
+bounded by `DOSSIER_UPLOAD_MAX_FILES` (default 100) and
+`DOSSIER_UPLOAD_MAX_BYTES` (default 16 GiB). Relative names are validated
+against the rules Windows and SMB enforce — reserved device names (`CON`,
+`PRN`, `NUL`, `COM1`…, even with an extension), trailing dots or spaces,
+control characters, `<>"|?*`, and components over 255 characters — and are
+compared case-insensitively, so `A.mp4` and `a.mp4` cannot overwrite each other.
+A failed upload removes the whole staging tree.
+
 ## SMB
 
 `compose.smb.yaml` defines a read-only CIFS volume and mounts it at
@@ -96,11 +107,20 @@ Set `DOSSIER_RCLONE_CACHE` to a directory on `D:`. The VFS cache is bounded by
 
 ## Multi-track recordings
 
-A video container may carry several named audio streams, one per speaker. On
-ingest Dossier creates one `mic` source per stream, using the stream's
-`handler_name` (or `title`) as the source key. It analyses only the program
-angle's tracks when several angles carry the same audio, so a three-camera
-recording does not become fifteen speakers.
+A video container may carry several named audio streams: the program mix plus
+one isolated track per speaker. On ingest Dossier keeps the program mix out of
+the microphone list (the audio streams belonging to the selected program, or the
+first `default` audio stream when the container reports no programs) and creates
+one `mic` source per remaining stream, using the stream's `handler_name` (or
+`title`) as the source key. Untitled tracks fall back to `audio<stream index>`.
+When no microphone candidates remain, the episode takes the single-source
+diarization path with the program audio. It analyses only the program angle's
+tracks when several angles carry the same audio, so a three-camera recording
+does not become fifteen speakers.
+
+Byte-identical angle or microphone files are one source: discovery keeps the
+first and records a warning naming both paths. Different streams inside one
+container are never treated as duplicates.
 
 The first analysis extracts each speaker stream to a small FLAC under
 `analysis/audio/` (disable with `DOSSIER_AUDIO_CACHE=false`) and uses that cache

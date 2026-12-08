@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from app.core.exceptions import InvalidMediaError, InvalidOperationError
-from app.media.storage import UploadItem
+from app.media.storage import UploadItem, safe_relative_path, stage_uploads
 from app.repositories.episode import EpisodeRepository, SourceRepository
 from app.services.episodes import EpisodeService
 from app.services.ingest import IngestService
@@ -187,3 +187,101 @@ async def test_reingest_in_place_uses_stored_manifest(uow, tmp_path) -> None:  #
     after = {item.path for item in retried.sources}
     assert after == set(before.values())
     assert len(retried.sources) == 4
+
+
+def test_safe_relative_path_rejects_windows_unsafe_names() -> None:
+    for name in (
+        "",
+        "../evil.mp4",
+        "C:\\evil.mp4",
+        "a:b.mp4",
+        "CON.mp4",
+        "aux.wav",
+        "LPT9",
+        "a/COM1/track.wav",
+        "name.",
+        "name ",
+        "a<b>.mp4",
+        "a|b.mp4",
+        "a\u0001b.mp4",
+        "a\u007fb.mp4",
+        "a" * 256 + ".mp4",
+    ):
+        with pytest.raises(ValueError):
+            safe_relative_path(name)
+
+
+def test_safe_relative_path_accepts_nested_names() -> None:
+    assert safe_relative_path("MyEpisode\\angles\\cam0.mp4") == Path(
+        "MyEpisode/angles/cam0.mp4"
+    )
+
+
+def test_stage_uploads_compares_names_casefolded(tmp_path: Path) -> None:
+    items = [
+        UploadItem("A.mp4", io.BytesIO(b"one")),
+        UploadItem("a.mp4", io.BytesIO(b"two")),
+    ]
+
+    with pytest.raises(ValueError, match="duplicate"):
+        stage_uploads(items, tmp_path / "uploads", max_files=10, max_bytes=100)
+
+    assert list((tmp_path / "uploads").iterdir()) == []
+
+
+def test_stage_uploads_enforces_file_count_before_staging(tmp_path: Path) -> None:
+    items = [
+        UploadItem("a.mp4", io.BytesIO(b"a")),
+        UploadItem("b.mp4", io.BytesIO(b"b")),
+    ]
+
+    with pytest.raises(ValueError, match="file upload quota"):
+        stage_uploads(items, tmp_path / "uploads", max_files=1, max_bytes=100)
+
+    assert not (tmp_path / "uploads").exists()
+
+
+def test_stage_uploads_enforces_byte_quota_and_cleans_up(tmp_path: Path) -> None:
+    items = [UploadItem("big.bin", io.BytesIO(b"x" * 11))]
+
+    with pytest.raises(ValueError, match="byte quota"):
+        stage_uploads(items, tmp_path / "uploads", max_files=5, max_bytes=10)
+
+    assert list((tmp_path / "uploads").iterdir()) == []
+
+
+def test_stage_uploads_never_overwrites_an_existing_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prepared = tmp_path / "prepared"
+    prepared.mkdir()
+    (prepared / "existing.mp4").write_bytes(b"keep me")
+    monkeypatch.setattr(
+        "app.media.storage.tempfile.mkdtemp", lambda **_kwargs: str(prepared)
+    )
+
+    with pytest.raises(ValueError, match="duplicate"):
+        stage_uploads(
+            [UploadItem("existing.mp4", io.BytesIO(b"replacement"))],
+            tmp_path / "uploads",
+            max_files=5,
+            max_bytes=100,
+        )
+
+    assert not prepared.exists()
+
+
+async def test_upload_quotas_come_from_settings(
+    uow, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "upload_max_files", 1)
+    show = await ShowService(uow).create("Quota Upload Show")
+    items = [
+        UploadItem("a.mp4", io.BytesIO(b"a")),
+        UploadItem("b.mp4", io.BytesIO(b"b")),
+    ]
+
+    with pytest.raises(InvalidOperationError, match="upload quota"):
+        await _service(uow, tmp_path).create_from_upload(show.id, "", items)

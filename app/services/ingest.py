@@ -177,7 +177,13 @@ class IngestService(BaseService):
         show = await self._uow.repository(Show).require(show_id)
         try:
             temp_root, root = await anyio.to_thread.run_sync(
-                partial(stage_uploads, uploads, self._upload_dir)
+                partial(
+                    stage_uploads,
+                    uploads,
+                    self._upload_dir,
+                    max_files=settings.upload_max_files,
+                    max_bytes=settings.upload_max_bytes,
+                )
             )
         except (OSError, ValueError) as exc:
             raise InvalidOperationError(str(exc)) from exc

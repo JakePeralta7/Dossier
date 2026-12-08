@@ -27,7 +27,8 @@ from typing import cast
 
 import anyio
 
-from app.media.probe import ProbeResult, probe
+from app.media.probe import AudioInfo, ProbeResult, probe
+from app.media.storage import sha256_file, slugify
 
 VIDEO_SUFFIXES = frozenset({".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".mts", ".mxf"})
 AUDIO_SUFFIXES = frozenset({".wav", ".flac", ".aif", ".aiff", ".m4a", ".mp3", ".opus", ".ogg"})
@@ -54,6 +55,8 @@ _ANGLE_KEYS = frozenset({"key", "path", "role"})
 _AUDIO_SPEC_KEYS = frozenset({"speaker", "path", "gain_db", "stream"})
 _ANGLE_ROLES = frozenset({ROLE_PROGRAM, ROLE_ANGLE, "wide", "tight"})
 _KINDS = frozenset({"", "auto", _BUNDLE, _PROGRAM, _MULTICAM})
+# A generic stream title ("track 1", "track-2") carries no speaker identity.
+_TRACK_TITLE = re.compile(r"^track[-_ ]?\d+$", re.IGNORECASE)
 
 
 class BundleError(ValueError):
@@ -171,6 +174,7 @@ def _from_file(path: Path) -> Bundle:
     result = probe(path)
     root = path.parent
     key = _key(path.stem)
+    video_index = result.video.index if result.video is not None else None
     sources: list[BundleSource] = []
     warnings = list(result.warnings)
     if result.video is not None:
@@ -178,9 +182,23 @@ def _from_file(path: Path) -> Bundle:
     if result.audio is None:
         warnings.append("no audio; supply the mix or the microphone files")
     elif len(result.audio_streams) > 1:
-        sources.extend(
-            _embedded_audio_sources(path, root, result, warnings=warnings)
+        embedded = _embedded_audio_sources(
+            path, root, result, video_index=video_index, warnings=warnings
         )
+        if embedded:
+            sources.extend(embedded)
+        else:
+            stream = _program_audio_stream(result, video_index)
+            sources.append(
+                _source(
+                    KIND_MIXED,
+                    _unique_key(f"{key}-mix", {key}),
+                    path,
+                    root,
+                    result,
+                    stream_index=stream.index if stream is not None else None,
+                )
+            )
     else:
         sources.append(
             _source(
@@ -192,6 +210,7 @@ def _from_file(path: Path) -> Bundle:
             )
         )
 
+    sources = _dedupe_sources(sources, root=root, warnings=warnings)
     if result.video is None:
         warnings.append("audio-only ingest; there is no picture to frame")
     return Bundle(
@@ -210,16 +229,19 @@ def _from_scan(root: Path) -> Bundle:
         raise BundleError(f"no video or audio files in {root}")
 
     warnings: list[str] = []
-    angle_probes = [(path, probe(path)) for path in videos]
-    for path, result in angle_probes:
+    probed = [(path, probe(path)) for path in videos]
+    for path, result in probed:
         if result.video is None:
             raise BundleError(f"{path.name} is in an angle folder but has no video stream")
+    # Identical files are one source; the warning keeps both names visible.
+    angle_probes = _dedupe_probes(probed, root=root, warnings=warnings)
 
+    program_position = _program_position(angle_probes)
     angle_keys: set[str] = set()
     sources: list[BundleSource] = []
     for index, (path, result) in enumerate(angle_probes):
         key = _unique_key(_key(path.stem), angle_keys)
-        role = ROLE_PROGRAM if index == 0 else ROLE_ANGLE
+        role = ROLE_PROGRAM if index == program_position else ROLE_ANGLE
         sources.append(_source(KIND_ANGLE, key, path, root, result, role=role))
 
     if not videos:
@@ -227,14 +249,25 @@ def _from_scan(root: Path) -> Bundle:
         if len(audio_files) == 1:
             path = audio_files[0]
             result = probe(path)
-            if len(result.audio_streams) > 1:
-                sources.extend(
-                    _embedded_audio_sources(path, root, result, warnings=warnings)
+            embedded = _embedded_audio_sources(
+                path, root, result, video_index=None, warnings=warnings
+            )
+            if embedded:
+                sources.extend(embedded)
+            elif result.audio is not None:
+                stream = _program_audio_stream(result, None)
+                sources.append(
+                    _source(
+                        KIND_MIXED,
+                        "mix",
+                        path,
+                        root,
+                        result,
+                        stream_index=stream.index if stream is not None else None,
+                    )
                 )
-            else:
-                sources.append(_source(KIND_MIXED, "mix", path, root, result))
         else:
-            sources.extend(_mic_sources(root, audio_files))
+            sources.extend(_mic_sources(root, audio_files, warnings=warnings))
         return Bundle(
             root=root,
             sources=tuple(sources),
@@ -243,26 +276,49 @@ def _from_scan(root: Path) -> Bundle:
         )
 
     if audio_files:
-        sources.extend(_mic_sources(root, audio_files))
+        sources.extend(_mic_sources(root, audio_files, warnings=warnings))
     else:
-        program_path, program_result = angle_probes[0]
-        sources.extend(
-            _embedded_audio_sources(
-                program_path, root, program_result, warnings=warnings
-            )
+        program_path, program_result = angle_probes[program_position]
+        video_index = (
+            program_result.video.index if program_result.video is not None else None
         )
+        embedded = _embedded_audio_sources(
+            program_path,
+            root,
+            program_result,
+            video_index=video_index,
+            warnings=warnings,
+        )
+        if embedded:
+            sources.extend(embedded)
+        elif program_result.audio is not None:
+            stream = _program_audio_stream(program_result, video_index)
+            sources.append(
+                _source(
+                    KIND_MIXED,
+                    "mix",
+                    program_path,
+                    root,
+                    program_result,
+                    stream_index=stream.index if stream is not None else None,
+                )
+            )
 
-    kind = _MULTICAM if len(videos) > 1 else _PROGRAM
+    kind = _MULTICAM if len(angle_probes) > 1 else _PROGRAM
     return Bundle(root=root, sources=tuple(sources), kind=kind, warnings=tuple(warnings))
 
 
-def _mic_sources(root: Path, files: list[Path]) -> list[BundleSource]:
-    keys: set[str] = set()
-    sources: list[BundleSource] = []
-    for path in files:
-        result = probe(path)
+def _mic_sources(
+    root: Path, files: list[Path], *, warnings: list[str]
+) -> list[BundleSource]:
+    entries = [(path, probe(path)) for path in files]
+    for path, result in entries:
         if result.audio is None:
             raise BundleError(f"{path.name} is in an audio folder but has no audio stream")
+    entries = _dedupe_probes(entries, root=root, warnings=warnings)
+    keys: set[str] = set()
+    sources: list[BundleSource] = []
+    for path, result in entries:
         key = _unique_key(_key(path.stem), keys)
         sources.append(_source(KIND_MIC, key, path, root, result))
     return sources
@@ -273,14 +329,18 @@ def _embedded_audio_sources(
     root: Path,
     result: ProbeResult,
     *,
+    video_index: int | None,
     warnings: list[str],
 ) -> list[BundleSource]:
-    """Turn named audio streams into one microphone source per speaker.
+    """Turn non-program audio streams into one microphone source per speaker.
 
-    A multi-track recording carries one isolated channel per participant. They
-    are first-class microphone sources, not a single mixed track: the per-mic VAD
-    path then produces one speaker cluster per stream and never has to guess who
-    is talking. The stream's ``handler_name``/``title`` becomes the source key.
+    A multi-track recording carries one isolated channel per participant next
+    to the program mix. The mix is never a microphone: streams that belong to
+    the selected program's audio are excluded first. The remaining streams are
+    first-class microphone sources, keyed by their meaningful title (or
+    ``audio<index>``), so the per-mic VAD path produces one speaker cluster per
+    stream. Returning [] means no candidates remain and the caller falls back
+    to the single-source diarization path.
     """
 
     if result.audio is None:
@@ -289,24 +349,17 @@ def _embedded_audio_sources(
         )
         return []
 
-    streams = result.audio_streams
-    if len(streams) <= 1:
-        return [
-            _source(
-                KIND_MIXED,
-                "mix",
-                path,
-                root,
-                result,
-                stream_index=result.audio.index,
-            )
-        ]
+    program_indices = _program_audio_indices(result, video_index)
+    candidates = [
+        stream for stream in result.audio_streams if stream.index not in program_indices
+    ]
+    if not candidates:
+        return []
 
     keys: set[str] = set()
     sources: list[BundleSource] = []
-    for position, stream in enumerate(streams):
-        label = stream.title or f"track-{position + 1}"
-        key = _unique_key(_key(label), keys)
+    for stream in candidates:
+        key = _unique_key(_mic_key(stream), keys)
         sources.append(
             _source(
                 KIND_MIC,
@@ -318,9 +371,7 @@ def _embedded_audio_sources(
             )
         )
     names = ", ".join(source.key for source in sources)
-    warnings.append(
-        f"{len(sources)} named audio streams in {path.name}: {names}"
-    )
+    warnings.append(f"{len(sources)} microphone streams in {path.name}: {names}")
     return sources
 
 
@@ -460,6 +511,145 @@ def _kind(data: dict[str, object], angles: list[BundleSource]) -> str:
 
 
 # --------------------------------------------------------------------------- helpers
+
+
+def _program_position(probes: list[tuple[Path, ProbeResult]]) -> int:
+    """Which probed video is the program angle.
+
+    A stream flagged ``default`` wins; otherwise the lowest selected video
+    stream index does. Filename order is deliberately irrelevant.
+    """
+
+    for position, (_path, result) in enumerate(probes):
+        video = result.video
+        if video is not None and "default" in video.disposition:
+            return position
+    chosen = 0
+    lowest: int | None = None
+    for position, (_path, result) in enumerate(probes):
+        video = result.video
+        if video is None:
+            continue
+        if lowest is None or video.index < lowest:
+            lowest = video.index
+            chosen = position
+    return chosen
+
+
+def _program_audio_indices(
+    result: ProbeResult, video_index: int | None
+) -> set[int]:
+    """Audio streams that belong to the program, never to a microphone."""
+
+    if result.programs:
+        program = next(
+            (
+                item
+                for item in result.programs
+                if video_index is not None and video_index in item.video_stream_indices
+            ),
+            result.programs[0],
+        )
+        return set(program.audio_stream_indices)
+    for stream in result.audio_streams:
+        if "default" in stream.disposition:
+            return {stream.index}
+    if result.audio is not None:
+        return {result.audio.index}
+    return set()
+
+
+def _program_audio_stream(
+    result: ProbeResult, video_index: int | None
+) -> AudioInfo | None:
+    indices = _program_audio_indices(result, video_index)
+    for stream in result.audio_streams:
+        if stream.index in indices:
+            return stream
+    return result.audio
+
+
+def _mic_key(stream: AudioInfo) -> str:
+    """A speaker key from a meaningful title, else the stream index."""
+
+    title = (stream.title or "").strip()
+    if title and not _TRACK_TITLE.match(title):
+        return slugify(title, fallback=f"audio{stream.index}")
+    return f"audio{stream.index}"
+
+
+def _dedupe_probes(
+    entries: list[tuple[Path, ProbeResult]],
+    *,
+    root: Path,
+    warnings: list[str],
+) -> list[tuple[Path, ProbeResult]]:
+    """Keep one probe per file content, across files only.
+
+    Two byte-identical angle or microphone files are the same source; the
+    warning names both so the drop is visible. Different streams of one
+    container are never compared here.
+    """
+
+    seen: dict[tuple[int, str], Path] = {}
+    kept: list[tuple[Path, ProbeResult]] = []
+    for path, result in entries:
+        fingerprint = (result.size_bytes, sha256_file(path))
+        first = seen.get(fingerprint)
+        if first is not None:
+            warnings.append(
+                f"duplicate content ignored: {_display(root, path)} "
+                f"matches {_display(root, first)}"
+            )
+            continue
+        seen[fingerprint] = path
+        kept.append((path, result))
+    return kept
+
+
+def _dedupe_sources(
+    sources: list[BundleSource], *, root: Path, warnings: list[str]
+) -> list[BundleSource]:
+    """Defensive file dedupe for a single-file bundle.
+
+    Embedded streams are distinct sources of one container and are skipped.
+    Equal content under two *different* paths collapses; the angle and the mix
+    of one file stay because they differ by kind.
+    """
+
+    digests: dict[Path, str] = {}
+    seen: dict[tuple[str, int, str], BundleSource] = {}
+    kept: list[BundleSource] = []
+    file_paths = {source.path for source in sources if source.stream_index is None}
+    if len(file_paths) <= 1:
+        # One file cannot duplicate itself; skip hashing the whole container.
+        return list(sources)
+    for source in sources:
+        if source.stream_index is not None:
+            kept.append(source)
+            continue
+        digest = digests.get(source.path)
+        if digest is None:
+            digest = sha256_file(source.path)
+            digests[source.path] = digest
+        fingerprint = (source.kind, source.path.stat().st_size, digest)
+        first = seen.get(fingerprint)
+        if first is not None and first.path != source.path:
+            warnings.append(
+                f"duplicate content ignored: {_display(root, source.path)} "
+                f"matches {_display(root, first.path)}"
+            )
+            continue
+        seen.setdefault(fingerprint, source)
+        kept.append(source)
+    return kept
+
+
+def _display(root: Path, path: Path) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return path.name
 
 
 def _source(

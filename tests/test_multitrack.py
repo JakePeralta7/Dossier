@@ -1,16 +1,29 @@
-"""Multi-track recordings: named audio streams become speaker sources."""
+"""Multi-track recordings: the program mix is not a microphone."""
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
+import pytest
+
+import app.media.bundle as bundle_module
 from app.media.audio import decode_audio, extract_audio_stream, extract_audio_streams
-from app.media.bundle import KIND_ANGLE, KIND_MIC, discover
-from app.media.probe import probe
+from app.media.bundle import (
+    KIND_ANGLE,
+    KIND_MIC,
+    ROLE_PROGRAM,
+    discover,
+)
+from app.media.probe import ProbeResult, VideoInfo, probe
 from app.repositories.episode import EpisodeRepository
 from app.services.ingest import IngestService
 from app.services.shows import ShowService
-from tests.media_fixtures import make_multitrack_video
+from tests.media_fixtures import (
+    make_mixed_multitrack_video,
+    make_multitrack_video,
+    make_video,
+)
 
 
 def _service(uow, tmp_path: Path) -> IngestService:  # type: ignore[no-untyped-def]
@@ -21,7 +34,30 @@ def _service(uow, tmp_path: Path) -> IngestService:  # type: ignore[no-untyped-d
     )
 
 
-def test_discover_named_tracks(tmp_path: Path) -> None:
+def _video_result(
+    path: Path,
+    *,
+    index: int,
+    disposition: frozenset[str] = frozenset(),
+) -> ProbeResult:
+    return ProbeResult(
+        path=path,
+        format_name="mp4",
+        duration_s=1.0,
+        size_bytes=path.stat().st_size,
+        video=VideoInfo(
+            index=index,
+            codec="h264",
+            width=160,
+            height=120,
+            fps=10.0,
+            disposition=disposition,
+        ),
+        audio=None,
+    )
+
+
+def test_discover_named_tracks_skips_the_default_mix(tmp_path: Path) -> None:
     folder = tmp_path / "E10"
     make_multitrack_video(folder / "all.mp4", speakers=("Illor", "Vered", "Shani"))
 
@@ -30,9 +66,98 @@ def test_discover_named_tracks(tmp_path: Path) -> None:
     angles = [source for source in bundle.sources if source.kind == KIND_ANGLE]
     mics = [source for source in bundle.sources if source.kind == KIND_MIC]
     assert len(angles) == 1
-    assert [source.key for source in mics] == ["illor", "vered", "shani"]
-    assert [source.stream_index for source in mics] == [1, 2, 3]
+    assert angles[0].role == ROLE_PROGRAM
+    # The first audio stream is the default program mix, not a speaker.
+    assert [source.key for source in mics] == ["vered", "shani"]
+    assert [source.stream_index for source in mics] == [2, 3]
     assert {source.path for source in mics} == {angles[0].path}
+
+
+def test_discover_mixed_program_and_mics(tmp_path: Path) -> None:
+    folder = tmp_path / "E10"
+    make_mixed_multitrack_video(folder / "all.mp4", speakers=("Illor", "Vered"))
+
+    bundle = discover(folder)
+
+    angles = bundle.angles
+    mics = bundle.mics
+    assert len(angles) == 1
+    assert angles[0].role == ROLE_PROGRAM
+    assert [source.key for source in mics] == ["illor", "vered"]
+    assert [source.stream_index for source in mics] == [2, 3]
+    # The stereo program mix (stream 1) is never a microphone.
+    assert 1 not in {source.stream_index for source in mics}
+    assert {source.path for source in mics} == {angles[0].path}
+
+
+def test_generic_track_title_falls_back_to_the_stream_index(tmp_path: Path) -> None:
+    folder = tmp_path / "E10"
+    make_multitrack_video(
+        folder / "all.mp4", speakers=("Mix", "track 2", "Shani")
+    )
+
+    bundle = discover(folder)
+
+    assert [source.key for source in bundle.mics] == ["audio2", "shani"]
+
+
+def test_program_angle_prefers_default_disposition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "bundle"
+    (root / "angles").mkdir(parents=True)
+    first = root / "angles" / "a.mp4"
+    second = root / "angles" / "b.mp4"
+    first.write_bytes(b"a")
+    second.write_bytes(b"b")
+    results = {
+        "a.mp4": _video_result(first, index=0),
+        "b.mp4": _video_result(
+            second, index=5, disposition=frozenset({"default"})
+        ),
+    }
+    monkeypatch.setattr(bundle_module, "probe", lambda path: results[path.name])
+
+    bundle = discover(root)
+
+    assert bundle.program is not None
+    assert bundle.program.path == second.resolve()
+
+
+def test_program_angle_falls_back_to_lowest_video_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "bundle"
+    (root / "angles").mkdir(parents=True)
+    first = root / "angles" / "a.mp4"
+    second = root / "angles" / "b.mp4"
+    first.write_bytes(b"a")
+    second.write_bytes(b"b")
+    results = {
+        "a.mp4": _video_result(first, index=3),
+        "b.mp4": _video_result(second, index=1),
+    }
+    monkeypatch.setattr(bundle_module, "probe", lambda path: results[path.name])
+
+    bundle = discover(root)
+
+    assert bundle.program is not None
+    assert bundle.program.path == second.resolve()
+
+
+def test_duplicate_angle_files_collapse_with_a_warning(tmp_path: Path) -> None:
+    folder = tmp_path / "bundle"
+    (folder / "angles").mkdir(parents=True)
+    make_video(folder / "angles" / "cam0.mp4")
+    shutil.copyfile(folder / "angles" / "cam0.mp4", folder / "angles" / "cam1.mp4")
+
+    bundle = discover(folder)
+
+    assert len(bundle.angles) == 1
+    warnings = " ".join(bundle.warnings)
+    assert "duplicate content ignored" in warnings
+    assert "cam0.mp4" in warnings
+    assert "cam1.mp4" in warnings
 
 
 def test_extract_stream_to_local_cache(tmp_path: Path) -> None:
@@ -66,8 +191,8 @@ async def test_ingest_persists_stream_indexes(uow, tmp_path) -> None:  # type: i
     assert episode.status == "ready"
     assert episode.storage == "managed"
     mics = [item for item in episode.sources if item.kind == KIND_MIC]
-    assert [item.key for item in mics] == ["illor", "vered", "moran"]
-    assert [item.stream_index for item in mics] == [1, 2, 3]
+    assert [item.key for item in mics] == ["vered", "moran"]
+    assert [item.stream_index for item in mics] == [2, 3]
     assert all(item.sha256 == "" for item in mics)
     assert len({item.path for item in mics}) == 1
     angle = next(item for item in episode.sources if item.kind == KIND_ANGLE)
@@ -75,7 +200,7 @@ async def test_ingest_persists_stream_indexes(uow, tmp_path) -> None:  # type: i
 
     manifest = datasets / episode.workspace / "episode.toml"
     text = manifest.read_text(encoding="utf-8")
-    assert "stream = 1" in text
+    assert "stream = 2" in text
     assert "stream = 3" in text
 
 
@@ -85,7 +210,7 @@ async def test_reference_ingest_keeps_media_outside_dataset(
     media = tmp_path / "media"
     make_multitrack_video(media / "E10" / "all.mp4", speakers=("Illor", "Vered"))
     make_multitrack_video(
-        media / "E10" / "girls.mp4", speakers=("Illor", "Vered")
+        media / "E10" / "girls.mp4", speakers=("Dana", "Amit")
     )
     datasets = tmp_path / "datasets"
     show = await ShowService(uow).create("Reference Show")
@@ -112,7 +237,7 @@ async def test_reference_ingest_keeps_media_outside_dataset(
     angles = [item for item in episode.sources if item.kind == KIND_ANGLE]
     mics = [item for item in episode.sources if item.kind == KIND_MIC]
     assert len(angles) == 2
-    assert [item.stream_index for item in mics] == [1, 2]
+    assert [item.stream_index for item in mics] == [2]
     assert all(item.root == "podcasts" for item in episode.sources)
     assert all(not (datasets / item.path).exists() for item in episode.sources)
     assert await uow.repo(EpisodeRepository).count_for_show(show.id) == 1
@@ -123,4 +248,4 @@ async def test_reference_ingest_keeps_media_outside_dataset(
     workspaces = [path for path in (datasets / "shows").glob("*/*") if path.is_dir()]
     assert len(workspaces) == 1
     assert len([item for item in refreshed.sources if item.kind == KIND_ANGLE]) == 2
-    assert len([item for item in refreshed.sources if item.kind == KIND_MIC]) == 2
+    assert len([item for item in refreshed.sources if item.kind == KIND_MIC]) == 1

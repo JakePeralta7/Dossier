@@ -150,6 +150,10 @@ class Settings(BaseSettings):
     upload_dir: Path = Field(
         default_factory=lambda: Path(tempfile.gettempdir()) / "dossier-uploads"
     )
+    # One multipart ingest is bounded on both axes; staging enforces them
+    # before anything reaches the dataset volume.
+    upload_max_files: int = Field(default=100, ge=1)
+    upload_max_bytes: int = Field(default=16 * 1024**3, ge=1)
     models_dir: Path = Path("/data/models")
     runs_dir: Path = Path("/data/runs")
     exports_dir: Path = Path("/data/exports")

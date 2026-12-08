@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -13,9 +14,18 @@ from app.media.bundle import (
     ROLE_PROGRAM,
     BundleError,
     BundlePathError,
+    _program_audio_indices,
     discover,
 )
-from app.media.probe import MediaError, probe
+from app.media.probe import (
+    AudioInfo,
+    MediaError,
+    ProbeResult,
+    ProgramInfo,
+    VideoInfo,
+    _describe,
+    probe,
+)
 from tests.media_fixtures import make_audio, make_bundle, make_video, require_ffmpeg
 
 
@@ -45,6 +55,100 @@ def test_probe_rejects_unreadable_input(tmp_path: Path) -> None:
 
     with pytest.raises(MediaError):
         probe(bad)
+
+
+def test_probe_reads_language_disposition_and_programs(tmp_path: Path) -> None:
+    payload = {
+        "streams": [
+            {
+                "index": 0,
+                "codec_type": "video",
+                "codec_name": "h264",
+                "width": 1920,
+                "height": 1080,
+                "avg_frame_rate": "25/1",
+                "tags": {"language": "und"},
+                "disposition": {"default": 1, "attached_pic": 0},
+            },
+            {
+                "index": 1,
+                "codec_type": "audio",
+                "codec_name": "aac",
+                "sample_rate": "48000",
+                "channels": 2,
+                "tags": {"language": "eng", "handler_name": "Program Mix"},
+                "disposition": {"default": 1},
+            },
+            {
+                "index": 2,
+                "codec_type": "audio",
+                "codec_name": "aac",
+                "sample_rate": "48000",
+                "channels": 1,
+                "tags": {"language": "eng", "handler_name": "Illor"},
+                "disposition": {"default": 0, "comment": 1},
+            },
+        ],
+        "programs": [
+            {
+                "program_id": 1,
+                "streams": [
+                    {"index": 0, "codec_type": "video"},
+                    {"index": 1, "codec_type": "audio"},
+                ],
+            }
+        ],
+        "format": {"format_name": "matroska,webm", "duration": "10.5", "size": "1234"},
+    }
+
+    result = _describe(tmp_path / "synthetic.mkv", payload)
+
+    assert result.video is not None
+    assert result.video.language == "und"
+    assert result.video.disposition == frozenset({"default"})
+    assert result.audio is not None
+    assert result.audio.title == "Program Mix"
+    assert result.audio.disposition == frozenset({"default"})
+    assert result.extra_audio_streams[0].title == "Illor"
+    assert result.extra_audio_streams[0].disposition == frozenset({"comment"})
+    assert result.programs == (
+        ProgramInfo(
+            program_id=1,
+            video_stream_indices=(0,),
+            audio_stream_indices=(1,),
+        ),
+    )
+
+
+def test_probe_tolerates_missing_or_malformed_programs(tmp_path: Path) -> None:
+    base = {
+        "streams": [
+            {
+                "index": 0,
+                "codec_type": "audio",
+                "codec_name": "aac",
+                "sample_rate": "44100",
+                "channels": 1,
+            }
+        ],
+        "format": {"format_name": "wav", "duration": "1.0", "size": "10"},
+    }
+
+    assert _describe(tmp_path / "a.wav", base).programs == ()
+    assert (
+        _describe(tmp_path / "a.wav", {**base, "programs": "nope"}).programs == ()
+    )
+    malformed = _describe(
+        tmp_path / "a.wav",
+        {
+            **base,
+            "programs": [
+                {"program_id": 2, "streams": [None, {"index": "bad"}]},
+                "not-a-program",
+            ],
+        },
+    )
+    assert malformed.programs == (ProgramInfo(program_id=2),)
 
 
 def test_discover_from_spec(tmp_path: Path) -> None:
@@ -101,6 +205,20 @@ def test_discover_audio_only(tmp_path: Path) -> None:
     assert bundle.angles == ()
     assert [source.kind for source in bundle.sources] == [KIND_MIC, KIND_MIC]
     assert any("audio-only" in warning for warning in bundle.warnings)
+
+
+def test_duplicate_mic_files_collapse_with_a_warning(tmp_path: Path) -> None:
+    root = tmp_path / "audio-only"
+    original = make_audio(root / "audio" / "dana.wav")
+    shutil.copyfile(original, root / "audio" / "dana-copy.wav")
+
+    bundle = discover(root)
+
+    assert [source.kind for source in bundle.sources] == [KIND_MIC]
+    warnings = " ".join(bundle.warnings)
+    assert "duplicate content ignored" in warnings
+    assert "dana.wav" in warnings
+    assert "dana-copy.wav" in warnings
 
 
 def test_spec_path_escape_is_rejected(tmp_path: Path) -> None:
@@ -176,3 +294,125 @@ def test_mixed_source_shares_the_angle_file(tmp_path: Path) -> None:
     mixed = bundle.mixed[0]
     assert mixed.path == angle.path
     assert mixed.key != angle.key
+
+
+def test_program_audio_indices_follow_the_owning_program() -> None:
+    result = ProbeResult(
+        path=Path("synthetic.mkv"),
+        format_name="matroska,webm",
+        duration_s=1.0,
+        size_bytes=1,
+        video=VideoInfo(index=0, codec="h264", width=1, height=1, fps=1.0),
+        audio=AudioInfo(index=1, codec="aac", sample_rate=48000, channels=2),
+        programs=(
+            ProgramInfo(
+                program_id=1,
+                video_stream_indices=(0,),
+                audio_stream_indices=(1,),
+            ),
+            ProgramInfo(
+                program_id=2,
+                video_stream_indices=(2,),
+                audio_stream_indices=(3,),
+            ),
+        ),
+    )
+
+    assert _program_audio_indices(result, 2) == {3}
+    # A video the container does not list falls back to the first program.
+    assert _program_audio_indices(result, 99) == {1}
+
+
+def test_single_file_program_audio_keeps_the_mixed_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.media.bundle as bundle_module
+
+    path = tmp_path / "clip.mp4"
+    path.write_bytes(b"x")
+    result = ProbeResult(
+        path=path.resolve(),
+        format_name="mp4",
+        duration_s=1.0,
+        size_bytes=1,
+        video=VideoInfo(
+            index=0,
+            codec="h264",
+            width=160,
+            height=120,
+            fps=10.0,
+            disposition=frozenset({"default"}),
+        ),
+        audio=AudioInfo(
+            index=1,
+            codec="aac",
+            sample_rate=48000,
+            channels=2,
+            title="Program Mix",
+            disposition=frozenset({"default"}),
+        ),
+        extra_audio_streams=(
+            AudioInfo(index=2, codec="aac", sample_rate=48000, channels=1),
+        ),
+        programs=(
+            ProgramInfo(
+                program_id=1,
+                video_stream_indices=(0,),
+                audio_stream_indices=(1, 2),
+            ),
+        ),
+    )
+    monkeypatch.setattr(bundle_module, "probe", lambda _path: result)
+
+    bundle = discover(path)
+
+    assert bundle.mics == ()
+    assert [source.stream_index for source in bundle.mixed] == [1]
+
+
+def test_scan_program_audio_without_candidates_keeps_the_mixed_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.media.bundle as bundle_module
+
+    root = tmp_path / "bundle"
+    (root / "angles").mkdir(parents=True)
+    path = root / "angles" / "cam0.mp4"
+    path.write_bytes(b"x")
+    result = ProbeResult(
+        path=path.resolve(),
+        format_name="mp4",
+        duration_s=1.0,
+        size_bytes=1,
+        video=VideoInfo(
+            index=0,
+            codec="h264",
+            width=160,
+            height=120,
+            fps=10.0,
+            disposition=frozenset({"default"}),
+        ),
+        audio=AudioInfo(
+            index=1,
+            codec="aac",
+            sample_rate=48000,
+            channels=2,
+            disposition=frozenset({"default"}),
+        ),
+        extra_audio_streams=(
+            AudioInfo(index=2, codec="aac", sample_rate=48000, channels=1),
+        ),
+        programs=(
+            ProgramInfo(
+                program_id=1,
+                video_stream_indices=(0,),
+                audio_stream_indices=(1, 2),
+            ),
+        ),
+    )
+    monkeypatch.setattr(bundle_module, "probe", lambda _path: result)
+
+    bundle = discover(root)
+
+    assert bundle.mics == ()
+    assert [source.stream_index for source in bundle.mixed] == [1]

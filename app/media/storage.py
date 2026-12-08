@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import tempfile
@@ -159,17 +160,28 @@ def safe_relative_path(name: str) -> Path:
     """Validate an upload's relative name and return it as a path.
 
     Rejects absolute paths, drive letters, ``..`` segments and empty names so a
-    multipart client cannot write outside the staging directory.
+    multipart client cannot write outside the staging directory. It also
+    rejects what Windows (NTFS or SMB) refuses: reserved device names with or
+    without an extension, trailing dots or spaces, control characters,
+    ``<>"|?*``, and components longer than 255 characters.
     """
 
-    normalized = str(name).replace("\\", "/").strip()
+    normalized = str(name).replace("\\", "/")
     if not normalized:
         raise ValueError("uploaded file has no name")
     parts = normalized.split("/")
-    if any(part in {"", ".", ".."} for part in parts):
-        raise ValueError(f"unsafe upload path: {name!r}")
-    if any(":" in part for part in parts):
-        raise ValueError(f"unsafe upload path: {name!r}")
+    for part in parts:
+        unsafe = (
+            part in {"", ".", ".."}
+            or ":" in part
+            or part[-1] in {".", " "}
+            or any(ord(char) < 32 or ord(char) == 127 for char in part)
+            or any(char in '<>"|?*' for char in part)
+            or len(part) > 255
+            or part.split(".", 1)[0].rstrip(" .").casefold() in _RESERVED_NAMES
+        )
+        if unsafe:
+            raise ValueError(f"unsafe upload path: {name!r}")
     path = Path(*parts)
     if path.is_absolute():
         raise ValueError(f"unsafe upload path: {name!r}")
@@ -179,32 +191,64 @@ def safe_relative_path(name: str) -> Path:
 def stage_uploads(
     items: Sequence[UploadItem],
     upload_dir: Path,
+    *,
+    max_files: int,
+    max_bytes: int,
 ) -> tuple[Path, Path]:
     """Write uploads under a fresh temp directory, preserving relative paths.
 
     Returns ``(temp_root, bundle_root)``. A browser folder upload usually has one
     top-level directory (``MyEpisode/angles/...``); ``bundle_root`` descends into
     it so discovery sees ``angles/`` at the root it expects.
+
+    Names are compared casefolded and each file is created with ``O_EXCL`` so an
+    upload can never overwrite another on a case-insensitive filesystem. The
+    file-count and total-byte quotas are enforced while staging; any failure
+    removes the whole temp tree.
     """
 
     if not items:
         raise ValueError("no files were uploaded")
+    if len(items) > max_files:
+        raise ValueError(
+            f"too many files: {len(items)} exceeds the {max_files}-file upload quota"
+        )
     upload_dir.mkdir(parents=True, exist_ok=True)
     temp_root = Path(tempfile.mkdtemp(prefix="dossier-upload-", dir=upload_dir))
 
     seen: set[str] = set()
+    total_bytes = 0
     try:
         for item in items:
             relative = safe_relative_path(item.filename)
-            key = relative.as_posix()
+            key = relative.as_posix().casefold()
             if key in seen:
                 raise ValueError(f"duplicate upload path: {key!r}")
             seen.add(key)
 
             destination = temp_root / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
-            with destination.open("wb") as handle:
-                shutil.copyfileobj(item.stream, handle, length=CHUNK_SIZE)
+            try:
+                descriptor = os.open(
+                    destination,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                    0o644,
+                )
+            except FileExistsError as exc:
+                raise ValueError(f"duplicate upload path: {key!r}") from exc
+            try:
+                handle = os.fdopen(descriptor, "wb")
+            except BaseException:
+                os.close(descriptor)
+                raise
+            with handle:
+                while chunk := item.stream.read(CHUNK_SIZE):
+                    total_bytes += len(chunk)
+                    if total_bytes > max_bytes:
+                        raise ValueError(
+                            f"upload exceeds the {max_bytes}-byte quota"
+                        )
+                    handle.write(chunk)
     except BaseException:
         shutil.rmtree(temp_root, ignore_errors=True)
         raise
