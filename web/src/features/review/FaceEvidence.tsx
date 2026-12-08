@@ -52,11 +52,11 @@ function quality(value: number): string {
 
 /** A face thumbnail that swaps itself for an `ImageOff` placeholder on error. */
 function FaceThumb({
-  trackId,
+  src,
   alt,
   iconSize = 20,
 }: {
-  trackId: string;
+  src: string;
   alt: string;
   iconSize?: number;
 }) {
@@ -70,13 +70,29 @@ function FaceThumb({
   }
   return (
     <img
-      src={api.faceThumbUrl(trackId)}
+      src={src}
       alt={alt}
       loading="lazy"
       className="h-full w-full object-cover"
       onError={() => setFailed(true)}
     />
   );
+}
+
+/** The candidate shape for a track that `faceCandidates` did not return. */
+function candidateForTrack(
+  track: FaceTrack,
+  sourceById: Map<string, Source>,
+): FaceCandidate {
+  return {
+    trackId: track.id,
+    cluster: track.cluster,
+    angleKey: sourceById.get(track.source_id)?.key ?? track.source_id,
+    startS: track.start_s,
+    endS: track.end_s,
+    quality: track.quality,
+    thumbUrl: api.faceThumbUrl(track.id),
+  };
 }
 
 /**
@@ -92,28 +108,24 @@ export function FaceEvidence({
   onFaceChange,
 }: FaceEvidenceProps) {
   const [expanded, setExpanded] = useState(false);
-  // After an explicit clear the subject's persisted track must not fall back in.
-  const [cleared, setCleared] = useState(false);
 
-  const candidates = faceCandidates(tracks, sources);
   const sourceById = new Map(sources.map((source) => [source.id, source]));
-
-  const assignedTrackId = cleared ? '' : draft.faceTrackId || subject.faceTrackId;
-  const visible = visibleCandidates(candidates, assignedTrackId, expanded);
+  const assignedTrackId = draft.faceTrackId;
   const assignedTrack = tracks.find((track) => track.id === assignedTrackId) ?? null;
   const assignedAngle = assignedTrack
     ? (sourceById.get(assignedTrack.source_id)?.key ?? assignedTrack.source_id)
     : null;
 
-  const selectFace = (trackId: string) => {
-    setCleared(false);
-    onFaceChange(trackId);
-  };
-
-  const clearFace = () => {
-    setCleared(true);
-    onFaceChange('');
-  };
+  const baseCandidates = faceCandidates(tracks, sources);
+  // A persisted assignment may not be its cluster's best track; keep it on the
+  // sheet so the selected ring has a tile to live on.
+  const candidates =
+    assignedTrack && !baseCandidates.some((candidate) => candidate.trackId === assignedTrack.id)
+      ? [...baseCandidates, candidateForTrack(assignedTrack, sourceById)].sort(
+          (left, right) => right.quality - left.quality,
+        )
+      : baseCandidates;
+  const visible = visibleCandidates(candidates, assignedTrackId, expanded);
 
   return (
     <div className="space-y-4">
@@ -122,7 +134,7 @@ export function FaceEvidence({
           {assignedTrackId ? (
             <FaceThumb
               key={assignedTrackId}
-              trackId={assignedTrackId}
+              src={api.faceThumbUrl(assignedTrackId)}
               alt={`Assigned face exhibit for ${subject.code}`}
               iconSize={28}
             />
@@ -137,7 +149,7 @@ export function FaceEvidence({
         <div className="min-w-0 flex-1 space-y-2">
           {assignedTrackId ? (
             <>
-              <p className="text-sm font-medium text-fg">Face mounted</p>
+              <p className="text-sm font-medium text-fg">Assigned face</p>
               <p className="case-meta">
                 {assignedAngle ?? 'unknown angle'} · start{' '}
                 {timestamp(assignedTrack?.start_s ?? Number.NaN)} · quality{' '}
@@ -146,7 +158,7 @@ export function FaceEvidence({
               <Button
                 variant="ghost"
                 size="xs"
-                onClick={clearFace}
+                onClick={() => onFaceChange('')}
                 startIcon={<X size={14} />}
               >
                 Clear face
@@ -171,6 +183,7 @@ export function FaceEvidence({
               variant="ghost"
               size="xs"
               aria-expanded={expanded}
+              aria-controls="face-candidate-grid"
               onClick={() => setExpanded((current) => !current)}
             >
               {expanded ? 'Show fewer' : `Show all ${candidates.length}`}
@@ -182,6 +195,7 @@ export function FaceEvidence({
           <p className="text-sm text-fg-muted">No face tracks on file for this episode.</p>
         ) : (
           <div
+            id="face-candidate-grid"
             role="group"
             aria-label="Face candidates"
             className="grid grid-cols-3 gap-2 sm:grid-cols-4"
@@ -194,14 +208,11 @@ export function FaceEvidence({
                   type="button"
                   aria-pressed={selected}
                   title={`${candidate.angleKey} · ${timestamp(candidate.startS)} · quality ${quality(candidate.quality)}`}
-                  onClick={() => selectFace(candidate.trackId)}
+                  onClick={() => onFaceChange(candidate.trackId)}
                   className="case-face-candidate focus-ring overflow-hidden text-left"
                 >
                   <span className="block aspect-square overflow-hidden bg-bg-muted">
-                    <FaceThumb
-                      trackId={candidate.trackId}
-                      alt={`${candidate.angleKey} face at ${timestamp(candidate.startS)}`}
-                    />
+                    <FaceThumb src={candidate.thumbUrl} alt="" />
                   </span>
                   <span className="block space-y-0.5 p-2">
                     <span className="case-meta block break-words">
