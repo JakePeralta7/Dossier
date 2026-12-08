@@ -116,6 +116,30 @@ export function clearedSubject(subject: Subject): boolean {
   );
 }
 
+/** Whether a pending draft differs from the subject's filed match. */
+export function isDraftDirty(subject: Subject, draft: ReviewDraft): boolean {
+  return (
+    draft.personId !== (subject.personId ?? '') ||
+    draft.faceTrackId !== (subject.faceTrackId ?? '')
+  );
+}
+
+/**
+ * Why one committed subject is not cleared for export, in a stable order.
+ * Mirrors the API's `_missing_evidence` guard so the UI reason and the 409
+ * detail say the same thing.
+ */
+export function missingEvidence(subject: Subject): string[] {
+  const missing: string[] = [];
+  if (!subject.confirmed) {
+    missing.push(subject.personId ? 'an unconfirmed match' : 'no stamped match');
+  }
+  if (!subject.personId) missing.push('no person');
+  if (!subject.faceTrackId) missing.push('no face track');
+  if (!subject.voiceprint) missing.push('no voiceprint');
+  return missing;
+}
+
 /**
  * One face candidate per face cluster (the highest quality track), across
  * every camera angle, best quality first.

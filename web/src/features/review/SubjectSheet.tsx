@@ -1,4 +1,3 @@
-import { ScanFace } from 'lucide-react';
 import {
   Badge,
   Card,
@@ -7,22 +6,35 @@ import {
   type BadgeVariant,
 } from '@ui';
 import { formatDuration, speakerLabel } from '../../api/format';
-import type { FaceTrack, Source, Voiceprint } from '../../api/types';
-import { clearance, clearedSubject, micSourceFor } from './review';
+import type { FaceTrack, Person, Source, Voiceprint } from '../../api/types';
+import { clearedSubject, micSourceFor } from './review';
 import { FaceEvidence } from './FaceEvidence';
+import { IdentityPanel } from './IdentityPanel';
+import { StampAction } from './StampAction';
 import { VoiceEvidence } from './VoiceEvidence';
 import type { ReviewDraft, Subject } from './types';
 
 export interface SubjectSheetProps {
   subject: Subject;
   draft: ReviewDraft;
+  dirty: boolean;
+  people: Person[];
+  showId: string;
   tracks: FaceTrack[];
   sources: Source[];
   episodeId: string;
   episodeDurationS: number;
   voiceprints: Voiceprint[] | undefined;
   voiceOnFile: boolean;
+  canEnroll: boolean;
+  saving: boolean;
+  stampError: string | null;
+  onPersonChange: (personId: string) => void;
+  onPeopleChange: (people: Person[]) => void;
   onFaceChange: (trackId: string) => void;
+  onOpenMerge: () => void;
+  onStamp: () => void;
+  onWithdraw: () => void;
   onVoiceprintsChange: (personId: string, prints: Voiceprint[]) => void;
 }
 
@@ -41,37 +53,50 @@ function metric(value: number): string {
   return Number.isFinite(value) ? value.toFixed(3) : '—';
 }
 
-function statusFor(cleared: boolean, identified: boolean): { label: string; variant: BadgeVariant } {
+function statusFor(
+  cleared: boolean,
+  identified: boolean,
+  dirty: boolean,
+): { label: string; variant: BadgeVariant } {
+  if (dirty) return { label: 'Unsaved', variant: 'warning' };
   if (cleared) return { label: 'Cleared', variant: 'success' };
   if (identified) return { label: 'Identified', variant: 'warning' };
   return { label: 'Unreviewed', variant: 'neutral' };
 }
 
 /**
- * The subject's file page. The face and voice exhibits are live; the
- * identity/stamp panel is a placeholder bay filled by Task 7, and the ledger
- * already reports everything the data layer knows.
+ * The subject's file page: the live face and voice exhibits, the identity and
+ * stamp panel, and the evidence ledger.
  */
 export function SubjectSheet({
   subject,
   draft,
+  dirty,
+  people,
+  showId,
   tracks,
   sources,
   episodeId,
   episodeDurationS,
   voiceprints,
   voiceOnFile,
+  canEnroll,
+  saving,
+  stampError,
+  onPersonChange,
+  onPeopleChange,
   onFaceChange,
+  onOpenMerge,
+  onStamp,
+  onWithdraw,
   onVoiceprintsChange,
 }: SubjectSheetProps) {
   const micSource = micSourceFor(sources, subject.cluster);
-  const gate = clearance(draft, voiceOnFile);
-  const status = statusFor(clearedSubject(subject), draft.personId.trim().length > 0);
-  const gateLine = [
-    `Identity ${gate.identity ? 'ready' : 'pending'}`,
-    `Face ${gate.face ? 'ready' : 'pending'}`,
-    `Voice ${gate.voice ? 'ready' : 'pending'}`,
-  ].join(' · ');
+  const status = statusFor(
+    clearedSubject(subject),
+    draft.personId.trim().length > 0,
+    dirty,
+  );
 
   return (
     <section className="case-sheet" aria-label={`${subject.code} case file`}>
@@ -134,18 +159,34 @@ export function SubjectSheet({
         <Card variant="bordered" padding="none" className="lg:col-span-2">
           <CardHeader
             title="Identity & stamp"
-            description="Assign the person, then stamp the file."
+            description="Assign the person, check the evidence, then stamp the file."
           />
           <CardBody>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0 space-y-1">
-                <p className="flex items-center gap-2 text-sm text-fg-muted">
-                  <ScanFace size={16} aria-hidden="true" />
-                  The identity panel and stamp action mount here.
-                </p>
-                <p className="case-meta">{gateLine} · Task 7</p>
+            <div className="grid gap-6 lg:grid-cols-2">
+              <IdentityPanel
+                subject={subject}
+                draft={draft}
+                dirty={dirty}
+                people={people}
+                showId={showId}
+                onPersonChange={onPersonChange}
+                onPeopleChange={onPeopleChange}
+                onOpenMerge={onOpenMerge}
+              />
+              <div className="lg:border-l lg:border-border lg:pl-6">
+                <StampAction
+                  key={subject.cluster}
+                  subject={subject}
+                  draft={draft}
+                  dirty={dirty}
+                  voiceOnFile={voiceOnFile}
+                  canEnroll={canEnroll}
+                  saving={saving}
+                  error={stampError}
+                  onStamp={onStamp}
+                  onWithdraw={onWithdraw}
+                />
               </div>
-              <span className="case-stamp">{clearedSubject(subject) ? 'cleared' : 'unstamped'}</span>
             </div>
           </CardBody>
         </Card>

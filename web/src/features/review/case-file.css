@@ -130,25 +130,6 @@
   box-shadow: inset 0 0 0 1px hsl(var(--accent-500));
 }
 
-/* Oxide-red stamp ink, drawn from the shared danger tone. */
-.case-file .case-stamp {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--space-1) var(--space-3);
-  border: 2px double hsl(var(--danger-700));
-  border-radius: 2px;
-  color: hsl(var(--danger-700));
-  font-family: ui-monospace, 'Cascadia Mono', 'Segoe UI Mono', Consolas, monospace;
-  font-size: var(--font-size-caption);
-  line-height: var(--line-height-caption);
-  font-weight: 600;
-  letter-spacing: 0.2em;
-  text-transform: uppercase;
-  transform: rotate(-2deg);
-  opacity: 0.9;
-}
-
 /* Queue cards: file tabs in the rail. */
 .case-file .case-queue-item {
   position: relative;

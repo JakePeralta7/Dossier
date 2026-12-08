@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Mic, ScanFace } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import {
+  Alert,
   Breadcrumbs,
   Card,
   CardBody,
@@ -20,9 +21,16 @@ import type {
   Voiceprint,
 } from '../api/types';
 import { useEpisodeJobs } from '../features/timeline/useEpisodeJobs';
-import { buildSubjects, clearedSubject } from '../features/review/review';
+import {
+  buildSubjects,
+  clearedSubject,
+  isDraftDirty,
+  micSourceFor,
+  missingEvidence,
+} from '../features/review/review';
 import type { ReviewDraft, Subject } from '../features/review/types';
 import { CaseHeader } from '../features/review/CaseHeader';
+import { MergeDialog } from '../features/review/MergeDialog';
 import { SubjectQueue } from '../features/review/SubjectQueue';
 import { SubjectSheet } from '../features/review/SubjectSheet';
 import '../features/review/case-file.css';
@@ -31,6 +39,19 @@ const EMPTY_DRAFT: ReviewDraft = { personId: '', faceTrackId: '' };
 
 function draftFromRow(row: MatchOverview): ReviewDraft {
   return { personId: row.person_id ?? '', faceTrackId: row.face_track_id ?? '' };
+}
+
+function subjectName(subject: Subject): string {
+  return subject.personName ?? subject.code;
+}
+
+interface LoadOptions {
+  /** Rotate the selection to the next uncleared subject after this cluster. */
+  after?: string;
+  /** Keep dirty drafts for other clusters across a write-triggered reload. */
+  preserveDrafts?: boolean;
+  /** Reload in place instead of replacing the page with the loading state. */
+  quiet?: boolean;
 }
 
 export function MappingPage() {
@@ -48,18 +69,24 @@ export function MappingPage() {
     Record<string, Voiceprint[] | undefined>
   >({});
   const [selectedCluster, setSelectedCluster] = useState<string | null>(null);
+  const [savingCluster, setSavingCluster] = useState<string | null>(null);
+  const [stampError, setStampError] = useState<{
+    cluster: string;
+    message: string;
+  } | null>(null);
+  const [mergeOpen, setMergeOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const { jobs, refresh: refreshJobs } = useEpisodeJobs(id);
 
-  const load = async () => {
+  const load = async (options: LoadOptions = {}) => {
     if (!id) {
       setLoading(false);
       return;
     }
-    setLoading(true);
+    if (!options.quiet) setLoading(true);
     setError(null);
     try {
       const detail = await api.getEpisode(id);
@@ -87,8 +114,45 @@ export function MappingPage() {
       setPeople(peoplePage.items);
       setTracks(trackPage.items);
       setSubjects(nextSubjects);
-      setDrafts(nextDrafts);
+      setDrafts((currentDrafts) => {
+        if (!options.preserveDrafts) return nextDrafts;
+        // A stamp/withdraw reload must not silently discard edits the user has
+        // pending on other subjects.
+        const preserved = { ...nextDrafts };
+        const previousRows = new Map(rows.map((row) => [row.cluster, row]));
+        for (const [cluster, draft] of Object.entries(currentDrafts)) {
+          if (!(cluster in preserved)) continue;
+          const row = previousRows.get(cluster);
+          if (!row) continue;
+          const edited =
+            draft.personId !== (row.person_id ?? '') ||
+            draft.faceTrackId !== (row.face_track_id ?? '');
+          if (edited) preserved[cluster] = draft;
+        }
+        return preserved;
+      });
       setSelectedCluster((current) => {
+        if (options.after) {
+          const index = nextSubjects.findIndex(
+            (subject) => subject.cluster === options.after,
+          );
+          const ordered =
+            index >= 0
+              ? [
+                  ...nextSubjects.slice(index + 1),
+                  ...nextSubjects.slice(0, index + 1),
+                ]
+              : nextSubjects;
+          const next = ordered.find(
+            (subject) =>
+              !clearedSubject(subject) && subject.cluster !== options.after,
+          );
+          return (
+            next?.cluster ??
+            (index >= 0 ? options.after : ordered[0]?.cluster) ??
+            null
+          );
+        }
         if (current && nextSubjects.some((subject) => subject.cluster === current)) {
           return current;
         }
@@ -131,7 +195,7 @@ export function MappingPage() {
     }
   };
 
-  /** Merge a patch into one subject's unsaved draft; Task 7 stamps it. */
+  /** Merge a patch into one subject's unsaved draft. */
   const updateDraft = (cluster: string, patch: Partial<ReviewDraft>) => {
     setDrafts((current) => ({
       ...current,
@@ -147,7 +211,7 @@ export function MappingPage() {
   );
 
   const rowByCluster = new Map(rows.map((row) => [row.cluster, row]));
-  const dirty = subjects.some((subject) => {
+  const dirtySubjects = subjects.filter((subject) => {
     const draft = drafts[subject.cluster] ?? EMPTY_DRAFT;
     const row = rowByCluster.get(subject.cluster);
     return (
@@ -155,19 +219,44 @@ export function MappingPage() {
       draft.faceTrackId !== (row?.face_track_id ?? '')
     );
   });
+  const dirty = dirtySubjects.length > 0;
   const clearedCount = subjects.filter(clearedSubject).length;
   const faceCount = subjects.filter(
     (subject) => (drafts[subject.cluster]?.faceTrackId ?? '').length > 0,
   ).length;
-  const voiceCount = subjects.filter((subject) => subject.voiceprint).length;
+  // Voices: a subject's draft person wins over its filed match; each person
+  // counts once even when two subjects are tentatively the same person.
+  const countedVoicePersons = new Set<string>();
+  let voiceCount = 0;
+  for (const subject of subjects) {
+    const draft = drafts[subject.cluster] ?? EMPTY_DRAFT;
+    const personId = draft.personId || subject.personId || '';
+    if (!personId || countedVoicePersons.has(personId)) continue;
+    countedVoicePersons.add(personId);
+    const cached = voiceprintsByPerson[personId];
+    const hasVoice =
+      cached !== undefined
+        ? cached.length > 0
+        : subject.personId === personId && subject.voiceprint;
+    if (hasVoice) voiceCount += 1;
+  }
 
   const blockers: string[] = [];
-  if (clearedCount < subjects.length) {
-    blockers.push(`${subjects.length - clearedCount} subject(s) still need clearance`);
+  for (const subject of subjects) {
+    if (clearedSubject(subject)) continue;
+    const missing = missingEvidence(subject);
+    blockers.push(
+      `${subjectName(subject)} has ${missing.length > 0 ? missing.join(', ') : 'incomplete evidence'}`,
+    );
   }
-  if (dirty) blockers.push('unsaved draft changes');
+  if (dirtySubjects.length > 0) {
+    blockers.push(
+      `unsaved changes on ${dirtySubjects.map(subjectName).join(', ')}`,
+    );
+  }
+  if (savingCluster) blockers.push('a stamp is in progress');
   const disabledReason =
-    blockers.length > 0 ? `Export blocked: ${blockers.join(' and ')}.` : null;
+    blockers.length > 0 ? `Export blocked: ${blockers.join('; ')}.` : null;
 
   const selected = subjects.find((subject) => subject.cluster === selectedCluster) ?? null;
   const selectedPersonName =
@@ -178,6 +267,9 @@ export function MappingPage() {
   const selectedDraft = selected
     ? (drafts[selected.cluster] ?? EMPTY_DRAFT)
     : EMPTY_DRAFT;
+  const selectedDirty = selected
+    ? isDraftDirty(selected, selectedDraft)
+    : false;
   // Only the selected draft person's cache is shown; a fetch that has not
   // resolved yet falls back to the committed row's voiceprint so the gate
   // does not flicker on first render.
@@ -189,7 +281,83 @@ export function MappingPage() {
       ? selectedVoiceprints.length > 0
       : selected?.personId === selectedDraft.personId && selected.voiceprint === true
     : false;
+  const canEnroll = selected
+    ? micSourceFor(episode?.sources ?? [], selected.cluster) !== null
+    : false;
+  const selectedSaving = savingCluster !== null && savingCluster === selected?.cluster;
+  const selectedError =
+    stampError && stampError.cluster === selectedCluster ? stampError.message : null;
   const exportJob = jobs.find((job) => job.kind === 'export_labels');
+
+  // A stale error must not follow the user to another subject or draft.
+  useEffect(() => {
+    setStampError(null);
+  }, [selectedCluster, selectedDraft.personId, selectedDraft.faceTrackId]);
+
+  const stamp = async () => {
+    if (!selected) return;
+    const draft = drafts[selected.cluster] ?? EMPTY_DRAFT;
+    const personId = draft.personId.trim();
+    const faceTrackId = draft.faceTrackId.trim();
+    if (!personId || !faceTrackId || (!voiceOnFile && !canEnroll)) return;
+    const cluster = selected.cluster;
+    setSavingCluster(cluster);
+    setStampError(null);
+    try {
+      // Voice evidence is created before the match is confirmed: a failed
+      // enrollment must abort the confirmation.
+      if (!voiceOnFile) {
+        await api.enrollVoice(personId, id, cluster);
+      }
+      const prints = await api.listVoiceprints(personId);
+      handleVoiceprintsChange(personId, prints);
+      await api.upsertMatch(id, {
+        cluster,
+        person_id: personId,
+        face_track_id: faceTrackId,
+        confirmed: true,
+      });
+      await load({ after: cluster, preserveDrafts: true, quiet: true });
+    } catch (err) {
+      setStampError({
+        cluster,
+        message:
+          err instanceof Error ? err.message : 'Could not stamp the identity.',
+      });
+    } finally {
+      setSavingCluster(null);
+    }
+  };
+
+  const withdraw = async () => {
+    if (!selected) return;
+    const cluster = selected.cluster;
+    setSavingCluster(cluster);
+    setStampError(null);
+    try {
+      await api.upsertMatch(id, {
+        cluster,
+        person_id: selected.personId,
+        face_track_id: selected.faceTrackId,
+        confirmed: false,
+      });
+      await load({ preserveDrafts: true, quiet: true });
+    } catch (err) {
+      setStampError({
+        cluster,
+        message:
+          err instanceof Error ? err.message : 'Could not withdraw the stamp.',
+      });
+    } finally {
+      setSavingCluster(null);
+    }
+  };
+
+  const handleMerged = async (intoCluster: string) => {
+    setMergeOpen(false);
+    await load();
+    setSelectedCluster(intoCluster);
+  };
 
   return (
     <PageLayout
@@ -226,9 +394,9 @@ export function MappingPage() {
       ) : !episode ? null : (
         <div className="space-y-4">
           {exportError ? (
-            <p role="alert" className="text-sm text-danger-700">
+            <Alert variant="danger" role="alert">
               {exportError}
-            </p>
+            </Alert>
           ) : null}
 
           {exportJob ? (
@@ -299,20 +467,44 @@ export function MappingPage() {
                     <SubjectSheet
                       subject={{ ...selected, personName: selectedPersonName }}
                       draft={selectedDraft}
+                      dirty={selectedDirty}
+                      people={people}
+                      showId={episode.show_id}
                       tracks={tracks}
                       sources={episode.sources}
                       episodeId={episode.id}
                       episodeDurationS={episode.duration_s ?? 0}
                       voiceprints={selectedVoiceprints}
                       voiceOnFile={voiceOnFile}
+                      canEnroll={canEnroll}
+                      saving={selectedSaving}
+                      stampError={selectedError}
+                      onPersonChange={(personId) =>
+                        updateDraft(selected.cluster, { personId })
+                      }
+                      onPeopleChange={setPeople}
                       onFaceChange={(trackId) =>
                         updateDraft(selected.cluster, { faceTrackId: trackId })
                       }
+                      onOpenMerge={() => setMergeOpen(true)}
+                      onStamp={() => void stamp()}
+                      onWithdraw={() => void withdraw()}
                       onVoiceprintsChange={handleVoiceprintsChange}
                     />
                   ) : null}
                 </div>
               </div>
+
+              {selected ? (
+                <MergeDialog
+                  open={mergeOpen}
+                  episodeId={id}
+                  subjects={subjects}
+                  currentCluster={selected.cluster}
+                  onOpenChange={setMergeOpen}
+                  onMerged={(intoCluster) => void handleMerged(intoCluster)}
+                />
+              ) : null}
             </div>
           )}
         </div>
