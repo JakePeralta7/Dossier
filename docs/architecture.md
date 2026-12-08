@@ -162,8 +162,9 @@ before running the type check in a separate CI job.
 M0 through M8 are implemented. M0 installed the scaffold, security headers, DB base/mixins,
 the generic registry, Compose topology and the SPA shell. M1 added `app/db/session.py`,
 `app/repositories/unit_of_work.py`, the 14 ORM models and repositories, `app/checks.py`, and
-revision `0001_initial`; `0002` indexes the biometric foreign keys and `0003` makes the job input
-index null-safe so show-scoped jobs are also idempotent.
+revision `0001_initial`; `0002` indexes the biometric foreign keys, `0003` makes the job input
+index null-safe so show-scoped jobs are also idempotent, and `0004` adds per-stream sources,
+reference-episode workspaces and external media roots.
 
 M2 added bundle discovery, probing, hashing, `IngestService`, range media playback and the
 show/episode pages. M3 made the queue real (arq, Postgres job rows, `/api/jobs`, `/ws/jobs`,
@@ -173,6 +174,14 @@ confirmation, enrollment and confirmed-only RTTM/JSON exports. M5 added the eval
 training-run API and train-profile worker; M6 vendorizes Light-ASD and exports a TorchScript/ONNX
 ASD artifact; M7 vendorizes the 3D-Speaker ERes2Net recipe, exports a feature-input ONNX model and
 calibrates `match_floor`/`match_margin`. M8 writes the Pensieve seed, thresholds and weights.
+
+Post-M8 ingest is UI-first: multiple video files are angles, and named audio streams in a
+multi-track container become one `source` per speaker with a `stream_index`. Creating an episode
+automatically enqueues `analyze_episode` (faces, turns, voiceprints); the review page lets a human
+create people, assign faces and confirm mappings. A *reference* episode reads media in place from
+a configured read-only SMB/S3 root, keeps its `workspace` under `datasets_dir`, and caches decoded
+speaker audio locally for VAD, voiceprints and playback. `episode.toml` is an optional import
+format rather than the normal path.
 
 The `lifespan` in `app/main.py` freezes the model, repository, task and backend registries,
 validates configured backend names in every env, runs the full `app.checks.run()` in dev, opens

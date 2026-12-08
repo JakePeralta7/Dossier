@@ -1,4 +1,4 @@
-"""Synchronous ingest: discover, probe, hash, store and persist an episode.
+﻿"""Synchronous ingest: discover, probe, hash, store and persist an episode.
 
 M2 calls this from an HTTP request; M3 will call the same service from a queue
 task. It is deliberately transport-neutral: no FastAPI, no HTTP errors, no
@@ -46,10 +46,12 @@ from app.media.bundle import (
     discover_async,
 )
 from app.media.probe import MediaError
+from app.media.roots import require_media_root
 from app.media.storage import (
     UploadItem,
     ensure_episode_dir,
     relative_to,
+    resolve_under,
     sha256_file,
     sha256_file_async,
     slugify,
@@ -114,6 +116,56 @@ class IngestService(BaseService):
         bundle = await self._discover(root)
         return await self._create_episode(show, title, bundle, move=False)
 
+    async def create_reference(
+        self,
+        show_id: UUID,
+        title: str = "",
+        *,
+        root_name: str,
+        source_path: str | Path,
+    ) -> Episode:
+        """Register a bundle on a read-only media root without copying it.
+
+        The database row stores the root name and a path relative to it, while
+        the local workspace holds analysis, labels and the extracted speaker
+        audio. The external files are never written to.
+        """
+
+        show = await self._uow.repository(Show).require(show_id)
+        root = require_media_root(root_name)
+        relative = _safe_relative(source_path)
+        bundle_root = resolve_under(root.path, relative)
+        if not bundle_root.exists():
+            raise InvalidMediaError(f"source path does not exist: {relative}")
+        bundle = await self._discover(bundle_root)
+        source_hash = await self._program_hash(bundle)
+        existing = await self._uow.repo(EpisodeRepository).get_by_source_hash(
+            show.id, source_hash
+        )
+        if existing is not None:
+            return await self._detail(existing.id)
+
+        episode_title = (title or "").strip() or bundle.suggested_title
+        async with self._uow.transaction():
+            episode = await self._uow.repository(Episode).add(
+                Episode(
+                    show_id=show.id,
+                    title=episode_title,
+                    status=EpisodeStatus.PENDING.value,
+                    storage="reference",
+                    media_root=root_name,
+                    media_path=relative.as_posix(),
+                )
+            )
+        return await self._run_reference(
+            episode,
+            bundle,
+            root.path,
+            show=show,
+            title=episode_title,
+            source_hash=source_hash,
+        )
+
     async def create_from_upload(
         self,
         show_id: UUID,
@@ -155,6 +207,32 @@ class IngestService(BaseService):
             raise InvalidOperationError(
                 f"episode {episode_id} is {episode.status!r}; only pending or failed "
                 "episodes can be re-ingested"
+            )
+
+        if episode.storage == "reference":
+            if not episode.media_root or not episode.media_path:
+                raise InvalidOperationError(
+                    "this reference episode has no stored media root"
+                )
+            media_root = require_media_root(episode.media_root)
+            relative = (
+                _safe_relative(source_path)
+                if source_path is not None
+                else Path(episode.media_path)
+            )
+            bundle_root = resolve_under(media_root.path, relative)
+            if not bundle_root.exists():
+                raise InvalidMediaError(
+                    f"source path does not exist: {relative.as_posix()}"
+                )
+            bundle = await self._discover(bundle_root)
+            return await self._run_reference(
+                episode,
+                bundle,
+                media_root.path,
+                title=episode.title,
+                source_hash=await self._program_hash(bundle),
+                media_path=relative.as_posix(),
             )
 
         if source_path is not None:
@@ -241,7 +319,14 @@ class IngestService(BaseService):
             base_relative = await anyio.to_thread.run_sync(
                 relative_to, self._datasets_dir, episode_dir
             )
-            await self._persist(episode.id, stored, base_relative, bundle, source_hash)
+            await self._persist(
+                episode.id,
+                stored,
+                base_relative,
+                bundle,
+                source_hash,
+                workspace=base_relative,
+            )
         except IntegrityError:
             await self._uow.rollback()
             await self._cleanup(episode.id, episode_dir)
@@ -253,6 +338,68 @@ class IngestService(BaseService):
             raise InvalidOperationError(
                 "this source is already attached to another episode"
             ) from None
+        except DomainError:
+            await self._cleanup(episode.id, episode_dir)
+            raise
+        except (OSError, BundleError, MediaError, ValueError) as exc:
+            await self._cleanup(episode.id, episode_dir)
+            raise InvalidMediaError(str(exc)) from exc
+        except BaseException:
+            await self._cleanup(episode.id, episode_dir)
+            raise
+
+        return await self._detail(episode.id)
+
+    async def _run_reference(
+        self,
+        episode: Episode,
+        bundle: Bundle,
+        root_path: Path,
+        *,
+        show: Show | None = None,
+        title: str | None = None,
+        source_hash: str,
+        media_path: str | None = None,
+    ) -> Episode:
+        """Persist a reference episode and its local workspace."""
+
+        show = show or await self._uow.repository(Show).require(episode.show_id)
+        episode_title = title or episode.title or bundle.suggested_title
+        media_path = media_path or episode.media_path
+        other = await self._uow.repo(EpisodeRepository).get_by_source_hash(
+            show.id, source_hash
+        )
+        if other is not None and other.id != episode.id:
+            await self._mark_failed(episode.id)
+            return await self._detail(other.id)
+
+        await self._set_status(episode.id, EpisodeStatus.INGESTING)
+        episode_dir: Path | None = None
+        try:
+            episode_dir = await anyio.to_thread.run_sync(
+                ensure_episode_dir, self._datasets_dir, show.name, episode_title
+            )
+            workspace = await anyio.to_thread.run_sync(
+                relative_to, self._datasets_dir, episode_dir
+            )
+            stored = await anyio.to_thread.run_sync(
+                partial(
+                    _reference_stored,
+                    bundle,
+                    root_path,
+                    source_hash,
+                )
+            )
+            await self._persist(
+                episode.id,
+                stored,
+                workspace,
+                bundle,
+                source_hash,
+                workspace=workspace,
+                root=episode.media_root,
+                media_path=media_path,
+            )
         except DomainError:
             await self._cleanup(episode.id, episode_dir)
             raise
@@ -305,6 +452,10 @@ class IngestService(BaseService):
                 current.status = EpisodeStatus.READY.value
                 current.duration_s = bundle.duration_s
                 current.source_hash = source_hash
+                current.workspace = base_relative
+                current.storage = "managed"
+                current.media_root = ""
+                current.media_path = ""
                 await self._uow.session.flush()
         except DomainError:
             await self._mark_failed(episode.id)
@@ -324,19 +475,41 @@ class IngestService(BaseService):
         base_relative: str,
         bundle: Bundle,
         source_hash: str,
+        *,
+        workspace: str,
+        root: str = "",
+        media_path: str | None = None,
     ) -> None:
         async with self._uow.transaction():
             episode = await self._uow.repository(Episode).require(episode_id)
+            existing_sources = await self._uow.repo(
+                SourceRepository
+            ).list_for_episode(episode_id)
+            for row in existing_sources:
+                await self._uow.session.delete(row)
+            await self._uow.session.flush()
             for entry in _dedupe(stored):
-                relative = f"{base_relative}/{entry.relative}"
+                relative = (
+                    entry.relative
+                    if media_path is not None
+                    else f"{base_relative}/{entry.relative}"
+                )
                 self._uow.session.add(
                     self._source_row(
-                        episode_id, entry, relative, entry.source.kind
+                        episode_id,
+                        entry,
+                        relative,
+                        entry.source.kind,
+                        root=root,
                     )
                 )
             episode.status = EpisodeStatus.READY.value
             episode.duration_s = bundle.duration_s
             episode.source_hash = source_hash
+            episode.workspace = workspace
+            episode.storage = "reference" if media_path is not None else "managed"
+            episode.media_root = root
+            episode.media_path = media_path or ""
             await self._uow.session.flush()
 
     # ------------------------------------------------------------------ helpers
@@ -384,6 +557,12 @@ class IngestService(BaseService):
     async def _cleanup(self, episode_id: UUID, episode_dir: Path | None) -> None:
         if episode_dir is not None:
             await anyio.to_thread.run_sync(shutil.rmtree, episode_dir, True)
+        try:
+            # An IntegrityError or a driver-level failure can leave the session
+            # unusable; reset it before writing the failed status.
+            await self._uow.rollback()
+        except Exception:  # noqa: BLE001 - cleanup must still try to mark failed
+            logger.warning("could not roll back the failed ingest session", exc_info=True)
         await self._mark_failed(episode_id)
 
     async def _detail(self, episode_id: UUID) -> Episode:
@@ -401,6 +580,8 @@ class IngestService(BaseService):
         entry: _StoredSource,
         relative: str,
         kind: str,
+        *,
+        root: str = "",
     ) -> Source:
         source = entry.source
         return Source(
@@ -408,6 +589,9 @@ class IngestService(BaseService):
             kind=kind,
             key=source.key,
             path=relative,
+            root=root,
+            role=source.role,
+            stream_index=source.stream_index,
             sha256=entry.sha256,
             width=source.width or None,
             height=source.height or None,
@@ -428,30 +612,29 @@ def _materialize(
     language: str,
     move: bool,
 ) -> tuple[_StoredSource, ...]:
-    angle_paths: dict[Path, str] = {}
+    stored_paths: dict[Path, str] = {}
     digests: dict[str, str] = {}
     stored: list[_StoredSource] = []
     used: set[str] = set()
 
     for source in bundle.sources:
-        relative: str | None = None
-        if source.kind == KIND_MIXED:
-            relative = angle_paths.get(source.path)
+        relative = stored_paths.get(source.path)
         if relative is None:
             folder = _EPISODE_FOLDERS[source.kind]
             filename = _unique_filename(source.key, source.path.suffix, folder, used)
             relative = f"{folder}/{filename}"
             store_file(source.path, episode_dir / relative, move=move)
-        if source.kind == KIND_ANGLE:
-            angle_paths[source.path] = relative
+            stored_paths[source.path] = relative
 
         digest = digests.get(relative)
         if digest is None:
             digest = sha256_file(episode_dir / relative)
             digests[relative] = digest
-        stored.append(
-            _StoredSource(source=source, relative=relative, sha256=digest)
-        )
+        # Embedded streams share one container; keep the file hash on the angle
+        # row and leave the stream rows empty so the source unique index does not
+        # collapse the speakers into one row.
+        sha = "" if source.stream_index is not None else digest
+        stored.append(_StoredSource(source=source, relative=relative, sha256=sha))
 
     _write_manifest(
         bundle, episode_dir, stored, title=title, language=language
@@ -468,10 +651,33 @@ def _hash_in_place(bundle: Bundle, root: Path) -> tuple[_StoredSource, ...]:
         if digest is None:
             digest = sha256_file(root / relative)
             digests[relative] = digest
-        stored.append(
-            _StoredSource(source=source, relative=relative, sha256=digest)
-        )
+        sha = "" if source.stream_index is not None else digest
+        stored.append(_StoredSource(source=source, relative=relative, sha256=sha))
     return tuple(stored)
+
+
+def _reference_stored(
+    bundle: Bundle, root_path: Path, source_hash: str
+) -> tuple[_StoredSource, ...]:
+    hash_path = bundle.hash_source.path.resolve() if bundle.hash_source else None
+    stored: list[_StoredSource] = []
+    for source in bundle.sources:
+        relative = relative_to(root_path, source.path)
+        sha = ""
+        if source.stream_index is None and source.path.resolve() == hash_path:
+            sha = source_hash
+        stored.append(_StoredSource(source=source, relative=relative, sha256=sha))
+    return tuple(stored)
+
+
+def _safe_relative(value: str | Path) -> Path:
+    raw = str(value).replace("\\", "/").strip()
+    candidate = Path(raw)
+    if candidate.is_absolute() or any(part in {"", ".", ".."} for part in candidate.parts):
+        raise InvalidOperationError(
+            f"media path must be relative to its root: {value!r}"
+        )
+    return candidate
 
 
 def _write_manifest(
@@ -488,7 +694,12 @@ def _write_manifest(
         if entry.source.kind == KIND_ANGLE
     ]
     audio = [
-        (entry.source.key, entry.relative, 0.0)
+        (
+            entry.source.key,
+            entry.relative,
+            0.0,
+            entry.source.stream_index,
+        )
         for entry in stored
         if entry.source.kind in (KIND_MIC, KIND_MIXED)
     ]
@@ -515,12 +726,26 @@ def _unique_filename(key: str, suffix: str, folder: str, used: set[str]) -> str:
 
 
 def _dedupe(stored: Sequence[_StoredSource]) -> list[_StoredSource]:
-    """Keep one row per (kind, sha) so the partial unique index cannot fire."""
+    """Keep one row per file or embedded stream.
 
-    seen: set[tuple[str, str]] = set()
+    Non-stream sources dedupe by ``(kind, sha256)`` as before. Embedded streams
+    share a file hash, so their identity is the stream index and speaker key.
+    """
+
+    seen: set[tuple[object, ...]] = set()
     unique: list[_StoredSource] = []
     for entry in stored:
-        key = (entry.source.kind, entry.sha256)
+        if entry.sha256:
+            # Identical copied files collapse even when their names differ.
+            key: tuple[object, ...] = (entry.source.kind, entry.sha256)
+        else:
+            # Reference files deliberately carry no hash; their identity is the
+            # speaker key or the stream index, never an empty string.
+            key = (
+                entry.source.kind,
+                entry.source.key,
+                entry.source.stream_index,
+            )
         if key in seen:
             continue
         seen.add(key)

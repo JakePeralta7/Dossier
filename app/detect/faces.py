@@ -1,4 +1,4 @@
-"""YuNet face detection (OpenCV) with the plan's acceptance filters.
+﻿"""YuNet face detection (OpenCV) with the plan's acceptance filters.
 
 OpenCV is imported lazily. The detector keeps one ``FaceDetectorYN`` instance and
 serialises calls with a lock because OpenCV's detector is not documented as
@@ -22,7 +22,7 @@ from app.detect.registry import FACE_DETECTORS
 DEFAULT_SCORE_FLOOR = 0.8
 DEFAULT_MIN_WIDTH_RATIO = 0.03
 DEFAULT_MAX_CY_RATIO = 0.68
-DEFAULT_MIN_ASPECT = 0.9
+DEFAULT_MIN_ASPECT = 0.55
 DEFAULT_MAX_ASPECT = 3.4
 DEFAULT_EDGE_MARGIN = 0.01
 
@@ -39,7 +39,7 @@ def filter_detections(
     max_aspect: float = DEFAULT_MAX_ASPECT,
     edge_margin: float = DEFAULT_EDGE_MARGIN,
 ) -> list[FaceDetection]:
-    """Apply the §9.1 acceptance rules and return the surviving detections.
+    """Apply the Â§9.1 acceptance rules and return the surviving detections.
 
     Thresholds are exposed as arguments so M3c can apply the rules to raw
     detections from any detector, not only :class:`YuNetDetector`.

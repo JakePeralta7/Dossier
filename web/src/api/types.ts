@@ -40,10 +40,27 @@ export interface Page<T> {
   offset: number;
 }
 
+export interface StorageRoot {
+  name: string;
+  kind: string;
+  path: string;
+  read_only: boolean;
+  description: string;
+}
+
+export interface StorageEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size: number;
+  media_type: string;
+}
+
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 export type JobKind =
   | 'ingest_episode'
   | 'probe_source'
+  | 'analyze_episode'
   | 'detect_faces'
   | 'diarize_episode'
   | 'detect_asd'

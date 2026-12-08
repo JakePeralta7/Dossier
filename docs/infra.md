@@ -24,6 +24,11 @@ Named volumes: `pgdata`, `valkeydata`, `datasets`, `models`, `runs`, `uploads`, 
 API/worker staging area (`DOSSIER_UPLOAD_DIR=/data/uploads`); it is separate from masters so large
 multipart bodies never land on the image filesystem.
 
+`compose.storage.yaml` can bind every mutable volume under `DOSSIER_DATA_HOST`
+(default `D:/Dossier`) when C: is small. Read-only SMB/S3 media roots are added
+by `compose.smb.yaml` and `compose.s3.yaml`; they are mounted at `/media/...`
+and listed through `DOSSIER_MEDIA_ROOTS`. See [storage.md](storage.md).
+
 **Dataset write access:** the API can ingest synchronously and stage uploads, so `api` mounts
 `datasets` **read-write**; the `ingest_episode` task gives the same path a worker-side option. A
 future revision can restore `:ro` for the API once uploads are handed straight to a worker.
@@ -122,8 +127,9 @@ pure liveness check.
 Each worker imports `app.queue.settings.WorkerSettings`. arq 0.28 has no `--queue` flag, so the
 queue comes from `DOSSIER_QUEUE_NAME` in the service environment (`cpu` for `worker`, `gpu:0` for
 `worker-gpu`). `functions` is derived from `TASK_REGISTRY`: probe/ingest/face detection and
-exports on CPU; diarization, voice/face embedding and ASD on `gpu:0`; eval and fine-tuning on the
-profile-gated `train` queue. Enqueue paths must use arq 0.28's `_queue_name` keyword, not the older
+exports on CPU; diarization, voice/face embedding, ASD and the `analyze_episode` pipeline on
+`gpu:0`; eval and fine-tuning on the profile-gated `train` queue. Creating an episode enqueues
+`analyze_episode` automatically; the individual kinds remain available for targeted re-runs. Enqueue paths must use arq 0.28's `_queue_name` keyword, not the older
 `_queue` (which would be treated as a task argument).
 
 The API enqueues through `POST /api/jobs` with `{kind, episode_id?, params}`, returns 202, and is

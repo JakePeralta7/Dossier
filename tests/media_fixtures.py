@@ -53,6 +53,46 @@ def make_video(
     return path
 
 
+def make_multitrack_video(
+    path: Path,
+    *,
+    speakers: tuple[str, ...] = ("Alice", "Bob"),
+    duration: float = 1.0,
+) -> Path:
+    """A video with one video stream and one named mono audio stream per speaker."""
+
+    require_ffmpeg()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    argv = [
+        "ffmpeg",
+        "-y",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        f"testsrc=size=160x120:rate=10:duration={duration}",
+    ]
+    for index in range(len(speakers)):
+        argv += [
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency={300 + index * 40}:duration={duration}",
+        ]
+    argv += ["-map", "0:v"]
+    for index in range(len(speakers)):
+        argv += [
+            "-map",
+            f"{index + 1}:a",
+            f"-metadata:s:a:{index}",
+            f"handler_name={speakers[index]}",
+        ]
+    argv += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(path)]
+    subprocess.run(argv, check=True, capture_output=True)
+    return path
+
+
 def make_audio(path: Path, *, frequency: int = 330) -> Path:
     require_ffmpeg()
     path.parent.mkdir(parents=True, exist_ok=True)

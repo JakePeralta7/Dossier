@@ -30,6 +30,10 @@ class Source(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "source"
     __table_args__ = (
         CheckConstraint("kind IN ('angle','mic','mixed')", name="ck_source_kind"),
+        CheckConstraint(
+            "stream_index IS NULL OR stream_index >= 0",
+            name="ck_source_stream_index",
+        ),
         UniqueConstraint("episode_id", "kind", "key"),
         Index(
             "uq_source_episode_kind_sha256",
@@ -47,6 +51,13 @@ class Source(UUIDPrimaryKeyMixin, Base):
     kind: Mapped[str] = mapped_column(Text, nullable=False)
     key: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
     path: Mapped[str] = mapped_column(Text, nullable=False)
+    # Named audio stream inside a multi-track container. ``None`` means the
+    # source is a whole file (an angle, a separate microphone file or a mix).
+    stream_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Configured external media root; the empty string means ``datasets_dir``.
+    root: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
+    # ``program`` for the editorial angle, otherwise the bundle role.
+    role: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
     sha256: Mapped[str] = mapped_column(
         Text, nullable=False, server_default=text("''")
     )

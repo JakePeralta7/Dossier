@@ -1,4 +1,4 @@
-"""Environment-driven settings.
+﻿"""Environment-driven settings.
 
 Every setting is read from the process environment with the ``DOSSIER_`` prefix,
 for example ``DOSSIER_DATABASE_URL``. Importing this module must never require a
@@ -104,13 +104,13 @@ class Settings(BaseSettings):
     asd_model_path: Path = Path("/data/models") / ASD_MODEL_FILENAME
     face_embed_model_path: Path | None = None
 
-    # Face sampling and the §9.1 acceptance filters.
+    # Face sampling and the Â§9.1 acceptance filters.
     face_sample_every_s: float = Field(default=2.0, gt=0)
     face_max_frames: int = Field(default=40, ge=1)
     face_score_floor: float = Field(default=0.8, ge=0.0, le=1.0)
     face_min_width: float = Field(default=0.03, gt=0.0, le=1.0)
     face_max_cy: float = Field(default=0.68, gt=0.0, le=1.0)
-    face_min_aspect: float = Field(default=0.9, gt=0.0)
+    face_min_aspect: float = Field(default=0.55, gt=0.0)
     face_max_aspect: float = Field(default=3.4, gt=0.0)
 
     @model_validator(mode="after")
@@ -151,6 +151,15 @@ class Settings(BaseSettings):
     runs_dir: Path = Path("/data/runs")
     exports_dir: Path = Path("/data/exports")
     retention_days: int = 365
+    # Read-only external media roots (SMB/S3 mounts). JSON array, e.g.
+    # [{"name":"podcasts","kind":"smb","path":"/media/podcasts"}]. The file form
+    # keeps large configurations out of the environment.
+    media_roots: str = ""
+    media_roots_file: Path | None = None
+    # The workspace for reference episodes still lives under datasets_dir.
+    # Speaker audio is cached here because the original container may be on a
+    # slow or metered network mount.
+    audio_cache: bool = True
 
 
 settings = Settings()

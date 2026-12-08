@@ -113,13 +113,14 @@ def write_episode_toml(
     language: str,
     title: str,
     angles: Sequence[tuple[str, str, str]],
-    audio: Sequence[tuple[str, str, float]],
+    audio: Sequence[tuple[str, str, float, int | None]],
 ) -> Path:
     """Write the dataset's ``episode.toml`` manifest.
 
     ``angles`` are ``(key, relative_path, role)`` triples and ``audio`` are
-    ``(speaker, relative_path, gain_db)`` triples, both relative to the episode
-    directory as required by plan section 8.
+    ``(speaker, relative_path, gain_db, stream)`` tuples, both relative to the
+    episode directory as required by plan section 8. ``stream`` is the absolute
+    ffprobe audio index when the microphone is an embedded track.
     """
 
     lines = [
@@ -137,7 +138,7 @@ def write_episode_toml(
                 f"role = {_toml_string(role)}",
             )
         )
-    for speaker, relative, gain_db in audio:
+    for speaker, relative, gain_db, stream in audio:
         lines.extend(
             (
                 "",
@@ -147,6 +148,8 @@ def write_episode_toml(
                 f"gain_db = {gain_db!r}",
             )
         )
+        if stream is not None:
+            lines.append(f"stream = {int(stream)}")
     path = episode_dir / "episode.toml"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     return path

@@ -25,8 +25,20 @@ class EpisodeService(BaseService):
         title: str = "",
         *,
         source_path: str | Path | None = None,
+        storage_root: str | None = None,
     ) -> Episode:
         await self._uow.repository(Show).require(show_id)
+        if storage_root:
+            if not source_path:
+                raise InvalidOperationError(
+                    "source_path is required when storage_root is set"
+                )
+            return await IngestService(self._uow).create_reference(
+                show_id,
+                title,
+                root_name=storage_root,
+                source_path=source_path,
+            )
         if source_path:
             return await IngestService(self._uow).create(
                 show_id, title, source_path=source_path

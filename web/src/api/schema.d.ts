@@ -90,6 +90,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/storage/roots": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Storage Roots
+         * @description The read-only media roots the UI may offer in the add-episode dialog.
+         */
+        get: operations["storage_roots_api_storage_roots_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/storage/roots/{name}/browse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Browse Root
+         * @description List one directory under a root. Only directories and media are shown.
+         */
+        get: operations["browse_root_api_storage_roots__name__browse_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/shows/{show_id}/episodes": {
         parameters: {
             query?: never;
@@ -161,6 +201,26 @@ export interface paths {
         put?: never;
         /** Ingest Episode */
         post: operations["ingest_episode_api_episodes__episode_id__ingest_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/analyze": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Analyze Episode
+         * @description Run the automatic face, speaker and voiceprint analysis.
+         */
+        post: operations["analyze_episode_api_episodes__episode_id__analyze_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -276,6 +336,23 @@ export interface paths {
         get: operations["list_matches_api_episodes__episode_id__matches_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/clusters/merge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Merge Clusters */
+        post: operations["merge_clusters_api_episodes__episode_id__clusters_merge_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -535,6 +612,8 @@ export interface components {
             title: string;
             /** Source Path */
             source_path?: string | null;
+            /** Storage Root */
+            storage_root?: string | null;
         };
         /** EpisodeDetailOut */
         EpisodeDetailOut: {
@@ -555,6 +634,16 @@ export interface components {
             /** Duration S */
             duration_s?: number | null;
             status: components["schemas"]["EpisodeStatus"];
+            /**
+             * Storage
+             * @default managed
+             */
+            storage: string;
+            /**
+             * Media Root
+             * @default
+             */
+            media_root: string;
             /**
              * Created At
              * Format: date-time
@@ -592,6 +681,16 @@ export interface components {
             /** Duration S */
             duration_s?: number | null;
             status: components["schemas"]["EpisodeStatus"];
+            /**
+             * Storage
+             * @default managed
+             */
+            storage: string;
+            /**
+             * Media Root
+             * @default
+             */
+            media_root: string;
             /**
              * Created At
              * Format: date-time
@@ -724,6 +823,25 @@ export interface components {
             started_at?: string | null;
             /** Finished At */
             finished_at?: string | null;
+        };
+        /**
+         * MatchMerge
+         * @description Move every turn from one cluster into another.
+         */
+        MatchMerge: {
+            /** From Cluster */
+            from_cluster: string;
+            /** Into Cluster */
+            into_cluster: string;
+        };
+        /** MatchMergeOut */
+        MatchMergeOut: {
+            /** From Cluster */
+            from_cluster: string;
+            /** Into Cluster */
+            into_cluster: string;
+            /** Moved Turns */
+            moved_turns: number;
         };
         /** MatchOut */
         MatchOut: {
@@ -1150,6 +1268,18 @@ export interface components {
             key: string;
             /** Path */
             path: string;
+            /**
+             * Root
+             * @default
+             */
+            root: string;
+            /**
+             * Role
+             * @default
+             */
+            role: string;
+            /** Stream Index */
+            stream_index?: number | null;
             /** Sha256 */
             sha256: string;
             /** Width */
@@ -1446,6 +1576,63 @@ export interface operations {
             };
         };
     };
+    storage_roots_api_storage_roots_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+        };
+    };
+    browse_root_api_storage_roots__name__browse_get: {
+        parameters: {
+            query?: {
+                path?: string;
+            };
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    }[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_episodes_api_shows__show_id__episodes_get: {
         parameters: {
             query?: {
@@ -1603,6 +1790,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EpisodeDetailOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    analyze_episode_api_episodes__episode_id__analyze_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobOut"];
                 };
             };
             /** @description Validation Error */
@@ -1894,6 +2112,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MatchOverviewOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    merge_clusters_api_episodes__episode_id__clusters_merge_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MatchMerge"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MatchMergeOut"];
                 };
             };
             /** @description Validation Error */

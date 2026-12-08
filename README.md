@@ -22,6 +22,17 @@ Copy `.env.example` to `.env` and `.env.migrate.example` to `.env.migrate` befor
 change `POSTGRES_PASSWORD`. Both files are gitignored. The migration URL belongs only in
 `.env.migrate`.
 
+If C: is small, keep Docker's volumes on another drive:
+
+```bash
+DOSSIER_DATA_HOST=D:/Dossier \
+docker compose -f compose.yaml -f compose.dev.yaml -f compose.storage.yaml up -d --build
+```
+
+To read masters in place from SMB or S3 instead of uploading them, see
+[docs/storage.md](docs/storage.md). The UI exposes the configured roots and browses them; media
+stays on the NAS while analysis and labels stay local.
+
 ## Develop
 
 ```bash
@@ -67,22 +78,25 @@ All milestones are implemented end to end:
 - **Data foundation** — 14 typed ORM models, repositories, UnitOfWork, services, registries,
   Alembic revisions (including biometric FK indexes and null-safe job idempotency).
 - **Ingest and playback** — bundle discovery, ffprobe, hashing, dedupe, dataset storage, range
-  media streaming, and show/episode pages.
+  media streaming, multi-track speaker detection, and show/episode pages. Reference episodes can
+  read read-only SMB/S3 mounts in place.
 - **Detection** — YuNet face tracks and thumbnails, per-mic VAD + sherpa diarization,
   ERes2Net voiceprints, Light-ASD scoring, GPU locks, jobs, `/ws/jobs`, and the episode timeline.
 - **Mapping and labels** — cluster ↔ person ↔ face-track mapping, confirmation, voiceprint
-  enrollment, and confirmed-only RTTM/JSON label export.
+  enrollment, and confirmed-only RTTM/JSON label export. The review page supports inline person
+  creation and cluster merges.
 - **Evaluation and training** — DER, ID precision/recall/F1, ASD F1/mAP, a train-profile worker,
   vendored Light-ASD and 3D-Speaker recipes, voice threshold calibration, and a metrics page.
 - **Pensieve export** — `show.db.seed` (people/seats/mics only), `thresholds.toml`, and weights;
   the seed is verified by importing it with Pensieve.
 
-The automated acceptance suite runs without GPUs or model downloads: 231 tests pass with fakes and
+The automated acceptance suite runs without GPUs or model downloads: 237 tests pass with fakes and
 synthetic media. Real model paths (YuNet/sherpa/ERes2Net) and a full Compose smoke were also
 exercised locally; fine-tuning itself requires the show's dataset, the train image and a GPU.
 
-Read [docs/architecture.md](docs/architecture.md), [docs/infra.md](docs/infra.md), and
-[docs/data-governance.md](docs/data-governance.md) before extending the data layer.
+Read [docs/architecture.md](docs/architecture.md), [docs/infra.md](docs/infra.md),
+[docs/storage.md](docs/storage.md), and [docs/data-governance.md](docs/data-governance.md) before
+extending the data layer.
 
 ## License
 

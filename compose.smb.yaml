@@ -1,0 +1,38 @@
+# Optional: mount an SMB share read-only as a Dossier media root.
+#
+#   SMB_USER=... SMB_PASSWORD=... \
+#   docker compose -f compose.yaml -f compose.dev.yaml -f compose.smb.yaml up -d
+#
+# The share is mounted at /media/podcasts in the API and every worker. Media is
+# read in place; analysis, labels and the speaker audio cache still live in the
+# local datasets volume. Use a read-only SMB account.
+services:
+  api:
+    environment:
+      DOSSIER_MEDIA_ROOTS: '${DOSSIER_MEDIA_ROOTS:-[{"name":"podcasts","kind":"smb","path":"/media/podcasts"}]}'
+    volumes:
+      - podcasts:/media/podcasts:ro
+  worker:
+    environment:
+      DOSSIER_MEDIA_ROOTS: '${DOSSIER_MEDIA_ROOTS:-[{"name":"podcasts","kind":"smb","path":"/media/podcasts"}]}'
+    volumes:
+      - podcasts:/media/podcasts:ro
+  worker-gpu:
+    environment:
+      DOSSIER_MEDIA_ROOTS: '${DOSSIER_MEDIA_ROOTS:-[{"name":"podcasts","kind":"smb","path":"/media/podcasts"}]}'
+    volumes:
+      - podcasts:/media/podcasts:ro
+  train:
+    environment:
+      DOSSIER_MEDIA_ROOTS: '${DOSSIER_MEDIA_ROOTS:-[{"name":"podcasts","kind":"smb","path":"/media/podcasts"}]}'
+    volumes:
+      - podcasts:/media/podcasts:ro
+
+volumes:
+  podcasts:
+    driver: local
+    driver_opts:
+      type: cifs
+      device: ${SMB_DEVICE:-//truenas.elad.net/Media/Podcasts}
+      o: >-
+        username=${SMB_USER:?set SMB_USER},password=${SMB_PASSWORD:?set SMB_PASSWORD},ro,vers=3.1.1,uid=0,gid=0,file_mode=0444,dir_mode=0555

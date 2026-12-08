@@ -1,8 +1,8 @@
-"""Label export: turn confirmed matches into ``labels/`` ground truth.
+﻿"""Label export: turn confirmed matches into ``labels/`` ground truth.
 
 Only rows with ``person_match.confirmed`` reach the three files. The service
 reads through repositories, writes files off the event loop, and never creates
-a transaction — the caller (a task or a request) owns the unit of work.
+a transaction â€” the caller (a task or a request) owns the unit of work.
 
 ``people.json`` carries the consent object verbatim. M4 does not block on
 consent; M8's Pensieve export is the gate that refuses an ungranted person.
@@ -44,7 +44,7 @@ from app.repositories.track import (
 )
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
-from app.services.paths import labels_dir, require_episode_root
+from app.services.paths import labels_dir, require_workspace
 
 logger = logging.getLogger("dossier.labels")
 
@@ -100,7 +100,7 @@ class LabelService(BaseService):
         rttm_turns = _rttm_turns(episode, confirmed, turns)
         person_labels = _people_labels(people)
         face_labels = _faces_labels(confirmed, tracks, sources)
-        directory = labels_dir(require_episode_root(self._datasets_dir, sources))
+        directory = labels_dir(require_workspace(self._datasets_dir, episode, sources))
 
         await report(0.6, "writing label files")
         await anyio.to_thread.run_sync(

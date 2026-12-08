@@ -15,6 +15,8 @@ import type {
   Show,
   ShowDetail,
   SpeakerTurn,
+  StorageEntry,
+  StorageRoot,
   TrainingRun,
   TrainingRunCreate,
   Voiceprint,
@@ -73,8 +75,10 @@ function jsonRequest<T>(path: string, method: string, body: unknown): Promise<T>
 
 export interface CreateEpisodeInput {
   title?: string;
-  /** Optional server-side bundle path under the datasets directory. */
+  /** Optional server-side bundle path under the datasets directory or a root. */
   source_path?: string | null;
+  /** Read-only media root name; when set, media stays in place. */
+  storage_root?: string | null;
 }
 
 export interface UploadEpisodeInput {
@@ -101,6 +105,7 @@ export interface MatchUpsertInput {
 
 /** Job kinds that the episode timeline can enqueue from the UI. */
 export type AnalysisJobKind =
+  | 'analyze_episode'
   | 'detect_faces'
   | 'diarize_episode'
   | 'embed_voices'
@@ -115,6 +120,14 @@ export const api = {
   createShow: (name: string, language = 'he') =>
     jsonRequest<Show>('/api/shows', 'POST', { name, language }),
   getShow: (showId: string) => request<ShowDetail>(`/api/shows/${showId}`),
+  listStorageRoots: () => request<StorageRoot[]>('/api/storage/roots'),
+  browseStorageRoot: (name: string, path = '') => {
+    const query = new URLSearchParams();
+    if (path) query.set('path', path);
+    return request<StorageEntry[]>(
+      `/api/storage/roots/${encodeURIComponent(name)}/browse?${query.toString()}`,
+    );
+  },
 
   listEpisodes: (showId: string, limit = 100, offset = 0) =>
     request<Page<Episode>>(
@@ -182,6 +195,16 @@ export const api = {
 
   listMatches: (episodeId: string) =>
     request<MatchOverview[]>(`/api/episodes/${episodeId}/matches`),
+  mergeClusters: (
+    episodeId: string,
+    fromCluster: string,
+    intoCluster: string,
+  ) =>
+    jsonRequest<{ from_cluster: string; into_cluster: string; moved_turns: number }>(
+      `/api/episodes/${episodeId}/clusters/merge`,
+      'POST',
+      { from_cluster: fromCluster, into_cluster: intoCluster },
+    ),
   upsertMatch: (episodeId: string, input: MatchUpsertInput) =>
     jsonRequest<PersonMatch>(`/api/episodes/${episodeId}/match`, 'POST', input),
   enrollVoice: (personId: string, episodeId: string, cluster: string) =>

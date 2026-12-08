@@ -1,4 +1,4 @@
-"""Backend import surfaces, registries, filters and startup resolution."""
+﻿"""Backend import surfaces, registries, filters and startup resolution."""
 
 from __future__ import annotations
 
@@ -122,8 +122,8 @@ def _kept(**kwargs: float) -> bool:
         ({"w": 29.9, "h": 29.9}, False),
         ({"y": 630.0, "h": 100.0}, True),  # cy = 680
         ({"y": 631.0, "h": 100.0}, False),  # cy = 681
-        ({"w": 90.0, "h": 100.0}, True),  # aspect 0.9
-        ({"w": 89.0, "h": 100.0}, False),
+        ({"w": 55.0, "h": 100.0}, True),  # aspect 0.55
+        ({"w": 54.0, "h": 100.0}, False),
         ({"w": 340.0, "h": 100.0}, True),  # aspect 3.4
         ({"w": 341.0, "h": 100.0}, False),
         ({"x": 10.0}, True),

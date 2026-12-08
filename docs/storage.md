@@ -1,0 +1,104 @@
+# Storage and external media
+
+Dossier keeps two things separate:
+
+- **Media** — the original angles and speaker tracks.
+- **Workspace** — `episode.toml`, `analysis/`, thumbnails, labels and the speaker
+  audio cache.
+
+A *managed* episode copies media into `datasets_dir/shows/<show>/<episode>/`.
+A *reference* episode reads media in place from a configured read-only **media
+root** and writes only the workspace locally.
+
+## Media roots
+
+A media root is a directory already mounted into the API and worker containers:
+
+```toml
+# DOSSIER_MEDIA_ROOTS (JSON)
+[
+  {"name": "podcasts", "kind": "smb", "path": "/media/podcasts"},
+  {"name": "archive", "kind": "s3", "path": "/media/s3"}
+]
+```
+
+Use `DOSSIER_MEDIA_ROOTS_FILE=/run/config/media-roots.json` for a file instead.
+Names are lowercase letters, digits, `-` and `_`. Paths must be absolute inside
+the container. `read_only` defaults to true. Never put credentials in this file.
+
+The UI lists roots from `GET /api/storage/roots`, browses them through
+`GET /api/storage/roots/{name}/browse`, and creates a reference episode by
+posting `storage_root` and a root-relative `source_path`.
+
+## Keeping Docker off C:
+
+`compose.storage.yaml` binds the mutable volumes under `DOSSIER_DATA_HOST`
+(default `D:/Dossier`):
+
+```bash
+DOSSIER_DATA_HOST=D:/Dossier \
+docker compose -f compose.yaml -f compose.dev.yaml -f compose.storage.yaml up -d --build
+```
+
+It moves Postgres, Valkey, datasets, uploads, models, runs and exports. Create
+the directories first if your Docker version does not. This is the quickest fix
+when the Docker WSL disk is filling C:.
+
+## SMB
+
+`compose.smb.yaml` defines a read-only CIFS volume and mounts it at
+`/media/podcasts`:
+
+```bash
+SMB_USER=dossier-ro SMB_PASSWORD=... \
+SMB_DEVICE=//truenas.elad.net/Media/Podcasts \
+docker compose -f compose.yaml -f compose.dev.yaml -f compose.smb.yaml up -d
+```
+
+The container path is `/media/podcasts`; a bundle below the share is selected in
+the UI as `Pottercast/S7/E10`.
+
+Docker Desktop's kernel needs the `cifs` module. It is available in the current
+WSL2 kernel; if a Docker volume mount fails, use the rclone SMB backend instead
+(`:smb,host=...,user=...,pass=...:` with the same FUSE sidecar as S3).
+
+Directly bind-mounting a Windows mapped drive (`-v Z:\...`) does **not** work in
+Docker Desktop Linux containers; the container sees an empty directory.
+
+## S3
+
+`compose.s3.yaml` runs one `rclone mount` sidecar and shares `/media/s3` with the
+API and workers:
+
+```bash
+# docker/rclone/rclone.conf (gitignored)
+# [s3]
+# type = s3
+# provider = Other
+# access_key_id = ...
+# secret_access_key = ...
+# endpoint = https://truenas.elad.net:9000
+
+S3_REMOTE=s3:podcast-media \
+docker compose -f compose.yaml -f compose.dev.yaml -f compose.s3.yaml up -d
+```
+
+Set `DOSSIER_RCLONE_CACHE` to a directory on `D:`. The VFS cache is bounded by
+`RCLONE_CACHE_SIZE` (default `50G`). The sidecar needs `/dev/fuse` and
+`SYS_ADMIN`; that is already in the override.
+
+## Multi-track recordings
+
+A video container may carry several named audio streams, one per speaker. On
+ingest Dossier creates one `mic` source per stream, using the stream's
+`handler_name` (or `title`) as the source key. It analyses only the program
+angle's tracks when several angles carry the same audio, so a three-camera
+recording does not become fifteen speakers.
+
+The first analysis extracts each speaker stream to a small FLAC under
+`analysis/audio/` and uses that cache for VAD, voiceprints and per-speaker
+playback. This avoids reading a large network container once per speaker. The
+cache is derived data and can be deleted; the next analysis recreates it.
+
+`episode.toml` remains an optional import format for unusual bundles. It is no
+longer required for normal UI ingest.

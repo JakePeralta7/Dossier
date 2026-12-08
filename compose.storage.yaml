@@ -1,0 +1,53 @@
+# Optional: keep Docker's mutable data on another drive.
+#
+# Use it when C: is small:
+#
+#   docker compose -f compose.yaml -f compose.dev.yaml -f compose.storage.yaml up -d --build
+#
+# Set DOSSIER_DATA_HOST to a directory on the target drive. Docker creates the
+# subdirectories on first use. Forward slashes work on Windows Docker Desktop.
+services: {}
+
+volumes:
+  pgdata:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${DOSSIER_DATA_HOST:-D:/Dossier}/pgdata
+  valkeydata:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${DOSSIER_DATA_HOST:-D:/Dossier}/valkey
+  datasets:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${DOSSIER_DATA_HOST:-D:/Dossier}/datasets
+  uploads:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${DOSSIER_DATA_HOST:-D:/Dossier}/uploads
+  models:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${DOSSIER_DATA_HOST:-D:/Dossier}/models
+  runs:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${DOSSIER_DATA_HOST:-D:/Dossier}/runs
+  exports:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${DOSSIER_DATA_HOST:-D:/Dossier}/exports

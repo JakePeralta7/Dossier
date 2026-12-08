@@ -11,7 +11,7 @@ from uuid import UUID
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
 
-from app.api.deps import EpisodeServiceDep, MediaServiceDep
+from app.api.deps import EpisodeServiceDep, JobServiceDep, MediaServiceDep
 from app.api.schemas.common import Page
 from app.api.schemas.episodes import (
     EpisodeCreate,
@@ -19,8 +19,12 @@ from app.api.schemas.episodes import (
     EpisodeIngest,
     EpisodeOut,
 )
+from app.api.schemas.jobs import JobOut
 from app.media.range import RangeNotSatisfiable, parse_range
 from app.media.storage import UploadItem
+from app.models.episode import Episode
+from app.models.job import Job
+from app.queue.client import JobQueue
 
 router = APIRouter(tags=["episodes"])
 
@@ -47,11 +51,19 @@ async def list_episodes(
     "/api/shows/{show_id}/episodes", response_model=EpisodeDetailOut, status_code=201
 )
 async def create_episode(
-    show_id: UUID, payload: EpisodeCreate, service: EpisodeServiceDep
+    show_id: UUID,
+    payload: EpisodeCreate,
+    service: EpisodeServiceDep,
+    jobs: JobServiceDep,
+    request: Request,
 ) -> EpisodeDetailOut:
     episode = await service.create(
-        show_id, payload.title, source_path=payload.source_path
+        show_id,
+        payload.title,
+        source_path=payload.source_path,
+        storage_root=payload.storage_root,
     )
+    await _enqueue_analysis(request, jobs, episode)
     return EpisodeDetailOut.model_validate(episode)
 
 
@@ -63,6 +75,8 @@ async def create_episode(
 async def upload_episode(
     show_id: UUID,
     service: EpisodeServiceDep,
+    jobs: JobServiceDep,
+    request: Request,
     files: Annotated[list[UploadFile], File()],
     title: Annotated[str, Form()] = "",
     paths: Annotated[str | None, Form()] = None,
@@ -85,6 +99,7 @@ async def upload_episode(
     finally:
         for file in files:
             await file.close()
+    await _enqueue_analysis(request, jobs, episode)
     return EpisodeDetailOut.model_validate(episode)
 
 
@@ -102,6 +117,26 @@ async def ingest_episode(
 ) -> EpisodeDetailOut:
     episode = await service.ingest(episode_id, source_path=payload.source_path)
     return EpisodeDetailOut.model_validate(episode)
+
+
+@router.post(
+    "/api/episodes/{episode_id}/analyze",
+    response_model=JobOut,
+    status_code=202,
+)
+async def analyze_episode(
+    episode_id: UUID,
+    service: EpisodeServiceDep,
+    jobs: JobServiceDep,
+    request: Request,
+) -> JobOut:
+    """Run the automatic face, speaker and voiceprint analysis."""
+
+    episode = await service.detail(episode_id)
+    job = await _enqueue_analysis(request, jobs, episode, required=True)
+    if job is None:  # pragma: no cover - required=True raises instead
+        raise HTTPException(status_code=503, detail="the job queue is unavailable")
+    return JobOut.model_validate(job)
 
 
 @router.get("/api/episodes/{episode_id}/media/{source_id}")
@@ -146,6 +181,42 @@ async def stream_source(
             ),
         },
     )
+
+
+async def _enqueue_analysis(
+    request: Request,
+    jobs: JobServiceDep,
+    episode: Episode,
+    *,
+    required: bool = False,
+) -> Job | None:
+    """Queue the automatic analysis pipeline for a ready episode.
+
+    The API tests use an ASGI transport without the lifespan, so there is no arq
+    pool; in that case creation still succeeds and simply skips the background
+    job. Production always has the pool.
+    """
+
+    if episode.status != "ready":
+        return None
+    pool = getattr(request.app.state, "arq_pool", None)
+    if pool is None:
+        if required:
+            raise HTTPException(
+                status_code=503, detail="the job queue is not available"
+            )
+        return None
+    job = await jobs.create(
+        "analyze_episode", episode_id=episode.id, rerun_succeeded=True
+    )
+    if job.status == "queued":
+        await JobQueue(pool).enqueue(
+            kind=job.kind,
+            queue=jobs.queue_for(job.kind),
+            job_id=job.id,
+            params=jobs.enqueue_kwargs(job),
+        )
+    return job
 
 
 def _relative_paths(paths: str | None, files: list[UploadFile]) -> list[str]:

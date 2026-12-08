@@ -51,7 +51,7 @@ _BUNDLE = "bundle"
 
 _SPEC_KEYS = frozenset({"kind", "language", "title", "angles", "audio"})
 _ANGLE_KEYS = frozenset({"key", "path", "role"})
-_AUDIO_SPEC_KEYS = frozenset({"speaker", "path", "gain_db"})
+_AUDIO_SPEC_KEYS = frozenset({"speaker", "path", "gain_db", "stream"})
 _ANGLE_ROLES = frozenset({ROLE_PROGRAM, ROLE_ANGLE, "wide", "tight"})
 _KINDS = frozenset({"", "auto", _BUNDLE, _PROGRAM, _MULTICAM})
 
@@ -172,16 +172,28 @@ def _from_file(path: Path) -> Bundle:
     root = path.parent
     key = _key(path.stem)
     sources: list[BundleSource] = []
+    warnings = list(result.warnings)
     if result.video is not None:
         sources.append(_source(KIND_ANGLE, key, path, root, result, role=ROLE_PROGRAM))
-    if result.audio is not None:
-        sources.append(_source(KIND_MIXED, _unique_key(f"{key}-mix", {key}), path, root, result))
-
-    warnings = list(result.warnings)
-    if result.video is None:
-        warnings.append("audio-only ingest; there is no picture to frame")
     if result.audio is None:
         warnings.append("no audio; supply the mix or the microphone files")
+    elif len(result.audio_streams) > 1:
+        sources.extend(
+            _embedded_audio_sources(path, root, result, warnings=warnings)
+        )
+    else:
+        sources.append(
+            _source(
+                KIND_MIXED,
+                _unique_key(f"{key}-mix", {key}),
+                path,
+                root,
+                result,
+            )
+        )
+
+    if result.video is None:
+        warnings.append("audio-only ingest; there is no picture to frame")
     return Bundle(
         root=root,
         sources=tuple(sources),
@@ -214,7 +226,13 @@ def _from_scan(root: Path) -> Bundle:
         warnings.append("audio-only ingest; there is no picture to frame")
         if len(audio_files) == 1:
             path = audio_files[0]
-            sources.append(_source(KIND_MIXED, "mix", path, root, probe(path)))
+            result = probe(path)
+            if len(result.audio_streams) > 1:
+                sources.extend(
+                    _embedded_audio_sources(path, root, result, warnings=warnings)
+                )
+            else:
+                sources.append(_source(KIND_MIXED, "mix", path, root, result))
         else:
             sources.extend(_mic_sources(root, audio_files))
         return Bundle(
@@ -227,7 +245,12 @@ def _from_scan(root: Path) -> Bundle:
     if audio_files:
         sources.extend(_mic_sources(root, audio_files))
     else:
-        _maybe_embedded_audio(root, angle_probes[0], sources, warnings)
+        program_path, program_result = angle_probes[0]
+        sources.extend(
+            _embedded_audio_sources(
+                program_path, root, program_result, warnings=warnings
+            )
+        )
 
     kind = _MULTICAM if len(videos) > 1 else _PROGRAM
     return Bundle(root=root, sources=tuple(sources), kind=kind, warnings=tuple(warnings))
@@ -245,24 +268,60 @@ def _mic_sources(root: Path, files: list[Path]) -> list[BundleSource]:
     return sources
 
 
-def _maybe_embedded_audio(
+def _embedded_audio_sources(
+    path: Path,
     root: Path,
-    program: tuple[Path, ProbeResult],
-    sources: list[BundleSource],
+    result: ProbeResult,
+    *,
     warnings: list[str],
-) -> None:
-    path, result = program
+) -> list[BundleSource]:
+    """Turn named audio streams into one microphone source per speaker.
+
+    A multi-track recording carries one isolated channel per participant. They
+    are first-class microphone sources, not a single mixed track: the per-mic VAD
+    path then produces one speaker cluster per stream and never has to guess who
+    is talking. The stream's ``handler_name``/``title`` becomes the source key.
+    """
+
     if result.audio is None:
-        warnings.append(f"{path.name} has no audio; supply the mix or the microphone files")
-        return
-    if len(result.audio_streams) > 1:
         warnings.append(
-            f"{len(result.audio_streams)} embedded audio streams in {path.name}; "
-            "M2 keeps the container as one mixed source"
+            f"{path.name} has no audio; supply the mix or the microphone files"
         )
-    sources.append(
-        _source(KIND_MIXED, "mix", path, root, result, stream_index=result.audio.index)
+        return []
+
+    streams = result.audio_streams
+    if len(streams) <= 1:
+        return [
+            _source(
+                KIND_MIXED,
+                "mix",
+                path,
+                root,
+                result,
+                stream_index=result.audio.index,
+            )
+        ]
+
+    keys: set[str] = set()
+    sources: list[BundleSource] = []
+    for position, stream in enumerate(streams):
+        label = stream.title or f"track-{position + 1}"
+        key = _unique_key(_key(label), keys)
+        sources.append(
+            _source(
+                KIND_MIC,
+                key,
+                path,
+                root,
+                result,
+                stream_index=stream.index,
+            )
+        )
+    names = ", ".join(source.key for source in sources)
+    warnings.append(
+        f"{len(sources)} named audio streams in {path.name}: {names}"
     )
+    return sources
 
 
 # --------------------------------------------------------------------------- episode.toml
@@ -358,7 +417,32 @@ def _audio_specs(root: Path, items: list[dict[str, object]]) -> list[BundleSourc
             raise BundleError(
                 f"{SPEC_NAME}: audio track {speaker!r} has no audio stream: {path.name}"
             )
-        sources.append(_source(KIND_MIC, _key(speaker), path, root, result))
+        raw_stream = item.get("stream")
+        stream_index: int | None
+        if raw_stream is None:
+            stream_index = None
+        elif isinstance(raw_stream, bool) or not isinstance(raw_stream, int):
+            raise BundleError(
+                f"{SPEC_NAME}: audio track {speaker!r} stream must be an integer"
+            )
+        else:
+            stream_index = raw_stream
+            indexes = {stream.index for stream in result.audio_streams}
+            if stream_index not in indexes:
+                raise BundleError(
+                    f"{SPEC_NAME}: audio track {speaker!r} stream {stream_index} "
+                    f"is not one of {sorted(indexes)} in {path.name}"
+                )
+        sources.append(
+            _source(
+                KIND_MIC,
+                _key(speaker),
+                path,
+                root,
+                result,
+                stream_index=stream_index,
+            )
+        )
     return sources
 
 
@@ -388,7 +472,9 @@ def _source(
     role: str = "",
     stream_index: int | None = None,
 ) -> BundleSource:
-    video = result.video
+    # Only an angle carries picture metadata. A microphone source may point at
+    # the same container as an angle, but it is an audio stream.
+    video = result.video if kind == KIND_ANGLE else None
     audio = result.audio
     try:
         relative = path.relative_to(root).as_posix()

@@ -7,10 +7,14 @@ from sqlalchemy import func, select
 
 from app.core.exceptions import ConflictError, InvalidOperationError, NotFoundError
 from app.core.ids import new_uuid7
+from app.models.person_match import PersonMatch
 from app.models.show import Show
+from app.models.speaker_turn import SpeakerTurn
 from app.models.voiceprint import Voiceprint
+from app.repositories.track import SpeakerTurnRepository
 from app.services.base import BaseService
 from app.services.episodes import EpisodeService
+from app.services.matches import MatchService
 from app.services.people import PersonService
 from app.services.shows import ShowService
 
@@ -161,3 +165,45 @@ async def test_person_update_and_voiceprint_listing(uow) -> None:  # type: ignor
     assert updated.role == "host"
     assert updated.consent == {"signed": True}
     assert await people.voiceprints(person.id) == []
+
+async def test_merge_clusters_moves_turns_and_match(uow) -> None:  # type: ignore[no-untyped-def]
+    show = await ShowService(uow).create("Merge Show")
+    episode = await EpisodeService(uow).create(show.id, "Merge Episode")
+    person = await PersonService(uow).create(show.id, "Merge Person")
+    uow.session.add_all(
+        [
+            SpeakerTurn(
+                episode_id=episode.id,
+                cluster="S0",
+                start_s=0.0,
+                end_s=1.0,
+            ),
+            SpeakerTurn(
+                episode_id=episode.id,
+                cluster="S1",
+                start_s=1.0,
+                end_s=2.0,
+            ),
+            PersonMatch(
+                episode_id=episode.id,
+                cluster="S0",
+                person_id=person.id,
+                confirmed=True,
+                method="human",
+                score=1.0,
+                margin=1.0,
+            ),
+        ]
+    )
+    await uow.session.flush()
+
+    moved = await MatchService(uow).merge_clusters(episode.id, "S1", "S0")
+
+    assert moved == 1
+    clusters = {
+        turn.cluster
+        for turn in await uow.repo(SpeakerTurnRepository).list_for_episode(
+            episode.id
+        )
+    }
+    assert clusters == {"S0"}

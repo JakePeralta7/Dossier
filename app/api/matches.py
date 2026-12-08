@@ -7,7 +7,13 @@ from uuid import UUID
 from fastapi import APIRouter
 
 from app.api.deps import MatchServiceDep
-from app.api.schemas.matches import MatchOut, MatchOverviewOut, MatchUpsert
+from app.api.schemas.matches import (
+    MatchMerge,
+    MatchMergeOut,
+    MatchOut,
+    MatchOverviewOut,
+    MatchUpsert,
+)
 
 router = APIRouter(tags=["matches"])
 
@@ -21,6 +27,23 @@ async def list_matches(
 ) -> list[MatchOverviewOut]:
     rows = await service.overview(episode_id)
     return [MatchOverviewOut.model_validate(row) for row in rows]
+
+
+@router.post(
+    "/api/episodes/{episode_id}/clusters/merge",
+    response_model=MatchMergeOut,
+)
+async def merge_clusters(
+    episode_id: UUID, payload: MatchMerge, service: MatchServiceDep
+) -> MatchMergeOut:
+    moved = await service.merge_clusters(
+        episode_id, payload.from_cluster, payload.into_cluster
+    )
+    return MatchMergeOut(
+        from_cluster=payload.from_cluster,
+        into_cluster=payload.into_cluster,
+        moved_turns=moved,
+    )
 
 
 @router.post("/api/episodes/{episode_id}/match", response_model=MatchOut)

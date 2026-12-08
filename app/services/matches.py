@@ -1,4 +1,4 @@
-"""Mapping use cases: cluster overview, human confirmation and enrollment.
+﻿"""Mapping use cases: cluster overview, human confirmation and enrollment.
 
 ``person_match`` is the boundary between a model guess and ground truth. Only a
 row with ``confirmed`` set may reach :mod:`app.services.labels`. A confirmed
@@ -43,7 +43,7 @@ from app.repositories.track import (
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.labels import LabelExportResult, LabelService, Progress
-from app.services.paths import analysis_file, require_episode_root
+from app.services.paths import analysis_file, require_workspace
 
 logger = logging.getLogger("dossier.matches")
 
@@ -212,6 +212,78 @@ class MatchService(BaseService):
             ) from exc
         return match
 
+    async def merge_clusters(
+        self, episode_id: UUID, from_cluster: str, into_cluster: str
+    ) -> int:
+        """Move every turn from one diarization cluster into another.
+
+        This is the human repair for a split speaker. Both clusters must already
+        exist in the episode; a confirmed match whose person differs from the
+        target is refused rather than silently overwritten.
+        """
+
+        source = from_cluster.strip()
+        target = into_cluster.strip()
+        if not source or not target:
+            raise InvalidOperationError("both clusters are required")
+        if source == target:
+            raise InvalidOperationError("choose two different clusters")
+        await self.require_episode(episode_id)
+        await self._require_known_cluster(episode_id, source)
+        await self._require_known_cluster(episode_id, target)
+
+        turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(
+            episode_id
+        )
+        matches = await self._uow.repo(
+            PersonMatchRepository
+        ).list_for_episode(episode_id)
+        source_match = next(
+            (match for match in matches if match.cluster == source), None
+        )
+        target_match = next(
+            (match for match in matches if match.cluster == target), None
+        )
+        if (
+            source_match is not None
+            and target_match is not None
+            and source_match.person_id is not None
+            and target_match.person_id is not None
+            and source_match.person_id != target_match.person_id
+        ):
+            raise InvalidOperationError(
+                "the clusters are already mapped to different people; "
+                "clear one match before merging"
+            )
+
+        moved = 0
+        async with self._uow.transaction():
+            for turn in turns:
+                if turn.cluster == source:
+                    turn.cluster = target
+                    moved += 1
+            if source_match is not None:
+                if target_match is None:
+                    source_match.cluster = target
+                else:
+                    if target_match.person_id is None:
+                        target_match.person_id = source_match.person_id
+                        target_match.face_track_id = source_match.face_track_id
+                        target_match.confirmed = source_match.confirmed
+                        target_match.method = source_match.method
+                        target_match.score = source_match.score
+                        target_match.margin = source_match.margin
+                    await self._uow.session.delete(source_match)
+            await self._uow.session.flush()
+        logger.info(
+            "merged cluster %s into %s for episode %s (%d turns)",
+            source,
+            target,
+            episode_id,
+            moved,
+        )
+        return moved
+
     async def unconfirm(self, episode_id: UUID, cluster: str) -> PersonMatch:
         """Keep the assignment as a suggestion but stop exporting it."""
 
@@ -336,10 +408,11 @@ class MatchService(BaseService):
             )
 
     async def _voiceprint_entries(self, episode_id: UUID) -> list[dict[str, Any]]:
+        episode = await self.require_episode(episode_id)
         sources = await self._uow.repo(SourceRepository).list_for_episode(
             episode_id
         )
-        root = require_episode_root(self._datasets_dir, sources)
+        root = require_workspace(self._datasets_dir, episode, sources)
         path = analysis_file(root, "voiceprints.json")
         exists = await anyio.to_thread.run_sync(path.is_file)
         if not exists:

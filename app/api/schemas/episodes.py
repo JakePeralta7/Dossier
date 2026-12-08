@@ -13,8 +13,10 @@ from app.core.enums import EpisodeStatus
 
 class EpisodeCreate(APIModel):
     title: str = Field(default="", max_length=500)
-    # A server-side bundle path. When present, ingest runs synchronously.
+    # A server-side bundle path. When ``storage_root`` is set the path is
+    # relative to that read-only media root and the files stay in place.
     source_path: str | None = Field(default=None, max_length=4096)
+    storage_root: str | None = Field(default=None, max_length=64)
 
 
 class EpisodeIngest(APIModel):
@@ -26,6 +28,9 @@ class SourceOut(APIModel):
     kind: str
     key: str
     path: str
+    root: str = ""
+    role: str = ""
+    stream_index: int | None = None
     sha256: str
     width: int | None = None
     height: int | None = None
@@ -41,6 +46,8 @@ class EpisodeOut(APIModel):
     source_hash: str | None = None
     duration_s: float | None = None
     status: EpisodeStatus
+    storage: str = "managed"
+    media_root: str = ""
     created_at: datetime
     updated_at: datetime
 

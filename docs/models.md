@@ -50,6 +50,12 @@ worker without the `models` volume can still boot and report the missing path.
 Both `ffmpeg` (decode) and the worker extras are installed in
 `docker/worker.Dockerfile`.
 
+YuNet returns tall face boxes (width/height around 0.55–0.8 for the real
+multicam recordings Dossier was built against), so the default
+`DOSSIER_FACE_MIN_ASPECT` is `0.55`, not the plan's original `0.9`. The original
+value rejected every face in the E10 smoke test. Raise it for stricter framing,
+or lower it for unusually wide boxes.
+
 ## Licenses
 
 Read each upstream model card before redistribution. YuNet and sherpa-onnx are

@@ -14,11 +14,13 @@ from uuid import UUID
 
 from app.config import settings
 from app.core.exceptions import InvalidOperationError, NotFoundError
-from app.media.storage import resolve_under
+from app.media.roots import resolve_source_path
 from app.models.episode import Episode
 from app.models.source import Source
+from app.repositories.episode import SourceRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
+from app.services.paths import audio_cache_file, require_workspace
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,12 +50,28 @@ class MediaService(BaseService):
             # A source that exists under another episode is not visible here.
             raise NotFoundError("source", source_id)
 
-        try:
-            path = resolve_under(self._datasets_dir, source.path)
-        except ValueError as exc:
-            raise InvalidOperationError(
-                f"source path is outside the dataset: {source.path}"
-            ) from exc
+        path: Path | None = None
+        if source.stream_index is not None:
+            try:
+                sources = await self._uow.repo(
+                    SourceRepository
+                ).list_for_episode(episode_id)
+                root = require_workspace(self._datasets_dir, episode, sources)
+                cache = audio_cache_file(root, source.id)
+                if cache.is_file():
+                    path = cache
+            except InvalidOperationError:
+                path = None
+
+        if path is None:
+            try:
+                path = resolve_source_path(
+                    self._datasets_dir, source.root, source.path
+                )
+            except (ValueError, InvalidOperationError) as exc:
+                raise InvalidOperationError(
+                    f"source path is outside its media root: {source.path}"
+                ) from exc
         if not path.is_file():
             raise NotFoundError("source", source_id)
 

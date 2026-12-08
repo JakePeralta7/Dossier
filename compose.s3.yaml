@@ -1,0 +1,67 @@
+# Optional: mount an S3 bucket read-only through rclone/FUSE.
+#
+#   1. Create docker/rclone/rclone.conf with an [s3] remote (never commit it).
+#   2. Set S3_REMOTE, e.g. S3_REMOTE=s3:podcast-media
+#   3. docker compose -f compose.yaml -f compose.dev.yaml -f compose.s3.yaml up -d
+#
+# The rclone sidecar exports /media/s3 to the API and workers. VFS caching is
+# bounded and lives on DOSSIER_RCLONE_CACHE (put it on D:, not C:).
+services:
+  media-s3:
+    image: rclone/rclone:latest
+    command:
+      - mount
+      - ${S3_REMOTE:?set S3_REMOTE}
+      - /media/s3
+      - --read-only
+      - --allow-other
+      - --vfs-cache-mode
+      - full
+      - --vfs-cache-max-size
+      - ${RCLONE_CACHE_SIZE:-50G}
+      - --vfs-cache-max-age
+      - 24h
+      - --cache-dir
+      - /cache
+      - --config
+      - /config/rclone/rclone.conf
+    cap_add: ["SYS_ADMIN"]
+    devices: ["/dev/fuse"]
+    security_opt: ["apparmor:unconfined"]
+    volumes:
+      - s3media:/media/s3:rshared
+      - ./docker/rclone/rclone.conf:/config/rclone/rclone.conf:ro
+      - ${DOSSIER_RCLONE_CACHE:-D:/Dossier/rclone-cache}:/cache
+    restart: unless-stopped
+
+  api:
+    environment:
+      DOSSIER_MEDIA_ROOTS: '${DOSSIER_MEDIA_ROOTS:-[{"name":"archive","kind":"s3","path":"/media/s3"}]}'
+    volumes:
+      - s3media:/media/s3:rslave
+    depends_on:
+      media-s3: { condition: service_started }
+  worker:
+    environment:
+      DOSSIER_MEDIA_ROOTS: '${DOSSIER_MEDIA_ROOTS:-[{"name":"archive","kind":"s3","path":"/media/s3"}]}'
+    volumes:
+      - s3media:/media/s3:rslave
+    depends_on:
+      media-s3: { condition: service_started }
+  worker-gpu:
+    environment:
+      DOSSIER_MEDIA_ROOTS: '${DOSSIER_MEDIA_ROOTS:-[{"name":"archive","kind":"s3","path":"/media/s3"}]}'
+    volumes:
+      - s3media:/media/s3:rslave
+    depends_on:
+      media-s3: { condition: service_started }
+  train:
+    environment:
+      DOSSIER_MEDIA_ROOTS: '${DOSSIER_MEDIA_ROOTS:-[{"name":"archive","kind":"s3","path":"/media/s3"}]}'
+    volumes:
+      - s3media:/media/s3:rslave
+    depends_on:
+      media-s3: { condition: service_started }
+
+volumes:
+  s3media: {}

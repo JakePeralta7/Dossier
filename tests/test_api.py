@@ -103,3 +103,51 @@ async def test_person_and_episode_routes(client: AsyncClient) -> None:
     episode_detail = await client.get(f"/api/episodes/{episode_id}")
     assert episode_detail.status_code == 200
     assert episode_detail.json()["sources"] == []
+
+
+async def test_storage_roots_and_browse(
+    client: AsyncClient, monkeypatch, tmp_path
+) -> None:  # type: ignore[no-untyped-def]
+    import json
+
+    from app.config import settings
+
+    root = tmp_path / "podcasts"
+    (root / "Pottercast" / "S7" / "E10").mkdir(parents=True)
+    (root / "Pottercast" / "S7" / "E10" / "all.mov").write_bytes(b"x")
+    monkeypatch.setattr(settings, "media_roots_file", None)
+    monkeypatch.setattr(
+        settings,
+        "media_roots",
+        json.dumps(
+            [
+                {
+                    "name": "podcasts",
+                    "kind": "smb",
+                    "path": root.as_posix(),
+                }
+            ]
+        ),
+    )
+
+    roots = await client.get("/api/storage/roots")
+    assert roots.status_code == 200
+    assert roots.json()[0]["name"] == "podcasts"
+    assert roots.json()[0]["kind"] == "smb"
+
+    browsed = await client.get("/api/storage/roots/podcasts/browse")
+    assert browsed.status_code == 200
+    assert [row["name"] for row in browsed.json()] == ["Pottercast"]
+
+    nested = await client.get(
+        "/api/storage/roots/podcasts/browse",
+        params={"path": "Pottercast/S7/E10"},
+    )
+    assert nested.status_code == 200
+    assert nested.json()[0]["name"] == "all.mov"
+    assert nested.json()[0]["is_dir"] is False
+
+    escaped = await client.get(
+        "/api/storage/roots/podcasts/browse", params={"path": "../"}
+    )
+    assert escaped.status_code == 422

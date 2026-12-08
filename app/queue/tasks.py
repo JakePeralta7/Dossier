@@ -185,6 +185,29 @@ async def embed_faces(ctx: dict[str, Any], episode_id: str) -> dict[str, object]
             }
 
 
+@register_task("analyze_episode", queue="gpu:0", timeout_s=6 * 3600, max_tries=1)
+async def analyze_episode(
+    ctx: dict[str, Any],
+    episode_id: str,
+    include_asd: bool = False,
+) -> dict[str, object]:
+    """Run the complete review-ready analysis pipeline for one episode.
+
+    Faces and thumbnails, speaker turns (per-mic VAD or diarization), and voice
+    embeddings run in order. The individual tasks remain available for targeted
+    re-runs from the UI.
+    """
+
+    async with gpu_lock(ctx, "0"), open_uow() as uow:
+        result = await TrackService(uow).analyze(
+            UUID(str(episode_id)),
+            include_asd=include_asd,
+            progress=_reporter(ctx),
+        )
+        await report_progress(ctx, 1.0, "analysis complete")
+        return result
+
+
 @register_task("export_labels", queue="cpu", timeout_s=600, max_tries=1)
 async def export_labels(ctx: dict[str, Any], episode_id: str) -> dict[str, object]:
     """Write the confirmed labels to ``<episode>/labels/`` (CPU only)."""

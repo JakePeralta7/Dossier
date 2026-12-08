@@ -48,6 +48,19 @@ class MatchOut(APIModel):
     confirmed: bool
 
 
+class MatchMerge(APIModel):
+    """Move every turn from one cluster into another."""
+
+    from_cluster: str = Field(min_length=1, max_length=200)
+    into_cluster: str = Field(min_length=1, max_length=200)
+
+
+class MatchMergeOut(APIModel):
+    from_cluster: str
+    into_cluster: str
+    moved_turns: int
+
+
 class EnrollRequest(APIModel):
     episode_id: UUID
     cluster: str = Field(min_length=1, max_length=200)
@@ -55,6 +68,8 @@ class EnrollRequest(APIModel):
 
 __all__ = [
     "EnrollRequest",
+    "MatchMerge",
+    "MatchMergeOut",
     "MatchOut",
     "MatchOverviewOut",
     "MatchUpsert",

@@ -167,7 +167,7 @@ export function EpisodePage() {
             </Button>
           ) : null}
           <Link className="text-sm text-accent-600 hover:underline" to={`/episodes/${id}/mapping`}>
-            <Scissors className="mr-1 inline" size={15} /> Mapping
+            <Scissors className="mr-1 inline" size={15} /> Review lineup
           </Link>
         </>
       }

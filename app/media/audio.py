@@ -23,18 +23,23 @@ _DEFAULT_TIMEOUT_S = 600.0
 def decode_audio(
     path: Path | str,
     *,
+    stream_index: int | None = None,
     sample_rate: int = DEFAULT_SAMPLE_RATE,
     timeout_s: float = _DEFAULT_TIMEOUT_S,
 ) -> np.ndarray:
     """Decode any audio or video file to mono float32 at ``sample_rate``.
 
-    The first audio stream is used; a file with no audio returns an empty
-    array, which keeps "probe and find out" callers simple. Every failure is a
+    ``stream_index`` selects an absolute ffprobe stream (the per-speaker tracks
+    in a multi-track recording); without it the first audio stream is used. A
+    file with no audio returns an empty array, which keeps "probe and find out"
+    callers simple. Every failure is a
     :class:`~app.media.probe.MediaError` with the last ffmpeg line as detail.
     """
 
     if sample_rate <= 0:
         raise ValueError("sample_rate must be positive")
+    if stream_index is not None and stream_index < 0:
+        raise ValueError("stream_index must be non-negative")
     media_path = Path(path).expanduser()
     if not media_path.is_file():
         raise MediaError(f"media file is missing: {media_path}")
@@ -47,14 +52,20 @@ def decode_audio(
         "-i",
         str(media_path),
         "-vn",
-        "-ac",
-        "1",
-        "-ar",
-        str(sample_rate),
-        "-f",
-        "f32le",
-        "pipe:1",
     ]
+    if stream_index is not None:
+        argv.extend(["-map", f"0:{stream_index}"])
+    argv.extend(
+        [
+            "-ac",
+            "1",
+            "-ar",
+            str(sample_rate),
+            "-f",
+            "f32le",
+            "pipe:1",
+        ]
+    )
     try:
         completed = subprocess.run(
             argv,
@@ -83,14 +94,167 @@ def decode_audio(
 async def decode_audio_async(
     path: Path | str,
     *,
+    stream_index: int | None = None,
     sample_rate: int = DEFAULT_SAMPLE_RATE,
     timeout_s: float = _DEFAULT_TIMEOUT_S,
 ) -> np.ndarray:
     """Run :func:`decode_audio` on a worker thread."""
 
     return await anyio.to_thread.run_sync(
-        lambda: decode_audio(path, sample_rate=sample_rate, timeout_s=timeout_s)
+        lambda: decode_audio(
+            path,
+            stream_index=stream_index,
+            sample_rate=sample_rate,
+            timeout_s=timeout_s,
+        )
     )
+
+
+def extract_audio_stream(
+    path: Path | str,
+    destination: Path | str,
+    *,
+    stream_index: int,
+    sample_rate: int = DEFAULT_SAMPLE_RATE,
+    timeout_s: float = 3600.0,
+) -> Path:
+    """Extract one embedded audio stream to a small local FLAC cache.
+
+    The original multi-track container can be huge and on a network mount; VAD
+    and voice embedding should read it once, not once per speaker. The cache is
+    derived data under the episode workspace and can be deleted safely.
+    """
+
+    if stream_index < 0:
+        raise ValueError("stream_index must be non-negative")
+    if sample_rate <= 0:
+        raise ValueError("sample_rate must be positive")
+    media_path = Path(path).expanduser()
+    if not media_path.is_file():
+        raise MediaError(f"media file is missing: {media_path}")
+    target = Path(destination)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # Keep the real suffix: ffmpeg chooses the muxer from the output extension.
+    temporary = target.with_name(f".{target.stem}.tmp{target.suffix}")
+    if temporary.exists():
+        temporary.unlink()
+
+    argv = [
+        "ffmpeg",
+        "-nostdin",
+        "-v",
+        "error",
+        "-y",
+        "-i",
+        str(media_path),
+        "-map",
+        f"0:{stream_index}",
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        str(sample_rate),
+        "-c:a",
+        "flac",
+        str(temporary),
+    ]
+    try:
+        completed = subprocess.run(
+            argv,
+            capture_output=True,
+            check=False,
+            timeout=timeout_s,
+        )
+    except FileNotFoundError as exc:
+        raise MediaError("ffmpeg was not found on PATH") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise MediaError(f"ffmpeg timed out extracting {media_path.name}") from exc
+    except OSError as exc:
+        raise MediaError(f"could not run ffmpeg: {exc}") from exc
+
+    if completed.returncode != 0:
+        temporary.unlink(missing_ok=True)
+        detail = (completed.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+        reason = detail[-1] if detail else "ffmpeg failed"
+        raise MediaError(
+            f"could not extract stream {stream_index} from {media_path.name}: {reason}"
+        )
+    temporary.replace(target)
+    return target
+
+
+def extract_audio_streams(
+    path: Path | str,
+    destinations: dict[int, Path],
+    *,
+    sample_rate: int = DEFAULT_SAMPLE_RATE,
+    timeout_s: float = 3600.0,
+) -> dict[int, Path]:
+    """Extract several streams from one container in a single ffmpeg pass.
+
+    A multi-track master is usually on a slow mount. Reading it once and writing
+    one small FLAC per speaker beats invoking ffmpeg once per track.
+    """
+
+    if not destinations:
+        return {}
+    if sample_rate <= 0:
+        raise ValueError("sample_rate must be positive")
+    media_path = Path(path).expanduser()
+    if not media_path.is_file():
+        raise MediaError(f"media file is missing: {media_path}")
+
+    temporary: dict[int, Path] = {}
+    argv = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(media_path)]
+    for stream_index, destination in destinations.items():
+        if stream_index < 0:
+            raise ValueError("stream_index must be non-negative")
+        target = Path(destination)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temp = target.with_name(f".{target.stem}.tmp{target.suffix}")
+        temp.unlink(missing_ok=True)
+        temporary[stream_index] = temp
+        argv += [
+            "-map",
+            f"0:{stream_index}",
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            str(sample_rate),
+            "-c:a",
+            "flac",
+            str(temp),
+        ]
+
+    try:
+        completed = subprocess.run(
+            argv,
+            capture_output=True,
+            check=False,
+            timeout=timeout_s,
+        )
+    except FileNotFoundError as exc:
+        raise MediaError("ffmpeg was not found on PATH") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise MediaError(f"ffmpeg timed out extracting {media_path.name}") from exc
+    except OSError as exc:
+        raise MediaError(f"could not run ffmpeg: {exc}") from exc
+
+    if completed.returncode != 0:
+        for temp in temporary.values():
+            temp.unlink(missing_ok=True)
+        detail = (
+            (completed.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+        )
+        reason = detail[-1] if detail else "ffmpeg failed"
+        raise MediaError(f"could not extract streams from {media_path.name}: {reason}")
+
+    result: dict[int, Path] = {}
+    for stream_index, temp in temporary.items():
+        temp.replace(Path(destinations[stream_index]))
+        result[stream_index] = Path(destinations[stream_index])
+    return result
 
 
 def duration(path: Path | str) -> float:
@@ -173,4 +337,6 @@ __all__ = [
     "duration",
     "duration_async",
     "energy_vad",
+    "extract_audio_stream",
+    "extract_audio_streams",
 ]

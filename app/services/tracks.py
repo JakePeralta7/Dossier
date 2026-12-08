@@ -1,4 +1,4 @@
-"""Analysis orchestration: face tracks, diarization, voiceprints and ASD.
+﻿"""Analysis orchestration: face tracks, diarization, voiceprints and ASD.
 
 The transport-neutral service the queue tasks call. It resolves the configured
 backends from their registries, does all media/model work off the event loop,
@@ -43,7 +43,12 @@ from app.core.protocols import (
 from app.detect.faces import filter_detections
 from app.detect.registry import ASD_BACKENDS, DIARIZERS, FACE_DETECTORS
 from app.embed.registry import FACE_EMBEDDERS, VOICE_EMBEDDERS
-from app.media.audio import decode_audio, energy_vad
+from app.media.audio import (
+    decode_audio,
+    energy_vad,
+    extract_audio_stream,
+    extract_audio_streams,
+)
 from app.media.crops import crop_at, make_track_crop_provider
 from app.media.frames import sample_frames_async
 from app.media.thumbnails import ThumbnailError, write_thumbnail_async
@@ -58,8 +63,8 @@ from app.services.base import BaseService, PageResult
 from app.services.paths import (
     analysis_dir,
     analysis_file,
-    find_episode_root,
-    require_episode_root,
+    audio_cache_file,
+    require_workspace,
     source_file,
     thumbnail_file,
 )
@@ -99,6 +104,48 @@ class TrackService(BaseService):
             settings.datasets_dir if datasets_dir is None else datasets_dir
         )
 
+    # ------------------------------------------------------------------ pipeline
+
+    async def analyze(
+        self,
+        episode_id: UUID,
+        *,
+        include_asd: bool = False,
+        progress: Progress | None = None,
+    ) -> dict[str, Any]:
+        """Run the review-ready pipeline: faces, turns, voiceprints, optional ASD."""
+
+        report = progress or _noop_progress
+        episode = await self._episode(episode_id)
+        sources = await self._sources(episode.id)
+        has_angles = any(source.kind == "angle" for source in sources)
+
+        tracks: list[FaceTrack] = []
+        if has_angles:
+            tracks = await self.detect_faces(
+                episode.id, progress=_segment(report, 0.0, 0.30)
+            )
+        else:
+            await report(0.30, "no angles to detect faces")
+        turns = await self.diarize(
+            episode.id, progress=_segment(report, 0.30, 0.60)
+        )
+        voices = await self.embed_voices(
+            episode.id, progress=_segment(report, 0.60, 0.95)
+        )
+        scored: list[dict[str, Any]] = []
+        if include_asd and has_angles and turns:
+            scored = await self.detect_asd(
+                episode.id, progress=_segment(report, 0.95, 0.99)
+            )
+        return {
+            "episode_id": str(episode.id),
+            "track_count": len(tracks),
+            "turn_count": len(turns),
+            "voice_count": len(voices),
+            "asd_count": len(scored),
+        }
+
     # ------------------------------------------------------------------ faces
 
     async def detect_faces(
@@ -115,7 +162,7 @@ class TrackService(BaseService):
         targets = self._angle_targets(sources, source_id)
         if not targets:
             raise InvalidOperationError("the episode has no angle sources to detect")
-        root = require_episode_root(self._datasets_dir, sources)
+        root = require_workspace(self._datasets_dir, episode, sources)
         detector = self._make_detector()
 
         drafts: list[_TrackDraft] = []
@@ -293,10 +340,14 @@ class TrackService(BaseService):
         turns: list[SpeakerTurnData] = []
 
         if len(mics) >= 2:
+            root = require_workspace(self._datasets_dir, episode, sources)
+            await self._ensure_audio_caches(root, mics)
             for index, source in enumerate(mics):
-                path = source_file(self._datasets_dir, source)
+                path, stream_index = await self._audio_input(root, source)
                 try:
-                    samples = await anyio.to_thread.run_sync(decode_audio, path)
+                    samples = await anyio.to_thread.run_sync(
+                        partial(decode_audio, stream_index=stream_index), path
+                    )
                 except (OSError, ValueError) as exc:
                     raise InvalidMediaError(str(exc)) from exc
                 for start_s, end_s in energy_vad(samples):
@@ -354,12 +405,13 @@ class TrackService(BaseService):
         turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(episode.id)
         entries: list[dict[str, Any]] = []
         if not turns:
-            root = require_episode_root(self._datasets_dir, sources)
+            root = require_workspace(self._datasets_dir, episode, sources)
             await _write_json(root, "voiceprints.json", entries)
             await report(1.0, "no speaker turns to embed")
             return entries
 
-        root = require_episode_root(self._datasets_dir, sources)
+        root = require_workspace(self._datasets_dir, episode, sources)
+        await self._ensure_audio_caches(root, sources)
         embedder = self._make_voice_embedder()
         dimension = int(getattr(embedder, "dimension", 0) or 0)
         errors = embedder_dimension_errors("voice", dimension)
@@ -381,8 +433,9 @@ class TrackService(BaseService):
             try:
                 samples = decoded.get(source.id)
                 if samples is None:
+                    path, stream_index = await self._audio_input(root, source)
                     loaded = await anyio.to_thread.run_sync(
-                        decode_audio, source_file(self._datasets_dir, source)
+                        partial(decode_audio, stream_index=stream_index), path
                     )
                     samples = np.asarray(loaded, dtype=np.float32)
                     decoded[source.id] = samples
@@ -448,7 +501,7 @@ class TrackService(BaseService):
         episode = await self._episode(episode_id)
         sources = await self._sources(episode.id)
         tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(episode.id)
-        root = require_episode_root(self._datasets_dir, sources)
+        root = require_workspace(self._datasets_dir, episode, sources)
         if not tracks:
             await _write_json(root, "asd.json", {"scores": []})
             await report(1.0, "no face tracks to score")
@@ -569,10 +622,9 @@ class TrackService(BaseService):
         """Resolve an existing thumbnail; the API never generates one."""
 
         track = await self._uow.repo(FaceTrackRepository).require(track_id)
+        episode = await self._episode(track.episode_id)
         sources = await self._sources(track.episode_id)
-        root = find_episode_root(self._datasets_dir, sources)
-        if root is None:
-            raise NotFoundError("thumbnail", track_id)
+        root = require_workspace(self._datasets_dir, episode, sources)
         path = thumbnail_file(root, track.id)
         exists = await anyio.to_thread.run_sync(path.is_file)
         if not exists:
@@ -588,6 +640,56 @@ class TrackService(BaseService):
         return list(
             await self._uow.repo(SourceRepository).list_for_episode(episode_id)
         )
+
+    async def _ensure_audio_caches(
+        self, root: Path, sources: Sequence[Source]
+    ) -> None:
+        """Extract every missing embedded speaker stream in one pass per file."""
+
+        if not settings.audio_cache:
+            return
+        pending: dict[Path, dict[int, Path]] = defaultdict(dict)
+        for source in sources:
+            if source.stream_index is None:
+                continue
+            cache = audio_cache_file(root, source.id)
+            exists = await anyio.to_thread.run_sync(cache.is_file)
+            if exists:
+                continue
+            path = source_file(self._datasets_dir, source)
+            pending[path][source.stream_index] = cache
+        for path, destinations in pending.items():
+            await anyio.to_thread.run_sync(
+                partial(extract_audio_streams, path, destinations)
+            )
+
+    async def _audio_input(
+        self, root: Path, source: Source
+    ) -> tuple[Path, int | None]:
+        """Return the file and stream to decode for one source.
+
+        Embedded speaker streams are extracted once into the workspace cache;
+        subsequent VAD and embedding runs read the small local FLAC instead of
+        reopening an 11 GB network file for every speaker.
+        """
+
+        path = source_file(self._datasets_dir, source)
+        if source.stream_index is None:
+            return path, None
+        if not settings.audio_cache:
+            return path, source.stream_index
+        cache = audio_cache_file(root, source.id)
+        exists = await anyio.to_thread.run_sync(cache.is_file)
+        if not exists:
+            await anyio.to_thread.run_sync(
+                partial(
+                    extract_audio_stream,
+                    path,
+                    cache,
+                    stream_index=source.stream_index,
+                )
+            )
+        return cache, None
 
     @staticmethod
     def _angle_targets(
@@ -711,6 +813,13 @@ def _write_text(target: Path, body: str) -> Path:
     temporary.write_text(body, encoding="utf-8", newline="\n")
     temporary.replace(target)
     return target
+
+
+def _segment(progress: Progress, start: float, end: float) -> Progress:
+    async def report(value: float, message: str = "") -> None:
+        await progress(start + (end - start) * float(value), message)
+
+    return report
 
 
 async def _noop_progress(_value: float, _message: str) -> None:

@@ -56,10 +56,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if settings.env != "dev":
         # Prod trusts the migrate service for schema, but a typo in a backend
         # name is still a startup failure, not a first-request surprise.
+        from app.media.roots import validate_media_roots
+
         backend_errors = validate_backends()
         if backend_errors:
             raise RuntimeError(
                 "backend check failed: " + "; ".join(backend_errors)
+            )
+        storage_errors = validate_media_roots()
+        if storage_errors:
+            raise RuntimeError(
+                "media root check failed: " + "; ".join(storage_errors)
             )
     # Every env freezes dispatch after validation, including the detection and
     # embedding registries that M3c resolves from tasks.

@@ -35,6 +35,9 @@ Voiceprints and faceprints are biometric templates:
 - Masters, labels, analysis output and model weights live in the `datasets`, `models`, `runs` and
   `exports` volumes. They are gitignored and never part of an image or a release artifact.
 - The release terms of the podcast masters govern the dataset. Do not publish them.
+- A **reference** episode points at masters on a read-only SMB/S3 media root. Dossier copies
+  nothing there, never writes the source, and deleting the episode removes only its local
+  workspace and database rows. The speaker audio cache under `analysis/audio/` is derived data.
 - `app/ui/` is a build artifact and is gitignored. `web/dist/` is a build artifact.
 
 ## Retention

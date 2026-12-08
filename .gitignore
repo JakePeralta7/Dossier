@@ -191,6 +191,8 @@ app/ui/
 .env
 .env.migrate
 *.tsbuildinfo
+docker/rclone/rclone.conf
+rclone-cache/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/

@@ -21,11 +21,12 @@ import {
   Input,
   Loading,
   PageLayout,
+  Select,
   StatusBadge,
   type BadgeVariant,
 } from '@ui';
 import { api } from '../api/client';
-import type { Episode, ShowDetail } from '../api/types';
+import type { Episode, ShowDetail, StorageEntry, StorageRoot } from '../api/types';
 import { formatDuration } from '../api/format';
 
 const EPISODE_TONES: Record<string, BadgeVariant> = {
@@ -49,6 +50,10 @@ export function ShowPage() {
   const [files, setFiles] = useState<File[]>([]);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [roots, setRoots] = useState<StorageRoot[]>([]);
+  const [root, setRoot] = useState('');
+  const [entries, setEntries] = useState<StorageEntry[]>([]);
+  const [browseError, setBrowseError] = useState<string | null>(null);
 
   const [exporting, setExporting] = useState(false);
   const [exportNote, setExportNote] = useState<string | null>(null);
@@ -103,7 +108,34 @@ export function ShowPage() {
       setServerPath('');
       setFiles([]);
       setFormError(null);
+      setBrowseError(null);
     }
+  };
+
+  useEffect(() => {
+    if (!open || roots.length > 0) return;
+    void api
+      .listStorageRoots()
+      .then(setRoots)
+      .catch(() => setRoots([]));
+  }, [open, roots.length]);
+
+  const browse = async (rootName: string, path: string) => {
+    if (!rootName) return;
+    setBrowseError(null);
+    try {
+      setEntries(await api.browseStorageRoot(rootName, path));
+    } catch (err) {
+      setEntries([]);
+      setBrowseError(err instanceof Error ? err.message : 'Could not read that folder.');
+    }
+  };
+
+  const chooseRoot = async (value: string) => {
+    setRoot(value);
+    setServerPath('');
+    setEntries([]);
+    if (value) await browse(value, '');
   };
 
   const chooseFiles = (event: ChangeEvent<HTMLInputElement>) => {
@@ -115,7 +147,11 @@ export function ShowPage() {
   const submit = async () => {
     setFormError(null);
     if (files.length === 0 && !serverPath.trim()) {
-      setFormError('Choose files, a folder, or enter a server path.');
+      setFormError(
+        root
+          ? 'Open or enter a folder on the selected storage root.'
+          : 'Choose files, a folder, or enter a server path.',
+      );
       return;
     }
     setSaving(true);
@@ -130,6 +166,7 @@ export function ShowPage() {
           : await api.createEpisode(id, {
               title: title.trim(),
               source_path: serverPath.trim(),
+              storage_root: root || undefined,
             });
       closeDialog(false);
       await load();
@@ -313,17 +350,96 @@ export function ShowPage() {
             )}
           </div>
 
-          <div className="space-y-2">
+          <div className="space-y-3">
+            {roots.length > 0 ? (
+              <Field
+                label="Storage root"
+                hint="Read-only SMB or S3 folders mounted into Dossier. Media stays in place; analysis is written locally."
+              >
+                <Select
+                  value={root}
+                  onChange={(event) => void chooseRoot(event.target.value)}
+                >
+                  <option value="">Server dataset</option>
+                  {roots.map((item) => (
+                    <option key={item.name} value={item.name}>
+                      {item.name} ({item.kind})
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            ) : null}
+
             <Field
-              label="Server path"
-              hint="A bundle or single file under the configured datasets directory."
+              label={root ? 'Folder on the storage root' : 'Server path'}
+              hint={
+                root
+                  ? 'Pick the episode folder. Dossier will detect the angles and speaker tracks.'
+                  : 'A bundle or single file under the configured datasets directory.'
+              }
             >
-              <Input
-                value={serverPath}
-                onChange={(event) => setServerPath(event.target.value)}
-                placeholder="shows/morning-show/episode-12"
-              />
+              <div className="flex gap-2">
+                <Input
+                  value={serverPath}
+                  onChange={(event) => setServerPath(event.target.value)}
+                  placeholder={root ? 'Podcasts/Pottercast/S7/E10' : 'shows/morning-show/episode-12'}
+                />
+                {root ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => void browse(root, serverPath)}
+                  >
+                    Browse
+                  </Button>
+                ) : null}
+              </div>
             </Field>
+
+            {root ? (
+              <div className="rounded-lg border border-border bg-bg-inset">
+                <div className="flex items-center justify-between border-b border-border px-3 py-2 text-xs text-fg-muted">
+                  <span className="truncate">/{serverPath}</span>
+                  {serverPath ? (
+                    <button
+                      type="button"
+                      className="text-accent-600 hover:underline"
+                      onClick={() => {
+                        const parent = serverPath.split('/').slice(0, -1).join('/');
+                        setServerPath(parent);
+                        void browse(root, parent);
+                      }}
+                    >
+                      Up
+                    </button>
+                  ) : null}
+                </div>
+                <div className="max-h-44 overflow-auto p-1">
+                  {browseError ? (
+                    <p className="p-2 text-xs text-danger-700">{browseError}</p>
+                  ) : entries.length === 0 ? (
+                    <p className="p-2 text-xs text-fg-subtle">No media folders here.</p>
+                  ) : (
+                    entries
+                      .filter((entry) => entry.is_dir)
+                      .map((entry) => (
+                        <button
+                          key={entry.path}
+                          type="button"
+                          className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-sm text-fg hover:bg-bg-muted"
+                          onClick={() => {
+                            setServerPath(entry.path);
+                            void browse(root, entry.path);
+                          }}
+                        >
+                          <span className="truncate">{entry.name}</span>
+                          <span className="text-xs text-fg-subtle">folder</span>
+                        </button>
+                      ))
+                  )}
+                </div>
+              </div>
+            ) : null}
           </div>
 
           {formError ? (

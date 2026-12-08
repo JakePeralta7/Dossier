@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Activity, Mic, ScanFace, Volume2 } from 'lucide-react';
+import { Activity, Mic, ScanFace, Sparkles, Volume2 } from 'lucide-react';
 import type { AnalysisJobKind } from '../../api/client';
 import type { Job } from '../../api/types';
 import { Button, Card, CardBody, CardHeader, cn } from '@ui';
@@ -10,6 +10,13 @@ const KINDS: {
   description: string;
   icon: typeof ScanFace;
 }[] = [
+  {
+    kind: 'analyze_episode',
+    label: 'Analyze episode',
+    description:
+      'Faces, speaker turns and voiceprints in one pass. Review the lineup when it finishes.',
+    icon: Sparkles,
+  },
   {
     kind: 'detect_faces',
     label: 'Detect faces',

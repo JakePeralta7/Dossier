@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Download, ImageOff, Mic, Scissors } from 'lucide-react';
+import { Download, ImageOff, Mic, Scissors, UserPlus } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import {
   Badge,
@@ -9,9 +9,11 @@ import {
   CardBody,
   CardHeader,
   Combobox,
+  Dialog,
   EmptyState,
   ErrorState,
   Field,
+  Input,
   Loading,
   PageLayout,
   Select,
@@ -19,7 +21,7 @@ import {
   cn,
 } from '@ui';
 import { api } from '../api/client';
-import { formatDuration } from '../api/format';
+import { formatDuration, speakerLabel } from '../api/format';
 import type {
   EpisodeDetail,
   FaceTrack,
@@ -50,6 +52,15 @@ export function MappingPage() {
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [failedThumbs, setFailedThumbs] = useState<Record<string, boolean>>({});
+  const [newPersonFor, setNewPersonFor] = useState<string | null>(null);
+  const [newName, setNewName] = useState('');
+  const [newRole, setNewRole] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [newError, setNewError] = useState<string | null>(null);
+  const [mergeFrom, setMergeFrom] = useState<string | null>(null);
+  const [mergeInto, setMergeInto] = useState('');
+  const [merging, setMerging] = useState(false);
+  const [mergeError, setMergeError] = useState<string | null>(null);
   const { jobs, refresh: refreshJobs } = useEpisodeJobs(id);
 
   const load = async () => {
@@ -89,6 +100,16 @@ export function MappingPage() {
   useEffect(() => {
     void load();
   }, [id]);
+
+  const completedJobs = jobs
+    .filter((job) => job.status === 'succeeded')
+    .map((job) => job.id)
+    .join(',');
+  useEffect(() => {
+    if (completedJobs) void load();
+    // Reload the clusters when an analysis job finishes while this page is open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [completedJobs]);
 
   const updateDraft = (cluster: string, patch: Partial<Draft>) => {
     setDrafts((current) => {
@@ -150,6 +171,78 @@ export function MappingPage() {
       }));
     } finally {
       setEnrolling(null);
+    }
+  };
+
+  const openNewPerson = (cluster: string) => {
+    const suggested = speakerLabel(cluster);
+    const existing = people.find(
+      (person) => person.name.toLocaleLowerCase() === suggested.toLocaleLowerCase(),
+    );
+    if (existing) {
+      updateDraft(cluster, { personId: existing.id });
+      setNotice(`${existing.name} selected. Save the row to confirm the mapping.`);
+      return;
+    }
+    setNewPersonFor(cluster);
+    setNewName(suggested);
+    setNewRole('');
+    setNewError(null);
+  };
+
+  const createPerson = async () => {
+    if (!episode || !newPersonFor) return;
+    const name = newName.trim();
+    if (!name) {
+      setNewError('Give the person a name.');
+      return;
+    }
+    setCreating(true);
+    setNewError(null);
+    try {
+      const person = await api.createPerson({
+        show_id: episode.show_id,
+        name,
+        role: newRole.trim(),
+        consent: { granted: true },
+      });
+      setPeople((current) =>
+        [...current, person].sort((left, right) => left.name.localeCompare(right.name)),
+      );
+      updateDraft(newPersonFor, { personId: person.id });
+      setNewPersonFor(null);
+      setNotice(`${person.name} added. Save the row to confirm the mapping.`);
+    } catch (err) {
+      setNewError(
+        err instanceof Error ? err.message : 'Could not create the person.',
+      );
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const openMerge = (cluster: string) => {
+    const other = rows.find((row) => row.cluster !== cluster);
+    setMergeFrom(cluster);
+    setMergeInto(other?.cluster ?? '');
+    setMergeError(null);
+  };
+
+  const merge = async () => {
+    if (!mergeFrom || !mergeInto) return;
+    setMerging(true);
+    setMergeError(null);
+    try {
+      const result = await api.mergeClusters(id, mergeFrom, mergeInto);
+      setMergeFrom(null);
+      await load();
+      setNotice(
+        `Moved ${result.moved_turns} turn(s) from ${speakerLabel(result.from_cluster)} into ${speakerLabel(result.into_cluster)}.`,
+      );
+    } catch (err) {
+      setMergeError(err instanceof Error ? err.message : 'Could not merge the clusters.');
+    } finally {
+      setMerging(false);
     }
   };
 
@@ -226,7 +319,7 @@ export function MappingPage() {
           <CardBody>
             <EmptyState
               title="No clusters yet"
-              description="Run Diarize on the timeline; each cluster becomes a row here. Only confirmed rows are exported."
+              description="Analysis creates one row per detected speaker. Name them, assign faces, then confirm; only confirmed rows are exported."
               icon={<Mic size={28} />}
             />
           </CardBody>
@@ -282,7 +375,7 @@ export function MappingPage() {
               return (
                 <Card key={row.cluster} variant="bordered" padding="none">
                   <CardHeader
-                    title={row.cluster}
+                    title={speakerLabel(row.cluster)}
                     description={`${row.turn_count} turn(s) · ${formatDuration(row.duration_s)}`}
                     actions={
                       <Badge
@@ -318,6 +411,23 @@ export function MappingPage() {
                           searchable
                         />
                       </Field>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => openNewPerson(row.cluster)}
+                        >
+                          <UserPlus size={15} /> Create person
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={rows.length < 2}
+                          onClick={() => openMerge(row.cluster)}
+                        >
+                          Merge
+                        </Button>
+                      </div>
 
                       <div className="grid grid-cols-[64px_minmax(0,1fr)] items-end gap-3">
                         <div className="h-16 w-16 overflow-hidden rounded-lg border border-border bg-bg-muted">
@@ -409,6 +519,95 @@ export function MappingPage() {
           </div>
         </div>
       )}
+
+      <Dialog
+        open={newPersonFor !== null}
+        onOpenChange={(next) => {
+          if (!next) setNewPersonFor(null);
+        }}
+        title="Create person"
+        description="Add this detected speaker to the show roster."
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setNewPersonFor(null)}>
+              Cancel
+            </Button>
+            <Button loading={creating} onClick={() => void createPerson()}>
+              Create person
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <Field label="Name">
+            <Input
+              value={newName}
+              onChange={(event) => setNewName(event.target.value)}
+              placeholder="Speaker name"
+            />
+          </Field>
+          <Field label="Role" hint="Optional, e.g. host or guest.">
+            <Input
+              value={newRole}
+              onChange={(event) => setNewRole(event.target.value)}
+              placeholder="host"
+            />
+          </Field>
+          {newError ? (
+            <p role="alert" className="text-sm text-danger-700">
+              {newError}
+            </p>
+          ) : null}
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={mergeFrom !== null}
+        onOpenChange={(next) => {
+          if (!next) setMergeFrom(null);
+        }}
+        title="Merge speakers"
+        description="Move every turn from this speaker into another detected speaker."
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setMergeFrom(null)}>
+              Cancel
+            </Button>
+            <Button
+              loading={merging}
+              disabled={!mergeInto}
+              onClick={() => void merge()}
+            >
+              Merge
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <Field
+            label="Move turns into"
+            hint="The chosen speaker keeps its name and confirmed mapping."
+          >
+            <Select
+              value={mergeInto}
+              onChange={(event) => setMergeInto(event.target.value)}
+            >
+              {rows
+                .filter((row) => row.cluster !== mergeFrom)
+                .map((row) => (
+                  <option key={row.cluster} value={row.cluster}>
+                    {speakerLabel(row.cluster)}
+                  </option>
+                ))}
+            </Select>
+          </Field>
+          {mergeError ? (
+            <p role="alert" className="text-sm text-danger-700">
+              {mergeError}
+            </p>
+          ) : null}
+        </div>
+      </Dialog>
     </PageLayout>
   );
 }
