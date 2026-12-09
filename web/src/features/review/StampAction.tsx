@@ -197,9 +197,7 @@ export function StampAction({
       ) : null}
 
       {error ? (
-        <Alert variant="danger" role="alert">
-          {error}
-        </Alert>
+        <Alert variant="danger">{error}</Alert>
       ) : null}
     </div>
   );

@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { Download } from 'lucide-react';
 import { Button, Meter } from '@ui';
 import type { EpisodeDetail } from '../../api/types';
@@ -49,6 +50,7 @@ export function CaseHeader({
 }: CaseHeaderProps) {
   const total = subjects.length;
   const allCleared = total > 0 && clearedCount >= total;
+  const reasonId = useId();
 
   return (
     <header className="case-jacket">
@@ -70,12 +72,13 @@ export function CaseHeader({
             loading={exporting}
             disabled={disabledReason !== null}
             title={disabledReason ?? undefined}
+            aria-describedby={disabledReason ? reasonId : undefined}
             onClick={onExport}
           >
             <Download size={16} /> Export labels
           </Button>
           {disabledReason ? (
-            <p className="max-w-64 text-right text-caption text-fg-muted">
+            <p id={reasonId} className="max-w-64 text-right text-caption text-fg-muted">
               {disabledReason}
             </p>
           ) : null}

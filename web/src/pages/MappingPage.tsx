@@ -27,6 +27,7 @@ import {
   isDraftDirty,
   micSourceFor,
   missingEvidence,
+  nextSelectedCluster,
 } from '../features/review/review';
 import type { ReviewDraft, Subject } from '../features/review/types';
 import { CaseHeader } from '../features/review/CaseHeader';
@@ -79,6 +80,9 @@ export function MappingPage() {
   const [error, setError] = useState<unknown>(null);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  // One polite live region announces write outcomes; the inline messages stay
+  // visual so a screen reader hears each outcome exactly once.
+  const [announcement, setAnnouncement] = useState('');
   const { jobs, refresh: refreshJobs } = useEpisodeJobs(id);
 
   const load = async (options: LoadOptions = {}) => {
@@ -134,36 +138,9 @@ export function MappingPage() {
         }
         return preserved;
       });
-      setSelectedCluster((current) => {
-        if (options.after) {
-          const index = nextSubjects.findIndex(
-            (subject) => subject.cluster === options.after,
-          );
-          const ordered =
-            index >= 0
-              ? [
-                  ...nextSubjects.slice(index + 1),
-                  ...nextSubjects.slice(0, index + 1),
-                ]
-              : nextSubjects;
-          const next = ordered.find(
-            (subject) =>
-              !clearedSubject(subject) && subject.cluster !== options.after,
-          );
-          return (
-            next?.cluster ??
-            (index >= 0 ? options.after : ordered[0]?.cluster) ??
-            null
-          );
-        }
-        if (current && nextSubjects.some((subject) => subject.cluster === current)) {
-          return current;
-        }
-        const firstUncleared = nextSubjects.find(
-          (subject) => !clearedSubject(subject),
-        );
-        return (firstUncleared ?? nextSubjects[0])?.cluster ?? null;
-      });
+      setSelectedCluster((current) =>
+        nextSelectedCluster(nextSubjects, current, options.after),
+      );
     } catch (err) {
       setError(err);
     } finally {
@@ -191,8 +168,12 @@ export function MappingPage() {
     try {
       await api.exportEpisode(id);
       await refreshJobs();
+      setAnnouncement('Label export started.');
     } catch (err) {
-      setExportError(err instanceof Error ? err.message : 'Could not start the export.');
+      const message =
+        err instanceof Error ? err.message : 'Could not start the export.';
+      setExportError(message);
+      setAnnouncement(`Export failed: ${message}`);
     } finally {
       setExporting(false);
     }
@@ -305,6 +286,7 @@ export function MappingPage() {
     const faceTrackId = draft.faceTrackId.trim();
     if (!personId || !faceTrackId || (!voiceOnFile && !canEnroll)) return;
     const cluster = selected.cluster;
+    const name = subjectName(selected);
     setSavingCluster(cluster);
     setStampError(null);
     try {
@@ -334,12 +316,12 @@ export function MappingPage() {
         confirmed: true,
       });
       await load({ after: cluster, preserveDrafts: true, quiet: true });
+      setAnnouncement(`${name} stamped.`);
     } catch (err) {
-      setStampError({
-        cluster,
-        message:
-          err instanceof Error ? err.message : 'Could not stamp the identity.',
-      });
+      const message =
+        err instanceof Error ? err.message : 'Could not stamp the identity.';
+      setStampError({ cluster, message });
+      setAnnouncement(`Stamp failed for ${name}: ${message}`);
     } finally {
       setSavingCluster(null);
     }
@@ -348,6 +330,7 @@ export function MappingPage() {
   const withdraw = async () => {
     if (!selected || savingCluster) return;
     const cluster = selected.cluster;
+    const name = subjectName(selected);
     setSavingCluster(cluster);
     setStampError(null);
     try {
@@ -358,12 +341,12 @@ export function MappingPage() {
         confirmed: false,
       });
       await load({ preserveDrafts: true, quiet: true });
+      setAnnouncement(`Stamp withdrawn for ${name}.`);
     } catch (err) {
-      setStampError({
-        cluster,
-        message:
-          err instanceof Error ? err.message : 'Could not withdraw the stamp.',
-      });
+      const message =
+        err instanceof Error ? err.message : 'Could not withdraw the stamp.';
+      setStampError({ cluster, message });
+      setAnnouncement(`Withdraw failed for ${name}: ${message}`);
     } finally {
       setSavingCluster(null);
     }
@@ -403,6 +386,15 @@ export function MappingPage() {
         </Link>
       }
     >
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        aria-label="Review updates"
+        className="sr-only"
+      >
+        {announcement}
+      </div>
       {loading ? (
         <Loading label="Loading case file…" />
       ) : error ? (
@@ -410,9 +402,7 @@ export function MappingPage() {
       ) : !episode ? null : (
         <div className="space-y-4">
           {exportError ? (
-            <Alert variant="danger" role="alert">
-              {exportError}
-            </Alert>
+            <Alert variant="danger">{exportError}</Alert>
           ) : null}
 
           {exportJob ? (
