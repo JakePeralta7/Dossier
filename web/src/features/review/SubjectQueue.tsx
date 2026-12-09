@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useId, useRef, useState, type KeyboardEvent } from 'react';
 import { User } from 'lucide-react';
-import { Badge, type BadgeVariant } from '@ui';
+import { Badge, Switch, type BadgeVariant } from '@ui';
 import { api } from '../../api/client';
 import { formatDuration } from '../../api/format';
 import { clearedSubject } from './review';
+import { persistShortcuts, readShortcutsEnabled } from './shortcuts';
 import type { Subject } from './types';
 
 export interface SubjectQueueProps {
@@ -14,8 +15,41 @@ export interface SubjectQueueProps {
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable || target.closest('[contenteditable]')) return true;
   const tag = target.tagName.toLowerCase();
-  return tag === 'input' || tag === 'textarea' || tag === 'select' || target.isContentEditable;
+  return tag === 'input' || tag === 'textarea' || tag === 'select';
+}
+
+/**
+ * True when focus is in - or the document has open - a dialog, combobox or
+ * listbox popup that owns the keyboard. The queue's own listbox is exempt.
+ */
+function isBlockedTarget(target: EventTarget | null, queue: HTMLElement | null): boolean {
+  if (target instanceof Element) {
+    if (target.closest('[role="dialog"], [role="alertdialog"]')) return true;
+    if (
+      target.closest(
+        '[role="combobox"], [aria-expanded="true"], [data-radix-popper-content-wrapper]',
+      )
+    ) {
+      return true;
+    }
+    const listbox = target.closest('[role="listbox"]');
+    if (listbox && !(queue?.contains(listbox) ?? false)) return true;
+  }
+  // Portals render outside the focused subtree, so also check the document.
+  if (
+    document.querySelector(
+      '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]',
+    )
+  ) {
+    return true;
+  }
+  if (document.querySelector('[role="combobox"][aria-expanded="true"]')) return true;
+  if (document.querySelector('[data-radix-popper-content-wrapper]')) return true;
+  return Array.from(document.querySelectorAll('[role="listbox"]')).some(
+    (node) => node !== queue,
+  );
 }
 
 /** Persisted file status; draft edits belong to the sheet, not the queue. */
@@ -46,113 +80,148 @@ function FaceThumb({ trackId, label }: { trackId: string; label: string }) {
 
 /**
  * The subject rail. One row per diarization cluster; clicking selects and
- * `j`/`k` or the arrow keys move the selection when focus is not in an
- * editable control. A single responsive rail serves both the desktop column
- * and the mobile horizontal strip, so the shortcut is never bound twice.
+ * `j`/`k` or the arrow keys move the selection while the queue itself is
+ * focused. The shortcuts can be turned off (persisted in
+ * `dossier.review.shortcuts`); with them off every card is a normal tab stop.
+ * A single responsive rail serves both the desktop column and the mobile
+ * horizontal strip, so the shortcut is never bound twice.
  */
 export function SubjectQueue({ subjects, selectedCluster, onSelect }: SubjectQueueProps) {
   const itemRefs = useRef(new Map<string, HTMLButtonElement>());
+  const queueRef = useRef<HTMLDivElement>(null);
+  const [enabled, setEnabled] = useState(readShortcutsEnabled);
+  const idPrefix = useId();
+  const hintId = `${idPrefix}-hint`;
+  const switchId = `${idPrefix}-shortcuts`;
+  const optionId = (index: number) => `${idPrefix}-option-${index}`;
+  const selectedIndex = subjects.findIndex(
+    (subject) => subject.cluster === selectedCluster,
+  );
 
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-      if (isEditableTarget(event.target)) return;
-      // A modal owns the keyboard: never move the selection behind it (the
-      // merge dialog reads the selected subject as its source).
-      if (
-        event.target instanceof Element &&
-        event.target.closest('[role="dialog"], [role="alertdialog"]')
-      ) {
-        return;
-      }
+  const setShortcuts = (next: boolean) => {
+    setEnabled(next);
+    persistShortcuts(next);
+  };
 
-      const key = event.key.toLowerCase();
-      const step =
-        key === 'j' || key === 'arrowdown' || key === 'arrowright'
-          ? 1
-          : key === 'k' || key === 'arrowup' || key === 'arrowleft'
-            ? -1
-            : 0;
-      if (step === 0 || subjects.length === 0) return;
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || !enabled) return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (isEditableTarget(event.target)) return;
+    if (isBlockedTarget(event.target, queueRef.current)) return;
 
-      event.preventDefault();
-      const current = subjects.findIndex((subject) => subject.cluster === selectedCluster);
-      const nextIndex =
-        current === -1
-          ? step > 0
-            ? 0
-            : subjects.length - 1
-          : (current + step + subjects.length) % subjects.length;
-      const next = subjects[nextIndex];
-      const hadFocus = itemRefs.current.get(selectedCluster ?? '') === document.activeElement;
+    const key = event.key.toLowerCase();
+    const step =
+      key === 'j' || key === 'arrowdown' || key === 'arrowright'
+        ? 1
+        : key === 'k' || key === 'arrowup' || key === 'arrowleft'
+          ? -1
+          : 0;
+    if (step === 0 || subjects.length === 0) return;
 
-      onSelect(next.cluster);
+    event.preventDefault();
+    const current = subjects.findIndex(
+      (subject) => subject.cluster === selectedCluster,
+    );
+    const nextIndex =
+      current === -1
+        ? step > 0
+          ? 0
+          : subjects.length - 1
+        : (current + step + subjects.length) % subjects.length;
+    const next = subjects[nextIndex];
+    const hadFocus = queueRef.current?.contains(document.activeElement) ?? false;
 
-      const node = itemRefs.current.get(next.cluster);
-      if (!node) return;
-      if (hadFocus) node.focus();
-      else node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    };
+    onSelect(next.cluster);
 
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [subjects, selectedCluster, onSelect]);
+    if (hadFocus) queueRef.current?.focus({ preventScroll: true });
+    itemRefs.current
+      .get(next.cluster)
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  };
 
   return (
-    <div
-      role="listbox"
-      aria-label="Subject queue"
-      className="flex gap-2 overflow-x-auto pb-2 lg:flex-col lg:overflow-x-visible lg:pb-0"
-    >
-      {subjects.map((subject) => {
-        const selected = subject.cluster === selectedCluster;
-        const status = statusFor(subject);
-        return (
-          <button
-            key={subject.cluster}
-            ref={(node) => {
-              if (node) itemRefs.current.set(subject.cluster, node);
-              else itemRefs.current.delete(subject.cluster);
-            }}
-            type="button"
-            role="option"
-            aria-selected={selected}
-            tabIndex={selected ? 0 : -1}
-            onClick={() => onSelect(subject.cluster)}
-            className="case-queue-item flex min-w-60 shrink-0 items-center gap-3 p-2 text-left lg:w-full lg:min-w-0"
-          >
-            <span className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-sm border border-border bg-bg-muted">
-              {subject.faceTrackId ? (
-                <FaceThumb
-                  key={subject.faceTrackId}
-                  trackId={subject.faceTrackId}
-                  label={subject.code}
-                />
-              ) : (
-                <span className="case-silhouette flex h-full w-full items-center justify-center">
-                  <User size={22} aria-hidden="true" />
-                </span>
-              )}
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="case-meta block">{subject.code}</span>
-              <span className="block truncate text-sm font-medium text-fg">
-                {subject.personName ?? (
-                  <>
-                    <span className="sr-only">Unidentified</span>
-                    <span className="case-redaction" aria-hidden="true" />
-                  </>
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p id={hintId} className="case-meta">
+          {enabled
+            ? 'J/K or arrow keys move the queue while it is focused.'
+            : 'Shortcuts off. Tab to a card and press Enter.'}
+        </p>
+        <span className="flex items-center gap-2">
+          <label htmlFor={switchId} className="case-meta">
+            Keyboard shortcuts
+          </label>
+          <Switch
+            id={switchId}
+            checked={enabled}
+            onCheckedChange={setShortcuts}
+            aria-label="Keyboard shortcuts"
+            aria-describedby={hintId}
+          />
+        </span>
+      </div>
+
+      <div
+        ref={queueRef}
+        role="listbox"
+        aria-label="Subject queue"
+        aria-activedescendant={
+          selectedIndex >= 0 ? optionId(selectedIndex) : undefined
+        }
+        tabIndex={0}
+        onKeyDown={handleKeyDown}
+        className="focus-ring flex gap-2 overflow-x-auto rounded-sm pb-2 lg:flex-col lg:overflow-x-visible lg:pb-0"
+      >
+        {subjects.map((subject, index) => {
+          const selected = subject.cluster === selectedCluster;
+          const status = statusFor(subject);
+          return (
+            <button
+              key={subject.cluster}
+              id={optionId(index)}
+              ref={(node) => {
+                if (node) itemRefs.current.set(subject.cluster, node);
+                else itemRefs.current.delete(subject.cluster);
+              }}
+              type="button"
+              role="option"
+              aria-selected={selected}
+              tabIndex={enabled ? -1 : 0}
+              onClick={() => onSelect(subject.cluster)}
+              className="case-queue-item flex min-w-60 shrink-0 items-center gap-3 p-2 text-left lg:w-full lg:min-w-0"
+            >
+              <span className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-sm border border-border bg-bg-muted">
+                {subject.faceTrackId ? (
+                  <FaceThumb
+                    key={subject.faceTrackId}
+                    trackId={subject.faceTrackId}
+                    label={subject.code}
+                  />
+                ) : (
+                  <span className="case-silhouette flex h-full w-full items-center justify-center">
+                    <User size={22} aria-hidden="true" />
+                  </span>
                 )}
               </span>
-              <span className="mt-1 flex flex-wrap items-center gap-2">
-                <Badge variant={status.variant}>{status.label}</Badge>
-                <span className="case-meta">{formatDuration(subject.durationS)}</span>
+              <span className="min-w-0 flex-1">
+                <span className="case-meta block">{subject.code}</span>
+                <span className="block truncate text-sm font-medium text-fg">
+                  {subject.personName ?? (
+                    <>
+                      <span className="sr-only">Unidentified</span>
+                      <span className="case-redaction" aria-hidden="true" />
+                    </>
+                  )}
+                </span>
+                <span className="mt-1 flex flex-wrap items-center gap-2">
+                  <Badge variant={status.variant}>{status.label}</Badge>
+                  <span className="case-meta">{formatDuration(subject.durationS)}</span>
+                </span>
               </span>
-            </span>
-          </button>
-        );
-      })}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }

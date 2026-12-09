@@ -1,0 +1,136 @@
+import { useState } from 'react';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { Combobox } from '@ui';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { makeSubject } from '../../test/fixtures';
+import { SHORTCUTS_STORAGE_KEY } from './shortcuts';
+import { SubjectQueue } from './SubjectQueue';
+
+const SUBJECTS = [
+  makeSubject({ cluster: 'c1', code: 'SUBJECT 01' }),
+  makeSubject({ cluster: 'c2', code: 'SUBJECT 02' }),
+  makeSubject({ cluster: 'c3', code: 'SUBJECT 03' }),
+];
+
+function Harness() {
+  const [selected, setSelected] = useState('c1');
+  return (
+    <SubjectQueue
+      subjects={SUBJECTS}
+      selectedCluster={selected}
+      onSelect={setSelected}
+    />
+  );
+}
+
+function selectedCode(): string | null {
+  return (
+    screen
+      .getAllByRole('option')
+      .find((option) => option.getAttribute('aria-selected') === 'true')
+      ?.textContent?.match(/SUBJECT \d+/)?.[0] ?? null
+  );
+}
+
+function queue(): HTMLElement {
+  return screen.getByRole('listbox', { name: 'Subject queue' });
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+});
+
+describe('SubjectQueue shortcuts', () => {
+  it('moves with j/k and arrows, wrapping at both ends, when the queue is focused', async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    queue().focus();
+
+    await user.keyboard('j');
+    expect(selectedCode()).toBe('SUBJECT 02');
+    await user.keyboard('{ArrowDown}');
+    expect(selectedCode()).toBe('SUBJECT 03');
+    await user.keyboard('j');
+    expect(selectedCode()).toBe('SUBJECT 01');
+    await user.keyboard('k');
+    expect(selectedCode()).toBe('SUBJECT 03');
+    await user.keyboard('{ArrowUp}');
+    expect(selectedCode()).toBe('SUBJECT 02');
+    await user.keyboard('{ArrowLeft}');
+    expect(selectedCode()).toBe('SUBJECT 01');
+    await user.keyboard('{ArrowRight}');
+    expect(selectedCode()).toBe('SUBJECT 02');
+  });
+
+  it('does nothing when the queue is not focused', async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    await user.keyboard('j');
+    expect(selectedCode()).toBe('SUBJECT 01');
+  });
+
+  it('does nothing while a dialog is open', async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <Harness />
+        <div role="dialog" data-state="open" aria-label="Merge subjects" />
+      </>,
+    );
+    queue().focus();
+    await user.keyboard('j');
+    expect(selectedCode()).toBe('SUBJECT 01');
+  });
+
+  it('does nothing while a combobox popup is open', async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <Harness />
+        <Combobox
+          label="Person"
+          options={[{ value: 'p1', label: 'Moran' }]}
+        />
+      </>,
+    );
+    await user.click(screen.getByRole('combobox'));
+    // The popup owns the keyboard even if focus is moved back to the queue.
+    queue().focus();
+    await user.keyboard('j');
+    expect(selectedCode()).toBe('SUBJECT 01');
+  });
+
+  it('does nothing when shortcuts are disabled, and persists the choice', async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<Harness />);
+    const toggle = screen.getByRole('switch', { name: 'Keyboard shortcuts' });
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(window.localStorage.getItem(SHORTCUTS_STORAGE_KEY)).toBe('off');
+
+    queue().focus();
+    await user.keyboard('j');
+    expect(selectedCode()).toBe('SUBJECT 01');
+
+    unmount();
+    render(<Harness />);
+    expect(
+      screen.getByRole('switch', { name: 'Keyboard shortcuts' }),
+    ).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('keeps the hint in step with the toggle', async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    expect(
+      screen.getByText('J/K or arrow keys move the queue while it is focused.'),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('switch', { name: 'Keyboard shortcuts' }));
+    expect(
+      screen.getByText('Shortcuts off. Tab to a card and press Enter.'),
+    ).toBeInTheDocument();
+  });
+});
