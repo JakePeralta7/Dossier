@@ -126,7 +126,11 @@ services:
     environment:
       POSTGRES_DB: dossier
       POSTGRES_USER: dossier
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      # The file secret is the single source. The entrypoint reads it only when
+      # initializing an empty pgdata: an existing database keeps its password
+      # (change it with ALTER ROLE, not by editing the file).
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets: *db-secrets
     volumes:
       # Postgres 18+ images keep versioned data under /var/lib/postgresql.
       - pgdata:/var/lib/postgresql
