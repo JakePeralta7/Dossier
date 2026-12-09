@@ -14,6 +14,7 @@ from app.repositories.person import (
     VoiceprintRepository,
 )
 from app.repositories.registry import REPOSITORY_REGISTRY, register_repository
+from app.repositories.resource import ResourceRepository
 from app.repositories.show import ShowRepository
 from app.repositories.track import (
     FaceTrackRepository,
@@ -35,6 +36,7 @@ __all__ = [
     "ModelRepository",
     "PersonMatchRepository",
     "PersonRepository",
+    "ResourceRepository",
     "SeatRepository",
     "ShowRepository",
     "SourceRepository",

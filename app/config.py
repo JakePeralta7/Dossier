@@ -245,6 +245,13 @@ class Settings(BaseSettings):
     models_dir: Path = Path("/data/models")
     runs_dir: Path = Path("/data/runs")
     exports_dir: Path = Path("/data/exports")
+    # The show-scoped resource catalog (fonts, end cards, brand, SFX). This is
+    # its own data root, not a subdirectory of models_dir, so it is not part of
+    # the model-path rebase.
+    resources_dir: Path = Path("/data/resources")
+    resources_max_bytes: int = Field(default=536_870_912, ge=1)
+    resources_max_per_show: int = Field(default=200, ge=1)
+    resources_gc_grace_days: int = Field(default=7, ge=0)
     retention_days: int = 365
     # Read-only external media roots (SMB/S3 mounts). JSON array, e.g.
     # [{"name":"podcasts","kind":"smb","path":"/media/podcasts"}]. The file form

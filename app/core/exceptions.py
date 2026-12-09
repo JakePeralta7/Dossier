@@ -39,3 +39,15 @@ class InvalidMediaError(DomainError):
     """The supplied file or bundle cannot be read as media."""
 
     status_code = 422
+
+
+class PayloadTooLargeError(DomainError):
+    """The uploaded payload exceeds a configured size cap."""
+
+    status_code = 413
+
+
+class UnsupportedMediaTypeError(DomainError):
+    """The uploaded file's extension or content is not accepted for its kind."""
+
+    status_code = 415

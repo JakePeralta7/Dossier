@@ -13,6 +13,7 @@ from app.models.person_match import PersonMatch
 from app.models.registry import MODEL_REGISTRY, register_model
 from app.models.seat import Seat
 from app.models.show import Show
+from app.models.show_resource import ShowResource
 from app.models.source import Source
 from app.models.speaker_turn import SpeakerTurn
 from app.models.voiceprint import Voiceprint
@@ -31,6 +32,7 @@ __all__ = [
     "PersonMatch",
     "Seat",
     "Show",
+    "ShowResource",
     "Source",
     "SpeakerTurn",
     "Voiceprint",

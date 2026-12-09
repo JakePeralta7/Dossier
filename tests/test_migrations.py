@@ -28,6 +28,7 @@ EXPECTED_TABLES = {
     "person_match",
     "seat",
     "show",
+    "show_resource",
     "source",
     "speaker_turn",
     "voiceprint",
@@ -131,6 +132,49 @@ def test_upgrade_check_downgrade_upgrade() -> None:
             # delete the speaker turns.
             assert turn_face_delete == "n"
 
+            resource_indexes = {
+                row[0]
+                for row in connection.execute(
+                    text(
+                        "SELECT indexname FROM pg_indexes "
+                        "WHERE schemaname = 'public' AND tablename = 'show_resource'"
+                    )
+                )
+            }
+            assert {
+                "uq_show_resource_active_name",
+                "ix_show_resource_show_id_kind",
+                "ix_show_resource_sha256",
+            } <= resource_indexes
+            active_name_index = connection.execute(
+                text(
+                    "SELECT indexdef FROM pg_indexes "
+                    "WHERE schemaname = 'public' "
+                    "AND indexname = 'uq_show_resource_active_name'"
+                )
+            ).scalar_one()
+            # Archived revisions are exempt, so replace keeps its history.
+            assert "UNIQUE" in active_name_index.upper()
+            assert "archived_at IS NULL" in active_name_index
+
+            resource_delete = connection.execute(
+                text(
+                    "SELECT confdeltype FROM pg_constraint "
+                    "WHERE conname = 'fk_show_resource_show_id_show'"
+                )
+            ).scalar_one()
+            # 'c' is ON DELETE CASCADE: an archived blob row dies with its show.
+            assert resource_delete == "c"
+
+            resource_kind_check = connection.execute(
+                text(
+                    "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                    "WHERE conname = 'ck_show_resource_kind'"
+                )
+            ).scalar_one()
+            for kind in ("font", "end_card", "brand", "sfx"):
+                assert kind in resource_kind_check
+
             columns = {
                 (row[0], row[1])
                 for row in connection.execute(
@@ -150,7 +194,30 @@ def test_upgrade_check_downgrade_upgrade() -> None:
                 ("episode", "media_root"),
                 ("episode", "media_path"),
                 ("speaker_turn", "face_track_id"),
+                ("show_resource", "show_id"),
+                ("show_resource", "kind"),
+                ("show_resource", "name"),
+                ("show_resource", "filename"),
+                ("show_resource", "mime"),
+                ("show_resource", "size_bytes"),
+                ("show_resource", "sha256"),
+                ("show_resource", "storage_path"),
+                # ORM attribute `details` is mapped to the `metadata` column.
+                ("show_resource", "metadata"),
+                ("show_resource", "archived_at"),
+                ("show_resource", "created_at"),
+                ("show_resource", "updated_at"),
             } <= columns
+            assert ("show_resource", "details") not in columns
+
+            resource_metadata_default = connection.execute(
+                text(
+                    "SELECT column_default FROM information_schema.columns "
+                    "WHERE table_schema = 'public' AND table_name = 'show_resource' "
+                    "AND column_name = 'metadata'"
+                )
+            ).scalar_one()
+            assert "'{}'::jsonb" in resource_metadata_default
 
             nulls_not_distinct = connection.execute(
                 text(

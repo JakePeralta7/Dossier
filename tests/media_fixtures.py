@@ -151,6 +151,31 @@ def make_mixed_multitrack_video(
     return path
 
 
+def make_image(path: Path, *, size: tuple[int, int] = (160, 120)) -> Path:
+    """One still frame as a real image file."""
+    require_ffmpeg()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    width, height = size
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"testsrc=size={width}x{height}:rate=1:duration=1",
+            "-frames:v",
+            "1",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return path
+
+
 def make_audio(path: Path, *, frequency: int = 330) -> Path:
     require_ffmpeg()
     path.parent.mkdir(parents=True, exist_ok=True)

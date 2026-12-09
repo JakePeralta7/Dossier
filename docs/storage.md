@@ -62,6 +62,43 @@ control characters, `<>"|?*`, and components over 255 characters — and are
 compared case-insensitively, so `A.mp4` and `a.mp4` cannot overwrite each other.
 A failed upload removes the whole staging tree.
 
+## Show resources
+
+Each show owns a catalog of reusable assets: fonts, end cards, brand images and
+SFX. There are **no bundled defaults**; the catalog starts empty and the UI
+offers an upload action instead of a preset list. Rows live in `show_resource`
+and blobs live under `resources_dir` (`DOSSIER_RESOURCES_DIR`, default
+`/data/resources`), never under `datasets_dir` or `models_dir`.
+
+The blob is content-addressed as
+`<show_id>/<kind>/<sha256>/<sanitized filename>`; the row keeps the POSIX
+relative path, the hash and the display filename. Uploads are staged under
+`resources_dir/.staging/<uuid>/` on the same volume, copied in bounded chunks
+while hashing (the per-file cap is enforced during the copy), validated, then
+promoted with `os.replace`. Identical bytes in the same show and kind reuse one
+blob and discard the staging copy.
+
+Accepted content is validated from the file itself, not from the browser's
+`Content-Type`:
+
+| Kind | Extensions | Content check |
+|---|---|---|
+| `font` | `.ttf`, `.otf`, `.ttc` | parsed with fontTools (first face for a collection); stores family, subfamily and version |
+| `end_card` | `.png`, `.jpg`, `.jpeg`, `.webp`, `.mp4`, `.mov`, `.webm` | ffprobe: a decodable image or a video stream |
+| `brand` | `.png`, `.jpg`, `.jpeg`, `.webp` | ffprobe: a decodable image |
+| `sfx` | `.wav`, `.flac`, `.mp3`, `.ogg`, `.m4a`, `.aif`, `.aiff`, `.opus` | ffprobe: an audio stream |
+
+SVG is rejected. Caps are `DOSSIER_RESOURCES_MAX_BYTES` (default 512 MiB per
+file, 413 when exceeded) and `DOSSIER_RESOURCES_MAX_PER_SHOW` (default 200
+active rows, 409 when exceeded). Archiving keeps the row and its blob;
+replacing a file archives the old row and inserts a new one with the same name,
+so old revisions still resolve. Archived blobs are kept for
+`DOSSIER_RESOURCES_GC_GRACE_DAYS` (default 7) before garbage collection.
+
+Compose mounts the `resources` named volume read-write on `api` and `worker`.
+The future FilmCraft editor service mounts the same volume read-only; it never
+needs write access to the catalog.
+
 ## SMB
 
 `compose.smb.yaml` runs one `rclone mount` sidecar and shares `/media/podcasts`

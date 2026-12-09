@@ -23,6 +23,7 @@ dependencies = [
   "python-multipart>=0.0.20",
   "uuid-utils>=0.11",
   "numpy>=2.3",
+  "fonttools>=4.59,<5",
 ]
 
 [project.optional-dependencies]
@@ -82,6 +83,10 @@ plugins = ["pydantic.mypy"]
 # environment; mypy should not require stubs for code it never sees.
 [[tool.mypy.overrides]]
 module = ["cv2", "sherpa_onnx", "onnxruntime", "torch", "torch.*", "onnx"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["fontTools.*"]
 ignore_missing_imports = true
 
 # Vendored MIT recipes keep their upstream (untyped) style.
