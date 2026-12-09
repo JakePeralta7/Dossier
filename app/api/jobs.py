@@ -14,6 +14,7 @@ from fastapi import APIRouter, Query, status
 from app.api.deps import JobQueueDep, JobServiceDep
 from app.api.schemas.common import Page
 from app.api.schemas.jobs import JobCreate, JobOut, JobStatus
+from app.services.jobs import RERUN_SUCCEEDED_KINDS
 
 router = APIRouter(tags=["jobs"])
 
@@ -36,7 +37,12 @@ async def enqueue_job(
     """
 
     job = await service.create(
-        payload.kind, episode_id=payload.episode_id, params=payload.params
+        payload.kind,
+        episode_id=payload.episode_id,
+        params=payload.params,
+        # A maintenance sweep is an action, not a cached result: a second
+        # request must run it again instead of returning the succeeded row.
+        rerun_succeeded=payload.kind in RERUN_SUCCEEDED_KINDS,
     )
     job = await service.enqueue(job, queue, payload.params)
     return JobOut.model_validate(job)

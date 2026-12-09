@@ -33,6 +33,10 @@ TERMINAL_STATUSES = ("succeeded", "failed", "cancelled")
 RETRYABLE_STATUSES = ("failed", "cancelled")
 # arq states that mean the job id is still held by a queue (or a worker).
 LIVE_ARQ_STATUSES = ("deferred", "queued", "in_progress")
+# Maintenance kinds are explicit actions, not cached results: repeating the
+# request must reset a succeeded row and run again. Everything else keeps the
+# idempotent "succeeded is final" behavior.
+RERUN_SUCCEEDED_KINDS = frozenset({"reconcile_jobs"})
 _MAX_MESSAGE = 4000
 
 
@@ -347,6 +351,17 @@ class JobService(BaseService):
                 if state in LIVE_ARQ_STATUSES:
                     counts["skipped"] += 1
                     continue
+                missing = self._missing_required_params(job)
+                if missing:
+                    # The row does not store task params, so re-enqueueing
+                    # would only make the worker fail on a TypeError.
+                    counts["queued_failed"] += 1
+                    await self.mark_failed(
+                        job.id,
+                        "reconciler: cannot reconstruct parameters for "
+                        f"{job.kind}: {', '.join(missing)}",
+                    )
+                    continue
                 try:
                     updated = await self.enqueue(job, queue)
                 except Exception as exc:  # noqa: BLE001 - a bad row must not stop the sweep
@@ -370,6 +385,39 @@ class JobService(BaseService):
         return counts
 
     # ------------------------------------------------------------------ helpers
+
+    def _missing_required_params(self, job: Job) -> list[str]:
+        """Required task parameters this row cannot reconstruct.
+
+        The row persists only ``episode_id`` (plus the input hash), so a kind
+        such as ``probe_source(path)`` cannot be re-enqueued faithfully. The
+        reconciler reports these instead of enqueuing a job the worker would
+        reject with a ``TypeError`` on every attempt.
+        """
+
+        _ensure_tasks()
+        spec = TASK_REGISTRY.try_get(job.kind)
+        if spec is None:
+            return []
+        try:
+            parameters = inspect.signature(spec.func).parameters
+        except (TypeError, ValueError):  # pragma: no cover - builtins have no signature
+            return []
+        supplied = self.enqueue_kwargs(job)
+        missing: list[str] = []
+        for name, parameter in parameters.items():
+            if name == "ctx":
+                continue
+            if parameter.kind in (
+                inspect.Parameter.VAR_POSITIONAL,
+                inspect.Parameter.VAR_KEYWORD,
+            ):
+                continue
+            if parameter.default is not inspect.Parameter.empty:
+                continue
+            if name not in supplied:
+                missing.append(name)
+        return missing
 
     async def enqueue(
         self,
@@ -466,6 +514,7 @@ __all__ = [
     "ACTIVE_STATUSES",
     "JobService",
     "LIVE_ARQ_STATUSES",
+    "RERUN_SUCCEEDED_KINDS",
     "RETRYABLE_STATUSES",
     "TERMINAL_STATUSES",
     "input_hash",

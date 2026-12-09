@@ -132,10 +132,15 @@ wrapper's transitions are compare-and-set, so a late completion cannot overwrite
 `JobService.reconcile_jobs` repairs rows whose arq job vanished: a `queued` row older than the
 threshold (anchored on `enqueued_at`, or `created_at` when it is NULL) is probed and re-enqueued
 when arq no longer holds it (or marked `failed` with a `reconciler:` message when that cannot
-succeed); a `running` row whose arq job is `not_found`/`complete` is marked failed. Every change
-goes through the same compare-and-set transitions, so it is idempotent and safe to run twice or
+succeed); a `running` row whose arq job is `not_found`/`complete` is marked failed. The row does
+not store task params, so a kind with a required parameter that cannot be reconstructed from the
+row (for example `probe_source(path)`) is failed with `reconciler: cannot reconstruct parameters
+for <kind>: <names>` instead of being enqueued to fail with a `TypeError`. Every change goes
+through the same compare-and-set transitions, so it is idempotent and safe to run twice or
 concurrently. It is registered as the `reconcile_jobs` task on the `cpu` queue (120 s timeout,
-one try); invoke it manually with `POST /api/jobs` and `{"kind": "reconcile_jobs"}`.
+one try); invoke it manually with `POST /api/jobs` and `{"kind": "reconcile_jobs"}`. That kind is a
+maintenance action, so the generic route forces a rerun of a succeeded row: repeating the POST
+starts a new sweep instead of returning the cached result.
 
 GPU work wraps its body in `gpu_lock`: `SET lock:gpu:<device> <job-id> NX PX 300000` (a 5-minute
 lease) with a heartbeat every 100 s (one third of the lease) that extends it through a Lua

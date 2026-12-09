@@ -257,6 +257,40 @@ async def test_cancel_finished_job_conflicts(
     assert response.status_code == 409
 
 
+async def test_reconcile_jobs_can_be_invoked_again(
+    client: AsyncClient, queue: FakeJobQueue, uow: UnitOfWork
+) -> None:
+    """A maintenance sweep is an action: a succeeded row must not block the next one."""
+
+    first = await client.post("/api/jobs", json={"kind": "reconcile_jobs"})
+    assert first.status_code == 202
+    job_id = UUID(first.json()["id"])
+    service = JobService(uow)
+    assert await service.mark_running(job_id)
+    assert await service.mark_succeeded(job_id)
+
+    second = await client.post("/api/jobs", json={"kind": "reconcile_jobs"})
+    assert second.status_code == 202
+    assert second.json()["id"] == first.json()["id"]
+    assert second.json()["status"] == "queued"
+    assert len(queue.enqueued) == 2
+
+
+async def test_succeeded_kinds_are_not_rerun_by_the_generic_route(
+    client: AsyncClient, queue: FakeJobQueue, uow: UnitOfWork
+) -> None:
+    first = await client.post("/api/jobs", json={"kind": "noop"})
+    job_id = UUID(first.json()["id"])
+    service = JobService(uow)
+    assert await service.mark_running(job_id)
+    assert await service.mark_succeeded(job_id)
+
+    second = await client.post("/api/jobs", json={"kind": "noop"})
+    assert second.status_code == 202
+    assert second.json()["status"] == "succeeded"
+    assert len(queue.enqueued) == 1
+
+
 async def test_missing_job_is_404(client: AsyncClient) -> None:
     response = await client.get("/api/jobs/01a251e0-0000-7000-8000-000000000000")
     assert response.status_code == 404

@@ -424,6 +424,33 @@ async def test_reconciler_fails_stale_running_once(patched_uow: UnitOfWork) -> N
     assert again["running_failed"] == 0
 
 
+async def test_reconciler_fails_kind_with_unreconstructible_params(
+    patched_uow: UnitOfWork,
+) -> None:
+    """The row stores no task params: never enqueue a job the worker must reject."""
+
+    service = JobService(patched_uow)
+    job = await service.create("probe_source", params={"path": "a.mp4"})
+    job.enqueued_at = datetime.now(UTC) - timedelta(minutes=10)
+    await patched_uow.session.flush()
+    queue = FakeArqQueue(status="not_found")
+
+    counts = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
+
+    assert counts["queued_failed"] == 1
+    assert counts["reenqueued"] == 0
+    assert queue.enqueued == []
+    await patched_uow.session.refresh(job)
+    assert job.status == "failed"
+    assert job.message.startswith("reconciler: cannot reconstruct parameters")
+    assert "probe_source" in job.message
+    assert "path" in job.message
+
+    again = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
+    assert again["queued_seen"] == 0
+    assert again["queued_failed"] == 0
+
+
 async def test_reconciler_fails_queued_when_reenqueue_cannot(
     patched_uow: UnitOfWork,
 ) -> None:
