@@ -766,6 +766,71 @@ async def test_embed_faces_requires_face_identity(
     assert raised.value.status_code == 422
 
 
+async def test_detect_faces_inference_runs_without_an_open_transaction(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=2)
+    observed: list[bool] = []
+
+    class ProbingDetector(FakeFaceDetector):
+        async def detect(self, frames: Sequence[Frame]) -> list[FaceDetection]:
+            observed.append(uow.session.in_transaction())
+            return await super().detect(frames)
+
+    async def fake_sample(
+        _path: Path,
+        *,
+        source_id: UUID | None = None,
+        **_kwargs: object,
+    ) -> list[Frame]:
+        return [
+            Frame(
+                image=np.zeros((120, 160, 3), dtype=np.uint8),
+                timestamp_s=index * 0.2,
+                source_id=source_id,
+                index=index,
+            )
+            for index in range(5)
+        ]
+
+    monkeypatch.setattr("app.services.tracks.sample_frames_async", fake_sample)
+    monkeypatch.setattr(TrackService, "_make_detector", lambda _self: ProbingDetector())
+
+    await TrackService(uow, datasets_dir=datasets).detect_faces(episode.id)
+
+    assert observed
+    assert not any(observed)
+
+
+async def test_embed_faces_inference_runs_without_an_open_transaction(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    track = await _face_track(uow, episode, start_s=0.0, end_s=1.0)
+    observed: list[bool] = []
+
+    class ProbingEmbedder(FakeFaceEmbedder):
+        async def embed(self, samples: Sequence[np.ndarray]) -> list[list[float]]:
+            observed.append(uow.session.in_transaction())
+            return await super().embed(samples)
+
+    _patch_face_pipeline(monkeypatch, SamplingFaceDetector(), ProbingEmbedder())
+
+    updated = await TrackService(uow, datasets_dir=datasets).embed_faces(episode.id)
+
+    assert updated == [track.id]
+    assert observed
+    assert not any(observed)
+    stored = await uow.repo(FaceTrackRepository).require(track.id)
+    assert stored.embedding is not None
+
+
 async def test_energy_vad_diarization_makes_one_turn_per_mic(
     uow: UnitOfWork, tmp_path: Path
 ) -> None:

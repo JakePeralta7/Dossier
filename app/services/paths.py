@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Protocol
 
 from app.core.exceptions import InvalidMediaError, InvalidOperationError
 from app.media.bundle import SPEC_NAME
@@ -20,6 +21,16 @@ from app.media.roots import resolve_source_path
 from app.media.storage import resolve_under
 from app.models.episode import Episode
 from app.models.source import Source
+
+
+class SourcePathLike(Protocol):
+    """Anything carrying a media root name and a root-relative path."""
+
+    @property
+    def root(self) -> str: ...
+
+    @property
+    def path(self) -> str: ...
 
 
 def find_episode_root(
@@ -87,7 +98,7 @@ def require_episode_root(
     return root
 
 
-def source_file(datasets_dir: Path, source: Source) -> Path:
+def source_file(datasets_dir: Path, source: SourcePathLike) -> Path:
     """Resolve one stored source, rejecting traversal and missing files."""
 
     try:

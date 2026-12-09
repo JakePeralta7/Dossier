@@ -300,16 +300,17 @@ class IngestService(BaseService):
         show = show or await self._uow.repository(Show).require(episode.show_id)
         episode_title = title or episode.title or bundle.suggested_title
         source_hash = await self._program_hash(bundle)
+        episode_key = episode.id
 
         other = await self._uow.repo(EpisodeRepository).get_by_source_hash(
             show.id, source_hash
         )
-        if other is not None and other.id != episode.id:
+        if other is not None and other.id != episode_key:
             # A concurrent or earlier ingest already owns this program source.
-            await self._mark_failed(episode.id)
+            await self._mark_failed(episode_key)
             return await self._detail(other.id)
 
-        await self._set_status(episode.id, EpisodeStatus.INGESTING)
+        await self._set_status(episode_key, EpisodeStatus.INGESTING)
         episode_dir: Path | None = None
         try:
             episode_dir = await anyio.to_thread.run_sync(
@@ -329,7 +330,7 @@ class IngestService(BaseService):
                 relative_to, self._datasets_dir, episode_dir
             )
             await self._persist(
-                episode.id,
+                episode_key,
                 stored,
                 base_relative,
                 bundle,
@@ -337,8 +338,9 @@ class IngestService(BaseService):
                 workspace=base_relative,
             )
         except IntegrityError:
-            await self._uow.rollback()
-            await self._cleanup(episode.id, episode_dir)
+            # The surrounding transaction()/savepoint already rolled back; a
+            # second raw rollback would destroy an outer unit's savepoint.
+            await self._cleanup(episode_key, episode_dir)
             other = await self._uow.repo(EpisodeRepository).get_by_source_hash(
                 show.id, source_hash
             )
@@ -348,16 +350,16 @@ class IngestService(BaseService):
                 "this source is already attached to another episode"
             ) from None
         except DomainError:
-            await self._cleanup(episode.id, episode_dir)
+            await self._cleanup(episode_key, episode_dir)
             raise
         except (OSError, BundleError, MediaError, ValueError) as exc:
-            await self._cleanup(episode.id, episode_dir)
+            await self._cleanup(episode_key, episode_dir)
             raise InvalidMediaError(str(exc)) from exc
         except BaseException:
-            await self._cleanup(episode.id, episode_dir)
+            await self._cleanup(episode_key, episode_dir)
             raise
 
-        return await self._detail(episode.id)
+        return await self._detail(episode_key)
 
     async def _run_reference(
         self,
@@ -375,14 +377,15 @@ class IngestService(BaseService):
         show = show or await self._uow.repository(Show).require(episode.show_id)
         episode_title = title or episode.title or bundle.suggested_title
         media_path = media_path or episode.media_path
+        episode_key = episode.id
         other = await self._uow.repo(EpisodeRepository).get_by_source_hash(
             show.id, source_hash
         )
-        if other is not None and other.id != episode.id:
-            await self._mark_failed(episode.id)
+        if other is not None and other.id != episode_key:
+            await self._mark_failed(episode_key)
             return await self._detail(other.id)
 
-        await self._set_status(episode.id, EpisodeStatus.INGESTING)
+        await self._set_status(episode_key, EpisodeStatus.INGESTING)
         episode_dir: Path | None = None
         try:
             episode_dir = await anyio.to_thread.run_sync(
@@ -404,7 +407,7 @@ class IngestService(BaseService):
                 )
             )
             await self._persist(
-                episode.id,
+                episode_key,
                 stored,
                 workspace,
                 bundle,
@@ -414,16 +417,16 @@ class IngestService(BaseService):
                 media_path=media_path,
             )
         except DomainError:
-            await self._cleanup(episode.id, episode_dir)
+            await self._cleanup(episode_key, episode_dir)
             raise
         except (OSError, BundleError, MediaError, ValueError) as exc:
-            await self._cleanup(episode.id, episode_dir)
+            await self._cleanup(episode_key, episode_dir)
             raise InvalidMediaError(str(exc)) from exc
         except BaseException:
-            await self._cleanup(episode.id, episode_dir)
+            await self._cleanup(episode_key, episode_dir)
             raise
 
-        return await self._detail(episode.id)
+        return await self._detail(episode_key)
 
     async def _reingest_in_place(
         self, episode: Episode, bundle: Bundle, root: Path
@@ -572,8 +575,9 @@ class IngestService(BaseService):
             await anyio.to_thread.run_sync(shutil.rmtree, episode_dir, True)
         try:
             # An IntegrityError or a driver-level failure can leave the session
-            # unusable; reset it before writing the failed status.
-            await self._uow.rollback()
+            # unusable; reset it before writing the failed status. Inside a
+            # caller's transaction()/savepoint this refuses to bypass it.
+            await self._uow.rollback_if_idle()
         except Exception:  # noqa: BLE001 - cleanup must still try to mark failed
             logger.warning("could not roll back the failed ingest session", exc_info=True)
         await self._mark_failed(episode_id)

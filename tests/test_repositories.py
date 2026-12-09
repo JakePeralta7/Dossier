@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from sqlalchemy.exc import IntegrityError, InvalidRequestError
 
+from app.config import settings
 from app.core.exceptions import NotFoundError
 from app.core.ids import new_uuid7
 from app.models.episode import Episode
@@ -17,6 +18,7 @@ from app.repositories.episode import EpisodeRepository, SourceRepository
 from app.repositories.person import PersonRepository
 from app.repositories.show import ShowRepository
 from app.repositories.track import FaceTrackRepository
+from app.repositories.unit_of_work import UnitOfWork
 from tests.factories import EpisodeFactory, PersonFactory, ShowFactory, SourceFactory
 
 
@@ -180,3 +182,53 @@ async def test_partial_unique_source_hash(uow) -> None:  # type: ignore[no-untyp
         await uow.repository(Episode).add(
             EpisodeFactory.build(show_id=show.id, source_hash="abc")
         )
+
+
+@pytest.mark.parametrize("env", ["dev", "prod"])
+async def test_uow_close_raises_on_uncommitted_writes(
+    session,  # type: ignore[no-untyped-def]
+    monkeypatch: pytest.MonkeyPatch,
+    env: str,
+) -> None:
+    monkeypatch.setattr(settings, "env", env)
+
+    with pytest.raises(RuntimeError, match="uncommitted writes"):
+        async with UnitOfWork(session) as uow:
+            await uow.repository(Show).add(Show(name=f"Forgotten {env}"))
+
+
+async def test_uow_close_rolls_back_a_read_only_transaction_quietly(session) -> None:  # type: ignore[no-untyped-def]
+    async with UnitOfWork(session) as uow:
+        await uow.repository(Show).count()
+
+    assert not session.in_transaction()
+
+
+async def test_uow_close_raises_on_unflushed_writes(session) -> None:  # type: ignore[no-untyped-def]
+    with pytest.raises(RuntimeError, match="uncommitted writes"):
+        async with UnitOfWork(session) as uow:
+            uow.session.add(Show(name="Unflushed"))
+
+
+async def test_end_read_transaction_closes_the_read_phase(session) -> None:  # type: ignore[no-untyped-def]
+    uow = UnitOfWork(session)
+    await uow.repository(Show).count()
+    assert session.in_transaction()
+
+    await uow.end_read_transaction()
+
+    assert not session.in_transaction()
+
+
+async def test_end_read_transaction_refuses_inside_a_transaction(session) -> None:  # type: ignore[no-untyped-def]
+    uow = UnitOfWork(session)
+    async with uow.transaction():
+        with pytest.raises(RuntimeError, match="end_read_transaction"):
+            await uow.end_read_transaction()
+
+
+async def test_rollback_if_idle_refuses_inside_a_transaction(session) -> None:  # type: ignore[no-untyped-def]
+    uow = UnitOfWork(session)
+    async with uow.transaction():
+        with pytest.raises(RuntimeError, match="rollback_if_idle"):
+            await uow.rollback_if_idle()

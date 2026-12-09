@@ -9,6 +9,8 @@ import pytest
 
 from app.core.exceptions import InvalidMediaError, InvalidOperationError
 from app.media.storage import UploadItem, safe_relative_path, stage_uploads
+from app.models.episode import Episode
+from app.models.show import Show
 from app.repositories.episode import EpisodeRepository, SourceRepository
 from app.services.episodes import EpisodeService
 from app.services.ingest import IngestService
@@ -109,6 +111,45 @@ async def test_failure_marks_failed_and_can_be_reingested(
     assert retried.id == failed.id
     assert retried.status == "ready"
     assert len(retried.sources) == 4
+
+
+async def test_ingest_integrity_error_keeps_the_outer_unit_usable(
+    uow,  # type: ignore[no-untyped-def]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    datasets = tmp_path / "datasets"
+    source = make_bundle(datasets / "incoming" / "bundle", spec=True)
+    show = await ShowService(uow).create("Race Show")
+    service = _service(uow, tmp_path)
+    bundle = await service._discover(source)
+    source_hash = await service._program_hash(bundle)
+    original = IngestService._persist
+
+    async def racing_persist(self, *args: object, **kwargs: object) -> None:
+        # Another ingest commits the same program hash after the pre-check.
+        await self._uow.repository(Episode).add(
+            Episode(
+                show_id=show.id,
+                title="Winner",
+                status="ready",
+                source_hash=source_hash,
+            )
+        )
+        await original(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(IngestService, "_persist", racing_persist)
+
+    async with uow.transaction():
+        await ShowService(uow).create("Marker Show")
+        episode = await service.create(show.id, "Racer", source_path=source)
+
+        # The IntegrityError path returned the winner instead of killing the
+        # outer transaction.
+        assert episode.title == "Winner"
+        assert await uow.repository(Show).find_by(name="Marker Show") is not None
+
+    assert await uow.repo(EpisodeRepository).count_for_show(show.id) == 2
 
 
 async def test_source_path_outside_datasets_is_rejected(uow, tmp_path) -> None:  # type: ignore[no-untyped-def]
