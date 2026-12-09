@@ -19,6 +19,7 @@ import {
   type PaletteItem,
 } from '@ui';
 import { Toaster } from '@ui/adapters/sonner';
+import { useRouteChrome } from './useRouteChrome';
 
 const items: NavItem[] = [
   { path: '/', label: 'Dashboard', icon: LayoutDashboard },
@@ -74,6 +75,7 @@ function BrandMark() {
 }
 
 export function AppShell() {
+  useRouteChrome();
   return (
     <AppLayout
       items={items}
