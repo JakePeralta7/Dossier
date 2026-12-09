@@ -682,6 +682,37 @@ async def test_staging_runs_without_a_pinned_database_transaction(
     assert seen == [False]
 
 
+async def test_thumbnail_runs_without_a_pinned_database_transaction(
+    service: ResourceService,
+    show: Show,
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services import resources as resources_module
+
+    png = make_image(tmp_path / "uploads" / "logo.png")
+    with upload(png, "logo.png") as item:
+        row = await service.create(show.id, kind="brand", name="Logo", upload=item)
+    show_id, resource_id, expected_sha = show.id, row.id, row.sha256
+
+    seen: list[bool] = []
+    original = resources_module.write_resource_thumbnail
+
+    async def recording(*args, **kwargs):  # type: ignore[no-untyped-def]
+        seen.append(uow.session.in_transaction())
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(resources_module, "write_resource_thumbnail", recording)
+    thumb = await service.thumbnail(show_id, resource_id)
+
+    # resolve_file's read transaction is released before ffmpeg runs, so the
+    # connection is not pinned for the duration of the preview.
+    assert seen == [False]
+    assert thumb.path.is_file()
+    assert thumb.sha256 == expected_sha
+
+
 # --- settings ----------------------------------------------------------------
 
 

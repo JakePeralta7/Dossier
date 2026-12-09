@@ -11,7 +11,6 @@ revalidateable resources.
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 from fastapi import Request
@@ -19,12 +18,11 @@ from fastapi.responses import FileResponse, Response
 from starlette.datastructures import MutableHeaders
 from starlette.types import Message, Receive, Scope, Send
 
-# Only gate obviously malformed ``Range`` values: Starlette's FileResponse owns
-# the real parsing (clamping, 206/416) but answers a syntactically broken header
-# with 400, while HTTP allows ignoring it. Multi-range headers are dropped too:
-# FileResponse answers a multi-range whose parts are not all satisfiable with
-# 416, and the contract accepts a plain 200 for multi-range playback.
-_PLAUSIBLE_RANGE = re.compile(r"\s*bytes=\s*(?:\d+-\d*|-\d+)\s*", re.IGNORECASE)
+# Starlette's FileResponse owns the real range parsing (clamping, 206/416) but
+# answers a syntactically broken header with a bare-text 400, while HTTP allows
+# ignoring it. Multi-range headers are dropped too: FileResponse answers a
+# multi-range whose parts are not all satisfiable with 416, and the contract
+# accepts a plain 200 for multi-range playback.
 
 
 class MediaFileResponse(FileResponse):
@@ -116,9 +114,40 @@ def drop_implausible_range(request: Request) -> None:
     """Hide a malformed or multi-range ``Range`` header so FileResponse ignores it (200)."""
 
     value = request.headers.get("range")
-    if value is None or ("," not in value and _PLAUSIBLE_RANGE.fullmatch(value)):
+    if value is None or _range_is_plausible(value):
         return
     drop_range(request)
+
+
+def _range_is_plausible(value: str) -> bool:
+    """Whether FileResponse parses this single-range header without a 400.
+
+    Starlette rejects ``bytes=5-3`` and ``bytes=-0`` with a bare-text 400. Only
+    the forms it parses meaningfully are kept: ``start-end`` with
+    ``start <= end`` (``end`` may be empty) and ``-N`` with ``N > 0``.
+    """
+
+    unit, separator, spec = value.partition("=")
+    if not separator or unit.strip().lower() != "bytes":
+        return False
+    spec = spec.strip()
+    if not spec or "," in spec:
+        return False
+    first, dash, last = spec.partition("-")
+    if not dash:
+        return False
+    first, last = first.strip(), last.strip()
+    if first:
+        if not _ascii_digits(first):
+            return False
+        if last:
+            return _ascii_digits(last) and int(first) <= int(last)
+        return True
+    return _ascii_digits(last) and int(last) > 0
+
+
+def _ascii_digits(value: str) -> bool:
+    return value.isascii() and value.isdigit()
 
 
 def etag_matches(header: str | None, etag: str) -> bool:

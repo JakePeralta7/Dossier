@@ -1492,11 +1492,9 @@
         ],
         "responses": {
           "200": {
-            "description": "Successful Response",
+            "description": "The resource file bytes, or the requested range",
             "content": {
-              "application/json": {
-                "schema": {}
-              }
+              "application/octet-stream": {}
             }
           },
           "404": {
@@ -1561,12 +1559,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
+            "description": "Successful Response"
           },
           "404": {
             "description": "Resource not found",
@@ -1622,11 +1615,9 @@
         ],
         "responses": {
           "200": {
-            "description": "Successful Response",
+            "description": "The cached JPEG preview",
             "content": {
-              "application/json": {
-                "schema": {}
-              }
+              "image/jpeg": {}
             }
           },
           "404": {

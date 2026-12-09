@@ -91,6 +91,14 @@ class ResourceFile:
     archived: bool
 
 
+@dataclass(frozen=True, slots=True)
+class ResourceThumbnail:
+    """A cached JPEG preview and the source hash it is keyed by."""
+
+    path: Path
+    sha256: str
+
+
 class ResourceService(BaseService):
     def __init__(self, uow: UnitOfWork, resources_dir: Path | None = None) -> None:
         super().__init__(uow)
@@ -363,7 +371,7 @@ class ResourceService(BaseService):
             archived=resource.archived_at is not None,
         )
 
-    async def thumbnail(self, show_id: UUID, resource_id: UUID) -> Path:
+    async def thumbnail(self, show_id: UUID, resource_id: UUID) -> ResourceThumbnail:
         """The cached JPEG preview of an image or video resource.
 
         Fonts and audio have no visual preview, so they are a 404 like a
@@ -373,12 +381,18 @@ class ResourceService(BaseService):
         resource = await self.resolve_file(show_id, resource_id)
         if not resource.mime.startswith(("image/", "video/")):
             raise NotFoundError("thumbnail", resource_id)
+        # resolve_file opened a read transaction. Release it before the
+        # (bounded but slow) ffmpeg run: no pooled connection may stay pinned
+        # while a preview is built. ResourceFile is plain data, so no re-read
+        # is needed.
+        await self._uow.rollback_if_idle()
         try:
-            return await write_resource_thumbnail(
+            path = await write_resource_thumbnail(
                 self._resources_dir, resource.path, resource.sha256
             )
         except ThumbnailError as exc:
             raise UnsupportedMediaTypeError(str(exc)) from exc
+        return ResourceThumbnail(path=path, sha256=resource.sha256)
 
     async def _check_quota(self, show_id: UUID) -> None:
         active = await self._uow.repo(ResourceRepository).count_active(show_id)
@@ -505,4 +519,4 @@ def _looks_like_path(value: str) -> bool:
     )
 
 
-__all__ = ["ResourceFile", "ResourceService"]
+__all__ = ["ResourceFile", "ResourceService", "ResourceThumbnail"]

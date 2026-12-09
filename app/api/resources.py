@@ -13,7 +13,7 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 
 from app.api.deps import ResourceServiceDep
 from app.api.responses import (
@@ -162,7 +162,14 @@ async def restore_resource(
 
 @router.get(
     "/api/shows/{show_id}/resources/{resource_id}/file",
-    responses=errors(404, 416, 422),
+    response_class=FileResponse,
+    responses={
+        200: {
+            "description": "The resource file bytes, or the requested range",
+            "content": {"application/octet-stream": {}},
+        },
+        **errors(404, 416, 422),
+    },
 )
 async def get_resource_file(
     show_id: UUID,
@@ -175,6 +182,7 @@ async def get_resource_file(
 
 @router.head(
     "/api/shows/{show_id}/resources/{resource_id}/file",
+    response_class=FileResponse,
     responses=errors(404, 422),
 )
 async def head_resource_file(
@@ -192,7 +200,14 @@ async def head_resource_file(
 
 @router.get(
     "/api/shows/{show_id}/resources/{resource_id}/thumb",
-    responses=errors(404, 415, 422),
+    response_class=FileResponse,
+    responses={
+        200: {
+            "description": "The cached JPEG preview",
+            "content": {"image/jpeg": {}},
+        },
+        **errors(404, 415, 422),
+    },
 )
 async def get_resource_thumb(
     show_id: UUID,
@@ -200,10 +215,16 @@ async def get_resource_thumb(
     service: ResourceServiceDep,
     request: Request,
 ) -> Response:
-    path = await service.thumbnail(show_id, resource_id)
+    thumb = await service.thumbnail(show_id, resource_id)
+    etag = f'"thumb-{thumb.sha256}"'
+    if etag_matches(request.headers.get("if-none-match"), etag):
+        return not_modified(etag, cache_control=_PRIVATE_REVALIDATE)
     drop_implausible_range(request)
     return file_response(
-        path, "image/jpeg", cache_control=_PRIVATE_REVALIDATE
+        thumb.path,
+        "image/jpeg",
+        etag=etag,
+        cache_control=_PRIVATE_REVALIDATE,
     )
 
 

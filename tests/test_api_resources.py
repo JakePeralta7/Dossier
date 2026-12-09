@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -301,10 +302,11 @@ async def test_size_and_quota_caps(
     show = await _show(client, "Caps Show")
     font = make_font(tmp_path / "uploads" / "a.ttf")
 
+    original_max_bytes = settings.resources_max_bytes
     monkeypatch.setattr(settings, "resources_max_bytes", font.stat().st_size - 1)
     oversized = await _create(client, show["id"], kind="font", name="Big", path=font)
     assert_error(oversized, 413, "PayloadTooLargeError")
-    monkeypatch.setattr(settings, "resources_max_bytes", 536_870_912)
+    monkeypatch.setattr(settings, "resources_max_bytes", original_max_bytes)
 
     monkeypatch.setattr(settings, "resources_max_per_show", 1)
     first = await _create(client, show["id"], kind="font", name="One", path=font)
@@ -312,8 +314,11 @@ async def test_size_and_quota_caps(
     over_quota = await _create(client, show["id"], kind="font", name="Two", path=font)
     assert_error(over_quota, 409, "ConflictError")
 
+    # With the quota out of the way the duplicate name is the only conflict.
+    monkeypatch.setattr(settings, "resources_max_per_show", 200)
     duplicate = await _create(client, show["id"], kind="font", name="one", path=font)
-    assert_error(duplicate, 409, "ConflictError")
+    error = assert_error(duplicate, 409, "ConflictError")
+    assert "already exists" in error.detail
 
 
 async def test_rename_collision_is_409(
@@ -379,6 +384,18 @@ async def test_resource_file_bytes_validator_and_range(
     assert malformed.status_code == 200
     assert malformed.content == body
 
+    # Malformed and multi-range values are ignored, never a bare-text 400.
+    for header in ("bytes=5-3", "bytes=-0", "bytes=0-1,3-4", "bytes=-"):
+        ignored = await client.get(url, headers={"Range": header})
+        assert ignored.status_code == 200, header
+        assert ignored.content == body, header
+
+    # A zero-width range is still a well-formed range.
+    single_byte = await client.get(url, headers={"Range": "bytes=0-0"})
+    assert single_byte.status_code == 206
+    assert single_byte.content == body[:1]
+    assert single_byte.headers["content-range"] == f"bytes 0-0/{len(body)}"
+
     unsatisfiable = await client.get(url, headers={"Range": f"bytes={len(body)}-"})
     assert unsatisfiable.status_code == 416
     assert unsatisfiable.headers["content-range"] == f"bytes */{len(body)}"
@@ -425,6 +442,18 @@ async def test_resource_thumbnails(
     assert thumb.headers["cache-control"] == PRIVATE_REVALIDATE
     assert thumb.content[:2] == b"\xff\xd8"
     assert (resources / ".thumbs" / f"{image_row['sha256']}.jpg").is_file()
+
+    etag = thumb.headers["etag"]
+    assert etag == f'"thumb-{image_row["sha256"]}"'
+    cached = await client.get(thumb_url, headers={"If-None-Match": etag})
+    assert cached.status_code == 304
+    assert cached.content == b""
+    assert cached.headers["etag"] == etag
+    assert cached.headers["cache-control"] == PRIVATE_REVALIDATE
+
+    stale = await client.get(thumb_url, headers={"If-None-Match": '"stale"'})
+    assert stale.status_code == 200
+    assert stale.content == thumb.content
 
     video = make_video(tmp_path / "uploads" / "end.mp4")
     video_row = (
@@ -481,8 +510,11 @@ async def test_thumbnail_missing_or_undecodable_source(
     ]
     assert len(blobs) == 1
     blobs[0].write_bytes(b"not an image")
-    assert_error(
-        await client.get(_resource_url(show["id"], broken_row["id"], "/thumb")),
-        415,
-        "UnsupportedMediaTypeError",
+    broken_thumb = await client.get(
+        _resource_url(show["id"], broken_row["id"], "/thumb")
     )
+    error = assert_error(broken_thumb, 415, "UnsupportedMediaTypeError")
+    # The response must not leak where the blob lives.
+    assert str(tmp_path) not in broken_thumb.text
+    assert not re.search(r"[A-Za-z]:[\\/]", error.detail)
+    assert "\\" not in error.detail
