@@ -343,6 +343,7 @@ uv run mypy app
 uv run lint-imports
 uv run python tools/export_openapi.py --check
 cd web && npm run typecheck && npm run build && npm run lint:tokens
+cd web && npm run gen:api && npm run check:api
 docker compose -f compose.yaml -f compose.dev.yaml config
 docker compose -f compose.yaml -f compose.dev.yaml -f compose.test.yaml config
 docker compose -f compose.yaml -f compose.dev.yaml -f compose.storage.yaml config
@@ -355,5 +356,27 @@ docker run --rm dossier-worker id -u   # must not print 0
 
 The API dev image contains `tests/` and `.importlinter`, so every check also runs inside the
 container with `docker compose ... exec api uv run <command>`. The runtime image stays lean (no
-tests). `--check-types` is a separate Node job after installing `openapi-typescript` globally (or
-after `npm run gen:api`), since its TS 5 peer range conflicts with the repo's TypeScript 7.
+tests).
+
+### Web API codegen
+
+`web/src/api/openapi.json` is exported from the FastAPI app and `web/src/api/schema.d.ts` is
+generated from it. The generator lives in its own `web/codegen` workspace
+(`openapi-typescript@7.13.0` pinned, with its own TypeScript 5.x) because the web app's TypeScript 7
+is outside the generator's peer range. Install it once and commit the lockfile:
+
+```bash
+cd web/codegen && npm install
+```
+
+After that both commands run offline (the scripts only execute the installed binary):
+
+```bash
+uv run python tools/export_openapi.py        # refresh openapi.json from app.main
+cd web && npm run gen:api                    # regenerate schema.d.ts
+cd web && npm run check:api                  # regenerate into a temp dir and diff
+```
+
+`npm_config_offline=true npm run gen:api` also succeeds with no network access.
+`tools/export_openapi.py --check-types` runs the same pinned generator and is equivalent to
+`check:api`; `--check` (JSON freshness) needs no Node.

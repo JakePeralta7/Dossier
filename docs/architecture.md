@@ -188,6 +188,23 @@ async engine and `PING` through a short-lived `redis.asyncio` client, returns 20
 and 503 with per-dependency `ok`/`unavailable` state otherwise. Importing `app.main` opens no
 connections, so the OpenAPI export and container start do not require a running database.
 
+## API errors
+
+Every failing API response has one shape, `ErrorOut` (`app/api/schemas/errors.py`):
+`{"code": str, "detail": str, "fields"?: {str: str}}`. `code` is stable and machine-readable:
+the domain exception class name (`NotFoundError`, `ConflictError`, `InvalidOperationError`, ...),
+`UnknownRegistration`, `ValidationError` for request validation, `HTTPError` for any
+`HTTPException` (including FastAPI's own 404/405; the original status code and headers are kept),
+or `InternalError` for an unhandled bug. `fields` appears only on validation failures and maps a
+flattened request location (`title`, `turn_ids.0`) to the first message reported for it. The
+unhandled-exception handler logs the traceback server-side and returns a fixed 500 body, never the
+exception text.
+
+Handlers live in `app/api/errors.py` and are installed by `app.main`. Routers document only the
+statuses a route can really produce with `responses=errors(...)` from the same schema module, so
+the OpenAPI document (and `schema.d.ts`) types every error as `ErrorOut`. `/ready` is the one
+exception: its 503 carries `ReadyOut` dependency state.
+
 ## Frontend
 
 React 19 + Vite 8 + Tailwind 4. The shared `ui-components` and `icons` submodules are consumed as
@@ -198,11 +215,12 @@ is built to `web/dist` and copied to `app/ui` in the API image. The API serves i
 is no separate frontend server.
 
 `tools/export_openapi.py` writes `web/src/api/openapi.json`; `npm run gen:api` turns it into
-`web/src/api/schema.d.ts`. `--check` verifies the JSON without Node. `--check-types` regenerates the
-TypeScript file with `npx --no-install openapi-typescript` and compares it; it never downloads
-packages. The generator is not a `package.json` dependency because its TS 5 peer range conflicts
-with this repo's TypeScript 7 toolchain: install it globally (or refresh with `npm run gen:api`)
-before running the type check in a separate CI job.
+`web/src/api/schema.d.ts`. The generator lives in its own `web/codegen` workspace, pinned to
+`openapi-typescript@7.13.0` with its own TypeScript 5.x, because the web app's TypeScript 7
+toolchain is outside the generator's peer range. Install it once with `npm install` in
+`web/codegen` (the lockfile is committed); afterwards `npm run gen:api` and `npm run check:api`
+run offline. `--check` verifies the JSON without Node, and `--check-types` regenerates the
+TypeScript file with the same pinned generator and compares it.
 
 ## Current state
 
