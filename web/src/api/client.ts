@@ -1,4 +1,5 @@
 import type {
+  ApiErrorBody,
   Episode,
   EpisodeDetail,
   FaceTrack,
@@ -46,7 +47,15 @@ async function parseBody(response: Response): Promise<unknown> {
 
 function errorMessage(body: unknown, fallback: string): string {
   if (body && typeof body === 'object') {
-    const record = body as Record<string, unknown>;
+    const record = body as Partial<ApiErrorBody> & Record<string, unknown>;
+    // Validation failures carry per-field messages; show those first because
+    // `detail` is only the generic summary.
+    if (record.fields && typeof record.fields === 'object') {
+      const messages = Object.values(record.fields).filter(
+        (value): value is string => typeof value === 'string',
+      );
+      if (messages.length > 0) return messages.join('; ');
+    }
     if (typeof record.detail === 'string') return record.detail;
     if (typeof record.message === 'string') return record.message;
   }

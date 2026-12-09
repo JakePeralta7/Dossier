@@ -40,6 +40,9 @@ export interface Page<T> {
   offset: number;
 }
 
+/** The single error envelope every failing API response uses. */
+export type ApiErrorBody = Schemas['ErrorOut'];
+
 export interface StorageRoot {
   name: string;
   kind: string;
@@ -71,16 +74,22 @@ export type JobKind =
   | 'train_voice'
   | 'eval_run';
 
-export interface JobStatusMessage {
-  type: 'job';
-  job_id: string;
-  status: JobStatus;
-  progress: number;
-  message: string;
+/**
+ * One `/ws/jobs` frame. The server sends exactly this type and nothing else
+ * (no heartbeat): see `app/api/websocket.py`.
+ */
+export interface JobsMessage {
+  type: 'jobs';
+  items: Job[];
 }
 
-export interface JobHeartbeatMessage {
-  type: 'heartbeat';
-}
-
-export type JobMessage = JobStatusMessage | JobHeartbeatMessage;
+// Type-level guard: the declared shape must stay identical to the server
+// payload. Widening it (or re-adding a heartbeat) fails the web typecheck.
+type Assert<T extends true> = T;
+export type JobsMessageMatchesServer = Assert<
+  JobsMessage extends { type: 'jobs'; items: Job[] }
+    ? { type: 'jobs'; items: Job[] } extends JobsMessage
+      ? true
+      : false
+    : false
+>;

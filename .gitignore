@@ -186,6 +186,7 @@ runs/
 exports/
 models/
 web/node_modules/
+web/codegen/node_modules/
 web/dist/
 app/ui/
 .env

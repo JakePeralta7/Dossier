@@ -7,12 +7,10 @@ FastAPI application, which builds its schema at import time.
     python tools/export_openapi.py --check        # committed JSON freshness
     python tools/export_openapi.py --check-types  # committed schema.d.ts freshness
 
-``--check-types`` uses ``npx --no-install openapi-typescript``; it never reaches
-the network. Install the generator explicitly (global npm install, or a local
-one-off ``npx --yes openapi-typescript@7.13.0``) because this repo's TypeScript 7
-toolchain conflicts with the generator's TS 5 peer range, so it is not a
-``package.json`` dependency. CI can run ``--check`` without Node; the type check
-is a separate job.
+``--check-types`` runs the pinned generator from ``web/codegen`` (install it
+once with ``npm install`` there); it never reaches the network. The codegen
+workspace carries its own TypeScript 5.x because this repo's web toolchain uses
+TypeScript 7, which is outside the generator's peer range.
 """
 
 from __future__ import annotations
@@ -28,6 +26,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "web" / "src" / "api" / "openapi.json"
 TYPES = ROOT / "web" / "src" / "api" / "schema.d.ts"
+CODEGEN = ROOT / "web" / "codegen"
+TYPES_GENERATOR = CODEGEN / "node_modules" / "openapi-typescript" / "bin" / "cli.js"
 
 
 def render_schema() -> str:
@@ -36,8 +36,8 @@ def render_schema() -> str:
     return json.dumps(app.openapi(), indent=2, ensure_ascii=False) + "\n"
 
 
-def _npx_command() -> str | None:
-    for name in ("npx.cmd", "npx"):
+def _node_command() -> str | None:
+    for name in ("node.exe", "node"):
         found = shutil.which(name)
         if found:
             return found
@@ -45,9 +45,13 @@ def _npx_command() -> str | None:
 
 
 def check_types(rendered: str) -> int:
-    npx = _npx_command()
-    if npx is None:
-        print("--check-types needs Node/npx on PATH", file=sys.stderr)
+    node = _node_command()
+    if node is None or not TYPES_GENERATOR.is_file():
+        print(
+            "--check-types needs Node and the codegen workspace; "
+            "run `npm install` in web/codegen",
+            file=sys.stderr,
+        )
         return 1
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -56,23 +60,20 @@ def check_types(rendered: str) -> int:
         schema_path.write_text(rendered, encoding="utf-8")
         result = subprocess.run(
             [
-                npx,
-                "--no-install",
-                "openapi-typescript",
+                node,
+                str(TYPES_GENERATOR),
                 str(schema_path),
                 "-o",
                 str(types_path),
             ],
-            cwd=ROOT / "web",
+            cwd=CODEGEN,
             capture_output=True,
             text=True,
             check=False,
         )
         if result.returncode != 0:
             print(
-                "openapi-typescript is not available to `npx --no-install`; "
-                "install it globally (npm install -g openapi-typescript@7.13.0) "
-                "or refresh the types once with `npm run gen:api`.",
+                "openapi-typescript failed; run `npm install` in web/codegen",
                 file=sys.stderr,
             )
             if result.stderr:

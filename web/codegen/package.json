@@ -1,0 +1,14 @@
+{
+  "name": "dossier-web-codegen",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Offline OpenAPI to TypeScript generation for the Dossier web client",
+  "scripts": {
+    "gen:api": "openapi-typescript ../src/api/openapi.json -o ../src/api/schema.d.ts",
+    "check:api": "node check-api.mjs"
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.13.0",
+    "typescript": "~5.9.3"
+  }
+}
