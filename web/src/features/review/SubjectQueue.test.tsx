@@ -101,7 +101,7 @@ describe('SubjectQueue shortcuts', () => {
     expect(selectedCode()).toBe('SUBJECT 01');
   });
 
-  it('does nothing when shortcuts are disabled, and persists the choice', async () => {
+  it('disables only j/k when shortcuts are off, keeps arrows, and persists', async () => {
     const user = userEvent.setup();
     const { unmount } = render(<Harness />);
     const toggle = screen.getByRole('switch', { name: 'Keyboard shortcuts' });
@@ -114,12 +114,38 @@ describe('SubjectQueue shortcuts', () => {
     queue().focus();
     await user.keyboard('j');
     expect(selectedCode()).toBe('SUBJECT 01');
+    await user.keyboard('k');
+    expect(selectedCode()).toBe('SUBJECT 01');
+    // WCAG 2.1.4 covers character shortcuts only: arrows keep navigating.
+    await user.keyboard('{ArrowDown}');
+    expect(selectedCode()).toBe('SUBJECT 02');
+    await user.keyboard('{ArrowLeft}');
+    expect(selectedCode()).toBe('SUBJECT 01');
 
     unmount();
     render(<Harness />);
     expect(
       screen.getByRole('switch', { name: 'Keyboard shortcuts' }),
     ).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('moves with both j/k and arrows again after shortcuts are turned back on', async () => {
+    const user = userEvent.setup();
+    render(<Harness />);
+    const toggle = screen.getByRole('switch', { name: 'Keyboard shortcuts' });
+    await user.click(toggle);
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+
+    queue().focus();
+    await user.keyboard('j');
+    expect(selectedCode()).toBe('SUBJECT 02');
+    await user.keyboard('k');
+    expect(selectedCode()).toBe('SUBJECT 01');
+    await user.keyboard('{ArrowDown}');
+    expect(selectedCode()).toBe('SUBJECT 02');
+    await user.keyboard('{ArrowUp}');
+    expect(selectedCode()).toBe('SUBJECT 01');
   });
 
   it('keeps the hint in step with the toggle', async () => {
@@ -130,7 +156,9 @@ describe('SubjectQueue shortcuts', () => {
     ).toBeInTheDocument();
     await user.click(screen.getByRole('switch', { name: 'Keyboard shortcuts' }));
     expect(
-      screen.getByText('Shortcuts off. Tab to a card and press Enter.'),
+      screen.getByText(
+        'J/K off; arrow keys still move the queue. Tab to a card and press Enter.',
+      ),
     ).toBeInTheDocument();
   });
 });

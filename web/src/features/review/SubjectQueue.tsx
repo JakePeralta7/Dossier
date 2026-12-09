@@ -81,8 +81,9 @@ function FaceThumb({ trackId, label }: { trackId: string; label: string }) {
 /**
  * The subject rail. One row per diarization cluster; clicking selects and
  * `j`/`k` or the arrow keys move the selection while the queue itself is
- * focused. The shortcuts can be turned off (persisted in
- * `dossier.review.shortcuts`); with them off every card is a normal tab stop.
+ * focused. The character shortcuts can be turned off (persisted in
+ * `dossier.review.shortcuts`); with them off the arrow keys still navigate and
+ * every card is a normal tab stop.
  * A single responsive rail serves both the desktop column and the mobile
  * horizontal strip, so the shortcut is never bound twice.
  */
@@ -104,12 +105,15 @@ export function SubjectQueue({ subjects, selectedCluster, onSelect }: SubjectQue
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.defaultPrevented || !enabled) return;
+    if (event.defaultPrevented) return;
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (isEditableTarget(event.target)) return;
     if (isBlockedTarget(event.target, queueRef.current)) return;
 
     const key = event.key.toLowerCase();
+    // WCAG 2.1.4 covers character shortcuts only: the toggle silences `j`/`k`,
+    // while the arrow keys keep moving a focused listbox.
+    if (!enabled && (key === 'j' || key === 'k')) return;
     const step =
       key === 'j' || key === 'arrowdown' || key === 'arrowright'
         ? 1
@@ -145,7 +149,7 @@ export function SubjectQueue({ subjects, selectedCluster, onSelect }: SubjectQue
         <p id={hintId} className="case-meta">
           {enabled
             ? 'J/K or arrow keys move the queue while it is focused.'
-            : 'Shortcuts off. Tab to a card and press Enter.'}
+            : 'J/K off; arrow keys still move the queue. Tab to a card and press Enter.'}
         </p>
         <span className="flex items-center gap-2">
           <label htmlFor={switchId} className="case-meta">

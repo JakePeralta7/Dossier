@@ -40,6 +40,10 @@ export function Timeline({
   );
   const turnLanes = groupByCluster(turns);
   const safeDuration = duration > 0 ? duration : 0;
+  // One clamped position feeds every progressbar semantic, so a stale
+  // currentTime past the duration cannot make `aria-valuetext` disagree with
+  // `aria-valuenow` (for example "1:41 of 1:40").
+  const safeTime = Math.max(0, Math.min(currentTime, safeDuration));
 
   return (
     <Card variant="bordered" padding="none">
@@ -137,15 +141,13 @@ export function Timeline({
               aria-label="Playback position"
               aria-valuemin={0}
               aria-valuemax={Math.round(safeDuration)}
-              aria-valuenow={Math.round(
-                Math.max(0, Math.min(currentTime, safeDuration)),
-              )}
-              aria-valuetext={`${formatTime(currentTime)} of ${formatTime(safeDuration)}`}
+              aria-valuenow={Math.round(safeTime)}
+              aria-valuetext={`${formatTime(safeTime)} of ${formatTime(safeDuration)}`}
               className="relative h-1.5 overflow-hidden rounded-full bg-bg-muted"
             >
               <div
                 className="h-full rounded-full bg-accent-500"
-                style={{ width: `${percent(currentTime, safeDuration)}%` }}
+                style={{ width: `${percent(safeTime, safeDuration)}%` }}
               />
             </div>
           </div>

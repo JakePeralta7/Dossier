@@ -22,11 +22,12 @@ shows them in a queue, one sheet at a time.
   or a combobox/listbox popup. Clicking a card selects it. The queue keeps the
   selection as its active option, and every control in the sheet is a normal
   tab stop.
-- A `Keyboard shortcuts` switch above the queue turns the single-key shortcuts
-  off and on. The choice is persisted in `localStorage` under
-  `dossier.review.shortcuts` with the value `on` or `off` (default `on`). With
-  the shortcuts off, every queue card is a normal tab stop, so the queue stays
-  keyboard reachable.
+- A `Keyboard shortcuts` switch above the queue turns the single-character
+  shortcuts (`j`/`k`) off and on. The arrow keys keep moving a focused queue
+  either way, since WCAG 2.1.4 covers character keys, not arrow navigation. The
+  choice is persisted in `localStorage` under `dossier.review.shortcuts` with
+  the value `on` or `off` (default `on`). With the shortcuts off, every queue
+  card is a normal tab stop, so the queue stays keyboard reachable.
 
 ## Clearance is strict
 

@@ -81,8 +81,19 @@ export function MappingPage() {
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   // One polite live region announces write outcomes; the inline messages stay
-  // visual so a screen reader hears each outcome exactly once.
-  const [announcement, setAnnouncement] = useState('');
+  // visual so a screen reader hears each outcome exactly once. The nonce makes
+  // every announcement a fresh render even when the message repeats, so an
+  // identical consecutive failure is announced again instead of bailing out.
+  const [announcement, setAnnouncement] = useState<{
+    message: string;
+    nonce: number;
+  } | null>(null);
+  const announce = (message: string) => {
+    setAnnouncement((current) => ({
+      message,
+      nonce: (current?.nonce ?? 0) + 1,
+    }));
+  };
   const { jobs, refresh: refreshJobs } = useEpisodeJobs(id);
 
   const load = async (options: LoadOptions = {}) => {
@@ -168,12 +179,12 @@ export function MappingPage() {
     try {
       await api.exportEpisode(id);
       await refreshJobs();
-      setAnnouncement('Label export started.');
+      announce('Label export started.');
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Could not start the export.';
       setExportError(message);
-      setAnnouncement(`Export failed: ${message}`);
+      announce(`Export failed: ${message}`);
     } finally {
       setExporting(false);
     }
@@ -316,12 +327,12 @@ export function MappingPage() {
         confirmed: true,
       });
       await load({ after: cluster, preserveDrafts: true, quiet: true });
-      setAnnouncement(`${name} stamped.`);
+      announce(`${name} stamped.`);
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Could not stamp the identity.';
       setStampError({ cluster, message });
-      setAnnouncement(`Stamp failed for ${name}: ${message}`);
+      announce(`Stamp failed for ${name}: ${message}`);
     } finally {
       setSavingCluster(null);
     }
@@ -341,12 +352,12 @@ export function MappingPage() {
         confirmed: false,
       });
       await load({ preserveDrafts: true, quiet: true });
-      setAnnouncement(`Stamp withdrawn for ${name}.`);
+      announce(`Stamp withdrawn for ${name}.`);
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Could not withdraw the stamp.';
       setStampError({ cluster, message });
-      setAnnouncement(`Withdraw failed for ${name}: ${message}`);
+      announce(`Withdraw failed for ${name}: ${message}`);
     } finally {
       setSavingCluster(null);
     }
@@ -393,7 +404,9 @@ export function MappingPage() {
         aria-label="Review updates"
         className="sr-only"
       >
-        {announcement}
+        {announcement ? (
+          <span key={announcement.nonce}>{announcement.message}</span>
+        ) : null}
       </div>
       {loading ? (
         <Loading label="Loading case file…" />

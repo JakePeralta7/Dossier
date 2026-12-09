@@ -129,4 +129,43 @@ describe('MappingPage saves and drafts', () => {
     );
     expect(screen.getByText('the match is locked')).toBeInTheDocument();
   });
+
+  it('re-announces an identical consecutive failure in the polite region', async () => {
+    const user = userEvent.setup();
+    serveReviewApi({
+      matches: [CLEARED_MATCH],
+      turns: [
+        makeTurn({ id: 'turn-b', cluster: 'SPEAKER_01', start_s: 20, end_s: 30 }),
+      ],
+    });
+    server.use(
+      http.post('/api/episodes/:id/match', () =>
+        HttpResponse.json(
+          { code: 'Conflict', detail: 'the match is locked' },
+          { status: 409 },
+        ),
+      ),
+    );
+    renderReviewPage();
+    await waitForCase();
+
+    const region = screen.getByRole('status', { name: 'Review updates' });
+
+    await user.click(screen.getByRole('button', { name: 'Stamp identity' }));
+    await waitFor(() =>
+      expect(region).toHaveTextContent(
+        'Stamp failed for Moran: the match is locked',
+      ),
+    );
+    const firstAnnouncement = region.firstElementChild;
+    expect(firstAnnouncement).not.toBeNull();
+
+    // The same 409 twice must render a fresh live-region node: React would
+    // otherwise bail out on the identical state value and stay silent.
+    await user.click(screen.getByRole('button', { name: 'Stamp identity' }));
+    await waitFor(() =>
+      expect(region.firstElementChild).not.toBe(firstAnnouncement),
+    );
+    expect(region).toHaveTextContent('Stamp failed for Moran: the match is locked');
+  });
 });

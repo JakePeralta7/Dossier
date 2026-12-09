@@ -31,6 +31,24 @@ describe('Timeline accessibility', () => {
     expect(progress).toHaveAttribute('aria-valuetext', '0:25 of 1:40');
   });
 
+  it('clamps the announced position when currentTime runs past the duration', () => {
+    render(
+      <Timeline
+        duration={100}
+        currentTime={125}
+        tracks={[]}
+        turns={[]}
+        sources={[source]}
+        selectedSourceId={source.id}
+        onSeek={() => {}}
+      />,
+    );
+    const progress = screen.getByRole('progressbar', { name: 'Playback position' });
+    expect(progress).toHaveAttribute('aria-valuemax', '100');
+    expect(progress).toHaveAttribute('aria-valuenow', '100');
+    expect(progress).toHaveAttribute('aria-valuetext', '1:40 of 1:40');
+  });
+
   it('gives each block an accessible name and a 24x24 minimum target', () => {
     renderTimeline();
     const turn = screen.getByRole('button', { name: 'SPEAKER_00 from 0:10 to 0:20' });
