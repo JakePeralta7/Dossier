@@ -1,4 +1,4 @@
-FROM pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime AS base
+FROM pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime@sha256:c8268a92a69bd500f8be0e665b2630ee006dadaf7bfbc24249141b15ff622755 AS base
 WORKDIR /training
 # OpenCV (headless) needs libgl/libglib at import time; the clip loader shells
 # out to ffmpeg to decode audio at 16 kHz mono.

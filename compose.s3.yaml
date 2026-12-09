@@ -8,7 +8,7 @@
 # bounded and lives on DOSSIER_RCLONE_CACHE (put it on D:, not C:).
 services:
   media-s3:
-    image: rclone/rclone:latest
+    image: rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466
     command:
       - mount
       - ${S3_REMOTE:?set S3_REMOTE}

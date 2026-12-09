@@ -1,0 +1,13 @@
+# Keeps the digest pins in compose*.yaml and docker/*.Dockerfile fresh.
+# Dependabot rewrites the tag and the digest together when an image updates;
+# review the changelog before merging (see docs/infra.md).
+version: 2
+updates:
+  - package-ecosystem: docker
+    directory: /docker
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly

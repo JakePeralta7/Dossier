@@ -30,7 +30,7 @@ secrets:
 
 services:
   postgres:
-    image: pgvector/pgvector:0.8.7-pg19
+    image: pgvector/pgvector:0.8.7-pg19@sha256:89879f41d564f67b0c1462a491d16fcbc6de39ac10db17e7a4bba2138a5e0ba5
     environment:
       POSTGRES_DB: dossier
       POSTGRES_USER: dossier
@@ -46,7 +46,7 @@ services:
       retries: 20
 
   valkey:
-    image: valkey/valkey:8-alpine
+    image: valkey/valkey:8-alpine@sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d89320d5c1bd9a3998f
     command: ["valkey-server", "--appendonly", "yes"]
     volumes: [valkeydata:/data]
     healthcheck:

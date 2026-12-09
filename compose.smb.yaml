@@ -19,7 +19,7 @@
 # local datasets volume.
 services:
   media-smb:
-    image: rclone/rclone:latest
+    image: rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466
     command:
       - mount
       - ${SMB_REMOTE:?set SMB_REMOTE}
