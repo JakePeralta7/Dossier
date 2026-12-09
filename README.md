@@ -19,8 +19,9 @@ docker compose -f compose.yaml -f compose.dev.yaml up --build
 - Readiness: <http://localhost:8000/ready>
 
 Copy `.env.example` to `.env` and `.env.migrate.example` to `.env.migrate` before the first run and
-change `POSTGRES_PASSWORD`. Both files are gitignored. The migration URL belongs only in
-`.env.migrate`.
+change `POSTGRES_PASSWORD`. Both files are gitignored. Put the same password in
+`secrets/postgres_password` (gitignored): the API and workers receive it as a Compose file secret
+instead of an environment value. The migration URL belongs only in `.env.migrate`.
 
 If C: is small, keep Docker's volumes on another drive:
 

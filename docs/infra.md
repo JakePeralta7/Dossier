@@ -14,6 +14,8 @@ Compose is the only runtime. Dev and prod are both built images; the API serves 
 | `postgres` | `pgvector/pgvector:0.8.7-pg19` | source of truth + vector search |
 | `valkey` | `valkey/valkey:8-alpine` | queue, progress, locks, cache |
 
+Every image is pinned by digest (`name:tag@sha256:...`); see [Image pinning](#image-pinning).
+
 Only `api` publishes a port, bound to `${API_BIND_HOST:-127.0.0.1}:8000`. Postgres and Valkey stay
 on the internal Compose network. `migrate` runs before `api`; both workers also depend on it.
 `docker/train.Dockerfile` exposes `dev` and `runtime` stages; `runtime` is the default, so the
@@ -40,6 +42,16 @@ creates `dossier_test`; CI or a fresh test volume is the only place it runs.
 
 ## Run
 
+Before the first start, create the Postgres password secret (it must match
+`POSTGRES_PASSWORD` in `.env`, which bootstraps the database):
+
+```bash
+mkdir -p secrets
+printf '%s' 'devpassword' > secrets/postgres_password
+```
+
+Then:
+
 ```bash
 git submodule update --init --recursive
 docker compose -f compose.yaml -f compose.dev.yaml up --build
@@ -63,14 +75,21 @@ docker compose -f compose.yaml -f compose.dev.yaml down -v
 
 ## Configuration
 
-Compose interpolates `${POSTGRES_PASSWORD}` and `${API_BIND_HOST}` from `.env`. The API reads
-`DOSSIER_*` settings from `.env`. `.env.example` documents the runtime values. The migration URL
-lives only in `.env.migrate` (see `.env.migrate.example`); the API environment must not contain it.
+`.env` is loaded by Compose for interpolation only (Postgres bootstrap, bind
+host, media paths, storage root) and by host-side processes through
+pydantic-settings. App containers never receive it: `compose.yaml` gives each
+service an explicit environment (`x-app-env`). Runtime settings not listed
+there fall back to `app/config.py` defaults; an operator override belongs in a
+local Compose override file, not `.env`. `.env.example` documents the values.
+The migration URL lives only in `.env.migrate` (see `.env.migrate.example`); the
+API environment must not contain it.
 
 Key runtime settings:
 
-- `DOSSIER_DATABASE_URL` — async psycopg URL, e.g.
-  `postgresql+psycopg://dossier:${POSTGRES_PASSWORD}@postgres:5432/dossier`
+- `DOSSIER_DATABASE_URL` — async psycopg URL. Compose passes the password-free
+  `postgresql+psycopg://dossier@postgres:5432/dossier`
+- `DOSSIER_DATABASE_PASSWORD_FILE` — path to the Postgres password secret;
+  `app/config.py` injects it into the DSN at startup
 - `DOSSIER_VALKEY_URL` — `redis://valkey:6379/0`
 - `DOSSIER_QUEUE_NAME` — arq queue for this worker (`cpu`, `gpu:0`); Compose sets it per service
 - `DOSSIER_FACE_BACKEND`, `DOSSIER_DIARIZER_BACKEND`, `DOSSIER_ASD_BACKEND`,
@@ -78,6 +97,37 @@ Key runtime settings:
 - `DOSSIER_MATCH_FLOOR`, `DOSSIER_MATCH_MARGIN`, `DOSSIER_ASD_*` — matching/ASD gates
 - `DOSSIER_DATASETS_DIR`, `DOSSIER_MODELS_DIR`, `DOSSIER_RUNS_DIR`, `DOSSIER_EXPORTS_DIR` — data roots
 - `DOSSIER_UPLOAD_DIR` — multipart staging; Compose sets `/data/uploads` on `api` and the workers
+
+### Secrets
+
+The Postgres password is a Compose file secret, not an environment value:
+
+- `secrets/postgres_password` holds it (gitignored; `secrets/.gitkeep` keeps the directory).
+- `POSTGRES_PASSWORD` in `.env` still bootstraps the `postgres` service and must match the secret.
+- `api`, `worker`, `worker-gpu` and `train` mount it at `/run/secrets/postgres_password`.
+  `app/config.py` reads it through `DOSSIER_DATABASE_PASSWORD_FILE`, so
+  `docker compose config` shows only the path. The train image uses a POSIX-sh
+  entrypoint that exports `PGPASSWORD` because training code talks to psycopg
+  directly instead of `app.config`.
+- `migrate` receives only `.env.migrate` (the DDL credential); it never sees `.env`.
+- SMB/S3 credentials live in `docker/rclone/rclone.conf` (gitignored; see
+  [storage.md](storage.md)).
+
+The secret path is overridable with `POSTGRES_PASSWORD_FILE=/path/to/file`.
+
+### Image pinning
+
+Every image is pinned as `name:tag@sha256:<multi-arch index digest>`.
+`.github/dependabot.yml` refreshes the docker and docker-compose pins weekly.
+To update manually, resolve the new digest and replace it while keeping the
+tag:
+
+```bash
+docker buildx imagetools inspect python:3.14-slim --format '{{.Manifest.Digest}}'
+```
+
+Review upstream release notes before merging; `docker compose config` checks
+syntax, not that a digest still exists.
 
 ## Test database
 
@@ -121,6 +171,39 @@ migration URL out of the API environment.
 Migrations never run in the API process. The API can start while Postgres is briefly unavailable;
 `/ready` returns 503 with `database`/`valkey` state instead of crashing, while `/health` stays a
 pure liveness check.
+
+## Hardening and limits
+
+The `api`, `worker` and `train` runtime images run as `dossier` (uid 10001). `/data/*` mount
+points exist in the image, so a fresh named volume inherits that ownership. A volume created
+earlier (root-owned) needs a one-time fix before switching:
+
+```bash
+docker run --rm --user root -v dossier_uploads:/data/uploads dossier-api-runtime \
+  chown -R 10001:10001 /data/uploads
+```
+
+The dev targets stay root and writable (`compose.dev.yaml` sets `read_only: false`): they install
+and run through `uv` with caches and tests writing into `/app`. The runtime services use
+`init: true`, `cap_drop: [ALL]`, `no-new-privileges`, and for `api`/`worker`/`migrate` a read-only
+root filesystem with a `/tmp` tmpfs. `postgres` keeps its default capabilities because its
+entrypoint chowns the data directory; `media-s3`/`media-smb` keep `SYS_ADMIN` for FUSE; `train`
+and `worker-gpu` keep a writable filesystem for model/training caches.
+
+Documented limits (CPU services only):
+
+| Service | `mem_limit` | `cpus` |
+|---|---|---|
+| `api` | 2g | 2 |
+| `worker` | 6g | 4 |
+| `postgres` | 2g | 2 |
+| `valkey` | 512m | 1 |
+
+`worker-gpu` and `train` are deliberately unlimited: starving inference or training is worse
+than a noisy neighbour. `stop_grace_period` is `1m` for `worker` and `5m` for `worker-gpu`/`train`.
+arq waits for the running job, so a job longer than the grace period is killed by Docker and its
+row stays `running` until `reconcile_jobs` repairs it. Logs rotate at 10 MB with 3 files per
+service (`json-file`).
 
 ## Worker queues
 
@@ -166,8 +249,8 @@ uv run python -c "import asyncio; asyncio.set_event_loop(asyncio.SelectorEventLo
   docker run --rm --gpus all nvidia/cuda:12.4.0-base-ubuntu22.04 nvidia-smi
   ```
 
-- Compose uses `deploy.resources.reservations.devices`; `NVIDIA_VISIBLE_DEVICES` must match the
-  reserved card.
+- Compose reserves `gpu:0` with `deploy.resources.reservations.devices` (`driver: nvidia`,
+  `device_ids: ["0"]`, `capabilities: [gpu]`); `NVIDIA_VISIBLE_DEVICES` is not set by hand.
 - One job per GPU: `worker-gpu` sets `DOSSIER_WORKER_MAX_JOBS=1` and each GPU handler also
   acquires `lock:gpu:0` in Valkey, heartbeats it, and releases it in `finally`. Do not run the
   `train` profile at the same time as `worker-gpu`; both reserve `gpu:0`.
@@ -196,6 +279,9 @@ docker compose -f compose.yaml -f compose.dev.yaml up -d
 The `datasets`, `models`, `runs` and `exports` volumes are separate backups. Masters are large and are not
 inside Postgres; snapshot or sync those volumes with the storage system that owns them.
 
+The `pg_dump`/`pg_restore` procedure above is verified manually. Automated backups (pgBackRest,
+restic) are deferred; do not assume a scheduler exists.
+
 HNSW indexes are built after bulk loads when possible. `maintenance_work_mem` and
 `max_parallel_maintenance_workers` are operator knobs, not application settings.
 
@@ -214,7 +300,12 @@ uv run python tools/export_openapi.py --check
 cd web && npm run typecheck && npm run build && npm run lint:tokens
 docker compose -f compose.yaml -f compose.dev.yaml config
 docker compose -f compose.yaml -f compose.dev.yaml -f compose.test.yaml config
+docker compose -f compose.yaml -f compose.dev.yaml -f compose.storage.yaml config
+docker compose -f compose.yaml -f compose.dev.yaml -f compose.s3.yaml config   # S3_REMOTE set
+docker compose -f compose.yaml -f compose.dev.yaml -f compose.smb.yaml config  # SMB_REMOTE set
 docker compose -f compose.yaml -f compose.dev.yaml build
+docker run --rm dossier-api-runtime id -u      # must not print 0
+docker run --rm dossier-worker-runtime id -u   # must not print 0
 ```
 
 The API dev image contains `tests/` and `.importlinter`, so every check also runs inside the

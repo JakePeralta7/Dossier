@@ -64,21 +64,30 @@ A failed upload removes the whole staging tree.
 
 ## SMB
 
-`compose.smb.yaml` defines a read-only CIFS volume and mounts it at
-`/media/podcasts`:
+`compose.smb.yaml` runs one `rclone mount` sidecar and shares `/media/podcasts`
+with the API and workers. SMB credentials live in
+`docker/rclone/rclone.conf` (gitignored), never in the Compose file: Docker
+volume options only accept inline `o=username=,password=` values, which would be
+visible in `docker inspect`.
 
 ```bash
-SMB_USER=dossier-ro SMB_PASSWORD=... \
-SMB_DEVICE=//truenas.elad.net/Media/Podcasts \
+# docker/rclone/rclone.conf (gitignored)
+# [smb]
+# type = smb
+# host = truenas.elad.net
+# user = dossier-ro
+# pass = ...            # rclone obscure <password>
+
+SMB_REMOTE=smb:Media/Podcasts \
 docker compose -f compose.yaml -f compose.dev.yaml -f compose.smb.yaml up -d
 ```
 
+Set `DOSSIER_RCLONE_SMB_CACHE` to a directory on `D:`. The VFS cache is bounded
+by `RCLONE_CACHE_SIZE` (default `50G`). The sidecar needs `/dev/fuse` and
+`SYS_ADMIN`; that is already in the override.
+
 The container path is `/media/podcasts`; a bundle below the share is selected in
 the UI as `Pottercast/S7/E10`.
-
-Docker Desktop's kernel needs the `cifs` module. It is available in the current
-WSL2 kernel; if a Docker volume mount fails, use the rclone SMB backend instead
-(`:smb,host=...,user=...,pass=...:` with the same FUSE sidecar as S3).
 
 Directly bind-mounting a Windows mapped drive (`-v Z:\...`) does **not** work in
 Docker Desktop Linux containers; the container sees an empty directory.
