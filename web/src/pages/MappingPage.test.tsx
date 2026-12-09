@@ -1,18 +1,40 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 import { ReactRouterUiProvider } from '@ui/adapters/react-router';
 import { MappingPage } from './MappingPage';
 import { CLEARED_MATCH, serveReviewApi } from '../test/review-api';
-import { EPISODE_ID, makeMatch, makeTurn } from '../test/fixtures';
+import {
+  EPISODE_ID,
+  FACE_ID,
+  makeClusterSuggestion,
+  makeFaceSuggestion,
+  makeIdentityCandidate,
+  makeIdentitySuggestions,
+  makeMatch,
+  makePerson,
+  makeTurn,
+} from '../test/fixtures';
 import { server } from '../test/server';
 
-function renderReviewPage() {
+const DANA_ID = '55555555-5555-4555-8555-555555555555';
+const NEXT_EPISODE_ID = '99999999-9999-4999-8999-999999999999';
+
+/** A real navigation so the page sees a new `:id` without remounting. */
+function EpisodeLink({ to }: { to: string }) {
+  const navigate = useNavigate();
+  return <button onClick={() => navigate(to)}>Go to episode</button>;
+}
+
+function renderReviewPage(nextEpisodeId?: string) {
   return render(
     <MemoryRouter initialEntries={[`/episodes/${EPISODE_ID}/mapping`]}>
       <ReactRouterUiProvider>
+        {nextEpisodeId ? (
+          <EpisodeLink to={`/episodes/${nextEpisodeId}/mapping`} />
+        ) : null}
         <Routes>
           <Route path="/episodes/:id/mapping" element={<MappingPage />} />
         </Routes>
@@ -167,5 +189,167 @@ describe('MappingPage saves and drafts', () => {
       expect(region.firstElementChild).not.toBe(firstAnnouncement),
     );
     expect(region).toHaveTextContent('Stamp failed for Moran: the match is locked');
+  });
+});
+
+describe('MappingPage suggestions', () => {
+  const dana = makePerson({ id: DANA_ID, name: 'Dana', role: 'guest' });
+
+  function suggestionsFor(cluster: string) {
+    return makeIdentitySuggestions({
+      clusters: [
+        makeClusterSuggestion({
+          cluster,
+          voice_candidates: [
+            makeIdentityCandidate({
+              person_id: DANA_ID,
+              person_name: 'Dana',
+              score: 0.83,
+            }),
+          ],
+          face_suggestions: [makeFaceSuggestion({ face_track_id: FACE_ID })],
+        }),
+      ],
+    });
+  }
+
+  it('Use fills only the draft, writes nothing, and Stamp sends the values', async () => {
+    const user = userEvent.setup();
+    const api = serveReviewApi({
+      matches: [
+        makeMatch({
+          cluster: 'SPEAKER_01',
+          turn_count: 1,
+          duration_s: 10,
+          voiceprint: true,
+        }),
+      ],
+      turns: [
+        makeTurn({ id: 'turn-b', cluster: 'SPEAKER_01', start_s: 0, end_s: 10 }),
+      ],
+      people: [makePerson(), dana],
+      suggestions: suggestionsFor('SPEAKER_01'),
+    });
+    renderReviewPage();
+    await waitForCase();
+
+    await user.click(screen.getByRole('button', { name: /Use Dana/ }));
+    expect(personPicker()).toHaveTextContent('Dana');
+    expect(api.writes).toBe(0);
+
+    await user.click(screen.getByRole('button', { name: /Use face/ }));
+    expect(await screen.findByText('Assigned face')).toBeInTheDocument();
+    expect(api.writes).toBe(0);
+
+    const stamp = screen.getByRole('button', { name: 'Stamp identity' });
+    await waitFor(() => expect(stamp).toBeEnabled());
+    await user.click(stamp);
+
+    await waitFor(() => expect(api.writes).toBe(1));
+    expect(api.lastWrite).toEqual({
+      cluster: 'SPEAKER_01',
+      person_id: DANA_ID,
+      face_track_id: FACE_ID,
+      confirmed: true,
+    });
+  });
+
+  it('keeps a dismissal across subject switches for the page session', async () => {
+    const user = userEvent.setup();
+    serveReviewApi({
+      matches: [
+        makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 }),
+        CLEARED_MATCH,
+      ],
+      turns: [
+        makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 }),
+        makeTurn({ id: 'turn-b', cluster: 'SPEAKER_01', start_s: 20, end_s: 30 }),
+      ],
+      suggestions: makeIdentitySuggestions({
+        clusters: [
+          makeClusterSuggestion({ cluster: 'SPEAKER_00' }),
+          makeClusterSuggestion({ cluster: 'SPEAKER_01' }),
+        ],
+      }),
+    });
+    renderReviewPage();
+    await waitForCase();
+
+    expect(
+      screen.getByRole('group', { name: 'Suggestions' }),
+    ).toBeInTheDocument();
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Dismiss suggestions for SUBJECT 01',
+      }),
+    );
+    expect(
+      screen.queryByRole('group', { name: 'Suggestions' }),
+    ).not.toBeInTheDocument();
+
+    await user.click(
+      within(queue()).getByRole('option', { name: /SUBJECT 02/ }),
+    );
+    expect(
+      screen.getByRole('group', { name: 'Suggestions' }),
+    ).toBeInTheDocument();
+
+    await user.click(
+      within(queue()).getByRole('option', { name: /SUBJECT 01/ }),
+    );
+    expect(
+      screen.queryByRole('group', { name: 'Suggestions' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('still loads and stamps when the suggestions endpoint fails', async () => {
+    const user = userEvent.setup();
+    const api = serveReviewApi({
+      matches: [CLEARED_MATCH],
+      turns: [
+        makeTurn({ id: 'turn-b', cluster: 'SPEAKER_01', start_s: 0, end_s: 10 }),
+      ],
+    });
+    server.use(
+      http.get('/api/episodes/:id/matches/suggestions', () =>
+        HttpResponse.json({ detail: 'suggestions exploded' }, { status: 500 }),
+      ),
+    );
+    renderReviewPage();
+    await waitForCase();
+
+    expect(await screen.findByText('Suggestions unavailable')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Stamp identity' }));
+    await waitFor(() => expect(api.writes).toBe(1));
+  });
+
+  it('clears dismissals when the episode changes', async () => {
+    const user = userEvent.setup();
+    serveReviewApi({
+      matches: [CLEARED_MATCH],
+      turns: [
+        makeTurn({ id: 'turn-b', cluster: 'SPEAKER_01', start_s: 0, end_s: 10 }),
+      ],
+      suggestions: makeIdentitySuggestions({
+        clusters: [makeClusterSuggestion({ cluster: 'SPEAKER_01' })],
+      }),
+    });
+    renderReviewPage(NEXT_EPISODE_ID);
+    await waitForCase();
+
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Dismiss suggestions for SUBJECT 01',
+      }),
+    );
+    expect(
+      screen.queryByRole('group', { name: 'Suggestions' }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Go to episode' }));
+
+    expect(
+      await screen.findByRole('group', { name: 'Suggestions' }),
+    ).toBeInTheDocument();
   });
 });

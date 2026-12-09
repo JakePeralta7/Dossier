@@ -4,6 +4,7 @@ import type {
   EpisodeDetail,
   FaceTrack,
   Health,
+  IdentitySuggestions,
   Job,
   MatchOverview,
   Model,
@@ -222,6 +223,10 @@ export const api = {
 
   listMatches: (episodeId: string) =>
     request<MatchOverview[]>(`/api/episodes/${episodeId}/matches`),
+  getIdentitySuggestions: (episodeId: string) =>
+    request<IdentitySuggestions>(
+      `/api/episodes/${episodeId}/matches/suggestions`,
+    ),
   mergeClusters: (
     episodeId: string,
     fromCluster: string,

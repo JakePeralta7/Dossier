@@ -1,10 +1,16 @@
 import { http, HttpResponse } from 'msw';
-import type { MatchOverview, SpeakerTurn } from '../api/types';
+import type {
+  IdentitySuggestions,
+  MatchOverview,
+  Person,
+  SpeakerTurn,
+} from '../api/types';
 import { server } from './server';
 import {
   EPISODE_ID,
   FACE_ID,
   makeEpisode,
+  makeIdentitySuggestions,
   makeJob,
   makeMatch,
   makePerson,
@@ -32,9 +38,18 @@ export const CLEARED_MATCH: MatchOverview = makeMatch({
   voiceprint: true,
 });
 
+/** The last match body a test wrote through `POST /api/episodes/:id/match`. */
+export interface MatchWrite {
+  cluster: string;
+  person_id: string | null;
+  face_track_id: string | null;
+  confirmed: boolean;
+}
+
 export interface ReviewApiState {
   matches: MatchOverview[];
   writes: number;
+  lastWrite: MatchWrite | null;
 }
 
 /**
@@ -48,12 +63,20 @@ export function serveReviewApi({
     makeTurn({ id: 'turn-b', cluster: 'SPEAKER_01', start_s: 20, end_s: 30 }),
   ],
   writeDelayMs = 0,
+  people = [makePerson()],
+  suggestions = makeIdentitySuggestions({ clusters: [], skipped: [] }),
 }: {
   matches: MatchOverview[];
   turns?: SpeakerTurn[];
   writeDelayMs?: number;
+  people?: Person[];
+  suggestions?: IdentitySuggestions;
 }): ReviewApiState {
-  const state: ReviewApiState = { matches: [...matches], writes: 0 };
+  const state: ReviewApiState = {
+    matches: [...matches],
+    writes: 0,
+    lastWrite: null,
+  };
 
   server.use(
     http.get('/api/episodes/:id', () =>
@@ -67,10 +90,13 @@ export function serveReviewApi({
     http.get('/api/episodes/:id/matches', () =>
       HttpResponse.json(state.matches),
     ),
+    http.get('/api/episodes/:id/matches/suggestions', () =>
+      HttpResponse.json(suggestions),
+    ),
     http.get('/api/people', () =>
       HttpResponse.json({
-        items: [makePerson()],
-        total: 1,
+        items: people,
+        total: people.length,
         limit: 500,
         offset: 0,
       }),
@@ -104,6 +130,12 @@ export function serveReviewApi({
         person_id?: string | null;
         face_track_id?: string | null;
         confirmed: boolean;
+      };
+      state.lastWrite = {
+        cluster: body.cluster,
+        person_id: body.person_id ?? null,
+        face_track_id: body.face_track_id ?? null,
+        confirmed: body.confirmed,
       };
       if (writeDelayMs) {
         await new Promise((resolve) => setTimeout(resolve, writeDelayMs));

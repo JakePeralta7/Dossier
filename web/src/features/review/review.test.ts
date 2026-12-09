@@ -11,10 +11,13 @@ import {
   nextSelectedCluster,
   presenceBins,
   subjectCode,
+  suggestionForCluster,
 } from './review';
 import {
   EPISODE_ID,
+  makeClusterSuggestion,
   makeEpisode,
+  makeIdentitySuggestions,
   makeMatch,
   makeSource,
   makeSubject,
@@ -381,5 +384,38 @@ describe('micSourceFor', () => {
   it('ignores non-mic clusters and unknown keys', () => {
     expect(micSourceFor(sources, 'SPEAKER_00')).toBeNull();
     expect(micSourceFor(sources, 'mic:guest')).toBeNull();
+  });
+});
+
+describe('suggestionForCluster', () => {
+  const suggestions = makeIdentitySuggestions({
+    clusters: [
+      makeClusterSuggestion({ cluster: 'SPEAKER_01' }),
+      makeClusterSuggestion({
+        cluster: 'SPEAKER_02',
+        voice_candidates: [],
+        face_suggestions: [],
+      }),
+    ],
+  });
+
+  it('returns the matching cluster suggestion by exact speaker cluster', () => {
+    expect(suggestionForCluster(suggestions, 'SPEAKER_01')?.cluster).toBe(
+      'SPEAKER_01',
+    );
+  });
+
+  it('returns null for an unknown cluster', () => {
+    expect(suggestionForCluster(suggestions, 'SPEAKER_99')).toBeNull();
+  });
+
+  it('does not key face suggestions by their detection cluster', () => {
+    // The nested face suggestion's `cluster` is a face cluster like `FACE_00`,
+    // never a speaker cluster, so it can never satisfy this lookup.
+    expect(suggestionForCluster(suggestions, 'FACE_00')).toBeNull();
+  });
+
+  it('tolerates a missing payload', () => {
+    expect(suggestionForCluster(null, 'SPEAKER_01')).toBeNull();
   });
 });

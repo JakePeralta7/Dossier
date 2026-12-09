@@ -11,6 +11,7 @@ import { serveReviewApi, CLEARED_MATCH } from '../../test/review-api';
 import {
   EPISODE_ID,
   SHOW_ID,
+  makeIdentitySuggestions,
   makePerson,
   makeSubject,
   makeTurn,
@@ -23,6 +24,7 @@ async function renderReviewShell() {
       makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 }),
       makeTurn({ id: 'turn-b', cluster: 'SPEAKER_01', start_s: 20, end_s: 30 }),
     ],
+    suggestions: makeIdentitySuggestions(),
   });
   render(
     <MemoryRouter initialEntries={[`/episodes/${EPISODE_ID}/mapping`]}>
@@ -85,8 +87,13 @@ describe('axe', () => {
         dirty={false}
         people={[makePerson()]}
         showId={SHOW_ID}
+        suggestions={null}
+        suggestionsUnavailable={false}
+        suggestionsDismissed={false}
         onPersonChange={() => {}}
         onPeopleChange={() => {}}
+        onFaceChange={() => {}}
+        onDismiss={() => {}}
         onOpenMerge={() => {}}
       />,
     );

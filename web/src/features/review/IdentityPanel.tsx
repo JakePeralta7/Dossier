@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Combine, UserPlus } from 'lucide-react';
+import { Combine, UserPlus, X } from 'lucide-react';
 import {
   Badge,
   Button,
@@ -11,8 +11,13 @@ import {
   type ComboboxOption,
 } from '@ui';
 import { api } from '../../api/client';
-import type { Person } from '../../api/types';
-import { clearedSubject } from './review';
+import type {
+  FaceSuggestion,
+  IdentityCandidate,
+  IdentitySuggestions,
+  Person,
+} from '../../api/types';
+import { clearedSubject, suggestionForCluster } from './review';
 import type { ReviewDraft, Subject } from './types';
 
 export interface IdentityPanelProps {
@@ -21,13 +26,222 @@ export interface IdentityPanelProps {
   dirty: boolean;
   people: Person[];
   showId: string;
+  /** Advisory suggestions for the episode; `null` while unavailable. */
+  suggestions: IdentitySuggestions | null;
+  /** The suggestions read failed: advisory only, so the panel stays usable. */
+  suggestionsUnavailable: boolean;
+  /** The user dismissed this subject's suggestions for the page session. */
+  suggestionsDismissed: boolean;
   onPersonChange: (personId: string) => void;
   onPeopleChange: (people: Person[]) => void;
+  onFaceChange: (trackId: string) => void;
+  onDismiss: () => void;
   onOpenMerge: () => void;
 }
 
+/** Voice rows shown before the rest are summarized. */
+const VOICE_ROWS = 3;
+/** Face tracks shown before the rest are cut off. */
+const FACE_ROWS = 5;
+
 function metric(value: number): string {
   return Number.isFinite(value) ? value.toFixed(3) : '0.000';
+}
+
+/** Episode time as `mm:ss` (minutes keep counting past an hour). */
+function clock(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '--:--';
+  const total = Math.floor(seconds);
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+}
+
+/** The skip reason most relevant to one cluster: its own, else the first. */
+function skipReason(skipped: string[], cluster: string): string | null {
+  if (skipped.length === 0) return null;
+  // The API quotes cluster names in cluster-specific reasons (`'SPEAKER_01'`),
+  // so match the quoted name: a bare substring could hit a longer cluster name.
+  const quoted = `'${cluster}'`;
+  return skipped.find((reason) => reason.includes(quoted)) ?? skipped[0];
+}
+
+function VoiceCandidateRow({
+  candidate,
+  selected,
+  subjectCode,
+  onUse,
+}: {
+  candidate: IdentityCandidate;
+  selected: boolean;
+  subjectCode: string;
+  onUse: (personId: string) => void;
+}) {
+  return (
+    <li className="flex items-center justify-between gap-2">
+      <div className="min-w-0">
+        <p className="truncate text-sm text-fg">{candidate.person_name}</p>
+        <p className="case-meta">score {metric(candidate.score)}</p>
+      </div>
+      <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+        {candidate.accepted ? <Badge variant="success">Threshold met</Badge> : null}
+        {selected ? <Badge variant="info">Selected</Badge> : null}
+        <Button
+          size="xs"
+          variant="secondary"
+          disabled={selected}
+          aria-label={`Use ${candidate.person_name} for ${subjectCode}`}
+          onClick={() => onUse(candidate.person_id)}
+        >
+          Use
+        </Button>
+      </div>
+    </li>
+  );
+}
+
+function FaceSuggestionRow({
+  suggestion,
+  subjectCode,
+  onUse,
+}: {
+  suggestion: FaceSuggestion;
+  subjectCode: string;
+  onUse: (trackId: string) => void;
+}) {
+  const top = suggestion.candidates[0];
+  const range = `${clock(suggestion.start_s)}–${clock(suggestion.end_s)}`;
+  return (
+    <li className="flex items-center justify-between gap-2">
+      <div className="min-w-0">
+        <p className="text-sm text-fg">{range}</p>
+        <p className="case-meta">
+          quality {metric(suggestion.quality)}
+          {top ? ` · ${top.person_name} ${metric(top.score)}` : ''}
+        </p>
+      </div>
+      <Button
+        size="xs"
+        variant="secondary"
+        className="shrink-0"
+        aria-label={`Use face ${range} for ${subjectCode}`}
+        onClick={() => onUse(suggestion.face_track_id)}
+      >
+        Use face
+      </Button>
+    </li>
+  );
+}
+
+/**
+ * Advisory suggestions for one subject: ranked voice candidates and the face
+ * tracks seen during its turns. Read-only: `Use` fills the draft, and the
+ * stamp action remains the only writer.
+ */
+function SuggestionsBlock({
+  subject,
+  draft,
+  suggestions,
+  unavailable,
+  onPersonChange,
+  onFaceChange,
+  onDismiss,
+}: {
+  subject: Subject;
+  draft: ReviewDraft;
+  suggestions: IdentitySuggestions | null;
+  unavailable: boolean;
+  onPersonChange: (personId: string) => void;
+  onFaceChange: (trackId: string) => void;
+  onDismiss: () => void;
+}) {
+  const clusterSuggestion = suggestionForCluster(suggestions, subject.cluster);
+  const voice = clusterSuggestion?.voice_candidates ?? [];
+  const faces = clusterSuggestion?.face_suggestions ?? [];
+  const reason = suggestions
+    ? skipReason(suggestions.skipped, subject.cluster)
+    : null;
+  const empty = voice.length === 0 && faces.length === 0;
+
+  return (
+    <div
+      role="group"
+      aria-label="Suggestions"
+      className="rounded-sm border border-border bg-bg-muted p-3"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className="case-meta">Suggestions</p>
+          {suggestions ? (
+            <p className="mt-1 text-xs text-fg-muted">
+              Thresholds from {suggestions.threshold_source} · floor{' '}
+              {metric(suggestions.match_floor)} · margin{' '}
+              {metric(suggestions.match_margin)}
+            </p>
+          ) : null}
+          <p className="mt-1 text-xs text-fg-muted">
+            Advisory: never satisfies clearance.
+          </p>
+        </div>
+        <Button
+          variant="ghost"
+          size="xs"
+          className="shrink-0"
+          aria-label={`Dismiss suggestions for ${subject.code}`}
+          onClick={onDismiss}
+        >
+          <X size={14} aria-hidden="true" /> Dismiss
+        </Button>
+      </div>
+
+      {unavailable ? (
+        <p className="mt-2 text-sm text-fg-muted">Suggestions unavailable</p>
+      ) : empty ? (
+        <p className="mt-2 text-sm text-fg-muted">
+          No suggestions
+          {reason ? <span> · {reason}</span> : null}
+        </p>
+      ) : (
+        <>
+          {voice.length > 0 ? (
+            <div className="mt-3 space-y-2">
+              <p className="case-meta">Voice candidates</p>
+              <ul className="space-y-2">
+                {voice.slice(0, VOICE_ROWS).map((candidate) => (
+                  <VoiceCandidateRow
+                    key={candidate.person_id}
+                    candidate={candidate}
+                    selected={draft.personId === candidate.person_id}
+                    subjectCode={subject.code}
+                    onUse={onPersonChange}
+                  />
+                ))}
+              </ul>
+              {voice.length > VOICE_ROWS ? (
+                <p className="text-xs text-fg-muted">
+                  {voice.length - VOICE_ROWS} more candidates
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          {faces.length > 0 ? (
+            <div className="mt-3 space-y-2">
+              <p className="case-meta">Face tracks</p>
+              <ul className="space-y-2">
+                {faces.slice(0, FACE_ROWS).map((suggestion) => (
+                  <FaceSuggestionRow
+                    key={suggestion.face_track_id}
+                    suggestion={suggestion}
+                    subjectCode={subject.code}
+                    onUse={onFaceChange}
+                  />
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
 }
 
 function identityState(
@@ -53,8 +267,13 @@ export function IdentityPanel({
   dirty,
   people,
   showId,
+  suggestions,
+  suggestionsUnavailable,
+  suggestionsDismissed,
   onPersonChange,
   onPeopleChange,
+  onFaceChange,
+  onDismiss,
   onOpenMerge,
 }: IdentityPanelProps) {
   const [createOpen, setCreateOpen] = useState(false);
@@ -123,6 +342,18 @@ export function IdentityPanel({
 
   return (
     <div className="space-y-4">
+      {suggestionsDismissed ? null : (
+        <SuggestionsBlock
+          subject={subject}
+          draft={draft}
+          suggestions={suggestions}
+          unavailable={suggestionsUnavailable}
+          onPersonChange={onPersonChange}
+          onFaceChange={onFaceChange}
+          onDismiss={onDismiss}
+        />
+      )}
+
       <div className="space-y-2">
         <Combobox
           label="Person"

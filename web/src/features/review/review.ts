@@ -1,6 +1,8 @@
 import { api } from '../../api/client';
 import type {
+  ClusterSuggestion,
   FaceTrack,
+  IdentitySuggestions,
   Source,
   SpeakerTurn,
   Voiceprint,
@@ -259,6 +261,20 @@ export function micSourceFor(sources: Source[], cluster: string): Source | null 
   return (
     sources.find((source) => source.kind === 'mic' && source.key === key) ?? null
   );
+}
+
+/**
+ * The advisory suggestion for one subject, by exact speaker cluster.
+ *
+ * A cluster suggestion's own `cluster` is the speaker cluster; the nested
+ * face suggestions carry the face track's detection cluster, so they must
+ * never be used for this lookup.
+ */
+export function suggestionForCluster(
+  suggestions: IdentitySuggestions | null | undefined,
+  cluster: string,
+): ClusterSuggestion | null {
+  return suggestions?.clusters.find((item) => item.cluster === cluster) ?? null;
 }
 
 /** The newest voiceprint by `created_at`, flagged when it is from this episode. */

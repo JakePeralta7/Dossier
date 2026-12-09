@@ -6,7 +6,13 @@ import {
   type BadgeVariant,
 } from '@ui';
 import { formatDuration, speakerLabel } from '../../api/format';
-import type { FaceTrack, Person, Source, Voiceprint } from '../../api/types';
+import type {
+  FaceTrack,
+  IdentitySuggestions,
+  Person,
+  Source,
+  Voiceprint,
+} from '../../api/types';
 import { clearedSubject, micSourceFor } from './review';
 import { FaceEvidence } from './FaceEvidence';
 import { IdentityPanel } from './IdentityPanel';
@@ -27,11 +33,15 @@ export interface SubjectSheetProps {
   voiceprints: Voiceprint[] | undefined;
   voiceOnFile: boolean;
   canEnroll: boolean;
+  suggestions: IdentitySuggestions | null;
+  suggestionsUnavailable: boolean;
+  suggestionsDismissed: boolean;
   saving: boolean;
   stampError: string | null;
   onPersonChange: (personId: string) => void;
   onPeopleChange: (people: Person[]) => void;
   onFaceChange: (trackId: string) => void;
+  onDismissSuggestions: () => void;
   onOpenMerge: () => void;
   onStamp: () => void;
   onWithdraw: () => void;
@@ -81,11 +91,15 @@ export function SubjectSheet({
   voiceprints,
   voiceOnFile,
   canEnroll,
+  suggestions,
+  suggestionsUnavailable,
+  suggestionsDismissed,
   saving,
   stampError,
   onPersonChange,
   onPeopleChange,
   onFaceChange,
+  onDismissSuggestions,
   onOpenMerge,
   onStamp,
   onWithdraw,
@@ -169,8 +183,13 @@ export function SubjectSheet({
                 dirty={dirty}
                 people={people}
                 showId={showId}
+                suggestions={suggestions}
+                suggestionsUnavailable={suggestionsUnavailable}
+                suggestionsDismissed={suggestionsDismissed}
                 onPersonChange={onPersonChange}
                 onPeopleChange={onPeopleChange}
+                onFaceChange={onFaceChange}
+                onDismiss={onDismissSuggestions}
                 onOpenMerge={onOpenMerge}
               />
               <div className="lg:border-l lg:border-border lg:pl-6">

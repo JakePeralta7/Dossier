@@ -1,6 +1,10 @@
 import type {
+  ClusterSuggestion,
   EpisodeDetail,
+  FaceSuggestion,
   FaceTrack,
+  IdentityCandidate,
+  IdentitySuggestions,
   Job,
   MatchOverview,
   Person,
@@ -175,6 +179,60 @@ export function makeSubject(overrides: Partial<Subject> = {}): Subject {
     voiceprint: false,
     micSourceId: null,
     suggested: false,
+    ...overrides,
+  };
+}
+
+export function makeIdentityCandidate(
+  overrides: Partial<IdentityCandidate> = {},
+): IdentityCandidate {
+  return {
+    person_id: PERSON_ID,
+    person_name: 'Moran',
+    score: 0.8,
+    margin: 0.12,
+    accepted: false,
+    evidence: 'voice',
+    ...overrides,
+  };
+}
+
+export function makeFaceSuggestion(
+  overrides: Partial<FaceSuggestion> = {},
+): FaceSuggestion {
+  return {
+    face_track_id: FACE_ID,
+    cluster: 'FACE_00',
+    start_s: 65,
+    end_s: 72,
+    quality: 0.82,
+    candidates: [makeIdentityCandidate({ evidence: 'face' })],
+    ...overrides,
+  };
+}
+
+export function makeClusterSuggestion(
+  overrides: Partial<ClusterSuggestion> = {},
+): ClusterSuggestion {
+  return {
+    cluster: 'SPEAKER_00',
+    voice_quality: 0.75,
+    voice_candidates: [makeIdentityCandidate()],
+    face_suggestions: [makeFaceSuggestion()],
+    ...overrides,
+  };
+}
+
+export function makeIdentitySuggestions(
+  overrides: Partial<IdentitySuggestions> = {},
+): IdentitySuggestions {
+  return {
+    episode_id: EPISODE_ID,
+    match_floor: 0.65,
+    match_margin: 0.1,
+    threshold_source: 'settings',
+    clusters: [makeClusterSuggestion()],
+    skipped: [],
     ...overrides,
   };
 }

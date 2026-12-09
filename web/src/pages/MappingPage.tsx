@@ -16,6 +16,7 @@ import { api } from '../api/client';
 import type {
   EpisodeDetail,
   FaceTrack,
+  IdentitySuggestions,
   MatchOverview,
   Person,
   Voiceprint,
@@ -65,6 +66,16 @@ export function MappingPage() {
   const [people, setPeople] = useState<Person[]>([]);
   const [tracks, setTracks] = useState<FaceTrack[]>([]);
   const [drafts, setDrafts] = useState<Record<string, ReviewDraft>>({});
+  // Advisory identity suggestions; a failed read only marks them unavailable.
+  const [suggestions, setSuggestions] = useState<IdentitySuggestions | null>(
+    null,
+  );
+  const [suggestionsUnavailable, setSuggestionsUnavailable] = useState(false);
+  // Dismissals live for the page session (not localStorage), keyed by cluster
+  // and reset when the episode changes.
+  const [dismissedClusters, setDismissedClusters] = useState<Set<string>>(
+    new Set(),
+  );
   // Voiceprints are fetched lazily by the voice exhibit and cached per person.
   const [voiceprintsByPerson, setVoiceprintsByPerson] = useState<
     Record<string, Voiceprint[] | undefined>
@@ -105,13 +116,20 @@ export function MappingPage() {
     setError(null);
     try {
       const detail = await api.getEpisode(id);
-      const [show, matches, peoplePage, trackPage, turns] = await Promise.all([
-        api.getShow(detail.show_id),
-        api.listMatches(id),
-        api.listPeople(detail.show_id),
-        api.listTracks(id),
-        api.listAllTurns(id),
-      ]);
+      const [show, matches, peoplePage, trackPage, turns, suggestionResult] =
+        await Promise.all([
+          api.getShow(detail.show_id),
+          api.listMatches(id),
+          api.listPeople(detail.show_id),
+          api.listTracks(id),
+          api.listAllTurns(id),
+          // Suggestions are advisory: a failed read must not blank the case
+          // file or block stamping, so it settles into its own state.
+          api.getIdentitySuggestions(id).then(
+            (value) => ({ ok: true as const, value }),
+            () => ({ ok: false as const }),
+          ),
+        ]);
 
       const nextSubjects = buildSubjects({
         episode: detail,
@@ -129,6 +147,13 @@ export function MappingPage() {
       setPeople(peoplePage.items);
       setTracks(trackPage.items);
       setSubjects(nextSubjects);
+      if (suggestionResult.ok) {
+        setSuggestions(suggestionResult.value);
+        setSuggestionsUnavailable(false);
+      } else {
+        setSuggestions(null);
+        setSuggestionsUnavailable(true);
+      }
       setDrafts((currentDrafts) => {
         if (!options.preserveDrafts) return nextDrafts;
         // A stamp/withdraw/merge reload must not silently discard edits the
@@ -160,6 +185,8 @@ export function MappingPage() {
   };
 
   useEffect(() => {
+    // A new episode is a new review session: dismissals never leak across it.
+    setDismissedClusters(new Set());
     void load();
   }, [id]);
 
@@ -496,6 +523,11 @@ export function MappingPage() {
                       voiceprints={selectedVoiceprints}
                       voiceOnFile={voiceOnFile}
                       canEnroll={canEnroll}
+                      suggestions={suggestions}
+                      suggestionsUnavailable={suggestionsUnavailable}
+                      suggestionsDismissed={dismissedClusters.has(
+                        selected.cluster,
+                      )}
                       saving={savingAny}
                       stampError={selectedError}
                       onPersonChange={(personId) =>
@@ -504,6 +536,11 @@ export function MappingPage() {
                       onPeopleChange={setPeople}
                       onFaceChange={(trackId) =>
                         updateDraft(selected.cluster, { faceTrackId: trackId })
+                      }
+                      onDismissSuggestions={() =>
+                        setDismissedClusters(
+                          (current) => new Set(current).add(selected.cluster),
+                        )
                       }
                       onOpenMerge={() => setMergeOpen(true)}
                       onStamp={() => void stamp()}
