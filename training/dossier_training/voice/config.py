@@ -205,6 +205,8 @@ class VoiceTrainConfig:
     windows: int = DEFAULT_WINDOWS
     precision_floor: float = 0.8
     limit_utterances: int = 0
+    speed_perturb: bool = False
+    spec_augment: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -321,6 +323,18 @@ def add_train_voice_arguments(
         metavar="N",
         help="debug cap on prepared utterances (0 means no cap)",
     )
+    group.add_argument(
+        "--voice-speed-perturb",
+        dest="speed_perturb",
+        action="store_true",
+        help="enable speed perturbation (the vendor needs lm=true too; off by default)",
+    )
+    group.add_argument(
+        "--voice-spec-augment",
+        dest="spec_augment",
+        action="store_true",
+        help="apply SpecAugment to the training features (off by default)",
+    )
 
 
 def add_export_voice_arguments(
@@ -401,6 +415,8 @@ def train_config_from_args(args: argparse.Namespace) -> VoiceTrainConfig:
         windows=args.windows,
         precision_floor=args.precision_floor,
         limit_utterances=args.limit_utterances,
+        speed_perturb=args.speed_perturb,
+        spec_augment=args.spec_augment,
     )
 
 
@@ -462,6 +478,7 @@ def build_vendor_config(
         raise VoiceConfigError("windows must be positive")
 
     payload = load_baseline_config()
+    speed_perturb = bool(config.speed_perturb)
     payload.update(
         {
             "data": str(data_csv),
@@ -482,9 +499,23 @@ def build_vendor_config(
             "reverb": None,
             # One process in the train image; the vendor trainer recomputes
             # num_classes from the label encoder when speed perturbation is on.
-            "speed_pertub": bool(payload.get("speed_pertub", True)),
+            "speed_pertub": speed_perturb,
         }
     )
+    # WavReader only applies speed perturbation when BOTH speed_pertub and lm
+    # are true, while train.py triples num_classes on speed_pertub alone. Keep
+    # the two switches equal so the classifier and the data agree.
+    wav_reader = payload.get("wav_reader")
+    if isinstance(wav_reader, dict):
+        reader_args = wav_reader.setdefault("args", {})
+        if isinstance(reader_args, dict):
+            reader_args["lm"] = speed_perturb
+    if config.spec_augment:
+        feature_extractor = payload.get("feature_extractor")
+        if isinstance(feature_extractor, dict):
+            feature_extractor["obj"] = (
+                "dossier_training.voice.augment.SpecAugmentFBank"
+            )
     # Only the embedder is needed for export; dropping the classifier and epoch
     # counter also lets a raw pretrained embedding_model.ckpt initialise the run
     # without a full vendor checkpoint directory.

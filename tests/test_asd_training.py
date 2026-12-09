@@ -134,6 +134,89 @@ def test_split_rejects_unknown_or_all_holdout() -> None:
         split_episodes(["e1"], holdout_fraction=0.0)
 
 
+def test_pad_window_batch_handles_a_short_track_in_a_long_batch() -> None:
+    from dossier_training.asd.dataset import pad_window_batch
+
+    short = (
+        np.zeros((30 * 4, 13), dtype=np.float32),
+        np.zeros((30, 112, 112), dtype=np.float32),
+        np.ones(30, dtype=np.int64),
+    )
+    long = (
+        np.ones((100 * 4, 13), dtype=np.float32),
+        np.ones((100, 112, 112), dtype=np.float32),
+        np.zeros(100, dtype=np.int64),
+    )
+
+    padded = pad_window_batch([short, long])
+
+    assert padded.video.shape == (2, 100, 112, 112)
+    assert padded.audio.shape == (2, 400, 13)
+    assert padded.labels.shape == (2, 100)
+    assert padded.lengths.tolist() == [30, 100]
+    assert padded.video[0, :30].sum() == 0.0
+    assert not padded.video[0, 30:].any()
+    assert not padded.audio[0, 120:].any()
+    assert not padded.labels[0, 30:].any()
+    assert padded.labels[0, :30].all()
+
+    with pytest.raises(AsdDataError, match="empty batch"):
+        pad_window_batch([])
+    with pytest.raises(AsdDataError, match="four MFCC"):
+        pad_window_batch([(np.zeros((10, 13)), np.zeros((5, 4, 4)), np.zeros(5))])
+
+
+def test_epoch_selection_uses_validation_ap_with_deterministic_ties() -> None:
+    from dossier_training.asd.selection import select_best_epoch
+
+    history = [
+        {"epoch": 1, "val_ap": 0.60, "val_loss": 0.50},
+        {"epoch": 2, "val_ap": 0.70, "val_loss": 0.40},
+        {"epoch": 3, "val_ap": 0.65, "val_loss": 0.30},
+    ]
+    # A later epoch with worse validation does not win.
+    assert select_best_epoch(history)["epoch"] == 2
+    # Equal AP: the lower validation loss wins.
+    tied = [
+        {"epoch": 1, "val_ap": 0.70, "val_loss": 0.40},
+        {"epoch": 2, "val_ap": 0.70, "val_loss": 0.35},
+    ]
+    assert select_best_epoch(tied)["epoch"] == 2
+    # Full tie: the earliest epoch wins.
+    same = [
+        {"epoch": 1, "val_ap": 0.70, "val_loss": 0.40},
+        {"epoch": 2, "val_ap": 0.70, "val_loss": 0.40},
+    ]
+    assert select_best_epoch(same)["epoch"] == 1
+
+
+def test_threshold_is_calibrated_on_a_separate_split() -> None:
+    from dossier_training.asd.selection import calibrate_threshold
+    from dossier_training.eval import AsdFrame
+
+    train = [
+        AsdFrame(t=0.0, ref=1, score=0.9),
+        AsdFrame(t=0.1, ref=1, score=0.8),
+        AsdFrame(t=0.2, ref=0, score=0.3),
+        AsdFrame(t=0.3, ref=0, score=0.2),
+    ]
+    threshold = calibrate_threshold(train)
+    assert threshold == pytest.approx(0.8)
+
+    validation = [
+        AsdFrame(t=0.0, ref=1, score=0.85),
+        AsdFrame(t=0.1, ref=0, score=0.75),
+    ]
+    from dossier_training.asd.selection import prf_at
+
+    precision, recall, f1 = prf_at(validation, threshold)
+    assert precision == pytest.approx(1.0)
+    assert recall == pytest.approx(1.0)
+    assert f1 == pytest.approx(1.0)
+    with pytest.raises(Exception, match="without frames"):
+        calibrate_threshold([])
+
+
 def test_windows_cover_the_clip_once_each() -> None:
     clip = FaceClip(
         episode="e",
@@ -238,12 +321,13 @@ def test_train_and_eval_are_both_worker_functions() -> None:
     ]
 
 
-def test_register_artifact_upserts_the_model_row(tmp_path: Path) -> None:
+def test_register_artifact_is_idempotent_and_never_overwrites(tmp_path: Path) -> None:
     import uuid
 
     import psycopg
 
     from dossier_training.asd.export import register_artifact
+    from dossier_training.lineage import LINEAGE_KEYS, RegistrationConflict, file_sha256
 
     artifact = tmp_path / "asd.pt"
     artifact.write_bytes(b"synthetic artifact")
@@ -255,12 +339,16 @@ def test_register_artifact_upserts_the_model_row(tmp_path: Path) -> None:
             name=name,
             version="v1",
             metrics={"val_f1": 0.1, "heldout_episodes": ["e1"]},
+            seed=7,
+            config={"epochs": 2},
         )
         second = register_artifact(
             artifact,
             name=name,
             version="v1",
             metrics={"val_f1": 0.2, "heldout_episodes": ["e1"]},
+            seed=7,
+            config={"epochs": 2},
         )
         model_id = first
         assert first == second
@@ -272,8 +360,19 @@ def test_register_artifact_upserts_the_model_row(tmp_path: Path) -> None:
             kind, path, metrics = cursor.fetchone()
         assert kind == "asd"
         assert path == str(artifact.resolve())
-        assert metrics["val_f1"] == 0.2
+        # The first registration wins; a re-register never rewrites metrics.
+        assert metrics["val_f1"] == 0.1
         assert metrics["artifact"] == "asd.pt"
+        assert metrics["sha256"] == file_sha256(artifact)
+        assert metrics["seed"] == 7
+        assert metrics["config"] == {"epochs": 2}
+        assert metrics["opset"] == 17
+        assert set(LINEAGE_KEYS) <= set(metrics)
+
+        other = tmp_path / "other.pt"
+        other.write_bytes(b"different bytes")
+        with pytest.raises(RegistrationConflict, match="already registered"):
+            register_artifact(other, name=name, version="v1", metrics={"val_f1": 0.3})
     finally:
         if model_id is not None:
             with psycopg.connect(train_worker.database_dsn()) as conn, conn.cursor() as cursor:
@@ -291,6 +390,38 @@ def test_vendored_weights_load_into_the_finetune_model() -> None:
     assert not report.unexpected
 
 
+def test_onnx_export_is_primary_and_matches_eager(tmp_path: Path) -> None:
+    pytest.importorskip("torch")
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+    import numpy as np
+    import onnxruntime
+
+    from dossier_training.asd.export import PARITY_TOLERANCE, export_checkpoint
+    from dossier_training.asd.model import LightAsdModel, save_checkpoint
+
+    checkpoint = save_checkpoint(tmp_path / "best.pt", LightAsdModel(), metrics={})
+    result = export_checkpoint(checkpoint, tmp_path / "models", onnx=True)
+
+    assert result.onnx is not None
+    assert result.artifact == result.onnx
+    assert result.parity_max_abs_diff is not None
+    assert result.parity_max_abs_diff <= PARITY_TOLERANCE
+
+    session = onnxruntime.InferenceSession(
+        str(result.onnx), providers=["CPUExecutionProvider"]
+    )
+    names = [item.name for item in session.get_inputs()]
+    # Dynamic time axes accept a length other than the export example.
+    frames = 9
+    feeds = {
+        names[0]: np.zeros((1, frames * 4, 13), dtype=np.float32),
+        names[1]: np.zeros((1, frames, 1, 112, 112), dtype=np.float32),
+    }
+    scores = session.run(None, feeds)[0]
+    assert scores.shape == (1, frames)
+
+
 def test_torchscript_export_loads_in_the_app_scorer(tmp_path: Path) -> None:
     pytest.importorskip("torch")
     import torch
@@ -300,7 +431,7 @@ def test_torchscript_export_loads_in_the_app_scorer(tmp_path: Path) -> None:
     from dossier_training.asd.model import LightAsdModel, save_checkpoint
 
     checkpoint = save_checkpoint(
-        tmp_path / "best.pt", LightAsdModel(), metrics={"val_f1": 0.5, "val_map": 0.5}
+        tmp_path / "best.pt", LightAsdModel(), metrics={"val_f1": 0.5, "val_ap": 0.5}
     )
     result = export_checkpoint(checkpoint, tmp_path / "models", onnx=False)
 

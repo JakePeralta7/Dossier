@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from ..lineage import artifact_lineage, register_model_row
 from .config import DEFAULT_FILENAME, DEFAULT_MODELS_DIR, DEFAULT_WINDOWS, VoiceExportConfig
 from .train import load_embedding_model
 
@@ -220,34 +221,37 @@ def register_artifact(
     version: str,
     metrics: dict[str, Any] | None = None,
     database_url: str | None = None,
+    config: dict[str, Any] | None = None,
+    seed: int | None = None,
+    dataset_manifest: tuple[Path | str, ...] = (),
 ) -> UUID:
-    """Insert or update the ``model`` row for an exported voice artifact."""
+    """Insert the ``model`` row once and never overwrite its stored metrics.
 
-    import psycopg
-    from psycopg.types.json import Jsonb
+    The row carries the lineage keys documented in
+    :mod:`dossier_training.lineage`. Registering the same
+    ``(kind, name, version)`` with different artifact bytes raises
+    :class:`~dossier_training.lineage.RegistrationConflict`; identical bytes
+    return the existing row untouched.
+    """
 
-    artifact = Path(path).resolve()
-    if not artifact.is_file():
-        raise ExportError(f"cannot register a missing artifact: {artifact}")
-    if not name or not version:
-        raise ExportError("a model row needs a non-empty name and version")
-    payload = dict(metrics or {})
-    payload.setdefault("artifact", artifact.name)
-    with psycopg.connect(database_dsn(database_url)) as conn, conn.cursor() as cursor:
-        cursor.execute(
-            """
-            INSERT INTO model (kind, name, version, path, metrics)
-            VALUES ('voice', %s, %s, %s, %s)
-            ON CONFLICT (kind, name, version)
-            DO UPDATE SET path = EXCLUDED.path, metrics = EXCLUDED.metrics
-            RETURNING id
-            """,
-            (name, version, str(artifact), Jsonb(payload)),
-        )
-        row = cursor.fetchone()
-    if row is None:  # pragma: no cover - RETURNING always yields a row
-        raise ExportError("the model row was not written")
-    return UUID(str(row[0]))
+    lineage = artifact_lineage(
+        Path(path),
+        config=config,
+        seed=seed,
+        dataset_manifest=dataset_manifest,
+    )
+    return register_model_row(
+        path,
+        kind="voice",
+        name=name,
+        version=version,
+        metrics=metrics,
+        lineage=lineage,
+        database_url=database_url,
+        default_database_url=(
+            "postgresql+psycopg://dossier:dossier@localhost:5432/dossier"
+        ),
+    )
 
 
 __all__ = [

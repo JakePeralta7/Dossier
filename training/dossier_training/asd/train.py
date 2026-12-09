@@ -11,9 +11,12 @@ a clear message when either is missing. Tests import this module only behind an
 ``importorskip('torch')`` guard.
 
 Validation is per frame on held-out episodes using
-:func:`dossier_training.eval.asd.compute_asd` (F1 at the best threshold and
-average precision). The checkpoint stores the model state plus the metrics the
-train worker writes to ``model.metrics``.
+:func:`dossier_training.eval.asd.compute_asd` (average precision, ROC AUC and
+per-video AP/AUC). The epoch is selected by validation average precision, with
+validation loss and then the earliest epoch as deterministic tie-breaks; the F1
+decision threshold is calibrated afterwards on the **training** split so it is
+never chosen and reported on the same frames. The checkpoint stores the model
+state plus the metrics the train worker writes to ``model.metrics``.
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ from typing import Any
 
 import numpy as np
 
-from ..eval.asd import AsdFrame, compute_asd
+from ..eval.asd import AsdFrame, compute_asd, per_video_metrics
 from .config import (
     TrainConfig,
     add_train_arguments,
@@ -45,10 +48,17 @@ from .dataset import (
     load_clip,
     load_face_clips,
     load_turns,
+    pad_window_batch,
     split_episodes,
     windows_for_clip,
 )
-from .model import LightAsdModel, load_pretrained, save_checkpoint
+from .model import LightAsdModel, load_checkpoint, load_pretrained, save_checkpoint
+from .selection import (
+    THRESHOLD_TIE_BREAK,
+    calibrate_threshold,
+    prf_at,
+    select_best_epoch,
+)
 
 CACHE_LIMIT = 32
 
@@ -73,6 +83,8 @@ class _Batch:
     audio: Any
     video: Any
     labels: Any
+    lengths: Any
+    keys: tuple[str, ...]
 
 
 def run_training(config: TrainConfig) -> TrainResult:
@@ -136,68 +148,86 @@ def run_training(config: TrainConfig) -> TrainResult:
     )
 
     optimizer = torch.optim.Adam(model.parameters(), lr=config.lr)
-    criterion = torch.nn.BCEWithLogitsLoss()
     run_name = config.run_name or time.strftime("asd-%Y%m%d-%H%M%S")
     run_dir = Path(config.runs_dir) / "asd" / run_name
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    best_metrics: dict[str, Any] = {}
-    best_loss = float("inf")
+    history: list[dict[str, Any]] = []
     best_checkpoint = run_dir / "best.pt"
     last_checkpoint = run_dir / "last.pt"
     for epoch in range(1, config.epochs + 1):
-        loss = _train_epoch(model, train_loader, optimizer, criterion, device)
+        loss = _train_epoch(model, train_loader, optimizer, device)
         if loss is None:
             raise AsdTrainError("every training window failed to decode")
         validation = _evaluate(model, val_loader, device)
-        metrics = {
+        record = {
             "train_loss": round(loss, 6),
-            "val_f1": round(validation["f1"], 6),
-            "val_map": round(validation["map"], 6),
+            "val_ap": round(validation["ap"], 6),
+            "val_auc": (
+                None if validation["auc"] is None else round(validation["auc"], 6)
+            ),
+            "val_loss": round(validation["loss"], 6),
             "val_frames": validation["n_frames"],
             "epoch": epoch,
-            "heldout_episodes": list(val_keys),
-            "heldout_episode": val_keys[0] if len(val_keys) == 1 else None,
-            "train_episodes": list(train_keys),
-            "val_episodes": list(val_keys),
-            "train_windows": len(train_windows),
-            "val_windows": len(val_windows),
-            "device": device,
-            "lr": config.lr,
         }
+        history.append(record)
         print(
             f"epoch {epoch}/{config.epochs} "
-            f"train_loss={metrics['train_loss']:.4f} "
-            f"val_f1={metrics['val_f1']:.4f} val_map={metrics['val_map']:.4f}"
+            f"train_loss={record['train_loss']:.4f} "
+            f"val_ap={record['val_ap']:.4f} val_loss={record['val_loss']:.4f}"
         )
         save_checkpoint(
             last_checkpoint,
             model,
-            metrics=metrics,
-            config=_config_dict(config),
+            metrics=record,
+            config=asd_config_dict(config),
         )
-        if not best_metrics or (metrics["val_f1"], metrics["val_map"]) > (
-            best_metrics["val_f1"],
-            best_metrics["val_map"],
-        ):
-            best_loss = loss
-            best_metrics = dict(metrics)
+        if select_best_epoch(history) is record:
             save_checkpoint(
                 best_checkpoint,
                 model,
-                metrics=best_metrics,
-                config=_config_dict(config),
+                metrics=record,
+                config=asd_config_dict(config),
             )
 
-    assert best_metrics  # config validation guarantees at least one epoch
-    best_metrics["train_loss"] = round(best_loss, 6)
+    best = select_best_epoch(history)
+    # The F1 threshold is calibrated on the training split of the selected
+    # epoch, then only applied to validation: never selected and reported on
+    # the same frames.
+    best_model, _, _ = load_checkpoint(best_checkpoint, device=device)
+    train_frames = _predict_frames(best_model, train_loader, device)
+    threshold = calibrate_threshold(train_frames)
+    final = _evaluate(best_model, val_loader, device, threshold=threshold)
+    metrics: dict[str, Any] = {
+        **best,
+        "val_f1": round(final["f1"], 6),
+        "val_precision": round(final["precision"], 6),
+        "val_recall": round(final["recall"], 6),
+        "val_auc": None if final["auc"] is None else round(final["auc"], 6),
+        "val_per_video": final["per_video"],
+        "threshold": round(threshold, 6),
+        "threshold_source": "train",
+        "threshold_tie_break": THRESHOLD_TIE_BREAK,
+        "selection_metric": "val_ap",
+        "selection_tie_break": "val_loss, then earliest epoch",
+        "best_epoch": best["epoch"],
+        "epochs": history,
+        "heldout_episodes": list(val_keys),
+        "heldout_episode": val_keys[0] if len(val_keys) == 1 else None,
+        "train_episodes": list(train_keys),
+        "val_episodes": list(val_keys),
+        "train_windows": len(train_windows),
+        "val_windows": len(val_windows),
+        "device": device,
+        "lr": config.lr,
+    }
     (run_dir / "metrics.json").write_text(
-        json.dumps(best_metrics, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        json.dumps(metrics, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     return TrainResult(
         run_dir=run_dir,
         checkpoint=best_checkpoint,
-        metrics=best_metrics,
+        metrics=metrics,
         train_episodes=tuple(train_keys),
         val_episodes=tuple(val_keys),
         train_windows=len(train_windows),
@@ -216,11 +246,9 @@ class AsdWindowDataset:
     def __len__(self) -> int:
         return len(self.windows)
 
-    def __getitem__(self, index: int) -> tuple[Any, Any, Any] | None:
-        try:
-            import torch
-        except ImportError as exc:  # pragma: no cover - guarded by run_training
-            raise AsdTrainError("torch is required for the ASD trainer") from exc
+    def __getitem__(
+        self, index: int
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, str] | None:
         window = self.windows[index]
         key = (window.clip.track_id, window.start_frame, window.end_frame)
         if key in self._cache:
@@ -241,59 +269,86 @@ class AsdWindowDataset:
                 self._cache.popitem(last=False)
         if data is None:
             return None
-        video = torch.from_numpy(data.video).unsqueeze(1)  # [T,1,H,W]
-        audio = torch.from_numpy(data.audio)
-        labels = torch.from_numpy(data.labels).float()
-        return audio, video, labels
+        name = (
+            f"{window.clip.episode}/{window.clip.track_id}:"
+            f"{window.start_frame}-{window.end_frame}"
+        )
+        return data.audio, data.video, data.labels, name
 
 
-def _collate(batch: list[tuple[Any, Any, Any] | None]) -> _Batch | None:
+def _collate(
+    batch: list[tuple[np.ndarray, np.ndarray, np.ndarray, str] | None],
+) -> _Batch | None:
     import torch
 
     items = [item for item in batch if item is not None]
     if not items:
         return None
-    audio, video, labels = zip(*items, strict=True)
+    padded = pad_window_batch([(item[0], item[1], item[2]) for item in items])
     return _Batch(
-        audio=torch.stack(list(audio)),
-        video=torch.stack(list(video)),
-        labels=torch.stack(list(labels)),
+        audio=torch.from_numpy(padded.audio),
+        video=torch.from_numpy(padded.video).unsqueeze(2),  # [B,T,1,H,W]
+        labels=torch.from_numpy(padded.labels),
+        lengths=torch.from_numpy(padded.lengths),
+        keys=tuple(item[3] for item in items),
     )
+
+
+def _frame_mask(lengths: Any, frames: int, device: str) -> Any:
+    import torch
+
+    positions = torch.arange(frames, device=device).unsqueeze(0)
+    return (positions < lengths.to(device).unsqueeze(1)).float()
 
 
 def _train_epoch(
     model: LightAsdModel,
     loader: Any,
     optimizer: Any,
-    criterion: Any,
     device: str,
 ) -> float | None:
+    import torch.nn.functional as functional
+
     model.train()
-    total = 0.0
-    batches = 0
+    total_loss = 0.0
+    total_frames = 0
     for batch in loader:
         if batch is None:
             continue
         audio = batch.audio.to(device)
         video = batch.video.to(device)
-        labels = batch.labels.to(device)
+        labels = batch.labels.to(device).float()
+        mask = _frame_mask(batch.lengths, labels.shape[1], device)
         optimizer.zero_grad()
         logits = model.forward_logits(audio, video)
-        loss = criterion(logits, labels)
+        elementwise = functional.binary_cross_entropy_with_logits(
+            logits, labels, reduction="none"
+        )
+        loss = (elementwise * mask).sum() / mask.sum().clamp_min(1)
         loss.backward()
         optimizer.step()
-        total += float(loss.detach().cpu()) * labels.shape[0]
-        batches += labels.shape[0]
-    if batches == 0:
+        total_loss += float(loss.detach().cpu()) * int(mask.sum())
+        total_frames += int(mask.sum())
+    if total_frames == 0:
         return None
-    return total / batches
+    return total_loss / total_frames
 
 
-def _evaluate(model: LightAsdModel, loader: Any, device: str) -> dict[str, Any]:
+def _predict_frames(model: LightAsdModel, loader: Any, device: str) -> list[AsdFrame]:
+    frames, _videos = _collect_frames(model, loader, device)
+    return frames
+
+
+def _collect_frames(
+    model: LightAsdModel, loader: Any, device: str
+) -> tuple[list[AsdFrame], dict[str, list[AsdFrame]]]:
+    """Per-frame scores and their per-window grouping."""
+
     import torch
 
     model.eval()
     frames: list[AsdFrame] = []
+    videos: dict[str, list[AsdFrame]] = {}
     with torch.no_grad():
         for batch in loader:
             if batch is None:
@@ -301,22 +356,88 @@ def _evaluate(model: LightAsdModel, loader: Any, device: str) -> dict[str, Any]:
             audio = batch.audio.to(device)
             video = batch.video.to(device)
             scores = torch.sigmoid(model.forward_logits(audio, video)).cpu().numpy()
-            labels = batch.labels.cpu().numpy()
-            for row_scores, row_labels in zip(scores, labels, strict=True):
-                for index, (score, label) in enumerate(
-                    zip(row_scores, row_labels, strict=True)
-                ):
-                    frames.append(
-                        AsdFrame(t=index / 25.0, ref=int(label), score=float(score))
+            labels = batch.labels.numpy()
+            for row, (name, length) in enumerate(
+                zip(batch.keys, batch.lengths.tolist(), strict=True)
+            ):
+                for index in range(int(length)):
+                    frame = AsdFrame(
+                        t=index / 25.0,
+                        ref=int(labels[row, index]),
+                        score=float(scores[row, index]),
                     )
+                    frames.append(frame)
+                    videos.setdefault(name, []).append(frame)
+    return frames, videos
+
+
+def _evaluate(
+    model: LightAsdModel,
+    loader: Any,
+    device: str,
+    *,
+    threshold: float | None = None,
+) -> dict[str, Any]:
+    import torch
+    import torch.nn.functional as functional
+
+    model.eval()
+    frames: list[AsdFrame] = []
+    videos: dict[str, list[AsdFrame]] = {}
+    total_loss = 0.0
+    total_frames = 0
+    with torch.no_grad():
+        for batch in loader:
+            if batch is None:
+                continue
+            audio = batch.audio.to(device)
+            video = batch.video.to(device)
+            labels = batch.labels.to(device).float()
+            mask = _frame_mask(batch.lengths, labels.shape[1], device)
+            logits = model.forward_logits(audio, video)
+            elementwise = functional.binary_cross_entropy_with_logits(
+                logits, labels, reduction="none"
+            )
+            total_loss += float((elementwise * mask).sum().cpu())
+            total_frames += int(mask.sum())
+            scores = torch.sigmoid(logits).cpu().numpy()
+            label_rows = labels.cpu().numpy()
+            for row, (name, length) in enumerate(
+                zip(batch.keys, batch.lengths.tolist(), strict=True)
+            ):
+                for index in range(int(length)):
+                    frame = AsdFrame(
+                        t=index / 25.0,
+                        ref=int(label_rows[row, index]),
+                        score=float(scores[row, index]),
+                    )
+                    frames.append(frame)
+                    videos.setdefault(name, []).append(frame)
     if not frames:
-        return {"f1": 0.0, "map": 0.0, "n_frames": 0}
+        return {
+            "ap": 0.0,
+            "auc": None,
+            "n_frames": 0,
+            "positives": 0,
+            "loss": 0.0,
+            "per_video": [],
+            "f1": 0.0,
+            "precision": 0.0,
+            "recall": 0.0,
+        }
     result = compute_asd(frames)
-    return {
-        "f1": result.f1,
-        "map": result.mean_average_precision,
+    payload: dict[str, Any] = {
+        "ap": result.average_precision,
+        "auc": result.roc_auc,
         "n_frames": result.n_frames,
+        "positives": result.positives,
+        "loss": total_loss / total_frames if total_frames else 0.0,
+        "per_video": per_video_metrics(videos),
     }
+    if threshold is not None:
+        precision, recall, f1 = prf_at(frames, threshold)
+        payload.update({"f1": f1, "precision": precision, "recall": recall})
+    return payload
 
 
 def _collect_windows(specs: list[EpisodeSpec], config: TrainConfig) -> list[ClipWindow]:
@@ -383,7 +504,7 @@ def _validate_config(config: TrainConfig) -> TrainConfig:
     return config
 
 
-def _config_dict(config: TrainConfig) -> dict[str, Any]:
+def asd_config_dict(config: TrainConfig) -> dict[str, Any]:
     return {
         "datasets_dir": str(config.datasets_dir),
         "holdout_episodes": list(config.holdout_episodes),
@@ -437,6 +558,7 @@ __all__ = [
     "AsdTrainError",
     "AsdWindowDataset",
     "TrainResult",
+    "asd_config_dict",
     "build_parser",
     "main",
     "run_training",

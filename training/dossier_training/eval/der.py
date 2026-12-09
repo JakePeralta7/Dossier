@@ -231,7 +231,12 @@ def _max_assignment(weights: np.ndarray) -> tuple[list[int], list[int]]:
     for column in range(1, size + 1):
         if matched_row[column]:
             column_of_row[matched_row[column] - 1] = column - 1
-    rows = [row for row in range(matrix.shape[0]) if column_of_row[row] >= 0]
+    # Drop assignments into the zero padding: they carry no weight.
+    rows = [
+        row
+        for row in range(matrix.shape[0])
+        if 0 <= column_of_row[row] < matrix.shape[1]
+    ]
     return rows, [column_of_row[row] for row in rows]
 
 

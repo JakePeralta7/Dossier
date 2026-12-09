@@ -1,16 +1,18 @@
 """Export a fine-tuned Light-ASD checkpoint for the Dossier app.
 
-The artifact contract is the app's ``LightAsdScorer._run_torch`` call:
+The artifact contract is the app's ``LightAsdScorer`` call:
 
     module(audio [B,T,13], video [B,T,1,112,112]) -> scores [B,T]
 
 ``LightAsdScorer`` clips the output to ``[0,1]`` and treats a value outside that
 range as a logit, but the export already applies ``sigmoid`` so both paths agree.
 
-TorchScript is the primary artifact. The wrapper is *scripted* first so the time
-axis stays dynamic; if scripting fails the exporter falls back to tracing with a
-fixed example length and records that in :class:`ExportResult`. ONNX is written
-too when the optional ``onnx`` package is installed, with dynamic time axes.
+ONNX is the primary artifact, exported with dynamic batch/time axes. After
+writing it the exporter runs an eager-vs-ONNX parity check on a fixed,
+deterministic input: the sigmoid scores must agree within
+``PARITY_TOLERANCE`` (max absolute difference) and their 0.5 decisions must be
+identical. TorchScript is kept as a legacy fallback (scripted when possible,
+traced otherwise) for environments without ``onnx``/``onnxruntime``.
 
 The module is torch-free at import time: torch/onnx are imported inside the
 functions so ``python -m dossier_training.run --help`` works in the base env.
@@ -27,9 +29,15 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from ..lineage import artifact_lineage, register_model_row
+
 DEFAULT_MODELS_DIR = Path("/data/models")
 DEFAULT_FILENAME = "asd.pt"
 EXAMPLE_FRAMES = 16
+#: Max absolute difference between eager and ONNX sigmoid scores on the fixed
+#: parity input; the 0.5 decisions must also match exactly.
+PARITY_TOLERANCE = 1e-4
+ONNX_OPSET = 17
 
 
 class ExportError(RuntimeError):
@@ -44,10 +52,18 @@ class ExportResult:
     dynamic_time_axis: bool
     metrics: dict[str, Any]
     warnings: tuple[str, ...] = ()
+    config: dict[str, Any] | None = None
+    parity_max_abs_diff: float | None = None
 
     @property
     def artifact(self) -> Path:
-        return self.torchscript
+        """The preferred artifact: ONNX when it was exported, else TorchScript."""
+
+        return self.onnx if self.onnx is not None else self.torchscript
+
+    @property
+    def torchscript_legacy(self) -> bool:
+        return self.onnx is not None
 
 
 def export_checkpoint(
@@ -71,7 +87,7 @@ def export_checkpoint(
     if not filename.endswith((".pt", ".pth", ".torchscript")):
         raise ExportError("the TorchScript filename must end in .pt/.pth/.torchscript")
 
-    model, metrics, _config = load_checkpoint(source, device="cpu")
+    model, metrics, config = load_checkpoint(source, device="cpu")
     module = AsdExportModule(model).eval()
     example_audio = torch.zeros(1, EXAMPLE_FRAMES * 4, 13)
     example_video = torch.zeros(1, EXAMPLE_FRAMES, 1, 112, 112)
@@ -101,8 +117,11 @@ def export_checkpoint(
     _verify_load(torchscript)
 
     onnx_path: Path | None = None
+    parity: float | None = None
     if onnx:
-        onnx_path = _export_onnx(module, example_audio, example_video, target_dir, warnings)
+        onnx_path, parity = _export_onnx(
+            module, example_audio, example_video, target_dir, warnings
+        )
 
     return ExportResult(
         checkpoint=source,
@@ -111,6 +130,8 @@ def export_checkpoint(
         dynamic_time_axis=dynamic,
         metrics=dict(metrics),
         warnings=tuple(warnings),
+        config=dict(config),
+        parity_max_abs_diff=parity,
     )
 
 
@@ -120,12 +141,12 @@ def _export_onnx(
     video: Any,
     target_dir: Path,
     warnings: list[str],
-) -> Path | None:
+) -> tuple[Path | None, float | None]:
     try:
         import onnx  # noqa: F401 - torch.onnx.export imports its checker
     except ImportError:
         warnings.append("onnx is not installed; skipped the ONNX export")
-        return None
+        return None, None
 
     import torch
 
@@ -142,12 +163,66 @@ def _export_onnx(
                 "video": {0: "batch", 1: "time"},
                 "scores": {0: "batch", 1: "time"},
             },
-            opset_version=17,
+            opset_version=ONNX_OPSET,
         )
     except Exception as exc:  # noqa: BLE001 - ONNX export is optional
         warnings.append(f"ONNX export failed ({type(exc).__name__}: {exc})")
+        return None, None
+    return target, _verify_onnx_parity(module, target, warnings)
+
+
+def _verify_onnx_parity(module: Any, target: Path, warnings: list[str]) -> float | None:
+    """Eager vs ONNX scores on a fixed input, within :data:`PARITY_TOLERANCE`."""
+
+    import numpy as np
+    import torch
+
+    torch.manual_seed(0)
+    audio = torch.randn(1, EXAMPLE_FRAMES * 4, 13)
+    video = torch.randn(1, EXAMPLE_FRAMES, 1, 112, 112)
+    with torch.no_grad():
+        expected = module(audio, video).cpu().numpy()
+    actual = _onnx_scores(target, audio, video, warnings)
+    if actual is None:
         return None
-    return target
+    if expected.shape != actual.shape:
+        raise ExportError(
+            f"ONNX parity failed: eager {expected.shape} vs ONNX {actual.shape}"
+        )
+    difference = float(np.abs(expected - actual).max())
+    if difference > PARITY_TOLERANCE:
+        raise ExportError(
+            f"ONNX parity failed: max abs difference {difference:.3g} exceeds "
+            f"the {PARITY_TOLERANCE:g} tolerance"
+        )
+    if not np.array_equal(expected >= 0.5, actual >= 0.5):
+        raise ExportError("ONNX parity failed: the 0.5 decisions disagree")
+    return difference
+
+
+def _onnx_scores(target: Path, audio: Any, video: Any, warnings: list[str]) -> Any:
+    try:
+        import onnxruntime
+    except ImportError:
+        try:
+            from onnx.reference import ReferenceEvaluator
+        except ImportError:
+            warnings.append(
+                "neither onnxruntime nor onnx.reference is installed; skipped "
+                "the ONNX parity check"
+            )
+            return None
+        evaluator = ReferenceEvaluator(str(target))
+        outputs = evaluator.run(
+            None, {"audio": audio.numpy(), "video": video.numpy()}
+        )
+        return outputs[0]
+    session = onnxruntime.InferenceSession(
+        str(target), providers=["CPUExecutionProvider"]
+    )
+    names = [item.name for item in session.get_inputs()]
+    feeds = {names[0]: audio.numpy(), names[1]: video.numpy()}
+    return session.run(None, feeds)[0]
 
 
 def _verify_load(path: Path) -> None:
@@ -186,34 +261,39 @@ def register_artifact(
     version: str,
     metrics: dict[str, Any] | None = None,
     database_url: str | None = None,
+    config: dict[str, Any] | None = None,
+    seed: int | None = None,
+    dataset_manifest: tuple[Path | str, ...] = (),
+    opset: int | None = ONNX_OPSET,
 ) -> UUID:
-    """Insert or update the ``model`` row for an exported ASD artifact."""
+    """Insert the ``model`` row once and never overwrite its stored metrics.
 
-    import psycopg
-    from psycopg.types.json import Jsonb
+    The row carries the lineage keys documented in
+    :mod:`dossier_training.lineage`. Registering the same
+    ``(kind, name, version)`` with different artifact bytes raises
+    :class:`~dossier_training.lineage.RegistrationConflict`; identical bytes
+    return the existing row untouched.
+    """
 
-    artifact = Path(path).resolve()
-    if not artifact.is_file():
-        raise ExportError(f"cannot register a missing artifact: {artifact}")
-    if not name or not version:
-        raise ExportError("a model row needs a non-empty name and version")
-    payload = dict(metrics or {})
-    payload.setdefault("artifact", artifact.name)
-    with psycopg.connect(database_dsn(database_url)) as conn, conn.cursor() as cursor:
-        cursor.execute(
-            """
-            INSERT INTO model (kind, name, version, path, metrics)
-            VALUES ('asd', %s, %s, %s, %s)
-            ON CONFLICT (kind, name, version)
-            DO UPDATE SET path = EXCLUDED.path, metrics = EXCLUDED.metrics
-            RETURNING id
-            """,
-            (name, version, str(artifact), Jsonb(payload)),
-        )
-        row = cursor.fetchone()
-    if row is None:  # pragma: no cover - RETURNING always yields a row
-        raise ExportError("the model row was not written")
-    return UUID(str(row[0]))
+    lineage = artifact_lineage(
+        Path(path),
+        config=config,
+        seed=seed,
+        dataset_manifest=dataset_manifest,
+        opset=opset,
+    )
+    return register_model_row(
+        path,
+        kind="asd",
+        name=name,
+        version=version,
+        metrics=metrics,
+        lineage=lineage,
+        database_url=database_url,
+        default_database_url=(
+            "postgresql+psycopg://dossier:dossier@localhost:5432/dossier"
+        ),
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -7,12 +7,26 @@ cluster in the held-out episode is scored by cosine against those centroids.
 That is leave-one-episode-out identification: no embedding ever votes for the
 centroid that scores it, so a speaker cannot leak through the episode split.
 
+Two-split calibration
+---------------------
+
+When the caller has a second, disjoint set of clusters (the validation
+episodes), it passes them as ``report_samples``. Thresholds are then swept on
+the selection split only, and every reported metric is measured on the report
+split, with report clusters scored against centroids built from the selection
+split. The JSON always names both splits under ``"splits"``; intersecting
+episode sets are a hard error. Without a second split the scores are
+leave-one-episode-out and the JSON says ``{"selection": "loo", "report":
+"oof"}``.
+
 The sweep tries ``match_floor`` 0.30-0.95 and ``match_margin`` 0.00-0.30 in
 0.01 steps. A prediction is accepted only when ``score >= floor`` **and**
 ``margin >= margin``; otherwise it is unknown. The chosen pair maximises F1
 subject to a precision floor (default 0.8), with a deterministic tie-break that
 prefers higher precision, then the stricter floor, then the stricter margin.
-A wrong name is worse than a missed one, which is why precision leads.
+A wrong name is worse than a missed one, which is why precision leads. F1 is
+reported next to EER, minDCF and Cllr: the threshold sweep optimises F1, but a
+matcher is also judged by how well it separates target from non-target trials.
 
 ``thresholds.toml`` follows the Pensieve export contract in plan §11 exactly:
 measured ``[show]`` values plus the configured framing/ASD values. Nothing here
@@ -33,6 +47,13 @@ import numpy as np
 from ..eval.identification import compute_identification
 from ..eval.types import Segment
 from ..eval.util import format_seconds, prf, round_metric
+from .verification import (
+    BOOTSTRAP_MIN_TRIALS,
+    BOOTSTRAP_SAMPLES,
+    BOOTSTRAP_SEED,
+    VerificationMetrics,
+    verification_metrics,
+)
 
 FLOOR_START = 30
 FLOOR_STOP = 95
@@ -106,6 +127,10 @@ class CalibrationResult:
     folds: tuple[FoldMetrics, ...]
     identification: Mapping[str, Any]
     worst_failure: str
+    selection_split: str = "loo"
+    report_split: str = "oof"
+    verification: VerificationMetrics | None = None
+    f1_ci: tuple[float, float] | None = None
 
     @property
     def n_episodes(self) -> int:
@@ -120,6 +145,10 @@ class CalibrationResult:
     def as_dict(self) -> dict[str, Any]:
         return {
             "thresholds": self.thresholds(),
+            "splits": {
+                "selection": self.selection_split,
+                "report": self.report_split,
+            },
             "selection": {
                 "precision_floor": round_metric(self.precision_floor),
                 "precision_floor_met": self.precision_floor_met,
@@ -130,10 +159,18 @@ class CalibrationResult:
                 "precision": round_metric(self.precision),
                 "recall": round_metric(self.recall),
                 "f1": round_metric(self.f1),
+                "f1_ci95": (
+                    None
+                    if self.f1_ci is None
+                    else [round_metric(self.f1_ci[0]), round_metric(self.f1_ci[1])]
+                ),
                 "unknown_rate": round_metric(self.unknown_rate),
                 "unknown": self.unknown,
                 "n": self.n,
             },
+            "verification": (
+                None if self.verification is None else self.verification.as_dict()
+            ),
             "folds": [fold.as_dict() for fold in self.folds],
             "identification": dict(self.identification),
             "worst_failure": self.worst_failure,
@@ -306,15 +343,35 @@ def _best_and_second(
 def calibrate(
     samples: Sequence[ClusterSample],
     *,
+    report_samples: Sequence[ClusterSample] | None = None,
+    selection_split: str = "loo",
+    report_split: str = "oof",
     precision_floor: float = DEFAULT_PRECISION_FLOOR,
 ) -> CalibrationResult:
-    """Sweep the gate and return the selected thresholds and metrics."""
+    """Sweep the gate on the selection split and report on a held-out split.
+
+    ``samples`` is the selection split (in the training pipeline: clusters from
+    the training episodes). ``report_samples`` is an optional disjoint split
+    (the validation episodes); its clusters are scored against centroids from
+    ``samples`` and every metric in the result is measured on them. Without it,
+    both fields are out-of-fold leave-one-episode-out scores and the JSON says
+    so explicitly.
+    """
 
     if not 0.0 <= precision_floor <= 1.0:
         raise CalibrationError("precision_floor must be between 0 and 1")
-    scores = loo_scores(samples)
-    if not scores:
+    selection = loo_scores(samples)
+    if not selection:
         raise CalibrationError("calibration produced no held-out clusters")
+    if report_samples is not None:
+        _require_disjoint_episodes(samples, report_samples)
+        report = _score_against(samples, report_samples)
+        if not report:
+            raise CalibrationError("the report split produced no clusters")
+    else:
+        report = selection
+        selection_split = "loo"
+        report_split = "oof"
 
     floors = [index / 100.0 for index in range(FLOOR_START, FLOOR_STOP + 1, STEP)]
     margins = [index / 100.0 for index in range(MARGIN_START, MARGIN_STOP + 1, STEP)]
@@ -323,7 +380,7 @@ def calibrate(
     best_any: tuple[tuple[float, float, float, float], float, float] | None = None
     for floor in floors:
         for margin in margins:
-            tp, fp, fn, unknown = _counts(scores, floor, margin)
+            tp, fp, fn, unknown = _counts(selection, floor, margin)
             precision, recall, f1 = prf(tp, fp, fn)
             key = (round(f1, 12), round(precision, 12), floor, margin)
             if best_any is None or key > best_any[0]:
@@ -336,13 +393,63 @@ def calibrate(
         assert best_any is not None  # the grid is non-empty
         best = best_any
     floor, margin = best[1], best[2]
+    pool: dict[tuple[str, str], ClusterSample] = {}
+    for sample in [*samples, *(report_samples or ())]:
+        pool.setdefault((sample.episode_id, sample.cluster), sample)
     return _result(
-        scores,
+        report,
         floor=floor,
         margin=margin,
         precision_floor=precision_floor,
         precision_floor_met=met,
+        selection_split=selection_split,
+        report_split=report_split,
+        verification=verification_metrics(list(pool.values())),
     )
+
+
+def _require_disjoint_episodes(
+    selection: Sequence[ClusterSample], report: Sequence[ClusterSample]
+) -> None:
+    shared = sorted(
+        {sample.episode_id for sample in selection}
+        & {sample.episode_id for sample in report}
+    )
+    if shared:
+        raise CalibrationError(
+            "selection and report episodes overlap: " + ", ".join(shared)
+        )
+
+
+def _score_against(
+    centroids_source: Sequence[ClusterSample], items: Sequence[ClusterSample]
+) -> list[SampleScore]:
+    """Score ``items`` against person centroids built only from the other split."""
+
+    vectors: dict[str, list[np.ndarray]] = {}
+    for sample in centroids_source:
+        vectors.setdefault(sample.person_id, []).append(_unit(sample.vector))
+    centroids = {
+        person: _unit(np.mean(items_for_person, axis=0))
+        for person, items_for_person in sorted(vectors.items())
+    }
+    scores: list[SampleScore] = []
+    for sample in sorted(items, key=lambda item: (item.episode_id, item.cluster)):
+        best_person, best_score, second_score = _best_and_second(
+            _unit(sample.vector), centroids
+        )
+        scores.append(
+            SampleScore(
+                episode_id=sample.episode_id,
+                cluster=sample.cluster,
+                person_id=sample.person_id,
+                best_person=best_person,
+                best_score=best_score,
+                second_score=second_score,
+                margin=best_score - second_score,
+            )
+        )
+    return scores
 
 
 def _result(
@@ -352,6 +459,9 @@ def _result(
     margin: float,
     precision_floor: float,
     precision_floor_met: bool,
+    selection_split: str,
+    report_split: str,
+    verification: VerificationMetrics | None,
 ) -> CalibrationResult:
     tp, fp, fn, unknown = _counts(scores, floor, margin)
     precision, recall, f1 = prf(tp, fp, fn)
@@ -390,7 +500,33 @@ def _result(
         folds=tuple(folds),
         identification=identification,
         worst_failure=worst,
+        selection_split=selection_split,
+        report_split=report_split,
+        verification=verification,
+        f1_ci=_bootstrap_f1(scores, floor, margin),
     )
+
+
+def _bootstrap_f1(
+    scores: Sequence[SampleScore],
+    floor: float,
+    margin: float,
+    *,
+    n_boot: int = BOOTSTRAP_SAMPLES,
+    seed: int = BOOTSTRAP_SEED,
+) -> tuple[float, float] | None:
+    """Percentile 95% interval of F1 at the fixed thresholds, or ``None``."""
+
+    if len(scores) < BOOTSTRAP_MIN_TRIALS:
+        return None
+    rng = np.random.default_rng(seed)
+    values: list[float] = []
+    for _ in range(n_boot):
+        pick = rng.integers(0, len(scores), len(scores))
+        tp, fp, fn, _unknown = _counts([scores[int(index)] for index in pick], floor, margin)
+        values.append(prf(tp, fp, fn)[2])
+    low, high = np.percentile(values, [2.5, 97.5])
+    return float(low), float(high)
 
 
 def _counts(

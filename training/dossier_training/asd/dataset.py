@@ -131,6 +131,59 @@ class ClipData:
     labels: np.ndarray
 
 
+@dataclass(frozen=True, slots=True)
+class PaddedWindowBatch:
+    """A batch of variable-length windows padded to the longest one.
+
+    ``lengths[i]`` is the number of real video frames in item ``i``; every
+    array beyond that is zero and must be ignored by the loss and the metrics.
+    """
+
+    audio: np.ndarray
+    video: np.ndarray
+    labels: np.ndarray
+    lengths: np.ndarray
+
+
+def pad_window_batch(
+    items: Sequence[tuple[np.ndarray, np.ndarray, np.ndarray]],
+) -> PaddedWindowBatch:
+    """Pad ``(audio, video, labels)`` windows to the batch maximum.
+
+    A 30-frame track sharing a batch with a 100-frame track is padded to 100
+    frames instead of crashing ``torch.stack``; the returned lengths tell the
+    trainer which frames are real. Audio must carry four MFCC frames per video
+    frame and labels one per video frame.
+    """
+
+    if not items:
+        raise AsdDataError("cannot pad an empty batch")
+    lengths = np.asarray([int(item[1].shape[0]) for item in items], dtype=np.int64)
+    if (lengths <= 0).any():
+        raise AsdDataError("every window in a batch needs at least one frame")
+    video_shape = items[0][1].shape[1:]
+    audio_width = items[0][0].shape[1]
+    for audio, video, labels in items:
+        if video.ndim != 3 or video.shape[1:] != video_shape:
+            raise AsdDataError("windows in a batch must share the crop shape")
+        if audio.ndim != 2 or audio.shape[1] != audio_width:
+            raise AsdDataError("windows in a batch must share the MFCC width")
+        if audio.shape[0] != video.shape[0] * 4:
+            raise AsdDataError("audio must have four MFCC frames per video frame")
+        if labels.shape[0] != video.shape[0]:
+            raise AsdDataError("labels must have one value per video frame")
+    max_frames = int(lengths.max())
+    audio = np.zeros((len(items), max_frames * 4, audio_width), dtype=np.float32)
+    video = np.zeros((len(items), max_frames, *video_shape), dtype=np.float32)
+    labels = np.zeros((len(items), max_frames), dtype=np.int64)
+    for index, (item_audio, item_video, item_labels) in enumerate(items):
+        count = int(lengths[index])
+        audio[index, : count * 4] = item_audio
+        video[index, :count] = item_video
+        labels[index, :count] = item_labels
+    return PaddedWindowBatch(audio=audio, video=video, labels=labels, lengths=lengths)
+
+
 # --------------------------------------------------------------- episode spec
 
 
@@ -590,6 +643,7 @@ __all__ = [
     "ClipWindow",
     "EpisodeSpec",
     "FaceClip",
+    "PaddedWindowBatch",
     "discover_episodes",
     "frame_labels",
     "frame_times",
@@ -599,6 +653,7 @@ __all__ = [
     "load_face_clips",
     "load_people",
     "load_turns",
+    "pad_window_batch",
     "split_episodes",
     "windows_for_clip",
 ]

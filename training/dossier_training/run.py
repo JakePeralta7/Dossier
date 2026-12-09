@@ -168,6 +168,14 @@ def _add_calibrate_arguments(parser: argparse.ArgumentParser) -> None:
         help="JSON list of {episode_id, cluster, person_id, vector} records",
     )
     group.add_argument(
+        "--report-clusters",
+        metavar="PATH",
+        help=(
+            "JSON list for the held-out report split; without it the scores are "
+            "out-of-fold on --clusters"
+        ),
+    )
+    group.add_argument(
         "--calibrate-out",
         dest="calibrate_out",
         metavar="DIR",
@@ -272,10 +280,13 @@ def _run_export_asd(args: argparse.Namespace) -> int:
         print(f"export-asd: {exc}", file=sys.stderr)
         return 1
 
-    print(f"torchscript: {result.torchscript}")
+    print(f"artifact:    {result.artifact}")
+    print(f"torchscript: {result.torchscript} (legacy fallback)")
     if result.onnx is not None:
-        print(f"onnx:        {result.onnx}")
+        print(f"onnx:        {result.onnx} (primary)")
     print(f"dynamic time axis: {str(result.dynamic_time_axis).lower()}")
+    if result.parity_max_abs_diff is not None:
+        print(f"onnx parity: max abs diff {result.parity_max_abs_diff:.3g}")
     for warning in result.warnings:
         print(f"warning: {warning}", file=sys.stderr)
     print(json.dumps(result.metrics, indent=2, sort_keys=True))
@@ -283,10 +294,12 @@ def _run_export_asd(args: argparse.Namespace) -> int:
     if args.register:
         try:
             model_id = register_artifact(
-                result.torchscript,
+                result.artifact,
                 name=args.name or "light-asd-dossier",
                 version=args.version or "v1",
                 metrics=result.metrics,
+                config=result.config or {},
+                opset=17 if result.onnx is not None else None,
                 database_url=args.database_url,
             )
         except Exception as exc:  # noqa: BLE001 - psycopg errors are operator-facing
@@ -373,7 +386,16 @@ def _run_calibrate(args: argparse.Namespace) -> int:
         return 2
     try:
         samples = load_samples(args.clusters)
-        result = calibrate(samples, precision_floor=args.precision_floor)
+        if args.report_clusters:
+            result = calibrate(
+                samples,
+                report_samples=load_samples(args.report_clusters),
+                selection_split="selection",
+                report_split="report",
+                precision_floor=args.precision_floor,
+            )
+        else:
+            result = calibrate(samples, precision_floor=args.precision_floor)
     except CalibrationError as exc:
         print(f"calibrate: {exc}", file=sys.stderr)
         return 2

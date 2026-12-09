@@ -37,6 +37,7 @@ from arq.connections import RedisSettings
 from psycopg.types.json import Jsonb
 
 from .eval import AsdFrame, Segment, build_report, load_asd, load_rttm
+from .lineage import artifact_lineage
 
 logger = logging.getLogger("dossier.train")
 
@@ -388,13 +389,18 @@ def evaluate_and_store(
     episode_id: UUID | None,
     params: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Evaluate on one connection and write ``model.metrics``."""
+    """Evaluate on one connection and merge the report into ``model.metrics``.
+
+    The merge (JSONB ``||``) preserves lineage keys written by a training run;
+    the eval report's own top-level keys are replaced with the new measurement.
+    """
 
     with _connect() as conn:
         metrics = evaluate(conn, model_id, episode_id, params)
         with conn.cursor() as cursor:
             cursor.execute(
-                "UPDATE model SET metrics = %s WHERE id = %s",
+                "UPDATE model SET metrics = COALESCE(metrics, '{}'::jsonb) || %s "
+                "WHERE id = %s",
                 (Jsonb(metrics), model_id),
             )
             if cursor.rowcount == 0:
@@ -420,6 +426,49 @@ def _model_row(conn: psycopg.Connection[Any], model_id: UUID) -> dict[str, Any]:
     if row is None:
         raise WorkerError(f"model {model_id} was not found")
     return row
+
+
+def _store_model_row(
+    model_id: UUID,
+    *,
+    path: str,
+    metrics: dict[str, Any],
+    dim: int | None = None,
+    normalized: bool | None = None,
+) -> None:
+    """Write path/metrics once; never overwrite a different artifact's metrics.
+
+    Re-running the identical artifact (same ``sha256``) is idempotent and keeps
+    the stored metrics. A row that already holds metrics for different bytes is
+    a conflict: the operator must create a new model version.
+    """
+
+    sha = str(metrics.get("sha256") or "")
+    with _connect() as conn, conn.cursor() as cursor:
+        cursor.execute("SELECT metrics FROM model WHERE id = %s FOR UPDATE", (model_id,))
+        row = cursor.fetchone()
+        if row is None:
+            raise WorkerError(f"model {model_id} disappeared during training")
+        existing = dict(row["metrics"] or {})
+        if sha and existing.get("sha256") == sha:
+            return
+        if existing:
+            raise WorkerError(
+                f"model {model_id} already has metrics for artifact sha256 "
+                f"{existing.get('sha256')!r}; create a new model version instead "
+                "of overwriting it"
+            )
+        cursor.execute(
+            """
+            UPDATE model
+               SET path = %s,
+                   dim = COALESCE(%s, dim),
+                   normalized = COALESCE(%s, normalized),
+                   metrics = %s
+             WHERE id = %s
+            """,
+            (path, dim, normalized, Jsonb(metrics), model_id),
+        )
 
 
 def _int(value: Any, label: str, *, positive: bool = True) -> int:
@@ -509,7 +558,7 @@ def train_asd_and_store(
     from .asd.config import VENDOR_WEIGHTS, TrainConfig
     from .asd.dataset import AsdDataError
     from .asd.export import ExportError, export_checkpoint
-    from .asd.train import AsdTrainError, run_training
+    from .asd.train import AsdTrainError, asd_config_dict, run_training
 
     with _connect() as conn:
         row = _model_row(conn, model_id)
@@ -561,21 +610,33 @@ def train_asd_and_store(
     metrics.update(
         {
             "checkpoint": str(result.checkpoint),
-            "artifact": str(exported.torchscript),
+            "artifact": str(exported.artifact),
+            "torchscript": str(exported.torchscript),
             "onnx": None if exported.onnx is None else str(exported.onnx),
             "dynamic_time_axis": exported.dynamic_time_axis,
         }
     )
+    metrics.update(
+        artifact_lineage(
+            exported.artifact,
+            config=asd_config_dict(config),
+            seed=config.seed,
+            dataset_manifest=_dataset_manifest(datasets),
+            opset=17 if exported.onnx is not None else None,
+        )
+    )
     if exported.warnings:
         metrics["warnings"] = list(exported.warnings)
-    with _connect() as conn, conn.cursor() as cursor:
-        cursor.execute(
-            "UPDATE model SET path = %s, metrics = %s WHERE id = %s",
-            (str(exported.torchscript), Jsonb(metrics), model_id),
-        )
-        if cursor.rowcount == 0:
-            raise WorkerError(f"model {model_id} disappeared during training")
+    _store_model_row(model_id, path=str(exported.artifact), metrics=metrics)
     return metrics
+
+
+def _dataset_manifest(root: Path) -> tuple[Path, ...]:
+    """Every episode spec and confirmed-turn file under a dataset root."""
+
+    return tuple(sorted(root.glob("**/episode.toml"))) + tuple(
+        sorted(root.glob("**/labels/turns.rttm"))
+    )
 
 
 # --------------------------------------------------------------- voice training
@@ -636,6 +697,8 @@ def _voice_train_params(params: Mapping[str, Any]) -> dict[str, Any]:
         "limit_utterances": _int(
             params.get("limit_utterances", 0), "limit_utterances", positive=False
         ),
+        "speed_perturb": bool(params.get("speed_perturb", False)),
+        "spec_augment": bool(params.get("spec_augment", False)),
     }
 
 
@@ -693,6 +756,8 @@ def train_voice_and_store(
         windows=clean["windows"],
         precision_floor=clean["precision_floor"],
         limit_utterances=clean["limit_utterances"],
+        speed_perturb=clean["speed_perturb"],
+        spec_augment=clean["spec_augment"],
     )
     try:
         result = run_training(config)
@@ -701,7 +766,11 @@ def train_voice_and_store(
 
     try:
         calibration = calibrate(
-            result.samples, precision_floor=clean["precision_floor"]
+            result.samples,
+            report_samples=result.val_samples,
+            selection_split="train",
+            report_split="val",
+            precision_floor=clean["precision_floor"],
         )
         thresholds, calibration_path = write_outputs(
             models,
@@ -738,19 +807,64 @@ def train_voice_and_store(
             "onnx": str(export.onnx),
             "onnx_metadata": dict(export.metadata),
             "calibration_clusters": calibration.n,
+            "calibration_splits": {
+                "selection": calibration.selection_split,
+                "report": calibration.report_split,
+            },
         }
+    )
+    metrics.update(
+        artifact_lineage(
+            export.onnx,
+            config=_voice_config_dict(config),
+            seed=config.seed,
+            dataset_manifest=(
+                result.dataset.manifest,
+                result.dataset.train_csv,
+                result.dataset.val_csv,
+            ),
+        )
     )
     if export.warnings:
         metrics["warnings"] = list(export.warnings)
-    with _connect() as conn, conn.cursor() as cursor:
-        cursor.execute(
-            "UPDATE model SET path = %s, dim = %s, normalized = true, metrics = %s "
-            "WHERE id = %s",
-            (str(export.onnx), int(clean["embedding_size"]), Jsonb(metrics), model_id),
-        )
-        if cursor.rowcount == 0:
-            raise WorkerError(f"model {model_id} disappeared during training")
+    _store_model_row(
+        model_id,
+        path=str(export.onnx),
+        metrics=metrics,
+        dim=int(clean["embedding_size"]),
+        normalized=True,
+    )
     return metrics
+
+
+def _voice_config_dict(config: Any) -> dict[str, Any]:
+    """The full voice training configuration as JSON-safe lineage."""
+
+    return {
+        "datasets_dir": str(config.datasets_dir),
+        "runs_dir": str(config.runs_dir),
+        "models_dir": str(config.models_dir),
+        "holdout_episodes": list(config.holdout_episodes),
+        "holdout_fraction": config.holdout_fraction,
+        "epochs": config.epochs,
+        "batch_size": config.batch_size,
+        "lr": config.lr,
+        "fbank_dim": config.fbank_dim,
+        "embedding_size": config.embedding_size,
+        "m_channels": config.m_channels,
+        "device": config.device,
+        "weights": None if config.weights is None else str(config.weights),
+        "seed": config.seed,
+        "num_workers": config.num_workers,
+        "wav_len_s": config.wav_len_s,
+        "aug_prob": config.aug_prob,
+        "filename": config.filename,
+        "windows": config.windows,
+        "precision_floor": config.precision_floor,
+        "limit_utterances": config.limit_utterances,
+        "speed_perturb": config.speed_perturb,
+        "spec_augment": config.spec_augment,
+    }
 
 
 # -------------------------------------------------------------------- arq task

@@ -39,6 +39,8 @@ from dossier_training.voice.config import (
     build_vendor_config,
 )
 from dossier_training.voice.dataset import (
+    DatasetResult,
+    UtteranceRow,
     VoiceDataError,
     load_episode,
     load_turns,
@@ -215,6 +217,139 @@ def _samples() -> list[ClusterSample]:
                 )
             )
     return samples
+
+
+def _dataset_result(tmp_path: Path) -> DatasetResult:
+    rows = tuple(
+        UtteranceRow(
+            episode=episode,
+            person_id=person,
+            wav=f"episodes/{episode}/{person}.wav",
+            media=tmp_path / "media.mp4",
+            start_s=0.0,
+            end_s=1.0,
+            index=index,
+        )
+        for index, (episode, person) in enumerate(
+            [("train-ep", "a"), ("train-ep", "b"), ("val-ep", "a"), ("val-ep", "b")],
+            start=1,
+        )
+    )
+    return DatasetResult(
+        root=tmp_path,
+        manifest=tmp_path / "manifest.csv",
+        train_csv=tmp_path / "train.csv",
+        val_csv=tmp_path / "val.csv",
+        spk2utt=tmp_path / "spk2utt",
+        train_episodes=("train-ep",),
+        val_episodes=("val-ep",),
+        rows=rows,
+    )
+
+
+def test_fake_training_selects_the_validation_best_epoch(tmp_path: Path, monkeypatch) -> None:
+    from dossier_training.voice import train as voice_train
+
+    dataset = _dataset_result(tmp_path)
+    for epoch in (1, 2, 3):
+        checkpoint = tmp_path / "models" / f"CKPT-EPOCH-{epoch}-00"
+        checkpoint.mkdir(parents=True)
+        (checkpoint / "embedding_model.ckpt").write_bytes(b"state")
+
+    monkeypatch.setattr(
+        voice_train,
+        "load_embedding_model",
+        lambda *args, **kwargs: int(Path(args[0]).parent.name.split("-")[2]),
+    )
+    # Epoch 1 separates the speakers, epoch 2 mixes them, epoch 3 is worse.
+    val_vectors = {
+        1: {"a": np.array([1.0, 0.0, 0.0]), "b": np.array([0.0, 1.0, 0.0])},
+        2: {"a": np.array([0.6, 0.8, 0.0]), "b": np.array([0.8, 0.6, 0.0])},
+        3: {"a": np.array([0.5, 0.5, 0.0]), "b": np.array([0.5, 0.5, 0.0])},
+    }
+
+    def fake_embed(model, wav, config):
+        person = Path(wav).stem
+        if person in ("a", "b") and "val-ep" in str(wav):
+            return val_vectors[int(model)][person]
+        return {"a": np.array([1.0, 0.0, 0.0]), "b": np.array([0.0, 1.0, 0.0])}[person]
+
+    monkeypatch.setattr(voice_train, "embed_utterance", fake_embed)
+
+    records = voice_train.evaluate_epochs(tmp_path / "models", dataset, VoiceTrainConfig(
+        datasets_dir=tmp_path, runs_dir=tmp_path
+    ))
+    assert [record.epoch for record in records] == [1, 2, 3]
+    assert voice_train.select_epoch(records).epoch == 1
+
+
+def test_select_epoch_breaks_ties_by_earliest_epoch() -> None:
+    from dossier_training.voice.train import EpochMetrics, select_epoch
+
+    records = [
+        EpochMetrics(epoch=1, eer=0.1, min_dcf=0.20, cllr=0.2, n_target=5, n_non_target=9),
+        EpochMetrics(epoch=2, eer=0.2, min_dcf=0.20, cllr=0.3, n_target=5, n_non_target=9),
+        EpochMetrics(epoch=3, eer=0.05, min_dcf=0.30, cllr=0.1, n_target=5, n_non_target=9),
+    ]
+    assert select_epoch(records).epoch == 1
+    assert select_epoch(records, metric="eer").epoch == 3
+    # An epoch with no computable metric never beats one that has one.
+    missing = [
+        EpochMetrics(epoch=1, eer=None, min_dcf=None, cllr=None, n_target=0, n_non_target=0),
+        EpochMetrics(epoch=2, eer=0.9, min_dcf=0.9, cllr=0.9, n_target=1, n_non_target=1),
+    ]
+    assert select_epoch(missing).epoch == 2
+
+
+def test_no_validation_episodes_is_a_hard_failure(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from dossier_training.voice.train import VoiceTrainError, require_validation
+
+    dataset = replace(_dataset_result(tmp_path), val_episodes=())
+    with pytest.raises(VoiceTrainError, match="val.csv"):
+        require_validation(dataset)
+
+
+def test_calibration_splits_are_disjoint_and_named() -> None:
+    selection = [
+        ClusterSample("ep1", "a", "person-a", np.array([1.0, 0.0, 0.0])),
+        ClusterSample("ep1", "b", "person-b", np.array([0.0, 1.0, 0.0])),
+        ClusterSample("ep2", "a", "person-a", np.array([1.0, 0.0, 0.0])),
+        ClusterSample("ep2", "b", "person-b", np.array([0.0, 1.0, 0.0])),
+    ]
+    report = [
+        ClusterSample("ep3", "a", "person-a", np.array([1.0, 0.0, 0.0])),
+        ClusterSample("ep3", "b", "person-b", np.array([0.0, 1.0, 0.0])),
+    ]
+    result = calibrate(
+        selection,
+        report_samples=report,
+        selection_split="train",
+        report_split="val",
+    )
+    payload = json.loads(render_calibration_json(result))
+    assert payload["splits"] == {"selection": "train", "report": "val"}
+    assert [fold["episode_id"] for fold in payload["folds"]] == ["ep3"]
+    assert payload["verification"]["n_target"] >= 1
+    assert payload["verification"]["n_non_target"] >= 1
+
+    overlapping = [*report, ClusterSample("ep2", "c", "person-a", np.ones(3))]
+    with pytest.raises(CalibrationError, match="overlap"):
+        calibrate(selection, report_samples=overlapping)
+
+
+def test_verification_metrics_separate_targets_from_non_targets() -> None:
+    from dossier_training.voice.verification import cllr, equal_error_rate, min_dcf
+
+    target = np.array([0.9, 0.8, 0.7, 0.6])
+    non_target = np.array([0.1, 0.2, 0.3, 0.4])
+    assert equal_error_rate(target, non_target) == pytest.approx(0.0)
+    assert min_dcf(target, non_target) == pytest.approx(0.0)
+    assert cllr(target, non_target) < 0.1
+    assert equal_error_rate(target, np.array([])) is None
+    assert min_dcf(np.array([]), non_target) is None
+    assert cllr(target, np.array([])) is None
 
 
 def test_perfect_embeddings_choose_strict_thresholds() -> None:
@@ -418,6 +553,31 @@ def test_generated_vendor_config_sets_run_fields(tmp_path: Path) -> None:
             exp_dir=tmp_path / "exp",
             num_classes=2,
         )
+
+
+def test_speed_perturb_and_lm_stay_in_step_and_specaugment_is_opt_in(tmp_path: Path) -> None:
+    def payload(**overrides):
+        return build_vendor_config(
+            VoiceTrainConfig(datasets_dir=tmp_path, runs_dir=tmp_path, **overrides),
+            data_csv=tmp_path / "train.csv",
+            exp_dir=tmp_path / "exp",
+            num_classes=2,
+        )
+
+    off = payload()
+    assert off["speed_pertub"] is False
+    assert off["wav_reader"]["args"]["lm"] is False
+    assert off["feature_extractor"]["obj"] == "speakerlab.process.processor.FBank"
+
+    on = payload(speed_perturb=True)
+    assert on["speed_pertub"] is True
+    assert on["wav_reader"]["args"]["lm"] is True
+
+    augmented = payload(spec_augment=True)
+    assert (
+        augmented["feature_extractor"]["obj"]
+        == "dossier_training.voice.augment.SpecAugmentFBank"
+    )
 
 
 def test_fallback_baseline_matches_the_vendored_yaml_when_pyyaml_is_present() -> None:

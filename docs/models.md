@@ -13,7 +13,7 @@ volume in Compose).
 | Face detection (YuNet) | `DOSSIER_FACE_MODEL_PATH` | `face_detection_yunet_2023mar.onnx` | [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) |
 | Diarization segmentation (pyannote 3.0) | `DOSSIER_DIARIZATION_SEGMENTATION_MODEL` | `sherpa-onnx-pyannote-segmentation-3-0/model.onnx` | [sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-segmentation-models) |
 | Diarization/voice embeddings (ERes2Net, 192-d) | `DOSSIER_DIARIZATION_EMBEDDING_MODEL`, `DOSSIER_VOICE_MODEL_PATH` | `3dspeaker_speech_eres2net_sv_zh-cn_16k-common.onnx` | [sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) |
-| Active speaker (Light-ASD) | `DOSSIER_ASD_MODEL_PATH` | `pretrain_ava_cvpr.pt` | M6 export (`training/asd/export.py`); an ONNX export is preferred |
+| Active speaker (Light-ASD) | `DOSSIER_ASD_MODEL_PATH` | `pretrain_ava_cvpr.pt` | M6 export (`training/asd/export.py`); ONNX is the primary artifact, TorchScript the legacy fallback |
 | Face identity (ArcFace, optional) | `DOSSIER_FACE_EMBED_MODEL_PATH` | none | operator-supplied ONNX artifact |
 
 ```bash
@@ -198,6 +198,73 @@ are medians over all members, quality is the maximum detection score clamped
 to `[0, 1]`, and landmarks plus frame size come from the highest-score
 detection (ties by earliest timestamp). Names remain `{source.key}:c{n}`,
 numbered by ascending median `cx`.
+
+## Training rigor: validation, calibration, lineage
+
+**Voice fine-tune.** `val.csv` (the held-out episodes) is evaluated after every
+saved vendor epoch with EER, minDCF and Cllr. The checkpoint with the lowest
+`min_dcf` wins; ties go to the earliest epoch. The chosen epoch and every
+epoch's metrics are written to the run's `metrics.json` under `selection`.
+With no validation episodes/utterances the run fails before training with a
+message naming `val.csv`; it never silently keeps the last epoch. The primary
+metric is minDCF, not F1: F1 depends on a threshold, minDCF measures the
+verification trade-off across all of them.
+
+**Calibration splits.** `embed_dataset` embeds **training** episodes only.
+Validation clusters are embedded separately and passed to `calibrate` as
+`report_samples`: thresholds are selected on the training split and every
+reported metric is measured on validation. `calibration.json` always carries
+`"splits": {"selection": "train", "report": "val"}`; overlapping episode sets
+are an error. The standalone `calibrate` CLI without `--report-clusters`
+reports out-of-fold (leave-one-episode-out) scores and says so
+(`{"selection": "loo", "report": "oof"}`). The JSON also reports EER, minDCF
+and Cllr over target/non-target trials, with bootstrap 95% intervals when each
+class has at least 10 trials, plus an F1 interval. The existing
+precision-floor policy still leads the F1 threshold sweep.
+
+**Voice config.** `lm` and `speed_pertub` now always carry the same value
+(both off by default): the vendor reader only speed-perturbs when both are
+true while the trainer tripled `num_classes` on `speed_pertub` alone.
+SpecAugment is opt-in (`--voice-spec-augment`); it swaps the vendor fbank for
+`dossier_training.voice.augment.SpecAugmentFBank` instead of editing the
+vendored tree. Checkpoints are loaded with `torch.load(..., weights_only=True)`;
+the checkpoint must be a state dict, with config stored separately.
+
+**ASD fine-tune.** Variable-length windows are padded to the batch maximum and
+carried with per-item lengths, masked out of the BCE loss and the frame
+metrics, so a 30-frame track trains in a 100-frame batch. The best epoch is
+chosen by validation average precision (`val_ap`), ties by lower `val_loss`
+then earliest epoch. The F1 decision threshold is calibrated afterwards on the
+**training** frames and only applied to validation. `val_map` is gone;
+`metrics.json` has `val_ap`, `val_f1` at the calibrated threshold,
+`threshold_source: "train"` and per-video AP/AUC. The eval report's ASD object
+has `ap` plus a deprecated `map` alias because `web/src/pages/ModelsPage.tsx`
+still reads `map`; the two are always the same value.
+
+**Diarization scoring.** DER maps hypothesis clusters to reference people with
+the Hungarian algorithm over per-speaker co-active time (plain Python, no
+SciPy), so a cluster split across two references is not forgiven. The 0.25 s
+collar and overlap exclusion are unchanged. Identification keeps micro/macro
+precision/recall/F1, unknown rate, missed/wrong-name durations, adds JER, and
+deliberately applies no collar; DER and identification are reported side by
+side and never summed.
+
+**Registration and lineage.** `model.metrics` (JSONB) is immutable once
+written. Registering an existing `(kind, name, version)` with identical
+artifact bytes returns the existing row; different bytes are rejected
+(`RegistrationConflict` in the training CLI, HTTP 409 `ConflictError` from the
+training-run API for train tasks). The API still allows repeated eval runs on
+an existing identity. Bump the version to register a new artifact. Lineage
+keys stored in `metrics` are always present: `sha256`, `git_commit`
+(`"unknown"` outside a checkout), `dataset_manifest_hash`, `seed`, `config`,
+`opset` (ASD), `created_at`. No migration is needed; everything lives in the
+existing JSONB column.
+
+**ASD export.** ONNX is the primary artifact (opset 17, dynamic batch/time
+axes). The exporter checks eager-vs-ONNX parity on a fixed seeded input:
+max absolute score difference must be at most `1e-4` and the 0.5 decisions
+must agree. TorchScript is still written as a labelled legacy fallback, and
+`ExportResult.artifact` returns ONNX whenever it exists.
 
 ## Licenses
 
