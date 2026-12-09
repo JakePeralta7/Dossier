@@ -1,4 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# Shell entrypoints run inside Linux containers; a CRLF checkout breaks them.
+*.sh text eol=lf
 # Vendored Light-ASD weights are binary; never apply line-ending conversion.
 training/dossier_training/asd/vendor/light_asd/weight/*.pt binary

@@ -192,6 +192,9 @@ app/ui/
 .env.migrate
 *.tsbuildinfo
 docker/rclone/rclone.conf
+# Compose file secrets (the directory keeps a tracked .gitkeep).
+secrets/*
+!secrets/.gitkeep
 rclone-cache/
 .pytest_cache/
 .ruff_cache/

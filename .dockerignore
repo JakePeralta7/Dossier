@@ -7,8 +7,10 @@ __pycache__
 .pytest_cache
 .ruff_cache
 .mypy_cache
-.env
-.env.migrate
+.env*
+# Never send credentials into a build context.
+secrets/
+docker/rclone/rclone.conf
 datasets
 runs
 exports

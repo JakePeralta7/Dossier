@@ -14,6 +14,7 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 # Model file names below ``models_dir``. ``tools/fetch_models.py`` downloads the
 # three public artifacts; the ASD artifact comes from M6's export.
@@ -46,6 +47,10 @@ class Settings(BaseSettings):
     # migration service may point at a DDL-capable role through the separate
     # migration URL (never exposed to the API container).
     database_url: str = "postgresql+psycopg://dossier:dossier@localhost:5432/dossier"
+    # Compose passes the Postgres password as a file secret instead of an
+    # environment value. When set, the password is injected into database_url
+    # at startup so it never appears in the container environment.
+    database_password_file: Path | None = None
     migration_database_url: str | None = None
     test_database_url: str = "postgresql+psycopg://dossier:devpassword@localhost:55432/dossier_test"
     db_echo: bool = False
@@ -155,6 +160,27 @@ class Settings(BaseSettings):
                 "DOSSIER_LOCK_TTL_MS / 1000 (the heartbeat renews the lease "
                 "before it expires)"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _database_password_from_file(self) -> Settings:
+        """Complete the DSN from a file secret (Compose mounts it at startup)."""
+
+        if self.database_password_file is None:
+            return self
+        try:
+            password = self.database_password_file.read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            raise ValueError(
+                f"cannot read DOSSIER_DATABASE_PASSWORD_FILE "
+                f"({self.database_password_file}): {exc}"
+            ) from exc
+        if not password:
+            raise ValueError(
+                f"DOSSIER_DATABASE_PASSWORD_FILE ({self.database_password_file}) is empty"
+            )
+        url = make_url(self.database_url).set(password=password)
+        self.database_url = url.render_as_string(hide_password=False)
         return self
 
     # Matching gates. A wrong name is worse than a missed one.

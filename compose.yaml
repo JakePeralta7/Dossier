@@ -9,6 +9,25 @@ x-gpu: &gpu
             count: all
             capabilities: [gpu]
 
+# App containers get an explicit environment, never `.env` wholesale: `.env`
+# also carries bootstrap and media credentials, and it stays the interpolation
+# source for Compose (and the settings source for host-side runs). Runtime
+# settings that are not listed here fall back to app/config.py defaults.
+x-app-env: &app-env
+  # Password-free DSN; app/config.py injects the password from the file secret
+  # so it never appears in the container environment.
+  DOSSIER_DATABASE_URL: postgresql+psycopg://dossier@postgres:5432/dossier
+  DOSSIER_DATABASE_PASSWORD_FILE: /run/secrets/postgres_password
+  DOSSIER_VALKEY_URL: redis://valkey:6379/0
+  DOSSIER_UPLOAD_DIR: /data/uploads
+
+x-db-secrets: &db-secrets
+  - postgres_password
+
+secrets:
+  postgres_password:
+    file: ${POSTGRES_PASSWORD_FILE:-./secrets/postgres_password}
+
 services:
   postgres:
     image: pgvector/pgvector:0.8.7-pg19
@@ -45,8 +64,10 @@ services:
       - sh
       - -c
       - uv run alembic upgrade head && uv run python -m app.checks --schema-only
+    # Only the DDL credential: .env carries the bootstrap password and must
+    # never reach this service. Alembic and app.checks read
+    # DOSSIER_MIGRATION_DATABASE_URL first.
     env_file:
-      - .env
       - .env.migrate
     depends_on:
       postgres: { condition: service_healthy }
@@ -57,14 +78,14 @@ services:
       context: .
       dockerfile: docker/api.Dockerfile
       target: runtime
-    env_file: .env
+    environment:
+      <<: *app-env
+    secrets: *db-secrets
     depends_on:
       migrate: { condition: service_completed_successfully }
       postgres: { condition: service_healthy }
       valkey: { condition: service_healthy }
     ports: ["${API_BIND_HOST:-127.0.0.1}:8000:8000"]
-    environment:
-      DOSSIER_UPLOAD_DIR: /data/uploads
     volumes:
       # M2 ingests synchronously in the API, and the M3a `ingest_episode` task
       # writes the same volume from the worker.
@@ -84,10 +105,10 @@ services:
       dockerfile: docker/worker.Dockerfile
       target: runtime
     command: ["uv", "run", "arq", "app.queue.settings.WorkerSettings"]
-    env_file: .env
     environment:
+      <<: *app-env
       DOSSIER_QUEUE_NAME: cpu
-      DOSSIER_UPLOAD_DIR: /data/uploads
+    secrets: *db-secrets
     depends_on:
       migrate: { condition: service_completed_successfully }
       api: { condition: service_healthy }
@@ -106,14 +127,14 @@ services:
       dockerfile: docker/worker.Dockerfile
       target: runtime
     command: ["uv", "run", "arq", "app.queue.settings.WorkerSettings"]
-    env_file: .env
     environment:
+      <<: *app-env
       DOSSIER_QUEUE_NAME: "gpu:0"
-      DOSSIER_UPLOAD_DIR: /data/uploads
       # One GPU, one job: a second concurrent job would only fail the device
       # lock. The lock stays as defense in depth for misconfiguration.
       DOSSIER_WORKER_MAX_JOBS: "1"
       NVIDIA_VISIBLE_DEVICES: "0"
+    secrets: *db-secrets
     depends_on:
       migrate: { condition: service_completed_successfully }
       api: { condition: service_healthy }
@@ -134,10 +155,13 @@ services:
       dockerfile: docker/train.Dockerfile
       target: runtime
     command: ["python", "-m", "dossier_training.worker"]
-    env_file: .env
     environment:
+      DOSSIER_DATABASE_URL: postgresql+psycopg://dossier@postgres:5432/dossier
+      DOSSIER_DATABASE_PASSWORD_FILE: /run/secrets/postgres_password
+      DOSSIER_VALKEY_URL: redis://valkey:6379/0
       DOSSIER_QUEUE_NAME: train
       DOSSIER_DATASETS_DIR: /data/datasets
+    secrets: *db-secrets
     depends_on:
       postgres: { condition: service_healthy }
       valkey: { condition: service_healthy }
