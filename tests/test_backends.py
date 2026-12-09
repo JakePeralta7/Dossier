@@ -7,6 +7,8 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
+from uuid import uuid4
 
 import numpy as np
 import pytest
@@ -17,7 +19,7 @@ from app.checks import (
     validate_backends,
 )
 from app.config import settings
-from app.core.protocols import FaceDetection, Frame
+from app.core.protocols import FaceDetection, FaceTrackData, Frame
 from app.core.registry import DuplicateRegistration, UnknownRegistration
 from app.detect.faces import filter_detections
 
@@ -271,6 +273,98 @@ def test_light_asd_mfcc_shape() -> None:
     assert mfcc(np.zeros(0, dtype=np.float32)).shape == (0, 13)
     with pytest.raises(ValueError):
         mfcc(np.zeros(160, dtype=np.float32), sample_rate=8_000)
+
+
+def _asd_track(*, start_s: float = 0.0, end_s: float = 1.0) -> FaceTrackData:
+    return FaceTrackData(
+        source_id=uuid4(),
+        start_s=start_s,
+        end_s=end_s,
+        cx=0.5,
+        cy=0.5,
+        w=0.2,
+        h=0.2,
+    )
+
+
+def test_light_asd_protocol_exposes_frame_scores() -> None:
+    from app.core.protocols import ActiveSpeakerDetector
+    from app.detect.asd import LightAsdScorer
+
+    assert hasattr(ActiveSpeakerDetector, "frame_scores")
+    assert hasattr(LightAsdScorer, "frame_scores")
+
+
+async def test_light_asd_frame_scores_uses_provider_and_track_interval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.detect.asd import LightAsdScorer
+
+    scorer = object.__new__(LightAsdScorer)
+    crops = [np.zeros((112, 112), dtype=np.uint8)]
+    scorer.crop_provider = lambda _track: crops
+    samples = np.arange(48_000, dtype=np.float32)
+
+    async def fake_decode(_path: Path, *, sample_rate: int) -> np.ndarray:
+        assert sample_rate == 16_000
+        return samples
+
+    seen: dict[str, Any] = {}
+
+    def fake_blocking(_self, crops_arg, audio_arg, *, fps=25.0):  # type: ignore[no-untyped-def]
+        seen["crops"] = list(crops_arg)
+        seen["audio"] = audio_arg
+        seen["fps"] = fps
+        return np.asarray([0.25, 0.75], dtype=np.float32)
+
+    monkeypatch.setattr("app.detect.asd.decode_audio_async", fake_decode)
+    monkeypatch.setattr(LightAsdScorer, "frame_scores_blocking", fake_blocking)
+
+    scores = await scorer.frame_scores(
+        _asd_track(start_s=1.0, end_s=2.0), tmp_path / "audio.wav"
+    )
+
+    assert scores == [0.25, 0.75]
+    assert seen["crops"] == crops
+    assert seen["fps"] == 25.0
+    np.testing.assert_array_equal(seen["audio"], samples[16_000:32_000])
+
+
+async def test_light_asd_frame_scores_requires_a_crop_provider(
+    tmp_path: Path,
+) -> None:
+    from app.detect.asd import LightAsdScorer
+
+    scorer = object.__new__(LightAsdScorer)
+    scorer.crop_provider = None
+
+    with pytest.raises(RuntimeError, match="face crops"):
+        await scorer.frame_scores(_asd_track(), tmp_path / "audio.wav")
+
+
+async def test_light_asd_scores_still_aggregates_frames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.detect.asd import LightAsdScorer
+
+    scorer = object.__new__(LightAsdScorer)
+    scorer.crop_provider = lambda _track: [np.zeros((112, 112), dtype=np.uint8)]
+
+    async def fake_decode(_path: Path, *, sample_rate: int) -> np.ndarray:
+        return np.zeros(sample_rate, dtype=np.float32)
+
+    monkeypatch.setattr("app.detect.asd.decode_audio_async", fake_decode)
+    monkeypatch.setattr(
+        LightAsdScorer,
+        "frame_scores_blocking",
+        lambda _self, _crops, _audio, *, fps=25.0: np.asarray(
+            [0.2, 0.4, 0.9], dtype=np.float32
+        ),
+    )
+
+    scores = await scorer.scores([_asd_track()], tmp_path / "audio.wav")
+
+    assert scores == [pytest.approx(0.5)]
 
 
 def test_unknown_backend_fails_full_checks(

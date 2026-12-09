@@ -17,7 +17,7 @@ from app.api.deps import get_uow
 from app.config import settings
 from app.core.exceptions import InvalidOperationError
 from app.core.ids import new_uuid7
-from app.core.protocols import FaceDetection, Frame, SpeakerTurnData
+from app.core.protocols import FaceDetection, FaceTrackData, Frame, SpeakerTurnData
 from app.detect.registry import DIARIZERS, FACE_DETECTORS
 from app.embed.registry import VOICE_EMBEDDERS
 from app.main import app, lifespan
@@ -207,8 +207,10 @@ async def _face_track(
     start_s: float,
     end_s: float,
     quality: float = 0.7,
+    source: Source | None = None,
 ) -> FaceTrack:
-    source = next(item for item in episode.sources if item.kind == "angle")
+    if source is None:
+        source = next(item for item in episode.sources if item.kind == "angle")
     return await uow.repo(FaceTrackRepository).add(
         FaceTrack(
             episode_id=episode.id,
@@ -271,6 +273,29 @@ class FakeDiarizer:
                 overlap=FakeDiarizer.overlap,
             )
         ]
+
+
+class FakeAsdScorer:
+    """Records frame-level calls and returns configured per-track scores."""
+
+    name = "fake-asd"
+
+    def __init__(self, *_args: object, **_kwargs: object) -> None:
+        self.calls: list[tuple[UUID, float, float]] = []
+        self.frames: dict[tuple[UUID, float], list[float]] = {}
+
+    async def scores(
+        self, face_tracks: Sequence[FaceTrackData], _audio: Path
+    ) -> list[float]:
+        return [0.5 for _ in face_tracks]
+
+    async def frame_scores(
+        self, face_track: FaceTrackData, _audio: Path
+    ) -> list[float]:
+        self.calls.append(
+            (face_track.source_id, face_track.start_s, face_track.end_s)
+        )
+        return list(self.frames.get((face_track.source_id, face_track.start_s), []))
 
 
 def _add_backend(registry, key: str, backend: type) -> None:  # type: ignore[no-untyped-def]
@@ -902,6 +927,256 @@ async def test_speaker_turn_overlap_round_trips(
 
     assert stored[overlapping.id].overlap is True
     assert stored[legacy.id].overlap is None
+
+
+async def test_speaker_turn_asd_score_round_trips(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    require_ffmpeg()
+    episode, _datasets = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    repository = uow.repo(SpeakerTurnRepository)
+    scored = await repository.add(
+        SpeakerTurn(
+            episode_id=episode.id,
+            cluster="S0",
+            start_s=0.0,
+            end_s=1.0,
+            origin="model",
+            confidence=1.0,
+            asd_score=0.75,
+        )
+    )
+    unknown = await repository.add(
+        SpeakerTurn(
+            episode_id=episode.id,
+            cluster="S1",
+            start_s=1.0,
+            end_s=2.0,
+            origin="model",
+            confidence=1.0,
+        )
+    )
+
+    stored = {
+        turn.id: turn for turn in await repository.list_for_episode(episode.id)
+    }
+
+    assert stored[scored.id].asd_score == pytest.approx(0.75)
+    assert stored[unknown.id].asd_score is None
+
+
+def _asd_payload(datasets: Path, source: Source) -> dict[str, Any]:
+    episode_root = (datasets / source.path).parent.parent
+    return json.loads(
+        (episode_root / "analysis" / "asd.json").read_text(encoding="utf-8")
+    )
+
+
+async def test_detect_asd_scores_every_angle_and_persists_frame_scores(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=2, mics=2)
+    angles = sorted(
+        (source for source in episode.sources if source.kind == "angle"),
+        key=lambda source: source.key,
+    )
+    first = await _face_track(
+        uow, episode, start_s=0.0, end_s=1.0, source=angles[0]
+    )
+    second = await _face_track(
+        uow, episode, start_s=0.0, end_s=2.0, source=angles[1]
+    )
+    scorer = FakeAsdScorer()
+    scorer.frames = {
+        (angles[0].id, 0.0): [0.1, 0.3],
+        (angles[1].id, 0.0): [0.2, 0.4, 0.6],
+    }
+    monkeypatch.setattr(
+        TrackService, "_make_asd_scorer", lambda _self, _path: scorer
+    )
+
+    entries = await TrackService(uow, datasets_dir=datasets).detect_asd(episode.id)
+
+    assert scorer.calls == [
+        (angles[0].id, 0.0, 1.0),
+        (angles[1].id, 0.0, 2.0),
+    ]
+    assert [entry["track_id"] for entry in entries] == [
+        str(first.id),
+        str(second.id),
+    ]
+    assert [entry["score"] for entry in entries] == pytest.approx([0.2, 0.4])
+    payload = _asd_payload(datasets, angles[0])
+    assert payload["source_id"] == str(angles[0].id)
+    assert payload["fps"] == 25
+    assert payload["tracks"] == [
+        {
+            "source_id": str(angles[0].id),
+            "track_id": str(first.id),
+            "frame_scores": [0.1, 0.3],
+        },
+        {
+            "source_id": str(angles[1].id),
+            "track_id": str(second.id),
+            "frame_scores": [0.2, 0.4, 0.6],
+        },
+    ]
+    assert payload["scores"] == entries
+
+
+async def test_detect_asd_fuses_max_in_turn_frame_into_speaker_turn(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=2, mics=2)
+    angles = sorted(
+        (source for source in episode.sources if source.kind == "angle"),
+        key=lambda source: source.key,
+    )
+    program = next(source for source in angles if source.role == "program")
+    other = next(source for source in angles if source.id != program.id)
+
+    await _face_track(
+        uow, episode, start_s=10.0, end_s=13.0, source=program
+    )
+    await _face_track(
+        uow, episode, start_s=20.0, end_s=21.0, source=program
+    )
+    await _face_track(
+        uow, episode, start_s=10.0, end_s=12.0, source=other
+    )
+    frames = [0.05] * 76
+    frames[0] = 0.1  # t=10.0, the turn start
+    frames[49] = 0.7  # t=11.96
+    frames[50] = 0.8  # t=12.0, the turn end (inclusive)
+    frames[51] = 1.0  # t=12.04, outside
+    scorer = FakeAsdScorer()
+    scorer.frames = {
+        (program.id, 10.0): frames,
+        (program.id, 20.0): [0.99] * 26,
+        (other.id, 10.0): [1.0] * 51,
+    }
+    monkeypatch.setattr(
+        TrackService, "_make_asd_scorer", lambda _self, _path: scorer
+    )
+    repository = uow.repo(SpeakerTurnRepository)
+    inside = await repository.add(
+        SpeakerTurn(
+            episode_id=episode.id,
+            cluster="S0",
+            start_s=10.0,
+            end_s=12.0,
+            origin="model",
+            confidence=1.0,
+        )
+    )
+    # Overlaps a track but sits between two frame timestamps (12.0, 12.04).
+    between_frames = await repository.add(
+        SpeakerTurn(
+            episode_id=episode.id,
+            cluster="S1",
+            start_s=12.005,
+            end_s=12.015,
+            origin="model",
+            confidence=1.0,
+        )
+    )
+    outside = await repository.add(
+        SpeakerTurn(
+            episode_id=episode.id,
+            cluster="S2",
+            start_s=30.0,
+            end_s=31.0,
+            origin="model",
+            confidence=1.0,
+        )
+    )
+
+    await TrackService(uow, datasets_dir=datasets).detect_asd(episode.id)
+
+    # The program track's in-turn max wins; the other angle's 1.0 is ignored.
+    assert inside.asd_score == pytest.approx(0.8)
+    assert between_frames.asd_score is None
+    assert outside.asd_score is None
+
+
+async def test_detect_asd_clamps_and_zeros_empty_frame_scores(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    angle = next(source for source in episode.sources if source.kind == "angle")
+    clamped = await _face_track(
+        uow, episode, start_s=0.0, end_s=1.0, source=angle
+    )
+    empty = await _face_track(
+        uow, episode, start_s=2.0, end_s=3.0, source=angle
+    )
+    turn = await uow.repo(SpeakerTurnRepository).add(
+        SpeakerTurn(
+            episode_id=episode.id,
+            cluster="S0",
+            start_s=0.0,
+            end_s=1.0,
+            origin="model",
+            confidence=1.0,
+        )
+    )
+    warnings: list[str] = []
+    scorer = FakeAsdScorer()
+    scorer.frames = {(angle.id, 0.0): [1.5, -0.2]}
+    monkeypatch.setattr(
+        TrackService, "_make_asd_scorer", lambda _self, _path: scorer
+    )
+    monkeypatch.setattr(
+        "app.services.tracks.logger.warning",
+        lambda message, *args: warnings.append(message % args),
+    )
+
+    entries = await TrackService(uow, datasets_dir=datasets).detect_asd(
+        episode.id
+    )
+
+    assert turn.asd_score == pytest.approx(1.0)
+    # The aggregate keeps the mean of the raw frames; fusion clamps the max.
+    assert entries == [
+        {"track_id": str(clamped.id), "score": pytest.approx(0.65)},
+        {"track_id": str(empty.id), "score": 0.0},
+    ]
+    assert any("no frame scores" in warning for warning in warnings)
+
+
+@pytest.mark.parametrize("angles", [0, 1])
+async def test_detect_asd_empty_payload_shape(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    angles: int,
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=angles, mics=2)
+    angle = next(
+        (source for source in episode.sources if source.kind == "angle"), None
+    )
+
+    await TrackService(uow, datasets_dir=datasets).detect_asd(episode.id)
+
+    root = (datasets / episode.sources[0].path).parent.parent
+    payload = json.loads(
+        (root / "analysis" / "asd.json").read_text(encoding="utf-8")
+    )
+    assert payload["scores"] == []
+    assert payload["tracks"] == []
+    if angle is None:
+        assert "source_id" not in payload
+    else:
+        assert payload["source_id"] == str(angle.id)
 
 
 async def test_embed_voices_writes_normalised_analysis_file(

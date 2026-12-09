@@ -52,6 +52,9 @@ class SpeakerTurn(UUIDPrimaryKeyMixin, Base):
     # True when another cluster spoke over this turn. Nullable because rows
     # written before overlap detection (and human edits) may not know.
     overlap: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # Maximum in-turn ASD frame score on the program angle; NULL when no
+    # overlapping track or no in-turn frame produced a score.
+    asd_score: Mapped[float | None] = mapped_column(REAL, nullable=True)
 
     episode: Mapped[Episode] = relationship(
         back_populates="speaker_turns", lazy="raise_on_sql"

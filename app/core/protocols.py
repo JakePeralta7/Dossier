@@ -98,6 +98,10 @@ class ActiveSpeakerDetector(Protocol):
         self, face_tracks: Sequence[FaceTrackData], audio: Path
     ) -> list[float]: ...
 
+    async def frame_scores(
+        self, face_track: FaceTrackData, audio: Path
+    ) -> list[float]: ...
+
 
 class Embedder(Protocol):
     dimension: int

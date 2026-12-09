@@ -72,6 +72,37 @@ exclusivity rule). The single-source path instead asks the diarizer, passing
 `overlap` (default `false`). `speaker_turn.overlap` is nullable: NULL means the
 producer did not report it (legacy rows or human edits), not "no overlap".
 
+## Active speaker scoring and turn fusion
+
+`TrackService.detect_asd()` scores every `angle` source (sorted by `key`). For
+each face track it calls `ActiveSpeakerDetector.frame_scores(track, audio)`,
+which returns one score per 25 fps crop; frame `i` belongs to
+`track.start_s + i / 25`. `analysis/asd.json` stores:
+
+```json
+{
+  "source_id": "<first angle>",
+  "fps": 25,
+  "tracks": [{"source_id": "...", "track_id": "...", "frame_scores": [0.1, 0.2]}],
+  "scores": [{"track_id": "...", "score": 0.15}]
+}
+```
+
+`source_id` is the first angle for backwards compatibility, and `scores` keeps
+the per-track mean the review/quality code already reads (0.0 with a warning
+when a track has no frames). Empty runs write `{"scores": [], "tracks": []}`
+plus `source_id` when an angle exists.
+
+After writing the file, the same pass sets `speaker_turn.asd_score` in one
+transaction. The program angle is the angle with `role="program"`, else the
+first angle by `key`; another angle's scores are never used. A turn considers
+only program-angle tracks whose interval overlaps it
+(`max(starts) < min(ends)`), and takes the maximum frame score whose timestamp
+falls inside `[turn.start_s, turn.end_s]` (endpoints within `1e-6`). The value
+is clamped to `[0, 1]`, and is NULL when no track overlaps or no frame falls
+inside. `speaker_turn.asd_score` is nullable; the `asd_floor`/`asd_ratio`/
+`asd_hold_s`/`asd_min_run_s` hysteresis settings are not used by this pass.
+
 ## Startup checks
 
 `app.checks.run()` resolves `DOSSIER_FACE_BACKEND`, `DOSSIER_DIARIZER_BACKEND`,

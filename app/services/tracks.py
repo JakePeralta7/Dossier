@@ -97,6 +97,11 @@ AGGLOMERATION_MAX_DISTANCE = 0.20
 VOICE_UTTERANCE_S = 8.0
 VOICE_MAX_UTTERANCES = 12
 FACE_SAMPLE_COUNT = 5
+# ASD frame timeline: Light-ASD scores 25 fps crops, so frame ``i`` of a track
+# sits at ``track.start_s + i / ASD_FPS``. Turn boundaries compare with a
+# small tolerance so an endpoint frame is not dropped by float noise.
+ASD_FPS = 25.0
+ASD_TIME_EPSILON = 1e-6
 # Two turns from different clusters overlap when they share more than this
 # much airtime. Both turns are kept; overlap is a signal, not a dedupe rule.
 OVERLAP_MIN_S = 0.05
@@ -572,54 +577,130 @@ class TrackService(BaseService):
     async def detect_asd(
         self, episode_id: UUID, progress: Progress | None = None
     ) -> list[dict[str, Any]]:
-        """Score face tracks with Light-ASD and write ``analysis/asd.json``."""
+        """Score every angle's face tracks and fuse ASD into speaker turns.
+
+        ``analysis/asd.json`` carries per-frame scores for every angle source
+        (sorted by ``key``) plus the aggregate per-track means the review code
+        already reads. The program angle's frames then set
+        ``speaker_turn.asd_score`` to the maximum in-turn frame score.
+        """
 
         report = progress or _noop_progress
         episode = await self._episode(episode_id)
         sources = await self._sources(episode.id)
         tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(episode.id)
         root = require_workspace(self._datasets_dir, episode, sources)
-        if not tracks:
-            await _write_json(root, "asd.json", {"scores": []})
-            await report(1.0, "no face tracks to score")
+        angles = sorted(
+            (source for source in sources if source.kind == "angle"),
+            key=lambda source: source.key,
+        )
+        if not angles:
+            await _write_json(root, "asd.json", {"scores": [], "tracks": []})
+            await self._fuse_asd(episode.id, program=None, tracks=[], frames={})
+            await report(1.0, "no angle sources to score")
             return []
 
-        angle_ids = {source.id for source in sources if source.kind == "angle"}
-        scored = next((track for track in tracks if track.source_id in angle_ids), None)
-        if scored is None:
-            await _write_json(root, "asd.json", {"scores": []})
-            return []
-        source = next(source for source in sources if source.id == scored.source_id)
-        path = source_file(self._datasets_dir, source)
-        scored_tracks = [track for track in tracks if track.source_id == source.id]
-        track_data = [
-            FaceTrackData(
-                source_id=track.source_id,
-                start_s=track.start_s,
-                end_s=track.end_s,
-                cx=track.cx,
-                cy=track.cy,
-                w=track.w,
-                h=track.h,
-                quality=track.quality,
+        by_source: dict[UUID, list[FaceTrack]] = defaultdict(list)
+        for track in tracks:
+            by_source[track.source_id].append(track)
+
+        entries: list[dict[str, Any]] = []
+        frame_entries: list[dict[str, Any]] = []
+        frames_by_track: dict[UUID, list[float]] = {}
+        for index, source in enumerate(angles):
+            source_tracks = by_source.get(source.id, [])
+            if not source_tracks:
+                continue
+            path = source_file(self._datasets_dir, source)
+            scorer = self._make_asd_scorer(path)
+            for track in source_tracks:
+                data = FaceTrackData(
+                    source_id=track.source_id,
+                    start_s=track.start_s,
+                    end_s=track.end_s,
+                    cx=track.cx,
+                    cy=track.cy,
+                    w=track.w,
+                    h=track.h,
+                    quality=track.quality,
+                )
+                frame_scores = [
+                    float(score) for score in await scorer.frame_scores(data, path)
+                ]
+                frames_by_track[track.id] = frame_scores
+                frame_entries.append(
+                    {
+                        "source_id": str(track.source_id),
+                        "track_id": str(track.id),
+                        "frame_scores": frame_scores,
+                    }
+                )
+                if frame_scores:
+                    entries.append(
+                        {
+                            "track_id": str(track.id),
+                            "score": float(np.mean(frame_scores)),
+                        }
+                    )
+                else:
+                    logger.warning(
+                        "active speaker backend returned no frame scores for "
+                        "track %s",
+                        track.id,
+                    )
+                    entries.append({"track_id": str(track.id), "score": 0.0})
+            await report(
+                0.1 + 0.8 * (index + 1) / len(angles),
+                f"scored {source.key}",
             )
-            for track in scored_tracks
-        ]
-        await report(0.1, "scoring active speakers")
-        scorer = self._make_asd_scorer(path)
-        scores = await scorer.scores(track_data, path)
-        entries: list[dict[str, Any]] = [
-            {"track_id": str(track.id), "score": float(score)}
-            for track, score in zip(scored_tracks, scores, strict=True)
-        ]
-        payload: dict[str, Any] = {
-            "source_id": str(source.id),
-            "fps": 25,
-            "scores": entries,
-        }
+
+        payload: dict[str, Any]
+        if frame_entries:
+            payload = {
+                "source_id": str(angles[0].id),
+                "fps": 25,
+                "tracks": frame_entries,
+                "scores": entries,
+            }
+        else:
+            payload = {
+                "source_id": str(angles[0].id),
+                "scores": [],
+                "tracks": [],
+            }
         await _write_json(root, "asd.json", payload)
-        await report(0.95, f"scored {len(scores)} tracks")
+        program = next(
+            (source for source in angles if source.role == "program"), angles[0]
+        )
+        await self._fuse_asd(
+            episode.id,
+            program=program,
+            tracks=[track for track in tracks if track.source_id == program.id],
+            frames=frames_by_track,
+        )
+        await report(0.95 if frame_entries else 1.0, f"scored {len(entries)} tracks")
         return entries
+
+    async def _fuse_asd(
+        self,
+        episode_id: UUID,
+        *,
+        program: Source | None,
+        tracks: Sequence[FaceTrack],
+        frames: dict[UUID, list[float]],
+    ) -> None:
+        """Write ``speaker_turn.asd_score`` in one transaction.
+
+        Only the program angle's tracks and frame scores are considered; a
+        turn with no overlapping track (or no frame inside it) gets ``None``.
+        """
+
+        turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(
+            episode_id
+        )
+        async with self._uow.transaction():
+            for turn in turns:
+                turn.asd_score = _turn_asd_score(turn, program, tracks, frames)
 
     # ------------------------------------------------------------------ optional face identity
 
@@ -929,6 +1010,48 @@ def _mark_overlaps(turns: Sequence[SpeakerTurnData]) -> list[SpeakerTurnData]:
         replace(turn, overlap=True) if flag else turn
         for turn, flag in zip(turns, flags, strict=True)
     ]
+
+
+def _turn_asd_score(
+    turn: SpeakerTurn,
+    program: Source | None,
+    tracks: Sequence[FaceTrack],
+    frames: dict[UUID, list[float]],
+) -> float | None:
+    """Max in-turn frame score over the program angle's overlapping tracks.
+
+    Frame ``i`` of a track sits at ``track.start_s + i / ASD_FPS``. A track
+    contributes only when its interval positively overlaps the turn
+    (``max(starts) < min(ends)``), and a frame only when its timestamp is
+    inside ``[turn.start_s, turn.end_s]`` up to ``ASD_TIME_EPSILON``. Scores
+    are clamped to ``[0, 1]``; with no candidate the result is ``None``.
+    """
+
+    if program is None:
+        return None
+    turn_start = float(cast(Any, turn.start_s))
+    turn_end = float(cast(Any, turn.end_s))
+    best: float | None = None
+    for track in tracks:
+        if track.source_id != program.id:
+            continue
+        if max(turn_start, track.start_s) >= min(turn_end, track.end_s):
+            continue
+        frame_scores = frames.get(track.id)
+        if not frame_scores:
+            continue
+        for index, score in enumerate(frame_scores):
+            timestamp_s = track.start_s + index / ASD_FPS
+            if not (
+                turn_start - ASD_TIME_EPSILON
+                <= timestamp_s
+                <= turn_end + ASD_TIME_EPSILON
+            ):
+                continue
+            value = min(1.0, max(0.0, float(score)))
+            if best is None or value > best:
+                best = value
+    return best
 
 
 def _normalise_detections(

@@ -242,6 +242,30 @@ class LightAsdScorer:
             self.scores_blocking, tracks, samples, track_crops, fps
         )
 
+    async def frame_scores(
+        self, face_track: FaceTrackData, audio: Path
+    ) -> list[float]:
+        """Per-frame scores for one track at the native 25 fps.
+
+        Frame ``i`` belongs to ``face_track.start_s + i / VIDEO_FPS``; the
+        track service fuses these into speaker turns. Crops come from the
+        constructor's ``crop_provider`` because the protocol carries only the
+        track metadata and the audio path.
+        """
+
+        if self.crop_provider is None:
+            raise RuntimeError(
+                "Light-ASD needs per-track face crops; pass crops=... or build "
+                "the scorer with crop_provider=..."
+            )
+        crops = self.crop_provider(face_track)
+        samples = await decode_audio_async(audio, sample_rate=DEFAULT_SAMPLE_RATE)
+        segment = _slice_audio(samples, face_track.start_s, face_track.end_s)
+        scores = await anyio.to_thread.run_sync(
+            self.frame_scores_blocking, crops, segment
+        )
+        return [float(score) for score in scores]
+
     def scores_blocking(
         self,
         face_tracks: Sequence[FaceTrackData],
