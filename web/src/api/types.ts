@@ -84,12 +84,13 @@ export interface JobsMessage {
 }
 
 // Type-level guard: the declared shape must stay identical to the server
-// payload. Widening it (or re-adding a heartbeat) fails the web typecheck.
-type Assert<T extends true> = T;
-export type JobsMessageMatchesServer = Assert<
-  JobsMessage extends { type: 'jobs'; items: Job[] }
-    ? { type: 'jobs'; items: Job[] } extends JobsMessage
-      ? true
-      : false
-    : false
+// payload. Exact (not merely bidirectional assignability) so an added optional
+// key (for example a re-introduced `heartbeat?`) or a widened `type`/`items`
+// fails the web typecheck.
+type Exact<A, B> = (<G>() => G extends A ? 1 : 2) extends <G>() => G extends B ? 1 : 2
+  ? true
+  : false;
+type Expect<T extends true> = T;
+export type JobsMessageMatchesServer = Expect<
+  Exact<JobsMessage, { type: 'jobs'; items: Job[] }>
 >;
