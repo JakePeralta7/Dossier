@@ -368,6 +368,64 @@ async def test_light_asd_scores_still_aggregates_frames(
     assert scores == [pytest.approx(0.5)]
 
 
+async def test_light_asd_frame_scores_reuses_crops_and_samples(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.detect.asd import LightAsdScorer
+
+    scorer = object.__new__(LightAsdScorer)
+    scorer.crop_provider = None
+    samples = np.arange(48_000, dtype=np.float32)
+    crops = [np.zeros((112, 112), dtype=np.uint8)]
+    seen: dict[str, Any] = {}
+
+    async def no_decode(_path: Path, *, sample_rate: int) -> np.ndarray:
+        raise AssertionError("precomputed samples must not be decoded again")
+
+    def fake_blocking(_self, crops_arg, audio_arg, *, fps=25.0):  # type: ignore[no-untyped-def]
+        seen["crops"] = list(crops_arg)
+        seen["audio"] = audio_arg
+        return np.asarray([0.5], dtype=np.float32)
+
+    monkeypatch.setattr("app.detect.asd.decode_audio_async", no_decode)
+    monkeypatch.setattr(LightAsdScorer, "frame_scores_blocking", fake_blocking)
+
+    scores = await scorer.frame_scores(
+        _asd_track(start_s=1.0, end_s=2.0),
+        tmp_path / "audio.wav",
+        crops=crops,
+        samples=samples,
+    )
+
+    assert scores == [0.5]
+    assert seen["crops"] == crops
+    np.testing.assert_array_equal(seen["audio"], samples[16_000:32_000])
+
+
+async def test_light_asd_scores_reuses_decoded_samples(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.detect.asd import LightAsdScorer
+
+    scorer = object.__new__(LightAsdScorer)
+    scorer.crop_provider = lambda _track: [np.zeros((112, 112), dtype=np.uint8)]
+    samples = np.zeros(16_000, dtype=np.float32)
+
+    async def no_decode(_path: Path, *, sample_rate: int) -> np.ndarray:
+        raise AssertionError("precomputed samples must not be decoded again")
+
+    monkeypatch.setattr("app.detect.asd.decode_audio_async", no_decode)
+    monkeypatch.setattr(
+        LightAsdScorer,
+        "scores_blocking",
+        lambda _self, _tracks, _samples, _crops, fps=25.0: [0.25],
+    )
+
+    assert await scorer.scores(
+        [_asd_track()], tmp_path / "audio.wav", samples=samples
+    ) == [0.25]
+
+
 def test_unknown_backend_fails_full_checks(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -614,6 +672,114 @@ def test_fetch_models_pins_the_sface_artifact() -> None:
     assert artifact.sha256 == (
         "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
     )
+
+
+def _asd_artifact():
+    from tools.fetch_models import ARTIFACTS
+
+    matches = [
+        artifact
+        for artifact in ARTIFACTS
+        if artifact.relative_path.name == "asd.onnx"
+    ]
+    assert len(matches) == 1
+    return matches[0]
+
+
+def test_fetch_models_pins_the_asd_artifact_as_local() -> None:
+    artifact = _asd_artifact()
+
+    assert artifact.url is None
+    assert artifact.size_bytes == 283_290
+    assert artifact.sha256 == (
+        "14b9882c0f0970ce69eec8610c2d01015284735883271d988b247e69e7f3d4d5"
+    )
+    assert artifact.manual_hint is not None
+    assert "export-asd" in artifact.manual_hint
+
+
+def test_asd_artifact_verifier_accepts_the_real_file() -> None:
+    from tools.fetch_models import _verify
+
+    path = ROOT / "models" / "asd.onnx"
+    if not path.is_file():
+        pytest.skip("the local asd.onnx export is not present")
+
+    _verify(_asd_artifact(), path)
+
+
+def test_asd_artifact_verifier_rejects_a_byte_flip(tmp_path: Path) -> None:
+    from tools.fetch_models import _verify
+
+    real = ROOT / "models" / "asd.onnx"
+    if not real.is_file():
+        pytest.skip("the local asd.onnx export is not present")
+    data = bytearray(real.read_bytes())
+    data[len(data) // 2] ^= 0xFF
+    flipped = tmp_path / "asd.onnx"
+    flipped.write_bytes(bytes(data))
+
+    with pytest.raises(RuntimeError, match="sha256"):
+        _verify(_asd_artifact(), flipped)
+
+
+def test_check_reports_the_missing_asd_artifact_with_the_export_command(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tools.fetch_models import main, missing_artifacts
+
+    assert any(
+        artifact.relative_path.name == "asd.onnx"
+        for artifact in missing_artifacts(tmp_path)
+    )
+
+    assert main(["--check", "--models-dir", str(tmp_path)]) == 1
+
+    captured = capsys.readouterr()
+    assert "asd.onnx" in captured.err
+    assert "export-asd" in captured.err
+
+
+def test_check_verifies_a_present_asd_artifact(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tools.fetch_models import main
+
+    real = ROOT / "models" / "asd.onnx"
+    if not real.is_file():
+        pytest.skip("the local asd.onnx export is not present")
+    (tmp_path / "asd.onnx").write_bytes(real.read_bytes())
+
+    # Other artifacts are still missing, but the present ASD file is verified
+    # and is not reported with the export hint again.
+    assert main(["--check", "--models-dir", str(tmp_path)]) == 1
+
+    captured = capsys.readouterr()
+    assert "export-asd" not in captured.err
+    assert "asd.onnx" not in captured.err
+
+
+def test_fetch_models_skips_the_manual_artifact(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import tools.fetch_models as fetch_models
+
+    fetched: list[str] = []
+
+    def fake_fetch(artifact, models_dir, *, force=False, timeout_s=0.0):
+        fetched.append(artifact.name)
+        return "present"
+
+    monkeypatch.setattr(fetch_models, "fetch", fake_fetch)
+
+    assert fetch_models.main(["--models-dir", str(tmp_path)]) == 0
+
+    assert "Light-ASD active speaker" not in fetched
+    captured = capsys.readouterr()
+    assert "asd.onnx" in captured.out
+    assert "never downloaded" in captured.out
 
 
 @pytest.mark.parametrize(

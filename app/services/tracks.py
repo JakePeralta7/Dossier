@@ -45,7 +45,9 @@ from app.detect.faces import filter_detections
 from app.detect.registry import ASD_BACKENDS, DIARIZERS, FACE_DETECTORS
 from app.embed.registry import FACE_EMBEDDERS, VOICE_EMBEDDERS
 from app.media.audio import (
+    DEFAULT_SAMPLE_RATE,
     decode_audio,
+    decode_audio_async,
     extract_audio_stream,
     extract_audio_streams,
 )
@@ -58,6 +60,7 @@ from app.media.crops import (
     make_track_crop_provider,
 )
 from app.media.frames import sample_frames_async
+from app.media.probe import probe_async
 from app.media.thumbnails import ThumbnailError, write_thumbnail_async
 from app.media.vad import speech_intervals
 from app.models.episode import Episode
@@ -258,18 +261,23 @@ class TrackService(BaseService):
         self,
         episode_id: UUID,
         *,
-        include_asd: bool = False,
+        include_asd: bool | None = None,
         progress: Progress | None = None,
     ) -> dict[str, Any]:
         """Run the review-ready pipeline: faces, face identity, turns, voices, ASD.
 
-        Face identity is best-effort: when a backend is configured and its
-        artifact exists it runs right after detection, and any failure is
-        recorded in ``face_embed_error`` instead of aborting the rest of the
-        analysis. Explicit :meth:`embed_faces` calls stay fail-fast.
+        Face identity and active-speaker scoring are best-effort: when a
+        backend is configured and its artifact exists it runs, and any failure
+        is recorded in ``face_embed_error``/``asd_error`` instead of aborting
+        the rest of the analysis. A failed ASD pass also clears the turns'
+        stored scores so an old result is never shown as current. Explicit
+        :meth:`embed_faces` and :meth:`detect_asd` calls stay fail-fast.
+
+        ``include_asd`` resolves to ``settings.include_asd`` when omitted.
         """
 
         report = progress or _noop_progress
+        asd_enabled = settings.include_asd if include_asd is None else include_asd
         episode = await self._episode(episode_id)
         episode_key = episode.id
         sources = await self._sources(episode_key)
@@ -305,11 +313,28 @@ class TrackService(BaseService):
         voices = await self.embed_voices(
             episode_key, progress=_segment(report, 0.62, 0.95)
         )
-        scored: list[dict[str, Any]] = []
-        if include_asd and has_angles and turns:
-            scored = await self.detect_asd(
-                episode_key, progress=_segment(report, 0.95, 0.99)
-            )
+        asd_count = 0
+        asd_error: str | None = None
+        if asd_enabled and has_angles and turns:
+            try:
+                scored = await self.detect_asd(
+                    episode_key, progress=_segment(report, 0.95, 0.99)
+                )
+            except Exception as exc:  # noqa: BLE001 - analysis continues without ASD
+                asd_error = f"{type(exc).__name__}: {exc}"
+                logger.warning(
+                    "active-speaker scoring failed; continuing without ASD: %s",
+                    asd_error,
+                )
+                await self._record_asd_failure(
+                    episode_key,
+                    episode=episode,
+                    sources=sources,
+                    error_type=type(exc).__name__,
+                    message=str(exc),
+                )
+            else:
+                asd_count = len(scored)
         return {
             "episode_id": str(episode_key),
             "track_count": len(tracks),
@@ -317,8 +342,66 @@ class TrackService(BaseService):
             "face_embed_error": face_embed_error,
             "turn_count": len(turns),
             "voice_count": len(voices),
-            "asd_count": len(scored),
+            "asd_count": asd_count,
+            "asd_error": asd_error,
         }
+
+    async def _record_asd_failure(
+        self,
+        episode_id: UUID,
+        *,
+        episode: Episode,
+        sources: Sequence[Source],
+        error_type: str,
+        message: str,
+    ) -> None:
+        """Best-effort error payload plus stale-score clearing after an ASD failure.
+
+        Neither cleanup may replace the original ``asd_error``: both are logged
+        and swallowed. The turns are cleared in one transaction so a partial
+        failure cannot leave some turns showing an old score as current.
+        """
+
+        try:
+            root = require_workspace(self._datasets_dir, episode, sources)
+            await _write_json(
+                root,
+                "asd.json",
+                {
+                    "error": {"type": error_type, "message": message},
+                    "scores": [],
+                    "tracks": [],
+                },
+            )
+        except Exception:  # noqa: BLE001 - the original ASD error is the result
+            logger.warning(
+                "could not write the ASD error payload for episode %s",
+                episode_id,
+                exc_info=True,
+            )
+        try:
+            async with self._uow.transaction():
+                turns = await self._uow.repo(
+                    SpeakerTurnRepository
+                ).list_for_episode(episode_id)
+                for turn in turns:
+                    turn.asd_score = None
+                    turn.face_track_id = None
+        except Exception:  # noqa: BLE001 - keep the original ASD error
+            logger.warning(
+                "could not clear stale ASD scores for episode %s",
+                episode_id,
+                exc_info=True,
+            )
+            try:
+                # A driver-level failure can leave the session unusable; reset
+                # it so a later step in this unit still has a chance.
+                await self._uow.rollback_if_idle()
+            except Exception:  # noqa: BLE001 - cleanup never masks the ASD error
+                logger.warning(
+                    "could not reset the session after the ASD cleanup failure",
+                    exc_info=True,
+                )
 
     async def _face_identity_available(self) -> bool:
         """Whether a face-identity backend and its artifact are configured."""
@@ -712,15 +795,35 @@ class TrackService(BaseService):
         for track in track_refs:
             by_source[track.source_id].append(track)
 
+        # One crop provider per angle: the source frame rate is probed once and
+        # reused for every track of that angle. All providers feed the single
+        # scorer this call builds.
+        paths: dict[UUID, Path] = {}
+        providers: dict[UUID, Callable[[FaceTrackData], Sequence[np.ndarray]]] = {}
+        for source in angles:
+            if not by_source.get(source.id):
+                continue
+            path = source_file(self._datasets_dir, source)
+            paths[source.id] = path
+            info = await probe_async(path)
+            source_fps = info.video.fps if info.video is not None else 0.0
+            providers[source.id] = make_track_crop_provider(
+                path, fps=ASD_FPS, source_fps=source_fps
+            )
+        scorer = self._make_asd_scorer(providers) if providers else None
+
         entries: list[dict[str, Any]] = []
         frame_entries: list[dict[str, Any]] = []
         frames_by_track: dict[UUID, list[float]] = {}
         for index, source in enumerate(angles):
             source_tracks = by_source.get(source.id, [])
-            if not source_tracks:
+            if not source_tracks or scorer is None:
                 continue
-            path = source_file(self._datasets_dir, source)
-            scorer = self._make_asd_scorer(path)
+            path = paths[source.id]
+            # Decode the angle's audio once; every track of the angle slices it.
+            samples = await decode_audio_async(
+                path, sample_rate=DEFAULT_SAMPLE_RATE
+            )
             for track in source_tracks:
                 data = FaceTrackData(
                     source_id=track.source_id,
@@ -733,7 +836,10 @@ class TrackService(BaseService):
                     quality=track.quality,
                 )
                 frame_scores = [
-                    float(score) for score in await scorer.frame_scores(data, path)
+                    float(score)
+                    for score in await scorer.frame_scores(
+                        data, path, samples=samples
+                    )
                 ]
                 frames_by_track[track.id] = frame_scores
                 frame_entries.append(
@@ -1155,12 +1261,23 @@ class TrackService(BaseService):
         kind = FACE_EMBEDDERS.get(settings.face_embed_backend)
         return kind(settings.face_embed_model_path)
 
-    def _make_asd_scorer(self, path: Path) -> ActiveSpeakerDetector:
+    def _make_asd_scorer(
+        self,
+        providers: dict[UUID, Callable[[FaceTrackData], Sequence[np.ndarray]]],
+    ) -> ActiveSpeakerDetector:
         kind = ASD_BACKENDS.get(settings.asd_backend)
-        provider = make_track_crop_provider(path, fps=25.0)
+
+        def provider(track: FaceTrackData) -> Sequence[np.ndarray]:
+            angle_provider = providers.get(track.source_id)
+            if angle_provider is None:
+                raise InvalidOperationError(
+                    f"no crops were prepared for face track source {track.source_id}"
+                )
+            return angle_provider(track)
+
         scorer = kind(
             settings.asd_model_path,
-            device="0",
+            device=settings.asd_device,
             crop_provider=provider,
         )
         return cast(ActiveSpeakerDetector, scorer)
@@ -1274,6 +1391,17 @@ def _program_frame_scores(
     if not isinstance(payload, dict):
         raise InvalidOperationError(
             "analysis/asd.json must contain a JSON object; run detect_asd first"
+        )
+    error = payload.get("error")
+    if error is not None:
+        if isinstance(error, dict):
+            error_type = str(error.get("type") or "Error")
+            message = str(error.get("message") or "")
+        else:
+            error_type, message = "Error", str(error)
+        raise InvalidOperationError(
+            f"analysis/asd.json records a failed ASD run ({error_type}: "
+            f"{message}); re-run detect_asd first"
         )
     entries = payload.get("tracks")
     if not isinstance(entries, list):

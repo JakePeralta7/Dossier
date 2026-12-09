@@ -18,9 +18,10 @@ from app.config import settings
 from app.core.exceptions import InvalidOperationError
 from app.core.ids import new_uuid7
 from app.core.protocols import FaceDetection, FaceTrackData, Frame, SpeakerTurnData
-from app.detect.registry import DIARIZERS, FACE_DETECTORS
+from app.detect.registry import ASD_BACKENDS, DIARIZERS, FACE_DETECTORS
 from app.embed.registry import VOICE_EMBEDDERS
 from app.main import app, lifespan
+from app.media.probe import probe_async
 from app.models.face_track import FaceTrack
 from app.models.source import Source
 from app.models.speaker_turn import SpeakerTurn
@@ -43,7 +44,7 @@ from app.services.tracks import (
     _TrackRef,
     _turn_asd_score,
 )
-from tests.media_fixtures import make_bundle, require_ffmpeg
+from tests.media_fixtures import make_bundle, make_video, require_ffmpeg
 
 
 class FakeFaceDetector:
@@ -344,17 +345,46 @@ class FakeAsdScorer:
         self.frames: dict[tuple[UUID, float], list[float]] = {}
 
     async def scores(
-        self, face_tracks: Sequence[FaceTrackData], _audio: Path
+        self,
+        face_tracks: Sequence[FaceTrackData],
+        _audio: Path,
+        *,
+        crops: Sequence[Sequence[np.ndarray]] | None = None,
+        samples: np.ndarray | None = None,
     ) -> list[float]:
         return [0.5 for _ in face_tracks]
 
     async def frame_scores(
-        self, face_track: FaceTrackData, _audio: Path
+        self,
+        face_track: FaceTrackData,
+        _audio: Path,
+        *,
+        crops: Sequence[np.ndarray] | None = None,
+        samples: np.ndarray | None = None,
     ) -> list[float]:
         self.calls.append(
             (face_track.source_id, face_track.start_s, face_track.end_s)
         )
         return list(self.frames.get((face_track.source_id, face_track.start_s), []))
+
+
+def _patch_asd_front_end(
+    monkeypatch: pytest.MonkeyPatch, scorer: FakeAsdScorer
+) -> list[Path]:
+    """Stub the scorer and record audio decodes for detect_asd tests."""
+
+    decodes: list[Path] = []
+
+    async def fake_decode(path: Path, *, sample_rate: int) -> np.ndarray:
+        assert sample_rate == 16_000
+        decodes.append(Path(path))
+        return np.zeros(sample_rate, dtype=np.float32)
+
+    monkeypatch.setattr(
+        TrackService, "_make_asd_scorer", lambda _self, _providers: scorer
+    )
+    monkeypatch.setattr("app.services.tracks.decode_audio_async", fake_decode)
+    return decodes
 
 
 def _add_backend(registry, key: str, backend: type) -> None:  # type: ignore[no-untyped-def]
@@ -938,6 +968,8 @@ def _patch_analysis_pipeline(
     *,
     tracks: list[Any],
     embed: list[UUID] | Exception | None = None,
+    turns: list[Any] | None = None,
+    asd: list[dict[str, Any]] | Exception | None = None,
 ) -> dict[str, list[Any]]:
     """Stub every analyze stage and record which ones ran."""
 
@@ -946,6 +978,7 @@ def _patch_analysis_pipeline(
         "embed": [],
         "diarize": [],
         "voices": [],
+        "asd": [],
     }
 
     async def fake_detect(
@@ -974,7 +1007,7 @@ def _patch_analysis_pipeline(
         calls["diarize"].append(episode_id)
         if progress is not None:
             await progress(0.2, "diarize")
-        return []
+        return list(turns or [])
 
     async def fake_voices(
         _self: TrackService, episode_id: UUID, progress: Any = None
@@ -984,10 +1017,21 @@ def _patch_analysis_pipeline(
             await progress(0.05, "voices")
         return []
 
+    async def fake_asd(
+        _self: TrackService, episode_id: UUID, progress: Any = None
+    ) -> list[dict[str, Any]]:
+        calls["asd"].append(episode_id)
+        if isinstance(asd, Exception):
+            raise asd
+        if progress is not None:
+            await progress(0.1, "asd")
+        return list(asd or [])
+
     monkeypatch.setattr(TrackService, "detect_faces", fake_detect)
     monkeypatch.setattr(TrackService, "embed_faces", fake_embed)
     monkeypatch.setattr(TrackService, "diarize", fake_diarize)
     monkeypatch.setattr(TrackService, "embed_voices", fake_voices)
+    monkeypatch.setattr(TrackService, "detect_asd", fake_asd)
     return calls
 
 
@@ -1080,6 +1124,118 @@ async def test_analyze_skips_face_embedding_when_it_is_disabled(
     assert calls["embed"] == []
     assert result["face_embed_count"] == 0
     assert result["face_embed_error"] is None
+
+
+@pytest.mark.parametrize("configured", [True, False])
+async def test_analyze_resolves_include_asd_from_settings(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    configured: bool,
+) -> None:
+    episode = await _analyze_episode(uow)
+    monkeypatch.setattr(settings, "include_asd", configured)
+    calls = _patch_analysis_pipeline(
+        monkeypatch,
+        tracks=[object()],
+        turns=[object()],
+        asd=[{"track_id": "track", "score": 0.5}] if configured else None,
+    )
+
+    result = await TrackService(uow).analyze(episode.id)
+
+    assert calls["asd"] == ([episode.id] if configured else [])
+    assert result["asd_count"] == (1 if configured else 0)
+    assert result["asd_error"] is None
+
+
+async def test_analyze_explicit_false_skips_asd_without_clearing(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    episode = await _analyze_episode(uow)
+    monkeypatch.setattr(settings, "include_asd", True)
+    turn = await _stored_turn(uow, episode, asd_score=0.5)
+    await uow.commit()
+    calls = _patch_analysis_pipeline(
+        monkeypatch, tracks=[object()], turns=[object()]
+    )
+
+    result = await TrackService(uow).analyze(episode.id, include_asd=False)
+
+    assert calls["asd"] == []
+    assert result["asd_count"] == 0
+    assert result["asd_error"] is None
+    stored = await uow.repo(SpeakerTurnRepository).require(turn.id)
+    assert stored.asd_score == pytest.approx(0.5)
+
+
+async def test_analyze_records_asd_failure_and_clears_stale_scores(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    track = await _face_track(uow, episode, start_s=0.0, end_s=1.0)
+    turn = await _stored_turn(uow, episode, asd_score=0.7, face_track_id=track.id)
+    await uow.commit()
+    calls = _patch_analysis_pipeline(
+        monkeypatch,
+        tracks=[object()],
+        turns=[object()],
+        asd=RuntimeError("bad artifact"),
+    )
+
+    result = await TrackService(uow, datasets_dir=datasets).analyze(episode.id)
+
+    assert calls["asd"] == [episode.id]
+    assert result["asd_error"] == "RuntimeError: bad artifact"
+    assert result["asd_count"] == 0
+    # Every other stage still ran and reported.
+    assert calls["diarize"] == [episode.id]
+    assert calls["voices"] == [episode.id]
+    assert result["turn_count"] == 1
+    angle = next(source for source in episode.sources if source.kind == "angle")
+    assert _asd_payload(datasets, angle) == {
+        "error": {"type": "RuntimeError", "message": "bad artifact"},
+        "scores": [],
+        "tracks": [],
+    }
+    stored = await uow.repo(SpeakerTurnRepository).require(turn.id)
+    assert stored.asd_score is None
+    assert stored.face_track_id is None
+
+
+async def test_analyze_keeps_asd_error_when_cleanup_fails(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    turn = await _stored_turn(uow, episode, asd_score=0.7)
+    turn_id = turn.id
+    await uow.commit()
+    _patch_analysis_pipeline(
+        monkeypatch,
+        tracks=[object()],
+        turns=[object()],
+        asd=RuntimeError("bad artifact"),
+    )
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        "app.services.tracks.logger.warning",
+        lambda message, *args, **_kwargs: warnings.append(message % args),
+    )
+
+    async def failing_list(_self: SpeakerTurnRepository, _episode_id: UUID) -> list[Any]:
+        raise RuntimeError("database is gone")
+
+    monkeypatch.setattr(SpeakerTurnRepository, "list_for_episode", failing_list)
+
+    result = await TrackService(uow, datasets_dir=datasets).analyze(episode.id)
+
+    # A cleanup failure is logged, never replacing the original ASD error.
+    assert result["asd_error"] == "RuntimeError: bad artifact"
+    assert any("stale ASD scores" in warning for warning in warnings)
+    stored = await uow.repo(SpeakerTurnRepository).require(turn_id)
+    assert stored.asd_score == pytest.approx(0.7)
 
 
 async def test_energy_vad_diarization_makes_one_turn_per_mic(
@@ -1331,6 +1487,195 @@ def _write_asd_payload(
     return path
 
 
+def _asd_track_data(
+    *, start_s: float = 0.0, end_s: float = 1.0, source_id: UUID | None = None
+) -> FaceTrackData:
+    return FaceTrackData(
+        source_id=source_id or new_uuid7(),
+        start_s=start_s,
+        end_s=end_s,
+        cx=0.5,
+        cy=0.5,
+        w=0.2,
+        h=0.2,
+    )
+
+
+def test_target_times_stay_on_the_25_fps_grid() -> None:
+    from app.media.crops import _target_times
+
+    times = _target_times(2.0, 3.0, fps=25.0, max_frames=750)
+
+    assert len(times) == 25
+    assert times[0] == pytest.approx(2.0)
+    assert all(
+        later - earlier == pytest.approx(0.04)
+        for earlier, later in zip(times, times[1:], strict=False)
+    )
+    # A zero-length track still gets its one frame, and max_frames caps.
+    assert _target_times(1.0, 1.0, fps=25.0, max_frames=750) == [1.0]
+    assert len(_target_times(0.0, 2.0, fps=25.0, max_frames=7)) == 7
+
+
+@pytest.mark.parametrize("source_fps", [30, 15])
+def test_track_crops_resamples_decoded_frames_to_25_fps(
+    tmp_path: Path, source_fps: int
+) -> None:
+    require_ffmpeg()
+    from app.media.crops import track_crops
+
+    path = make_video(
+        tmp_path / f"clip{source_fps}.mp4", duration=2.0, fps=source_fps
+    )
+
+    crops = track_crops(
+        path,
+        _asd_track_data(start_s=0.0, end_s=1.0),
+        source_fps=float(source_fps),
+    )
+
+    # One second of track is 25 frames whatever the source rate: the old
+    # one-crop-per-decoded-frame loop returned 30 (or 15) here.
+    assert len(crops) == 25
+    if source_fps < 25:
+        assert any(
+            np.array_equal(earlier, later)
+            for earlier, later in zip(crops, crops[1:], strict=False)
+        ), "a 15 fps source must duplicate frames onto the 25 fps grid"
+
+
+def test_track_crops_honours_max_frames(tmp_path: Path) -> None:
+    require_ffmpeg()
+    from app.media.crops import track_crops
+
+    path = make_video(tmp_path / "clip.mp4", duration=2.0, fps=30)
+
+    crops = track_crops(
+        path, _asd_track_data(start_s=0.0, end_s=1.0), max_frames=5, source_fps=30.0
+    )
+
+    assert len(crops) == 5
+
+
+def test_crop_provider_probes_the_source_fps_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    require_ffmpeg()
+    from app.media import crops as crops_module
+
+    path = make_video(tmp_path / "clip.mp4", duration=1.0, fps=30)
+    calls: list[Path] = []
+    real_probe = crops_module.probe
+
+    def counting_probe(source: Path) -> Any:
+        calls.append(Path(source))
+        return real_probe(source)
+
+    monkeypatch.setattr(crops_module, "probe", counting_probe)
+    provider = crops_module.make_track_crop_provider(path)
+    track = _asd_track_data(start_s=0.0, end_s=0.5)
+
+    provider(track)
+    provider(track)
+
+    assert calls == [path]
+
+
+class RecordingAsdBackend:
+    """A fake ASD backend that records construction and frame calls."""
+
+    instances: list[RecordingAsdBackend] = []
+
+    def __init__(
+        self,
+        model_path: Path,
+        *,
+        device: str | None = None,
+        crop_provider: Any = None,
+    ) -> None:
+        self.model_path = Path(model_path)
+        self.device = device
+        self.crop_provider = crop_provider
+        self.calls: list[tuple[UUID, bool]] = []
+        RecordingAsdBackend.instances.append(self)
+
+    async def frame_scores(
+        self,
+        face_track: FaceTrackData,
+        _audio: Path,
+        *,
+        crops: Sequence[np.ndarray] | None = None,
+        samples: np.ndarray | None = None,
+    ) -> list[float]:
+        self.calls.append((face_track.source_id, samples is not None))
+        return [0.5]
+
+
+async def test_detect_asd_builds_one_scorer_and_decodes_once_per_angle(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=2, mics=1)
+    angles = sorted(
+        (source for source in episode.sources if source.kind == "angle"),
+        key=lambda source: source.key,
+    )
+    for source in angles:
+        await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=source)
+        await _face_track(uow, episode, start_s=1.0, end_s=2.0, source=source)
+    RecordingAsdBackend.instances = []
+    decodes: list[Path] = []
+    probes: list[Path] = []
+    real_probe = probe_async
+
+    def counting_probe(path: Path) -> Any:
+        probes.append(Path(path))
+        return real_probe(path)
+
+    async def fake_decode(path: Path, *, sample_rate: int) -> np.ndarray:
+        decodes.append(Path(path))
+        return np.zeros(sample_rate, dtype=np.float32)
+
+    monkeypatch.setattr("app.services.tracks.probe_async", counting_probe)
+    monkeypatch.setattr("app.services.tracks.decode_audio_async", fake_decode)
+    monkeypatch.setattr(settings, "asd_device", "cuda:3")
+    with ASD_BACKENDS.thawed():
+        _add_backend(ASD_BACKENDS, "recording-asd", RecordingAsdBackend)
+        monkeypatch.setattr(settings, "asd_backend", "recording-asd")
+        await TrackService(uow, datasets_dir=datasets).detect_asd(episode.id)
+
+    # Two angles, but one scorer for the whole call, built with the setting.
+    assert len(RecordingAsdBackend.instances) == 1
+    scorer = RecordingAsdBackend.instances[0]
+    assert scorer.device == "cuda:3"
+    # The source fps is probed once per angle, and audio decoded once per
+    # angle even though each angle has two tracks.
+    assert len(probes) == 2
+    assert len(decodes) == 2
+    assert decodes[0] != decodes[1]
+    assert sorted(source for source, _ in scorer.calls) == sorted(
+        source.id for source in angles for _ in range(2)
+    )
+    assert all(has_samples for _, has_samples in scorer.calls)
+
+
+async def test_detect_asd_propagates_scorer_failures(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    angle = next(source for source in episode.sources if source.kind == "angle")
+    await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=angle)
+
+    def broken(_self: TrackService, _providers: Any) -> None:
+        raise RuntimeError("bad ASD artifact")
+
+    monkeypatch.setattr(TrackService, "_make_asd_scorer", broken)
+
+    with pytest.raises(RuntimeError, match="bad ASD artifact"):
+        await TrackService(uow, datasets_dir=datasets).detect_asd(episode.id)
+
+
 async def test_detect_asd_scores_every_angle_and_persists_frame_scores(
     uow: UnitOfWork,
     tmp_path: Path,
@@ -1353,9 +1698,7 @@ async def test_detect_asd_scores_every_angle_and_persists_frame_scores(
         (angles[0].id, 0.0): [0.1, 0.3],
         (angles[1].id, 0.0): [0.2, 0.4, 0.6],
     }
-    monkeypatch.setattr(
-        TrackService, "_make_asd_scorer", lambda _self, _path: scorer
-    )
+    _patch_asd_front_end(monkeypatch, scorer)
 
     entries = await TrackService(uow, datasets_dir=datasets).detect_asd(episode.id)
 
@@ -1420,9 +1763,7 @@ async def test_detect_asd_fuses_max_in_turn_frame_into_speaker_turn(
         (program.id, 20.0): [0.99] * 26,
         (other.id, 10.0): [1.0] * 51,
     }
-    monkeypatch.setattr(
-        TrackService, "_make_asd_scorer", lambda _self, _path: scorer
-    )
+    _patch_asd_front_end(monkeypatch, scorer)
     repository = uow.repo(SpeakerTurnRepository)
     inside = await repository.add(
         SpeakerTurn(
@@ -1496,9 +1837,7 @@ async def test_detect_asd_clamps_and_zeros_empty_frame_scores(
     warnings: list[str] = []
     scorer = FakeAsdScorer()
     scorer.frames = {(angle.id, 0.0): [1.5, -0.2]}
-    monkeypatch.setattr(
-        TrackService, "_make_asd_scorer", lambda _self, _path: scorer
-    )
+    _patch_asd_front_end(monkeypatch, scorer)
     monkeypatch.setattr(
         "app.services.tracks.logger.warning",
         lambda message, *args: warnings.append(message % args),
@@ -1735,6 +2074,36 @@ async def test_backfill_asd_requires_the_payload(
     assert turn.asd_score == pytest.approx(0.5)
 
 
+async def test_backfill_asd_rejects_an_error_marked_payload(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    angle = next(source for source in episode.sources if source.kind == "angle")
+    turn = await _stored_turn(uow, episode, asd_score=0.4)
+    await uow.commit()
+    episode_root = (datasets / angle.path).parent.parent
+    path = episode_root / "analysis" / "asd.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "error": {"type": "RuntimeError", "message": "bad artifact"},
+                "scores": [],
+                "tracks": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(InvalidOperationError, match="failed ASD run"):
+        await TrackService(uow, datasets_dir=datasets).backfill_asd_face_tracks(
+            episode.id
+        )
+
+    assert turn.asd_score == pytest.approx(0.4)
+
+
 @pytest.mark.parametrize(
     ("payload", "message"),
     [
@@ -1827,6 +2196,59 @@ async def test_backfill_asd_task_opens_a_uow_and_returns_the_turn_count(
 
     assert called == [episode_id]
     assert result == {"episode_id": str(episode_id), "turn_count": 4}
+
+
+@pytest.mark.parametrize("include_asd", [None, True, False])
+async def test_analyze_task_passes_include_asd_through(
+    uow: UnitOfWork,
+    monkeypatch: pytest.MonkeyPatch,
+    include_asd: bool | None,
+) -> None:
+    from contextlib import asynccontextmanager
+
+    from app.queue.tasks import analyze_episode
+
+    seen: dict[str, Any] = {}
+
+    class FakeTracks:
+        def __init__(self, _uow: object) -> None:
+            pass
+
+        async def analyze(
+            self,
+            episode_id: UUID,
+            *,
+            include_asd: bool | None = None,
+            progress: Any = None,
+        ) -> dict[str, Any]:
+            seen["episode_id"] = episode_id
+            seen["include_asd"] = include_asd
+            return {"asd_count": 0}
+
+    @asynccontextmanager
+    async def fake_open_uow() -> AsyncIterator[UnitOfWork]:
+        yield uow
+
+    @asynccontextmanager
+    async def no_lock(*_args: object, **_kwargs: object) -> AsyncIterator[None]:
+        yield None
+
+    async def no_progress(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr("app.queue.tasks.open_uow", fake_open_uow)
+    monkeypatch.setattr("app.queue.tasks.TrackService", FakeTracks)
+    monkeypatch.setattr("app.queue.tasks.gpu_lock", no_lock)
+    monkeypatch.setattr("app.queue.tasks.report_progress", no_progress)
+    episode_id = new_uuid7()
+    kwargs: dict[str, Any] = (
+        {} if include_asd is None else {"include_asd": include_asd}
+    )
+
+    result = await analyze_episode({}, str(episode_id), **kwargs)
+
+    assert seen == {"episode_id": episode_id, "include_asd": include_asd}
+    assert result == {"asd_count": 0}
 
 
 async def test_embed_voices_writes_normalised_analysis_file(

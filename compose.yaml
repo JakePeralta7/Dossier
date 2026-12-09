@@ -56,6 +56,8 @@ x-app-env: &app-env
   DOSSIER_FACE_BACKEND: "${DOSSIER_FACE_BACKEND:-yunet}"
   DOSSIER_DIARIZER_BACKEND: "${DOSSIER_DIARIZER_BACKEND:-sherpa}"
   DOSSIER_ASD_BACKEND: "${DOSSIER_ASD_BACKEND:-light-asd}"
+  DOSSIER_INCLUDE_ASD: "${DOSSIER_INCLUDE_ASD:-true}"
+  DOSSIER_ASD_DEVICE: "${DOSSIER_ASD_DEVICE:-cpu}"
   DOSSIER_VAD_BACKEND: "${DOSSIER_VAD_BACKEND:-silero}"
   DOSSIER_VOICE_BACKEND: "${DOSSIER_VOICE_BACKEND:-eres2net}"
   DOSSIER_FACE_EMBED_BACKEND: "${DOSSIER_FACE_EMBED_BACKEND:-sface}"
@@ -64,7 +66,7 @@ x-app-env: &app-env
   DOSSIER_DIARIZATION_SEGMENTATION_MODEL: "${DOSSIER_DIARIZATION_SEGMENTATION_MODEL:-/data/models/sherpa-onnx-pyannote-segmentation-3-0/model.onnx}"
   DOSSIER_DIARIZATION_EMBEDDING_MODEL: "${DOSSIER_DIARIZATION_EMBEDDING_MODEL:-/data/models/3dspeaker_speech_eres2net_sv_zh-cn_16k-common.onnx}"
   DOSSIER_VOICE_MODEL_PATH: "${DOSSIER_VOICE_MODEL_PATH:-/data/models/3dspeaker_speech_eres2net_sv_zh-cn_16k-common.onnx}"
-  DOSSIER_ASD_MODEL_PATH: "${DOSSIER_ASD_MODEL_PATH:-/data/models/pretrain_ava_cvpr.pt}"
+  DOSSIER_ASD_MODEL_PATH: "${DOSSIER_ASD_MODEL_PATH:-/data/models/asd.onnx}"
 
   # Face sampling and the §9.1 acceptance filters.
   DOSSIER_FACE_SAMPLE_EVERY_S: "${DOSSIER_FACE_SAMPLE_EVERY_S:-2.0}"

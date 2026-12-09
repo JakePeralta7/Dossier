@@ -89,6 +89,40 @@ def test_face_embed_model_path_defaults_and_rebases_on_models_dir(
     assert kept.face_embed_model_path == explicit
 
 
+def test_asd_defaults() -> None:
+    from app.config import ASD_MODEL_FILENAME
+
+    settings = Settings(_env_file=None)
+
+    assert ASD_MODEL_FILENAME == "asd.onnx"
+    assert settings.asd_model_path == Path("/data/models") / "asd.onnx"
+    assert settings.include_asd is True
+    assert settings.asd_device == "cpu"
+
+
+def test_asd_model_path_rebases_on_models_dir(tmp_path: Path) -> None:
+    rebased = Settings(_env_file=None, models_dir=tmp_path)
+    assert rebased.asd_model_path == tmp_path / "asd.onnx"
+
+    explicit = tmp_path / "custom" / "asd.onnx"
+    kept = Settings(_env_file=None, models_dir=tmp_path, asd_model_path=explicit)
+    assert kept.asd_model_path == explicit
+
+
+def test_asd_env_overrides(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("DOSSIER_ASD_MODEL_PATH", str(tmp_path / "env.onnx"))
+    monkeypatch.setenv("DOSSIER_INCLUDE_ASD", "false")
+    monkeypatch.setenv("DOSSIER_ASD_DEVICE", "cuda:0")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.asd_model_path == tmp_path / "env.onnx"
+    assert settings.include_asd is False
+    assert settings.asd_device == "cuda:0"
+
+
 def test_blank_env_face_embed_backend_is_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DOSSIER_FACE_EMBED_BACKEND", "")
     assert Settings().face_embed_backend is None

@@ -8,7 +8,8 @@ It accepts either an ONNX artifact (ONNX Runtime) or a TorchScript artifact
 * audio: 13 MFCC coefficients at 100 fps from 16 kHz mono.
 
 ONNX Runtime and torch are imported lazily. Dossier does not ship the original
-Light-ASD training code; M6 exports the artifact.
+Light-ASD training code; the ONNX artifact is exported from the vendored MIT
+checkpoint (see ``docs/models.md``).
 """
 
 from __future__ import annotations
@@ -168,7 +169,8 @@ class LightAsdScorer:
         if not self.model_path.is_file():
             raise RuntimeError(
                 f"Light-ASD artifact is missing: {self.model_path}; export it "
-                "with training/asd/export.py (M6) or set DOSSIER_ASD_MODEL_PATH"
+                "with `python -m dossier_training.run export-asd` (see "
+                "docs/models.md) or set DOSSIER_ASD_MODEL_PATH"
             )
 
         suffix = self.model_path.suffix.lower()
@@ -210,6 +212,7 @@ class LightAsdScorer:
         audio: Path,
         *,
         crops: Sequence[Sequence[np.ndarray]] | None = None,
+        samples: np.ndarray | None = None,
         fps: float = VIDEO_FPS,
     ) -> list[float]:
         """Return one mean score per face track.
@@ -217,7 +220,8 @@ class LightAsdScorer:
         ``crops`` carries the per-track 25 fps face crops that M3c already has;
         it is keyword-only because the protocol itself only passes track
         metadata and the audio path. When omitted, the constructor's
-        ``crop_provider`` is used.
+        ``crop_provider`` is used. ``samples`` is the already-decoded 16 kHz
+        mono audio; when omitted the path is decoded here.
         """
 
         tracks = list(face_tracks)
@@ -237,32 +241,43 @@ class LightAsdScorer:
         if len(track_crops) != len(tracks):
             raise ValueError("crops must have one sequence per face track")
 
-        samples = await decode_audio_async(audio, sample_rate=DEFAULT_SAMPLE_RATE)
+        if samples is None:
+            samples = await decode_audio_async(audio, sample_rate=DEFAULT_SAMPLE_RATE)
         return await anyio.to_thread.run_sync(
             self.scores_blocking, tracks, samples, track_crops, fps
         )
 
     async def frame_scores(
-        self, face_track: FaceTrackData, audio: Path
+        self,
+        face_track: FaceTrackData,
+        audio: Path,
+        *,
+        crops: Sequence[np.ndarray] | None = None,
+        samples: np.ndarray | None = None,
     ) -> list[float]:
         """Per-frame scores for one track at the native 25 fps.
 
         Frame ``i`` belongs to ``face_track.start_s + i / VIDEO_FPS``; the
-        track service fuses these into speaker turns. Crops come from the
-        constructor's ``crop_provider`` because the protocol carries only the
-        track metadata and the audio path.
+        track service fuses these into speaker turns. ``crops`` overrides the
+        constructor's ``crop_provider`` and ``samples`` overrides decoding the
+        audio path, so a caller scoring several tracks of one angle decodes
+        its audio once.
         """
 
-        if self.crop_provider is None:
+        if crops is not None:
+            track_crops = list(crops)
+        elif self.crop_provider is not None:
+            track_crops = list(self.crop_provider(face_track))
+        else:
             raise RuntimeError(
                 "Light-ASD needs per-track face crops; pass crops=... or build "
                 "the scorer with crop_provider=..."
             )
-        crops = self.crop_provider(face_track)
-        samples = await decode_audio_async(audio, sample_rate=DEFAULT_SAMPLE_RATE)
+        if samples is None:
+            samples = await decode_audio_async(audio, sample_rate=DEFAULT_SAMPLE_RATE)
         segment = _slice_audio(samples, face_track.start_s, face_track.end_s)
         scores = await anyio.to_thread.run_sync(
-            self.frame_scores_blocking, crops, segment
+            self.frame_scores_blocking, track_crops, segment
         )
         return [float(score) for score in scores]
 

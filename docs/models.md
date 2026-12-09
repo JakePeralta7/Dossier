@@ -13,7 +13,7 @@ volume in Compose).
 | Face detection (YuNet) | `DOSSIER_FACE_MODEL_PATH` | `face_detection_yunet_2023mar.onnx` | [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) |
 | Diarization segmentation (pyannote 3.0) | `DOSSIER_DIARIZATION_SEGMENTATION_MODEL` | `sherpa-onnx-pyannote-segmentation-3-0/model.onnx` | [sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-segmentation-models) |
 | Diarization/voice embeddings (ERes2Net, 192-d) | `DOSSIER_DIARIZATION_EMBEDDING_MODEL`, `DOSSIER_VOICE_MODEL_PATH` | `3dspeaker_speech_eres2net_sv_zh-cn_16k-common.onnx` | [sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) |
-| Active speaker (Light-ASD) | `DOSSIER_ASD_MODEL_PATH` | `pretrain_ava_cvpr.pt` | M6 export (`training/asd/export.py`); ONNX is the primary artifact, TorchScript the legacy fallback |
+| Active speaker (Light-ASD) | `DOSSIER_ASD_MODEL_PATH` | `asd.onnx` | Pinned local export of the vendored MIT Light-ASD checkpoint (see below); a release asset is the distribution path |
 | Face identity (SFace, default) | `DOSSIER_FACE_EMBED_MODEL_PATH` | `face_recognition_sface_2021dec.onnx` | [OpenCV Zoo SFace](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface) (Apache-2.0) |
 | Face identity (ArcFace, optional) | `DOSSIER_FACE_EMBED_MODEL_PATH` | none | operator-supplied ONNX artifact (non-commercial weights) |
 
@@ -24,9 +24,36 @@ uv run python tools/fetch_models.py --check   # report what is missing
 uv run python tools/fetch_models.py --force   # re-download
 ```
 
+`asd.onnx` has no download URL, so the fetch loop skips it with a note.
+`--check` still lists it, verifies its pinned bytes when present, and prints
+the export command when it is absent.
+
 Individual paths can be overridden without moving `models_dir`. Defaults are
 recomputed from `DOSSIER_MODELS_DIR` unless the corresponding environment
 variable is set.
+
+## Active speaker artifact
+
+The Light-ASD ONNX graph is exported from the vendored MIT checkpoint
+(`training/dossier_training/asd/vendor/light_asd/weight/pretrain_ava_cvpr.pt`)
+with `python -m dossier_training.run export-asd --checkpoint <best.pt>
+--models-dir <models_dir>`. The pinned artifact is **283,290 bytes**, sha256
+`14b9882c0f0970ce69eec8610c2d01015284735883271d988b247e69e7f3d4d5`,
+exported under torch `2.15.0+cpu`, onnx `1.23.2`, opset 18 (eager-vs-ONNX max
+absolute score difference `6.09e-08`). `tools/fetch_models.py` treats it as a
+local/manual artifact and verifies those bytes.
+
+A release asset built once is the distribution path; the local export is the
+fallback. Do not regenerate the file with a different torch/onnx toolchain and
+expect the same bytes: the same checkpoint can export to a different size and
+hash. Keep the artifact out of git and out of the worker image (it is mounted
+from the `models` volume).
+
+`DOSSIER_INCLUDE_ASD` (default `true`) makes `analyze_episode` run ASD without
+any API parameter; pass `include_asd=false` to the queue task to override it for
+one run. `DOSSIER_ASD_DEVICE` (default `cpu`) is handed to the scorer: `cpu`
+always works, and a CUDA device string enables the CUDA provider when the
+worker's onnxruntime build has one.
 
 ## Face identity backends
 
@@ -42,7 +69,8 @@ constructing `ArcFaceEmbedder` without `DOSSIER_FACE_EMBED_MODEL_PATH` raises
 "face identity is not enabled". InsightFace pretrained weights are
 non-commercial; do not ship them in a commercial build or download them here.
 SFace is Apache-2.0 and `tools/fetch_models.py` downloads it. The `light-asd`
-artifact is Dossier's own fine-tune (M6), not a download.
+artifact is a pinned local export of the vendored MIT checkpoint, not a
+download; see [Active speaker artifact](#active-speaker-artifact).
 
 `TrackService.analyze()` runs face identity automatically after detection when
 a backend is configured and its artifact exists. A failure there is recorded as
@@ -88,9 +116,13 @@ producer did not report it (legacy rows or human edits), not "no overlap".
 
 ## Active speaker scoring and turn fusion
 
-`TrackService.detect_asd()` scores every `angle` source (sorted by `key`). For
-each face track it calls `ActiveSpeakerDetector.frame_scores(track, audio)`,
-which returns one score per 25 fps crop; frame `i` belongs to
+`TrackService.detect_asd()` scores every `angle` source (sorted by `key`). It
+builds one `LightAsdScorer` per call and one crop provider per angle; the
+provider probes the source frame rate once and resamples decoded frames onto
+the 25 fps grid (a 30 fps source drops frames, a 15 fps source repeats them).
+Each angle's audio is decoded once and reused for all of that angle's tracks.
+For each face track it calls `ActiveSpeakerDetector.frame_scores(track, audio,
+samples=...)`, which returns one score per 25 fps crop; frame `i` belongs to
 `track.start_s + i / 25`. `analysis/asd.json` stores:
 
 ```json
@@ -106,6 +138,21 @@ which returns one score per 25 fps crop; frame `i` belongs to
 the per-track mean the review/quality code already reads (0.0 with a warning
 when a track has no frames). Empty runs write `{"scores": [], "tracks": []}`
 plus `source_id` when an angle exists.
+
+`analyze_episode` runs ASD by default (`DOSSIER_INCLUDE_ASD=true`) when the
+episode has angles and turns. A failure is caught at the analysis boundary:
+the result carries `asd_error` (`"Type: message"`) beside the other counts, a
+warning is logged, and `analysis/asd.json` is rewritten with an error marker:
+
+```json
+{"error": {"type": "RuntimeError", "message": "..."}, "scores": [], "tracks": []}
+```
+
+The same cleanup clears every turn's `asd_score`/`face_track_id` in one
+transaction, so an old score is never shown as current. A cleanup failure is
+logged and never replaces the original `asd_error`. A disabled ASD run does not
+clear anything. Explicit `detect_asd` and `backfill_asd_tracks` stay fail-fast,
+and the backfill rejects an error-marked payload with a domain error.
 
 After writing the file, the same pass sets `speaker_turn.asd_score` in one
 transaction. The program angle is the angle with `role="program"`, else the

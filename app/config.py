@@ -17,7 +17,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
 # Model file names below ``models_dir``. ``tools/fetch_models.py`` downloads the
-# public artifacts; the ASD artifact comes from M6's export.
+# public artifacts; the ASD artifact is a pinned local export of the vendored
+# MIT Light-ASD checkpoint (see docs/models.md).
 YUNET_MODEL_FILENAME = "face_detection_yunet_2023mar.onnx"
 # OpenCV Zoo's SFace recognizer (Apache-2.0): 128-d output, stored zero-padded.
 SFACE_MODEL_FILENAME = "face_recognition_sface_2021dec.onnx"
@@ -27,7 +28,7 @@ DIARIZATION_EMBEDDING_FILENAME = (
 )
 # The upstream *base* artifact is 512-d; the plan's vector(192) column and the
 # startup dimension check require this 192-d ERes2Net variant.
-ASD_MODEL_FILENAME = "pretrain_ava_cvpr.pt"
+ASD_MODEL_FILENAME = "asd.onnx"
 # M7's fine-tuned export (written by `dossier_training.run export-voice`). It is
 # a feature-input graph and therefore uses the `eres2net-onnx` backend rather
 # than `eres2net` (sherpa's waveform front end).
@@ -95,6 +96,12 @@ class Settings(BaseSettings):
     face_backend: str = "yunet"
     diarizer_backend: str = "sherpa"
     asd_backend: str = "light-asd"
+    # ASD runs for every analysis unless a caller or this flag disables it.
+    # The ONNX artifact runs on any worker; "cpu" is the portable device and a
+    # CUDA device string (for example "0") selects the CUDA provider when the
+    # worker's onnxruntime build has one.
+    include_asd: bool = True
+    asd_device: str = "cpu"
     # ``silero`` uses the Silero VAD ONNX model through sherpa-onnx when
     # ``vad_model_path`` is set and the worker extra is installed; it falls
     # back to the energy VAD otherwise. ``energy`` always uses the energy VAD.

@@ -95,11 +95,21 @@ class Diarizer(Protocol):
 
 class ActiveSpeakerDetector(Protocol):
     async def scores(
-        self, face_tracks: Sequence[FaceTrackData], audio: Path
+        self,
+        face_tracks: Sequence[FaceTrackData],
+        audio: Path,
+        *,
+        crops: Sequence[Sequence[np.ndarray]] | None = None,
+        samples: np.ndarray | None = None,
     ) -> list[float]: ...
 
     async def frame_scores(
-        self, face_track: FaceTrackData, audio: Path
+        self,
+        face_track: FaceTrackData,
+        audio: Path,
+        *,
+        crops: Sequence[np.ndarray] | None = None,
+        samples: np.ndarray | None = None,
     ) -> list[float]: ...
 
 

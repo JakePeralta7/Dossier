@@ -7,9 +7,10 @@ on a machine with network access:
     uv run python tools/fetch_models.py --force
     uv run python tools/fetch_models.py --models-dir /data/models
 
-The ASD artifact is deliberately absent: M6 exports it from Dossier's own
-fine-tune. ArcFace weights are non-commercial and never downloaded here; SFace
-(OpenCV Zoo, Apache-2.0) is the bundled face-identity artifact.
+The ASD artifact has no download URL: it is a pinned local export of the
+vendored MIT Light-ASD checkpoint (``--check`` prints the export command when
+it is absent). ArcFace weights are non-commercial and never downloaded here;
+SFace (OpenCV Zoo, Apache-2.0) is the bundled face-identity artifact.
 """
 
 from __future__ import annotations
@@ -40,13 +41,16 @@ _USER_AGENT = "dossier-fetch-models/0.1"
 @dataclass(frozen=True, slots=True)
 class ModelArtifact:
     name: str
-    url: str
+    # ``None`` marks a local/manual artifact: it is never downloaded.
+    url: str | None
     relative_path: Path
     # Fill these in when a release is pinned; unknown values are skipped.
     sha256: str | None = None
     size_bytes: int | None = None
     # For tar archives, copy the member whose path ends with this suffix.
     archive_member_suffix: str | None = None
+    # Printed by --check when a manual artifact is absent.
+    manual_hint: str | None = None
 
 
 ARTIFACTS: tuple[ModelArtifact, ...] = (
@@ -87,6 +91,22 @@ ARTIFACTS: tuple[ModelArtifact, ...] = (
         # Verified against the OpenCV Zoo copy as well; both files are identical.
         sha256="0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
         size_bytes=38_696_353,
+    ),
+    ModelArtifact(
+        name="Light-ASD active speaker",
+        url=None,
+        relative_path=Path(ASD_MODEL_FILENAME),
+        # The controller's export of the vendored MIT checkpoint under torch
+        # 2.15.0+cpu / onnx 1.23.2 (opset 18). Verify these bytes; a different
+        # toolchain can produce different bytes for the same checkpoint.
+        sha256="14b9882c0f0970ce69eec8610c2d01015284735883271d988b247e69e7f3d4d5",
+        size_bytes=283_290,
+        manual_hint=(
+            "export it from the vendored MIT checkpoint with "
+            "`python -m dossier_training.run export-asd --checkpoint <best.pt> "
+            "--models-dir <models_dir>` (a release asset is the distribution "
+            "path; the local export is the fallback)"
+        ),
     ),
 )
 
@@ -158,6 +178,10 @@ def fetch(
 ) -> str:
     """Ensure one artifact exists. Returns ``present`` or ``downloaded``."""
 
+    if artifact.url is None:
+        raise RuntimeError(
+            f"{artifact.name} is a local/manual artifact and is never downloaded"
+        )
     destination = models_dir / artifact.relative_path
     if destination.is_file() and not force:
         _verify(artifact, destination)
@@ -195,22 +219,45 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     models_dir: Path = args.models_dir
-    missing = missing_artifacts(models_dir)
     if args.check:
-        if not missing:
-            print(f"OK: all {len(ARTIFACTS)} public artifacts are in {models_dir}")
-            return 0
-        print(f"missing in {models_dir}:", file=sys.stderr)
-        for artifact in missing:
-            print(f"  - {artifact.name}: {artifact.relative_path}", file=sys.stderr)
-        print(
-            f"The ASD artifact ({ASD_MODEL_FILENAME}) comes from M6's export.",
-            file=sys.stderr,
-        )
-        return 1
+        problems = 0
+        for artifact in ARTIFACTS:
+            path = models_dir / artifact.relative_path
+            if not path.is_file():
+                problems += 1
+                print(f"missing: {artifact.name}: {path}", file=sys.stderr)
+                if artifact.manual_hint:
+                    print(f"  {artifact.manual_hint}", file=sys.stderr)
+                continue
+            try:
+                _verify(artifact, path)
+            except RuntimeError as exc:
+                problems += 1
+                print(f"invalid: {exc} ({path})", file=sys.stderr)
+        if problems:
+            return 1
+        print(f"OK: all {len(ARTIFACTS)} artifacts are in {models_dir}")
+        return 0
 
     failures = 0
     for artifact in ARTIFACTS:
+        destination = models_dir / artifact.relative_path
+        if artifact.url is None:
+            # Local/manual artifacts are never downloaded.
+            if destination.is_file():
+                try:
+                    _verify(artifact, destination)
+                except RuntimeError as exc:
+                    failures += 1
+                    print(f"FAIL {artifact.name}: {exc}", file=sys.stderr)
+                else:
+                    print(f"{'present':>10}  {destination}")
+            else:
+                print(
+                    f"{'manual':>10}  {destination} "
+                    "(never downloaded; --check explains how to export it)"
+                )
+            continue
         try:
             status = fetch(
                 artifact,
@@ -222,14 +269,8 @@ def main(argv: list[str] | None = None) -> int:
             failures += 1
             print(f"FAIL {artifact.name}: {exc}", file=sys.stderr)
         else:
-            print(f"{status:>10}  {models_dir / artifact.relative_path}")
+            print(f"{status:>10}  {destination}")
 
-    if not (models_dir / ASD_MODEL_FILENAME).is_file():
-        print(
-            f"note: the ASD artifact ({ASD_MODEL_FILENAME}) is produced by M6's "
-            "training/asd/export.py, not downloaded here",
-            file=sys.stderr,
-        )
     return 1 if failures else 0
 
 

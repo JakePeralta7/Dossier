@@ -7,6 +7,7 @@ The helpers work in normalised coordinates, matching ``face_track``.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from typing import Any
 import numpy as np
 
 from app.core.protocols import FaceTrackData
+from app.media.probe import MediaError, probe
 
 # ArcFace's canonical 112x112 five-point template (right eye, left eye, nose,
 # right mouth corner, left mouth corner). Coordinates are scaled when a caller
@@ -178,6 +180,39 @@ def crop_at(
     return _crop(image, cx=cx, cy=cy, w=w, h=h, size=size, scale=scale)
 
 
+def _target_times(
+    start_s: float, end_s: float, *, fps: float, max_frames: int
+) -> list[float]:
+    """Target timestamps on the ``fps`` grid inside ``[start_s, end_s)``.
+
+    Frame ``i`` sits at ``start_s + i / fps``. A target at or past the track end
+    is not emitted, so the last frame's audio window stays inside the track; a
+    zero-length track still yields its one frame at ``start_s``. ``max_frames``
+    caps the result.
+    """
+
+    start = max(0.0, float(start_s))
+    end = max(start, float(end_s))
+    count = (
+        1
+        if end <= start
+        else max(1, math.ceil((end - start) * fps - 1e-9))
+    )
+    return [start + index / fps for index in range(min(count, max_frames))]
+
+
+def _source_fps(path: Path) -> float | None:
+    """The first video stream's frame rate, or ``None`` when it cannot be read."""
+
+    try:
+        info = probe(path)
+    except MediaError:
+        return None
+    if info.video is None or info.video.fps <= 0:
+        return None
+    return info.video.fps
+
+
 def track_crops(
     path: Path,
     track: FaceTrackData,
@@ -185,48 +220,98 @@ def track_crops(
     fps: float = 25.0,
     size: tuple[int, int] = FACE_SIZE,
     max_frames: int = 750,
+    source_fps: float | None = None,
 ) -> list[np.ndarray]:
-    """25 fps crops over one track's interval for Light-ASD."""
+    """Crops on the ``fps`` grid over one track's interval for Light-ASD.
+
+    The source is decoded once from ``track.start_s`` and each decoded frame is
+    mapped to the ``fps`` grid by its real timestamp and the source frame rate:
+    a 30 fps source drops frames, a 15 fps source repeats one. ``source_fps``
+    lets a provider probe once per angle instead of once per track; without it
+    the open capture's rate is used.
+    """
 
     if fps <= 0:
         raise ValueError("fps must be positive")
+    targets = _target_times(track.start_s, track.end_s, fps=fps, max_frames=max_frames)
+    if not targets:
+        return []
     cv2 = _cv2()
     capture = cv2.VideoCapture(str(path))
     crops: list[np.ndarray] = []
     try:
         if not capture.isOpened():
             return crops
+        rate = float(source_fps) if source_fps and source_fps > 0 else 0.0
+        if rate <= 0:
+            rate = float(capture.get(cv2.CAP_PROP_FPS) or 0.0)
+        if not math.isfinite(rate) or rate <= 0:
+            return crops
+        frame_duration = 1.0 / rate
         capture.set(cv2.CAP_PROP_POS_MSEC, max(0.0, track.start_s) * 1000.0)
-        while len(crops) < max_frames:
+        next_target = 0
+        while next_target < len(targets):
             ok, image = capture.read()
             if not ok or image is None:
                 break
             position_s = float(capture.get(cv2.CAP_PROP_POS_MSEC) or 0.0) / 1000.0
-            if position_s > track.end_s + 1e-6:
-                break
-            crops.append(
-                _crop(
-                    image,
-                    cx=track.cx,
-                    cy=track.cy,
-                    w=track.w,
-                    h=track.h,
-                    size=size,
-                    scale=1.5,
-                )
+            # POS_MSEC is the position of the next frame to read on the
+            # backends we use; without one, assume consecutive frames.
+            frame_start = (
+                position_s - frame_duration if position_s > 0.0 else targets[0]
             )
+            if frame_start > track.end_s + 1e-6:
+                break
+            frame_end = frame_start + frame_duration
+            while (
+                next_target < len(targets)
+                and targets[next_target] < frame_end - 1e-9
+            ):
+                crops.append(
+                    _crop(
+                        image,
+                        cx=track.cx,
+                        cy=track.cy,
+                        w=track.w,
+                        h=track.h,
+                        size=size,
+                        scale=1.5,
+                    )
+                )
+                next_target += 1
     finally:
         capture.release()
     return crops
 
 
 def make_track_crop_provider(
-    path: Path, *, fps: float = 25.0, size: tuple[int, int] = FACE_SIZE
+    path: Path,
+    *,
+    fps: float = 25.0,
+    size: tuple[int, int] = FACE_SIZE,
+    source_fps: float | None = None,
 ) -> Callable[[FaceTrackData], list[np.ndarray]]:
-    """The ``crop_provider`` Light-ASD expects."""
+    """The ``crop_provider`` Light-ASD expects.
+
+    One provider exists per angle, so the source frame rate is read once and
+    reused for every track of that angle.
+    """
+
+    resolved = source_fps
+    probed = source_fps is not None
 
     def provider(track: FaceTrackData) -> list[np.ndarray]:
-        return track_crops(Path(path), track, fps=fps, size=size)
+        nonlocal resolved, probed
+        if not probed:
+            resolved = _source_fps(Path(path))
+            probed = True
+        return track_crops(
+            Path(path),
+            track,
+            fps=fps,
+            size=size,
+            source_fps=resolved,
+        )
 
     return provider
 

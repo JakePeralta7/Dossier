@@ -24,6 +24,7 @@ def make_video(
     audio: bool = False,
     duration: float = 1.0,
     size: tuple[int, int] = (160, 120),
+    fps: int = 10,
 ) -> Path:
     require_ffmpeg()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -36,7 +37,7 @@ def make_video(
         "-f",
         "lavfi",
         "-i",
-        f"testsrc=size={width}x{height}:rate=10:duration={duration}",
+        f"testsrc=size={width}x{height}:rate={fps}:duration={duration}",
     ]
     if audio:
         argv += [

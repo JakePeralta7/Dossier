@@ -208,13 +208,14 @@ async def embed_faces(ctx: dict[str, Any], episode_id: str) -> dict[str, object]
 async def analyze_episode(
     ctx: dict[str, Any],
     episode_id: str,
-    include_asd: bool = False,
+    include_asd: bool | None = None,
 ) -> dict[str, object]:
     """Run the complete review-ready analysis pipeline for one episode.
 
     Faces and thumbnails, speaker turns (per-mic VAD or diarization), and voice
-    embeddings run in order. The individual tasks remain available for targeted
-    re-runs from the UI.
+    embeddings run in order. ``include_asd`` overrides ``DOSSIER_INCLUDE_ASD``
+    for this run (the API passes nothing, so the setting decides). The
+    individual tasks remain available for targeted re-runs from the UI.
     """
 
     async with gpu_lock(ctx, "0"), open_uow() as uow:
