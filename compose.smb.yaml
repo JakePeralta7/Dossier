@@ -48,7 +48,7 @@ services:
     devices: ["/dev/fuse"]
     security_opt: ["apparmor:unconfined"]
     volumes:
-      - podcasts:/media/podcasts:rshared
+      - podcasts-media:/media/podcasts:rshared
       - ./docker/rclone/rclone.conf:/config/rclone/rclone.conf:ro
       - ${DOSSIER_RCLONE_SMB_CACHE:-D:/Dossier/rclone-cache-smb}:/cache
     restart: unless-stopped
@@ -57,30 +57,32 @@ services:
     environment:
       DOSSIER_MEDIA_ROOTS: '${DOSSIER_MEDIA_ROOTS:-[{"name":"podcasts","kind":"smb","path":"/media/podcasts"}]}'
     volumes:
-      - podcasts:/media/podcasts:rslave
+      - podcasts-media:/media/podcasts:rslave
     depends_on:
       media-smb: { condition: service_started }
   worker:
     environment:
       DOSSIER_MEDIA_ROOTS: '${DOSSIER_MEDIA_ROOTS:-[{"name":"podcasts","kind":"smb","path":"/media/podcasts"}]}'
     volumes:
-      - podcasts:/media/podcasts:rslave
+      - podcasts-media:/media/podcasts:rslave
     depends_on:
       media-smb: { condition: service_started }
   worker-gpu:
     environment:
       DOSSIER_MEDIA_ROOTS: '${DOSSIER_MEDIA_ROOTS:-[{"name":"podcasts","kind":"smb","path":"/media/podcasts"}]}'
     volumes:
-      - podcasts:/media/podcasts:rslave
+      - podcasts-media:/media/podcasts:rslave
     depends_on:
       media-smb: { condition: service_started }
   train:
     environment:
       DOSSIER_MEDIA_ROOTS: '${DOSSIER_MEDIA_ROOTS:-[{"name":"podcasts","kind":"smb","path":"/media/podcasts"}]}'
     volumes:
-      - podcasts:/media/podcasts:rslave
+      - podcasts-media:/media/podcasts:rslave
     depends_on:
       media-smb: { condition: service_started }
 
 volumes:
-  podcasts: {}
+  # A fresh volume name: the old CIFS-backed `podcasts` volume would otherwise
+  # be reused (and still carries the inline credentials in its driver options).
+  podcasts-media: {}
