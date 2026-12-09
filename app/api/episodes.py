@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import json
-import re
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, Response
-from starlette.datastructures import MutableHeaders
-from starlette.types import Message, Receive, Scope, Send
+from fastapi.responses import Response
 
 from app.api.deps import EpisodeServiceDep, JobServiceDep, MediaServiceDep
+from app.api.responses import drop_implausible_range, file_response
 from app.api.schemas.common import Page
 from app.api.schemas.episodes import (
     EpisodeCreate,
@@ -26,16 +24,8 @@ from app.media.storage import UploadItem
 from app.models.episode import Episode
 from app.models.job import Job
 from app.queue.client import JobQueue
-from app.services.media import MediaHandle
 
 router = APIRouter(tags=["episodes"])
-
-# Only gate obviously malformed ``Range`` values: Starlette's FileResponse owns
-# the real parsing (clamping, 206/416) but answers a syntactically broken header
-# with 400, while HTTP allows ignoring it. Multi-range headers are dropped too:
-# FileResponse answers a multi-range whose parts are not all satisfiable with
-# 416, and the contract accepts a plain 200 for multi-range playback.
-_PLAUSIBLE_RANGE = re.compile(r"\s*bytes=\s*(?:\d+-\d*|-\d+)\s*", re.IGNORECASE)
 
 
 @router.get(
@@ -174,8 +164,8 @@ async def stream_source(
     request: Request,
 ) -> Response:
     handle = await service.resolve(episode_id, source_id)
-    _drop_implausible_range(request)
-    return _file_response(handle)
+    drop_implausible_range(request)
+    return file_response(handle.path, handle.content_type)
 
 
 @router.head(
@@ -189,75 +179,8 @@ async def probe_source(
 ) -> Response:
     handle = await service.resolve(episode_id, source_id)
     # Reuse FileResponse's header computation, but never run its body.
-    file = _file_response(handle)
+    file = file_response(handle.path, handle.content_type)
     return Response(status_code=200, headers=dict(file.headers))
-
-
-class MediaFileResponse(FileResponse):
-    """A ``FileResponse`` whose 416 keeps the API's JSON error envelope.
-
-    Starlette answers an unsatisfiable ``Range`` with an empty text body. The
-    error contract says every failure is :class:`ErrorOut`, so the ASGI
-    messages are intercepted: a 416 start is held back and re-sent with the
-    JSON payload, preserving its ``Content-Range`` header.
-    """
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
-            await super().__call__(scope, receive, send)
-            return
-
-        held: Message | None = None
-
-        async def send_with_envelope(message: Message) -> None:
-            nonlocal held
-            if message["type"] == "http.response.start":
-                if message["status"] == 416:
-                    held = message
-                    return
-                await send(message)
-                return
-            if held is None:
-                await send(message)
-                return
-            headers = MutableHeaders(raw=list(held["headers"]))
-            body = json.dumps(
-                {
-                    "code": "RangeNotSatisfiable",
-                    "detail": "requested byte range not satisfiable",
-                }
-            ).encode()
-            headers["content-type"] = "application/json"
-            headers["content-length"] = str(len(body))
-            await send(
-                {"type": "http.response.start", "status": 416, "headers": headers.raw}
-            )
-            await send({"type": "http.response.body", "body": body, "more_body": False})
-            held = None
-
-        await super().__call__(scope, receive, send_with_envelope)
-
-
-def _file_response(handle: MediaHandle) -> FileResponse:
-    return MediaFileResponse(
-        handle.path,
-        media_type=handle.content_type,
-        stat_result=handle.path.stat(),
-        headers={"Content-Disposition": "inline"},
-    )
-
-
-def _drop_implausible_range(request: Request) -> None:
-    """Hide a malformed or multi-range ``Range`` header so FileResponse ignores it (200)."""
-
-    value = request.headers.get("range")
-    if value is None or ("," not in value and _PLAUSIBLE_RANGE.fullmatch(value)):
-        return
-    request.scope["headers"] = [
-        (name, header)
-        for name, header in request.scope["headers"]
-        if name.lower() != b"range"
-    ]
 
 
 async def _enqueue_analysis(

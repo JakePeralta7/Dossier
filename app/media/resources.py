@@ -16,6 +16,7 @@ import hashlib
 import os
 import re
 import shutil
+import subprocess
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
@@ -135,6 +136,18 @@ class UnsupportedResourceError(ResourceError):
 
 class InvalidResourceError(ResourceError):
     """The upload is structurally invalid (mapped to 422)."""
+
+
+class ThumbnailError(ResourceError):
+    """A preview could not be produced from the stored blob (mapped to 415)."""
+
+
+# Preview cache under the resources root. It is keyed by the blob hash, so a
+# replaced resource and an archived revision never share a stale preview.
+THUMBNAIL_DIR = ".thumbs"
+THUMBNAIL_MAX_WIDTH = 480
+# A malformed container can make ffmpeg hang; the API request must be bounded.
+_THUMBNAIL_TIMEOUT_S = 120.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -467,17 +480,92 @@ def _discard_blob(promoted: PromotedResource) -> None:
         promoted.path.parent.rmdir()
 
 
+def thumbnail_path(resources_dir: Path, sha256: str) -> Path:
+    """The cached preview for one blob hash, resolved under the resources root."""
+
+    return resolve_under(Path(resources_dir), f"{THUMBNAIL_DIR}/{sha256}.jpg")
+
+
+async def write_resource_thumbnail(
+    resources_dir: Path, source: Path, sha256: str
+) -> Path:
+    """Return the JPEG preview of ``source``, producing and caching it if absent."""
+
+    return await anyio.to_thread.run_sync(
+        partial(_write_resource_thumbnail, Path(resources_dir), Path(source), sha256)
+    )
+
+
+def _write_resource_thumbnail(
+    resources_dir: Path, source: Path, sha256: str
+) -> Path:
+    target = thumbnail_path(resources_dir, sha256)
+    if target.is_file() and target.stat().st_size > 0:
+        return target
+    if not source.is_file():
+        raise ThumbnailError("the resource file is missing")
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.parent / f".{uuid4().hex}.jpg"
+    argv = [
+        "ffmpeg",
+        "-nostdin",
+        "-y",
+        "-v",
+        "error",
+        "-i",
+        str(source),
+        "-frames:v",
+        "1",
+        # Never upscale, and cap the preview at a bounded width.
+        "-vf",
+        f"scale='min({THUMBNAIL_MAX_WIDTH},iw)':-2",
+        "-q:v",
+        "3",
+        str(temporary),
+    ]
+    try:
+        try:
+            completed = subprocess.run(
+                argv,
+                capture_output=True,
+                check=False,
+                timeout=_THUMBNAIL_TIMEOUT_S,
+            )
+        except FileNotFoundError as exc:
+            raise ThumbnailError("ffmpeg was not found on PATH") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise ThumbnailError("the preview took too long to build") from exc
+        except OSError as exc:
+            raise ThumbnailError("ffmpeg could not be run") from exc
+        if (
+            completed.returncode != 0
+            or not temporary.is_file()
+            or temporary.stat().st_size == 0
+        ):
+            # Never surface ffmpeg's stderr: it names the host path.
+            raise ThumbnailError("the resource could not be decoded into a preview")
+        os.replace(temporary, target)
+    finally:
+        with suppress(OSError):
+            temporary.unlink(missing_ok=True)
+    return target
+
+
 __all__ = [
     "EXTENSION_FAMILY",
     "EXTENSION_MIME",
     "KIND_EXTENSIONS",
     "RESOURCE_KINDS",
+    "THUMBNAIL_DIR",
+    "THUMBNAIL_MAX_WIDTH",
     "VALIDATED_DETAIL_KEYS",
     "InvalidResourceError",
     "PromotedResource",
     "ResourceError",
     "ResourceTooLargeError",
     "StagedResource",
+    "ThumbnailError",
     "UnsupportedResourceError",
     "ValidatedResource",
     "discard_blob",
@@ -489,5 +577,7 @@ __all__ = [
     "safe_resource_filename",
     "stage_resource",
     "storage_relative_path",
+    "thumbnail_path",
     "validate_resource",
+    "write_resource_thumbnail",
 ]

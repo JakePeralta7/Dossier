@@ -24,6 +24,7 @@ from app.services.media import MediaService
 from app.services.models import TrainingRunService
 from app.services.pensieve import PensieveExportService
 from app.services.people import PersonService
+from app.services.resources import ResourceService
 from app.services.shows import ShowService
 from app.services.tracks import TrackService
 
@@ -91,6 +92,10 @@ def get_pensieve_export_service(uow: UoWDep) -> PensieveExportService:
     return PensieveExportService(uow)
 
 
+def get_resource_service(uow: UoWDep) -> ResourceService:
+    return ResourceService(uow)
+
+
 async def get_job_queue(request: Request) -> JobQueue:
     """The arq pool created in the application lifespan.
 
@@ -119,3 +124,4 @@ TrainingRunServiceDep = Annotated[
 PensieveExportServiceDep = Annotated[
     PensieveExportService, Depends(get_pensieve_export_service)
 ]
+ResourceServiceDep = Annotated[ResourceService, Depends(get_resource_service)]

@@ -9,8 +9,6 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-from fontTools.fontBuilder import FontBuilder
-from fontTools.pens.ttGlyphPen import TTGlyphPen
 from sqlalchemy.exc import IntegrityError
 
 from app.config import Settings, settings
@@ -30,37 +28,7 @@ from app.repositories.resource import ResourceRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.resources import ResourceService
 from tests.factories import ShowFactory
-from tests.media_fixtures import make_audio, make_image, make_video
-
-
-def make_font(
-    path: Path, *, family: str = "Dossier Test", style: str = "Regular"
-) -> Path:
-    """A tiny real TrueType font with a family/style/version name table."""
-
-    builder = FontBuilder(1000, isTTF=True)
-    builder.setupGlyphOrder([".notdef", "A"])
-    builder.setupCharacterMap({65: "A"})
-    glyphs = {}
-    for name in (".notdef", "A"):
-        pen = TTGlyphPen(None)
-        if name == "A":
-            pen.moveTo((0, 0))
-            pen.lineTo((0, 700))
-            pen.lineTo((500, 700))
-            pen.lineTo((500, 0))
-            pen.closePath()
-        glyphs[name] = pen.glyph()
-    builder.setupGlyf(glyphs)
-    builder.setupHorizontalMetrics({".notdef": (500, 0), "A": (500, 0)})
-    builder.setupHorizontalHeader(ascent=800, descent=-200)
-    builder.setupNameTable({"familyName": family, "styleName": style})
-    builder.font["name"].setName("Version 1.0", 5, 3, 1, 0x409)
-    builder.setupOS2()
-    builder.setupPost()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    builder.save(path)
-    return path
+from tests.media_fixtures import make_audio, make_font, make_image, make_video
 
 
 @contextmanager

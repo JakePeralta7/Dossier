@@ -34,6 +34,7 @@ from app.media.resources import (
     PromotedResource,
     ResourceTooLargeError,
     StagedResource,
+    ThumbnailError,
     UnsupportedResourceError,
     ValidatedResource,
     discard_staging,
@@ -42,6 +43,7 @@ from app.media.resources import (
     resource_extension,
     stage_resource,
     validate_resource,
+    write_resource_thumbnail,
 )
 from app.media.storage import UploadItem
 from app.models.show import Show
@@ -277,6 +279,9 @@ class ResourceService(BaseService):
         try:
             async with self._uow.transaction():
                 await resources.add(resource)
+                # updated_at is a server-side onupdate: refresh it inside the
+                # transaction so serialising the response never lazy-loads.
+                await self._uow.session.refresh(resource)
         except IntegrityError as exc:
             raise ConflictError(
                 f"resource {new_name!r} already exists for this show and kind"
@@ -289,6 +294,7 @@ class ResourceService(BaseService):
         if resource.archived_at is None:
             async with self._uow.transaction():
                 await resources.set_archived(resource, datetime.now(UTC))
+                await self._uow.session.refresh(resource)
         return resource
 
     async def restore(self, show_id: UUID, resource_id: UUID) -> ShowResource:
@@ -319,6 +325,7 @@ class ResourceService(BaseService):
                         )
                     await self._check_quota(show_id)
                     await resources.set_archived(current, None)
+                    await self._uow.session.refresh(current)
         except IntegrityError as exc:
             raise ConflictError(
                 f"resource {name!r} already exists for this show and kind"
@@ -355,6 +362,23 @@ class ResourceService(BaseService):
             size_bytes=resource.size_bytes,
             archived=resource.archived_at is not None,
         )
+
+    async def thumbnail(self, show_id: UUID, resource_id: UUID) -> Path:
+        """The cached JPEG preview of an image or video resource.
+
+        Fonts and audio have no visual preview, so they are a 404 like a
+        resource whose blob is gone; a file ffmpeg cannot decode is a 415.
+        """
+
+        resource = await self.resolve_file(show_id, resource_id)
+        if not resource.mime.startswith(("image/", "video/")):
+            raise NotFoundError("thumbnail", resource_id)
+        try:
+            return await write_resource_thumbnail(
+                self._resources_dir, resource.path, resource.sha256
+            )
+        except ThumbnailError as exc:
+            raise UnsupportedMediaTypeError(str(exc)) from exc
 
     async def _check_quota(self, show_id: UUID) -> None:
         active = await self._uow.repo(ResourceRepository).count_active(show_id)

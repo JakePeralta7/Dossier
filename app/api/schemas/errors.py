@@ -30,6 +30,8 @@ class ErrorOut(APIModel):
 COMMON_ERRORS: dict[int | str, dict[str, Any]] = {
     404: {"model": ErrorOut, "description": "Resource not found"},
     409: {"model": ErrorOut, "description": "Conflicting state"},
+    413: {"model": ErrorOut, "description": "Uploaded payload exceeds a size cap"},
+    415: {"model": ErrorOut, "description": "Unsupported media type or content"},
     416: {"model": ErrorOut, "description": "Requested byte range not satisfiable"},
     422: {"model": ErrorOut, "description": "Request validation or domain rule failed"},
     503: {"model": ErrorOut, "description": "A required service is unavailable"},

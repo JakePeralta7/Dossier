@@ -18,6 +18,7 @@ from app.api.schemas.people import (
     SeatOut,
     VoiceprintOut,
 )
+from app.api.schemas.resources import ResourceOut, ResourceUpdate
 from app.api.schemas.shows import ShowCreate, ShowDetailOut, ShowOut
 
 __all__ = [
@@ -33,6 +34,8 @@ __all__ = [
     "PersonDetailOut",
     "PersonOut",
     "PersonUpdate",
+    "ResourceOut",
+    "ResourceUpdate",
     "SeatOut",
     "ShowCreate",
     "ShowDetailOut",
