@@ -27,6 +27,8 @@ class FakeJobQueue:
     def __init__(self) -> None:
         self.enqueued: list[dict[str, Any]] = []
         self.aborted: list[dict[str, Any]] = []
+        self.enqueue_result = True
+        self.status_value = "queued"
 
     async def enqueue(
         self,
@@ -39,7 +41,10 @@ class FakeJobQueue:
         self.enqueued.append(
             {"kind": kind, "queue": queue, "job_id": job_id, "params": params}
         )
-        return True
+        return self.enqueue_result
+
+    async def status(self, *, job_id: UUID, queue: str) -> str:
+        return self.status_value
 
     async def abort(self, *, job_id: UUID, queue: str) -> bool:
         self.aborted.append({"job_id": job_id, "queue": queue})
@@ -96,6 +101,34 @@ async def test_unknown_kind_is_422(client: AsyncClient) -> None:
     response = await client.post("/api/jobs", json={"kind": "no-such-task"})
     assert response.status_code == 422
     assert response.json()["code"] == "UnknownRegistration"
+
+
+async def test_queue_that_lost_the_job_is_409(
+    client: AsyncClient, queue: FakeJobQueue
+) -> None:
+    """A queued row no queue holds must not be reported as accepted."""
+
+    queue.enqueue_result = False
+    queue.status_value = "not_found"
+
+    response = await client.post("/api/jobs", json={"kind": "noop"})
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "ConflictError"
+
+
+async def test_queue_still_holding_the_job_is_202(
+    client: AsyncClient, queue: FakeJobQueue
+) -> None:
+    """``enqueue`` False is fine when arq still has the id (duplicate enqueue)."""
+
+    queue.enqueue_result = False
+    queue.status_value = "in_progress"
+
+    response = await client.post("/api/jobs", json={"kind": "noop"})
+
+    assert response.status_code == 202
+    assert response.json()["status"] == "queued"
 
 
 async def test_reserved_param_is_422(client: AsyncClient) -> None:

@@ -51,13 +51,7 @@ async def export_episode(
     job = await jobs.create(
         "export_labels", episode_id=episode_id, params=params, rerun_succeeded=True
     )
-    if job.status == "queued":
-        await queue.enqueue(
-            kind=job.kind,
-            queue=jobs.queue_for(job.kind),
-            job_id=job.id,
-            params=jobs.enqueue_kwargs(job, params),
-        )
+    job = await jobs.enqueue(job, queue, params)
     return JobOut.model_validate(job)
 
 
@@ -94,13 +88,7 @@ async def export_show_pensieve(
         "include_weights": request.include_weights,
     }
     job = await jobs.create("export_pensieve", params=params, rerun_succeeded=True)
-    if job.status == "queued":
-        await queue.enqueue(
-            kind=job.kind,
-            queue=jobs.queue_for(job.kind),
-            job_id=job.id,
-            params=jobs.enqueue_kwargs(job, params),
-        )
+    job = await jobs.enqueue(job, queue, params)
     return JobOut.model_validate(job)
 
 

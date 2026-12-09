@@ -17,6 +17,7 @@ from uuid import UUID
 from app.config import settings
 from app.media.probe import ProbeResult, probe_async
 from app.media.storage import resolve_under
+from app.queue.client import JobQueue
 from app.queue.locks import gpu_lock
 from app.queue.registry import register_task
 from app.services.ingest import IngestService
@@ -260,6 +261,21 @@ async def export_pensieve(
         }
 
 
+@register_task("reconcile_jobs", queue="cpu", timeout_s=120, max_tries=1)
+async def reconcile_jobs(ctx: dict[str, Any]) -> dict[str, int]:
+    """Repair active job rows whose arq job no longer exists.
+
+    Manual invocation: ``POST /api/jobs`` with ``{"kind": "reconcile_jobs"}``;
+    the cpu worker runs it. The reconciler itself is idempotent, so a repeated
+    or concurrent invocation is safe.
+    """
+
+    async with open_uow() as uow:
+        counts = await JobService(uow).reconcile_jobs(JobQueue(ctx["redis"]))
+    logger.info("reconciled jobs: %s", counts)
+    return counts
+
+
 def _train_profile_only(kind: str) -> RuntimeError:
     return RuntimeError(
         f"{kind} runs in the train profile "
@@ -353,6 +369,7 @@ __all__ = [
     "ingest_episode",
     "noop",
     "probe_source",
+    "reconcile_jobs",
     "report_progress",
     "train_asd",
     "train_voice",

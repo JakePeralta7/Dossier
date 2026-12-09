@@ -140,9 +140,12 @@ best-effort aborts the arq job.
 `GET /api/jobs` filters by `status`, `kind` and `episode_id`; `/ws/jobs` polls the newest 50 jobs
 once per second.
 
-GPU handlers take `lock:gpu:<device>` (`SET ... NX PX 86400000`) with a heartbeat and release it
-in `finally`; a second job on the same device fails fast and stays `failed`. A failed/cancelled
-row can be re-enqueued under the same id after the input is unchanged.
+GPU handlers take `lock:gpu:<device>` (`SET ... NX PX 300000`, a 5-minute lease) with a
+heartbeat at one third of it (100 s) that extends via Lua compare-and-pexpire; release is a Lua
+compare-and-delete in `finally`. A second job on the same device fails fast. `worker-gpu` runs
+with `DOSSIER_WORKER_MAX_JOBS=1`, and the `train` profile also reserves `gpu:0`, so never run
+`train` and `worker-gpu` together. A failed/cancelled row can be re-enqueued under the same id
+after the input is unchanged; `reconcile_jobs` (cpu queue) repairs rows whose arq job vanished.
 
 Workers run the registry/schema checks on startup in dev, freeze the registries and dispose the
 engine on shutdown. On a Windows host, psycopg's async driver rejects the default Proactor event
@@ -165,7 +168,9 @@ uv run python -c "import asyncio; asyncio.set_event_loop(asyncio.SelectorEventLo
 
 - Compose uses `deploy.resources.reservations.devices`; `NVIDIA_VISIBLE_DEVICES` must match the
   reserved card.
-- One job per GPU: acquire `lock:gpu:0` in Valkey, heartbeat, release in `finally`.
+- One job per GPU: `worker-gpu` sets `DOSSIER_WORKER_MAX_JOBS=1` and each GPU handler also
+  acquires `lock:gpu:0` in Valkey, heartbeats it, and releases it in `finally`. Do not run the
+  `train` profile at the same time as `worker-gpu`; both reserve `gpu:0`.
 - Use the named `datasets` volume, not an `E:\` bind mount. `E:` goes through virtiofs and is slow
   for multi-GB masters. If host access is required, use a WSL 2 path or a NAS share.
 - Pin the `pytorch/pytorch` tag in `docker/train.Dockerfile` to the host driver's CUDA version.

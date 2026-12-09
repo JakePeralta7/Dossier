@@ -215,14 +215,7 @@ async def _enqueue_analysis(
     job = await jobs.create(
         "analyze_episode", episode_id=episode.id, rerun_succeeded=True
     )
-    if job.status == "queued":
-        await JobQueue(pool).enqueue(
-            kind=job.kind,
-            queue=jobs.queue_for(job.kind),
-            job_id=job.id,
-            params=jobs.enqueue_kwargs(job),
-        )
-    return job
+    return await jobs.enqueue(job, JobQueue(pool))
 
 
 def _relative_paths(paths: str | None, files: list[UploadFile]) -> list[str]:

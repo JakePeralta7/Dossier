@@ -52,16 +52,10 @@ async def create_training_run(
         episode_id=payload.episode_id,
         params=payload.params,
     )
-    if run.job.status == "queued":
-        await queue.enqueue(
-            kind=run.job.kind,
-            queue=service.queue_for(run.job.kind),
-            job_id=run.job.id,
-            params=jobs.enqueue_kwargs(run.job, run.task_params),
-        )
+    job = await jobs.enqueue(run.job, queue, run.task_params)
     return TrainingRunOut(
         model=ModelOut.model_validate(run.model),
-        job=JobOut.model_validate(run.job),
+        job=JobOut.model_validate(job),
     )
 
 

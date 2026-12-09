@@ -110,20 +110,42 @@ task argument.
 A job has a Postgres row (`job`) that is the durable source of truth and an arq job id equal to
 that row's UUID. `TASK_REGISTRY` decides the queue, timeout and retry count; `WorkerSettings`
 derives its arq function list from the registry and wraps each handler so the row transitions
-`queued -> running -> succeeded|failed|cancelled` even when the handler raises. A task only
-reports progress through `JobService`; it never writes the row or a repository directly.
+`queued -> running` on the first attempt and `running -> running` on an arq retry (a retry keeps
+the original `started_at`). A failed attempt marks the row `failed` only on the final try
+(`ctx["job_try"] >= max_tries`); earlier tries leave it `running` so the retry can transition it.
+A cancellation never transitions the row: the cancel endpoint already compare-and-set it to
+`cancelled` when a user asked, and a worker shutdown leaves it active for a retry or the
+reconciler. `succeeded` is only reachable from `running`. A task only reports progress through
+`JobService`; it never writes the row or a repository directly.
 
 Enqueue is idempotent: `input_hash = sha256(episode_id + kind + params)`, backed by the partial
 unique index `uq_job_input`. A queued/running/succeeded row is returned unchanged; a failed or
-cancelled row is reset to `queued` under the same id and re-enqueued (`keep_result=0`, so arq
-deletes the old key). `POST /api/jobs/{id}/cancel` marks the row `cancelled` first and then asks
-arq to abort with a bounded timeout; only queued/running jobs can be cancelled (otherwise 409).
-The worker wrapper's transitions are compare-and-set, so a late completion cannot overwrite
-`cancelled`.
+cancelled row is reset to `queued` under the same id (clearing `enqueued_at`) and re-enqueued
+(`keep_result=0`, so arq deletes the old key). `enqueued_at` records when a queue was last
+confirmed to hold the arq job. `enqueue_job` returning `None` is ambiguous (duplicate enqueue or a
+deleted finished job), so `JobService.enqueue` probes the arq status: a live (`deferred`, `queued`,
+`in_progress`) job returns the row, anything else is a 409 instead of reporting a queued row no
+queue holds. `POST /api/jobs/{id}/cancel` marks the row `cancelled` first and then asks arq to abort
+with a bounded timeout; only queued/running jobs can be cancelled (otherwise 409). The worker
+wrapper's transitions are compare-and-set, so a late completion cannot overwrite `cancelled`.
 
-GPU work wraps its body in `gpu_lock`: `SET lock:gpu:<device> <job-id> NX PX 86400000`, a
-heartbeat extends the TTL, and `finally` releases it only while the job still owns it. A second
-job on the same device fails immediately with a clear `GpuBusyError` and its row stays `failed`.
+`JobService.reconcile_jobs` repairs rows whose arq job vanished: a `queued` row older than the
+threshold (anchored on `enqueued_at`, or `created_at` when it is NULL) is probed and re-enqueued
+when arq no longer holds it (or marked `failed` with a `reconciler:` message when that cannot
+succeed); a `running` row whose arq job is `not_found`/`complete` is marked failed. Every change
+goes through the same compare-and-set transitions, so it is idempotent and safe to run twice or
+concurrently. It is registered as the `reconcile_jobs` task on the `cpu` queue (120 s timeout,
+one try); invoke it manually with `POST /api/jobs` and `{"kind": "reconcile_jobs"}`.
+
+GPU work wraps its body in `gpu_lock`: `SET lock:gpu:<device> <job-id> NX PX 300000` (a 5-minute
+lease) with a heartbeat every 100 s (one third of the lease) that extends it through a Lua
+compare-and-pexpire. Release is a Lua compare-and-delete, so an owner whose lease expired can
+never delete or extend another job's lock. A second job on the same device fails immediately with
+a clear `GpuBusyError`. If the heartbeat loses the lease it logs an error, sets `lock.lost`, and
+stops extending; the body is not force cancelled, so a body that can check `lost` should stop at
+its next safe point. `worker-gpu` runs with `DOSSIER_WORKER_MAX_JOBS=1`: one GPU, one job. The
+`train` profile also reserves `gpu:0`, so the operator rule is to never run `train` and
+`worker-gpu` at the same time; the device lock is a backstop, not a scheduler.
 
 `/ws/jobs` polls the job table about once per second and pushes `{"type": "jobs", "items": [...]}`
 using the same `JobService` read path; it is read-only and unauthenticated in v1. The FastAPI

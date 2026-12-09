@@ -61,8 +61,6 @@ async def _transition(job_id: UUID, outcome: str, message: str = "") -> None:
                 await service.mark_succeeded(job_id)
             elif outcome == "failed":
                 await service.mark_failed(job_id, message)
-            elif outcome == "cancelled":
-                await service.mark_cancelled(job_id)
             else:  # pragma: no cover - internal misuse
                 raise ValueError(f"unknown job outcome {outcome!r}")
     except Exception:  # noqa: BLE001 - the task result matters more than the row
@@ -72,10 +70,15 @@ async def _transition(job_id: UUID, outcome: str, message: str = "") -> None:
 def wrap_task(kind: str, spec: TaskSpec) -> WorkerCoroutine:
     """Wrap one registered task so every run transitions its Postgres row.
 
-    queued -> running -> succeeded, or failed with the exception text. A
-    cancellation (arq abort) marks the row ``cancelled`` and re-raises so arq
-    finishes the job cleanly. Only the wrapper writes transitions; the task body
-    reports progress through ``JobService``.
+    queued -> running -> succeeded on success. A failed attempt marks the row
+    ``failed`` only on the final try (``ctx["job_try"] >= spec.max_tries``);
+    earlier attempts leave it ``running`` so arq's retry can transition
+    running -> running and the row is not reported dead while it will run again.
+    A cancellation never transitions the row: the API's cancel endpoint has
+    already compare-and-set it to ``cancelled`` when the user asked, and a
+    worker shutdown must leave it active for a retry or the reconciler. Only the
+    wrapper writes transitions; the task body reports progress through
+    ``JobService``.
     """
 
     async def wrapped(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> Any:
@@ -85,13 +88,27 @@ def wrap_task(kind: str, spec: TaskSpec) -> WorkerCoroutine:
         try:
             result = await spec.func(ctx, *args, **kwargs)
         except asyncio.CancelledError:
-            if job_id is not None:
-                await _transition(job_id, "cancelled")
+            logger.info(
+                "task %s cancelled (job %s); leaving the row for the cancel "
+                "endpoint or a retry",
+                kind,
+                job_id,
+            )
             raise
         except Exception as exc:
-            if job_id is not None:
+            attempt = int(ctx.get("job_try", 1))
+            if job_id is not None and attempt >= spec.max_tries:
                 await _transition(
                     job_id, "failed", f"{type(exc).__name__}: {exc}"
+                )
+            elif job_id is not None:
+                logger.warning(
+                    "task %s attempt %d/%d failed (job %s); retry pending: %s",
+                    kind,
+                    attempt,
+                    spec.max_tries,
+                    job_id,
+                    exc,
                 )
             raise
         else:

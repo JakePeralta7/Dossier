@@ -1,9 +1,13 @@
 """Per-device GPU locks on Valkey.
 
-The lock protocol is deliberately tiny (``SET NX PX`` + ``GET`` + ``PEXPIRE`` +
-``DEL``) so a test can substitute a dictionary-backed fake with the same
-semantics. A GPU task wraps its body in :func:`gpu_lock`; acquisition failure is
-fast and loud, and the job wrapper leaves the Postgres row ``failed``.
+The lock protocol is ``SET NX PX`` to acquire and two Lua scripts for the
+ownership-sensitive operations: compare-and-delete on release and
+compare-and-pexpire on heartbeat. A plain ``GET`` + ``DEL``/``PEXPIRE`` has a
+window where the lease expires and another job acquires the lock between the
+two calls, which would let the old owner delete or extend the new owner's lock;
+the scripts run atomically inside Valkey. A GPU task wraps its body in
+:func:`gpu_lock`; acquisition failure is fast and loud, and the job wrapper
+leaves the Postgres row ``failed``.
 """
 
 from __future__ import annotations
@@ -12,7 +16,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from app.config import settings
@@ -20,6 +24,23 @@ from app.config import settings
 logger = logging.getLogger("dossier.locks")
 
 LOCK_PREFIX = "lock:gpu:"
+
+# KEYS[1] = lock key, ARGV[1] = owner token (the job id). Deleting only when the
+# value still matches means a release after losing the lease is a no-op.
+RELEASE_SCRIPT = """
+if redis.call('get', KEYS[1]) == ARGV[1] then
+    return redis.call('del', KEYS[1])
+end
+return 0
+"""
+
+# KEYS[1] = lock key, ARGV[1] = owner token, ARGV[2] = ttl in milliseconds.
+EXTEND_SCRIPT = """
+if redis.call('get', KEYS[1]) == ARGV[1] then
+    return redis.call('pexpire', KEYS[1], ARGV[2])
+end
+return 0
+"""
 
 
 class GpuBusyError(RuntimeError):
@@ -40,9 +61,9 @@ class LockClient(Protocol):
 
     async def get(self, name: str) -> bytes | str | None: ...
 
-    async def pexpire(self, name: str, time: int) -> bool: ...
-
-    async def delete(self, *names: str) -> int: ...
+    async def eval(
+        self, script: str, numkeys: int, *keys_and_args: str | int
+    ) -> Any: ...
 
 
 @dataclass(slots=True)
@@ -51,7 +72,10 @@ class GpuLock:
 
     client: LockClient
     device: str = "0"
-    ttl_ms: int = 86_400_000
+    ttl_ms: int = field(default_factory=lambda: settings.lock_ttl_ms)
+    # Set by the heartbeat when the lease is gone. The body is never force
+    # cancelled; a task that can check should stop at its next safe point.
+    lost: bool = False
 
     @property
     def key(self) -> str:
@@ -72,36 +96,41 @@ class GpuLock:
     async def extend(self, job_id: str) -> bool:
         """Refresh the TTL only while this job still owns the lock."""
 
-        if await self.holder() != job_id:
-            return False
-        return bool(await self.client.pexpire(self.key, self.ttl_ms))
+        extended = await self.client.eval(
+            EXTEND_SCRIPT, 1, self.key, job_id, self.ttl_ms
+        )
+        return bool(extended)
 
     async def release(self, job_id: str) -> bool:
         """Delete the lock only while this job still owns it.
 
-        ``GET`` then ``DEL`` leaves a theoretical window between the two calls.
-        The only way to lose the race is for the TTL to expire and another job to
-        acquire between them; v1 accepts that microsecond window rather than
-        requiring a Lua script that a fake cannot implement simply.
+        The compare and the delete are one Lua script, so an expired lease
+        re-acquired by another job can never be deleted by the old owner.
         """
 
-        if await self.holder() != job_id:
-            return False
-        await self.client.delete(self.key)
-        return True
+        released = await self.client.eval(RELEASE_SCRIPT, 1, self.key, job_id)
+        return bool(released)
 
 
 async def _heartbeat(lock: GpuLock, job_id: str, interval_s: float) -> None:
     while True:
         await asyncio.sleep(interval_s)
         try:
-            if not await lock.extend(job_id):
-                logger.warning(
-                    "lost GPU lock %s for job %s; another job owns it", lock.key, job_id
-                )
-                return
+            extended = await lock.extend(job_id)
         except Exception:  # noqa: BLE001 - a heartbeat failure must not crash the task
-            logger.exception("could not extend GPU lock %s", lock.key)
+            lock.lost = True
+            logger.exception(
+                "could not extend GPU lock %s; stopping the heartbeat", lock.key
+            )
+            return
+        if not extended:
+            lock.lost = True
+            logger.error(
+                "lost GPU lock %s for job %s; another job owns it, no longer "
+                "extending the lease",
+                lock.key,
+                job_id,
+            )
             return
 
 
@@ -117,7 +146,9 @@ async def gpu_lock(
     """Hold ``lock:gpu:<device>`` for the current arq job.
 
     Raises :class:`GpuBusyError` immediately when another job owns the device.
-    The lock is always released, including when the task body raises.
+    The lock is always released, including when the task body raises. If the
+    heartbeat loses the lease it logs an error and sets ``lock.lost``; the body
+    keeps running, so a body that can check should stop at the next safe point.
     """
 
     redis = client if client is not None else ctx.get("redis")

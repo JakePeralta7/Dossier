@@ -65,6 +65,12 @@ class Job(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
     log_path: Mapped[str] = mapped_column(
         Text, nullable=False, server_default=text("''")
     )
+    # When the arq job was last confirmed to be held by a queue. NULL means the
+    # row was created but never enqueued (or was reset for a rerun); the
+    # reconciler treats created_at as the anchor in that case.
+    enqueued_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     started_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

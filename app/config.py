@@ -69,8 +69,11 @@ class Settings(BaseSettings):
     job_cancel_timeout_s: float = 2.0
     jobs_ws_poll_s: float = Field(default=1.0, ge=0.1)
     jobs_ws_limit: int = 50
-    lock_ttl_ms: int = 86_400_000
-    lock_heartbeat_s: float = Field(default=60.0, gt=0.0)
+    # GPU lease: a short TTL (5 minutes) with a heartbeat at one third of it.
+    # The heartbeat is the only thing that keeps a long task's lock alive, so a
+    # crashed worker frees the device within one TTL instead of a day.
+    lock_ttl_ms: int = Field(default=300_000, gt=0)
+    lock_heartbeat_s: float = Field(default=100.0, gt=0.0)
 
     @property
     def queue_name_set(self) -> frozenset[str]:
@@ -140,6 +143,18 @@ class Settings(BaseSettings):
         for field_name, filename in defaults.items():
             if field_name not in self.model_fields_set:
                 setattr(self, field_name, self.models_dir / filename)
+        return self
+
+    @model_validator(mode="after")
+    def _lock_lease(self) -> Settings:
+        """A heartbeat at or past the TTL would let the lease expire unseen."""
+
+        if self.lock_heartbeat_s * 1000 >= self.lock_ttl_ms:
+            raise ValueError(
+                "DOSSIER_LOCK_HEARTBEAT_S must be less than "
+                "DOSSIER_LOCK_TTL_MS / 1000 (the heartbeat renews the lease "
+                "before it expires)"
+            )
         return self
 
     # Matching gates. A wrong name is worse than a missed one.

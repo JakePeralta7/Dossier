@@ -49,6 +49,17 @@ class JobQueue:
         )
         return job is not None
 
+    async def status(self, *, job_id: UUID, queue: str) -> str:
+        """The arq job status for one row id: deferred/queued/in_progress/complete/not_found.
+
+        ``enqueue_job`` returns ``None`` both when an identical job is already
+        queued and when a finished job's key was deleted; the status probe tells
+        those apart so a caller never reports a live job as gone (or vice versa).
+        """
+
+        state = await Job(str(job_id), self._pool, _queue_name=queue).status()
+        return state.value
+
     async def abort(self, *, job_id: UUID, queue: str) -> bool:
         """Best-effort abort; the Postgres row is already ``cancelled``.
 

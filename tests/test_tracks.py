@@ -1230,15 +1230,18 @@ async def test_gpu_task_takes_and_releases_the_device_lock(
         async def get(self, name: str) -> bytes | None:
             return self.values.get(name)
 
-        async def pexpire(self, name: str, time: int) -> bool:
-            return name in self.values
-
-        async def delete(self, *names: str) -> int:
-            removed = 0
-            for name in names:
-                if self.values.pop(name, None) is not None:
-                    removed += 1
-            return removed
+        async def eval(
+            self, script: str, numkeys: int, *keys_and_args: str | int
+        ) -> int:
+            key = str(keys_and_args[0])
+            owner = str(keys_and_args[1])
+            current = self.values.get(key)
+            if current is None or current.decode() != owner:
+                return 0
+            if "pexpire" in script:
+                return 1
+            self.values.pop(key, None)
+            return 1
 
     class FakeTracks:
         def __init__(self, _uow: object) -> None:

@@ -110,6 +110,9 @@ services:
     environment:
       DOSSIER_QUEUE_NAME: "gpu:0"
       DOSSIER_UPLOAD_DIR: /data/uploads
+      # One GPU, one job: a second concurrent job would only fail the device
+      # lock. The lock stays as defense in depth for misconfiguration.
+      DOSSIER_WORKER_MAX_JOBS: "1"
       NVIDIA_VISIBLE_DEVICES: "0"
     depends_on:
       migrate: { condition: service_completed_successfully }

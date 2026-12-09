@@ -13,7 +13,7 @@ import inspect
 import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -25,9 +25,14 @@ from app.queue.registry import TASK_REGISTRY, TaskSpec
 from app.repositories.job import JobRepository
 from app.services.base import BaseService, PageResult
 
+if TYPE_CHECKING:
+    from app.queue.client import JobQueue
+
 ACTIVE_STATUSES = ("queued", "running")
 TERMINAL_STATUSES = ("succeeded", "failed", "cancelled")
 RETRYABLE_STATUSES = ("failed", "cancelled")
+# arq states that mean the job id is still held by a queue (or a worker).
+LIVE_ARQ_STATUSES = ("deferred", "queued", "in_progress")
 _MAX_MESSAGE = 4000
 
 
@@ -151,6 +156,7 @@ class JobService(BaseService):
                 progress=0.0,
                 message="",
                 input_hash=digest,
+                enqueued_at=None,
                 started_at=None,
                 finished_at=None,
             )
@@ -224,17 +230,33 @@ class JobService(BaseService):
     # ------------------------------------------------------------------ transitions
 
     async def mark_running(self, job_id: UUID) -> bool:
-        """queued -> running. A job cancelled before pickup stays cancelled."""
+        """queued -> running, or running -> running for an arq retry.
+
+        A first attempt records ``started_at``. A retry keeps the original
+        start time (it is the same run from the user's point of view) and only
+        clears the transient fields. A job cancelled before pickup stays
+        cancelled because neither source status matches.
+        """
 
         jobs = self._uow.repo(JobRepository)
         async with self._uow.transaction():
-            return await jobs.transition(
+            started = await jobs.transition(
                 job_id,
                 from_statuses=("queued",),
                 status="running",
                 progress=0.0,
                 message="",
                 started_at=_now(),
+                finished_at=None,
+            )
+            if started:
+                return True
+            return await jobs.transition(
+                job_id,
+                from_statuses=("running",),
+                status="running",
+                progress=0.0,
+                message="",
                 finished_at=None,
             )
 
@@ -284,7 +306,118 @@ class JobService(BaseService):
                 message=message[:_MAX_MESSAGE],
             )
 
+    # ------------------------------------------------------------------ reconcile
+
+    async def reconcile_jobs(
+        self,
+        queue: JobQueue,
+        *,
+        stale_after_s: float = 300.0,
+        now: datetime | None = None,
+    ) -> dict[str, int]:
+        """Repair active rows that no arq job backs.
+
+        A row is only touched by a compare-and-set transition, so running the
+        reconciler twice (or two at once) is safe: the second pass finds either
+        nothing stale, a live arq job, or a row that already left the active
+        set. A stale ``queued`` row with a live arq job is left alone; one with
+        no arq job is re-enqueued through :meth:`enqueue`, or marked ``failed``
+        with a ``reconciler:`` message when that cannot succeed. A ``running``
+        row whose arq job is gone (``not_found``/``complete``) is marked failed.
+        """
+
+        clock = now or _now()
+        jobs = self._uow.repo(JobRepository)
+        counts = {
+            "queued_seen": 0,
+            "reenqueued": 0,
+            "queued_failed": 0,
+            "running_failed": 0,
+            "skipped": 0,
+        }
+
+        for job in await jobs.active():
+            queue_name = self.queue_for(job.kind)
+            if job.status == "queued":
+                anchor = job.enqueued_at or job.created_at
+                if (clock - anchor).total_seconds() < stale_after_s:
+                    continue
+                counts["queued_seen"] += 1
+                state = await queue.status(job_id=job.id, queue=queue_name)
+                if state in LIVE_ARQ_STATUSES:
+                    counts["skipped"] += 1
+                    continue
+                try:
+                    updated = await self.enqueue(job, queue)
+                except Exception as exc:  # noqa: BLE001 - a bad row must not stop the sweep
+                    counts["queued_failed"] += 1
+                    await self.mark_failed(
+                        job.id, f"reconciler: could not re-enqueue: {exc}"
+                    )
+                    continue
+                if updated.status == "queued":
+                    counts["reenqueued"] += 1
+                else:
+                    # Cancelled or otherwise moved while we were enqueueing.
+                    counts["skipped"] += 1
+            elif job.status == "running":
+                state = await queue.status(job_id=job.id, queue=queue_name)
+                if state in ("not_found", "complete"):
+                    if await self.mark_failed(job.id, "reconciler: no live arq job"):
+                        counts["running_failed"] += 1
+                    else:
+                        counts["skipped"] += 1
+        return counts
+
     # ------------------------------------------------------------------ helpers
+
+    async def enqueue(
+        self,
+        job: Job,
+        queue: JobQueue,
+        params: Mapping[str, Any] | None = None,
+    ) -> Job:
+        """Enqueue a queued row and return the row the caller should report.
+
+        ``enqueue_job`` returning ``None`` is ambiguous: an identical job may
+        already be held by arq, or a previous finished job may have left the
+        row behind. The arq status probe resolves it. The method never returns
+        a ``queued`` row that no queue holds: that case is a
+        :class:`ConflictError` (HTTP 409).
+        """
+
+        if job.status != "queued":
+            return job
+        queue_name = self.queue_for(job.kind)
+        enqueued = await queue.enqueue(
+            kind=job.kind,
+            queue=queue_name,
+            job_id=job.id,
+            params=self.enqueue_kwargs(job, params),
+        )
+        if enqueued:
+            return await self._stamp_enqueued(job.id)
+        state = await queue.status(job_id=job.id, queue=queue_name)
+        if state in LIVE_ARQ_STATUSES:
+            # A live arq job already holds this id; record that fact once.
+            if job.enqueued_at is not None:
+                return job
+            return await self._stamp_enqueued(job.id)
+        raise ConflictError(
+            f"job {job.id} could not be enqueued; the queue no longer holds it"
+        )
+
+    async def _stamp_enqueued(self, job_id: UUID) -> Job:
+        """Record that a queue holds the row, then return the refreshed row."""
+
+        jobs = self._uow.repo(JobRepository)
+        async with self._uow.transaction():
+            await jobs.transition(
+                job_id, from_statuses=("queued",), enqueued_at=_now()
+            )
+        fresh = await jobs.require(job_id)
+        await self._uow.session.refresh(fresh)
+        return fresh
 
     def enqueue_kwargs(
         self, job: Job, params: Mapping[str, Any] | None = None
@@ -332,6 +465,7 @@ def _now() -> datetime:
 __all__ = [
     "ACTIVE_STATUSES",
     "JobService",
+    "LIVE_ARQ_STATUSES",
     "RETRYABLE_STATUSES",
     "TERMINAL_STATUSES",
     "input_hash",

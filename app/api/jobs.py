@@ -38,13 +38,7 @@ async def enqueue_job(
     job = await service.create(
         payload.kind, episode_id=payload.episode_id, params=payload.params
     )
-    if job.status == "queued":
-        await queue.enqueue(
-            kind=job.kind,
-            queue=service.queue_for(job.kind),
-            job_id=job.id,
-            params=service.enqueue_kwargs(job, payload.params),
-        )
+    job = await service.enqueue(job, queue, payload.params)
     return JobOut.model_validate(job)
 
 
