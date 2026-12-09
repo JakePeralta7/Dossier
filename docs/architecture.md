@@ -193,6 +193,7 @@ connections, so the OpenAPI export and container start do not require a running 
 Every failing API response has one shape, `ErrorOut` (`app/api/schemas/errors.py`):
 `{"code": str, "detail": str, "fields"?: {str: str}}`. `code` is stable and machine-readable:
 the domain exception class name (`NotFoundError`, `ConflictError`, `InvalidOperationError`, ...),
+`RangeNotSatisfiable` for an unsatisfiable byte range,
 `UnknownRegistration`, `ValidationError` for request validation, `HTTPError` for any
 `HTTPException` (including FastAPI's own 404/405; the original status code and headers are kept),
 or `InternalError` for an unhandled bug. `fields` appears only on validation failures and maps a

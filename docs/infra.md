@@ -366,7 +366,7 @@ generated from it. The generator lives in its own `web/codegen` workspace
 is outside the generator's peer range. Install it once and commit the lockfile:
 
 ```bash
-cd web/codegen && npm install
+cd web/codegen && npm ci
 ```
 
 After that both commands run offline (the scripts only execute the installed binary):
@@ -378,5 +378,9 @@ cd web && npm run check:api                  # regenerate into a temp dir and di
 ```
 
 `npm_config_offline=true npm run gen:api` also succeeds with no network access.
-`tools/export_openapi.py --check-types` runs the same pinned generator and is equivalent to
-`check:api`; `--check` (JSON freshness) needs no Node.
+`tools/export_openapi.py --check-types` runs the same pinned generator against the live schema
+rendered from `app.main` (into a temp dir) and diffs the result with the committed
+`web/src/api/schema.d.ts`; `npm run check:api` regenerates from the committed
+`web/src/api/openapi.json` and diffs that. The two inputs match whenever `--check` passes, but
+they are not the same check: `--check-types` also catches a stale `schema.d.ts` after a codegen
+change, while `check:api` is the offline one. `--check` (JSON freshness) needs no Node.
