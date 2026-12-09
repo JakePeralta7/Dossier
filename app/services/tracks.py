@@ -805,6 +805,7 @@ class TrackService(BaseService):
             source.id: source_file(self._datasets_dir, source) for source in sources
         }
         track_refs = [_TrackRef.of(track) for track in tracks]
+        await self._uow.end_read_transaction()
         embedder = self._make_face_embedder()
         dimension = int(getattr(embedder, "dimension", 0) or 0)
         errors = embedder_dimension_errors("face", dimension)
@@ -814,7 +815,6 @@ class TrackService(BaseService):
             return []
         detector = self._make_detector()
         total = max(1, len(track_refs))
-        await self._uow.end_read_transaction()
 
         updates: list[tuple[UUID, list[float]]] = []
         for index, track in enumerate(track_refs):

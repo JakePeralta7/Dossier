@@ -220,6 +220,20 @@ async def test_end_read_transaction_closes_the_read_phase(session) -> None:  # t
     assert not session.in_transaction()
 
 
+async def test_end_read_transaction_refuses_pending_writes(session) -> None:  # type: ignore[no-untyped-def]
+    uow = UnitOfWork(session)
+    await uow.repository(Show).add(Show(name="Pending write"))
+
+    with pytest.raises(RuntimeError, match="uncommitted writes"):
+        await uow.end_read_transaction()
+
+    # The boundary did not commit the write: the session still owns it and the
+    # caller can roll it back (or commit it) itself.
+    assert session.in_transaction()
+    await uow.rollback()
+    assert await uow.repository(Show).count() == 0
+
+
 async def test_end_read_transaction_refuses_inside_a_transaction(session) -> None:  # type: ignore[no-untyped-def]
     uow = UnitOfWork(session)
     async with uow.transaction():

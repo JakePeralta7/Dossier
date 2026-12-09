@@ -75,6 +75,11 @@ class UnitOfWork:
     async def rollback(self) -> None:
         await self._session.rollback()
 
+    def _has_pending_writes(self) -> bool:
+        return self._writes_pending or bool(
+            self._session.new or self._session.dirty or self._session.deleted
+        )
+
     async def end_read_transaction(self) -> None:
         """Close the read phase before long inference runs.
 
@@ -83,12 +88,19 @@ class UnitOfWork:
         transaction`` for the whole call. Callers copy the scalars they still
         need and call this at the read/inference boundary. A phase boundary must
         never bypass a savepoint: inside ``transaction()`` this raises instead.
+        It is a *read* boundary: committing pending writes here would hide a
+        service that forgot its ``transaction()``, so that raises too.
         """
 
         if self._transaction_depth > 0:
             raise RuntimeError(
                 "end_read_transaction() cannot run inside transaction(); "
                 "end the phase outside the transaction boundary"
+            )
+        if self._has_pending_writes():
+            raise RuntimeError(
+                "end_read_transaction() called with uncommitted writes; "
+                "a service probably forgot its transaction()"
             )
         if self._session.in_transaction():
             await self._session.commit()
@@ -138,9 +150,7 @@ class UnitOfWork:
 
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         open_transaction = self._session.in_transaction()
-        pending_writes = self._writes_pending or bool(
-            self._session.new or self._session.dirty or self._session.deleted
-        )
+        pending_writes = self._has_pending_writes()
         if exc_type is not None:
             # Never replace the exception that is already propagating.
             await self._session.rollback()

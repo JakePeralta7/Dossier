@@ -211,7 +211,7 @@ async def _face_track(
 ) -> FaceTrack:
     if source is None:
         source = next(item for item in episode.sources if item.kind == "angle")
-    return await uow.repo(FaceTrackRepository).add(
+    track = await uow.repo(FaceTrackRepository).add(
         FaceTrack(
             episode_id=episode.id,
             source_id=source.id,
@@ -225,6 +225,10 @@ async def _face_track(
             quality=quality,
         )
     )
+    # Analysis services treat the read boundary as read-only; fixture writes
+    # must be committed before they run.
+    await uow.commit()
+    return track
 
 
 def _patch_face_pipeline(
@@ -370,6 +374,7 @@ async def test_detect_faces_clusters_replaces_rows_and_writes_thumbnails(
             quality=1.0,
         )
     )
+    await uow.commit()
 
     async def fake_sample(
         _path: Path,
@@ -813,22 +818,48 @@ async def test_embed_faces_inference_runs_without_an_open_transaction(
     require_ffmpeg()
     episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=1)
     track = await _face_track(uow, episode, start_s=0.0, end_s=1.0)
+    constructed: list[bool] = []
     observed: list[bool] = []
 
     class ProbingEmbedder(FakeFaceEmbedder):
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            # Building the embedder loads ONNX models; it must not happen while
+            # the read transaction is still open.
+            constructed.append(uow.session.in_transaction())
+            super().__init__(*args, **kwargs)
+
         async def embed(self, samples: Sequence[np.ndarray]) -> list[list[float]]:
             observed.append(uow.session.in_transaction())
             return await super().embed(samples)
 
-    _patch_face_pipeline(monkeypatch, SamplingFaceDetector(), ProbingEmbedder())
+    _patch_face_pipeline(monkeypatch, SamplingFaceDetector(), FakeFaceEmbedder())
+    monkeypatch.setattr(
+        TrackService, "_make_face_embedder", lambda _self: ProbingEmbedder()
+    )
 
     updated = await TrackService(uow, datasets_dir=datasets).embed_faces(episode.id)
 
     assert updated == [track.id]
+    assert constructed == [False]
     assert observed
     assert not any(observed)
     stored = await uow.repo(FaceTrackRepository).require(track.id)
     assert stored.embedding is not None
+
+
+async def test_embed_faces_without_tracks_closes_the_read_phase(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    _patch_face_pipeline(monkeypatch, SamplingFaceDetector(), FakeFaceEmbedder())
+
+    updated = await TrackService(uow, datasets_dir=datasets).embed_faces(episode.id)
+
+    assert updated == []
+    assert not uow.session.in_transaction()
 
 
 async def test_energy_vad_diarization_makes_one_turn_per_mic(
@@ -849,6 +880,7 @@ async def test_energy_vad_diarization_makes_one_turn_per_mic(
             confidence=1.0,
         )
     )
+    await uow.commit()
 
     turns = await TrackService(uow, datasets_dir=datasets).diarize(episode.id)
 
@@ -1161,6 +1193,7 @@ async def test_detect_asd_fuses_max_in_turn_frame_into_speaker_turn(
             confidence=1.0,
         )
     )
+    await uow.commit()
 
     await TrackService(uow, datasets_dir=datasets).detect_asd(episode.id)
 
@@ -1194,6 +1227,7 @@ async def test_detect_asd_clamps_and_zeros_empty_frame_scores(
             confidence=1.0,
         )
     )
+    await uow.commit()
     warnings: list[str] = []
     scorer = FakeAsdScorer()
     scorer.frames = {(angle.id, 0.0): [1.5, -0.2]}
