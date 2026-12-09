@@ -47,9 +47,23 @@ Additional diagnostics:
 * ``missed_s`` is reference speech with no prediction at all; ``wrong_name_s``
   is reference speech with a prediction that does not include the right person.
   The report keeps them separate because a wrong name is worse than a miss.
+* ``jer`` (Jaccard Error Rate) matches every reference person with the predicted
+  person that maximises frame intersection-over-union and averages
+  ``1 - Jaccard`` over reference people: a diarization-aware score that does not
+  reward splitting one person into many clusters.
 * ``worst_confusion`` is the ``(cluster, predicted person, reference person)``
   triple with the largest wrong-name duration. The report renders it as
   ``cluster 3 confused with person 1 (12.4 s)``.
+
+Collar
+------
+
+DER applies a 0.25 s collar around reference boundaries (see
+:mod:`dossier_training.eval.der`); identification deliberately does not. The
+two are reported side by side, never summed: identification measures how much
+speech is named correctly over the whole timeline, DER measures diarization
+including boundary placement. Applying the DER collar here would hide exactly
+the boundary mistakes identification is meant to expose.
 """
 
 from __future__ import annotations
@@ -150,11 +164,13 @@ class IdentificationResult:
     n_frames: int
     worst_confusion: IdentificationConfusion | None
     worst_missed_speaker: MissedSpeaker | None
+    jer: float = 0.0
 
     def as_dict(self) -> dict[str, object]:
         return {
             "micro": self.micro.as_dict(),
             "macro": self.macro.as_dict(),
+            "jer": round_metric(self.jer),
             "unknown_rate": round_metric(self.unknown_rate),
             "unknown_s": round_metric(self.unknown_s),
             "missed_s": round_metric(self.missed_s),
@@ -283,6 +299,8 @@ def compute_identification(
     else:
         macro_precision = macro_recall = macro_f1 = 0.0
 
+    jer = _jaccard_error_rate(reference_matrix, prediction_matrix)
+
     unknown_frames = predicted_frames & ~prediction_any
     unknown_rate = (
         float(unknown_frames.sum()) / float(predicted_frames.sum())
@@ -316,7 +334,32 @@ def compute_identification(
         n_frames=n_frames,
         worst_confusion=worst_confusion,
         worst_missed_speaker=worst_missed,
+        jer=jer,
     )
+
+
+def _jaccard_error_rate(
+    reference_matrix: np.ndarray, prediction_matrix: np.ndarray
+) -> float:
+    """Mean ``1 - best Jaccard`` over reference people with support.
+
+    For every reference person the best-matching predicted person maximises
+    ``intersection / union`` of their active frames; a reference person with no
+    prediction at all scores Jaccard 0. Splitting one reference across several
+    clusters therefore cannot improve the score.
+    """
+
+    reference_counts = reference_matrix.sum(axis=0)
+    predicted_counts = prediction_matrix.sum(axis=0)
+    if not reference_counts.any():
+        return 0.0
+    intersection = reference_matrix.T.astype(np.int64) @ prediction_matrix.astype(np.int64)
+    totals = reference_counts[:, None] + predicted_counts[None, :] - intersection
+    with np.errstate(divide="ignore", invalid="ignore"):
+        jaccard = np.where(totals > 0, intersection / totals, 0.0)
+    best = jaccard.max(axis=1) if jaccard.size else np.zeros_like(reference_counts)
+    supported = reference_counts > 0
+    return float(1.0 - best[supported].mean())
 
 
 def _worst_confusion(

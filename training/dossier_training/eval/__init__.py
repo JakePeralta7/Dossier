@@ -6,7 +6,7 @@ model file, or the network. ``numpy`` is the only third-party requirement.
 
 from __future__ import annotations
 
-from .asd import AsdFrame, AsdResult, ThresholdScore, compute_asd
+from .asd import AsdFrame, AsdResult, ThresholdScore, compute_asd, per_video_metrics, roc_auc
 from .der import ConfusionPair, DerResult, compute_der
 from .identification import (
     IdentificationConfusion,
@@ -52,5 +52,7 @@ __all__ = [
     "parse_asd",
     "parse_mapping",
     "parse_rttm",
+    "per_video_metrics",
     "render_text",
+    "roc_auc",
 ]

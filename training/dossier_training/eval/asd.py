@@ -27,13 +27,17 @@ At a threshold ``tau`` a frame is positive when ``score >= tau``. Then::
 
 where TP/FP/FN are frame counts; zero denominators yield ``0.0``.
 
-Average precision (reported as ``map``) uses the standard ranking formula. Sort
+Average precision (reported as ``ap``; ``map`` is kept as a deprecated alias
+for older consumers) uses the standard ranking formula. Sort
 frames by descending score, breaking ties by input order (a stable sort), and
 let ``TP_k`` be the number of positives among the first ``k`` frames::
 
     AP = (1 / P) * sum_{k : ref_k == 1} (TP_k / k)
 
-with ``P`` the number of positive frames; ``AP = 0.0`` when ``P == 0``.
+with ``P`` the number of positive frames; ``AP = 0.0`` when ``P == 0``. The
+area under the ROC curve (``auc``) is the tie-aware Mann-Whitney statistic and
+is ``None`` when only one class is present. ``map`` is an alias of ``ap`` kept
+because the web models page still reads it; new code should read ``ap``.
 
 Threshold sweep
 ---------------
@@ -46,7 +50,7 @@ lower threshold, i.e. the more inclusive cutoff.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from .types import EvalInputError
@@ -106,6 +110,11 @@ class AsdResult:
     best_precision: float
     best_recall: float
     sweep: tuple[ThresholdScore, ...]
+    roc_auc: float | None = None
+
+    @property
+    def average_precision(self) -> float:
+        return self.mean_average_precision
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -113,7 +122,10 @@ class AsdResult:
             "n_frames": self.n_frames,
             "positives": self.positives,
             "f1": round_metric(self.f1),
+            "ap": round_metric(self.mean_average_precision),
+            # Deprecated alias; the web models page still reads ``map``.
             "map": round_metric(self.mean_average_precision),
+            "auc": None if self.roc_auc is None else round_metric(self.roc_auc),
             "best_threshold": round_metric(self.best_threshold),
             "best_precision": round_metric(self.best_precision),
             "best_recall": round_metric(self.best_recall),
@@ -170,4 +182,63 @@ def compute_asd(frames: Sequence[AsdFrame]) -> AsdResult:
         best_precision=best.precision,
         best_recall=best.recall,
         sweep=tuple(scored),
+        roc_auc=roc_auc(frames),
     )
+
+
+def roc_auc(frames: Sequence[AsdFrame]) -> float | None:
+    """Tie-aware area under the ROC curve, or ``None`` with one class only."""
+
+    positives = sum(frame.ref for frame in frames)
+    negatives = len(frames) - positives
+    if not positives or not negatives:
+        return None
+    # Ascending ranks with ties sharing their average rank.
+    order = sorted(range(len(frames)), key=lambda index: frames[index].score)
+    ranks = [0.0] * len(frames)
+    position = 0
+    while position < len(order):
+        end = position
+        while (
+            end + 1 < len(order)
+            and frames[order[end + 1]].score == frames[order[position]].score
+        ):
+            end += 1
+        average = (position + end) / 2.0 + 1.0
+        for index in order[position : end + 1]:
+            ranks[index] = average
+        position = end + 1
+    positive_rank_sum = sum(
+        ranks[index] for index, frame in enumerate(frames) if frame.ref == 1
+    )
+    return float(
+        (positive_rank_sum - positives * (positives + 1) / 2.0) / (positives * negatives)
+    )
+
+
+def per_video_metrics(
+    videos: Mapping[str, Sequence[AsdFrame]],
+) -> list[dict[str, object]]:
+    """AP/AUC per video, skipping videos with no frames.
+
+    A video is one face track or clip window. AP needs at least one positive
+    frame (else it is 0.0 by definition) and AUC needs both classes; ``auc`` is
+    ``None`` when the video has only positives or only negatives.
+    """
+
+    rows: list[dict[str, object]] = []
+    for name in sorted(videos):
+        frames = list(videos[name])
+        if not frames:
+            continue
+        result = compute_asd(frames)
+        rows.append(
+            {
+                "video": name,
+                "n_frames": result.n_frames,
+                "positives": result.positives,
+                "ap": round_metric(result.mean_average_precision),
+                "auc": None if result.roc_auc is None else round_metric(result.roc_auc),
+            }
+        )
+    return rows

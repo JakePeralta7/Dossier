@@ -36,12 +36,19 @@ Cluster mapping
 A hypothesis cluster must be mapped to a reference person before a frame can
 be scored as *correct*. When the caller supplies ``mapping`` (cluster name to
 person id or ``None`` for unknown) that mapping is used verbatim. When it is
-omitted, a deterministic greedy one-to-one assignment is derived: all
-``(cluster, person)`` pairs are sorted by descending co-active seconds, ties by
-cluster name then person id, and each cluster and person is used at most once.
-Clusters that receive no assignment keep their own name and therefore score as
-confusion or false alarm. The mapping actually used is returned in
-:attr:`DerResult.cluster_mapping`.
+omitted, a deterministic optimal one-to-one assignment is derived with the
+Hungarian algorithm (plain Python, O(n^3); no SciPy dependency).
+
+The assignment cost is the per-speaker co-active **duration**: entry
+``(cluster, person)`` of the cost matrix is the number of frames in which both
+that cluster and that person are active, times ``frame_s``. Maximising the sum
+over an assignment therefore maximises correctly attributed speaker time. A
+cluster that is split across two reference people only earns the overlap it is
+assigned to, so a second parallel hypothesis is not forgiven by counting each
+frame once. The matrix is padded to a square with zeros; an assignment with
+zero overlap is discarded. Clusters that receive no assignment keep their own
+name and therefore score as confusion or false alarm. The mapping actually used
+is returned in :attr:`DerResult.cluster_mapping`.
 
 Worst confusion
 ---------------
@@ -127,9 +134,11 @@ class DerResult:
         }
 
 
-def _greedy_mapping(
+def _hungarian_mapping(
     reference: Sequence[Segment], hypothesis: Sequence[Segment], frame_s: float
 ) -> dict[str, str | None]:
+    """One-to-one cluster/person assignment that maximises co-active time."""
+
     reference_labels = labels_for(reference)
     hypothesis_labels = labels_for(hypothesis)
     if not reference_labels or not hypothesis_labels:
@@ -143,22 +152,87 @@ def _greedy_mapping(
     hypothesis_matrix = activity_matrix(
         hypothesis, hypothesis_labels, n_frames, frame_s
     ).astype(np.int64)
-    overlaps = reference_matrix.T @ hypothesis_matrix
-    candidates: list[tuple[int, str, str]] = []
-    for row, person in enumerate(reference_labels):
-        for column, cluster in enumerate(hypothesis_labels):
-            count = int(overlaps[row, column])
-            if count:
-                candidates.append((count, cluster, person))
-    candidates.sort(key=lambda item: (-item[0], item[1], item[2]))
+    # rows are hypothesis clusters, columns are reference people; both are
+    # padded to a square by ``_max_assignment``.
+    overlaps = hypothesis_matrix.T @ reference_matrix
+    rows, columns = _max_assignment(overlaps)
     mapping: dict[str, str | None] = {}
-    used_people: set[str] = set()
-    for _, cluster, person in candidates:
-        if cluster in mapping or person in used_people:
+    for row, column in zip(rows, columns, strict=True):
+        if row >= len(hypothesis_labels) or column >= len(reference_labels):
             continue
-        mapping[cluster] = person
-        used_people.add(person)
+        if int(overlaps[row, column]) <= 0:
+            continue
+        mapping[hypothesis_labels[row]] = reference_labels[column]
     return mapping
+
+
+def _max_assignment(weights: np.ndarray) -> tuple[list[int], list[int]]:
+    """Maximum-weight assignment for a rectangular matrix.
+
+    Returns ``(rows, columns)`` with one column per row. The matrix is padded to
+    a square with zero weight, then the O(n^3) Hungarian algorithm minimises
+    ``max_weight - weight``. Pure Python so the training package needs no SciPy.
+    """
+
+    matrix = np.asarray(weights, dtype=np.int64)
+    if matrix.ndim != 2:
+        raise EvalInputError("the assignment matrix must be two-dimensional")
+    size = max(matrix.shape[0], matrix.shape[1])
+    if size == 0:
+        return [], []
+    padded = np.zeros((size, size), dtype=np.int64)
+    padded[: matrix.shape[0], : matrix.shape[1]] = matrix
+    largest = int(padded.max())
+    cost = [[largest - int(padded[i, j]) for j in range(size)] for i in range(size)]
+
+    # Hungarian algorithm with potentials (1-indexed bookkeeping).
+    infinity = float("inf")
+    u = [0] * (size + 1)
+    v = [0] * (size + 1)
+    matched_row = [0] * (size + 1)
+    way = [0] * (size + 1)
+    for i in range(1, size + 1):
+        matched_row[0] = i
+        j0 = 0
+        minv = [infinity] * (size + 1)
+        used = [False] * (size + 1)
+        while True:
+            used[j0] = True
+            i0 = matched_row[j0]
+            delta = infinity
+            j1 = 0
+            for j in range(1, size + 1):
+                if used[j]:
+                    continue
+                current = cost[i0 - 1][j - 1] - u[i0] - v[j]
+                if current < minv[j]:
+                    minv[j] = current
+                    way[j] = j0
+                if minv[j] < delta:
+                    delta = minv[j]
+                    j1 = j
+            for j in range(size + 1):
+                if used[j]:
+                    u[matched_row[j]] += delta
+                    v[j] -= delta
+                else:
+                    minv[j] -= delta
+            j0 = j1
+            if matched_row[j0] == 0:
+                break
+        while True:
+            j1 = way[j0]
+            matched_row[j0] = matched_row[j1]
+            j0 = j1
+            if j0 == 0:
+                break
+
+    column_of_row = [-1] * size
+    for column in range(1, size + 1):
+        if matched_row[column]:
+            column_of_row[matched_row[column] - 1] = column - 1
+    rows = [row for row in range(matrix.shape[0]) if column_of_row[row] >= 0]
+    return rows, [column_of_row[row] for row in rows]
 
 
 def _effective_segments(
@@ -225,9 +299,9 @@ def compute_der(
 
     ``reference`` carries confirmed person ids in ``Segment.speaker`` and
     ``hypothesis`` carries diarizer cluster names. ``mapping`` optionally names
-    the person each cluster is predicted to be; ``None`` derives the greedy
-    mapping documented in the module docstring. All durations are seconds and
-    all frame arithmetic follows the module docstring exactly.
+    the person each cluster is predicted to be; ``None`` derives the optimal
+    Hungarian mapping documented in the module docstring. All durations are
+    seconds and all frame arithmetic follows the module docstring exactly.
     """
 
     if not frame_s or frame_s <= 0.0:
@@ -239,7 +313,7 @@ def compute_der(
     )
     resolved_mapping: dict[str, str | None]
     if mapping is None:
-        resolved_mapping = _greedy_mapping(reference, hypothesis, frame_s)
+        resolved_mapping = _hungarian_mapping(reference, hypothesis, frame_s)
     else:
         resolved_mapping = {
             cluster: person for cluster, person in mapping.items()

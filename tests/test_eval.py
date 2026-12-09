@@ -122,6 +122,62 @@ def test_ignore_overlap_removes_overlap_from_the_denominator() -> None:
     assert scored.der == pytest.approx(0.8)
 
 
+def test_hungarian_mapping_beats_greedy_on_split_cluster() -> None:
+    # A speaks 0-10 s, B speaks 10-19 s. c1 covers everything, c2 only 0-9 s.
+    # Greedy takes c1->A (10 s), then c2 cannot take A and has no B overlap:
+    # 9 s of B are confused. The optimal assignment c1->B, c2->A keeps 18 s.
+    reference = [seg(0.0, 10.0, "A"), seg(10.0, 19.0, "B")]
+    hypothesis = [seg(0.0, 19.0, "c1"), seg(0.0, 9.0, "c2")]
+
+    result = compute_der(reference, hypothesis, frame_s=1.0, collar_s=0.0)
+
+    assert result.cluster_mapping == {"c1": "B", "c2": "A"}
+    assert result.confusion_s == pytest.approx(1.0)
+    assert result.der == pytest.approx(1.0 / 19.0)
+    # The greedy mapping would have scored 9/19; optimal is strictly better.
+    assert result.der < 9.0 / 19.0
+
+
+def test_identification_jaccard_error_rate() -> None:
+    perfect = compute_identification(
+        [seg(0.0, 1.0, "A")], [seg(0.0, 1.0, "c1")], {"c1": "A"}, frame_s=FRAME_S
+    )
+    assert perfect.jer == pytest.approx(0.0)
+
+    # A is over-predicted by half a second, B is under-predicted by half.
+    reference = [seg(0.0, 1.0, "A"), seg(1.0, 2.0, "B")]
+    hypothesis = [seg(0.0, 1.5, "c1"), seg(1.5, 2.0, "c2")]
+    result = compute_identification(
+        reference, hypothesis, {"c1": "A", "c2": "B"}, frame_s=FRAME_S
+    )
+    # A: 1 / (1 + 1.5 - 1) = 2/3; B: 0.5 / (1 + 0.5 - 0.5) = 0.5.
+    assert result.jer == pytest.approx(1.0 - (2.0 / 3.0 + 0.5) / 2.0)
+    assert "jer" in result.as_dict()
+
+
+def test_asd_per_video_ap_and_auc() -> None:
+    from dossier_training.eval import per_video_metrics, roc_auc
+
+    mixed = [
+        AsdFrame(t=0.0, ref=1, score=0.9),
+        AsdFrame(t=0.1, ref=0, score=0.8),
+        AsdFrame(t=0.2, ref=1, score=0.2),
+        AsdFrame(t=0.3, ref=0, score=0.1),
+    ]
+    only_positive = [AsdFrame(t=0.0, ref=1, score=0.9)]
+    assert roc_auc(mixed) == pytest.approx(0.75)
+    assert roc_auc(only_positive) is None
+
+    rows = per_video_metrics({"track-b": only_positive, "track-a": mixed})
+    assert [row["video"] for row in rows] == ["track-a", "track-b"]
+    assert rows[0]["ap"] == pytest.approx((1.0 + 2.0 / 3.0) / 2.0)
+    assert rows[0]["auc"] == pytest.approx(0.75)
+    assert rows[1]["auc"] is None
+
+    payload = compute_asd(mixed).as_dict()
+    assert payload["ap"] == payload["map"] == pytest.approx((1.0 + 2.0 / 3.0) / 2.0)
+
+
 def test_identification_perfect_predictions() -> None:
     reference = [seg(0.0, 1.0, "A")]
     hypothesis = [seg(0.0, 1.0, "c1")]

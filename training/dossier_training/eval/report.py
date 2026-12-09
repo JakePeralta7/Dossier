@@ -113,7 +113,7 @@ def render_text(report: Mapping[str, Any]) -> str:
     if asd.get("available"):
         lines.append(
             f"ASD F1 {asd['f1']:.4f} at threshold {asd['best_threshold']:.4f}; "
-            f"AP {asd['map']:.4f}"
+            f"AP {asd['ap']:.4f}"
         )
     else:
         lines.append("ASD not evaluated")
