@@ -19,7 +19,7 @@ from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
 
-from app.core.exceptions import InvalidOperationError
+from app.core.exceptions import ConflictError, InvalidOperationError
 from app.core.ids import new_uuid7
 from app.models.episode import Episode
 from app.models.job import Job
@@ -30,6 +30,7 @@ from app.services.jobs import JobService
 
 RUN_KINDS = ("voice", "face", "asd")
 RUN_TASKS = ("eval", "train")
+TRAIN_JOB_KINDS = ("train_voice", "train_asd")
 
 # Supported combinations. Eval covers every model kind; training is limited to
 # the two recipes that exist (face fine-tuning is deliberately deferred to v2).
@@ -144,6 +145,15 @@ class TrainingRunService(BaseService):
                         ),
                         metrics={},
                     )
+                )
+            elif job_kind in TRAIN_JOB_KINDS and model.metrics:
+                # A registered artifact's metrics (including lineage) are
+                # immutable. Re-running the same identity would overwrite them,
+                # so the caller must bump the version. Eval runs may still be
+                # repeated against an existing row.
+                raise ConflictError(
+                    f"{kind}/{name}/{version} already has recorded metrics; "
+                    "bump the version to register a new artifact"
                 )
             job = await self._job_for(
                 jobs,

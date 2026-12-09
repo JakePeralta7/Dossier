@@ -183,6 +183,33 @@ async def test_train_asd_uses_its_task_and_train_queue(
     assert queue.enqueued[0]["queue"] == "train"
 
 
+async def test_registered_identity_rejects_a_second_train_run(
+    client: AsyncClient, uow: UnitOfWork
+) -> None:
+    episode = await _episode(uow)
+    await uow.repository(Model).add(
+        Model(
+            kind="voice",
+            name="baseline",
+            version="v1",
+            path="",
+            metrics={"sha256": "abc123"},
+        )
+    )
+
+    # Eval runs may still be repeated against an existing identity.
+    repeat = await client.post(
+        "/api/training/runs", json=_payload(episode.id, task="eval")
+    )
+    assert repeat.status_code == 202
+
+    conflict = await client.post(
+        "/api/training/runs", json=_payload(episode.id, task="train")
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["code"] == "ConflictError"
+
+
 async def test_list_and_detail(client: AsyncClient, uow: UnitOfWork) -> None:
     episode = await _episode(uow)
     voice = (
