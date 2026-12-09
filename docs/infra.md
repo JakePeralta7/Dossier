@@ -42,13 +42,15 @@ creates `dossier_test`; CI or a fresh test volume is the only place it runs.
 
 ## Run
 
-Before the first start, create the Postgres password secret (it must match
-`POSTGRES_PASSWORD` in `.env`, which bootstraps the database):
+Before the first start, create the Postgres password secret (the `postgres` service reads it on first init, and `api`/`worker`/`worker-gpu`/`train` use it at runtime):
 
 ```bash
 mkdir -p secrets
 printf '%s' 'devpassword' > secrets/postgres_password
+chmod 600 secrets/postgres_password
 ```
+
+The secret file is the single source of the Postgres password; `.env` no longer carries a plaintext `POSTGRES_PASSWORD`. It must be unreadable by other users (`chmod 600`). Changing the file later does **not** change an already-initialized database's password: use `ALTER ROLE dossier PASSWORD '...'` (and restart the app services) for that.
 
 Then:
 
@@ -75,40 +77,62 @@ docker compose -f compose.yaml -f compose.dev.yaml down -v
 
 ## Configuration
 
-`.env` is loaded by Compose for interpolation only (Postgres bootstrap, bind
-host, media paths, storage root) and by host-side processes through
-pydantic-settings. App containers never receive it: `compose.yaml` gives each
-service an explicit environment (`x-app-env`). Runtime settings not listed
-there fall back to `app/config.py` defaults; an operator override belongs in a
-local Compose override file, not `.env`. `.env.example` documents the values.
-The migration URL lives only in `.env.migrate` (see `.env.migrate.example`); the
-API environment must not contain it.
+`.env` is loaded by Compose for interpolation and by host-side processes through
+pydantic-settings. It is also the operator's configuration source for app
+containers: `compose.yaml`'s `x-app-env` anchor forwards every non-optional
+runtime setting (with its `app/config.py` default) into `api`, `worker`,
+`worker-gpu` and `train`, so a value set in `.env` reaches the app. It never
+forwards `POSTGRES_PASSWORD`, `DOSSIER_TEST_DATABASE_URL` or
+`DOSSIER_MIGRATION_DATABASE_URL`; the migration URL lives only in `.env.migrate`
+(see `.env.migrate.example`). `.env.example` documents the values.
+
+Optional settings that cannot accept an empty value are deliberately not
+forwarded: `DOSSIER_VAD_MODEL_PATH`, `DOSSIER_VAD_ENERGY_FIXED_DB`,
+`DOSSIER_MEDIA_ROOTS_FILE`, `DOSSIER_UI_DIR` and `DOSSIER_FACE_EMBED_MODEL_PATH`
+(path fields would turn an empty value into `Path(".")` instead of `None`, and
+the numeric one rejects an empty string). Set them per service in a local
+Compose override, which is the supported escape hatch:
+
+```yaml
+# compose.local.yaml
+services:
+  api:
+    environment:
+      DOSSIER_VAD_MODEL_PATH: /data/models/silero_vad.onnx
+  worker:
+    environment:
+      DOSSIER_VAD_MODEL_PATH: /data/models/silero_vad.onnx
+```
 
 Key runtime settings:
 
+- `DOSSIER_ENV` — `dev` or `prod`; `dev` runs the full startup schema check, `prod` does not
 - `DOSSIER_DATABASE_URL` — async psycopg URL. Compose passes the password-free
   `postgresql+psycopg://dossier@postgres:5432/dossier`
 - `DOSSIER_DATABASE_PASSWORD_FILE` — path to the Postgres password secret;
   `app/config.py` injects it into the DSN at startup
 - `DOSSIER_VALKEY_URL` — `redis://valkey:6379/0`
-- `DOSSIER_QUEUE_NAME` — arq queue for this worker (`cpu`, `gpu:0`); Compose sets it per service
+- `DOSSIER_QUEUE_NAME` — arq queue for this worker (`cpu`, `gpu:0`, `train`); Compose sets it per service
 - `DOSSIER_FACE_BACKEND`, `DOSSIER_DIARIZER_BACKEND`, `DOSSIER_ASD_BACKEND`,
-  `DOSSIER_VOICE_BACKEND` — registry keys resolved at startup
+  `DOSSIER_VOICE_BACKEND`, `DOSSIER_VAD_BACKEND` — registry keys resolved at startup
 - `DOSSIER_MATCH_FLOOR`, `DOSSIER_MATCH_MARGIN`, `DOSSIER_ASD_*` — matching/ASD gates
 - `DOSSIER_DATASETS_DIR`, `DOSSIER_MODELS_DIR`, `DOSSIER_RUNS_DIR`, `DOSSIER_EXPORTS_DIR` — data roots
 - `DOSSIER_UPLOAD_DIR` — multipart staging; Compose sets `/data/uploads` on `api` and the workers
+
+Model paths default under `DOSSIER_MODELS_DIR`, but `x-app-env` passes them
+explicitly. An explicit path wins over `app/config.py`'s `models_dir` rebase, so
+change the model path variables too if you move `DOSSIER_MODELS_DIR`.
 
 ### Secrets
 
 The Postgres password is a Compose file secret, not an environment value:
 
-- `secrets/postgres_password` holds it (gitignored; `secrets/.gitkeep` keeps the directory).
-- `POSTGRES_PASSWORD` in `.env` still bootstraps the `postgres` service and must match the secret.
-- `api`, `worker`, `worker-gpu` and `train` mount it at `/run/secrets/postgres_password`.
+- `secrets/postgres_password` holds it (gitignored; `secrets/.gitkeep` keeps the directory). Keep it mode 600: it must be unreadable by other users.
+- `postgres` mounts it and reads `POSTGRES_PASSWORD_FILE` on first init; `api`, `worker`, `worker-gpu` and `train` mount it at `/run/secrets/postgres_password`.
   `app/config.py` reads it through `DOSSIER_DATABASE_PASSWORD_FILE`, so
   `docker compose config` shows only the path. The train image uses a POSIX-sh
-  entrypoint that exports `PGPASSWORD` because training code talks to psycopg
-  directly instead of `app.config`.
+  entrypoint that writes a mode-600 pgpass file and exports `PGPASSFILE` because
+  training code talks to psycopg directly instead of `app.config`.
 - `migrate` receives only `.env.migrate` (the DDL credential); it never sees `.env`.
 - SMB/S3 credentials live in `docker/rclone/rclone.conf` (gitignored; see
   [storage.md](storage.md)).
@@ -144,7 +168,20 @@ uv run pytest -q
 Container (the default `postgres:5432`, matching `docker compose exec api`):
 
 ```bash
-docker compose -f compose.yaml -f compose.dev.yaml exec api uv run pytest
+docker compose -f compose.yaml -f compose.dev.yaml exec \
+  -e DOSSIER_TEST_DATABASE_URL=postgresql+psycopg://dossier:devpassword@postgres:5432/dossier_test \
+  api uv run pytest
+```
+
+App containers do not receive `DOSSIER_TEST_DATABASE_URL`, and
+`tests/conftest.py`'s default only matches the default dev password
+(`devpassword`). With a different secret, pass the URL explicitly (derive the
+password from the secret; URL-encode it if it contains reserved characters):
+
+```bash
+docker compose -f compose.yaml -f compose.dev.yaml exec \
+  -e "DOSSIER_TEST_DATABASE_URL=postgresql+psycopg://dossier:$(cat secrets/postgres_password)@postgres:5432/dossier_test" \
+  api uv run pytest
 ```
 
 `test-init.sql` is a Docker entrypoint script: it runs **only when the `pgdata` volume is created**.
@@ -175,12 +212,17 @@ pure liveness check.
 ## Hardening and limits
 
 The `api`, `worker` and `train` runtime images run as `dossier` (uid 10001). `/data/*` mount
-points exist in the image, so a fresh named volume inherits that ownership. A volume created
-earlier (root-owned) needs a one-time fix before switching:
+points exist in the image, so a fresh named volume inherits that ownership. Volumes created
+earlier (root-owned) need a one-time fix before switching. `docker compose ... config --images`
+lists the real image names (e.g. `dossier-api`, `dossier-worker`; all app images run as 10001).
+One line per volume, copy-pasteable in bash or PowerShell:
 
 ```bash
-docker run --rm --user root -v dossier_uploads:/data/uploads dossier-api-runtime \
-  chown -R 10001:10001 /data/uploads
+docker run --rm --user root -v dossier_datasets:/data/datasets --entrypoint chown dossier-api -R 10001:10001 /data/datasets
+docker run --rm --user root -v dossier_uploads:/data/uploads --entrypoint chown dossier-api -R 10001:10001 /data/uploads
+docker run --rm --user root -v dossier_models:/data/models --entrypoint chown dossier-api -R 10001:10001 /data/models
+docker run --rm --user root -v dossier_exports:/data/exports --entrypoint chown dossier-api -R 10001:10001 /data/exports
+docker run --rm --user root -v dossier_runs:/data/runs --entrypoint chown dossier-api -R 10001:10001 /data/runs
 ```
 
 The dev targets stay root and writable (`compose.dev.yaml` sets `read_only: false`): they install
@@ -188,7 +230,10 @@ and run through `uv` with caches and tests writing into `/app`. The runtime serv
 `init: true`, `cap_drop: [ALL]`, `no-new-privileges`, and for `api`/`worker`/`migrate` a read-only
 root filesystem with a `/tmp` tmpfs. `postgres` keeps its default capabilities because its
 entrypoint chowns the data directory; `media-s3`/`media-smb` keep `SYS_ADMIN` for FUSE; `train`
-and `worker-gpu` keep a writable filesystem for model/training caches.
+and `worker-gpu` keep a writable filesystem for model/training caches. The FUSE sidecars have no
+healthcheck (`rclone mount` has no cheap self-check and a NAS blip would flap them) and do not set
+`no-new-privileges`: `fusermount` is a setuid helper and that combination must be verified against
+a real FUSE mount first.
 
 Documented limits (CPU services only):
 

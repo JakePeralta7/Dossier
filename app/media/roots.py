@@ -1,10 +1,10 @@
 ﻿"""Configured read-only media roots.
 
 A *media root* is a directory that is already mounted into the container. The
-mount itself can be a Docker CIFS volume (SMB) or an rclone FUSE mount (S3); the
-application only ever sees a normal POSIX directory. Source rows name a root and
-store a path relative to it, so an episode can live on the NAS while its
-workspace, analysis and labels stay in ``datasets_dir``.
+mount itself is typically an rclone FUSE mount (SMB or S3) or a Docker
+volume/bind mount; the application only ever sees a normal POSIX directory.
+Source rows name a root and store a path relative to it, so an episode can live
+on the NAS while its workspace, analysis and labels stay in ``datasets_dir``.
 
 The configuration is a JSON array in ``DOSSIER_MEDIA_ROOTS`` or in the JSON file
 named by ``DOSSIER_MEDIA_ROOTS_FILE``::

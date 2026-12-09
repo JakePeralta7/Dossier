@@ -18,10 +18,12 @@ docker compose -f compose.yaml -f compose.dev.yaml up --build
 - Health: <http://localhost:8000/health>
 - Readiness: <http://localhost:8000/ready>
 
-Copy `.env.example` to `.env` and `.env.migrate.example` to `.env.migrate` before the first run and
-change `POSTGRES_PASSWORD`. Both files are gitignored. Put the same password in
-`secrets/postgres_password` (gitignored): the API and workers receive it as a Compose file secret
-instead of an environment value. The migration URL belongs only in `.env.migrate`.
+Copy `.env.example` to `.env` and `.env.migrate.example` to `.env.migrate` before the first run.
+Both files are gitignored. The Postgres password lives only in `secrets/postgres_password`
+(gitignored): `postgres` reads it on first init and the API and workers receive it as a Compose
+file secret instead of an environment value. Keep it mode 600 — it must be unreadable by other
+users. Changing it later does not change an already-initialized database password; use
+`ALTER ROLE`. The migration URL belongs only in `.env.migrate`.
 
 If C: is small, keep Docker's volumes on another drive:
 
@@ -67,8 +69,15 @@ $env:DOSSIER_TEST_DATABASE_URL='postgresql+psycopg://dossier:devpassword@127.0.0
 uv run pytest -q
 ```
 
-Inside Compose, `docker compose -f compose.yaml -f compose.dev.yaml exec api uv run pytest`
-needs no override: `tests/conftest.py` defaults to `postgres:5432`.
+Inside Compose, pass the test URL explicitly: app containers do not receive
+`DOSSIER_TEST_DATABASE_URL`, and the `tests/conftest.py` default only matches the default dev
+password:
+
+```bash
+docker compose -f compose.yaml -f compose.dev.yaml exec \
+  -e DOSSIER_TEST_DATABASE_URL=postgresql+psycopg://dossier:devpassword@postgres:5432/dossier_test \
+  api uv run pytest
+```
 
 ## Status
 
