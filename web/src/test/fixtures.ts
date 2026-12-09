@@ -87,6 +87,9 @@ export function makeTurn(overrides: Partial<SpeakerTurn> = {}): SpeakerTurn {
     end_s: 10,
     origin: 'diarization',
     confidence: 0.9,
+    overlap: null,
+    asd_score: null,
+    face_track_id: null,
     ...overrides,
   };
 }

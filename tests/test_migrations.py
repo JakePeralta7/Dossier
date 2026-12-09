@@ -113,6 +113,24 @@ def test_upgrade_check_downgrade_upgrade() -> None:
             }
             assert biometric_indexes == EXPECTED_BIOMETRIC_FK_INDEXES
 
+            turn_face_index = connection.execute(
+                text(
+                    "SELECT indexname FROM pg_indexes "
+                    "WHERE schemaname = 'public' AND tablename = 'speaker_turn' "
+                    "AND indexname = 'ix_speaker_turn_face_track_id'"
+                )
+            ).scalar()
+            assert turn_face_index == "ix_speaker_turn_face_track_id"
+            turn_face_delete = connection.execute(
+                text(
+                    "SELECT confdeltype FROM pg_constraint "
+                    "WHERE conname = 'fk_speaker_turn_face_track_id_face_track'"
+                )
+            ).scalar_one()
+            # 'n' is ON DELETE SET NULL: a re-run of face detection must not
+            # delete the speaker turns.
+            assert turn_face_delete == "n"
+
             columns = {
                 (row[0], row[1])
                 for row in connection.execute(
@@ -131,6 +149,7 @@ def test_upgrade_check_downgrade_upgrade() -> None:
                 ("episode", "workspace"),
                 ("episode", "media_root"),
                 ("episode", "media_path"),
+                ("speaker_turn", "face_track_id"),
             } <= columns
 
             nulls_not_distinct = connection.execute(

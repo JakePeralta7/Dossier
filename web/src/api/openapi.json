@@ -4254,6 +4254,40 @@
           "confidence": {
             "type": "number",
             "title": "Confidence"
+          },
+          "overlap": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overlap"
+          },
+          "asd_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asd Score"
+          },
+          "face_track_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Face Track Id"
           }
         },
         "type": "object",
@@ -4264,7 +4298,10 @@
           "start_s",
           "end_s",
           "origin",
-          "confidence"
+          "confidence",
+          "overlap",
+          "asd_score",
+          "face_track_id"
         ],
         "title": "SpeakerTurnOut"
       },

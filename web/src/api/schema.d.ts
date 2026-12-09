@@ -1373,6 +1373,12 @@ export interface components {
             origin: string;
             /** Confidence */
             confidence: number;
+            /** Overlap */
+            overlap: boolean | null;
+            /** Asd Score */
+            asd_score: number | null;
+            /** Face Track Id */
+            face_track_id: string | null;
         };
         /**
          * TrainingRunCreate

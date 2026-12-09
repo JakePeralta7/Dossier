@@ -172,6 +172,24 @@ async def detect_asd(ctx: dict[str, Any], episode_id: str) -> dict[str, object]:
             }
 
 
+@register_task("backfill_asd_tracks", queue="cpu", timeout_s=600, max_tries=1)
+async def backfill_asd_tracks(
+    ctx: dict[str, Any], episode_id: str
+) -> dict[str, object]:
+    """Re-link turns to face tracks from the stored ASD frame scores (CPU only)."""
+
+    await report_progress(ctx, 0.01, "ASD backfill started")
+    async with open_uow() as uow:
+        linked = await TrackService(uow).backfill_asd_face_tracks(
+            UUID(str(episode_id))
+        )
+        await report_progress(ctx, 1.0, "ASD backfill complete")
+        return {
+            "episode_id": str(episode_id),
+            "turn_count": linked,
+        }
+
+
 @register_task("embed_faces", queue="gpu:0", timeout_s=3600, max_tries=1)
 async def embed_faces(ctx: dict[str, Any], episode_id: str) -> dict[str, object]:
     async with gpu_lock(ctx, "0"):
@@ -358,6 +376,7 @@ def _probe_payload(path: str, result: ProbeResult) -> dict[str, object]:
 
 
 __all__ = [
+    "backfill_asd_tracks",
     "detect_asd",
     "detect_faces",
     "diarize_episode",

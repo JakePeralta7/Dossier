@@ -29,6 +29,9 @@ class SpeakerTurnOut(APIModel):
     end_s: float
     origin: str
     confidence: float
+    overlap: bool | None
+    asd_score: float | None
+    face_track_id: UUID | None
 
 
 __all__ = ["FaceTrackOut", "SpeakerTurnOut"]

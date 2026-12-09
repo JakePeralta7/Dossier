@@ -26,7 +26,7 @@ from app.models.source import Source
 from app.models.speaker_turn import SpeakerTurn
 from app.models.voiceprint import Voiceprint
 from app.queue.registry import TASK_REGISTRY
-from app.queue.tasks import diarize_episode
+from app.queue.tasks import backfill_asd_tracks, diarize_episode
 from app.repositories.track import FaceTrackRepository, SpeakerTurnRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.ingest import IngestService
@@ -39,6 +39,8 @@ from app.services.tracks import (
     _mark_overlaps,
     _NormalisedDetection,
     _Tracklet,
+    _TrackRef,
+    _turn_asd_score,
 )
 from tests.media_fixtures import make_bundle, require_ffmpeg
 
@@ -152,6 +154,58 @@ def _tracklet(
             for timestamp in timestamps
         ],
     )
+
+
+def _track_ref(
+    *,
+    track_id: UUID | None = None,
+    source_id: UUID | None = None,
+    start_s: float = 0.0,
+    end_s: float = 1.0,
+) -> _TrackRef:
+    """A plain face-track snapshot for fusion tests."""
+
+    return _TrackRef(
+        id=track_id or new_uuid7(),
+        source_id=source_id or new_uuid7(),
+        start_s=start_s,
+        end_s=end_s,
+        cx=0.5,
+        cy=0.4,
+        w=0.2,
+        h=0.2,
+        quality=0.9,
+    )
+
+
+def _speaker_turn(start_s: float = 0.0, end_s: float = 1.0) -> SpeakerTurn:
+    """An unsaved turn; fusion only reads its interval and fields."""
+
+    return SpeakerTurn(
+        episode_id=new_uuid7(),
+        cluster="S0",
+        start_s=start_s,
+        end_s=end_s,
+        origin="model",
+        confidence=1.0,
+    )
+
+
+async def _stored_turn(
+    uow: UnitOfWork, episode: Any, **fields: Any
+) -> SpeakerTurn:
+    """Persist a default 0-1 s turn, with ``fields`` overriding columns."""
+
+    values: dict[str, Any] = {
+        "episode_id": episode.id,
+        "cluster": "S0",
+        "start_s": 0.0,
+        "end_s": 1.0,
+        "origin": "model",
+        "confidence": 1.0,
+    }
+    values.update(fields)
+    return await uow.repo(SpeakerTurnRepository).add(SpeakerTurn(**values))
 
 
 class FakeVoiceEmbedder:
@@ -350,6 +404,10 @@ def test_analysis_tasks_are_registered_on_expected_queues() -> None:
     assert TASK_REGISTRY.get("detect_faces").queue == "cpu"
     for kind in ("diarize_episode", "embed_voices", "detect_asd", "embed_faces"):
         assert TASK_REGISTRY.get(kind).queue == "gpu:0"
+    backfill = TASK_REGISTRY.get("backfill_asd_tracks")
+    assert backfill.queue == "cpu"
+    assert backfill.timeout_s == 600
+    assert backfill.max_tries == 1
 
 
 async def test_detect_faces_clusters_replaces_rows_and_writes_thumbnails(
@@ -1062,11 +1120,53 @@ async def test_speaker_turn_asd_score_round_trips(
     assert stored[unknown.id].asd_score is None
 
 
+async def test_deleting_a_face_track_clears_the_turn_link(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    require_ffmpeg()
+    episode, _datasets = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    track = await _face_track(uow, episode, start_s=0.0, end_s=1.0)
+    turn = await _stored_turn(
+        uow, episode, asd_score=0.5, face_track_id=track.id
+    )
+    await uow.commit()
+
+    await uow.session.delete(track)
+    await uow.commit()
+    await uow.session.refresh(turn)
+
+    assert turn.face_track_id is None
+    # SET NULL keeps the turn itself.
+    assert await uow.repo(SpeakerTurnRepository).require(turn.id) is not None
+
+
 def _asd_payload(datasets: Path, source: Source) -> dict[str, Any]:
     episode_root = (datasets / source.path).parent.parent
     return json.loads(
         (episode_root / "analysis" / "asd.json").read_text(encoding="utf-8")
     )
+
+
+def _write_asd_payload(
+    datasets: Path, source: Source, tracks: Sequence[dict[str, Any]]
+) -> Path:
+    """Write a hand-made ``analysis/asd.json`` in the episode workspace."""
+
+    episode_root = (datasets / source.path).parent.parent
+    path = episode_root / "analysis" / "asd.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "source_id": str(source.id),
+                "fps": 25,
+                "tracks": list(tracks),
+                "scores": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
 
 
 async def test_detect_asd_scores_every_angle_and_persists_frame_scores(
@@ -1138,7 +1238,7 @@ async def test_detect_asd_fuses_max_in_turn_frame_into_speaker_turn(
     program = next(source for source in angles if source.role == "program")
     other = next(source for source in angles if source.id != program.id)
 
-    await _face_track(
+    main_track = await _face_track(
         uow, episode, start_s=10.0, end_s=13.0, source=program
     )
     await _face_track(
@@ -1199,8 +1299,11 @@ async def test_detect_asd_fuses_max_in_turn_frame_into_speaker_turn(
 
     # The program track's in-turn max wins; the other angle's 1.0 is ignored.
     assert inside.asd_score == pytest.approx(0.8)
+    assert inside.face_track_id == main_track.id
     assert between_frames.asd_score is None
+    assert between_frames.face_track_id is None
     assert outside.asd_score is None
+    assert outside.face_track_id is None
 
 
 async def test_detect_asd_clamps_and_zeros_empty_frame_scores(
@@ -1244,12 +1347,61 @@ async def test_detect_asd_clamps_and_zeros_empty_frame_scores(
     )
 
     assert turn.asd_score == pytest.approx(1.0)
+    assert turn.face_track_id == clamped.id
     # The aggregate keeps the mean of the raw frames; fusion clamps the max.
     assert entries == [
         {"track_id": str(clamped.id), "score": pytest.approx(0.65)},
         {"track_id": str(empty.id), "score": 0.0},
     ]
     assert any("no frame scores" in warning for warning in warnings)
+
+
+def test_turn_asd_score_tie_breaks_by_earliest_frame() -> None:
+    program = new_uuid7()
+    early = _track_ref(source_id=program, start_s=0.0)
+    late = _track_ref(source_id=program, start_s=0.5)
+    frames = {late.id: [0.8], early.id: [0.8]}
+
+    score, track_id = _turn_asd_score(
+        _speaker_turn(0.0, 1.0), program, [late, early], frames
+    )
+
+    assert score == pytest.approx(0.8)
+    assert track_id == early.id
+
+
+def test_turn_asd_score_tie_breaks_by_smallest_track_id() -> None:
+    program = new_uuid7()
+    smaller = _track_ref(track_id=UUID(int=1), source_id=program, start_s=0.0)
+    larger = _track_ref(track_id=UUID(int=2), source_id=program, start_s=0.0)
+    frames = {larger.id: [0.9], smaller.id: [0.9]}
+
+    score, track_id = _turn_asd_score(
+        _speaker_turn(0.0, 1.0), program, [larger, smaller], frames
+    )
+
+    assert score == pytest.approx(0.9)
+    assert track_id == smaller.id
+
+
+def test_turn_asd_score_returns_none_without_a_candidate() -> None:
+    program = new_uuid7()
+    track = _track_ref(source_id=program, start_s=0.0, end_s=1.0)
+
+    # No program angle at all.
+    assert _turn_asd_score(_speaker_turn(), None, [track], {track.id: [0.9]}) == (
+        None,
+        None,
+    )
+    # A track that does not overlap the turn.
+    outside = _track_ref(source_id=program, start_s=2.0, end_s=3.0)
+    assert _turn_asd_score(
+        _speaker_turn(), program, [outside], {outside.id: [0.9]}
+    ) == (None, None)
+    # The track overlaps, but its only frame is before the turn starts.
+    assert _turn_asd_score(
+        _speaker_turn(0.5, 1.0), program, [track], {track.id: [0.9]}
+    ) == (None, None)
 
 
 @pytest.mark.parametrize("angles", [0, 1])
@@ -1276,6 +1428,243 @@ async def test_detect_asd_empty_payload_shape(
         assert "source_id" not in payload
     else:
         assert payload["source_id"] == str(angle.id)
+
+
+async def test_backfill_asd_links_turns_without_running_inference(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    angle = next(source for source in episode.sources if source.kind == "angle")
+    track = await _face_track(uow, episode, start_s=0.0, end_s=2.0, source=angle)
+    turn = await _stored_turn(uow, episode)
+    await uow.commit()
+    _write_asd_payload(
+        datasets,
+        angle,
+        [
+            {
+                "source_id": str(angle.id),
+                "track_id": str(track.id),
+                "frame_scores": [0.2, 0.6, 0.4],
+            }
+        ],
+    )
+
+    def no_scorer(_self: TrackService, _path: Path) -> None:
+        raise AssertionError("the backfill must not construct an ASD scorer")
+
+    monkeypatch.setattr(TrackService, "_make_asd_scorer", no_scorer)
+
+    linked = await TrackService(uow, datasets_dir=datasets).backfill_asd_face_tracks(
+        episode.id
+    )
+
+    assert linked == 1
+    assert turn.asd_score == pytest.approx(0.6)
+    assert turn.face_track_id == track.id
+
+
+async def test_backfill_asd_uses_the_program_angle(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=2, mics=1)
+    angles = sorted(
+        (source for source in episode.sources if source.kind == "angle"),
+        key=lambda source: source.key,
+    )
+    program = next(source for source in angles if source.role == "program")
+    other = next(source for source in angles if source.id != program.id)
+    program_track = await _face_track(
+        uow, episode, start_s=0.0, end_s=1.0, source=program
+    )
+    other_track = await _face_track(
+        uow, episode, start_s=0.0, end_s=1.0, source=other
+    )
+    turn = await _stored_turn(uow, episode)
+    await uow.commit()
+    _write_asd_payload(
+        datasets,
+        program,
+        [
+            {
+                "source_id": str(other.id),
+                "track_id": str(other_track.id),
+                "frame_scores": [1.0],
+            },
+            {
+                "source_id": str(program.id),
+                "track_id": str(program_track.id),
+                "frame_scores": [0.3],
+            },
+        ],
+    )
+
+    linked = await TrackService(uow, datasets_dir=datasets).backfill_asd_face_tracks(
+        episode.id
+    )
+
+    assert linked == 1
+    assert turn.asd_score == pytest.approx(0.3)
+    assert turn.face_track_id == program_track.id
+
+
+async def test_backfill_asd_falls_back_to_the_first_angle_by_key(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=2, mics=1)
+    angles = sorted(
+        (source for source in episode.sources if source.kind == "angle"),
+        key=lambda source: source.key,
+    )
+    # No angle claims the program role: the first key wins.
+    for source in angles:
+        source.role = "angle"
+    await uow.commit()
+    tracks = [
+        await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=source)
+        for source in angles
+    ]
+    turn = await _stored_turn(uow, episode)
+    await uow.commit()
+    _write_asd_payload(
+        datasets,
+        angles[0],
+        [
+            {
+                "source_id": str(angles[1].id),
+                "track_id": str(tracks[1].id),
+                "frame_scores": [0.9],
+            },
+            {
+                "source_id": str(angles[0].id),
+                "track_id": str(tracks[0].id),
+                "frame_scores": [0.4],
+            },
+        ],
+    )
+
+    linked = await TrackService(uow, datasets_dir=datasets).backfill_asd_face_tracks(
+        episode.id
+    )
+
+    assert linked == 1
+    assert turn.asd_score == pytest.approx(0.4)
+    assert turn.face_track_id == tracks[0].id
+
+
+async def test_backfill_asd_requires_the_payload(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    turn = await _stored_turn(uow, episode, asd_score=0.5)
+    await uow.commit()
+
+    with pytest.raises(InvalidOperationError, match="asd.json"):
+        await TrackService(uow, datasets_dir=datasets).backfill_asd_face_tracks(
+            episode.id
+        )
+
+    assert turn.asd_score == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ([], "JSON object"),
+        ({"tracks": "nope"}, "tracks list"),
+        ({"tracks": [{"source_id": "x"}]}, "valid ids"),
+    ],
+)
+async def test_backfill_asd_rejects_a_malformed_payload(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    payload: Any,
+    message: str,
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    angle = next(source for source in episode.sources if source.kind == "angle")
+    episode_root = (datasets / angle.path).parent.parent
+    path = episode_root / "analysis" / "asd.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(InvalidOperationError, match=message):
+        await TrackService(uow, datasets_dir=datasets).backfill_asd_face_tracks(
+            episode.id
+        )
+
+
+async def test_backfill_asd_rejects_unknown_tracks_without_writing(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    angle = next(source for source in episode.sources if source.kind == "angle")
+    track = await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=angle)
+    turn = await _stored_turn(
+        uow, episode, asd_score=0.25, face_track_id=track.id
+    )
+    await uow.commit()
+    _write_asd_payload(
+        datasets,
+        angle,
+        [
+            {
+                "source_id": str(angle.id),
+                "track_id": str(new_uuid7()),
+                "frame_scores": [0.9],
+            }
+        ],
+    )
+
+    with pytest.raises(InvalidOperationError, match="no longer on the program"):
+        await TrackService(uow, datasets_dir=datasets).backfill_asd_face_tracks(
+            episode.id
+        )
+
+    await uow.session.refresh(turn)
+    assert turn.asd_score == pytest.approx(0.25)
+    assert turn.face_track_id == track.id
+
+
+async def test_backfill_asd_task_opens_a_uow_and_returns_the_turn_count(
+    uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import asynccontextmanager
+
+    called: list[UUID] = []
+
+    class FakeTracks:
+        def __init__(self, _uow: object) -> None:
+            pass
+
+        async def backfill_asd_face_tracks(self, episode_id: UUID) -> int:
+            called.append(episode_id)
+            return 4
+
+    @asynccontextmanager
+    async def fake_open_uow() -> AsyncIterator[UnitOfWork]:
+        yield uow
+
+    async def no_progress(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr("app.queue.tasks.open_uow", fake_open_uow)
+    monkeypatch.setattr("app.queue.tasks.TrackService", FakeTracks)
+    monkeypatch.setattr("app.queue.tasks.report_progress", no_progress)
+    episode_id = new_uuid7()
+
+    result = await backfill_asd_tracks({}, str(episode_id))
+
+    assert called == [episode_id]
+    assert result == {"episode_id": str(episode_id), "turn_count": 4}
 
 
 async def test_embed_voices_writes_normalised_analysis_file(
@@ -1412,6 +1801,9 @@ async def test_tracks_and_turns_api_and_thumbnail(
             end_s=0.9,
             origin="model",
             confidence=1.0,
+            overlap=True,
+            asd_score=0.42,
+            face_track_id=track.id,
         )
     )
 
@@ -1424,7 +1816,11 @@ async def test_tracks_and_turns_api_and_thumbnail(
 
     turns = await client.get(f"/api/episodes/{episode.id}/turns")
     assert turns.status_code == 200
-    assert turns.json()["items"][0]["cluster"] == "mic:mic0"
+    turn_body = turns.json()["items"][0]
+    assert turn_body["cluster"] == "mic:mic0"
+    assert turn_body["overlap"] is True
+    assert turn_body["asd_score"] == pytest.approx(0.42)
+    assert turn_body["face_track_id"] == str(track.id)
 
     missing = await client.get(f"/api/face-tracks/{track.id}/thumb")
     assert missing.status_code == 404

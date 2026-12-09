@@ -653,7 +653,8 @@ class TrackService(BaseService):
         ``analysis/asd.json`` carries per-frame scores for every angle source
         (sorted by ``key``) plus the aggregate per-track means the review code
         already reads. The program angle's frames then set
-        ``speaker_turn.asd_score`` to the maximum in-turn frame score.
+        ``speaker_turn.asd_score`` and ``face_track_id`` from the maximum
+        in-turn frame score.
         """
 
         report = progress or _noop_progress
@@ -762,20 +763,82 @@ class TrackService(BaseService):
         program_id: UUID | None,
         tracks: Sequence[_TrackRef],
         frames: dict[UUID, list[float]],
-    ) -> None:
-        """Write ``speaker_turn.asd_score`` in one transaction.
+    ) -> int:
+        """Write ``speaker_turn.asd_score`` and ``face_track_id`` in one transaction.
 
         Only the program angle's tracks and frame scores are considered; a
-        turn with no overlapping track (or no frame inside it) gets ``None``.
-        The turns are loaded inside the write transaction, not before it.
+        turn with no overlapping track (or no frame inside it) gets ``None``
+        for both. The turns are loaded inside the write transaction, not before
+        it. Returns the number of turns linked to a face track.
         """
 
+        linked = 0
         async with self._uow.transaction():
             turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(
                 episode_id
             )
             for turn in turns:
-                turn.asd_score = _turn_asd_score(turn, program_id, tracks, frames)
+                score, track_id = _turn_asd_score(turn, program_id, tracks, frames)
+                turn.asd_score = score
+                turn.face_track_id = track_id
+                if track_id is not None:
+                    linked += 1
+        return linked
+
+    async def backfill_asd_face_tracks(self, episode_id: UUID) -> int:
+        """Re-link turns from ``analysis/asd.json`` without running inference.
+
+        The stored per-frame scores are fused exactly like :meth:`detect_asd`,
+        using the program angle's tracks from the database. No ASD scorer is
+        constructed, so a changed turn set can be re-linked on CPU. Returns the
+        number of turns linked to a face track.
+        """
+
+        episode = await self._episode(episode_id)
+        sources = await self._sources(episode.id)
+        angles = sorted(
+            (source for source in sources if source.kind == "angle"),
+            key=lambda source: source.key,
+        )
+        if not angles:
+            raise InvalidOperationError(
+                "the episode has no angle sources to backfill"
+            )
+        program = next(
+            (source for source in angles if source.role == "program"), angles[0]
+        )
+        root = require_workspace(self._datasets_dir, episode, sources)
+        tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(
+            episode.id
+        )
+        program_tracks = [
+            _TrackRef.of(track) for track in tracks if track.source_id == program.id
+        ]
+        episode_key = episode.id
+        await self._uow.end_read_transaction()
+
+        path = analysis_file(root, "asd.json")
+        exists = await anyio.to_thread.run_sync(path.is_file)
+        if not exists:
+            raise InvalidOperationError(
+                "analysis/asd.json is missing; run detect_asd first"
+            )
+        text = await anyio.to_thread.run_sync(partial(_read_text, path))
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise InvalidOperationError(
+                "analysis/asd.json is not valid JSON; run detect_asd first"
+            ) from exc
+        frames = _program_frame_scores(
+            payload, program_id=program.id, tracks=program_tracks
+        )
+        return await self._fuse_asd(
+            episode_key,
+            program_id=program.id,
+            tracks=program_tracks,
+            frames=frames,
+        )
 
     # ------------------------------------------------------------------ optional face identity
 
@@ -1100,21 +1163,25 @@ def _turn_asd_score(
     program_id: UUID | None,
     tracks: Sequence[_TrackRef],
     frames: dict[UUID, list[float]],
-) -> float | None:
+) -> tuple[float | None, UUID | None]:
     """Max in-turn frame score over the program angle's overlapping tracks.
 
     Frame ``i`` of a track sits at ``track.start_s + i / ASD_FPS``. A track
     contributes only when its interval positively overlaps the turn
     (``max(starts) < min(ends)``), and a frame only when its timestamp is
     inside ``[turn.start_s, turn.end_s]`` up to ``ASD_TIME_EPSILON``. Scores
-    are clamped to ``[0, 1]``; with no candidate the result is ``None``.
+    are clamped to ``[0, 1]``; with no candidate both results are ``None``.
+
+    Ties are deterministic: the highest score wins, then the earliest frame
+    timestamp, then the lexicographically smallest ``str(track.id)``.
     """
 
     if program_id is None:
-        return None
+        return None, None
     turn_start = float(cast(Any, turn.start_s))
     turn_end = float(cast(Any, turn.end_s))
-    best: float | None = None
+    best: tuple[float, float, str] | None = None
+    best_track_id: UUID | None = None
     for track in tracks:
         if track.source_id != program_id:
             continue
@@ -1132,9 +1199,103 @@ def _turn_asd_score(
             ):
                 continue
             value = min(1.0, max(0.0, float(score)))
-            if best is None or value > best:
-                best = value
-    return best
+            candidate = (value, timestamp_s, str(track.id))
+            if _asd_frame_better(candidate, best):
+                best = candidate
+                best_track_id = track.id
+    if best is None:
+        return None, None
+    return best[0], best_track_id
+
+
+def _asd_frame_better(
+    candidate: tuple[float, float, str], best: tuple[float, float, str] | None
+) -> bool:
+    """Rank frames by highest score, then earliest timestamp, then smallest id."""
+
+    if best is None:
+        return True
+    score, timestamp_s, track_id = candidate
+    best_score, best_timestamp_s, best_track_id = best
+    if score != best_score:
+        return score > best_score
+    if timestamp_s != best_timestamp_s:
+        return timestamp_s < best_timestamp_s
+    return track_id < best_track_id
+
+
+def _program_frame_scores(
+    payload: Any,
+    *,
+    program_id: UUID,
+    tracks: Sequence[_TrackRef],
+) -> dict[UUID, list[float]]:
+    """Validate ``analysis/asd.json`` and keep the program angle's frame arrays.
+
+    The file is written by :meth:`TrackService.detect_asd`; its ``tracks``
+    entries carry ``source_id``, ``track_id`` and ``frame_scores``. Only the
+    program angle's entries are kept, keyed by track id. Anything malformed
+    raises before any turn is touched, so a stale file can never half-link.
+    """
+
+    if not isinstance(payload, dict):
+        raise InvalidOperationError(
+            "analysis/asd.json must contain a JSON object; run detect_asd first"
+        )
+    entries = payload.get("tracks")
+    if not isinstance(entries, list):
+        raise InvalidOperationError(
+            "analysis/asd.json has no tracks list; run detect_asd first"
+        )
+    known = {track.id for track in tracks}
+    frames: dict[UUID, list[float]] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise InvalidOperationError(
+                "analysis/asd.json has a malformed track entry; run detect_asd first"
+            )
+        try:
+            source_id = UUID(str(entry["source_id"]))
+            track_id = UUID(str(entry["track_id"]))
+        except (KeyError, ValueError, TypeError) as exc:
+            raise InvalidOperationError(
+                "analysis/asd.json has a track entry without valid ids; "
+                "run detect_asd first"
+            ) from exc
+        raw_scores = entry.get("frame_scores")
+        if not isinstance(raw_scores, list):
+            raise InvalidOperationError(
+                f"analysis/asd.json track {track_id} has no frame_scores list; "
+                "run detect_asd first"
+            )
+        scores: list[float] = []
+        for value in raw_scores:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise InvalidOperationError(
+                    f"analysis/asd.json track {track_id} has a non-numeric "
+                    "frame score; run detect_asd first"
+                )
+            score = float(value)
+            if not math.isfinite(score):
+                raise InvalidOperationError(
+                    f"analysis/asd.json track {track_id} has a non-finite "
+                    "frame score; run detect_asd first"
+                )
+            scores.append(score)
+        if source_id != program_id:
+            continue
+        if track_id not in known:
+            raise InvalidOperationError(
+                f"analysis/asd.json references face track {track_id}, which is "
+                "no longer on the program angle; re-run detect_asd"
+            )
+        if track_id in frames:
+            raise InvalidOperationError(
+                f"analysis/asd.json repeats face track {track_id}; "
+                "re-run detect_asd"
+            )
+        frames[track_id] = scores
+    return frames
 
 
 def _normalise_detections(
@@ -1440,6 +1601,10 @@ async def _write_json(root: Path, name: str, payload: Any) -> Path:
     return await anyio.to_thread.run_sync(
         partial(_write_text, target, body)
     )
+
+
+def _read_text(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
 
 
 def _write_text(target: Path, body: str) -> Path:

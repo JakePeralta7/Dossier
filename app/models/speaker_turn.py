@@ -35,6 +35,7 @@ class SpeakerTurn(UUIDPrimaryKeyMixin, Base):
         ),
         Index("ix_speaker_turn_episode_id_start_s", "episode_id", "start_s"),
         Index("ix_speaker_turn_episode_id_cluster", "episode_id", "cluster"),
+        Index("ix_speaker_turn_face_track_id", "face_track_id"),
     )
 
     episode_id: Mapped[UUID] = mapped_column(
@@ -55,6 +56,11 @@ class SpeakerTurn(UUIDPrimaryKeyMixin, Base):
     # Maximum in-turn ASD frame score on the program angle; NULL when no
     # overlapping track or no in-turn frame produced a score.
     asd_score: Mapped[float | None] = mapped_column(REAL, nullable=True)
+    # The program-angle face track that produced ``asd_score``; NULL when no
+    # candidate. SET NULL because tracks are recreated on every face run.
+    face_track_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("face_track.id", ondelete="SET NULL"), nullable=True
+    )
 
     episode: Mapped[Episode] = relationship(
         back_populates="speaker_turns", lazy="raise_on_sql"
