@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
@@ -103,6 +103,19 @@ class Settings(BaseSettings):
     # ``DOSSIER_VOICE_MODEL_PATH=/data/models/voice.onnx`` for M7's fine-tune.
     voice_backend: str = "eres2net"
     face_embed_backend: str | None = None
+
+    @field_validator("face_embed_backend", mode="before")
+    @classmethod
+    def _blank_face_embed_backend(cls, value: object) -> object:
+        """A blank value means "not configured".
+
+        Compose forwards ``DOSSIER_FACE_EMBED_BACKEND: "${...:-}"``, so an
+        unset variable reaches the container as ``""`` rather than unset.
+        """
+
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
 
     # Backend artifacts. The three public models default under ``models_dir``;
     # an explicit DOSSIER_*_MODEL_PATH wins. ArcFace is opt-in (non-commercial).

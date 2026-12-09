@@ -11,8 +11,9 @@ COPY training/pyproject.toml ./pyproject.toml
 COPY training/dossier_training ./dossier_training
 RUN pip install --no-cache-dir -e .
 COPY training ./
-# The Postgres password arrives as a file secret; the entrypoint exports it as
-# PGPASSWORD for psycopg (training code does not use app.config).
+# The Postgres password arrives as a file secret; the entrypoint writes a
+# pgpass file and exports PGPASSFILE for psycopg (training code does not use
+# app.config).
 COPY docker/train-entrypoint.sh /usr/local/bin/train-entrypoint
 RUN chmod 0755 /usr/local/bin/train-entrypoint
 ENTRYPOINT ["/usr/local/bin/train-entrypoint"]

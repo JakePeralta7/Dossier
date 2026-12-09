@@ -54,3 +54,34 @@ def test_password_file_must_exist(tmp_path: Path) -> None:
             database_url=PASSWORDLESS,
             database_password_file=tmp_path / "missing",
         )
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_blank_face_embed_backend_is_unset(value: str) -> None:
+    assert Settings(face_embed_backend=value).face_embed_backend is None
+
+
+def test_face_embed_backend_is_stripped() -> None:
+    assert Settings(face_embed_backend=" arcface ").face_embed_backend == "arcface"
+
+
+def test_face_embed_backend_is_unset_by_default() -> None:
+    assert Settings(_env_file=None).face_embed_backend is None
+    assert Settings(face_embed_backend=None).face_embed_backend is None
+
+
+def test_blank_env_face_embed_backend_is_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DOSSIER_FACE_EMBED_BACKEND", "")
+    assert Settings().face_embed_backend is None
+
+
+def test_validate_backends_accepts_a_blank_face_embed_backend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app import checks, config
+
+    monkeypatch.setattr(config, "settings", Settings(face_embed_backend=""))
+
+    assert [
+        error for error in checks.validate_backends() if error.startswith("face-embed")
+    ] == []

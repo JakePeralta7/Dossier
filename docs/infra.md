@@ -349,8 +349,8 @@ docker compose -f compose.yaml -f compose.dev.yaml -f compose.storage.yaml confi
 docker compose -f compose.yaml -f compose.dev.yaml -f compose.s3.yaml config   # S3_REMOTE set
 docker compose -f compose.yaml -f compose.dev.yaml -f compose.smb.yaml config  # SMB_REMOTE set
 docker compose -f compose.yaml -f compose.dev.yaml build
-docker run --rm dossier-api-runtime id -u      # must not print 0
-docker run --rm dossier-worker-runtime id -u   # must not print 0
+docker run --rm dossier-api id -u      # must not print 0
+docker run --rm dossier-worker id -u   # must not print 0
 ```
 
 The API dev image contains `tests/` and `.importlinter`, so every check also runs inside the
