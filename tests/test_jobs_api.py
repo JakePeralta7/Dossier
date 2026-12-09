@@ -117,17 +117,26 @@ async def test_enqueue_persists_params(
     assert row.params == {"path": "angles/a.mp4"}
 
 
-async def test_unknown_param_is_422_before_a_row_is_written(
-    client: AsyncClient, uow: UnitOfWork
+@pytest.mark.parametrize(
+    ("params", "detail"),
+    [
+        ({"path": "a.mp4", "bogus": 1}, "unknown parameter 'bogus'"),
+        ({"path": "a.mp4", "ctx": {}}, "reserved by the worker"),
+    ],
+)
+async def test_invalid_param_is_422_before_a_row_is_written(
+    client: AsyncClient,
+    uow: UnitOfWork,
+    params: dict[str, Any],
+    detail: str,
 ) -> None:
     response = await client.post(
-        "/api/jobs",
-        json={"kind": "probe_source", "params": {"path": "a.mp4", "bogus": 1}},
+        "/api/jobs", json={"kind": "probe_source", "params": params}
     )
 
     assert response.status_code == 422
     assert response.json()["code"] == "InvalidOperationError"
-    assert "unknown parameter 'bogus'" in response.json()["detail"]
+    assert detail in response.json()["detail"]
     assert await uow.repository(Job).count() == 0
 
 

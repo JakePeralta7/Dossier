@@ -172,19 +172,36 @@ def _validate_task_params(
     """
 
     clean = dict(params)
+    errors: list[str] = []
+    # Checked before introspection: a non-JSON value can never be persisted,
+    # even for a task whose signature cannot be inspected.
+    try:
+        json.dumps(clean, allow_nan=False)
+    except (TypeError, ValueError):
+        errors.append("params must contain only JSON values")
     try:
         parameters = inspect.signature(spec.func).parameters
     except (TypeError, ValueError):  # pragma: no cover - builtins have no signature
+        if errors:
+            raise InvalidOperationError(
+                f"invalid params for {kind}: " + "; ".join(errors)
+            ) from None
         return clean
     hints = _resolved_hints(spec.func)
     accepts_kwargs = any(
         parameter.kind is inspect.Parameter.VAR_KEYWORD
         for parameter in parameters.values()
     )
-    errors: list[str] = []
     for key, value in clean.items():
         if not isinstance(key, str):
             errors.append(f"key {key!r} is not a string")
+            continue
+        if key == "ctx":
+            # The worker calls spec.func(ctx, **kwargs); a persisted ctx would
+            # make every attempt fail with "multiple values for argument".
+            errors.append(
+                f"key {key!r} is reserved by the worker; do not pass it"
+            )
             continue
         if key.startswith("_"):
             errors.append(f"key {key!r} is reserved; do not start with '_'")
@@ -214,10 +231,6 @@ def _validate_task_params(
         if name == "episode_id" and episode_id is not None:
             continue
         errors.append(f"missing required parameter {name!r}")
-    try:
-        json.dumps(clean, allow_nan=False)
-    except (TypeError, ValueError):
-        errors.append("params must contain only JSON values")
     if errors:
         raise InvalidOperationError(f"invalid params for {kind}: " + "; ".join(errors))
     return clean
@@ -652,7 +665,10 @@ class JobService(BaseService):
         as ``export_pensieve`` keep exactly the params their router built.
         """
 
-        kwargs = dict(job.params if params is None else params)
+        # A transient None (an unrefreshed row) means "no stored params", while
+        # an explicit {} is the caller asking for none; both become {}.
+        source = job.params if params is None else params
+        kwargs = dict(source or {})
         if job.episode_id is None or "episode_id" in kwargs:
             return kwargs
 

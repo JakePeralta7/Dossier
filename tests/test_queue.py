@@ -28,7 +28,7 @@ from app.queue.locks import (
 from app.queue.registry import TASK_REGISTRY, TaskSpec
 from app.queue.settings import WorkerSettings, worker_functions, wrap_task
 from app.repositories.unit_of_work import UnitOfWork
-from app.services.jobs import JobService, input_hash
+from app.services.jobs import JobService, _validate_task_params, input_hash
 
 
 def test_job_params_column_matches_the_migration() -> None:
@@ -217,6 +217,7 @@ async def test_cancelled_and_succeeded_reruns_rewrite_params(
     ("kind", "params", "message"),
     [
         ("probe_source", {"path": "a.mp4", "bogus": 1}, "unknown parameter 'bogus'"),
+        ("probe_source", {"path": "a.mp4", "ctx": {}}, "reserved by the worker"),
         ("probe_source", {}, "missing required parameter 'path'"),
         ("probe_source", {"path": 3}, "path must be str"),
         ("probe_source", {"path": "a.mp4", "_job_id": "x"}, "reserved"),
@@ -233,6 +234,17 @@ async def test_invalid_params_are_rejected_before_a_row(
     with pytest.raises(InvalidOperationError, match=message):
         await JobService(patched_uow).create(kind, params=params)
     assert await patched_uow.repository(Job).count() == 0
+
+
+def test_non_json_params_rejected_without_a_signature() -> None:
+    """Serializability is checked even when the signature cannot be read."""
+
+    spec = TaskSpec(func=42, queue="cpu")  # type: ignore[arg-type]
+    with pytest.raises(InvalidOperationError, match="JSON values"):
+        _validate_task_params("weird", spec, {"bad": object()}, episode_id=None)
+    assert _validate_task_params("weird", spec, {"ok": 1}, episode_id=None) == {
+        "ok": 1
+    }
 
 
 async def test_scalar_annotations_reject_bools_as_ints(
@@ -544,6 +556,9 @@ async def test_enqueue_kwargs_defaults_to_stored_params(
     # An explicit empty mapping is a caller decision, not a fallback request.
     assert service.enqueue_kwargs(job, {}) == {}
     assert service.enqueue_kwargs(job, {"path": "b.mp4"}) == {"path": "b.mp4"}
+    # A transient None on an unrefreshed row behaves like the old params or {}.
+    job.params = None  # type: ignore[assignment]
+    assert service.enqueue_kwargs(job) == {}
 
 
 async def test_reconciler_reenqueues_stale_queued_once(
