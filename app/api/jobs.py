@@ -13,6 +13,7 @@ from fastapi import APIRouter, Query, status
 
 from app.api.deps import JobQueueDep, JobServiceDep
 from app.api.schemas.common import Page
+from app.api.schemas.errors import errors
 from app.api.schemas.jobs import JobCreate, JobOut, JobStatus
 from app.services.jobs import RERUN_SUCCEEDED_KINDS
 
@@ -23,6 +24,7 @@ router = APIRouter(tags=["jobs"])
     "/api/jobs",
     response_model=JobOut,
     status_code=status.HTTP_202_ACCEPTED,
+    responses=errors(409, 422),
 )
 async def enqueue_job(
     payload: JobCreate,
@@ -48,7 +50,7 @@ async def enqueue_job(
     return JobOut.model_validate(job)
 
 
-@router.get("/api/jobs", response_model=Page[JobOut])
+@router.get("/api/jobs", response_model=Page[JobOut], responses=errors(422))
 async def list_jobs(
     service: JobServiceDep,
     job_status: Annotated[JobStatus | None, Query(alias="status")] = None,
@@ -72,12 +74,18 @@ async def list_jobs(
     )
 
 
-@router.get("/api/jobs/{job_id}", response_model=JobOut)
+@router.get(
+    "/api/jobs/{job_id}", response_model=JobOut, responses=errors(404, 422)
+)
 async def get_job(job_id: UUID, service: JobServiceDep) -> JobOut:
     return JobOut.model_validate(await service.detail(job_id))
 
 
-@router.post("/api/jobs/{job_id}/cancel", response_model=JobOut)
+@router.post(
+    "/api/jobs/{job_id}/cancel",
+    response_model=JobOut,
+    responses=errors(404, 409, 422),
+)
 async def cancel_job(
     job_id: UUID, service: JobServiceDep, queue: JobQueueDep
 ) -> JobOut:

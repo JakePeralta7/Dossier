@@ -2,17 +2,41 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
+from pathlib import Path
+from uuid import UUID
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient, Response
 
 from app.api.deps import get_uow
+from app.api.errors import install_error_handlers
+from app.api.schemas.errors import ErrorOut
+from app.config import settings
 from app.main import app
+from app.models.episode import Episode
+from app.models.source import Source
 from app.models.speaker_turn import SpeakerTurn
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.episodes import EpisodeService
 from app.services.shows import ShowService
+
+MISSING_ID = "01a251e0-0000-7000-8000-000000000000"
+
+
+def assert_error(
+    response: Response, status: int, code: str | None = None
+) -> ErrorOut:
+    """Assert the status and that the body validates against the one schema."""
+
+    assert response.status_code == status, response.text
+    error = ErrorOut.model_validate(response.json())
+    if code is not None:
+        assert error.code == code
+    return error
 
 
 @pytest.fixture
@@ -220,3 +244,157 @@ async def test_split_route(client: AsyncClient, uow: UnitOfWork) -> None:
 def test_openapi_includes_split_route() -> None:
     schema = app.openapi()
     assert "/api/episodes/{episode_id}/matches/{cluster}/split" in schema["paths"]
+
+
+async def test_domain_failures_use_the_error_contract(client: AsyncClient) -> None:
+    missing = await client.get(f"/api/shows/{MISSING_ID}")
+    not_found = assert_error(missing, 404, "NotFoundError")
+    assert not_found.fields is None
+
+    created = await client.post("/api/shows", json={"name": "Contract Show"})
+    assert created.status_code == 201
+    conflict = await client.post("/api/shows", json={"name": "Contract Show"})
+    assert_error(conflict, 409, "ConflictError")
+
+
+async def test_http_exceptions_use_the_error_contract(client: AsyncClient) -> None:
+    # An unknown path is answered by FastAPI's own 404 HTTPException.
+    response = await client.get("/api/does-not-exist")
+
+    error = assert_error(response, 404, "HTTPError")
+    assert error.detail == "Not Found"
+
+
+async def test_validation_errors_flatten_to_fields(client: AsyncClient) -> None:
+    response = await client.post("/api/shows", json={"name": ""})
+
+    error = assert_error(response, 422, "ValidationError")
+    assert error.detail == "request validation failed"
+    assert error.fields is not None
+    assert error.fields["name"]
+
+    query = await client.get("/api/shows", params={"limit": 0})
+    query_error = assert_error(query, 422, "ValidationError")
+    assert query_error.fields is not None
+    assert set(query_error.fields) == {"limit"}
+
+
+async def test_nested_validation_errors_use_dotted_keys(client: AsyncClient) -> None:
+    response = await client.post(
+        f"/api/episodes/{MISSING_ID}/matches/S0/split",
+        json={"turn_ids": ["not-a-uuid"]},
+    )
+
+    error = assert_error(response, 422, "ValidationError")
+    assert error.fields is not None
+    assert set(error.fields) == {"turn_ids.0"}
+
+
+async def test_unsatisfiable_range_uses_the_error_contract(
+    client: AsyncClient,
+    uow: UnitOfWork,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(settings, "datasets_dir", tmp_path)
+    show = (await client.post("/api/shows", json={"name": "Range Show"})).json()
+    episode = (
+        await client.post(
+            f"/api/shows/{show['id']}/episodes", json={"title": "Range Episode"}
+        )
+    ).json()
+    media = tmp_path / "clip.mp4"
+    media.write_bytes(b"0123456789")
+    source = await uow.repository(Source).add(
+        Source(
+            episode_id=UUID(episode["id"]),
+            kind="angle",
+            key="camera",
+            path=media.name,
+            sha256="",
+        )
+    )
+
+    response = await client.get(
+        f"/api/episodes/{episode['id']}/media/{source.id}",
+        headers={"Range": "bytes=999999-"},
+    )
+
+    assert response.status_code == 416
+    assert response.headers["content-range"] == "bytes */10"
+    error = ErrorOut.model_validate(response.json())
+    assert error.code == "RangeNotSatisfiable"
+
+
+async def test_unavailable_queue_uses_the_error_contract(
+    client: AsyncClient, uow: UnitOfWork
+) -> None:
+    # The test app has no lifespan, so no arq pool is on app.state.
+    show = (await client.post("/api/shows", json={"name": "Analyze Show"})).json()
+    episode = await uow.repository(Episode).add(
+        Episode(show_id=UUID(show["id"]), title="Ready", status="ready")
+    )
+
+    response = await client.post(f"/api/episodes/{episode.id}/analyze")
+
+    assert_error(response, 503, "HTTPError")
+
+
+def test_internal_error_handler_hides_details(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Alembic's fileConfig (run by the migration fixture) disables loggers that
+    # existed before it, including dossier.api; re-enable it just for this test.
+    monkeypatch.setattr(logging.getLogger("dossier.api"), "disabled", False)
+
+    test_app = FastAPI()
+    install_error_handlers(test_app)
+
+    @test_app.get("/boom")
+    def boom() -> None:
+        raise RuntimeError("secret detail")
+
+    with (
+        caplog.at_level(logging.ERROR, logger="dossier.api"),
+        TestClient(test_app, raise_server_exceptions=False) as test_client,
+    ):
+        response = test_client.get("/boom")
+
+    assert response.status_code == 500
+    assert response.json() == {
+        "code": "InternalError",
+        "detail": "internal server error",
+    }
+    assert "secret detail" not in response.text
+    assert "unhandled API error" in caplog.text
+
+
+def test_error_responses_are_documented() -> None:
+    schema = app.openapi()
+    expected = {
+        ("/api/shows", "post"): {409, 422},
+        ("/api/shows/{show_id}", "get"): {404, 422},
+        ("/api/episodes/{episode_id}/media/{source_id}", "get"): {404, 416, 422},
+        ("/api/episodes/{episode_id}/analyze", "post"): {404, 422, 503},
+    }
+    for (path, method), statuses in expected.items():
+        responses = schema["paths"][path][method]["responses"]
+        for status in statuses:
+            content = responses[str(status)]["content"]["application/json"]
+            assert content["schema"]["$ref"] == "#/components/schemas/ErrorOut"
+
+    assert "ErrorOut" in schema["components"]["schemas"]
+
+    # No route documents FastAPI's default validation shape any more. /ready
+    # keeps its own ReadyOut 503 contract.
+    for path, operations in schema["paths"].items():
+        for method, operation in operations.items():
+            if method == "parameters":
+                continue
+            for status, response in operation.get("responses", {}).items():
+                if status.startswith("2") or (path == "/ready" and status == "503"):
+                    continue
+                for media, content in (response.get("content") or {}).items():
+                    assert content.get("schema", {}).get("$ref") == (
+                        "#/components/schemas/ErrorOut"
+                    ), (method, path, status, media)

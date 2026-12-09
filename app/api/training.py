@@ -15,6 +15,7 @@ from fastapi import APIRouter, Query, status
 
 from app.api.deps import JobQueueDep, JobServiceDep, TrainingRunServiceDep
 from app.api.schemas.common import Page
+from app.api.schemas.errors import errors
 from app.api.schemas.jobs import JobOut
 from app.api.schemas.models import (
     ModelKind,
@@ -30,6 +31,7 @@ router = APIRouter(tags=["training"])
     "/api/training/runs",
     response_model=TrainingRunOut,
     status_code=status.HTTP_202_ACCEPTED,
+    responses=errors(404, 422),
 )
 async def create_training_run(
     payload: TrainingRunCreate,
@@ -59,7 +61,9 @@ async def create_training_run(
     )
 
 
-@router.get("/api/training/runs", response_model=Page[ModelOut])
+@router.get(
+    "/api/training/runs", response_model=Page[ModelOut], responses=errors(422)
+)
 async def list_training_runs(
     service: TrainingRunServiceDep,
     kind: Annotated[ModelKind | None, Query()] = None,
@@ -75,7 +79,11 @@ async def list_training_runs(
     )
 
 
-@router.get("/api/training/runs/{run_id}", response_model=ModelOut)
+@router.get(
+    "/api/training/runs/{run_id}",
+    response_model=ModelOut,
+    responses=errors(404, 422),
+)
 async def get_training_run(run_id: UUID, service: TrainingRunServiceDep) -> ModelOut:
     return ModelOut.model_validate(await service.detail(run_id))
 

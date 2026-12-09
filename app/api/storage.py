@@ -9,6 +9,7 @@ from typing import Annotated
 import anyio
 from fastapi import APIRouter, Query
 
+from app.api.schemas.errors import errors
 from app.core.exceptions import InvalidOperationError
 from app.media.roots import (
     list_media_roots,
@@ -48,7 +49,10 @@ async def storage_roots() -> list[dict[str, object]]:
     return [root_as_dict(root) for root in list_media_roots()]
 
 
-@router.get("/api/storage/roots/{name}/browse")
+@router.get(
+    "/api/storage/roots/{name}/browse",
+    responses=errors(422),
+)
 async def browse_root(
     name: str,
     path: Annotated[str, Query(max_length=4096)] = "",

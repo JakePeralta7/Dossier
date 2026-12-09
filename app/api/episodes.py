@@ -9,6 +9,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
+from starlette.datastructures import MutableHeaders
+from starlette.types import Message, Receive, Scope, Send
 
 from app.api.deps import EpisodeServiceDep, JobServiceDep, MediaServiceDep
 from app.api.schemas.common import Page
@@ -18,6 +20,7 @@ from app.api.schemas.episodes import (
     EpisodeIngest,
     EpisodeOut,
 )
+from app.api.schemas.errors import errors
 from app.api.schemas.jobs import JobOut
 from app.media.storage import UploadItem
 from app.models.episode import Episode
@@ -35,7 +38,11 @@ router = APIRouter(tags=["episodes"])
 _PLAUSIBLE_RANGE = re.compile(r"\s*bytes=\s*(?:\d+-\d*|-\d+)\s*", re.IGNORECASE)
 
 
-@router.get("/api/shows/{show_id}/episodes", response_model=Page[EpisodeOut])
+@router.get(
+    "/api/shows/{show_id}/episodes",
+    response_model=Page[EpisodeOut],
+    responses=errors(404, 422),
+)
 async def list_episodes(
     show_id: UUID,
     service: EpisodeServiceDep,
@@ -52,7 +59,10 @@ async def list_episodes(
 
 
 @router.post(
-    "/api/shows/{show_id}/episodes", response_model=EpisodeDetailOut, status_code=201
+    "/api/shows/{show_id}/episodes",
+    response_model=EpisodeDetailOut,
+    status_code=201,
+    responses=errors(404, 422),
 )
 async def create_episode(
     show_id: UUID,
@@ -75,6 +85,7 @@ async def create_episode(
     "/api/shows/{show_id}/episodes/upload",
     response_model=EpisodeDetailOut,
     status_code=201,
+    responses=errors(404, 422),
 )
 async def upload_episode(
     show_id: UUID,
@@ -107,7 +118,11 @@ async def upload_episode(
     return EpisodeDetailOut.model_validate(episode)
 
 
-@router.get("/api/episodes/{episode_id}", response_model=EpisodeDetailOut)
+@router.get(
+    "/api/episodes/{episode_id}",
+    response_model=EpisodeDetailOut,
+    responses=errors(404, 422),
+)
 async def get_episode(
     episode_id: UUID, service: EpisodeServiceDep
 ) -> EpisodeDetailOut:
@@ -115,7 +130,11 @@ async def get_episode(
     return EpisodeDetailOut.model_validate(episode)
 
 
-@router.post("/api/episodes/{episode_id}/ingest", response_model=EpisodeDetailOut)
+@router.post(
+    "/api/episodes/{episode_id}/ingest",
+    response_model=EpisodeDetailOut,
+    responses=errors(404, 422),
+)
 async def ingest_episode(
     episode_id: UUID, payload: EpisodeIngest, service: EpisodeServiceDep
 ) -> EpisodeDetailOut:
@@ -127,6 +146,7 @@ async def ingest_episode(
     "/api/episodes/{episode_id}/analyze",
     response_model=JobOut,
     status_code=202,
+    responses=errors(404, 422, 503),
 )
 async def analyze_episode(
     episode_id: UUID,
@@ -143,7 +163,10 @@ async def analyze_episode(
     return JobOut.model_validate(job)
 
 
-@router.get("/api/episodes/{episode_id}/media/{source_id}")
+@router.get(
+    "/api/episodes/{episode_id}/media/{source_id}",
+    responses=errors(404, 416, 422),
+)
 async def stream_source(
     episode_id: UUID,
     source_id: UUID,
@@ -155,7 +178,10 @@ async def stream_source(
     return _file_response(handle)
 
 
-@router.head("/api/episodes/{episode_id}/media/{source_id}")
+@router.head(
+    "/api/episodes/{episode_id}/media/{source_id}",
+    responses=errors(404, 422),
+)
 async def probe_source(
     episode_id: UUID,
     source_id: UUID,
@@ -167,8 +193,53 @@ async def probe_source(
     return Response(status_code=200, headers=dict(file.headers))
 
 
+class MediaFileResponse(FileResponse):
+    """A ``FileResponse`` whose 416 keeps the API's JSON error envelope.
+
+    Starlette answers an unsatisfiable ``Range`` with an empty text body. The
+    error contract says every failure is :class:`ErrorOut`, so the ASGI
+    messages are intercepted: a 416 start is held back and re-sent with the
+    JSON payload, preserving its ``Content-Range`` header.
+    """
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await super().__call__(scope, receive, send)
+            return
+
+        held: Message | None = None
+
+        async def send_with_envelope(message: Message) -> None:
+            nonlocal held
+            if message["type"] == "http.response.start":
+                if message["status"] == 416:
+                    held = message
+                    return
+                await send(message)
+                return
+            if held is None:
+                await send(message)
+                return
+            headers = MutableHeaders(raw=list(held["headers"]))
+            body = json.dumps(
+                {
+                    "code": "RangeNotSatisfiable",
+                    "detail": "requested byte range not satisfiable",
+                }
+            ).encode()
+            headers["content-type"] = "application/json"
+            headers["content-length"] = str(len(body))
+            await send(
+                {"type": "http.response.start", "status": 416, "headers": headers.raw}
+            )
+            await send({"type": "http.response.body", "body": body, "more_body": False})
+            held = None
+
+        await super().__call__(scope, receive, send_with_envelope)
+
+
 def _file_response(handle: MediaHandle) -> FileResponse:
-    return FileResponse(
+    return MediaFileResponse(
         handle.path,
         media_type=handle.content_type,
         stat_result=handle.path.stat(),

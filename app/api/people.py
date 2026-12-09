@@ -9,6 +9,7 @@ from fastapi import APIRouter, Query, Response, status
 
 from app.api.deps import MatchServiceDep, PersonServiceDep
 from app.api.schemas.common import Page
+from app.api.schemas.errors import errors
 from app.api.schemas.matches import EnrollRequest
 from app.api.schemas.people import (
     PersonCreate,
@@ -21,7 +22,7 @@ from app.api.schemas.people import (
 router = APIRouter(tags=["people"])
 
 
-@router.get("/api/people", response_model=Page[PersonOut])
+@router.get("/api/people", response_model=Page[PersonOut], responses=errors(422))
 async def list_people(
     service: PersonServiceDep,
     show_id: Annotated[UUID | None, Query()] = None,
@@ -40,7 +41,12 @@ async def list_people(
     )
 
 
-@router.post("/api/people", response_model=PersonOut, status_code=201)
+@router.post(
+    "/api/people",
+    response_model=PersonOut,
+    status_code=201,
+    responses=errors(404, 409, 422),
+)
 async def create_person(payload: PersonCreate, service: PersonServiceDep) -> PersonOut:
     person = await service.create(
         payload.show_id,
@@ -52,7 +58,11 @@ async def create_person(payload: PersonCreate, service: PersonServiceDep) -> Per
     return PersonOut.model_validate(person)
 
 
-@router.get("/api/people/{person_id}", response_model=PersonDetailOut)
+@router.get(
+    "/api/people/{person_id}",
+    response_model=PersonDetailOut,
+    responses=errors(404, 422),
+)
 async def get_person(
     person_id: UUID, service: PersonServiceDep
 ) -> PersonDetailOut:
@@ -60,7 +70,11 @@ async def get_person(
     return PersonDetailOut.model_validate(person)
 
 
-@router.patch("/api/people/{person_id}", response_model=PersonOut)
+@router.patch(
+    "/api/people/{person_id}",
+    response_model=PersonOut,
+    responses=errors(404, 409, 422),
+)
 async def update_person(
     person_id: UUID, payload: PersonUpdate, service: PersonServiceDep
 ) -> PersonOut:
@@ -68,7 +82,11 @@ async def update_person(
     return PersonOut.model_validate(person)
 
 
-@router.get("/api/people/{person_id}/voiceprints", response_model=list[VoiceprintOut])
+@router.get(
+    "/api/people/{person_id}/voiceprints",
+    response_model=list[VoiceprintOut],
+    responses=errors(404, 422),
+)
 async def list_voiceprints(
     person_id: UUID, service: PersonServiceDep
 ) -> list[VoiceprintOut]:
@@ -80,6 +98,7 @@ async def list_voiceprints(
     "/api/people/{person_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     response_class=Response,
+    responses=errors(404, 422),
 )
 async def delete_person(person_id: UUID, service: PersonServiceDep) -> Response:
     """Forget a person and every biometric sample attached to them."""
@@ -88,7 +107,11 @@ async def delete_person(person_id: UUID, service: PersonServiceDep) -> Response:
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.post("/api/people/{person_id}/enroll", response_model=VoiceprintOut)
+@router.post(
+    "/api/people/{person_id}/enroll",
+    response_model=VoiceprintOut,
+    responses=errors(404, 409, 422),
+)
 async def enroll_voiceprint(
     person_id: UUID, payload: EnrollRequest, service: MatchServiceDep
 ) -> VoiceprintOut:

@@ -15,12 +15,17 @@ from fastapi.responses import FileResponse
 
 from app.api.deps import TrackServiceDep
 from app.api.schemas.common import Page
+from app.api.schemas.errors import errors
 from app.api.schemas.tracks import FaceTrackOut, SpeakerTurnOut
 
 router = APIRouter(tags=["tracks"])
 
 
-@router.get("/api/episodes/{episode_id}/tracks", response_model=Page[FaceTrackOut])
+@router.get(
+    "/api/episodes/{episode_id}/tracks",
+    response_model=Page[FaceTrackOut],
+    responses=errors(404, 422),
+)
 async def list_tracks(
     episode_id: UUID,
     service: TrackServiceDep,
@@ -36,7 +41,11 @@ async def list_tracks(
     )
 
 
-@router.get("/api/episodes/{episode_id}/turns", response_model=Page[SpeakerTurnOut])
+@router.get(
+    "/api/episodes/{episode_id}/turns",
+    response_model=Page[SpeakerTurnOut],
+    responses=errors(404, 422),
+)
 async def list_turns(
     episode_id: UUID,
     service: TrackServiceDep,
@@ -55,7 +64,7 @@ async def list_turns(
 @router.get(
     "/api/face-tracks/{track_id}/thumb",
     response_class=FileResponse,
-    responses={200: {"content": {"image/jpeg": {}}}},
+    responses={200: {"content": {"image/jpeg": {}}}, **errors(404, 422)},
 )
 async def face_track_thumb(track_id: UUID, service: TrackServiceDep) -> FileResponse:
     path = await service.thumbnail_path(track_id)

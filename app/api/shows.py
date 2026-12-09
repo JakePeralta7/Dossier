@@ -9,13 +9,14 @@ from fastapi import APIRouter, Query
 
 from app.api.deps import ShowServiceDep
 from app.api.schemas.common import Page
+from app.api.schemas.errors import errors
 from app.api.schemas.people import PersonOut
 from app.api.schemas.shows import ShowCreate, ShowDetailOut, ShowOut
 
 router = APIRouter(tags=["shows"])
 
 
-@router.get("/api/shows", response_model=Page[ShowOut])
+@router.get("/api/shows", response_model=Page[ShowOut], responses=errors(422))
 async def list_shows(
     service: ShowServiceDep,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
@@ -30,19 +31,23 @@ async def list_shows(
     )
 
 
-@router.post("/api/shows", response_model=ShowOut, status_code=201)
+@router.post("/api/shows", response_model=ShowOut, status_code=201, responses=errors(409, 422))
 async def create_show(payload: ShowCreate, service: ShowServiceDep) -> ShowOut:
     show = await service.create(payload.name, payload.language)
     return ShowOut.model_validate(show)
 
 
-@router.get("/api/shows/{show_id}", response_model=ShowDetailOut)
+@router.get("/api/shows/{show_id}", response_model=ShowDetailOut, responses=errors(404, 422))
 async def get_show(show_id: UUID, service: ShowServiceDep) -> ShowDetailOut:
     show = await service.detail(show_id)
     return ShowDetailOut.model_validate(show)
 
 
-@router.get("/api/shows/{show_id}/people", response_model=Page[PersonOut])
+@router.get(
+    "/api/shows/{show_id}/people",
+    response_model=Page[PersonOut],
+    responses=errors(404, 422),
+)
 async def list_show_people(
     show_id: UUID,
     service: ShowServiceDep,

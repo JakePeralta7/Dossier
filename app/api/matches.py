@@ -7,6 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter
 
 from app.api.deps import MatchServiceDep
+from app.api.schemas.errors import errors
 from app.api.schemas.matches import (
     MatchMerge,
     MatchMergeOut,
@@ -23,6 +24,7 @@ router = APIRouter(tags=["matches"])
 @router.get(
     "/api/episodes/{episode_id}/matches",
     response_model=list[MatchOverviewOut],
+    responses=errors(404, 422),
 )
 async def list_matches(
     episode_id: UUID, service: MatchServiceDep
@@ -34,6 +36,7 @@ async def list_matches(
 @router.post(
     "/api/episodes/{episode_id}/clusters/merge",
     response_model=MatchMergeOut,
+    responses=errors(404, 409, 422),
 )
 async def merge_clusters(
     episode_id: UUID, payload: MatchMerge, service: MatchServiceDep
@@ -51,6 +54,7 @@ async def merge_clusters(
 @router.post(
     "/api/episodes/{episode_id}/matches/{cluster}/split",
     response_model=MatchSplitOut,
+    responses=errors(404, 409, 422),
 )
 async def split_cluster(
     episode_id: UUID,
@@ -66,7 +70,11 @@ async def split_cluster(
     return MatchSplitOut(cluster=result.cluster, moved=result.moved)
 
 
-@router.post("/api/episodes/{episode_id}/match", response_model=MatchOut)
+@router.post(
+    "/api/episodes/{episode_id}/match",
+    response_model=MatchOut,
+    responses=errors(404, 409, 422),
+)
 async def upsert_match(
     episode_id: UUID, payload: MatchUpsert, service: MatchServiceDep
 ) -> MatchOut:
