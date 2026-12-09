@@ -17,9 +17,17 @@
 # is bounded and lives on DOSSIER_RCLONE_SMB_CACHE (put it on D:, not C:). Media
 # is read in place; analysis, labels and the speaker audio cache stay in the
 # local datasets volume.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   media-smb:
     image: rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466
+    init: true
+    logging: *logging
     command:
       - mount
       - ${SMB_REMOTE:?set SMB_REMOTE}

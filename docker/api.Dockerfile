@@ -34,4 +34,14 @@ COPY app ./app
 COPY migrations ./migrations
 COPY --from=web-builder /web/dist ./app/ui
 ENV DOSSIER_UI_DIR=/app/app/ui
+# Runtime user. The /data directories must exist in the image: a named volume
+# inherits their ownership on first use, so the non-root user can write them.
+RUN groupadd --gid 10001 dossier \
+    && useradd --uid 10001 --gid dossier --create-home --shell /usr/sbin/nologin dossier \
+    && mkdir -p /data/uploads /data/datasets /data/models /data/runs /data/exports \
+    && chown -R dossier:dossier /app /data
+USER dossier
+# The runtime container is read-only apart from /tmp: uv must not sync (the
+# image is built from the lock) and its cache belongs on the tmpfs.
+ENV UV_NO_SYNC=1 UV_CACHE_DIR=/tmp/uv-cache
 CMD ["uv", "run", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

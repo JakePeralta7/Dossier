@@ -6,6 +6,9 @@ services:
       target: dev
     environment:
       DOSSIER_ENV: dev
+    # The dev target keeps a writable layer for uv, tests and caches; the
+    # runtime image is read-only (compose.yaml).
+    read_only: false
     ports: ["${API_BIND_HOST:-127.0.0.1}:8000:8000"]
 
   worker:
@@ -13,6 +16,7 @@ services:
       context: .
       dockerfile: docker/worker.Dockerfile
       target: dev
+    read_only: false
 
   worker-gpu:
     build:

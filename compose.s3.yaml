@@ -6,9 +6,17 @@
 #
 # The rclone sidecar exports /media/s3 to the API and workers. VFS caching is
 # bounded and lives on DOSSIER_RCLONE_CACHE (put it on D:, not C:).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   media-s3:
     image: rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466
+    init: true
+    logging: *logging
     command:
       - mount
       - ${S3_REMOTE:?set S3_REMOTE}

@@ -6,8 +6,25 @@ x-gpu: &gpu
       reservations:
         devices:
           - driver: nvidia
-            count: all
+            # One card, explicitly: train and worker-gpu both reserve gpu 0 and
+            # must never run together (profiles cannot express that, so the rule
+            # is documented in docs/infra.md).
+            device_ids: ["0"]
             capabilities: [gpu]
+
+# Log rotation for every long-running service.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+# Common hardening for services that need no kernel capabilities. The GPU is
+# granted through the device reservation, not a capability.
+x-hardening: &hardening
+  init: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
 
 # App containers get an explicit environment, never `.env` wholesale: `.env`
 # also carries bootstrap and media credentials, and it stays the interpolation
@@ -31,6 +48,12 @@ secrets:
 services:
   postgres:
     image: pgvector/pgvector:0.8.7-pg19@sha256:89879f41d564f67b0c1462a491d16fcbc6de39ac10db17e7a4bba2138a5e0ba5
+    init: true
+    # The official entrypoint chowns its data dir and drops to the postgres
+    # user, so it keeps its default capabilities.
+    mem_limit: 2g
+    cpus: 2
+    logging: *logging
     environment:
       POSTGRES_DB: dossier
       POSTGRES_USER: dossier
@@ -44,16 +67,22 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+      start_period: 30s
 
   valkey:
     image: valkey/valkey:8-alpine@sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d89320d5c1bd9a3998f
     command: ["valkey-server", "--appendonly", "yes"]
+    init: true
+    mem_limit: 512m
+    cpus: 1
+    logging: *logging
     volumes: [valkeydata:/data]
     healthcheck:
       test: ["CMD", "valkey-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 20
+      start_period: 10s
 
   migrate:
     build:
@@ -69,6 +98,10 @@ services:
     # DOSSIER_MIGRATION_DATABASE_URL first.
     env_file:
       - .env.migrate
+    <<: *hardening
+    logging: *logging
+    read_only: true
+    tmpfs: ["/tmp"]
     depends_on:
       postgres: { condition: service_healthy }
     restart: "no"
@@ -81,6 +114,14 @@ services:
     environment:
       <<: *app-env
     secrets: *db-secrets
+    <<: *hardening
+    logging: *logging
+    mem_limit: 2g
+    cpus: 2
+    # The runtime image runs as non-root with uv no-sync, so only /tmp is
+    # writable; uploads and datasets are named volumes.
+    read_only: true
+    tmpfs: ["/tmp"]
     depends_on:
       migrate: { condition: service_completed_successfully }
       postgres: { condition: service_healthy }
@@ -109,6 +150,15 @@ services:
       <<: *app-env
       DOSSIER_QUEUE_NAME: cpu
     secrets: *db-secrets
+    <<: *hardening
+    logging: *logging
+    mem_limit: 6g
+    cpus: 4
+    # arq waits for the running job; a job longer than this is cancelled by
+    # Docker and left `running` for reconcile_jobs.
+    stop_grace_period: 1m
+    read_only: true
+    tmpfs: ["/tmp"]
     depends_on:
       migrate: { condition: service_completed_successfully }
       api: { condition: service_healthy }
@@ -133,8 +183,11 @@ services:
       # One GPU, one job: a second concurrent job would only fail the device
       # lock. The lock stays as defense in depth for misconfiguration.
       DOSSIER_WORKER_MAX_JOBS: "1"
-      NVIDIA_VISIBLE_DEVICES: "0"
     secrets: *db-secrets
+    <<: [*hardening, *gpu]
+    logging: *logging
+    # Inference jobs checkpoint slowly; see docs/infra.md.
+    stop_grace_period: 5m
     depends_on:
       migrate: { condition: service_completed_successfully }
       api: { condition: service_healthy }
@@ -145,10 +198,11 @@ services:
       - models:/data/models
       - uploads:/data/uploads
       - exports:/data/exports
-    <<: *gpu
     restart: unless-stopped
 
   train:
+    # Profile-gated. Never start it together with worker-gpu: both reserve
+    # gpu:0, and Compose cannot enforce mutual exclusion beyond profiles.
     profiles: ["train"]
     build:
       context: .
@@ -162,6 +216,9 @@ services:
       DOSSIER_QUEUE_NAME: train
       DOSSIER_DATASETS_DIR: /data/datasets
     secrets: *db-secrets
+    <<: [*hardening, *gpu]
+    logging: *logging
+    stop_grace_period: 5m
     depends_on:
       postgres: { condition: service_healthy }
       valkey: { condition: service_healthy }
@@ -169,7 +226,6 @@ services:
       - datasets:/data/datasets
       - models:/data/models
       - runs:/data/runs
-    <<: *gpu
     restart: unless-stopped
 
 volumes:

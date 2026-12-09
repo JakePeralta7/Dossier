@@ -26,3 +26,10 @@ FROM base AS dev
 
 # Default target used by compose.yaml's profile-gated train service.
 FROM base AS runtime
+# Runtime user. /data directories exist in the image so the named volumes
+# inherit dossier ownership on first use.
+RUN groupadd --gid 10001 dossier \
+    && useradd --uid 10001 --gid dossier --create-home --shell /usr/sbin/nologin dossier \
+    && mkdir -p /data/datasets /data/models /data/runs \
+    && chown -R dossier:dossier /training /data
+USER dossier
