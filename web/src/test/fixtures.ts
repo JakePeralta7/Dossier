@@ -8,6 +8,7 @@ import type {
   Job,
   MatchOverview,
   Person,
+  Resource,
   ShowDetail,
   Source,
   SpeakerTurn,
@@ -19,6 +20,7 @@ export const EPISODE_ID = '11111111-1111-4111-8111-111111111111';
 export const SHOW_ID = '22222222-2222-4222-8222-222222222222';
 export const PERSON_ID = '33333333-3333-4333-8333-333333333333';
 export const FACE_ID = '44444444-4444-4444-8444-444444444444';
+export const RESOURCE_ID = '66666666-6666-4666-8666-666666666666';
 
 export function makeSource(overrides: Partial<Source> = {}): Source {
   return {
@@ -140,6 +142,24 @@ export function makeVoiceprint(overrides: Partial<Voiceprint> = {}): Voiceprint 
     quality: 0.9,
     episode_id: EPISODE_ID,
     created_at: '2026-01-01T00:00:00Z',
+    ...overrides,
+  };
+}
+
+export function makeResource(overrides: Partial<Resource> = {}): Resource {
+  return {
+    id: RESOURCE_ID,
+    show_id: SHOW_ID,
+    kind: 'font',
+    name: 'Brand Serif',
+    filename: 'brand-serif.ttf',
+    mime: 'font/ttf',
+    size_bytes: 2048,
+    sha256: 'a'.repeat(64),
+    metadata: {},
+    archived_at: null,
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
     ...overrides,
   };
 }

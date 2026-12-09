@@ -37,6 +37,12 @@ export type TrainingRun = Schemas['TrainingRunOut'];
 export type TrainingRunCreate = Schemas['TrainingRunCreate'];
 export type ModelKind = Model['kind'];
 
+export type Resource = Schemas['ResourceOut'];
+export type ResourceUpdate = Schemas['ResourceUpdate'];
+
+/** The catalog kinds, in display order; mirrors the server's `RESOURCE_KINDS`. */
+export type ResourceKind = 'font' | 'end_card' | 'brand' | 'sfx';
+
 export interface Page<T> {
   items: T[];
   total: number;

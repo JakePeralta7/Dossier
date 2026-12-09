@@ -1,5 +1,4 @@
 import type {
-  ApiErrorBody,
   Episode,
   EpisodeDetail,
   FaceTrack,
@@ -14,6 +13,7 @@ import type {
   PersonDetail,
   PersonMatch,
   Ready,
+  Resource,
   Show,
   ShowDetail,
   SpeakerTurn,
@@ -23,18 +23,10 @@ import type {
   TrainingRunCreate,
   Voiceprint,
 } from './types';
+import { ApiError, errorMessage } from './errors';
+import { uploadForm } from './upload';
 
-export class ApiError extends Error {
-  status: number;
-  body: unknown;
-
-  constructor(status: number, message: string, body: unknown) {
-    super(message);
-    this.name = 'ApiError';
-    this.status = status;
-    this.body = body;
-  }
-}
+export { ApiError };
 
 async function parseBody(response: Response): Promise<unknown> {
   const text = await response.text();
@@ -44,23 +36,6 @@ async function parseBody(response: Response): Promise<unknown> {
   } catch {
     return text;
   }
-}
-
-function errorMessage(body: unknown, fallback: string): string {
-  if (body && typeof body === 'object') {
-    const record = body as Partial<ApiErrorBody> & Record<string, unknown>;
-    // Validation failures carry per-field messages; show those first because
-    // `detail` is only the generic summary.
-    if (record.fields && typeof record.fields === 'object') {
-      const messages = Object.values(record.fields).filter(
-        (value): value is string => typeof value === 'string',
-      );
-      if (messages.length > 0) return messages.join('; ');
-    }
-    if (typeof record.detail === 'string') return record.detail;
-    if (typeof record.message === 'string') return record.message;
-  }
-  return fallback;
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -111,6 +86,32 @@ export interface MatchUpsertInput {
   person_id?: string | null;
   face_track_id?: string | null;
   confirmed: boolean;
+}
+
+export interface ListResourcesParams {
+  kind?: string;
+  includeArchived?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export interface CreateResourceInput {
+  kind: string;
+  name: string;
+  metadata?: Record<string, unknown>;
+  file: File;
+  signal?: AbortSignal;
+}
+
+export interface ReplaceResourceInput {
+  metadata?: Record<string, unknown>;
+  file: File;
+  signal?: AbortSignal;
+}
+
+export interface UpdateResourceInput {
+  name?: string;
+  metadata?: Record<string, unknown>;
 }
 
 /** Job kinds that the episode timeline can enqueue from the UI. */
@@ -250,6 +251,75 @@ export const api = {
     showId: string,
     input: { voice_model_id?: string; asd_model_id?: string; include_weights?: boolean } = {},
   ) => jsonRequest<Job>(`/api/shows/${showId}/export/pensieve`, 'POST', input),
+
+  listResources: (
+    showId: string,
+    { kind, includeArchived = false, limit = 100, offset = 0 }: ListResourcesParams = {},
+  ) => {
+    const query = new URLSearchParams();
+    if (kind) query.set('kind', kind);
+    if (includeArchived) query.set('include_archived', 'true');
+    query.set('limit', String(limit));
+    query.set('offset', String(offset));
+    return request<Page<Resource>>(
+      `/api/shows/${showId}/resources?${query.toString()}`,
+    );
+  },
+  createResource: (
+    showId: string,
+    { kind, name, metadata, file, signal }: CreateResourceInput,
+    onProgress?: (percent: number) => void,
+  ) => {
+    const form = new FormData();
+    form.set('kind', kind);
+    form.set('name', name);
+    if (metadata !== undefined) form.set('metadata', JSON.stringify(metadata));
+    form.append('file', file, file.name);
+    return uploadForm<Resource>({
+      path: `/api/shows/${showId}/resources`,
+      form,
+      onProgress,
+      signal,
+    });
+  },
+  replaceResource: (
+    showId: string,
+    resourceId: string,
+    { metadata, file, signal }: ReplaceResourceInput,
+    onProgress?: (percent: number) => void,
+  ) => {
+    const form = new FormData();
+    if (metadata !== undefined) form.set('metadata', JSON.stringify(metadata));
+    form.append('file', file, file.name);
+    return uploadForm<Resource>({
+      path: `/api/shows/${showId}/resources/${resourceId}/replace`,
+      form,
+      onProgress,
+      signal,
+    });
+  },
+  updateResource: (showId: string, resourceId: string, input: UpdateResourceInput) => {
+    const body: Record<string, unknown> = {};
+    if (input.name !== undefined) body.name = input.name;
+    if (input.metadata !== undefined) body.metadata = input.metadata;
+    return jsonRequest<Resource>(
+      `/api/shows/${showId}/resources/${resourceId}`,
+      'PATCH',
+      body,
+    );
+  },
+  archiveResource: (showId: string, resourceId: string) =>
+    request<Resource>(`/api/shows/${showId}/resources/${resourceId}/archive`, {
+      method: 'POST',
+    }),
+  restoreResource: (showId: string, resourceId: string) =>
+    request<Resource>(`/api/shows/${showId}/resources/${resourceId}/restore`, {
+      method: 'POST',
+    }),
+  resourceFileUrl: (showId: string, resourceId: string) =>
+    `/api/shows/${showId}/resources/${resourceId}/file`,
+  resourceThumbUrl: (showId: string, resourceId: string) =>
+    `/api/shows/${showId}/resources/${resourceId}/thumb`,
 
   listJobs: ({
     episodeId,

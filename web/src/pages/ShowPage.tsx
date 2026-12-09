@@ -23,11 +23,16 @@ import {
   PageLayout,
   Select,
   StatusBadge,
+  TabItem,
+  TabList,
+  TabPanel,
+  Tabs,
   type BadgeVariant,
 } from '@ui';
 import { api } from '../api/client';
 import type { Episode, ShowDetail, StorageEntry, StorageRoot } from '../api/types';
 import { formatDuration } from '../api/format';
+import { ResourcesPanel } from '../features/resources/ResourcesPanel';
 
 const EPISODE_TONES: Record<string, BadgeVariant> = {
   pending: 'neutral',
@@ -211,63 +216,74 @@ export function ShowPage() {
       ) : error ? (
         <ErrorState error={error} onRetry={() => void load()} />
       ) : (
-        <div className="grid gap-4 lg:grid-cols-2">
-          <Card variant="bordered" padding="none" className="lg:col-span-2">
-            <CardHeader
-              title="Episodes"
-              description="Masters ingested into this show."
-              actions={<span className="text-sm text-fg-muted">{episodes.length} total</span>}
-            />
-            <CardBody>
-              {episodes.length === 0 ? (
-                <EmptyState
-                  title="No episodes"
-                  description="Upload a bundle of angles and microphones, or ingest a server path."
-                  action={
-                    <Button onClick={() => setOpen(true)}>
-                      <Plus size={16} /> Add an episode
-                    </Button>
+        <Tabs defaultActiveTab="episodes" label="Show sections">
+          <TabList>
+            <TabItem id="episodes">Episodes</TabItem>
+            <TabItem id="resources">Resources</TabItem>
+          </TabList>
+          <TabPanel id="episodes">
+            <div className="grid gap-4 lg:grid-cols-2">
+              <Card variant="bordered" padding="none" className="lg:col-span-2">
+                <CardHeader
+                  title="Episodes"
+                  description="Masters ingested into this show."
+                  actions={<span className="text-sm text-fg-muted">{episodes.length} total</span>}
+                />
+                <CardBody>
+                  {episodes.length === 0 ? (
+                    <EmptyState
+                      title="No episodes"
+                      description="Upload a bundle of angles and microphones, or ingest a server path."
+                      action={
+                        <Button onClick={() => setOpen(true)}>
+                          <Plus size={16} /> Add an episode
+                        </Button>
+                      }
+                    />
+                  ) : (
+                    <div className="space-y-2">
+                      {episodes.map((episode) => (
+                        <Link
+                          key={episode.id}
+                          to={`/episodes/${episode.id}`}
+                          className="flex items-center justify-between gap-3 rounded-lg border border-border px-4 py-3 transition-colors hover:border-accent-500"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-medium text-fg">
+                              {episode.title || 'Untitled episode'}
+                            </p>
+                            <p className="text-xs text-fg-muted">
+                              {formatDuration(episode.duration_s)}
+                            </p>
+                          </div>
+                          <StatusBadge status={episode.status} toneMap={EPISODE_TONES} />
+                        </Link>
+                      ))}
+                    </div>
+                  )}
+                </CardBody>
+              </Card>
+
+              <Card variant="bordered" padding="none">
+                <CardHeader
+                  title="Roster"
+                  description="People, voiceprints, seats and consent."
+                  actions={
+                    <Link className="text-sm text-accent-600 hover:underline" to={`/shows/${id}/people`}>
+                      Open roster
+                    </Link>
                   }
                 />
-              ) : (
-                <div className="space-y-2">
-                  {episodes.map((episode) => (
-                    <Link
-                      key={episode.id}
-                      to={`/episodes/${episode.id}`}
-                      className="flex items-center justify-between gap-3 rounded-lg border border-border px-4 py-3 transition-colors hover:border-accent-500"
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate font-medium text-fg">
-                          {episode.title || 'Untitled episode'}
-                        </p>
-                        <p className="text-xs text-fg-muted">
-                          {formatDuration(episode.duration_s)}
-                        </p>
-                      </div>
-                      <StatusBadge status={episode.status} toneMap={EPISODE_TONES} />
-                    </Link>
-                  ))}
-                </div>
-              )}
-            </CardBody>
-          </Card>
-
-          <Card variant="bordered" padding="none">
-            <CardHeader
-              title="Roster"
-              description="People, voiceprints, seats and consent."
-              actions={
-                <Link className="text-sm text-accent-600 hover:underline" to={`/shows/${id}/people`}>
-                  Open roster
-                </Link>
-              }
-            />
-            <CardBody>
-              <EmptyState title="Roster editor" description="People and seats are managed with the roster in M4." />
-            </CardBody>
-          </Card>
-        </div>
+                <CardBody>
+                  <EmptyState title="Roster editor" description="People and seats are managed with the roster in M4." />
+                </CardBody>
+              </Card>
+            </div>
+          </TabPanel>
+          <TabPanel id="resources" keepMounted={false}>
+            <ResourcesPanel showId={id} />
+          </TabPanel>
+        </Tabs>
       )}
 
       <input
