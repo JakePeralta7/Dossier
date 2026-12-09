@@ -4,8 +4,6 @@ services:
       context: .
       dockerfile: docker/api.Dockerfile
       target: dev
-    environment:
-      DOSSIER_ENV: dev
     # The dev target keeps a writable layer for uv, tests and caches; the
     # runtime image is read-only (compose.yaml).
     read_only: false

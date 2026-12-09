@@ -28,15 +28,84 @@ x-hardening: &hardening
 
 # App containers get an explicit environment, never `.env` wholesale: `.env`
 # also carries bootstrap and media credentials, and it stays the interpolation
-# source for Compose (and the settings source for host-side runs). Runtime
-# settings that are not listed here fall back to app/config.py defaults.
+# source for Compose (and the settings source for host-side runs). Every
+# non-optional runtime setting is listed here with its app/config.py default,
+# so a value in `.env` still reaches the app instead of silently falling back.
+# Optional settings whose empty value is not harmless (DOSSIER_VAD_MODEL_PATH,
+# DOSSIER_VAD_ENERGY_FIXED_DB, DOSSIER_MEDIA_ROOTS_FILE, DOSSIER_UI_DIR,
+# DOSSIER_FACE_EMBED_MODEL_PATH) are not passed: set them in a local Compose
+# override's `environment:`.
 x-app-env: &app-env
+  DOSSIER_ENV: "${DOSSIER_ENV:-dev}"
   # Password-free DSN; app/config.py injects the password from the file secret
   # so it never appears in the container environment.
   DOSSIER_DATABASE_URL: postgresql+psycopg://dossier@postgres:5432/dossier
   DOSSIER_DATABASE_PASSWORD_FILE: /run/secrets/postgres_password
   DOSSIER_VALKEY_URL: redis://valkey:6379/0
   DOSSIER_UPLOAD_DIR: /data/uploads
+
+  # Database pool.
+  DOSSIER_DB_ECHO: "${DOSSIER_DB_ECHO:-false}"
+  DOSSIER_DB_POOL_SIZE: "${DOSSIER_DB_POOL_SIZE:-5}"
+  DOSSIER_DB_MAX_OVERFLOW: "${DOSSIER_DB_MAX_OVERFLOW:-10}"
+  DOSSIER_DB_POOL_RECYCLE_S: "${DOSSIER_DB_POOL_RECYCLE_S:-1800}"
+  DOSSIER_DB_POOL_TIMEOUT_S: "${DOSSIER_DB_POOL_TIMEOUT_S:-30}"
+
+  # Backend registries and artifacts. Model paths default under /data/models;
+  # an explicit path wins over app/config.py's models_dir rebase, so set the
+  # path variables too if you change DOSSIER_MODELS_DIR.
+  DOSSIER_FACE_BACKEND: "${DOSSIER_FACE_BACKEND:-yunet}"
+  DOSSIER_DIARIZER_BACKEND: "${DOSSIER_DIARIZER_BACKEND:-sherpa}"
+  DOSSIER_ASD_BACKEND: "${DOSSIER_ASD_BACKEND:-light-asd}"
+  DOSSIER_VAD_BACKEND: "${DOSSIER_VAD_BACKEND:-silero}"
+  DOSSIER_VOICE_BACKEND: "${DOSSIER_VOICE_BACKEND:-eres2net}"
+  DOSSIER_FACE_EMBED_BACKEND: "${DOSSIER_FACE_EMBED_BACKEND:-}"
+  DOSSIER_FACE_MODEL_PATH: "${DOSSIER_FACE_MODEL_PATH:-/data/models/face_detection_yunet_2023mar.onnx}"
+  DOSSIER_DIARIZATION_SEGMENTATION_MODEL: "${DOSSIER_DIARIZATION_SEGMENTATION_MODEL:-/data/models/sherpa-onnx-pyannote-segmentation-3-0/model.onnx}"
+  DOSSIER_DIARIZATION_EMBEDDING_MODEL: "${DOSSIER_DIARIZATION_EMBEDDING_MODEL:-/data/models/3dspeaker_speech_eres2net_sv_zh-cn_16k-common.onnx}"
+  DOSSIER_VOICE_MODEL_PATH: "${DOSSIER_VOICE_MODEL_PATH:-/data/models/3dspeaker_speech_eres2net_sv_zh-cn_16k-common.onnx}"
+  DOSSIER_ASD_MODEL_PATH: "${DOSSIER_ASD_MODEL_PATH:-/data/models/pretrain_ava_cvpr.pt}"
+
+  # Face sampling and the §9.1 acceptance filters.
+  DOSSIER_FACE_SAMPLE_EVERY_S: "${DOSSIER_FACE_SAMPLE_EVERY_S:-2.0}"
+  DOSSIER_FACE_MAX_FRAMES: "${DOSSIER_FACE_MAX_FRAMES:-40}"
+  DOSSIER_FACE_MAX_COVERAGE_FRAMES: "${DOSSIER_FACE_MAX_COVERAGE_FRAMES:-600}"
+  DOSSIER_FACE_SCORE_FLOOR: "${DOSSIER_FACE_SCORE_FLOOR:-0.8}"
+  DOSSIER_FACE_BLUR_MIN_VARIANCE: "${DOSSIER_FACE_BLUR_MIN_VARIANCE:-30.0}"
+  DOSSIER_FACE_MIN_WIDTH: "${DOSSIER_FACE_MIN_WIDTH:-0.03}"
+  DOSSIER_FACE_MAX_CY: "${DOSSIER_FACE_MAX_CY:-0.68}"
+  DOSSIER_FACE_MIN_ASPECT: "${DOSSIER_FACE_MIN_ASPECT:-0.55}"
+  DOSSIER_FACE_MAX_ASPECT: "${DOSSIER_FACE_MAX_ASPECT:-3.4}"
+
+  # Matching, active-speaker hysteresis and VAD gates.
+  DOSSIER_MATCH_FLOOR: "${DOSSIER_MATCH_FLOOR:-0.65}"
+  DOSSIER_MATCH_MARGIN: "${DOSSIER_MATCH_MARGIN:-0.06}"
+  DOSSIER_ASD_FLOOR: "${DOSSIER_ASD_FLOOR:-0.5}"
+  DOSSIER_ASD_RATIO: "${DOSSIER_ASD_RATIO:-1.4}"
+  DOSSIER_ASD_HOLD_S: "${DOSSIER_ASD_HOLD_S:-0.4}"
+  DOSSIER_ASD_MIN_RUN_S: "${DOSSIER_ASD_MIN_RUN_S:-0.3}"
+  DOSSIER_VAD_ENERGY_MARGIN_DB: "${DOSSIER_VAD_ENERGY_MARGIN_DB:-6.0}"
+
+  # Data roots.
+  DOSSIER_DATA_DIR: "${DOSSIER_DATA_DIR:-/data}"
+  DOSSIER_DATASETS_DIR: "${DOSSIER_DATASETS_DIR:-/data/datasets}"
+  DOSSIER_MODELS_DIR: "${DOSSIER_MODELS_DIR:-/data/models}"
+  DOSSIER_RUNS_DIR: "${DOSSIER_RUNS_DIR:-/data/runs}"
+  DOSSIER_EXPORTS_DIR: "${DOSSIER_EXPORTS_DIR:-/data/exports}"
+  DOSSIER_RETENTION_DAYS: "${DOSSIER_RETENTION_DAYS:-365}"
+  DOSSIER_MEDIA_ROOTS: "${DOSSIER_MEDIA_ROOTS:-}"
+  DOSSIER_AUDIO_CACHE: "${DOSSIER_AUDIO_CACHE:-true}"
+
+  # Queue, locks, upload bounds. DOSSIER_QUEUE_NAME is set per service.
+  DOSSIER_QUEUE_NAMES: "${DOSSIER_QUEUE_NAMES:-cpu,gpu:0,gpu:1,train}"
+  DOSSIER_JOB_CANCEL_TIMEOUT_S: "${DOSSIER_JOB_CANCEL_TIMEOUT_S:-2}"
+  DOSSIER_JOBS_WS_POLL_S: "${DOSSIER_JOBS_WS_POLL_S:-1}"
+  DOSSIER_JOBS_WS_LIMIT: "${DOSSIER_JOBS_WS_LIMIT:-50}"
+  DOSSIER_LOCK_TTL_MS: "${DOSSIER_LOCK_TTL_MS:-300000}"
+  DOSSIER_LOCK_HEARTBEAT_S: "${DOSSIER_LOCK_HEARTBEAT_S:-100}"
+  DOSSIER_WORKER_MAX_JOBS: "${DOSSIER_WORKER_MAX_JOBS:-4}"
+  DOSSIER_UPLOAD_MAX_FILES: "${DOSSIER_UPLOAD_MAX_FILES:-100}"
+  DOSSIER_UPLOAD_MAX_BYTES: "${DOSSIER_UPLOAD_MAX_BYTES:-17179869184}"
 
 x-db-secrets: &db-secrets
   - postgres_password
@@ -93,8 +162,8 @@ services:
       - sh
       - -c
       - uv run alembic upgrade head && uv run python -m app.checks --schema-only
-    # Only the DDL credential: .env carries the bootstrap password and must
-    # never reach this service. Alembic and app.checks read
+    # Only the DDL credential: `.env` configures the app services and must
+    # never reach this one. Alembic and app.checks read
     # DOSSIER_MIGRATION_DATABASE_URL first.
     env_file:
       - .env.migrate
@@ -210,9 +279,7 @@ services:
       target: runtime
     command: ["python", "-m", "dossier_training.worker"]
     environment:
-      DOSSIER_DATABASE_URL: postgresql+psycopg://dossier@postgres:5432/dossier
-      DOSSIER_DATABASE_PASSWORD_FILE: /run/secrets/postgres_password
-      DOSSIER_VALKEY_URL: redis://valkey:6379/0
+      <<: *app-env
       DOSSIER_QUEUE_NAME: train
       DOSSIER_DATASETS_DIR: /data/datasets
     secrets: *db-secrets
