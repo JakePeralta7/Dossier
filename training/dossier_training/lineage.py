@@ -141,6 +141,14 @@ def database_dsn(url: str | None = None, default: str = "") -> str:
     return value
 
 
+def _connect(dsn: str) -> Any:
+    """One indirection so tests can inject a racing connection."""
+
+    import psycopg
+
+    return psycopg.connect(dsn)
+
+
 def register_model_row(
     artifact: Path | str,
     *,
@@ -157,7 +165,8 @@ def register_model_row(
     An existing row is returned unchanged when its stored ``sha256`` matches
     the artifact; a row with different bytes raises
     :class:`RegistrationConflict`. A row with empty metrics (created by the API
-    for a queued run) is filled in once.
+    for a queued run) is filled in once. A concurrent insert that wins the
+    unique constraint is re-read and resolved by the same rule.
     """
 
     import psycopg
@@ -180,7 +189,7 @@ def register_model_row(
     if not dsn:
         raise RegistrationConflict("a database URL is required to register a model")
 
-    with psycopg.connect(dsn) as conn, conn.cursor() as cursor:
+    with _connect(dsn) as conn, conn.cursor() as cursor:
         cursor.execute(
             """
             SELECT id, metrics
@@ -192,18 +201,38 @@ def register_model_row(
         )
         row = cursor.fetchone()
         if row is None:
-            cursor.execute(
-                """
-                INSERT INTO model (kind, name, version, path, metrics)
-                VALUES (%s, %s, %s, %s, %s)
-                RETURNING id
-                """,
-                (kind, name, version, str(source), Jsonb(payload)),
-            )
-            inserted = cursor.fetchone()
-            if inserted is None:  # pragma: no cover - RETURNING always yields
-                raise RegistrationConflict("the model row was not written")
-            return UUID(str(inserted[0]))
+            try:
+                # A savepoint keeps the outer transaction usable if a concurrent
+                # registration wins the unique constraint between our SELECT and
+                # this INSERT.
+                with conn.transaction():
+                    cursor.execute(
+                        """
+                        INSERT INTO model (kind, name, version, path, metrics)
+                        VALUES (%s, %s, %s, %s, %s)
+                        RETURNING id
+                        """,
+                        (kind, name, version, str(source), Jsonb(payload)),
+                    )
+                    inserted = cursor.fetchone()
+            except psycopg.errors.UniqueViolation:
+                cursor.execute(
+                    """
+                    SELECT id, metrics
+                      FROM model
+                     WHERE kind = %s AND name = %s AND version = %s
+                    """,
+                    (kind, name, version),
+                )
+                row = cursor.fetchone()
+                if row is None:  # pragma: no cover - the winner is committed
+                    raise RegistrationConflict(
+                        f"{kind}/{name}/{version} was registered concurrently"
+                    ) from None
+            else:
+                if inserted is None:  # pragma: no cover - RETURNING always yields
+                    raise RegistrationConflict("the model row was not written")
+                return UUID(str(inserted[0]))
 
         existing_id, existing_metrics = row
         existing = dict(existing_metrics or {})

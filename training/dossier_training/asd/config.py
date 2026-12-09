@@ -12,6 +12,7 @@ import argparse
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 DEFAULT_DATASETS_DIR = Path("/data/datasets")
 DEFAULT_RUNS_DIR = Path("/data/runs")
@@ -133,6 +134,30 @@ def train_config_from_args(args: argparse.Namespace) -> TrainConfig:
     )
 
 
+def asd_config_dict(config: TrainConfig) -> dict[str, Any]:
+    """Every :class:`TrainConfig` field as JSON-safe lineage."""
+
+    return {
+        "datasets_dir": str(config.datasets_dir),
+        "runs_dir": str(config.runs_dir),
+        "episodes": list(config.episodes),
+        "holdout_episodes": list(config.holdout_episodes),
+        "holdout_fraction": config.holdout_fraction,
+        "epochs": config.epochs,
+        "batch_size": config.batch_size,
+        "lr": config.lr,
+        "device": config.device,
+        "run_name": config.run_name,
+        "weights": None if config.weights is None else str(config.weights),
+        "window_frames": config.window_frames,
+        "stride": config.stride,
+        "min_frames": config.min_frames,
+        "num_workers": config.num_workers,
+        "seed": config.seed,
+        "limit_windows": config.limit_windows,
+    }
+
+
 def add_export_arguments(
     parser: argparse.ArgumentParser, *, group_name: str = "export-asd"
 ) -> None:
@@ -164,5 +189,6 @@ __all__ = [
     "TrainConfig",
     "add_export_arguments",
     "add_train_arguments",
+    "asd_config_dict",
     "train_config_from_args",
 ]

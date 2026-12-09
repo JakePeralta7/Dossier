@@ -37,6 +37,7 @@ from ..eval.asd import AsdFrame, compute_asd, per_video_metrics
 from .config import (
     TrainConfig,
     add_train_arguments,
+    asd_config_dict,
     train_config_from_args,
 )
 from .dataset import (
@@ -502,22 +503,6 @@ def _validate_config(config: TrainConfig) -> TrainConfig:
     if config.weights is not None and not Path(config.weights).is_file():
         raise AsdTrainError(f"pretrained weights are missing: {config.weights}")
     return config
-
-
-def asd_config_dict(config: TrainConfig) -> dict[str, Any]:
-    return {
-        "datasets_dir": str(config.datasets_dir),
-        "holdout_episodes": list(config.holdout_episodes),
-        "holdout_fraction": config.holdout_fraction,
-        "epochs": config.epochs,
-        "batch_size": config.batch_size,
-        "lr": config.lr,
-        "device": config.device,
-        "window_frames": config.window_frames,
-        "stride": config.stride,
-        "min_frames": config.min_frames,
-        "seed": config.seed,
-    }
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -380,6 +380,151 @@ def test_register_artifact_is_idempotent_and_never_overwrites(tmp_path: Path) ->
                 cursor.execute("DELETE FROM model WHERE id = %s", (model_id,))
 
 
+def test_register_artifact_rejects_a_missing_artifact(tmp_path: Path) -> None:
+    from dossier_training.asd.export import ExportError, register_artifact
+
+    with pytest.raises(ExportError, match="missing artifact"):
+        register_artifact(tmp_path / "missing.pt", name="missing", version="v1")
+
+
+def test_asd_config_dict_carries_the_whole_training_config(tmp_path: Path) -> None:
+    from dossier_training.asd.config import TrainConfig, asd_config_dict
+
+    config = TrainConfig(
+        datasets_dir=tmp_path / "datasets",
+        runs_dir=tmp_path / "runs",
+        episodes=("ep1",),
+        run_name="nightly",
+        weights=None,
+        num_workers=3,
+        limit_windows=9,
+    )
+    payload = asd_config_dict(config)
+
+    assert set(payload) == {
+        "datasets_dir",
+        "runs_dir",
+        "episodes",
+        "holdout_episodes",
+        "holdout_fraction",
+        "epochs",
+        "batch_size",
+        "lr",
+        "device",
+        "run_name",
+        "weights",
+        "window_frames",
+        "stride",
+        "min_frames",
+        "num_workers",
+        "seed",
+        "limit_windows",
+    }
+    assert payload["episodes"] == ["ep1"]
+    assert payload["run_name"] == "nightly"
+    assert payload["weights"] is None
+    assert payload["num_workers"] == 3
+    assert payload["limit_windows"] == 9
+
+
+def test_register_artifact_recovers_from_a_concurrent_insert(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import uuid
+
+    import psycopg
+    from psycopg.types.json import Jsonb
+
+    from dossier_training import lineage
+    from dossier_training.asd.export import register_artifact
+
+    artifact = tmp_path / "asd.pt"
+    artifact.write_bytes(b"racing artifact")
+    dsn = train_worker.database_dsn()
+    real_connect = psycopg.connect
+    name = f"race-asd-{uuid.uuid4().hex[:8]}"
+    winner: dict[str, object] = {
+        "sha": lineage.file_sha256(artifact),
+        "id": None,
+        "version": "v1",
+    }
+
+    class RacingCursor:
+        """Lets a second connection win the identity just before our INSERT."""
+
+        def __init__(self, cursor):
+            self._cursor = cursor
+            self._raced = False
+
+        def execute(self, sql, params=None):
+            if not self._raced and "INSERT INTO model" in sql:
+                self._raced = True
+                with real_connect(dsn) as other, other.cursor() as winner_cursor:
+                    winner_cursor.execute(
+                        "INSERT INTO model (kind, name, version, path, metrics) "
+                        "VALUES ('asd', %s, %s, 'winner', %s) RETURNING id",
+                        (
+                            name,
+                            winner["version"],
+                            Jsonb({"sha256": winner["sha"]}),
+                        ),
+                    )
+                    winner["id"] = winner_cursor.fetchone()[0]
+            return self._cursor.execute(sql, params)
+
+        def fetchone(self):
+            return self._cursor.fetchone()
+
+        def __enter__(self):
+            self._cursor.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._cursor.__exit__(*exc)
+
+        def __getattr__(self, item):
+            return getattr(self._cursor, item)
+
+    class RacingConnection:
+        def __init__(self, connection):
+            self._connection = connection
+
+        def cursor(self):
+            return RacingCursor(self._connection.cursor())
+
+        def transaction(self):
+            return self._connection.transaction()
+
+        def __enter__(self):
+            self._connection.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._connection.__exit__(*exc)
+
+    monkeypatch.setattr(
+        lineage, "_connect", lambda url: RacingConnection(real_connect(url))
+    )
+    try:
+        model_id = register_artifact(
+            artifact, name=name, version="v1", metrics={"val_f1": 0.1}
+        )
+        # The identical-bytes winner is reused rather than duplicated.
+        assert str(model_id) == str(winner["id"])
+
+        # A concurrent winner with different bytes is a conflict, not a reuse.
+        other = tmp_path / "other.pt"
+        other.write_bytes(b"different bytes")
+        winner.update(
+            {"sha": lineage.file_sha256(other), "id": None, "version": "v2"}
+        )
+        with pytest.raises(lineage.RegistrationConflict, match="already registered"):
+            register_artifact(artifact, name=name, version="v2", metrics={"val_f1": 0.2})
+    finally:
+        with real_connect(dsn) as conn, conn.cursor() as cursor:
+            cursor.execute("DELETE FROM model WHERE name = %s", (name,))
+
+
 def test_vendored_weights_load_into_the_finetune_model() -> None:
     pytest.importorskip("torch")
     from dossier_training.asd.model import LightAsdModel, load_pretrained

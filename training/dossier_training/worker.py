@@ -479,6 +479,27 @@ def _int(value: Any, label: str, *, positive: bool = True) -> int:
     return value
 
 
+def _flag(params: Mapping[str, Any], key: str, *, default: bool = False) -> bool:
+    """Parse a boolean param: a bool or ``'true'``/``'false'``.
+
+    A plain ``bool(...)`` would treat the string ``'false'`` as true, so an
+    explicit parser rejects every other type instead.
+    """
+
+    if key not in params:
+        return default
+    value = params[key]
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered == "true":
+            return True
+        if lowered == "false":
+            return False
+    raise WorkerError(f"params.{key} must be a boolean or 'true'/'false'")
+
+
 def _string_list(value: Any, label: str) -> list[str]:
     if value is None or value == "":
         return []
@@ -697,8 +718,8 @@ def _voice_train_params(params: Mapping[str, Any]) -> dict[str, Any]:
         "limit_utterances": _int(
             params.get("limit_utterances", 0), "limit_utterances", positive=False
         ),
-        "speed_perturb": bool(params.get("speed_perturb", False)),
-        "spec_augment": bool(params.get("spec_augment", False)),
+        "speed_perturb": _flag(params, "speed_perturb"),
+        "spec_augment": _flag(params, "spec_augment"),
     }
 
 

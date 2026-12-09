@@ -43,8 +43,9 @@ def select_best_epoch(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
 def calibrate_threshold(frames: Sequence[AsdFrame]) -> float:
     """The threshold with the best F1 on these frames.
 
-    Ties prefer the higher threshold (more conservative), then the higher
-    precision. Callers must pass a split disjoint from the one they report on.
+    Ties prefer the higher precision, then the higher threshold (more
+    conservative). Callers must pass a split disjoint from the one they report
+    on.
     """
 
     if not frames:

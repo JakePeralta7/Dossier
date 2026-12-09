@@ -16,7 +16,6 @@ so ``export-voice --help`` works in the base environment.
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -202,18 +201,6 @@ def _checkpoint_metrics(source: Path) -> dict[str, Any]:
     return {}
 
 
-def database_dsn(url: str | None = None) -> str:
-    """Strip the SQLAlchemy driver suffix for a psycopg connection."""
-
-    value = url or os.environ.get(
-        "DOSSIER_DATABASE_URL", "postgresql+psycopg://dossier:dossier@localhost:5432/dossier"
-    )
-    for prefix in ("postgresql+psycopg://", "postgresql+asyncpg://"):
-        if value.startswith(prefix):
-            return "postgresql://" + value[len(prefix) :]
-    return value
-
-
 def register_artifact(
     path: Path | str,
     *,
@@ -234,8 +221,11 @@ def register_artifact(
     return the existing row untouched.
     """
 
+    artifact = Path(path)
+    if not artifact.is_file():
+        raise ExportError(f"cannot register a missing artifact: {artifact}")
     lineage = artifact_lineage(
-        Path(path),
+        artifact,
         config=config,
         seed=seed,
         dataset_manifest=dataset_manifest,
@@ -260,7 +250,6 @@ __all__ = [
     "DEFAULT_WINDOWS",
     "ExportError",
     "VoiceExportResult",
-    "database_dsn",
     "export_checkpoint",
     "register_artifact",
 ]

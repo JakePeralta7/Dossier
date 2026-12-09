@@ -242,18 +242,6 @@ def _verify_load(path: Path) -> None:
         )
 
 
-def database_dsn(url: str | None = None) -> str:
-    """Strip the SQLAlchemy driver suffix for a psycopg connection."""
-
-    value = url or os.environ.get(
-        "DOSSIER_DATABASE_URL", "postgresql+psycopg://dossier:dossier@localhost:5432/dossier"
-    )
-    for prefix in ("postgresql+psycopg://", "postgresql+asyncpg://"):
-        if value.startswith(prefix):
-            return "postgresql://" + value[len(prefix) :]
-    return value
-
-
 def register_artifact(
     path: Path | str,
     *,
@@ -275,8 +263,11 @@ def register_artifact(
     return the existing row untouched.
     """
 
+    artifact = Path(path)
+    if not artifact.is_file():
+        raise ExportError(f"cannot register a missing artifact: {artifact}")
     lineage = artifact_lineage(
-        Path(path),
+        artifact,
         config=config,
         seed=seed,
         dataset_manifest=dataset_manifest,
@@ -387,7 +378,6 @@ __all__ = [
     "ONNX_OPSET",
     "PARITY_TOLERANCE",
     "build_parser",
-    "database_dsn",
     "export_checkpoint",
     "main",
     "register_artifact",

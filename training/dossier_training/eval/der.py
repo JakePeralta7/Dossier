@@ -39,16 +39,17 @@ person id or ``None`` for unknown) that mapping is used verbatim. When it is
 omitted, a deterministic optimal one-to-one assignment is derived with the
 Hungarian algorithm (plain Python, O(n^3); no SciPy dependency).
 
-The assignment cost is the per-speaker co-active **duration**: entry
-``(cluster, person)`` of the cost matrix is the number of frames in which both
-that cluster and that person are active, times ``frame_s``. Maximising the sum
-over an assignment therefore maximises correctly attributed speaker time. A
-cluster that is split across two reference people only earns the overlap it is
-assigned to, so a second parallel hypothesis is not forgiven by counting each
-frame once. The matrix is padded to a square with zeros; an assignment with
-zero overlap is discarded. Clusters that receive no assignment keep their own
-name and therefore score as confusion or false alarm. The mapping actually used
-is returned in :attr:`DerResult.cluster_mapping`.
+The assignment cost is the per-speaker co-active **frame count** (equivalently
+duration: ``frame_s`` is constant, so it scales every entry and cannot change
+the assignment): entry ``(cluster, person)`` of the cost matrix is the number
+of frames in which both that cluster and that person are active. Maximising the
+sum over an assignment therefore maximises correctly attributed speaker time.
+A cluster that is split across two reference people only earns the overlap it
+is assigned to, so a second parallel hypothesis is not forgiven by counting
+each frame once. The matrix is padded to a square with zeros; an assignment
+with zero overlap is discarded. Clusters that receive no assignment keep their
+own name and therefore score as confusion or false alarm. The mapping actually
+used is returned in :attr:`DerResult.cluster_mapping`.
 
 Worst confusion
 ---------------
