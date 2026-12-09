@@ -186,6 +186,7 @@ def test_upgrade_check_downgrade_upgrade() -> None:
                 )
             }
             assert {
+                ("job", "params"),
                 ("source", "stream_index"),
                 ("source", "root"),
                 ("source", "role"),
@@ -218,6 +219,22 @@ def test_upgrade_check_downgrade_upgrade() -> None:
                 )
             ).scalar_one()
             assert "'{}'::jsonb" in resource_metadata_default
+
+            # job.params: JSONB, NOT NULL and defaulted so pre-0012 rows stay
+            # valid after the upgrade.
+            job_params_type, job_params_nullable, job_params_default = (
+                connection.execute(
+                    text(
+                        "SELECT data_type, is_nullable, column_default "
+                        "FROM information_schema.columns "
+                        "WHERE table_schema = 'public' AND table_name = 'job' "
+                        "AND column_name = 'params'"
+                    )
+                ).one()
+            )
+            assert job_params_type == "jsonb"
+            assert job_params_nullable == "NO"
+            assert "'{}'::jsonb" in job_params_default
 
             nulls_not_distinct = connection.execute(
                 text(

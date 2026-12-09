@@ -11,10 +11,11 @@ from uuid import UUID
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy.dialects.postgresql import JSONB
 
 from app.checks import validate_tasks
 from app.config import Settings, settings
-from app.core.exceptions import ConflictError
+from app.core.exceptions import ConflictError, InvalidOperationError
 from app.core.registry import UnknownRegistration
 from app.models.job import Job
 from app.queue.locks import (
@@ -28,6 +29,16 @@ from app.queue.registry import TASK_REGISTRY, TaskSpec
 from app.queue.settings import WorkerSettings, worker_functions, wrap_task
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.jobs import JobService, input_hash
+
+
+def test_job_params_column_matches_the_migration() -> None:
+    """The ORM column carries the migration's type, nullability and default."""
+
+    column = Job.__table__.c.params
+    assert isinstance(column.type, JSONB)
+    assert column.nullable is False
+    assert column.server_default is not None
+    assert "'{}'::jsonb" in str(column.server_default.arg)
 
 
 def _fake_open_uow(uow: UnitOfWork):  # noqa: ANN202 - test helper
@@ -111,13 +122,167 @@ async def test_succeeded_job_reruns_only_when_requested(
     assert await patched_uow.repository(Job).count() == 1
 
 
+async def test_params_are_persisted(patched_uow: UnitOfWork) -> None:
+    service = JobService(patched_uow)
+    job = await service.create("probe_source", params={"path": "a.mp4"})
+
+    await patched_uow.session.refresh(job)
+    assert job.params == {"path": "a.mp4"}
+    assert (await service.detail(job.id)).params == {"path": "a.mp4"}
+
+
 async def test_params_are_part_of_the_input_key(patched_uow: UnitOfWork) -> None:
     service = JobService(patched_uow)
     first = await service.create("probe_source", params={"path": "a.mp4"})
+    same = await service.create("probe_source", params={"path": "a.mp4"})
     second = await service.create("probe_source", params={"path": "b.mp4"})
 
+    assert same.id == first.id
     assert first.id != second.id
     assert await patched_uow.repository(Job).count() == 2
+
+
+async def test_rerun_rewrites_params_and_hash(patched_uow: UnitOfWork) -> None:
+    """A retried row must end with the current params and a matching digest."""
+
+    service = JobService(patched_uow)
+    params = {"path": "a.mp4"}
+    job = await service.create("probe_source", params=params)
+    assert await service.mark_running(job.id)
+    assert await service.mark_failed(job.id, "boom")
+    await patched_uow.session.refresh(job)
+    # A row written before params were persisted carries '{}' while its digest
+    # already covers the real params.
+    job.params = {}
+    await patched_uow.session.flush()
+
+    reused = await service.create("probe_source", params=params)
+
+    assert reused.id == job.id
+    assert reused.status == "queued"
+    assert reused.params == params
+    assert reused.input_hash == input_hash(None, "probe_source", params)
+
+
+async def test_reused_row_heals_stored_params(patched_uow: UnitOfWork) -> None:
+    """Even an idempotent hit repairs a legacy row's empty params."""
+
+    service = JobService(patched_uow)
+    params = {"path": "a.mp4"}
+    job = await service.create("probe_source", params=params)
+    job.params = {}
+    await patched_uow.session.flush()
+
+    reused = await service.create("probe_source", params=params)
+
+    assert reused.id == job.id
+    assert reused.status == "queued"
+    assert reused.params == params
+
+
+async def test_cancelled_and_succeeded_reruns_rewrite_params(
+    patched_uow: UnitOfWork,
+) -> None:
+    service = JobService(patched_uow)
+    params = {"path": "a.mp4"}
+    cancelled = await service.create("probe_source", params=params)
+    await service.cancel(cancelled.id)
+    cancelled.params = {}
+    await patched_uow.session.flush()
+
+    rerun = await service.create("probe_source", params=params)
+    assert rerun.id == cancelled.id
+    assert rerun.status == "queued"
+    assert rerun.params == params
+
+    assert await service.mark_running(rerun.id)
+    assert await service.mark_succeeded(rerun.id)
+    await patched_uow.session.refresh(rerun)
+    rerun.params = {}
+    await patched_uow.session.flush()
+
+    snapshot = await service.create("probe_source", params=params)
+    assert snapshot.status == "succeeded"  # succeeded is final without opt-in
+    assert snapshot.params == params  # ... but the params are still healed
+
+    forced = await service.create(
+        "probe_source", params=params, rerun_succeeded=True
+    )
+    assert forced.id == cancelled.id
+    assert forced.status == "queued"
+    assert forced.params == params
+
+
+@pytest.mark.parametrize(
+    ("kind", "params", "message"),
+    [
+        ("probe_source", {"path": "a.mp4", "bogus": 1}, "unknown parameter 'bogus'"),
+        ("probe_source", {}, "missing required parameter 'path'"),
+        ("probe_source", {"path": 3}, "path must be str"),
+        ("probe_source", {"path": "a.mp4", "_job_id": "x"}, "reserved"),
+        ("probe_source", {"path": object()}, "JSON values"),
+        ("analyze_episode", {"include_asd": 1}, "include_asd must be bool"),
+    ],
+)
+async def test_invalid_params_are_rejected_before_a_row(
+    patched_uow: UnitOfWork,
+    kind: str,
+    params: dict[str, Any],
+    message: str,
+) -> None:
+    with pytest.raises(InvalidOperationError, match=message):
+        await JobService(patched_uow).create(kind, params=params)
+    assert await patched_uow.repository(Job).count() == 0
+
+
+async def test_scalar_annotations_reject_bools_as_ints(
+    patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """int/float/UUID checks accept JSON shapes and reject bool-as-int."""
+
+    async def scalars(
+        ctx: dict[str, Any],
+        count: int,
+        ratio: float = 1.0,
+        flag: bool = False,
+        ref: UUID | None = None,
+        name: str | None = None,
+    ) -> None:
+        pass
+
+    # Tests may add kinds without mutating the module-level registry for later
+    # tests; monkeypatch restores the dict after this test.
+    monkeypatch.setitem(
+        TASK_REGISTRY._items,  # noqa: SLF001 - no public test-only registration
+        "test_scalars",
+        TaskSpec(func=scalars, queue="cpu"),
+    )
+    service = JobService(patched_uow)
+    with pytest.raises(InvalidOperationError, match="count must be int"):
+        await service.create("test_scalars", params={"count": True})
+    with pytest.raises(InvalidOperationError, match="ref must be UUID"):
+        await service.create("test_scalars", params={"count": 1, "ref": "nope"})
+    assert await patched_uow.repository(Job).count() == 0
+
+    ref = UUID("01a251e0-0000-7000-8000-000000000001")
+    job = await service.create(
+        "test_scalars",
+        params={
+            "count": 2,
+            "ratio": 1,
+            "flag": True,
+            "ref": str(ref),
+            "name": None,
+        },
+    )
+    await patched_uow.session.refresh(job)
+    assert job.params == {
+        "count": 2,
+        "ratio": 1,
+        "flag": True,
+        "ref": str(ref),
+        "name": None,
+    }
 
 
 async def test_unknown_kind_is_rejected(patched_uow: UnitOfWork) -> None:
@@ -291,6 +456,7 @@ class FakeArqQueue:
         self.default_status = status
         self.statuses: dict[UUID, str] = {}
         self.enqueued: list[UUID] = []
+        self.params: list[dict[str, Any] | None] = []
 
     async def enqueue(
         self,
@@ -301,6 +467,7 @@ class FakeArqQueue:
         params: dict[str, Any] | None = None,
     ) -> bool:
         self.enqueued.append(job_id)
+        self.params.append(dict(params) if params is not None else None)
         if self.enqueue_result:
             self.statuses[job_id] = "queued"
         return self.enqueue_result
@@ -367,6 +534,18 @@ async def test_enqueue_skips_rows_that_are_not_queued(
     assert queue.enqueued == []
 
 
+async def test_enqueue_kwargs_defaults_to_stored_params(
+    patched_uow: UnitOfWork,
+) -> None:
+    service = JobService(patched_uow)
+    job = await service.create("probe_source", params={"path": "a.mp4"})
+
+    assert service.enqueue_kwargs(job) == {"path": "a.mp4"}
+    # An explicit empty mapping is a caller decision, not a fallback request.
+    assert service.enqueue_kwargs(job, {}) == {}
+    assert service.enqueue_kwargs(job, {"path": "b.mp4"}) == {"path": "b.mp4"}
+
+
 async def test_reconciler_reenqueues_stale_queued_once(
     patched_uow: UnitOfWork,
 ) -> None:
@@ -424,13 +603,61 @@ async def test_reconciler_fails_stale_running_once(patched_uow: UnitOfWork) -> N
     assert again["running_failed"] == 0
 
 
-async def test_reconciler_fails_kind_with_unreconstructible_params(
+async def test_reconciler_reenqueues_probe_source_from_stored_params(
     patched_uow: UnitOfWork,
 ) -> None:
-    """The row stores no task params: never enqueue a job the worker must reject."""
+    """A path job is reconstructible from its row alone."""
+
+    service = JobService(patched_uow)
+    job = await service.create("probe_source", params={"path": "angles/a.mp4"})
+    job.enqueued_at = datetime.now(UTC) - timedelta(minutes=10)
+    await patched_uow.session.flush()
+    queue = FakeArqQueue(status="not_found")
+
+    counts = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
+
+    assert counts["queued_seen"] == 1
+    assert counts["reenqueued"] == 1
+    assert counts["queued_failed"] == 0
+    assert queue.enqueued == [job.id]
+    assert queue.params == [{"path": "angles/a.mp4"}]
+
+
+async def test_reconciler_reenqueues_export_pensieve_from_stored_params(
+    patched_uow: UnitOfWork,
+) -> None:
+    """A show job keeps show_id and the model ids the route supplied."""
+
+    service = JobService(patched_uow)
+    show_id = UUID("01a251e0-0000-7000-8000-000000000002")
+    voice_id = UUID("01a251e0-0000-7000-8000-000000000003")
+    params = {
+        "show_id": str(show_id),
+        "voice_model_id": str(voice_id),
+        "asd_model_id": None,
+        "include_weights": False,
+    }
+    job = await service.create("export_pensieve", params=params)
+    job.enqueued_at = datetime.now(UTC) - timedelta(minutes=10)
+    await patched_uow.session.flush()
+    queue = FakeArqQueue(status="not_found")
+
+    counts = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
+
+    assert counts["reenqueued"] == 1
+    assert queue.enqueued == [job.id]
+    assert queue.params == [params]
+
+
+async def test_reconciler_fails_legacy_row_without_params(
+    patched_uow: UnitOfWork,
+) -> None:
+    """A pre-0012 row (params '{}') fails visibly: never enqueue a TypeError."""
 
     service = JobService(patched_uow)
     job = await service.create("probe_source", params={"path": "a.mp4"})
+    # Simulate the row as it existed before the params column was backfilled.
+    job.params = {}
     job.enqueued_at = datetime.now(UTC) - timedelta(minutes=10)
     await patched_uow.session.flush()
     queue = FakeArqQueue(status="not_found")

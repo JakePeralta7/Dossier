@@ -46,6 +46,9 @@ class JobOut(APIModel):
     progress: float
     message: str
     log_path: str
+    # The validated task kwargs stored on the row; a retry re-enqueues these
+    # exactly. Always an object (the column is NOT NULL with a '{}' default).
+    params: dict[str, Any]
     created_at: datetime
     started_at: datetime | None = None
     finished_at: datetime | None = None

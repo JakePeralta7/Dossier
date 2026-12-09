@@ -11,15 +11,16 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
-from collections.abc import Mapping
+import types
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Union, get_args, get_origin, get_type_hints
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
-from app.core.exceptions import ConflictError
+from app.core.exceptions import ConflictError, InvalidOperationError
 from app.models.job import Job
 from app.queue.registry import TASK_REGISTRY, TaskSpec
 from app.repositories.job import JobRepository
@@ -81,6 +82,147 @@ def input_hash(episode_id: UUID | None, kind: str, config: Mapping[str, Any]) ->
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _resolved_hints(func: Callable[..., Any]) -> dict[str, Any]:
+    """Parameter annotations with postponed strings resolved when possible."""
+
+    try:
+        return get_type_hints(func)
+    except Exception:  # noqa: BLE001 - an unresolvable forward ref skips the check
+        return {}
+
+
+def _matches_annotation(value: Any, annotation: Any) -> bool | None:
+    """Whether ``value`` fits ``annotation``; ``None`` means "not understood".
+
+    Only the scalar shapes tasks actually declare are checked (plus ``None``
+    unions and containers). An annotation this validator does not know is
+    skipped rather than rejected, so a richer task type is not a breaking
+    change for existing callers.
+    """
+
+    if annotation is inspect.Parameter.empty or annotation is Any:
+        return True
+    if isinstance(annotation, str):
+        # An unresolved forward reference: never guess.
+        return None
+    origin = get_origin(annotation)
+    if origin is Union or origin is types.UnionType:
+        results = [
+            _matches_annotation(value, option) for option in get_args(annotation)
+        ]
+        if any(result is True for result in results):
+            return True
+        if all(result is None for result in results):
+            return None
+        return False
+    if annotation is type(None):
+        return value is None
+    if annotation is bool:
+        return isinstance(value, bool)
+    if annotation is int:
+        # JSON has one number type: Python's True is an int, so reject it.
+        return isinstance(value, int) and not isinstance(value, bool)
+    if annotation is float:
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if annotation is str:
+        return isinstance(value, str)
+    if annotation is UUID:
+        if isinstance(value, UUID):
+            return True
+        if isinstance(value, str):
+            try:
+                UUID(value)
+            except ValueError:
+                return False
+            return True
+        return False
+    if annotation is dict or origin in (dict, Mapping):
+        return isinstance(value, Mapping)
+    if annotation is list or origin is list:
+        return isinstance(value, list)
+    if annotation is tuple or origin is tuple:
+        return isinstance(value, tuple)
+    return None
+
+
+def _describe_annotation(annotation: Any) -> str:
+    origin = get_origin(annotation)
+    if origin is Union or origin is types.UnionType:
+        return " | ".join(
+            _describe_annotation(option) for option in get_args(annotation)
+        )
+    if isinstance(annotation, type):
+        return annotation.__name__
+    return str(annotation).replace("typing.", "")
+
+
+def _validate_task_params(
+    kind: str,
+    spec: TaskSpec,
+    params: Mapping[str, Any],
+    *,
+    episode_id: UUID | None,
+) -> dict[str, Any]:
+    """Validate one task's keyword arguments before a row is written.
+
+    Rejects reserved or unknown keys, missing required parameters (except
+    ``episode_id``, which the row supplies when the task declares it), values
+    that do not fit the declared scalar annotation and values JSONB cannot
+    store. Raises :class:`InvalidOperationError`, which the API answers 422.
+    """
+
+    clean = dict(params)
+    try:
+        parameters = inspect.signature(spec.func).parameters
+    except (TypeError, ValueError):  # pragma: no cover - builtins have no signature
+        return clean
+    hints = _resolved_hints(spec.func)
+    accepts_kwargs = any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    )
+    errors: list[str] = []
+    for key, value in clean.items():
+        if not isinstance(key, str):
+            errors.append(f"key {key!r} is not a string")
+            continue
+        if key.startswith("_"):
+            errors.append(f"key {key!r} is reserved; do not start with '_'")
+            continue
+        parameter = parameters.get(key)
+        if parameter is None:
+            if not accepts_kwargs:
+                errors.append(f"unknown parameter {key!r}")
+            continue
+        annotation = hints.get(key, parameter.annotation)
+        matches = _matches_annotation(value, annotation)
+        if matches is False:
+            errors.append(
+                f"{key} must be {_describe_annotation(annotation)}, "
+                f"got {type(value).__name__}"
+            )
+    for name, parameter in parameters.items():
+        if name == "ctx" or parameter.kind in (
+            inspect.Parameter.VAR_POSITIONAL,
+            inspect.Parameter.VAR_KEYWORD,
+        ):
+            continue
+        if parameter.default is not inspect.Parameter.empty:
+            continue
+        if name in clean:
+            continue
+        if name == "episode_id" and episode_id is not None:
+            continue
+        errors.append(f"missing required parameter {name!r}")
+    try:
+        json.dumps(clean, allow_nan=False)
+    except (TypeError, ValueError):
+        errors.append("params must contain only JSON values")
+    if errors:
+        raise InvalidOperationError(f"invalid params for {kind}: " + "; ".join(errors))
+    return clean
+
+
 class JobService(BaseService):
     """Create, list, cancel and transition job rows."""
 
@@ -106,15 +248,24 @@ class JobService(BaseService):
         not the stale ``succeeded`` row.
         """
 
-        _registered_task(kind)  # validate before touching the database
-        config = dict(params or {})
+        spec = _registered_task(kind)  # validate before touching the database
+        config = _validate_task_params(
+            kind,
+            spec,
+            params if params is not None else {},
+            episode_id=episode_id,
+        )
         digest = input_hash(episode_id, kind, config)
         jobs = self._uow.repo(JobRepository)
 
         existing = await jobs.by_input(episode_id, kind, digest)
         if existing is not None:
             return await self._reuse(
-                jobs, existing, digest, rerun_succeeded=rerun_succeeded
+                jobs,
+                existing,
+                digest,
+                config,
+                rerun_succeeded=rerun_succeeded,
             )
 
         try:
@@ -127,6 +278,7 @@ class JobService(BaseService):
                         progress=0.0,
                         message="",
                         input_hash=digest,
+                        params=config,
                     )
                 )
         except IntegrityError:
@@ -143,6 +295,7 @@ class JobService(BaseService):
         jobs: JobRepository,
         existing: Job,
         digest: str,
+        config: dict[str, Any],
         *,
         rerun_succeeded: bool = False,
     ) -> Job:
@@ -150,7 +303,22 @@ class JobService(BaseService):
             rerun_succeeded and existing.status == "succeeded"
         )
         if not rerun:
-            return existing
+            # A legacy row may predate the params column (stored '{}' while its
+            # digest already covers real params). The digest matched this
+            # request, so healing the stored params is always consistent.
+            if existing.params == config:
+                return existing
+            async with self._uow.transaction():
+                healed = await jobs.transition(
+                    existing.id,
+                    from_statuses=(existing.status,),
+                    params=config,
+                )
+            if not healed:
+                return existing
+            fresh = await jobs.require(existing.id)
+            await self._uow.session.refresh(fresh)
+            return fresh
 
         async with self._uow.transaction():
             reset = await jobs.transition(
@@ -160,6 +328,7 @@ class JobService(BaseService):
                 progress=0.0,
                 message="",
                 input_hash=digest,
+                params=config,
                 enqueued_at=None,
                 started_at=None,
                 finished_at=None,
@@ -389,10 +558,10 @@ class JobService(BaseService):
     def _missing_required_params(self, job: Job) -> list[str]:
         """Required task parameters this row cannot reconstruct.
 
-        The row persists only ``episode_id`` (plus the input hash), so a kind
-        such as ``probe_source(path)`` cannot be re-enqueued faithfully. The
-        reconciler reports these instead of enqueuing a job the worker would
-        reject with a ``TypeError`` on every attempt.
+        New rows store their params, so this is the backstop for a legacy row
+        (``params = {}``) or a task that gained a required parameter after the
+        row was written. The reconciler reports these instead of enqueuing a
+        job the worker would reject with a ``TypeError`` on every attempt.
         """
 
         _ensure_tasks()
@@ -472,16 +641,18 @@ class JobService(BaseService):
     ) -> dict[str, Any]:
         """Build the arq keyword arguments for one job.
 
+        ``params`` defaults to the row's stored ``job.params``, which is what
+        lets the reconciler re-enqueue without the route's transient data.
         Episode-scoped tasks declare ``episode_id`` in their signature, but some
-        callers (the generic ``POST /api/jobs`` route) only know the id on the
-        job row. Injecting it here, generically, keeps every router free of
-        per-kind argument tables and never overrides an explicit value.
+        callers only know the id on the job row. Injecting it here, generically,
+        keeps every router free of per-kind argument tables and never overrides
+        an explicit value.
 
         A task without an ``episode_id`` parameter is untouched, so kinds such
         as ``export_pensieve`` keep exactly the params their router built.
         """
 
-        kwargs = dict(params or {})
+        kwargs = dict(job.params if params is None else params)
         if job.episode_id is None or "episode_id" in kwargs:
             return kwargs
 

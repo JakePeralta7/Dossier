@@ -3993,6 +3993,11 @@
             "type": "string",
             "title": "Log Path"
           },
+          "params": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Params"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -4031,6 +4036,7 @@
           "progress",
           "message",
           "log_path",
+          "params",
           "created_at"
         ],
         "title": "JobOut"

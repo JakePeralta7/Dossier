@@ -17,6 +17,7 @@ from app.api.websocket import get_job_feed
 from app.core.ids import new_uuid7
 from app.main import app
 from app.models.episode import Episode
+from app.models.job import Job
 from app.queue.registry import TASK_REGISTRY, TaskSpec
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.jobs import JobService
@@ -82,6 +83,7 @@ async def test_enqueue_is_idempotent(
     assert job["status"] == "queued"
     assert job["kind"] == "noop"
     assert job["progress"] == 0
+    assert job["params"] == {}
 
     second = await client.post("/api/jobs", json={"kind": "noop"})
     assert second.status_code == 202
@@ -95,6 +97,38 @@ async def test_enqueue_is_idempotent(
     detail = await client.get(f"/api/jobs/{job['id']}")
     assert detail.status_code == 200
     assert detail.json()["id"] == job["id"]
+
+
+async def test_enqueue_persists_params(
+    client: AsyncClient, uow: UnitOfWork
+) -> None:
+    response = await client.post(
+        "/api/jobs",
+        json={"kind": "probe_source", "params": {"path": "angles/a.mp4"}},
+    )
+
+    assert response.status_code == 202
+    body = response.json()
+    assert body["params"] == {"path": "angles/a.mp4"}
+
+    detail = await client.get(f"/api/jobs/{body['id']}")
+    assert detail.json()["params"] == {"path": "angles/a.mp4"}
+    row = await uow.repository(Job).require(UUID(body["id"]))
+    assert row.params == {"path": "angles/a.mp4"}
+
+
+async def test_unknown_param_is_422_before_a_row_is_written(
+    client: AsyncClient, uow: UnitOfWork
+) -> None:
+    response = await client.post(
+        "/api/jobs",
+        json={"kind": "probe_source", "params": {"path": "a.mp4", "bogus": 1}},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "InvalidOperationError"
+    assert "unknown parameter 'bogus'" in response.json()["detail"]
+    assert await uow.repository(Job).count() == 0
 
 
 async def test_unknown_kind_is_422(client: AsyncClient) -> None:

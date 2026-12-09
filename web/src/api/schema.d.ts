@@ -1089,6 +1089,10 @@ export interface components {
             message: string;
             /** Log Path */
             log_path: string;
+            /** Params */
+            params: {
+                [key: string]: unknown;
+            };
             /**
              * Created At
              * Format: date-time
