@@ -29,6 +29,7 @@ from app.queue.registry import TASK_REGISTRY
 from app.queue.tasks import backfill_asd_tracks, diarize_episode
 from app.repositories.track import FaceTrackRepository, SpeakerTurnRepository
 from app.repositories.unit_of_work import UnitOfWork
+from app.services.episodes import EpisodeService
 from app.services.ingest import IngestService
 from app.services.paths import thumbnail_file
 from app.services.shows import ShowService
@@ -918,6 +919,167 @@ async def test_embed_faces_without_tracks_closes_the_read_phase(
 
     assert updated == []
     assert not uow.session.in_transaction()
+
+
+async def _analyze_episode(uow: UnitOfWork) -> Any:
+    """An episode with one angle source but no media, for stubbed pipelines."""
+
+    show = await ShowService(uow).create(f"Analyze {new_uuid7().hex[:8]}")
+    episode = await EpisodeService(uow).create(show.id, "Analyze Episode")
+    uow.session.add(
+        Source(episode_id=episode.id, kind="angle", key="cam0", path="cam0.mp4")
+    )
+    await uow.commit()
+    return episode
+
+
+def _patch_analysis_pipeline(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    tracks: list[Any],
+    embed: list[UUID] | Exception | None = None,
+) -> dict[str, list[Any]]:
+    """Stub every analyze stage and record which ones ran."""
+
+    calls: dict[str, list[Any]] = {
+        "detect": [],
+        "embed": [],
+        "diarize": [],
+        "voices": [],
+    }
+
+    async def fake_detect(
+        _self: TrackService, episode_id: UUID, progress: Any = None
+    ) -> list[Any]:
+        calls["detect"].append(episode_id)
+        if progress is not None:
+            await progress(0.05, "detect")
+            await progress(0.99, "detect")
+        return tracks
+
+    async def fake_embed(
+        _self: TrackService, episode_id: UUID, progress: Any = None
+    ) -> list[UUID]:
+        calls["embed"].append(episode_id)
+        if isinstance(embed, Exception):
+            raise embed
+        if progress is not None:
+            await progress(0.05, "embed")
+            await progress(0.95, "embed")
+        return embed if embed is not None else []
+
+    async def fake_diarize(
+        _self: TrackService, episode_id: UUID, progress: Any = None
+    ) -> list[Any]:
+        calls["diarize"].append(episode_id)
+        if progress is not None:
+            await progress(0.2, "diarize")
+        return []
+
+    async def fake_voices(
+        _self: TrackService, episode_id: UUID, progress: Any = None
+    ) -> list[Any]:
+        calls["voices"].append(episode_id)
+        if progress is not None:
+            await progress(0.05, "voices")
+        return []
+
+    monkeypatch.setattr(TrackService, "detect_faces", fake_detect)
+    monkeypatch.setattr(TrackService, "embed_faces", fake_embed)
+    monkeypatch.setattr(TrackService, "diarize", fake_diarize)
+    monkeypatch.setattr(TrackService, "embed_voices", fake_voices)
+    return calls
+
+
+async def test_analyze_runs_face_embedding_automatically(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    episode = await _analyze_episode(uow)
+    track_id = new_uuid7()
+    model = tmp_path / "sface.onnx"
+    model.write_bytes(b"fake model")
+    monkeypatch.setattr(settings, "face_embed_backend", "sface")
+    monkeypatch.setattr(settings, "face_embed_model_path", model)
+    calls = _patch_analysis_pipeline(
+        monkeypatch, tracks=[object()], embed=[track_id]
+    )
+    values: list[float] = []
+
+    async def progress(value: float, _message: str) -> None:
+        values.append(value)
+
+    result = await TrackService(uow).analyze(episode.id, progress=progress)
+
+    assert calls["embed"] == [episode.id]
+    assert result["face_embed_count"] == 1
+    assert result["face_embed_error"] is None
+    assert result["track_count"] == 1
+    # The face-identity segment sits between detection and diarization.
+    assert values == sorted(values)
+
+
+async def test_analyze_skips_face_embedding_without_the_artifact(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    episode = await _analyze_episode(uow)
+    monkeypatch.setattr(settings, "face_embed_backend", "sface")
+    monkeypatch.setattr(settings, "face_embed_model_path", tmp_path / "absent.onnx")
+    calls = _patch_analysis_pipeline(monkeypatch, tracks=[object()])
+
+    result = await TrackService(uow).analyze(episode.id)
+
+    assert calls["embed"] == []
+    assert result["face_embed_count"] == 0
+    assert result["face_embed_error"] is None
+    # A missing artifact must not stop the rest of the analysis.
+    assert calls["diarize"] == [episode.id]
+    assert calls["voices"] == [episode.id]
+
+
+async def test_analyze_records_face_embedding_failure_and_continues(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    episode = await _analyze_episode(uow)
+    model = tmp_path / "sface.onnx"
+    model.write_bytes(b"fake model")
+    monkeypatch.setattr(settings, "face_embed_backend", "sface")
+    monkeypatch.setattr(settings, "face_embed_model_path", model)
+    calls = _patch_analysis_pipeline(
+        monkeypatch, tracks=[object()], embed=RuntimeError("bad artifact")
+    )
+
+    result = await TrackService(uow).analyze(episode.id)
+
+    assert calls["embed"] == [episode.id]
+    assert result["face_embed_count"] == 0
+    assert result["face_embed_error"] == "RuntimeError: bad artifact"
+    assert calls["diarize"] == [episode.id]
+    assert calls["voices"] == [episode.id]
+
+
+async def test_analyze_skips_face_embedding_when_it_is_disabled(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    episode = await _analyze_episode(uow)
+    model = tmp_path / "sface.onnx"
+    model.write_bytes(b"fake model")
+    monkeypatch.setattr(settings, "face_embed_backend", None)
+    monkeypatch.setattr(settings, "face_embed_model_path", model)
+    calls = _patch_analysis_pipeline(monkeypatch, tracks=[object()])
+
+    result = await TrackService(uow).analyze(episode.id)
+
+    assert calls["embed"] == []
+    assert result["face_embed_count"] == 0
+    assert result["face_embed_error"] is None
 
 
 async def test_energy_vad_diarization_makes_one_turn_per_mic(

@@ -76,6 +76,7 @@ def test_every_backend_registry_has_its_default_key() -> None:
     assert "eres2net" in VOICE_EMBEDDERS
     assert "eres2net-onnx" in VOICE_EMBEDDERS
     assert "arcface" in FACE_EMBEDDERS
+    assert "sface" in FACE_EMBEDDERS
 
 
 def test_duplicate_unknown_and_thawed() -> None:
@@ -418,7 +419,7 @@ def test_missing_model_files_fail_before_heavy_imports(tmp_path: Path) -> None:
     from app.detect.asd import LightAsdScorer
     from app.detect.diarize import SherpaDiarizer
     from app.detect.faces import YuNetDetector
-    from app.embed.face import ArcFaceEmbedder
+    from app.embed.face import ArcFaceEmbedder, SFaceEmbedder
     from app.embed.voice import Eres2NetEmbedder, Eres2NetOnnxEmbedder
 
     missing = tmp_path / "missing.onnx"
@@ -436,6 +437,183 @@ def test_missing_model_files_fail_before_heavy_imports(tmp_path: Path) -> None:
         ArcFaceEmbedder()
     with pytest.raises(RuntimeError, match="missing"):
         ArcFaceEmbedder(missing)
+    with pytest.raises(RuntimeError, match="not enabled"):
+        SFaceEmbedder()
+    with pytest.raises(RuntimeError, match="missing"):
+        SFaceEmbedder(missing)
+
+
+class _FakeOnnxInput:
+    def __init__(self, name: str = "data", shape: tuple[object, ...] = (1, 3, 112, 112)):
+        self.name = name
+        self.shape = list(shape)
+
+
+class _FakeOnnxSession:
+    """Records feeds and returns a fixed output, like an ONNX Runtime session."""
+
+    def __init__(self, output: np.ndarray, *, name: str = "data") -> None:
+        self.output = np.asarray(output, dtype=np.float32)
+        self.input = _FakeOnnxInput(name=name)
+        self.feeds: list[tuple[str, np.ndarray]] = []
+
+    def get_inputs(self) -> list[_FakeOnnxInput]:
+        return [self.input]
+
+    def run(self, _outputs: object, feeds: dict[str, np.ndarray]) -> list[np.ndarray]:
+        for name, blob in feeds.items():
+            self.feeds.append((name, np.array(blob, copy=True)))
+        return [self.output]
+
+
+def _sface_session(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    output: np.ndarray,
+    *,
+    name: str = "data",
+    shape: tuple[object, ...] = (1, 3, 112, 112),
+) -> tuple[Any, _FakeOnnxSession]:
+    from app.embed.face import SFaceEmbedder
+
+    session = _FakeOnnxSession(output, name=name)
+    session.input.shape = list(shape)
+    monkeypatch.setattr("app.embed.face._load_session", lambda _path: session)
+    model = tmp_path / "sface.onnx"
+    model.write_bytes(b"fake model")
+    return SFaceEmbedder(model), session
+
+
+def test_sface_pads_128_to_512_preserving_cosine(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    raw = np.arange(1, 129, dtype=np.float32)
+    embedder, _session = _sface_session(monkeypatch, tmp_path, raw)
+
+    [vector] = embedder.embed_blocking([np.zeros((112, 112, 3), dtype=np.uint8)])
+
+    assert len(vector) == 512
+    assert vector[128:] == [0.0] * 384
+    unit = raw / np.linalg.norm(raw)
+    assert np.asarray(vector[:128]) == pytest.approx(unit, rel=1e-6)
+    assert np.linalg.norm(vector) == pytest.approx(1.0)
+    padded = np.pad(raw, (0, 384))
+    cosine = np.dot(vector, padded) / (
+        np.linalg.norm(vector) * np.linalg.norm(padded)
+    )
+    assert cosine == pytest.approx(1.0)
+
+
+def test_sface_preprocessing_is_rgb_without_scaling(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    embedder, session = _sface_session(
+        monkeypatch, tmp_path, np.ones(128, dtype=np.float32)
+    )
+    crop = np.zeros((112, 112, 3), dtype=np.uint8)
+    crop[:, :, 0] = 10  # B
+    crop[:, :, 1] = 20  # G
+    crop[:, :, 2] = 30  # R
+
+    embedder.embed_blocking([crop])
+
+    [(name, blob)] = session.feeds
+    assert name == "data"
+    assert blob.shape == (1, 3, 112, 112)
+    assert blob.dtype == np.float32
+    # OpenCV's FaceRecognizerSF reference feeds RGB values in 0..255.
+    assert blob[0, 0] == pytest.approx(30.0)
+    assert blob[0, 1] == pytest.approx(20.0)
+    assert blob[0, 2] == pytest.approx(10.0)
+
+
+def test_sface_runs_the_batch_one_graph_once_per_crop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    embedder, session = _sface_session(
+        monkeypatch, tmp_path, np.ones(128, dtype=np.float32)
+    )
+    crops = [np.zeros((112, 112, 3), dtype=np.uint8)] * 3
+
+    vectors = embedder.embed_blocking(crops)
+
+    assert len(vectors) == 3
+    assert [blob.shape for _name, blob in session.feeds] == [(1, 3, 112, 112)] * 3
+
+
+def test_sface_accepts_a_512_dimensional_variant(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    raw = np.arange(1, 513, dtype=np.float32)
+    embedder, _session = _sface_session(monkeypatch, tmp_path, raw)
+
+    [vector] = embedder.embed_blocking([np.zeros((112, 112, 3), dtype=np.uint8)])
+
+    assert len(vector) == 512
+    assert np.linalg.norm(vector) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(
+    ("output", "needle"),
+    [
+        (np.zeros(128, dtype=np.float32), "zero vector"),
+        (np.ones(64, dtype=np.float32), "64 dimensions"),
+        (np.array([np.nan] + [1.0] * 127, dtype=np.float32), "non-finite"),
+    ],
+)
+def test_sface_rejects_bad_outputs(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    output: np.ndarray,
+    needle: str,
+) -> None:
+    embedder, _session = _sface_session(monkeypatch, tmp_path, output)
+
+    with pytest.raises(RuntimeError, match=needle):
+        embedder.embed_blocking([np.zeros((112, 112, 3), dtype=np.uint8)])
+
+
+def test_sface_rejects_a_wrong_input_shape(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with pytest.raises(RuntimeError, match="expected"):
+        _sface_session(
+            monkeypatch,
+            tmp_path,
+            np.ones(128, dtype=np.float32),
+            shape=(1, 1, 112, 112),
+        )
+
+
+def test_sface_rejects_a_wrong_crop_size(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    embedder, _session = _sface_session(
+        monkeypatch, tmp_path, np.ones(128, dtype=np.float32)
+    )
+
+    with pytest.raises(ValueError, match="112x112"):
+        embedder.embed_blocking([np.zeros((96, 96, 3), dtype=np.uint8)])
+
+
+def test_fetch_models_pins_the_sface_artifact() -> None:
+    from tools.fetch_models import ARTIFACTS
+
+    matches = [
+        artifact
+        for artifact in ARTIFACTS
+        if artifact.relative_path.name == "face_recognition_sface_2021dec.onnx"
+    ]
+    assert len(matches) == 1
+    artifact = matches[0]
+    assert artifact.url == (
+        "https://huggingface.co/opencv/face_recognition_sface/resolve/main/"
+        "face_recognition_sface_2021dec.onnx"
+    )
+    assert artifact.size_bytes == 38_696_353
+    assert artifact.sha256 == (
+        "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
+    )
 
 
 @pytest.mark.parametrize(

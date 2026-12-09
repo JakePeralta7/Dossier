@@ -88,10 +88,10 @@ forwards `POSTGRES_PASSWORD`, `DOSSIER_TEST_DATABASE_URL` or
 
 Optional settings that cannot accept an empty value are deliberately not
 forwarded: `DOSSIER_VAD_MODEL_PATH`, `DOSSIER_VAD_ENERGY_FIXED_DB`,
-`DOSSIER_MEDIA_ROOTS_FILE`, `DOSSIER_UI_DIR` and `DOSSIER_FACE_EMBED_MODEL_PATH`
-(path fields would turn an empty value into `Path(".")` instead of `None`, and
-the numeric one rejects an empty string). Set them per service in a local
-Compose override, which is the supported escape hatch:
+`DOSSIER_MEDIA_ROOTS_FILE` and `DOSSIER_UI_DIR` (path fields would turn an
+empty value into `Path(".")` instead of `None`, and the numeric one rejects an
+empty string). Set them per service in a local Compose override, which is the
+supported escape hatch:
 
 ```yaml
 # compose.local.yaml

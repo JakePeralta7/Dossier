@@ -65,13 +65,39 @@ def test_face_embed_backend_is_stripped() -> None:
     assert Settings(face_embed_backend=" arcface ").face_embed_backend == "arcface"
 
 
-def test_face_embed_backend_is_unset_by_default() -> None:
-    assert Settings(_env_file=None).face_embed_backend is None
+def test_face_embed_backend_defaults_to_sface() -> None:
+    assert Settings(_env_file=None).face_embed_backend == "sface"
+    # An explicit None still disables face identity.
     assert Settings(face_embed_backend=None).face_embed_backend is None
+
+
+def test_face_embed_model_path_defaults_and_rebases_on_models_dir(
+    tmp_path: Path,
+) -> None:
+    from app.config import SFACE_MODEL_FILENAME
+
+    default = Settings(_env_file=None)
+    assert default.face_embed_model_path == Path("/data/models") / SFACE_MODEL_FILENAME
+
+    rebased = Settings(_env_file=None, models_dir=tmp_path)
+    assert rebased.face_embed_model_path == tmp_path / SFACE_MODEL_FILENAME
+
+    explicit = tmp_path / "custom" / "sface.onnx"
+    kept = Settings(
+        _env_file=None, models_dir=tmp_path, face_embed_model_path=explicit
+    )
+    assert kept.face_embed_model_path == explicit
 
 
 def test_blank_env_face_embed_backend_is_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DOSSIER_FACE_EMBED_BACKEND", "")
+    assert Settings().face_embed_backend is None
+
+
+def test_blank_env_face_embed_backend_overrides_the_sface_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DOSSIER_FACE_EMBED_BACKEND", "  ")
     assert Settings().face_embed_backend is None
 
 

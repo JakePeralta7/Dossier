@@ -32,9 +32,8 @@ x-hardening: &hardening
 # non-optional runtime setting is listed here with its app/config.py default,
 # so a value in `.env` still reaches the app instead of silently falling back.
 # Optional settings whose empty value is not harmless (DOSSIER_VAD_MODEL_PATH,
-# DOSSIER_VAD_ENERGY_FIXED_DB, DOSSIER_MEDIA_ROOTS_FILE, DOSSIER_UI_DIR,
-# DOSSIER_FACE_EMBED_MODEL_PATH) are not passed: set them in a local Compose
-# override's `environment:`.
+# DOSSIER_VAD_ENERGY_FIXED_DB, DOSSIER_MEDIA_ROOTS_FILE, DOSSIER_UI_DIR) are not
+# passed: set them in a local Compose override's `environment:`.
 x-app-env: &app-env
   DOSSIER_ENV: "${DOSSIER_ENV:-dev}"
   # Password-free DSN; app/config.py injects the password from the file secret
@@ -59,8 +58,9 @@ x-app-env: &app-env
   DOSSIER_ASD_BACKEND: "${DOSSIER_ASD_BACKEND:-light-asd}"
   DOSSIER_VAD_BACKEND: "${DOSSIER_VAD_BACKEND:-silero}"
   DOSSIER_VOICE_BACKEND: "${DOSSIER_VOICE_BACKEND:-eres2net}"
-  DOSSIER_FACE_EMBED_BACKEND: "${DOSSIER_FACE_EMBED_BACKEND:-}"
+  DOSSIER_FACE_EMBED_BACKEND: "${DOSSIER_FACE_EMBED_BACKEND:-sface}"
   DOSSIER_FACE_MODEL_PATH: "${DOSSIER_FACE_MODEL_PATH:-/data/models/face_detection_yunet_2023mar.onnx}"
+  DOSSIER_FACE_EMBED_MODEL_PATH: "${DOSSIER_FACE_EMBED_MODEL_PATH:-/data/models/face_recognition_sface_2021dec.onnx}"
   DOSSIER_DIARIZATION_SEGMENTATION_MODEL: "${DOSSIER_DIARIZATION_SEGMENTATION_MODEL:-/data/models/sherpa-onnx-pyannote-segmentation-3-0/model.onnx}"
   DOSSIER_DIARIZATION_EMBEDDING_MODEL: "${DOSSIER_DIARIZATION_EMBEDDING_MODEL:-/data/models/3dspeaker_speech_eres2net_sv_zh-cn_16k-common.onnx}"
   DOSSIER_VOICE_MODEL_PATH: "${DOSSIER_VOICE_MODEL_PATH:-/data/models/3dspeaker_speech_eres2net_sv_zh-cn_16k-common.onnx}"

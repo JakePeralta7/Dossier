@@ -14,10 +14,11 @@ volume in Compose).
 | Diarization segmentation (pyannote 3.0) | `DOSSIER_DIARIZATION_SEGMENTATION_MODEL` | `sherpa-onnx-pyannote-segmentation-3-0/model.onnx` | [sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-segmentation-models) |
 | Diarization/voice embeddings (ERes2Net, 192-d) | `DOSSIER_DIARIZATION_EMBEDDING_MODEL`, `DOSSIER_VOICE_MODEL_PATH` | `3dspeaker_speech_eres2net_sv_zh-cn_16k-common.onnx` | [sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) |
 | Active speaker (Light-ASD) | `DOSSIER_ASD_MODEL_PATH` | `pretrain_ava_cvpr.pt` | M6 export (`training/asd/export.py`); ONNX is the primary artifact, TorchScript the legacy fallback |
-| Face identity (ArcFace, optional) | `DOSSIER_FACE_EMBED_MODEL_PATH` | none | operator-supplied ONNX artifact |
+| Face identity (SFace, default) | `DOSSIER_FACE_EMBED_MODEL_PATH` | `face_recognition_sface_2021dec.onnx` | [OpenCV Zoo SFace](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface) (Apache-2.0) |
+| Face identity (ArcFace, optional) | `DOSSIER_FACE_EMBED_MODEL_PATH` | none | operator-supplied ONNX artifact (non-commercial weights) |
 
 ```bash
-# Download the three public artifacts; never run this in tests or CI.
+# Download the public artifacts; never run this in tests or CI.
 uv run python tools/fetch_models.py
 uv run python tools/fetch_models.py --check   # report what is missing
 uv run python tools/fetch_models.py --force   # re-download
@@ -27,13 +28,26 @@ Individual paths can be overridden without moving `models_dir`. Defaults are
 recomputed from `DOSSIER_MODELS_DIR` unless the corresponding environment
 variable is set.
 
-## Enabling the optional backends
+## Face identity backends
 
-V1 uses seats and manual mapping, not face identity. ArcFace is registered but
-inert: constructing `ArcFaceEmbedder` without `DOSSIER_FACE_EMBED_MODEL_PATH`
-raises "face identity is not enabled". InsightFace pretrained weights are
+SFace is the bundled default (`DOSSIER_FACE_EMBED_BACKEND=sface`). It emits
+**128-d** vectors which are L2-normalised and **zero-padded to 512** before
+storage, so `face_track.embedding`/`faceprint.embedding` stay `vector(512)` and
+cosine kNN is unchanged (padding preserves the dot product). A variant that
+returns 512 floats is accepted and normalised as-is; any other width fails
+loudly.
+
+ArcFace is still registered but inert unless an operator supplies weights:
+constructing `ArcFaceEmbedder` without `DOSSIER_FACE_EMBED_MODEL_PATH` raises
+"face identity is not enabled". InsightFace pretrained weights are
 non-commercial; do not ship them in a commercial build or download them here.
-The `light-asd` artifact is Dossier's own fine-tune (M6), not a download.
+SFace is Apache-2.0 and `tools/fetch_models.py` downloads it. The `light-asd`
+artifact is Dossier's own fine-tune (M6), not a download.
+
+`TrackService.analyze()` runs face identity automatically after detection when
+a backend is configured and its artifact exists. A failure there is recorded as
+`face_embed_error` in the result and logged as a warning; it never aborts the
+rest of the analysis. Explicit `embed_faces` runs stay fail-fast.
 
 ## Voice activity detection and speaker turns
 
@@ -141,7 +155,17 @@ interpolation and replicated borders) onto the canonical 112x112 template:
 YuNet reports those five points; `FaceDetection.landmarks` carries them in pixel
 coordinates and `crop_at(..., landmarks=...)` aligns when exactly five finite
 points are supplied. Without usable landmarks it falls back to resizing a
-1.5x-expanded box around `(cx, cy)`.
+1.5x-expanded box around `(cx, cy)`. OpenCV's SFace uses the same five-point
+template, so alignment is shared by both identity backends.
+
+Preprocessing is backend-specific (both consume the aligned BGR crop, in CHW
+layout):
+
+- **ArcFace:** RGB, `(value - 127.5) / 127.5` (range -1..1).
+- **SFace:** RGB, raw `0..255` values with no mean subtraction or scaling. This
+  was verified against `cv2.FaceRecognizerSF.feature()` on synthetic and natural
+  112x112 crops: the cosine similarity is 1.0 for this normalization and clearly
+  lower for the ArcFace-style one, so the two must not be shared.
 
 `TrackService.embed_faces()` samples at most five timestamps per track
 (`np.linspace(start_s, end_s, 5)`, clamped to >= 0; a zero-length track yields
@@ -152,9 +176,12 @@ highest IoU against the track box (ties by score), and rejects the sample when:
 - the grayscale Laplacian variance of the aligned crop is below
   `DOSSIER_FACE_BLUR_MIN_VARIANCE` (default 30, i.e. motion blur).
 
-Accepted 512-d vectors are L2-normalised, averaged and normalised again into
-`face_track.embedding`; a track with no accepted sample keeps a NULL embedding.
-The track quality is the maximum detection score of its cluster.
+Accepted vectors (already 512-d: ArcFace native, SFace zero-padded from 128) are
+L2-normalised, averaged and normalised again into `face_track.embedding`; a
+track with no accepted sample keeps a NULL embedding. The track quality is the
+maximum detection score of its cluster. Face suggestions and faceprints are
+backend-agnostic; the stored model name is whatever `DOSSIER_FACE_EMBED_BACKEND`
+selects.
 
 On a confirmed match that references a face track with an embedding,
 `MatchService.upsert()` keeps one Faceprint per `(person, model, episode)`.
@@ -271,8 +298,8 @@ must agree. TorchScript is still written as a labelled legacy fallback, and
 
 ## Licenses
 
-Read each upstream model card before redistribution. YuNet and sherpa-onnx are
-open source; the 3D-Speaker ERes2Net weights and the pyannote segmentation
-weights carry their own terms. InsightFace/ArcFace weights are non-commercial.
-Keep weights out of git and out of published images unless the license allows
-it.
+Read each upstream model card before redistribution. YuNet, SFace (Apache-2.0)
+and sherpa-onnx are open source; the 3D-Speaker ERes2Net weights and the
+pyannote segmentation weights carry their own terms. InsightFace/ArcFace
+weights are non-commercial. Keep weights out of git and out of published images
+unless the license allows it.

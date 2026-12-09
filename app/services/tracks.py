@@ -261,7 +261,13 @@ class TrackService(BaseService):
         include_asd: bool = False,
         progress: Progress | None = None,
     ) -> dict[str, Any]:
-        """Run the review-ready pipeline: faces, turns, voiceprints, optional ASD."""
+        """Run the review-ready pipeline: faces, face identity, turns, voices, ASD.
+
+        Face identity is best-effort: when a backend is configured and its
+        artifact exists it runs right after detection, and any failure is
+        recorded in ``face_embed_error`` instead of aborting the rest of the
+        analysis. Explicit :meth:`embed_faces` calls stay fail-fast.
+        """
 
         report = progress or _noop_progress
         episode = await self._episode(episode_id)
@@ -272,15 +278,32 @@ class TrackService(BaseService):
         tracks: list[FaceTrack] = []
         if has_angles:
             tracks = await self.detect_faces(
-                episode_key, progress=_segment(report, 0.0, 0.30)
+                episode_key, progress=_segment(report, 0.0, 0.25)
             )
         else:
-            await report(0.30, "no angles to detect faces")
+            await report(0.25, "no angles to detect faces")
+
+        face_embed_count = 0
+        face_embed_error: str | None = None
+        if tracks and await self._face_identity_available():
+            try:
+                embedded = await self.embed_faces(
+                    episode_key, progress=_segment(report, 0.25, 0.40)
+                )
+            except Exception as exc:  # noqa: BLE001 - analysis continues without identity
+                face_embed_error = f"{type(exc).__name__}: {exc}"
+                logger.warning(
+                    "face embedding failed; continuing without face identity: %s",
+                    face_embed_error,
+                )
+            else:
+                face_embed_count = len(embedded)
+
         turns = await self.diarize(
-            episode_key, progress=_segment(report, 0.30, 0.60)
+            episode_key, progress=_segment(report, 0.40, 0.62)
         )
         voices = await self.embed_voices(
-            episode_key, progress=_segment(report, 0.60, 0.95)
+            episode_key, progress=_segment(report, 0.62, 0.95)
         )
         scored: list[dict[str, Any]] = []
         if include_asd and has_angles and turns:
@@ -290,10 +313,20 @@ class TrackService(BaseService):
         return {
             "episode_id": str(episode_key),
             "track_count": len(tracks),
+            "face_embed_count": face_embed_count,
+            "face_embed_error": face_embed_error,
             "turn_count": len(turns),
             "voice_count": len(voices),
             "asd_count": len(scored),
         }
+
+    async def _face_identity_available(self) -> bool:
+        """Whether a face-identity backend and its artifact are configured."""
+
+        if not settings.face_embed_backend or settings.face_embed_model_path is None:
+            return False
+        path = Path(settings.face_embed_model_path)
+        return bool(await anyio.to_thread.run_sync(path.is_file))
 
     # ------------------------------------------------------------------ faces
 

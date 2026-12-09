@@ -258,6 +258,7 @@ the arq pool and closes it plus the engine on shutdown. The worker performs the 
 
 Auth is deferred for v1 behind localhost/VPN; if the API is exposed, copy Plogger's Argon2 +
 server-side sessions + CSRF rather than inventing a second scheme. Single GPU (`gpu:0`) for v1.
-ArcFace face identity is optional and non-commercial; seats plus manual mapping are the v1 path.
+Face identity defaults to the bundled Apache-2.0 SFace backend; ArcFace is optional and
+non-commercial. Seats plus manual mapping remain the v1 path.
 ASR is deferred in favour of importing Pensieve transcripts. Content-addressed storage is not in v1;
 dedupe uses the partial unique `(show_id, source_hash)` index.

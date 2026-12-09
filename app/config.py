@@ -17,8 +17,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
 # Model file names below ``models_dir``. ``tools/fetch_models.py`` downloads the
-# three public artifacts; the ASD artifact comes from M6's export.
+# public artifacts; the ASD artifact comes from M6's export.
 YUNET_MODEL_FILENAME = "face_detection_yunet_2023mar.onnx"
+# OpenCV Zoo's SFace recognizer (Apache-2.0): 128-d output, stored zero-padded.
+SFACE_MODEL_FILENAME = "face_recognition_sface_2021dec.onnx"
 DIARIZATION_SEGMENTATION_FILENAME = "sherpa-onnx-pyannote-segmentation-3-0/model.onnx"
 DIARIZATION_EMBEDDING_FILENAME = (
     "3dspeaker_speech_eres2net_sv_zh-cn_16k-common.onnx"
@@ -102,23 +104,27 @@ class Settings(BaseSettings):
     # the published Pensieve model; use ``eres2net-onnx`` with
     # ``DOSSIER_VOICE_MODEL_PATH=/data/models/voice.onnx`` for M7's fine-tune.
     voice_backend: str = "eres2net"
-    face_embed_backend: str | None = None
+    # SFace is bundled (permissive licence); set to None/blank to disable face
+    # identity, or to "arcface" when non-commercial ArcFace weights are supplied.
+    face_embed_backend: str | None = "sface"
 
     @field_validator("face_embed_backend", mode="before")
     @classmethod
     def _blank_face_embed_backend(cls, value: object) -> object:
         """A blank value means "not configured".
 
-        Compose forwards ``DOSSIER_FACE_EMBED_BACKEND: "${...:-}"``, so an
-        unset variable reaches the container as ``""`` rather than unset.
+        Compose forwards ``DOSSIER_FACE_EMBED_BACKEND: "${...:-sface}"``, but an
+        explicit empty value still reaches the container as ``""`` and
+        disables face identity rather than selecting an empty backend name.
         """
 
         if isinstance(value, str):
             return value.strip() or None
         return value
 
-    # Backend artifacts. The three public models default under ``models_dir``;
-    # an explicit DOSSIER_*_MODEL_PATH wins. ArcFace is opt-in (non-commercial).
+    # Backend artifacts. The public models default under ``models_dir``; an
+    # explicit DOSSIER_*_MODEL_PATH wins. SFace is bundled; ArcFace is opt-in
+    # (non-commercial), so its path has no default.
     face_model_path: Path = Path("/data/models") / YUNET_MODEL_FILENAME
     diarization_segmentation_model: Path = (
         Path("/data/models") / DIARIZATION_SEGMENTATION_FILENAME
@@ -128,7 +134,9 @@ class Settings(BaseSettings):
     )
     voice_model_path: Path = Path("/data/models") / DIARIZATION_EMBEDDING_FILENAME
     asd_model_path: Path = Path("/data/models") / ASD_MODEL_FILENAME
-    face_embed_model_path: Path | None = None
+    face_embed_model_path: Path | None = (
+        Path("/data/models") / SFACE_MODEL_FILENAME
+    )
     # No default artifact: without it the VAD falls back to the energy gate.
     vad_model_path: Path | None = None
 
@@ -157,6 +165,7 @@ class Settings(BaseSettings):
             "diarization_embedding_model": DIARIZATION_EMBEDDING_FILENAME,
             "voice_model_path": DIARIZATION_EMBEDDING_FILENAME,
             "asd_model_path": ASD_MODEL_FILENAME,
+            "face_embed_model_path": SFACE_MODEL_FILENAME,
         }
         for field_name, filename in defaults.items():
             if field_name not in self.model_fields_set:

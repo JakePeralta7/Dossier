@@ -8,7 +8,8 @@ on a machine with network access:
     uv run python tools/fetch_models.py --models-dir /data/models
 
 The ASD artifact is deliberately absent: M6 exports it from Dossier's own
-fine-tune. ArcFace weights are non-commercial and never downloaded here.
+fine-tune. ArcFace weights are non-commercial and never downloaded here; SFace
+(OpenCV Zoo, Apache-2.0) is the bundled face-identity artifact.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from app.config import (
     ASD_MODEL_FILENAME,
     DIARIZATION_EMBEDDING_FILENAME,
     DIARIZATION_SEGMENTATION_FILENAME,
+    SFACE_MODEL_FILENAME,
     YUNET_MODEL_FILENAME,
     settings,
 )
@@ -74,6 +76,17 @@ ARTIFACTS: tuple[ModelArtifact, ...] = (
             f"{DIARIZATION_EMBEDDING_FILENAME}"
         ),
         relative_path=Path(DIARIZATION_EMBEDDING_FILENAME),
+    ),
+    ModelArtifact(
+        name="SFace face recognition",
+        url=(
+            "https://huggingface.co/opencv/face_recognition_sface/resolve/main/"
+            f"{SFACE_MODEL_FILENAME}"
+        ),
+        relative_path=Path(SFACE_MODEL_FILENAME),
+        # Verified against the OpenCV Zoo copy as well; both files are identical.
+        sha256="0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+        size_bytes=38_696_353,
     ),
 )
 

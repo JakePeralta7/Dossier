@@ -37,7 +37,8 @@ Voiceprints and faceprints are biometric templates:
 
 - `voiceprint.embedding` is `vector(192)`; `faceprint.embedding` is `vector(512)`.
 - They are stored only in the private Postgres volume and are never committed, exported, or served
-  as raw media. `face_track` embeddings are optional and gated by the ArcFace licence decision.
+  as raw media. `face_track` embeddings come from the bundled SFace backend by default
+  (Apache-2.0); ArcFace remains optional and non-commercial.
 - `DELETE /api/people/{id}` deletes every voiceprint, faceprint, match and seat/mic row for
   that person, cascading from `person`.
 - Matching never guesses. A name is accepted only when `score >= match_floor` **and**
@@ -96,13 +97,15 @@ Voiceprints and faceprints are biometric templates:
   - Light-ASD (active speaker detection): MIT.
   - 3D-Speaker (speaker embeddings, ERes2Net): Apache-2.0.
   - YuNet face detection (OpenCV Zoo): MIT.
+  - SFace face recognition (OpenCV Zoo): Apache-2.0.
   - sherpa-onnx (segmentation and embedding runtime): Apache-2.0.
   - ffmpeg (media decode): LGPL by default; builds with GPL components are GPL. Dossier
     invokes ffmpeg but does not redistribute it.
 - The Pensieve handoff includes `THIRD_PARTY_NOTICES.md` with exactly this list. It makes no
   new claims; update this section first if an upstream licence changes.
 - InsightFace pretrained models are **non-commercial**. Do not ship them in a commercial build.
-  Enable ArcFace only if the licence is acceptable for the deployment.
+  SFace is the default face-identity backend; enable ArcFace only if the licence is acceptable
+  for the deployment.
 - The dataset's own release terms override everything above.
 
 ## Operator checklist
