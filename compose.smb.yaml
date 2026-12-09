@@ -47,6 +47,10 @@ services:
     cap_add: ["SYS_ADMIN"]
     devices: ["/dev/fuse"]
     security_opt: ["apparmor:unconfined"]
+    # No healthcheck/start_period: rclone mount has no cheap self-check, and a
+    # NAS blip would flap the sidecar that consumers only wait `service_started`
+    # for. `no-new-privileges` is omitted here: fusermount is a setuid helper,
+    # so the flag has to be verified against a real FUSE mount first.
     volumes:
       - podcasts-media:/media/podcasts:rshared
       - ./docker/rclone/rclone.conf:/config/rclone/rclone.conf:ro
@@ -57,32 +61,37 @@ services:
     environment:
       DOSSIER_MEDIA_ROOTS: '${DOSSIER_MEDIA_ROOTS:-[{"name":"podcasts","kind":"smb","path":"/media/podcasts"}]}'
     volumes:
-      - podcasts-media:/media/podcasts:rslave
+      # Read-only: Dossier only reads media roots. `rslave` receives the FUSE
+      # mount the sidecar makes in the shared volume after these containers
+      # start (a private propagation would not see it).
+      - podcasts-media:/media/podcasts:ro,rslave
     depends_on:
       media-smb: { condition: service_started }
   worker:
     environment:
       DOSSIER_MEDIA_ROOTS: '${DOSSIER_MEDIA_ROOTS:-[{"name":"podcasts","kind":"smb","path":"/media/podcasts"}]}'
     volumes:
-      - podcasts-media:/media/podcasts:rslave
+      - podcasts-media:/media/podcasts:ro,rslave
     depends_on:
       media-smb: { condition: service_started }
   worker-gpu:
     environment:
       DOSSIER_MEDIA_ROOTS: '${DOSSIER_MEDIA_ROOTS:-[{"name":"podcasts","kind":"smb","path":"/media/podcasts"}]}'
     volumes:
-      - podcasts-media:/media/podcasts:rslave
+      - podcasts-media:/media/podcasts:ro,rslave
     depends_on:
       media-smb: { condition: service_started }
   train:
     environment:
       DOSSIER_MEDIA_ROOTS: '${DOSSIER_MEDIA_ROOTS:-[{"name":"podcasts","kind":"smb","path":"/media/podcasts"}]}'
     volumes:
-      - podcasts-media:/media/podcasts:rslave
+      - podcasts-media:/media/podcasts:ro,rslave
     depends_on:
       media-smb: { condition: service_started }
 
 volumes:
   # A fresh volume name: the old CIFS-backed `podcasts` volume would otherwise
   # be reused (and still carries the inline credentials in its driver options).
+  # After recreating the stack, remove it: `docker volume rm dossier_podcasts`
+  # (see docs/storage.md).
   podcasts-media: {}

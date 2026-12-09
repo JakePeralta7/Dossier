@@ -1,8 +1,8 @@
 # rclone configuration
 
-`compose.s3.yaml` and `compose.smb.yaml` mount this directory at
-`/config/rclone` and expect a `rclone.conf` here. The file is gitignored
-because it contains credentials.
+`compose.s3.yaml` and `compose.smb.yaml` mount this directory's `rclone.conf`
+file at `/config/rclone/rclone.conf` and expect it to exist here. The file is
+gitignored because it contains credentials.
 
 Example for a MinIO/TrueNAS S3 endpoint:
 

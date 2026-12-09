@@ -36,6 +36,11 @@ services:
     cap_add: ["SYS_ADMIN"]
     devices: ["/dev/fuse"]
     security_opt: ["apparmor:unconfined"]
+    # No healthcheck/start_period: rclone mount has no cheap self-check, and a
+    # network blip would flap the sidecar that consumers only wait
+    # `service_started` for. `no-new-privileges` is omitted for the same reason
+    # as media-smb: fusermount is a setuid helper and the flag must be verified
+    # against a real FUSE mount first.
     volumes:
       - s3media:/media/s3:rshared
       - ./docker/rclone/rclone.conf:/config/rclone/rclone.conf:ro

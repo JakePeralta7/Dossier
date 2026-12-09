@@ -84,10 +84,20 @@ docker compose -f compose.yaml -f compose.dev.yaml -f compose.smb.yaml up -d
 
 Set `DOSSIER_RCLONE_SMB_CACHE` to a directory on `D:`. The VFS cache is bounded
 by `RCLONE_CACHE_SIZE` (default `50G`). The sidecar needs `/dev/fuse` and
-`SYS_ADMIN`; that is already in the override.
+`SYS_ADMIN`; that is already in the override. The API and workers mount the
+shared volume read-only with `rslave` propagation: they see the FUSE mount the
+sidecar creates after they start, but cannot write to it.
 
 The container path is `/media/podcasts`; a bundle below the share is selected in
 the UI as `Pottercast/S7/E10`.
+
+The rclone mount uses a fresh `podcasts-media` volume. The old CIFS-backed
+`podcasts` volume still carries the SMB credentials in its driver options, so
+remove it after recreating the stack (nothing may reference it):
+
+```bash
+docker volume rm dossier_podcasts
+```
 
 Directly bind-mounting a Windows mapped drive (`-v Z:\...`) does **not** work in
 Docker Desktop Linux containers; the container sees an empty directory.
