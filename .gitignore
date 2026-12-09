@@ -184,7 +184,7 @@ cython_debug/
 datasets/
 runs/
 exports/
-models/
+/models/
 web/node_modules/
 web/codegen/node_modules/
 web/dist/
