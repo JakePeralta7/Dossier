@@ -557,7 +557,7 @@ def train_asd_and_store(
 
     from .asd.config import VENDOR_WEIGHTS, TrainConfig
     from .asd.dataset import AsdDataError
-    from .asd.export import ExportError, export_checkpoint
+    from .asd.export import ONNX_OPSET, ExportError, export_checkpoint
     from .asd.train import AsdTrainError, asd_config_dict, run_training
 
     with _connect() as conn:
@@ -622,7 +622,7 @@ def train_asd_and_store(
             config=asd_config_dict(config),
             seed=config.seed,
             dataset_manifest=_dataset_manifest(datasets),
-            opset=17 if exported.onnx is not None else None,
+            opset=ONNX_OPSET if exported.onnx is not None else None,
         )
     )
     if exported.warnings:

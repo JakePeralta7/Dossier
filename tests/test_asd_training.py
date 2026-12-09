@@ -341,6 +341,7 @@ def test_register_artifact_is_idempotent_and_never_overwrites(tmp_path: Path) ->
             metrics={"val_f1": 0.1, "heldout_episodes": ["e1"]},
             seed=7,
             config={"epochs": 2},
+            opset=17,
         )
         second = register_artifact(
             artifact,

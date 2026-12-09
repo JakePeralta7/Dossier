@@ -258,7 +258,7 @@ def _run_export_asd(args: argparse.Namespace) -> int:
         print("export-asd: --checkpoint is required", file=sys.stderr)
         return 2
     try:
-        from .asd.export import ExportError, export_checkpoint, register_artifact
+        from .asd.export import ONNX_OPSET, ExportError, export_checkpoint, register_artifact
     except ImportError as exc:
         print(f"export-asd: the exporter needs torch ({exc})", file=sys.stderr)
         return 1
@@ -299,7 +299,7 @@ def _run_export_asd(args: argparse.Namespace) -> int:
                 version=args.version or "v1",
                 metrics=result.metrics,
                 config=result.config or {},
-                opset=17 if result.onnx is not None else None,
+                opset=ONNX_OPSET if result.onnx is not None else None,
                 database_url=args.database_url,
             )
         except Exception as exc:  # noqa: BLE001 - psycopg errors are operator-facing

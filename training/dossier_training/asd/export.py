@@ -264,7 +264,7 @@ def register_artifact(
     config: dict[str, Any] | None = None,
     seed: int | None = None,
     dataset_manifest: tuple[Path | str, ...] = (),
-    opset: int | None = ONNX_OPSET,
+    opset: int | None = None,
 ) -> UUID:
     """Insert the ``model`` row once and never overwrite its stored metrics.
 
@@ -348,10 +348,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"export-asd: {exc}", file=sys.stderr)
         return 1
 
-    print(f"torchscript: {result.torchscript}")
+    print(f"artifact:    {result.artifact}")
+    print(f"torchscript: {result.torchscript} (legacy fallback)")
     if result.onnx is not None:
-        print(f"onnx:        {result.onnx}")
+        print(f"onnx:        {result.onnx} (primary)")
     print(f"dynamic time axis: {str(result.dynamic_time_axis).lower()}")
+    if result.parity_max_abs_diff is not None:
+        print(f"onnx parity: max abs diff {result.parity_max_abs_diff:.3g}")
     for warning in result.warnings:
         print(f"warning: {warning}", file=sys.stderr)
     print(json.dumps(result.metrics, indent=2, sort_keys=True))
@@ -361,10 +364,12 @@ def main(argv: list[str] | None = None) -> int:
         version = args.version or "v1"
         try:
             model_id = register_artifact(
-                result.torchscript,
+                result.artifact,
                 name=name,
                 version=version,
                 metrics=result.metrics,
+                config=result.config or {},
+                opset=ONNX_OPSET if result.onnx is not None else None,
                 database_url=args.database_url,
             )
         except Exception as exc:  # noqa: BLE001 - surface psycopg errors cleanly
@@ -379,6 +384,8 @@ __all__ = [
     "DEFAULT_MODELS_DIR",
     "ExportError",
     "ExportResult",
+    "ONNX_OPSET",
+    "PARITY_TOLERANCE",
     "build_parser",
     "database_dsn",
     "export_checkpoint",
