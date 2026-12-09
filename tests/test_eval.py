@@ -65,7 +65,7 @@ def test_deleted_speaker_is_miss() -> None:
     assert result.der == pytest.approx(0.5)
 
 
-def test_wrong_mapping_is_confusion_and_greedy_mapping_recovers() -> None:
+def test_wrong_mapping_is_confusion_and_optimal_mapping_recovers() -> None:
     reference = [seg(0.0, 1.0, "A")]
     hypothesis = [seg(0.0, 1.0, "c1")]
 
