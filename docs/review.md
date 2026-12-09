@@ -17,10 +17,16 @@ shows them in a queue, one sheet at a time.
   `Identified`, `Unreviewed`) and the airtime.
 - Selecting a card opens that subject's case file: the face exhibit, the voice
   exhibit, the identity and stamp panel, and the evidence ledger.
-- `j`/`k` and the arrow keys move through the queue when focus is not inside a
-  text field; the shortcuts are inactive while focus is inside a dialog.
-  Clicking a card selects it. The queue roving focus follows the selection, and
-  every control in the sheet is a normal tab stop.
+- `j`/`k` and the arrow keys move through the queue while the queue itself is
+  focused. They are inactive while focus is inside an editable field, a dialog
+  or a combobox/listbox popup. Clicking a card selects it. The queue keeps the
+  selection as its active option, and every control in the sheet is a normal
+  tab stop.
+- A `Keyboard shortcuts` switch above the queue turns the single-key shortcuts
+  off and on. The choice is persisted in `localStorage` under
+  `dossier.review.shortcuts` with the value `on` or `off` (default `on`). With
+  the shortcuts off, every queue card is a normal tab stop, so the queue stays
+  keyboard reachable.
 
 ## Clearance is strict
 
