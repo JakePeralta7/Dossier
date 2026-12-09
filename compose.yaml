@@ -279,6 +279,7 @@ services:
       - models:/data/models
       - uploads:/data/uploads
       - exports:/data/exports
+      - resources:/data/resources
     restart: unless-stopped
 
   train:

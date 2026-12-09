@@ -11,10 +11,12 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 from uuid import UUID
 
+import anyio
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
@@ -34,7 +36,6 @@ from app.media.resources import (
     StagedResource,
     UnsupportedResourceError,
     ValidatedResource,
-    discard_blob,
     discard_staging,
     promote_resource,
     resolve_resource_path,
@@ -141,11 +142,23 @@ class ResourceService(BaseService):
             raise ConflictError(
                 f"resource {name!r} already exists for this show and kind"
             )
+        # Release the read transaction before the (possibly large) file work:
+        # no pooled connection may stay pinned while the upload is staged.
+        await self._uow.rollback_if_idle()
 
         staged, validated = await self._stage_and_validate(kind, upload, payload)
         promoted = await self._promote(show_id, kind, staged)
         try:
             async with self._uow.transaction():
+                # Re-check under the write transaction: a concurrent request
+                # may have taken the name or the last quota slot while the
+                # file was staged. A failure leaves the promoted blob for the
+                # future gc_resources sweep, never deletes a dedupe target.
+                await self._check_quota(show_id)
+                if await resources.find_active(show_id, kind, name) is not None:
+                    raise ConflictError(
+                        f"resource {name!r} already exists for this show and kind"
+                    )
                 row = await resources.add(
                     ShowResource(
                         show_id=show_id,
@@ -160,13 +173,9 @@ class ResourceService(BaseService):
                     )
                 )
         except IntegrityError as exc:
-            await self._cleanup_promoted(promoted, staged.sha256)
             raise ConflictError(
                 f"resource {name!r} already exists for this show and kind"
             ) from exc
-        except BaseException:
-            await self._cleanup_promoted(promoted, staged.sha256)
-            raise
         finally:
             await discard_staging(staged)
         return row
@@ -192,15 +201,25 @@ class ResourceService(BaseService):
             }
         else:
             payload = _validate_details(details)
+        # Capture everything needed after a rollback (it expires instances),
+        # then release the read transaction before the file work.
+        await self._uow.rollback_if_idle()
 
         staged, validated = await self._stage_and_validate(kind, upload, payload)
         promoted = await self._promote(show_id, kind, staged)
         try:
             async with self._uow.transaction():
+                # Re-read under the write transaction: the row may have been
+                # archived or deleted while the upload was staged.
+                current = await resources.require_in_show(show_id, resource_id)
+                if current.archived_at is not None:
+                    raise ConflictError(
+                        f"resource {name!r} was archived by another request"
+                    )
                 # Archive first: the partial unique index allows one active
                 # row per (show, kind, name), so the update must be flushed
                 # before the replacement insert.
-                await resources.set_archived(old, datetime.now(UTC))
+                await resources.set_archived(current, datetime.now(UTC))
                 row = await resources.add(
                     ShowResource(
                         show_id=show_id,
@@ -215,13 +234,9 @@ class ResourceService(BaseService):
                     )
                 )
         except IntegrityError as exc:
-            await self._cleanup_promoted(promoted, staged.sha256)
             raise ConflictError(
                 f"resource {name!r} already exists for this show and kind"
             ) from exc
-        except BaseException:
-            await self._cleanup_promoted(promoted, staged.sha256)
-            raise
         finally:
             await discard_staging(staged)
         return row
@@ -282,20 +297,33 @@ class ResourceService(BaseService):
         if resource.archived_at is None:
             return resource
         name = resource.name
-        existing = await resources.find_active(show_id, resource.kind, name)
-        if existing is not None and existing.id != resource.id:
+        kind = resource.kind
+        existing = await resources.find_active(show_id, kind, name)
+        if existing is not None and existing.id != resource_id:
             raise ConflictError(
                 f"resource {name!r} already exists for this show and kind"
             )
         await self._check_quota(show_id)
+        await self._uow.rollback_if_idle()
         try:
             async with self._uow.transaction():
-                await resources.set_archived(resource, None)
+                # Re-read under the write transaction; a concurrent archive,
+                # restore or rename must not be overwritten blindly.
+                current = await resources.require_in_show(show_id, resource_id)
+                if current.archived_at is not None:
+                    active = await resources.find_active(show_id, kind, name)
+                    if active is not None and active.id != resource_id:
+                        raise ConflictError(
+                            f"resource {name!r} already exists for this show "
+                            "and kind"
+                        )
+                    await self._check_quota(show_id)
+                    await resources.set_archived(current, None)
         except IntegrityError as exc:
             raise ConflictError(
                 f"resource {name!r} already exists for this show and kind"
             ) from exc
-        return resource
+        return current
 
     async def resolve_file(
         self, show_id: UUID, resource_id: UUID
@@ -306,14 +334,18 @@ class ResourceService(BaseService):
             show_id, resource_id
         )
         try:
-            path = resolve_resource_path(
-                self._resources_dir, resource.storage_path
+            path = await anyio.to_thread.run_sync(
+                partial(
+                    _existing_resource_path,
+                    self._resources_dir,
+                    resource.storage_path,
+                )
             )
         except ValueError as exc:
             raise InvalidOperationError(
                 "the stored resource path is invalid"
             ) from exc
-        if not path.is_file():
+        if path is None:
             raise NotFoundError("resource file", resource_id)
         return ResourceFile(
             path=path,
@@ -367,26 +399,12 @@ class ResourceService(BaseService):
             await discard_staging(staged)
             raise
 
-    async def _cleanup_promoted(
-        self, promoted: PromotedResource, sha256: str
-    ) -> None:
-        """Best-effort removal of a blob no row ended up referencing.
 
-        A reused blob is never touched, and a blob whose content another row
-        (active or archived, maybe concurrent) references is kept.
-        """
+def _existing_resource_path(resources_dir: Path, relative: str) -> Path | None:
+    """Resolve a stored path in a worker thread; None when the blob is gone."""
 
-        if not promoted.created:
-            return
-        try:
-            referenced = await self._uow.repo(
-                ResourceRepository
-            ).count_by_sha256(sha256)
-        except Exception:  # noqa: BLE001 - never mask the original failure
-            return
-        if referenced:
-            return
-        await discard_blob(promoted)
+    path = resolve_resource_path(resources_dir, relative)
+    return path if path.is_file() else None
 
 
 def _require_kind(kind: str) -> str:

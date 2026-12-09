@@ -77,6 +77,24 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def make_font_collection(path: Path) -> Path:
+    """A two-face TrueType collection (first face is the one we read)."""
+
+    from fontTools.ttLib import TTCollection, TTFont
+
+    first = make_font(path.parent / "face0.ttf", family="First Face")
+    second = make_font(path.parent / "face1.ttf", family="Second Face")
+    collection = TTCollection()
+    try:
+        for source in (first, second):
+            collection.fonts.append(TTFont(source))
+        collection.save(path)
+    finally:
+        for font in collection.fonts:
+            font.close()
+    return path
+
+
 def blob_files(root: Path) -> list[Path]:
     if not root.exists():
         return []
@@ -104,7 +122,12 @@ def service(uow: UnitOfWork, resources_dir: Path) -> ResourceService:
 
 @pytest.fixture
 async def show(uow: UnitOfWork) -> Show:
-    return await uow.repository(Show).add(ShowFactory.build())
+    row = await uow.repository(Show).add(ShowFactory.build())
+    await uow.commit()
+    # Detach so a service's rollback_if_idle (which expires session objects)
+    # cannot make reading ``show.id`` later in the test trigger lazy IO.
+    uow.session.expunge(row)
+    return row
 
 
 @pytest.fixture
@@ -125,7 +148,8 @@ async def test_deleting_a_show_cascades_resources(
     with upload(font_path, "cascade.ttf") as item:
         await service.create(show.id, kind="font", name="Cascade", upload=item)
 
-    await session.delete(show)
+    attached = await uow.repository(Show).require(show.id)
+    await session.delete(attached)
     await session.flush()
 
     assert await uow.repo(ResourceRepository).count_for_show(show.id) == 0
@@ -243,6 +267,42 @@ async def test_unicode_filename_stays_readable_and_contained(
     assert row.filename == "שלום עולם.ttf"
     assert row.storage_path.endswith("שלום-עולם.ttf")
     assert resolve_resource_path(resources_dir, row.storage_path).is_file()
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        "../../outside/evil.ttf",
+        r"C:\Windows\evil.ttf",
+        "/etc/passwd",
+    ],
+)
+async def test_resolve_file_rejects_an_escaping_storage_path(
+    service: ResourceService,
+    show: Show,
+    uow: UnitOfWork,
+    font_path: Path,
+    stored: str,
+) -> None:
+    with upload(font_path, "a.ttf") as item:
+        row = await service.create(show.id, kind="font", name="Mine", upload=item)
+    row.storage_path = stored
+    await uow.commit()
+
+    with pytest.raises(InvalidOperationError):
+        await service.resolve_file(show.id, row.id)
+
+
+async def test_ttc_upload_reads_the_first_face(
+    service: ResourceService, show: Show, tmp_path: Path
+) -> None:
+    ttc = make_font_collection(tmp_path / "uploads" / "faces.ttc")
+
+    with upload(ttc, "faces.ttc") as item:
+        row = await service.create(show.id, kind="font", name="Faces", upload=item)
+
+    assert row.mime == "font/collection"
+    assert row.details["family"] == "First Face"
 
 
 # --- rejected content --------------------------------------------------------
@@ -400,11 +460,13 @@ async def test_identical_bytes_share_one_blob(
 ) -> None:
     with upload(font_path, "Headline.ttf") as item:
         first = await service.create(show.id, kind="font", name="One", upload=item)
+    first_sha = first.sha256
+    first_path = first.storage_path
     with upload(font_path, "Copy Of Headline.ttf") as item:
         second = await service.create(show.id, kind="font", name="Two", upload=item)
 
-    assert first.sha256 == second.sha256
-    assert first.storage_path == second.storage_path
+    assert first_sha == second.sha256
+    assert first_path == second.storage_path
     assert len(blob_files(resources_dir)) == 1
 
 
@@ -425,19 +487,20 @@ async def test_replace_archives_old_and_both_still_resolve(
             upload=item,
             details={"attribution": "Keep me"},
         )
+    old_id = old.id
     with upload(new_font, "Theme.ttf") as item:
-        new = await service.replace(show.id, old.id, item)
+        new = await service.replace(show.id, old_id, item)
 
-    assert new.id != old.id
-    assert new.name == old.name
+    assert new.id != old_id
+    assert new.name == "Theme"
     assert new.archived_at is None
     assert new.details["family"] == "New Family"
     assert new.details["attribution"] == "Keep me"
 
-    archived = await uow.repo(ResourceRepository).require_in_show(show.id, old.id)
+    archived = await uow.repo(ResourceRepository).require_in_show(show.id, old_id)
     assert archived.archived_at is not None
 
-    old_file = await service.resolve_file(show.id, old.id)
+    old_file = await service.resolve_file(show.id, old_id)
     new_file = await service.resolve_file(show.id, new.id)
     assert old_file.archived is True
     assert new_file.archived is False
@@ -467,20 +530,22 @@ async def test_archive_restore_and_restore_collision(
 ) -> None:
     with upload(font_path, "a.ttf") as item:
         first = await service.create(show.id, kind="font", name="Theme", upload=item)
+    first_id = first.id
 
-    archived = await service.archive(show.id, first.id)
+    archived = await service.archive(show.id, first_id)
     assert archived.archived_at is not None
     # Archiving twice is a no-op, not an error.
-    await service.archive(show.id, first.id)
+    await service.archive(show.id, first_id)
 
     with upload(font_path, "b.ttf") as item:
         second = await service.create(show.id, kind="font", name="Theme", upload=item)
+    second_id = second.id
 
     with pytest.raises(ConflictError):
-        await service.restore(show.id, first.id)
+        await service.restore(show.id, first_id)
 
-    await service.archive(show.id, second.id)
-    restored = await service.restore(show.id, first.id)
+    await service.archive(show.id, second_id)
+    restored = await service.restore(show.id, first_id)
     assert restored.archived_at is None
 
 
@@ -489,10 +554,11 @@ async def test_list_filters_archived_and_kind(
 ) -> None:
     with upload(font_path, "a.ttf") as item:
         font = await service.create(show.id, kind="font", name="F1", upload=item)
+    font_id = font.id
     png = make_image(tmp_path / "uploads" / "logo.png")
     with upload(png, "logo.png") as item:
         await service.create(show.id, kind="brand", name="B1", upload=item)
-    await service.archive(show.id, font.id)
+    await service.archive(show.id, font_id)
 
     active = await service.list(show.id)
     assert active.total == 1
@@ -503,7 +569,7 @@ async def test_list_filters_archived_and_kind(
 
     fonts = await service.list(show.id, kind="font", include_archived=True)
     assert fonts.total == 1
-    assert fonts.items[0].id == font.id
+    assert fonts.items[0].id == font_id
 
     with pytest.raises(InvalidOperationError):
         await service.list(show.id, kind="nope")
@@ -517,19 +583,21 @@ async def test_cross_show_ids_are_404(
     other = await uow.repository(Show).add(
         ShowFactory.build(name=f"Other {new_uuid7().hex}")
     )
+    other_id = other.id
+    await uow.commit()
     with upload(font_path, "a.ttf") as item:
         row = await service.create(show.id, kind="font", name="Mine", upload=item)
 
     with pytest.raises(NotFoundError):
-        await service.resolve_file(other.id, row.id)
+        await service.resolve_file(other_id, row.id)
     with pytest.raises(NotFoundError):
-        await service.update(other.id, row.id, name="Stolen")
+        await service.update(other_id, row.id, name="Stolen")
     with pytest.raises(NotFoundError):
-        await service.archive(other.id, row.id)
+        await service.archive(other_id, row.id)
     with pytest.raises(NotFoundError):
-        await service.restore(other.id, row.id)
+        await service.restore(other_id, row.id)
     with upload(font_path, "b.ttf") as item, pytest.raises(NotFoundError):
-        await service.replace(other.id, row.id, item)
+        await service.replace(other_id, row.id, item)
 
 
 async def test_duplicate_name_on_create_is_409(
@@ -574,7 +642,7 @@ async def test_invalid_details_are_rejected(
 # --- failure atomicity -------------------------------------------------------
 
 
-async def test_failed_insert_removes_the_unreferenced_blob(
+async def test_failed_insert_leaves_no_row_and_keeps_the_orphan_blob(
     service: ResourceService,
     show: Show,
     uow: UnitOfWork,
@@ -591,7 +659,10 @@ async def test_failed_insert_removes_the_unreferenced_blob(
         await service.create(show.id, kind="font", name="Theme", upload=item)
 
     assert await uow.repo(ResourceRepository).count_for_show(show.id) == 0
-    assert blob_files(resources_dir) == []
+    # The promoted blob is deliberately left for the future gc_resources
+    # sweep: a concurrent request may have deduped onto it before this insert
+    # failed, so deleting it here could destroy a live row's file.
+    assert blob_files(resources_dir)
     assert staging_entries(resources_dir) == []
 
 
@@ -613,8 +684,34 @@ async def test_failed_insert_keeps_a_blob_another_row_references(
     with upload(font_path, "b.ttf") as item, pytest.raises(RuntimeError):
         await service.create(show.id, kind="font", name="Two", upload=item)
 
+    # The deduped blob is untouched: another row still resolves it.
     resolved = await service.resolve_file(show_id, first_id)
     assert resolved.path.is_file()
+
+
+async def test_staging_runs_without_a_pinned_database_transaction(
+    service: ResourceService,
+    show: Show,
+    uow: UnitOfWork,
+    font_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services import resources as resources_module
+
+    seen: list[bool] = []
+    original = resources_module.stage_resource
+
+    async def recording(*args, **kwargs):  # type: ignore[no-untyped-def]
+        seen.append(uow.session.in_transaction())
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(resources_module, "stage_resource", recording)
+    with upload(font_path, "a.ttf") as item:
+        await service.create(show.id, kind="font", name="Theme", upload=item)
+
+    # The pre-check read transaction was released before the file work, so no
+    # pooled connection is held while a large upload is staged.
+    assert seen == [False]
 
 
 # --- settings ----------------------------------------------------------------

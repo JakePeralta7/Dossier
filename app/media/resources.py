@@ -159,15 +159,10 @@ class ValidatedResource:
 
 @dataclass(frozen=True, slots=True)
 class PromotedResource:
-    """A blob in its content-addressed home.
-
-    ``created`` is false when an existing blob with the same sha256 was reused;
-    the caller must then never delete it on a database failure.
-    """
+    """A blob in its content-addressed home (an existing duplicate is reused)."""
 
     path: Path
     storage_path: str
-    created: bool
 
 
 def resource_extension(filename: str) -> str:
@@ -432,7 +427,6 @@ def _promote_resource(
             return PromotedResource(
                 path=existing[0],
                 storage_path=relative_to(root, existing[0]),
-                created=False,
             )
 
     blob_dir.mkdir(parents=True, exist_ok=True)
@@ -443,7 +437,6 @@ def _promote_resource(
         storage_path=storage_relative_path(
             show_id, kind, staged.sha256, staged.filename
         ),
-        created=True,
     )
 
 

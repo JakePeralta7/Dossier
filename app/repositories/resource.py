@@ -119,16 +119,6 @@ class ResourceRepository(BaseRepository[ShowResource]):
             raise NotFoundError("resource", resource_id)
         return resource
 
-    async def count_by_sha256(self, sha256: str) -> int:
-        """How many rows (active or archived) reference one content hash."""
-
-        stmt = (
-            select(func.count())
-            .select_from(ShowResource)
-            .where(ShowResource.sha256 == sha256)
-        )
-        return int((await self._session.scalar(stmt)) or 0)
-
     async def set_archived(
         self, resource: ShowResource, archived_at: datetime | None
     ) -> ShowResource:

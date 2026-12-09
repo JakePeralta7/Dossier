@@ -47,9 +47,9 @@ DOSSIER_DATA_HOST=D:/Dossier \
 docker compose -f compose.yaml -f compose.dev.yaml -f compose.storage.yaml up -d --build
 ```
 
-It moves Postgres, Valkey, datasets, uploads, models, runs and exports. Create
-the directories first if your Docker version does not. This is the quickest fix
-when the Docker WSL disk is filling C:.
+It moves Postgres, Valkey, datasets, uploads, models, runs, exports and
+resources. Create the directories first if your Docker version does not. This is
+the quickest fix when the Docker WSL disk is filling C:.
 
 ## Uploads
 
@@ -92,12 +92,14 @@ SVG is rejected. Caps are `DOSSIER_RESOURCES_MAX_BYTES` (default 512 MiB per
 file, 413 when exceeded) and `DOSSIER_RESOURCES_MAX_PER_SHOW` (default 200
 active rows, 409 when exceeded). Archiving keeps the row and its blob;
 replacing a file archives the old row and inserts a new one with the same name,
-so old revisions still resolve. Archived blobs are kept for
-`DOSSIER_RESOURCES_GC_GRACE_DAYS` (default 7) before garbage collection.
+so old revisions still resolve. Nothing is garbage-collected yet: the
+`gc_resources` task has not landed, so archived rows and blobs (and a blob
+orphaned by a failed insert) remain on disk until it exists.
+`DOSSIER_RESOURCES_GC_GRACE_DAYS` (default 7) is reserved for that sweep.
 
-Compose mounts the `resources` named volume read-write on `api` and `worker`.
-The future FilmCraft editor service mounts the same volume read-only; it never
-needs write access to the catalog.
+Compose mounts the `resources` named volume read-write on `api`, `worker` and
+`worker-gpu`. The future FilmCraft editor service mounts the same volume
+read-only; it never needs write access to the catalog.
 
 ## SMB
 
