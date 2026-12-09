@@ -436,3 +436,118 @@ def test_eres2net_accepts_stream_only_is_ready(
     vectors = embedder.embed_blocking([np.ones(16_000, dtype=np.float32)])
     assert len(vectors) == 1
     assert len(vectors[0]) == 192
+
+
+def _sine(seconds: float, *, amplitude: float = 0.5, frequency: int = 440) -> np.ndarray:
+    time = np.arange(int(seconds * 16_000)) / 16_000
+    return (amplitude * np.sin(2 * np.pi * frequency * time)).astype(np.float32)
+
+
+def test_vad_uses_silero_when_configured(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from app.media import vad as vad_module
+
+    model = tmp_path / "silero_vad.onnx"
+    model.write_bytes(b"fake model")
+    calls: list[tuple[Path, int]] = []
+
+    def fake_silero(
+        _samples: np.ndarray, model_path: Path, *, sample_rate: int = 16_000
+    ) -> list[tuple[float, float]]:
+        calls.append((model_path, sample_rate))
+        return [(0.25, 0.5)]
+
+    monkeypatch.setattr(settings, "vad_backend", "silero")
+    monkeypatch.setattr(settings, "vad_model_path", model)
+    monkeypatch.setattr(vad_module, "silero_available", lambda: True)
+    monkeypatch.setattr(vad_module, "_silero_intervals", fake_silero)
+
+    intervals = vad_module.speech_intervals(np.ones(16_000, dtype=np.float32))
+
+    assert intervals == [(0.25, 0.5)]
+    assert calls == [(model, 16_000)]
+
+
+def test_vad_falls_back_to_energy_when_silero_cannot_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from app.media import vad as vad_module
+
+    monkeypatch.setattr(settings, "vad_backend", "silero")
+    monkeypatch.setattr(settings, "vad_model_path", tmp_path / "missing.onnx")
+    monkeypatch.setattr(vad_module, "silero_available", lambda: False)
+    monkeypatch.setattr(
+        vad_module,
+        "_silero_intervals",
+        lambda *_args, **_kwargs: pytest.fail("Silero must not run"),
+    )
+    samples = np.concatenate([np.zeros(16_000, dtype=np.float32), _sine(1.0), np.zeros(16_000, dtype=np.float32)])
+
+    intervals = vad_module.speech_intervals(samples)
+
+    assert len(intervals) == 1
+    assert intervals[0][0] == pytest.approx(1.0, abs=0.05)
+    assert intervals[0][1] == pytest.approx(2.0, abs=0.05)
+
+
+def test_vad_falls_back_when_the_silero_model_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from app.media import vad as vad_module
+
+    def broken(*_args: object, **_kwargs: object) -> list[tuple[float, float]]:
+        raise RuntimeError("bad model")
+
+    monkeypatch.setattr(settings, "vad_backend", "silero")
+    monkeypatch.setattr(settings, "vad_model_path", tmp_path / "broken.onnx")
+    monkeypatch.setattr(vad_module, "silero_available", lambda: True)
+    monkeypatch.setattr(vad_module, "_silero_intervals", broken)
+
+    # A model that cannot load must not fail diarization; silence stays empty.
+    assert vad_module.speech_intervals(np.zeros(16_000, dtype=np.float32)) == []
+
+
+def test_energy_vad_backend_never_uses_silero(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from app.media import vad as vad_module
+
+    monkeypatch.setattr(settings, "vad_backend", "energy")
+    monkeypatch.setattr(settings, "vad_model_path", tmp_path / "silero.onnx")
+    monkeypatch.setattr(vad_module, "silero_available", lambda: True)
+    monkeypatch.setattr(
+        vad_module,
+        "_silero_intervals",
+        lambda *_args, **_kwargs: pytest.fail("Silero must not run for the energy backend"),
+    )
+
+    assert vad_module.speech_intervals(_sine(1.0))
+
+
+def test_silero_rejects_non_16k_samples(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from app.media import vad as vad_module
+
+    with pytest.raises(ValueError, match="16000"):
+        vad_module._silero_intervals(
+            np.zeros(8_000, dtype=np.float32), Path("model.onnx"), sample_rate=8_000
+        )
+
+    monkeypatch.setattr(settings, "vad_backend", "silero")
+    monkeypatch.setattr(settings, "vad_model_path", tmp_path / "model.onnx")
+    monkeypatch.setattr(vad_module, "silero_available", lambda: True)
+    with pytest.raises(ValueError, match="16000"):
+        vad_module.speech_intervals(
+            np.zeros(8_000, dtype=np.float32), sample_rate=8_000
+        )
+
+
+def test_unknown_vad_backend_is_rejected() -> None:
+    from pydantic import ValidationError
+
+    from app.config import Settings
+
+    with pytest.raises(ValidationError):
+        Settings(vad_backend="webrtc")  # type: ignore[arg-type]

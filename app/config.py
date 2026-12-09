@@ -85,6 +85,11 @@ class Settings(BaseSettings):
     face_backend: str = "yunet"
     diarizer_backend: str = "sherpa"
     asd_backend: str = "light-asd"
+    # ``silero`` uses the Silero VAD ONNX model through sherpa-onnx when
+    # ``vad_model_path`` is set and the worker extra is installed; it falls
+    # back to the energy VAD otherwise. ``energy`` always uses the energy VAD.
+    # The ``Literal`` makes a typo a startup failure.
+    vad_backend: Literal["silero", "energy"] = "silero"
     # ``voice_backend`` selects the extractor. Keep ``eres2net`` (sherpa) for
     # the published Pensieve model; use ``eres2net-onnx`` with
     # ``DOSSIER_VOICE_MODEL_PATH=/data/models/voice.onnx`` for M7's fine-tune.
@@ -103,6 +108,8 @@ class Settings(BaseSettings):
     voice_model_path: Path = Path("/data/models") / DIARIZATION_EMBEDDING_FILENAME
     asd_model_path: Path = Path("/data/models") / ASD_MODEL_FILENAME
     face_embed_model_path: Path | None = None
+    # No default artifact: without it the VAD falls back to the energy gate.
+    vad_model_path: Path | None = None
 
     # Face sampling and the Â§9.1 acceptance filters.
     face_sample_every_s: float = Field(default=2.0, gt=0)
@@ -144,6 +151,14 @@ class Settings(BaseSettings):
     asd_ratio: float = Field(default=1.4, ge=1.0)
     asd_hold_s: float = Field(default=0.4, ge=0.0)
     asd_min_run_s: float = Field(default=0.3, ge=0.0)
+
+    # Voice-activity detection. The energy fallback is adaptive by default:
+    # its gate is the 10th percentile of window energy plus this margin, so a
+    # noisy recording is not cut by a fixed -35 dB. Setting
+    # ``vad_energy_fixed_db`` restores the legacy fixed threshold (in dBFS) and
+    # wins over the adaptive floor.
+    vad_energy_margin_db: float = Field(default=6.0, ge=0.0)
+    vad_energy_fixed_db: float | None = None
 
     # Data roots. These are volume mounts in Compose, never repository paths.
     data_dir: Path = Path("/data")

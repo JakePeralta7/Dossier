@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import wave
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 from typing import Any
@@ -35,6 +36,7 @@ from app.services.tracks import (
     TrackService,
     _agglomerate,
     _face_sampling,
+    _mark_overlaps,
     _NormalisedDetection,
     _Tracklet,
 )
@@ -250,6 +252,8 @@ def _patch_face_pipeline(
 
 class FakeDiarizer:
     name = "fake-diarizer"
+    received_speakers: list[int | None] = []
+    overlap = False
 
     def __init__(self, *_args: object, **_kwargs: object) -> None:
         pass
@@ -257,9 +261,14 @@ class FakeDiarizer:
     async def turns(
         self, _audio: Path, *, speakers: int | None = None
     ) -> list[SpeakerTurnData]:
+        FakeDiarizer.received_speakers.append(speakers)
         return [
             SpeakerTurnData(
-                cluster="S0", start_s=0.1, end_s=0.7, confidence=0.8
+                cluster="S0",
+                start_s=0.1,
+                end_s=0.7,
+                confidence=0.8,
+                overlap=FakeDiarizer.overlap,
             )
         ]
 
@@ -267,6 +276,29 @@ class FakeDiarizer:
 def _add_backend(registry, key: str, backend: type) -> None:  # type: ignore[no-untyped-def]
     if key not in registry:
         registry.add(key, backend)
+
+
+def _write_tone_wav(
+    path: Path,
+    segments: Sequence[tuple[float, float]],
+    *,
+    duration_s: float = 1.0,
+    sample_rate: int = 16_000,
+) -> None:
+    """Overwrite ``path`` with a tone in ``segments`` and silence elsewhere."""
+
+    time = np.arange(int(duration_s * sample_rate), dtype=np.float32) / sample_rate
+    samples = np.zeros_like(time)
+    for start_s, end_s in segments:
+        mask = (time >= start_s) & (time < end_s)
+        samples[mask] = 0.3 * np.sin(2 * np.pi * 440 * time[mask])
+    pcm = (np.clip(samples, -1.0, 1.0) * 32767).astype(np.int16)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(sample_rate)
+        handle.writeframes(pcm.tobytes())
 
 
 async def _make_episode(
@@ -733,8 +765,66 @@ async def test_energy_vad_diarization_makes_one_turn_per_mic(
     assert {turn.cluster for turn in turns} == {f"mic:{key}" for key in mic_keys}
     assert all(turn.origin == "model" for turn in turns)
     assert all(0.0 <= turn.start_s <= turn.end_s <= 1.1 for turn in turns)
+    # Both mics carry the same continuous tone, so every turn overlaps.
+    assert all(turn.overlap is True for turn in turns)
     stored = await uow.repo(SpeakerTurnRepository).list_for_episode(episode.id)
     assert {turn.cluster for turn in stored} == {f"mic:{key}" for key in mic_keys}
+    assert all(turn.overlap is True for turn in stored)
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        ((0.0, 0.5), (0.2, 0.7), True),
+        ((0.0, 0.4), (0.6, 1.0), False),
+    ],
+)
+async def test_diarization_marks_cross_mic_overlap(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    first: tuple[float, float],
+    second: tuple[float, float],
+    expected: bool,
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=2)
+    mics = sorted(
+        (source for source in episode.sources if source.kind == "mic"),
+        key=lambda source: source.key,
+    )
+    _write_tone_wav(datasets / mics[0].path, [first])
+    _write_tone_wav(datasets / mics[1].path, [second])
+
+    turns = await TrackService(uow, datasets_dir=datasets).diarize(episode.id)
+
+    assert {turn.cluster for turn in turns} == {f"mic:{source.key}" for source in mics}
+    assert all(turn.overlap is expected for turn in turns)
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "clusters", "expected"),
+    [
+        # Exactly 0.05 s shared is not "more than" the threshold.
+        ((0.0, 0.50), (0.45, 0.60), ("mic:a", "mic:b"), False),
+        ((0.0, 0.50), (0.44, 0.60), ("mic:a", "mic:b"), True),
+        # Same-cluster turns never flag each other.
+        ((0.0, 0.50), (0.10, 0.40), ("mic:a", "mic:a"), False),
+    ],
+)
+def test_mark_overlaps_flags_pairs_between_clusters(
+    first: tuple[float, float],
+    second: tuple[float, float],
+    clusters: tuple[str, str],
+    expected: bool,
+) -> None:
+    turns = [
+        SpeakerTurnData(cluster=clusters[0], start_s=first[0], end_s=first[1]),
+        SpeakerTurnData(cluster=clusters[1], start_s=second[0], end_s=second[1]),
+    ]
+
+    marked = _mark_overlaps(turns)
+
+    assert [turn.overlap for turn in marked] == [expected, expected]
 
 
 async def test_diarizer_backend_is_used_with_a_single_mic(
@@ -744,6 +834,7 @@ async def test_diarizer_backend_is_used_with_a_single_mic(
 ) -> None:
     require_ffmpeg()
     episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    FakeDiarizer.received_speakers.clear()
 
     monkeypatch.setattr(settings, "diarizer_backend", "fake-diarizer")
     with DIARIZERS.thawed():
@@ -753,6 +844,64 @@ async def test_diarizer_backend_is_used_with_a_single_mic(
     assert [turn.cluster for turn in turns] == ["S0"]
     assert turns[0].confidence == pytest.approx(0.8)
     assert turns[0].origin == "model"
+    assert turns[0].overlap is False
+    # The one mic is the known speaker count handed to the diarizer.
+    assert FakeDiarizer.received_speakers == [1]
+
+
+async def test_single_source_turn_keeps_the_diarizer_overlap(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=1)
+
+    monkeypatch.setattr(settings, "diarizer_backend", "fake-diarizer")
+    monkeypatch.setattr(FakeDiarizer, "overlap", True)
+    with DIARIZERS.thawed():
+        _add_backend(DIARIZERS, "fake-diarizer", FakeDiarizer)
+        turns = await TrackService(uow, datasets_dir=datasets).diarize(episode.id)
+
+    assert [turn.overlap for turn in turns] == [True]
+    stored = await uow.repo(SpeakerTurnRepository).list_for_episode(episode.id)
+    assert [turn.overlap for turn in stored] == [True]
+
+
+async def test_speaker_turn_overlap_round_trips(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    require_ffmpeg()
+    episode, _datasets = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    repository = uow.repo(SpeakerTurnRepository)
+    overlapping = await repository.add(
+        SpeakerTurn(
+            episode_id=episode.id,
+            cluster="S0",
+            start_s=0.0,
+            end_s=1.0,
+            origin="model",
+            confidence=1.0,
+            overlap=True,
+        )
+    )
+    legacy = await repository.add(
+        SpeakerTurn(
+            episode_id=episode.id,
+            cluster="S1",
+            start_s=1.0,
+            end_s=2.0,
+            origin="model",
+            confidence=1.0,
+        )
+    )
+
+    stored = {
+        turn.id: turn for turn in await repository.list_for_episode(episode.id)
+    }
+
+    assert stored[overlapping.id].overlap is True
+    assert stored[legacy.id].overlap is None
 
 
 async def test_embed_voices_writes_normalised_analysis_file(

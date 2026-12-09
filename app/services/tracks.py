@@ -15,7 +15,7 @@ import math
 import statistics
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
@@ -46,7 +46,6 @@ from app.detect.registry import ASD_BACKENDS, DIARIZERS, FACE_DETECTORS
 from app.embed.registry import FACE_EMBEDDERS, VOICE_EMBEDDERS
 from app.media.audio import (
     decode_audio,
-    energy_vad,
     extract_audio_stream,
     extract_audio_streams,
 )
@@ -60,6 +59,7 @@ from app.media.crops import (
 )
 from app.media.frames import sample_frames_async
 from app.media.thumbnails import ThumbnailError, write_thumbnail_async
+from app.media.vad import speech_intervals
 from app.models.episode import Episode
 from app.models.face_track import FaceTrack
 from app.models.source import Source
@@ -97,6 +97,9 @@ AGGLOMERATION_MAX_DISTANCE = 0.20
 VOICE_UTTERANCE_S = 8.0
 VOICE_MAX_UTTERANCES = 12
 FACE_SAMPLE_COUNT = 5
+# Two turns from different clusters overlap when they share more than this
+# much airtime. Both turns are kept; overlap is a signal, not a dedupe rule.
+OVERLAP_MIN_S = 0.05
 
 
 @dataclass(frozen=True, slots=True)
@@ -418,7 +421,7 @@ class TrackService(BaseService):
                     )
                 except (OSError, ValueError) as exc:
                     raise InvalidMediaError(str(exc)) from exc
-                for start_s, end_s in energy_vad(samples):
+                for start_s, end_s in speech_intervals(samples):
                     turns.append(
                         SpeakerTurnData(
                             cluster=f"mic:{source.key}",
@@ -431,12 +434,17 @@ class TrackService(BaseService):
                     0.1 + 0.8 * (index + 1) / len(mics),
                     f"vad on {source.key}",
                 )
+            turns = _mark_overlaps(turns)
         else:
             source = self._diarization_source(sources)
             path = source_file(self._datasets_dir, source)
             diarizer = self._make_diarizer()
             await report(0.2, f"diarizing {source.key}")
-            turns = list(await diarizer.turns(path))
+            # The mic count is the known speaker count for a shared mix; with
+            # no mics the diarizer clusters on its own.
+            turns = list(
+                await diarizer.turns(path, speakers=len(mics) if mics else None)
+            )
             await report(0.9, "diarization finished")
 
         rows: list[SpeakerTurn] = []
@@ -455,6 +463,7 @@ class TrackService(BaseService):
                             end_s=float(turn.end_s),
                             origin="model",
                             confidence=min(1.0, max(0.0, float(turn.confidence))),
+                            overlap=bool(turn.overlap),
                         )
                     )
                 )
@@ -897,6 +906,31 @@ class TrackService(BaseService):
         return cast(ActiveSpeakerDetector, scorer)
 
 
+def _mark_overlaps(turns: Sequence[SpeakerTurnData]) -> list[SpeakerTurnData]:
+    """Flag turns that share more than ``OVERLAP_MIN_S`` with another cluster.
+
+    Every pair from different clusters is compared; both sides are flagged and
+    kept, so bleed is visible without deleting a speaker's airtime.
+    """
+
+    flags = [False] * len(turns)
+    for left in range(len(turns)):
+        for right in range(left + 1, len(turns)):
+            first, second = turns[left], turns[right]
+            if first.cluster == second.cluster:
+                continue
+            shared = min(first.end_s, second.end_s) - max(
+                first.start_s, second.start_s
+            )
+            if shared > OVERLAP_MIN_S:
+                flags[left] = True
+                flags[right] = True
+    return [
+        replace(turn, overlap=True) if flag else turn
+        for turn, flag in zip(turns, flags, strict=True)
+    ]
+
+
 def _normalise_detections(
     frames: Sequence[Frame], detections: Sequence[FaceDetection]
 ) -> list[_NormalisedDetection]:
@@ -1223,6 +1257,7 @@ async def _noop_progress(_value: float, _message: str) -> None:
 
 __all__ = [
     "AGGLOMERATION_MAX_DISTANCE",
+    "OVERLAP_MIN_S",
     "TRACKLET_CENTER_SCALE",
     "TRACKLET_CENTER_WEIGHT",
     "TRACKLET_IOU_WEIGHT",

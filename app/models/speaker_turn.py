@@ -5,7 +5,16 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from sqlalchemy import REAL, CheckConstraint, Double, ForeignKey, Index, Text, text
+from sqlalchemy import (
+    REAL,
+    Boolean,
+    CheckConstraint,
+    Double,
+    ForeignKey,
+    Index,
+    Text,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, UUIDPrimaryKeyMixin
@@ -40,6 +49,9 @@ class SpeakerTurn(UUIDPrimaryKeyMixin, Base):
     confidence: Mapped[Double] = mapped_column(
         REAL, nullable=False, server_default=text("0")
     )
+    # True when another cluster spoke over this turn. Nullable because rows
+    # written before overlap detection (and human edits) may not know.
+    overlap: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     episode: Mapped[Episode] = relationship(
         back_populates="speaker_turns", lazy="raise_on_sql"

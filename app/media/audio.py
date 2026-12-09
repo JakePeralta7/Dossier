@@ -18,6 +18,10 @@ from app.media.probe import MediaError, probe
 
 DEFAULT_SAMPLE_RATE = 16_000
 _DEFAULT_TIMEOUT_S = 600.0
+# The adaptive gate never rises closer than this to the loudest window: a
+# recording that is entirely speech has no quiet frames to estimate noise from,
+# and without the cap the margin would reject every window.
+_ADAPTIVE_PEAK_HEADROOM_DB = 3.0
 
 
 def decode_audio(
@@ -274,16 +278,24 @@ def energy_vad(
     *,
     sample_rate: int = DEFAULT_SAMPLE_RATE,
     window_s: float = 0.03,
-    threshold_db: float = -35.0,
+    threshold_db: float | None = None,
     absolute_floor: float = 1e-5,
     min_speech_s: float = 0.25,
     min_gap_s: float = 0.15,
+    margin_db: float = 6.0,
+    noise_percentile: float = 10.0,
 ) -> list[tuple[float, float]]:
     """Return speech intervals from a windowed RMS energy gate.
 
     Windowing is non-overlapping and deliberately simple; M3c uses this for
     per-microphone turns where one speaker owns a physical mic. Short runs are
     dropped and nearby runs are merged so a breath does not split a turn.
+
+    ``threshold_db`` keeps the original fixed gate in dBFS. When it is ``None``
+    (the default) the gate adapts to the recording: the ``noise_percentile``-th
+    percentile of per-window RMS in dB plus ``margin_db``, clamped by
+    ``absolute_floor``. A fixed threshold is therefore still available for
+    callers that know their noise floor.
     """
 
     if sample_rate <= 0:
@@ -292,6 +304,10 @@ def energy_vad(
         raise ValueError("window_s must be positive")
     if min_speech_s < 0 or min_gap_s < 0:
         raise ValueError("min_speech_s and min_gap_s must be non-negative")
+    if margin_db < 0:
+        raise ValueError("margin_db must be non-negative")
+    if not 0.0 <= noise_percentile <= 100.0:
+        raise ValueError("noise_percentile must be between 0 and 100")
 
     wave = np.asarray(samples, dtype=np.float32).reshape(-1)
     if wave.size == 0:
@@ -302,6 +318,15 @@ def energy_vad(
     padded = np.pad(wave, (0, (-wave.size) % window))
     frames = padded.reshape(-1, window)
     rms = np.sqrt(np.mean(np.square(frames, dtype=np.float64), axis=1))
+    if threshold_db is None:
+        # Absolute floor as a dB value keeps digital silence finite and lets
+        # a completely silent recording resolve to "nothing is speech".
+        levels = 20.0 * np.log10(np.maximum(rms, absolute_floor))
+        noise_db = float(np.percentile(levels, noise_percentile))
+        threshold_db = min(
+            noise_db + margin_db,
+            float(levels.max()) - _ADAPTIVE_PEAK_HEADROOM_DB,
+        )
     threshold = max(absolute_floor, float(10.0 ** (threshold_db / 20.0)))
     voiced = rms >= threshold
 

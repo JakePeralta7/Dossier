@@ -61,6 +61,9 @@ class SpeakerTurnData:
     start_s: float
     end_s: float
     confidence: float = 1.0
+    # True when another cluster speaks over this turn (cross-mic bleed or a
+    # diarizer that reports overlap). Both turns are kept.
+    overlap: bool = False
 
 
 @dataclass(frozen=True, slots=True)

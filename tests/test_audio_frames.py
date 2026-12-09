@@ -37,6 +37,44 @@ def test_energy_vad_silence_and_empty() -> None:
     assert energy_vad(np.zeros(SAMPLE_RATE, dtype=np.float32)) == []
 
 
+def _tone(seconds: float, *, amplitude: float = 0.5, frequency: int = 440) -> np.ndarray:
+    time = np.arange(int(seconds * SAMPLE_RATE)) / SAMPLE_RATE
+    return (amplitude * np.sin(2 * np.pi * frequency * time)).astype(np.float32)
+
+
+def test_energy_vad_adaptive_floor_follows_noise() -> None:
+    rng = np.random.default_rng(0)
+    noise = (0.001 * rng.standard_normal(SAMPLE_RATE)).astype(np.float32)
+    speech = noise + _tone(1.0, amplitude=0.01).astype(np.float32)
+    samples = np.concatenate([noise, speech, noise])
+
+    adaptive = energy_vad(samples, min_speech_s=0.1, min_gap_s=0.1)
+
+    # The -60 dB noise floor is well below the 10th percentile + 6 dB gate,
+    # while the -43 dB tone clears it; the legacy fixed gate does not.
+    assert len(adaptive) == 1
+    assert adaptive[0][0] == pytest.approx(1.0, abs=0.1)
+    assert adaptive[0][1] == pytest.approx(2.0, abs=0.1)
+    assert energy_vad(samples, threshold_db=-35.0, min_speech_s=0.1, min_gap_s=0.1) == []
+
+
+def test_energy_vad_fixed_threshold_keeps_the_old_gate() -> None:
+    quiet = _tone(1.0, amplitude=0.001)
+
+    assert energy_vad(quiet, threshold_db=-35.0) == []
+    # The adaptive default has no quiet frames to learn from, so it keeps the
+    # gate below the loudest window and still finds the tone.
+    assert energy_vad(quiet)
+
+
+def test_energy_vad_rejects_bad_adaptive_options() -> None:
+    samples = _tone(0.5)
+    with pytest.raises(ValueError):
+        energy_vad(samples, margin_db=-1.0)
+    with pytest.raises(ValueError):
+        energy_vad(samples, noise_percentile=101.0)
+
+
 def test_decode_wav_to_16k_mono_float32(tmp_path: Path) -> None:
     require_ffmpeg()
     source = make_audio(tmp_path / "tone.wav")

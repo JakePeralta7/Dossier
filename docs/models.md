@@ -35,6 +35,43 @@ raises "face identity is not enabled". InsightFace pretrained weights are
 non-commercial; do not ship them in a commercial build or download them here.
 The `light-asd` artifact is Dossier's own fine-tune (M6), not a download.
 
+## Voice activity detection and speaker turns
+
+`app.media.vad.speech_intervals()` is the single VAD entry point used by
+`TrackService.diarize()` for the per-microphone path. It selects a backend from
+`DOSSIER_VAD_BACKEND`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `DOSSIER_VAD_BACKEND` | `silero` | `silero` or `energy`; an unknown name fails startup validation |
+| `DOSSIER_VAD_MODEL_PATH` | none | Silero VAD ONNX model; without it the energy VAD is used |
+| `DOSSIER_VAD_ENERGY_MARGIN_DB` | `6.0` | Margin above the adaptive noise floor |
+| `DOSSIER_VAD_ENERGY_FIXED_DB` | none | Legacy fixed threshold in dBFS; when set it wins over the adaptive floor |
+
+`silero` uses the model only when a path is configured, `sherpa-onnx` is
+importable and the model loads. Otherwise the reason is logged once at warning
+level and the energy VAD runs, so a worker without the model still produces
+turns. Silero runs at 16 kHz only (the rate `decode_audio` already produces); a
+different rate raises a clear `ValueError` instead of being silently resampled.
+`energy` never touches Silero.
+
+The energy VAD windows the signal at 30 ms and gates each window on RMS. With
+`DOSSIER_VAD_ENERGY_FIXED_DB` unset, the gate is the 10th percentile of window
+energy (dBFS) plus `DOSSIER_VAD_ENERGY_MARGIN_DB`, clamped by the absolute
+floor and capped 3 dB below the loudest window, so a recording that is entirely
+speech still yields turns. Setting the fixed value restores the original
+single-threshold behaviour exactly. Windowing, run merging, minimum speech
+duration and minimum gap are unchanged.
+
+Per-mic turns keep their `mic:<key>` cluster identity and `confidence=1.0`.
+After all mics are VADed, every pair of turns from different clusters is
+compared: when they share more than `OVERLAP_MIN_S = 0.05` seconds both turns
+get `overlap=true` and both are kept (overlap is a signal, never a dedupe or
+exclusivity rule). The single-source path instead asks the diarizer, passing
+`speakers=<mic count>` when one mic exists, and stores the diarizer's
+`overlap` (default `false`). `speaker_turn.overlap` is nullable: NULL means the
+producer did not report it (legacy rows or human edits), not "no overlap".
+
 ## Startup checks
 
 `app.checks.run()` resolves `DOSSIER_FACE_BACKEND`, `DOSSIER_DIARIZER_BACKEND`,
