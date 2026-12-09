@@ -9,8 +9,8 @@ are the same NIST-style definitions in plain NumPy:
   and the pair is a target trial when the centroid's person is the sample's
   confirmed person.
 * **EER** is the point on the DET curve where the false-negative and
-  false-positive rates are equal (linear interpolation between operating
-  points).
+  false-positive rates are equal (linear interpolation between adjacent
+  operating points in threshold order, as in the vendor's NIST ``compute_eer``).
 * **minDCF** sweeps the same operating points with ``p_target`` (default 0.05),
   ``c_miss = c_fa = 1`` and normalises by the cost of the trivial system.
 * **Cllr** is the cost of the log-likelihood ratio after a two-parameter
@@ -214,7 +214,14 @@ def _metrics(trials: TrialScores) -> VerificationMetrics:
 def _operating_points(
     target: np.ndarray, non_target: np.ndarray
 ) -> list[tuple[float, float]]:
-    """``(false-positive rate, false-negative rate)`` from strictest to loosest."""
+    """``(false-positive rate, false-negative rate)`` from strictest to loosest.
+
+    The walk is in threshold order (descending score): the false-positive rate
+    is non-decreasing and the false-negative rate non-increasing, exactly the
+    DET curve the vendor's ``compute_pmiss_pfa_rbst`` walks in the opposite
+    direction. Do not sort by rate: reordering breaks the adjacency the EER
+    interpolation relies on.
+    """
 
     points: list[tuple[float, float]] = [(0.0, 1.0)]
     for threshold in np.unique(np.concatenate([target, non_target]))[::-1]:
@@ -225,12 +232,16 @@ def _operating_points(
             )
         )
     points.append((1.0, 0.0))
-    points.sort(key=lambda point: (point[0], point[1]))
     return points
 
 
 def equal_error_rate(target: np.ndarray, non_target: np.ndarray) -> float | None:
-    """The equal-error rate, or ``None`` without both classes."""
+    """The equal-error rate, or ``None`` without both classes.
+
+    Interpolates between the two adjacent DET points that bracket the crossing
+    of miss and false-alarm, the same operating points and linear
+    interpolation as the vendor's NIST ``compute_eer``.
+    """
 
     if target.size == 0 or non_target.size == 0:
         return None

@@ -14,10 +14,11 @@ When the caller has a second, disjoint set of clusters (the validation
 episodes), it passes them as ``report_samples``. Thresholds are then swept on
 the selection split only, and every reported metric is measured on the report
 split, with report clusters scored against centroids built from the selection
-split. The JSON always names both splits under ``"splits"``; intersecting
-episode sets are a hard error. Without a second split the scores are
-leave-one-episode-out and the JSON says ``{"selection": "loo", "report":
-"oof"}``.
+split. EER/minDCF/Cllr are likewise trials of the report split against the
+selection centroids (single-split mode: leave-one-episode-out). The JSON always
+names both splits under ``"splits"``; intersecting episode sets are a hard
+error. Without a second split the scores are leave-one-episode-out and the JSON
+says ``{"selection": "loo", "report": "oof"}``.
 
 The sweep tries ``match_floor`` 0.30-0.95 and ``match_margin`` 0.00-0.30 in
 0.01 steps. A prediction is accepted only when ``score >= floor`` **and**
@@ -52,6 +53,7 @@ from .verification import (
     BOOTSTRAP_SAMPLES,
     BOOTSTRAP_SEED,
     VerificationMetrics,
+    cross_split_metrics,
     verification_metrics,
 )
 
@@ -393,9 +395,14 @@ def calibrate(
         assert best_any is not None  # the grid is non-empty
         best = best_any
     floor, margin = best[1], best[2]
-    pool: dict[tuple[str, str], ClusterSample] = {}
-    for sample in [*samples, *(report_samples or ())]:
-        pool.setdefault((sample.episode_id, sample.cluster), sample)
+    # Verification metrics describe the report split, scored against the
+    # selection split; they are never a pool of both splits under a
+    # selection/report label. The single-split CLI falls back to LOO.
+    verification = (
+        cross_split_metrics(samples, report_samples)
+        if report_samples is not None
+        else verification_metrics(samples)
+    )
     return _result(
         report,
         floor=floor,
@@ -404,7 +411,7 @@ def calibrate(
         precision_floor_met=met,
         selection_split=selection_split,
         report_split=report_split,
-        verification=verification_metrics(list(pool.values())),
+        verification=verification,
     )
 
 

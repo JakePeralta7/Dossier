@@ -251,7 +251,9 @@ def test_fake_training_selects_the_validation_best_epoch(tmp_path: Path, monkeyp
     from dossier_training.voice import train as voice_train
 
     dataset = _dataset_result(tmp_path)
-    for epoch in (1, 2, 3):
+    # Epoch 0 is the pretrained init: it is never a candidate even when its
+    # embeddings are perfect.
+    for epoch in (0, 1, 2, 3):
         checkpoint = tmp_path / "models" / f"CKPT-EPOCH-{epoch}-00"
         checkpoint.mkdir(parents=True)
         (checkpoint / "embedding_model.ckpt").write_bytes(b"state")
@@ -263,6 +265,7 @@ def test_fake_training_selects_the_validation_best_epoch(tmp_path: Path, monkeyp
     )
     # Epoch 1 separates the speakers, epoch 2 mixes them, epoch 3 is worse.
     val_vectors = {
+        0: {"a": np.array([1.0, 0.0, 0.0]), "b": np.array([0.0, 1.0, 0.0])},
         1: {"a": np.array([1.0, 0.0, 0.0]), "b": np.array([0.0, 1.0, 0.0])},
         2: {"a": np.array([0.6, 0.8, 0.0]), "b": np.array([0.8, 0.6, 0.0])},
         3: {"a": np.array([0.5, 0.5, 0.0]), "b": np.array([0.5, 0.5, 0.0])},
@@ -281,6 +284,34 @@ def test_fake_training_selects_the_validation_best_epoch(tmp_path: Path, monkeyp
     ))
     assert [record.epoch for record in records] == [1, 2, 3]
     assert voice_train.select_epoch(records).epoch == 1
+
+
+def test_duplicate_epoch_checkpoints_are_rejected(tmp_path: Path) -> None:
+    from dossier_training.voice.train import VoiceTrainError, evaluate_epochs
+
+    dataset = _dataset_result(tmp_path)
+    for name in ("CKPT-EPOCH-1-00", "CKPT-EPOCH-1-01"):
+        checkpoint = tmp_path / "models" / name
+        checkpoint.mkdir(parents=True)
+        (checkpoint / "embedding_model.ckpt").write_bytes(b"state")
+
+    with pytest.raises(VoiceTrainError, match="duplicate checkpoints for epoch 1"):
+        evaluate_epochs(
+            tmp_path / "models",
+            dataset,
+            VoiceTrainConfig(datasets_dir=tmp_path, runs_dir=tmp_path),
+        )
+
+
+def test_select_epoch_fails_when_every_epoch_is_unscored() -> None:
+    from dossier_training.voice.train import EpochMetrics, VoiceTrainError, select_epoch
+
+    records = [
+        EpochMetrics(epoch=1, eer=None, min_dcf=None, cllr=None, n_target=0, n_non_target=0),
+        EpochMetrics(epoch=2, eer=None, min_dcf=None, cllr=None, n_target=0, n_non_target=0),
+    ]
+    with pytest.raises(VoiceTrainError, match="no epoch has a computable min_dcf"):
+        select_epoch(records)
 
 
 def test_select_epoch_breaks_ties_by_earliest_epoch() -> None:
@@ -331,12 +362,60 @@ def test_calibration_splits_are_disjoint_and_named() -> None:
     payload = json.loads(render_calibration_json(result))
     assert payload["splits"] == {"selection": "train", "report": "val"}
     assert [fold["episode_id"] for fold in payload["folds"]] == ["ep3"]
-    assert payload["verification"]["n_target"] >= 1
-    assert payload["verification"]["n_non_target"] >= 1
+    # Verification is the report split scored against the selection centroids:
+    # two report clusters x two people = 2 target and 2 non-target trials.
+    assert payload["verification"]["n_target"] == 2
+    assert payload["verification"]["n_non_target"] == 2
+    assert payload["verification"]["eer"]["value"] == pytest.approx(0.0)
 
     overlapping = [*report, ClusterSample("ep2", "c", "person-a", np.ones(3))]
     with pytest.raises(CalibrationError, match="overlap"):
         calibrate(selection, report_samples=overlapping)
+
+
+def _nist_eer(target: np.ndarray, non_target: np.ndarray) -> float:
+    """The vendor's compute_pmiss_pfa_rbst + compute_eer, without SciPy."""
+
+    scores = np.concatenate([target, non_target])
+    labels = np.concatenate(
+        [np.ones(len(target)), np.zeros(len(non_target))], dtype=np.float64
+    )
+    labels = labels[np.argsort(scores)]
+    miss = np.cumsum(labels == 1) / np.sum(labels == 1)
+    false_alarm = 1.0 - np.cumsum(labels == 0) / np.sum(labels == 0)
+    difference = miss - false_alarm
+    first = int(np.flatnonzero(difference >= 0)[0])
+    last = int(np.flatnonzero(difference < 0)[-1])
+    share = (miss[first] - false_alarm[first]) / (
+        false_alarm[last]
+        - false_alarm[first]
+        - (miss[last] - miss[first])
+    )
+    return float(miss[first] + share * (miss[last] - miss[first]))
+
+
+def test_equal_error_rate_matches_the_nist_definition() -> None:
+    from dossier_training.voice.verification import equal_error_rate
+
+    # The reviewer's counter-example: sorting the DET points by (Pfa, Pmiss)
+    # used to interpolate between non-adjacent points and return 0.5.
+    assert equal_error_rate(
+        np.array([0.18, 0.77, 0.49, 0.13, 0.41, 0.52]), np.array([0.28])
+    ) == pytest.approx(1.0 / 3.0, abs=1e-12)
+    assert equal_error_rate(
+        np.array([0.9, 0.8]), np.array([0.1, 0.2])
+    ) == pytest.approx(0.0)
+    assert equal_error_rate(
+        np.array([0.5, 0.5]), np.array([0.5, 0.5])
+    ) == pytest.approx(0.5)
+
+    rng = np.random.default_rng(7)
+    for _ in range(100):
+        target = rng.normal(size=int(rng.integers(2, 15)))
+        non_target = rng.normal(size=int(rng.integers(2, 15)))
+        assert equal_error_rate(target, non_target) == pytest.approx(
+            _nist_eer(target, non_target), abs=1e-12
+        )
 
 
 def test_verification_metrics_separate_targets_from_non_targets() -> None:
@@ -603,6 +682,19 @@ def test_voice_worker_params_and_registration() -> None:
         train_worker._voice_train_params({"filename": "voice.pt"})
     with pytest.raises(train_worker.WorkerError, match="precision_floor"):
         train_worker._voice_train_params({"precision_floor": 2.0})
+    # A string "false" must not become True through bool().
+    assert (
+        train_worker._voice_train_params({"speed_perturb": "false"})["speed_perturb"]
+        is False
+    )
+    assert (
+        train_worker._voice_train_params({"speed_perturb": "true"})["speed_perturb"]
+        is True
+    )
+    assert train_worker._voice_train_params({"spec_augment": True})["spec_augment"] is True
+    assert train_worker._voice_train_params({})["spec_augment"] is False
+    with pytest.raises(train_worker.WorkerError, match="speed_perturb"):
+        train_worker._voice_train_params({"speed_perturb": 1})
     assert train_worker.WorkerSettings.functions == [
         train_worker.eval_run,
         train_worker.train_asd,

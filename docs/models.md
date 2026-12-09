@@ -203,8 +203,10 @@ numbered by ascending median `cx`.
 
 **Voice fine-tune.** `val.csv` (the held-out episodes) is evaluated after every
 saved vendor epoch with EER, minDCF and Cllr. The checkpoint with the lowest
-`min_dcf` wins; ties go to the earliest epoch. The chosen epoch and every
-epoch's metrics are written to the run's `metrics.json` under `selection`.
+`min_dcf` wins; ties go to the earliest epoch. The pretrained epoch 0 is not a
+candidate, and duplicate checkpoint directories for one epoch are an error. The
+chosen epoch and every epoch's metrics are written to the run's `metrics.json`
+under `selection`.
 With no validation episodes/utterances the run fails before training with a
 message naming `val.csv`; it never silently keeps the last epoch. The primary
 metric is minDCF, not F1: F1 depends on a threshold, minDCF measures the
@@ -218,9 +220,10 @@ reported metric is measured on validation. `calibration.json` always carries
 are an error. The standalone `calibrate` CLI without `--report-clusters`
 reports out-of-fold (leave-one-episode-out) scores and says so
 (`{"selection": "loo", "report": "oof"}`). The JSON also reports EER, minDCF
-and Cllr over target/non-target trials, with bootstrap 95% intervals when each
-class has at least 10 trials, plus an F1 interval. The existing
-precision-floor policy still leads the F1 threshold sweep.
+and Cllr over target/non-target trials of the report split scored against the
+selection centroids, with bootstrap 95% intervals when each class has at least
+10 trials, plus an F1 interval. The existing precision-floor policy still leads
+the F1 threshold sweep.
 
 **Voice config.** `lm` and `speed_pertub` now always carry the same value
 (both off by default): the vendor reader only speed-perturbs when both are

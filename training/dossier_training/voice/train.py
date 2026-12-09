@@ -36,7 +36,7 @@ from .config import (
     build_vendor_config,
     write_vendor_config,
 )
-from .dataset import DatasetResult, UtteranceRow, prepare_dataset
+from .dataset import DatasetResult, UtteranceRow, extract_rows, prepare_dataset
 from .verification import (
     cross_split_metrics,
 )
@@ -99,6 +99,9 @@ def run_training(config: VoiceTrainConfig) -> VoiceTrainResult:
     _torch()
     dataset = _prepare(config)
     require_validation(dataset)
+    # Cut the audio only after validation exists: a no-val run must not spend
+    # ffmpeg time on a dataset it is about to reject.
+    extract_rows(dataset.root, dataset.rows)
     run_dir = dataset.root.parent
 
     num_speakers = len(dataset.speakers)
@@ -192,16 +195,20 @@ def require_validation(dataset: DatasetResult) -> None:
 def evaluate_epochs(
     models_dir: Path | str, dataset: DatasetResult, config: VoiceTrainConfig
 ) -> list[EpochMetrics]:
-    """Score every saved vendor epoch on the validation split."""
+    """Score every trained vendor epoch on the validation split.
 
-    root = Path(models_dir)
+    Epoch 0 (the pretrained initialisation) is not a trained epoch and is
+    excluded; duplicate checkpoint directories for one epoch are an error.
+    """
+
+    checkpoints = _epoch_checkpoints(models_dir)
+    if not checkpoints:
+        raise VoiceTrainError(f"no usable CKPT-EPOCH-* checkpoint below {models_dir}")
     val_episodes = set(dataset.val_episodes)
     val_rows = tuple(row for row in dataset.rows if row.episode in val_episodes)
     records: list[EpochMetrics] = []
-    for path in sorted(root.glob("CKPT-EPOCH-*"), key=lambda item: _epoch_of(item.name)):
+    for epoch, path in sorted(checkpoints.items()):
         parameter = path / "embedding_model.ckpt"
-        if not parameter.is_file():
-            continue
         model = load_embedding_model(
             parameter,
             fbank_dim=config.fbank_dim,
@@ -214,16 +221,31 @@ def evaluate_epochs(
         val_samples = _embed_rows_with_model(
             model, dataset, config, val_rows, split="val"
         )
-        records.append(
-            epoch_record(
-                _epoch_of(path.name),
-                train_samples,
-                val_samples,
-            )
-        )
-    if not records:
-        raise VoiceTrainError(f"no usable CKPT-EPOCH-* checkpoint below {root}")
+        records.append(epoch_record(epoch, train_samples, val_samples))
     return records
+
+
+def _epoch_checkpoints(models_dir: Path | str) -> dict[int, Path]:
+    """Usable trained checkpoints by epoch, excluding the epoch-0 init.
+
+    Duplicate directories for one epoch are an error: epoch selection and the
+    best-checkpoint lookup must agree on exactly one artifact.
+    """
+
+    root = Path(models_dir)
+    found: dict[int, Path] = {}
+    for path in sorted(root.glob("CKPT-EPOCH-*")):
+        epoch = _epoch_of(path.name)
+        if epoch <= 0:
+            continue
+        if not (path / "embedding_model.ckpt").is_file():
+            continue
+        if epoch in found:
+            raise VoiceTrainError(
+                f"duplicate checkpoints for epoch {epoch}: {found[epoch]} and {path}"
+            )
+        found[epoch] = path
+    return found
 
 
 def epoch_record(
@@ -253,37 +275,43 @@ def select_epoch(
     """The record with the lowest ``metric``; ties go to the earliest epoch.
 
     A missing metric value (not enough target/non-target trials) counts as
-    ``+inf`` so an epoch that can be measured always wins.
+    ``+inf`` so an epoch that can be measured always wins. If **every** epoch is
+    missing the metric, selection fails instead of silently keeping the
+    earliest epoch.
     """
 
     if not records:
         raise VoiceTrainError("no checkpoint epochs to select from")
     if metric not in {"min_dcf", "eer", "cllr"}:
         raise VoiceTrainError(f"unsupported selection metric {metric!r}")
-    return min(
+    chosen = min(
         records,
         key=lambda record: (
             math.inf if getattr(record, metric) is None else float(getattr(record, metric)),
             record.epoch,
         ),
     )
+    if getattr(chosen, metric) is None:
+        raise VoiceTrainError(
+            f"no epoch has a computable {metric}: validation produced no target "
+            "or no non-target trials. Add at least two confirmed people across "
+            "the training and validation episodes."
+        )
+    return chosen
 
 
 def checkpoint_for_epoch(models_dir: Path | str, epoch: int) -> Path:
-    """The ``CKPT-EPOCH-*`` directory for one epoch number."""
+    """The exact ``CKPT-EPOCH-*`` directory ``evaluate_epochs`` scored."""
 
-    root = Path(models_dir)
-    matches = sorted(
-        path
-        for path in root.glob("CKPT-EPOCH-*")
-        if _epoch_of(path.name) == epoch and (path / "embedding_model.ckpt").is_file()
-    )
-    if not matches:
-        raise VoiceTrainError(f"no checkpoint for epoch {epoch} below {root}")
-    return matches[-1]
+    checkpoints = _epoch_checkpoints(models_dir)
+    if epoch not in checkpoints:
+        raise VoiceTrainError(f"no trained checkpoint for epoch {epoch} below {models_dir}")
+    return checkpoints[epoch]
 
 
 def _prepare(config: VoiceTrainConfig) -> DatasetResult:
+    """Plan the run and write manifests, but do not cut audio yet."""
+
     name = config.run_name.strip() or time.strftime("%Y%m%d-%H%M%S")
     run_dir = config.runs_dir.resolve() / "voice" / name
     return prepare_dataset(
@@ -292,7 +320,7 @@ def _prepare(config: VoiceTrainConfig) -> DatasetResult:
         holdout_episodes=config.holdout_episodes,
         holdout_fraction=config.holdout_fraction,
         limit=config.limit_utterances,
-        cut=True,
+        cut=False,
     )
 
 
