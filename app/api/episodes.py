@@ -62,7 +62,7 @@ async def list_episodes(
     "/api/shows/{show_id}/episodes",
     response_model=EpisodeDetailOut,
     status_code=201,
-    responses=errors(404, 422),
+    responses=errors(404, 409, 422),
 )
 async def create_episode(
     show_id: UUID,
@@ -85,7 +85,7 @@ async def create_episode(
     "/api/shows/{show_id}/episodes/upload",
     response_model=EpisodeDetailOut,
     status_code=201,
-    responses=errors(404, 422),
+    responses=errors(404, 409, 422),
 )
 async def upload_episode(
     show_id: UUID,
@@ -146,7 +146,7 @@ async def ingest_episode(
     "/api/episodes/{episode_id}/analyze",
     response_model=JobOut,
     status_code=202,
-    responses=errors(404, 422, 503),
+    responses=errors(404, 409, 422, 503),
 )
 async def analyze_episode(
     episode_id: UUID,

@@ -42,7 +42,7 @@ _MEDIA_SUFFIXES = frozenset(
 )
 
 
-@router.get("/api/storage/roots")
+@router.get("/api/storage/roots", responses=errors(422))
 async def storage_roots() -> list[dict[str, object]]:
     """The read-only media roots the UI may offer in the add-episode dialog."""
 

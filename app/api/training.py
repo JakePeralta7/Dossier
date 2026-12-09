@@ -31,7 +31,7 @@ router = APIRouter(tags=["training"])
     "/api/training/runs",
     response_model=TrainingRunOut,
     status_code=status.HTTP_202_ACCEPTED,
-    responses=errors(404, 422),
+    responses=errors(404, 409, 422),
 )
 async def create_training_run(
     payload: TrainingRunCreate,

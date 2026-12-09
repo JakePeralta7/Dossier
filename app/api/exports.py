@@ -61,7 +61,7 @@ async def export_episode(
     "/api/shows/{show_id}/export/pensieve",
     response_model=JobOut,
     status_code=status.HTTP_202_ACCEPTED,
-    responses=errors(404, 422),
+    responses=errors(404, 409, 422),
 )
 async def export_show_pensieve(
     show_id: UUID,
