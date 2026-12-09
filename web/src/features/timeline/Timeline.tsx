@@ -85,9 +85,10 @@ export function Timeline({
                         key={turn.id}
                         type="button"
                         title={`${lane.cluster} · ${formatTime(turn.start_s)}–${formatTime(turn.end_s)}`}
+                        aria-label={`${lane.cluster} from ${formatTime(turn.start_s)} to ${formatTime(turn.end_s)}`}
                         onClick={() => onSeek((turn.start_s + turn.end_s) / 2)}
                         className={cn(
-                          'absolute top-0 h-6 rounded-sm border text-[10px] text-fg transition-opacity hover:opacity-80',
+                          'focus-ring absolute top-0 h-6 min-w-6 rounded-sm border text-[10px] text-fg transition-opacity hover:opacity-80',
                           TURN_TONES[index % TURN_TONES.length],
                         )}
                         style={blockStyle(turn.start_s, turn.end_s, safeDuration)}
@@ -115,9 +116,10 @@ export function Timeline({
                         key={track.id}
                         type="button"
                         title={`${lane.cluster} · ${formatTime(track.start_s)}–${formatTime(track.end_s)} · ${Math.round(track.quality * 100)}%`}
+                        aria-label={`${lane.cluster} face from ${formatTime(track.start_s)} to ${formatTime(track.end_s)}`}
                         onClick={() => onSeek((track.start_s + track.end_s) / 2)}
                         className={cn(
-                          'absolute top-0 h-6 rounded-sm border text-[10px] text-fg transition-opacity hover:opacity-80',
+                          'focus-ring absolute top-0 h-6 min-w-6 rounded-sm border text-[10px] text-fg transition-opacity hover:opacity-80',
                           TRACK_TONES[index % TRACK_TONES.length],
                         )}
                         style={blockStyle(track.start_s, track.end_s, safeDuration)}
@@ -130,7 +132,17 @@ export function Timeline({
               )}
             </div>
 
-            <div className="relative h-1.5 overflow-hidden rounded-full bg-bg-muted">
+            <div
+              role="progressbar"
+              aria-label="Playback position"
+              aria-valuemin={0}
+              aria-valuemax={Math.round(safeDuration)}
+              aria-valuenow={Math.round(
+                Math.max(0, Math.min(currentTime, safeDuration)),
+              )}
+              aria-valuetext={`${formatTime(currentTime)} of ${formatTime(safeDuration)}`}
+              className="relative h-1.5 overflow-hidden rounded-full bg-bg-muted"
+            >
               <div
                 className="h-full rounded-full bg-accent-500"
                 style={{ width: `${percent(currentTime, safeDuration)}%` }}
