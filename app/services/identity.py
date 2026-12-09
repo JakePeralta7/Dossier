@@ -1,0 +1,391 @@
+"""Advisory identity suggestions: who might be speaking, who might be on screen.
+
+Read-only by construction: the service never creates or changes a
+``person_match`` row, never sets ``confirmed`` and therefore never satisfies
+export clearance. A suggestion is a threshold verdict (``accepted``), not a
+human decision; accepting one in the UI still goes through
+:class:`app.services.matches.MatchService`.
+
+Scores are cosine *similarities* between one diarization cluster (or face
+track) and a per-person centroid, built exactly like the voice calibrator
+builds its centroids: unit-normalise every stored sample, average,
+re-normalise. The thresholds come from the shared resolver, so a suggestion
+uses the same gates as the Pensieve handoff. ``match_floor``/``match_margin``
+are similarities: a cosine distance is never compared to them.
+
+Only ids, names, scores, margins and booleans leave this module; biometric
+vectors never appear in a result or a log line.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal, cast
+from uuid import UUID
+
+import numpy as np
+
+from app.checks import expected_embedding_dimension
+from app.config import settings
+from app.models.episode import Episode
+from app.models.face_track import FaceTrack
+from app.models.speaker_turn import SpeakerTurn
+from app.repositories.episode import SourceRepository
+from app.repositories.person import FaceprintRepository, VoiceprintRepository
+from app.repositories.track import FaceTrackRepository, SpeakerTurnRepository
+from app.repositories.unit_of_work import UnitOfWork
+from app.services.base import BaseService
+from app.services.paths import workspace_root
+from app.services.thresholds import resolve_match_thresholds
+from app.services.voiceprints import load_voiceprint_entries
+
+Evidence = Literal["voice", "face"]
+
+# Skip reasons are stable strings: the API returns them and the UI shows them.
+SKIP_NO_TURNS = "no current turns"
+SKIP_NO_VOICEPRINTS = "missing voiceprints.json"
+SKIP_NO_ENTRIES = "no voiceprint entries"
+SKIP_NO_SHOW_VOICEPRINTS = "no show voiceprints"
+SKIP_FACE_NOT_CONFIGURED = "face identity not configured"
+SKIP_NO_FACEPRINTS = "no faceprints"
+SKIP_TRACK_WITHOUT_EMBEDDING = "track without embedding"
+
+
+@dataclass(frozen=True, slots=True)
+class IdentityCandidate:
+    """One ranked person for a cluster or track.
+
+    ``margin`` is the top-1/top-2 gap (``1.0`` when only one person is
+    enrolled) and ``accepted`` is the top-1 verdict: both gates were met.
+    """
+
+    person_id: UUID
+    person_name: str
+    score: float
+    margin: float
+    accepted: bool
+    evidence: Evidence
+
+
+@dataclass(frozen=True, slots=True)
+class FaceSuggestion:
+    """One face track on screen during a cluster, with its ranked people."""
+
+    face_track_id: UUID
+    cluster: str
+    start_s: float
+    end_s: float
+    quality: float
+    candidates: list[IdentityCandidate]
+
+
+@dataclass(frozen=True, slots=True)
+class ClusterSuggestion:
+    """The voice and face suggestions for one diarization cluster."""
+
+    cluster: str
+    voice_quality: float
+    voice_candidates: list[IdentityCandidate]
+    face_suggestions: list[FaceSuggestion]
+
+
+@dataclass(frozen=True, slots=True)
+class IdentitySuggestions:
+    """The whole advisory result for one episode."""
+
+    episode_id: UUID
+    match_floor: float
+    match_margin: float
+    threshold_source: str
+    clusters: list[ClusterSuggestion]
+    skipped: list[str]
+
+
+class IdentityService(BaseService):
+    """Suggest known show members for each voice cluster and face track."""
+
+    def __init__(self, uow: UnitOfWork, *, datasets_dir: Path | None = None) -> None:
+        super().__init__(uow)
+        self._datasets_dir = Path(
+            settings.datasets_dir if datasets_dir is None else datasets_dir
+        )
+
+    async def suggest(self, episode_id: UUID) -> IdentitySuggestions:
+        """Rank show people for the episode's clusters and face tracks.
+
+        An unknown episode is a 404; a missing artifact or an empty roster is
+        not an error, it is a reason in ``skipped``.
+        """
+
+        episode: Episode = await self._uow.repository(Episode).require(episode_id)
+        turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(
+            episode_id
+        )
+        floor, margin, threshold_source = await resolve_match_thresholds(
+            self._uow, None
+        )
+        skipped: list[str] = []
+
+        clusters_present = {turn.cluster for turn in turns}
+        if not clusters_present:
+            skipped.append(SKIP_NO_TURNS)
+
+        sources = await self._uow.repo(SourceRepository).list_for_episode(
+            episode_id
+        )
+        root = workspace_root(self._datasets_dir, episode, sources)
+        entries = None if root is None else await load_voiceprint_entries(root)
+        if entries is None:
+            skipped.append(SKIP_NO_VOICEPRINTS)
+            entries = []
+        elif not entries:
+            skipped.append(SKIP_NO_ENTRIES)
+
+        voice_model = settings.voice_backend
+        voice_centroids = _centroids(
+            await self._uow.repo(VoiceprintRepository).list_for_show(
+                episode.show_id, voice_model
+            )
+        )
+        if not voice_centroids:
+            skipped.append(SKIP_NO_SHOW_VOICEPRINTS)
+
+        face_prints: list[tuple[UUID, str, list[float]]] = []
+        tracks: list[FaceTrack] = []
+        face_model = settings.face_embed_backend
+        if face_model is None:
+            skipped.append(SKIP_FACE_NOT_CONFIGURED)
+        else:
+            face_prints = await self._uow.repo(FaceprintRepository).list_for_show(
+                episode.show_id, face_model
+            )
+            if not face_prints:
+                skipped.append(SKIP_NO_FACEPRINTS)
+            tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(
+                episode_id
+            )
+        face_centroids = _centroids(face_prints)
+
+        by_cluster: dict[str, dict[str, Any]] = {}
+        for entry in entries:
+            cluster = entry.get("cluster")
+            if isinstance(cluster, str) and cluster and cluster not in by_cluster:
+                by_cluster[cluster] = entry
+
+        suggestions: list[ClusterSuggestion] = []
+        for cluster in sorted(by_cluster):
+            entry = by_cluster[cluster]
+            if cluster not in clusters_present:
+                # A merge or split changed the turns after embed_voices ran.
+                skipped.append(f"stale cluster {cluster!r}: no speaker turns")
+                continue
+            entry_model = entry.get("model")
+            if entry_model != voice_model:
+                skipped.append(
+                    f"cluster {cluster!r}: voiceprint model {entry_model!r} "
+                    f"is not the configured {voice_model!r}"
+                )
+                continue
+            dimension = entry.get("dim")
+            expected = expected_embedding_dimension("voice")
+            if not isinstance(dimension, int) or dimension != expected:
+                skipped.append(
+                    f"cluster {cluster!r}: voiceprint dimension {dimension!r} "
+                    f"is not {expected}"
+                )
+                continue
+            query = _unit(entry.get("vector"), expected)
+            if query is None:
+                skipped.append(
+                    f"cluster {cluster!r}: voiceprint has no usable vector"
+                )
+                continue
+            suggestions.append(
+                ClusterSuggestion(
+                    cluster=cluster,
+                    voice_quality=_quality(entry.get("quality")),
+                    voice_candidates=_rank(
+                        query, voice_centroids, floor, margin, "voice"
+                    ),
+                    face_suggestions=_face_suggestions(
+                        turns=[
+                            turn for turn in turns if turn.cluster == cluster
+                        ],
+                        tracks=tracks,
+                        centroids=face_centroids,
+                        floor=floor,
+                        margin=margin,
+                        skipped=skipped,
+                    ),
+                )
+            )
+
+        return IdentitySuggestions(
+            episode_id=episode.id,
+            match_floor=floor,
+            match_margin=margin,
+            threshold_source=threshold_source,
+            clusters=suggestions,
+            skipped=list(dict.fromkeys(skipped)),
+        )
+
+
+def _face_suggestions(
+    *,
+    turns: Sequence[SpeakerTurn],
+    tracks: Sequence[FaceTrack],
+    centroids: dict[UUID, tuple[str, np.ndarray]],
+    floor: float,
+    margin: float,
+    skipped: list[str],
+) -> list[FaceSuggestion]:
+    """Face candidates for the tracks that overlap one cluster's turns.
+
+    A track can be on screen across several clusters; each cluster gets its
+    own advisory entry. Without enrolled faceprints there is nothing to rank,
+    so no suggestion is produced at all.
+    """
+
+    if not centroids:
+        return []
+    suggestions: list[FaceSuggestion] = []
+    seen: set[UUID] = set()
+    for track in tracks:
+        if track.id in seen:
+            continue
+        if not any(_overlaps(track, turn) for turn in turns):
+            continue
+        seen.add(track.id)
+        query = (
+            None
+            if track.embedding is None
+            else _unit(track.embedding, expected_embedding_dimension("face"))
+        )
+        if query is None:
+            skipped.append(SKIP_TRACK_WITHOUT_EMBEDDING)
+            continue
+        suggestions.append(
+            FaceSuggestion(
+                face_track_id=track.id,
+                cluster=track.cluster,
+                start_s=float(track.start_s),
+                end_s=float(track.end_s),
+                quality=float(track.quality),
+                candidates=_rank(query, centroids, floor, margin, "face"),
+            )
+        )
+    suggestions.sort(
+        key=lambda suggestion: (suggestion.start_s, str(suggestion.face_track_id))
+    )
+    return suggestions
+
+
+def _overlaps(track: FaceTrack, turn: SpeakerTurn) -> bool:
+    return track.start_s <= float(cast(Any, turn.end_s)) and float(
+        cast(Any, turn.start_s)
+    ) <= track.end_s
+
+
+def _centroids(
+    rows: Sequence[tuple[UUID, str, list[float]]],
+) -> dict[UUID, tuple[str, np.ndarray]]:
+    """Per-person mean of unit vectors, re-normalised.
+
+    This is the calibrator's centroid definition, so a suggestion score means
+    the same thing as a calibrated trial score. Rows whose embedding is
+    unusable (wrong shape, non-finite or zero) are ignored.
+    """
+
+    samples: dict[UUID, list[np.ndarray]] = {}
+    names: dict[UUID, str] = {}
+    for person_id, person_name, embedding in rows:
+        vector = _unit(embedding)
+        if vector is None:
+            continue
+        samples.setdefault(person_id, []).append(vector)
+        names[person_id] = person_name
+    centroids: dict[UUID, tuple[str, np.ndarray]] = {}
+    for person_id, vectors in samples.items():
+        centroid = _unit(np.mean(vectors, axis=0))
+        if centroid is not None:
+            centroids[person_id] = (names[person_id], centroid)
+    return centroids
+
+
+def _rank(
+    query: np.ndarray,
+    centroids: dict[UUID, tuple[str, np.ndarray]],
+    floor: float,
+    margin: float,
+    evidence: Evidence,
+) -> list[IdentityCandidate]:
+    """Score every person by cosine similarity and gate the best one.
+
+    Ordering is deterministic: score descending, then person name, then id.
+    The margin is the top-1/top-2 gap over *distinct persons*; with fewer than
+    two people it is satisfied by definition (``1.0``) and the floor alone
+    decides. Only the top-1 candidate can be ``accepted``: a lower candidate
+    passing the floor would still be contradicted by the better one.
+    """
+
+    if not centroids:
+        return []
+    scored = sorted(
+        (
+            (float(np.dot(query, centroid)), person_name, person_id)
+            for person_id, (person_name, centroid) in centroids.items()
+        ),
+        key=lambda item: (-item[0], item[1], str(item[2])),
+    )
+    best = scored[0][0]
+    second = scored[1][0] if len(scored) > 1 else None
+    best_margin = 1.0 if second is None else best - second
+    return [
+        IdentityCandidate(
+            person_id=person_id,
+            person_name=person_name,
+            score=score,
+            margin=best_margin,
+            accepted=index == 0 and score >= floor and best_margin >= margin,
+            evidence=evidence,
+        )
+        for index, (score, person_name, person_id) in enumerate(scored)
+    ]
+
+
+def _unit(raw: Any, dimension: int | None = None) -> np.ndarray | None:
+    """A finite, non-zero vector at ``dimension``, L2-normalised."""
+
+    if not isinstance(raw, (list, tuple, np.ndarray)):
+        return None
+    try:
+        vector = np.asarray(raw, dtype=np.float64)
+    except (TypeError, ValueError):
+        return None
+    if vector.ndim != 1 or vector.size == 0:
+        return None
+    if dimension is not None and vector.size != dimension:
+        return None
+    if not np.all(np.isfinite(vector)):
+        return None
+    norm = float(np.linalg.norm(vector))
+    if norm == 0.0:
+        return None
+    return vector / norm
+
+
+def _quality(raw: Any) -> float:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return 0.0
+    return min(1.0, max(0.0, float(raw)))
+
+
+__all__ = [
+    "ClusterSuggestion",
+    "FaceSuggestion",
+    "IdentityCandidate",
+    "IdentityService",
+    "IdentitySuggestions",
+]

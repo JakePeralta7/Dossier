@@ -6,9 +6,10 @@ from uuid import UUID
 
 from fastapi import APIRouter
 
-from app.api.deps import MatchServiceDep
+from app.api.deps import IdentityServiceDep, MatchServiceDep
 from app.api.schemas.errors import errors
 from app.api.schemas.matches import (
+    IdentitySuggestionsOut,
     MatchMerge,
     MatchMergeOut,
     MatchOut,
@@ -48,6 +49,21 @@ async def merge_clusters(
         from_cluster=payload.from_cluster,
         into_cluster=payload.into_cluster,
         moved_turns=moved,
+    )
+
+
+@router.get(
+    "/api/episodes/{episode_id}/matches/suggestions",
+    response_model=IdentitySuggestionsOut,
+    responses=errors(404, 422),
+)
+async def suggest_matches(
+    episode_id: UUID, service: IdentityServiceDep
+) -> IdentitySuggestionsOut:
+    """Advisory voice/face candidates; never writes or clears a match."""
+
+    return IdentitySuggestionsOut.model_validate(
+        await service.suggest(episode_id)
     )
 
 

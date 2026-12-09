@@ -137,6 +137,33 @@ class VoiceprintRepository(BaseRepository[Voiceprint]):
         )
         return list((await self._session.scalars(stmt)).all())
 
+    async def list_for_show(
+        self, show_id: UUID, model: str
+    ) -> list[tuple[UUID, str, list[float]]]:
+        """Every voiceprint of one show's roster in one model space.
+
+        Rows are ``(person_id, person_name, embedding)`` joined to ``Person``
+        so a caller can aggregate per person without a second query. A show
+        roster is small: no pagination and no HNSW, exactly like calibration.
+        """
+
+        stmt = (
+            select(Voiceprint.person_id, Person.name, Voiceprint.embedding)
+            .join(Person, Person.id == Voiceprint.person_id)
+            .where(Person.show_id == show_id, Voiceprint.model == model)
+            .order_by(
+                Person.name,
+                Voiceprint.person_id,
+                Voiceprint.created_at,
+                Voiceprint.id,
+            )
+        )
+        rows = (await self._session.execute(stmt)).all()
+        return [
+            (person_id, person_name, embedding)
+            for person_id, person_name, embedding in rows
+        ]
+
     async def list_for_episode(
         self, person_id: UUID, episode_id: UUID
     ) -> list[Voiceprint]:
@@ -191,6 +218,32 @@ class FaceprintRepository(BaseRepository[Faceprint]):
             .order_by(*self._order_by())
         )
         return list((await self._session.scalars(stmt)).all())
+
+    async def list_for_show(
+        self, show_id: UUID, model: str
+    ) -> list[tuple[UUID, str, list[float]]]:
+        """Every faceprint of one show's roster in one model space.
+
+        ``(person_id, person_name, embedding)`` rows; the service aggregates
+        them per person, so there is no pagination or ANN index here.
+        """
+
+        stmt = (
+            select(Faceprint.person_id, Person.name, Faceprint.embedding)
+            .join(Person, Person.id == Faceprint.person_id)
+            .where(Person.show_id == show_id, Faceprint.model == model)
+            .order_by(
+                Person.name,
+                Faceprint.person_id,
+                Faceprint.created_at,
+                Faceprint.id,
+            )
+        )
+        rows = (await self._session.execute(stmt)).all()
+        return [
+            (person_id, person_name, embedding)
+            for person_id, person_name, embedding in rows
+        ]
 
 
 @register_repository(Seat)

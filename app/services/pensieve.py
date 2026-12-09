@@ -68,6 +68,7 @@ from app.services.exporting import (
     file_digest,
     publish_directory,
 )
+from app.services.thresholds import resolve_match_thresholds
 
 logger = logging.getLogger("dossier.pensieve")
 
@@ -341,39 +342,9 @@ class PensieveExportService(BaseService):
     async def _thresholds(
         self, voice_model_id: UUID | None
     ) -> tuple[float, float, str]:
-        """Measured thresholds from the voice model, else the app settings.
+        """Measured thresholds from the voice model, else the app settings."""
 
-        The M7 train worker stores ``metrics["thresholds"]`` as
-        ``{"match_floor": ..., "match_margin": ...}``. Both keys must be
-        numbers for the model to win; a partial object falls back as a whole so
-        the two gates always come from one calibration.
-        """
-
-        models = self._uow.repo(ModelRepository)
-        model: Model | None
-        if voice_model_id is not None:
-            model = await self._uow.repository(Model).require(voice_model_id)
-            if model.kind != "voice":
-                raise InvalidOperationError(
-                    f"model {voice_model_id} is {model.kind!r}, not a voice model"
-                )
-        else:
-            candidates = await models.list_by_kind("voice")
-            model = candidates[0] if candidates else None
-
-        measured = _measured_thresholds(model)
-        if model is not None and measured is not None:
-            floor, margin = measured
-            source = (
-                f'model {model.name!r} version {model.version!r} '
-                '(metrics["thresholds"])'
-            )
-            return floor, margin, source
-        return (
-            float(settings.match_floor),
-            float(settings.match_margin),
-            "settings (no calibrated voice model thresholds on record)",
-        )
+        return await resolve_match_thresholds(self._uow, voice_model_id)
 
     async def _copy_weights(
         self,
@@ -513,21 +484,6 @@ def _mic_rows(mics: Sequence[Mic]) -> list[tuple[str, str, float | None]]:
 
 def _iso(value: datetime) -> str:
     return value.isoformat()
-
-
-def _measured_thresholds(model: Model | None) -> tuple[float, float] | None:
-    if model is None:
-        return None
-    raw = model.metrics.get("thresholds")
-    if not isinstance(raw, dict):
-        return None
-    floor = raw.get("match_floor")
-    margin = raw.get("match_margin")
-    if isinstance(floor, bool) or isinstance(margin, bool):
-        return None
-    if not isinstance(floor, (int, float)) or not isinstance(margin, (int, float)):
-        return None
-    return float(floor), float(margin)
 
 
 def _model_file(raw: str) -> Path | None:

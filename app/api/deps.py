@@ -17,6 +17,7 @@ from app.db.session import SessionFactory
 from app.queue.client import JobQueue
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.episodes import EpisodeService
+from app.services.identity import IdentityService
 from app.services.jobs import JobService
 from app.services.matches import MatchService
 from app.services.media import MediaService
@@ -78,6 +79,10 @@ def get_match_service(uow: UoWDep) -> MatchService:
     return MatchService(uow)
 
 
+def get_identity_service(uow: UoWDep) -> IdentityService:
+    return IdentityService(uow)
+
+
 def get_training_run_service(uow: UoWDep) -> TrainingRunService:
     return TrainingRunService(uow)
 
@@ -107,6 +112,7 @@ JobServiceDep = Annotated[JobService, Depends(get_job_service)]
 JobQueueDep = Annotated[JobQueue, Depends(get_job_queue)]
 TrackServiceDep = Annotated[TrackService, Depends(get_track_service)]
 MatchServiceDep = Annotated[MatchService, Depends(get_match_service)]
+IdentityServiceDep = Annotated[IdentityService, Depends(get_identity_service)]
 TrainingRunServiceDep = Annotated[
     TrainingRunService, Depends(get_training_run_service)
 ]

@@ -360,6 +360,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/episodes/{episode_id}/matches/suggestions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Suggest Matches
+         * @description Advisory voice/face candidates; never writes or clears a match.
+         */
+        get: operations["suggest_matches_api_episodes__episode_id__matches_suggestions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/episodes/{episode_id}/matches/{cluster}/split": {
         parameters: {
             query?: never;
@@ -617,6 +637,17 @@ export interface components {
             /** Paths */
             paths?: string | null;
         };
+        /** ClusterSuggestionOut */
+        ClusterSuggestionOut: {
+            /** Cluster */
+            cluster: string;
+            /** Voice Quality */
+            voice_quality: number;
+            /** Voice Candidates */
+            voice_candidates: components["schemas"]["IdentityCandidateOut"][];
+            /** Face Suggestions */
+            face_suggestions: components["schemas"]["FaceSuggestionOut"][];
+        };
         /** EnrollRequest */
         EnrollRequest: {
             /**
@@ -751,6 +782,24 @@ export interface components {
                 [key: string]: string;
             } | null;
         };
+        /** FaceSuggestionOut */
+        FaceSuggestionOut: {
+            /**
+             * Face Track Id
+             * Format: uuid
+             */
+            face_track_id: string;
+            /** Cluster */
+            cluster: string;
+            /** Start S */
+            start_s: number;
+            /** End S */
+            end_s: number;
+            /** Quality */
+            quality: number;
+            /** Candidates */
+            candidates: components["schemas"]["IdentityCandidateOut"][];
+        };
         /** FaceTrackOut */
         FaceTrackOut: {
             /**
@@ -812,6 +861,48 @@ export interface components {
              * @constant
              */
             status: "ok";
+        };
+        /**
+         * IdentityCandidateOut
+         * @description One ranked person; ``accepted`` means the thresholds were met.
+         */
+        IdentityCandidateOut: {
+            /**
+             * Person Id
+             * Format: uuid
+             */
+            person_id: string;
+            /** Person Name */
+            person_name: string;
+            /** Score */
+            score: number;
+            /** Margin */
+            margin: number;
+            /** Accepted */
+            accepted: boolean;
+            /**
+             * Evidence
+             * @enum {string}
+             */
+            evidence: "voice" | "face";
+        };
+        /** IdentitySuggestionsOut */
+        IdentitySuggestionsOut: {
+            /**
+             * Episode Id
+             * Format: uuid
+             */
+            episode_id: string;
+            /** Match Floor */
+            match_floor: number;
+            /** Match Margin */
+            match_margin: number;
+            /** Threshold Source */
+            threshold_source: string;
+            /** Clusters */
+            clusters: components["schemas"]["ClusterSuggestionOut"][];
+            /** Skipped */
+            skipped: string[];
         };
         /**
          * JobCreate
@@ -2486,6 +2577,46 @@ export interface operations {
             };
             /** @description Conflicting state */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    suggest_matches_api_episodes__episode_id__matches_suggestions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IdentitySuggestionsOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

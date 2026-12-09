@@ -9,17 +9,14 @@ database failure.
 
 from __future__ import annotations
 
-import json
 import logging
 import math
 from collections import defaultdict
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 from typing import Any, cast
 from uuid import UUID
 
-import anyio
 import numpy as np
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
@@ -52,7 +49,8 @@ from app.repositories.track import (
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.labels import LabelExportResult, LabelService, Progress
-from app.services.paths import analysis_file, require_workspace
+from app.services.paths import require_workspace
+from app.services.voiceprints import load_voiceprint_entries
 
 logger = logging.getLogger("dossier.matches")
 
@@ -790,26 +788,12 @@ class MatchService(BaseService):
             episode_id
         )
         root = require_workspace(self._datasets_dir, episode, sources)
-        path = analysis_file(root, "voiceprints.json")
-        exists = await anyio.to_thread.run_sync(path.is_file)
-        if not exists:
+        entries = await load_voiceprint_entries(root)
+        if entries is None:
             raise InvalidOperationError(
                 "analysis/voiceprints.json is missing; run embed_voices first"
             )
-        text = await anyio.to_thread.run_sync(partial(_read_text, path))
-        try:
-            payload = json.loads(text)
-        except json.JSONDecodeError as exc:
-            raise InvalidOperationError(
-                "analysis/voiceprints.json is not valid JSON; run "
-                "embed_voices first"
-            ) from exc
-        if not isinstance(payload, list):
-            raise InvalidOperationError(
-                "analysis/voiceprints.json must contain a top-level list; "
-                "run embed_voices first"
-            )
-        return [entry for entry in payload if isinstance(entry, dict)]
+        return entries
 
 
 def _match_snapshot(match: PersonMatch | None) -> dict[str, Any] | None:
@@ -884,10 +868,6 @@ def _quality(raw: Any) -> float:
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         return 0.0
     return min(1.0, max(0.0, float(raw)))
-
-
-def _read_text(path: Path) -> str:
-    return path.read_text(encoding="utf-8")
 
 
 async def _noop_progress(_value: float, _message: str) -> None:

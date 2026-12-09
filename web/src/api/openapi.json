@@ -1524,6 +1524,60 @@
         }
       }
     },
+    "/api/episodes/{episode_id}/matches/suggestions": {
+      "get": {
+        "tags": [
+          "matches"
+        ],
+        "summary": "Suggest Matches",
+        "description": "Advisory voice/face candidates; never writes or clears a match.",
+        "operationId": "suggest_matches_api_episodes__episode_id__matches_suggestions_get",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentitySuggestionsOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/episodes/{episode_id}/matches/{cluster}/split": {
       "post": {
         "tags": [
@@ -2533,6 +2587,40 @@
         ],
         "title": "Body_upload_episode_api_shows__show_id__episodes_upload_post"
       },
+      "ClusterSuggestionOut": {
+        "properties": {
+          "cluster": {
+            "type": "string",
+            "title": "Cluster"
+          },
+          "voice_quality": {
+            "type": "number",
+            "title": "Voice Quality"
+          },
+          "voice_candidates": {
+            "items": {
+              "$ref": "#/components/schemas/IdentityCandidateOut"
+            },
+            "type": "array",
+            "title": "Voice Candidates"
+          },
+          "face_suggestions": {
+            "items": {
+              "$ref": "#/components/schemas/FaceSuggestionOut"
+            },
+            "type": "array",
+            "title": "Face Suggestions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "cluster",
+          "voice_quality",
+          "voice_candidates",
+          "face_suggestions"
+        ],
+        "title": "ClusterSuggestionOut"
+      },
       "EnrollRequest": {
         "properties": {
           "episode_id": {
@@ -2805,6 +2893,48 @@
         "title": "ErrorOut",
         "description": "One error shape for every failing API response.\n\n``code`` is a stable machine-readable identifier (the domain exception's\nclass name, ``ValidationError``, ``HTTPError`` or ``InternalError``),\n``detail`` a human message, and ``fields`` - validation failures only -\nmaps a request location such as ``title`` or ``items.0.name`` to the first\nmessage reported there."
       },
+      "FaceSuggestionOut": {
+        "properties": {
+          "face_track_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Face Track Id"
+          },
+          "cluster": {
+            "type": "string",
+            "title": "Cluster"
+          },
+          "start_s": {
+            "type": "number",
+            "title": "Start S"
+          },
+          "end_s": {
+            "type": "number",
+            "title": "End S"
+          },
+          "quality": {
+            "type": "number",
+            "title": "Quality"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/IdentityCandidateOut"
+            },
+            "type": "array",
+            "title": "Candidates"
+          }
+        },
+        "type": "object",
+        "required": [
+          "face_track_id",
+          "cluster",
+          "start_s",
+          "end_s",
+          "quality",
+          "candidates"
+        ],
+        "title": "FaceSuggestionOut"
+      },
       "FaceTrackOut": {
         "properties": {
           "id": {
@@ -2924,6 +3054,95 @@
         },
         "type": "object",
         "title": "HealthOut"
+      },
+      "IdentityCandidateOut": {
+        "properties": {
+          "person_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Person Id"
+          },
+          "person_name": {
+            "type": "string",
+            "title": "Person Name"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "margin": {
+            "type": "number",
+            "title": "Margin"
+          },
+          "accepted": {
+            "type": "boolean",
+            "title": "Accepted"
+          },
+          "evidence": {
+            "type": "string",
+            "enum": [
+              "voice",
+              "face"
+            ],
+            "title": "Evidence"
+          }
+        },
+        "type": "object",
+        "required": [
+          "person_id",
+          "person_name",
+          "score",
+          "margin",
+          "accepted",
+          "evidence"
+        ],
+        "title": "IdentityCandidateOut",
+        "description": "One ranked person; ``accepted`` means the thresholds were met."
+      },
+      "IdentitySuggestionsOut": {
+        "properties": {
+          "episode_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Episode Id"
+          },
+          "match_floor": {
+            "type": "number",
+            "title": "Match Floor"
+          },
+          "match_margin": {
+            "type": "number",
+            "title": "Match Margin"
+          },
+          "threshold_source": {
+            "type": "string",
+            "title": "Threshold Source"
+          },
+          "clusters": {
+            "items": {
+              "$ref": "#/components/schemas/ClusterSuggestionOut"
+            },
+            "type": "array",
+            "title": "Clusters"
+          },
+          "skipped": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Skipped"
+          }
+        },
+        "type": "object",
+        "required": [
+          "episode_id",
+          "match_floor",
+          "match_margin",
+          "threshold_source",
+          "clusters",
+          "skipped"
+        ],
+        "title": "IdentitySuggestionsOut"
       },
       "JobCreate": {
         "properties": {

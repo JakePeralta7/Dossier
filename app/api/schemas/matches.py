@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Literal
 from uuid import UUID
 
 from pydantic import Field
@@ -79,8 +80,48 @@ class EnrollRequest(APIModel):
     cluster: str = Field(min_length=1, max_length=200)
 
 
+class IdentityCandidateOut(APIModel):
+    """One ranked person; ``accepted`` means the thresholds were met."""
+
+    person_id: UUID
+    person_name: str
+    score: float
+    margin: float
+    accepted: bool
+    evidence: Literal["voice", "face"]
+
+
+class FaceSuggestionOut(APIModel):
+    face_track_id: UUID
+    cluster: str
+    start_s: float
+    end_s: float
+    quality: float
+    candidates: list[IdentityCandidateOut]
+
+
+class ClusterSuggestionOut(APIModel):
+    cluster: str
+    voice_quality: float
+    voice_candidates: list[IdentityCandidateOut]
+    face_suggestions: list[FaceSuggestionOut]
+
+
+class IdentitySuggestionsOut(APIModel):
+    episode_id: UUID
+    match_floor: float
+    match_margin: float
+    threshold_source: str
+    clusters: list[ClusterSuggestionOut]
+    skipped: list[str]
+
+
 __all__ = [
+    "ClusterSuggestionOut",
     "EnrollRequest",
+    "FaceSuggestionOut",
+    "IdentityCandidateOut",
+    "IdentitySuggestionsOut",
     "MatchMerge",
     "MatchMergeOut",
     "MatchOut",

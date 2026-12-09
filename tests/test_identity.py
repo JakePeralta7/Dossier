@@ -1,0 +1,794 @@
+"""Advisory identity suggestions: ranking, scoping, thresholds and the API.
+
+Every test runs in the savepoint-bound session from ``conftest``; ``settings``
+is patched per test so the backend names and gates are explicit.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import func, select
+
+from app.api.deps import get_identity_service, get_uow
+from app.config import settings
+from app.core.exceptions import ConflictError, InvalidOperationError
+from app.core.ids import new_uuid7
+from app.main import app
+from app.models.episode import Episode
+from app.models.face_track import FaceTrack
+from app.models.faceprint import Faceprint
+from app.models.model import Model
+from app.models.person import Person
+from app.models.person_match import PersonMatch
+from app.models.show import Show
+from app.models.speaker_turn import SpeakerTurn
+from app.models.voiceprint import Voiceprint
+from app.repositories.episode import SourceRepository
+from app.repositories.person import FaceprintRepository, VoiceprintRepository
+from app.repositories.track import FaceTrackRepository, SpeakerTurnRepository
+from app.repositories.unit_of_work import UnitOfWork
+from app.services.identity import IdentityService, IdentitySuggestions
+from app.services.matches import MatchService
+from app.services.pensieve import PensieveExportService
+from app.services.thresholds import resolve_match_thresholds
+
+MODEL = "test-voice"
+FACE_MODEL = "test-face"
+
+
+# --------------------------------------------------------------------------- fixtures
+
+
+@pytest.fixture(autouse=True)
+def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "voice_backend", MODEL)
+    monkeypatch.setattr(settings, "face_embed_backend", FACE_MODEL)
+    monkeypatch.setattr(settings, "match_floor", 0.65)
+    monkeypatch.setattr(settings, "match_margin", 0.06)
+
+
+# --------------------------------------------------------------------------- builders
+
+
+async def _show(uow: UnitOfWork) -> Show:
+    return await uow.repository(Show).add(Show(name=f"Show {new_uuid7().hex}"))
+
+
+async def _person(uow: UnitOfWork, show_id: UUID, name: str) -> Person:
+    return await uow.repository(Person).add(Person(show_id=show_id, name=name))
+
+
+async def _episode(
+    uow: UnitOfWork, tmp_path: Path, *, workspace: bool = True
+) -> tuple[Show, Episode, Path, Path]:
+    """A show, one episode and its workspace (``datasets`` and ``root``)."""
+
+    show = await _show(uow)
+    datasets = tmp_path / "datasets"
+    relative = f"shows/{new_uuid7().hex}/ep"
+    episode = await uow.repository(Episode).add(
+        Episode(
+            show_id=show.id,
+            title="Episode",
+            workspace=relative if workspace else "",
+        )
+    )
+    root = datasets / relative
+    if workspace:
+        (root / "analysis").mkdir(parents=True, exist_ok=True)
+    return show, episode, datasets, root
+
+
+async def _turn(
+    uow: UnitOfWork,
+    episode_id: UUID,
+    cluster: str,
+    *,
+    start_s: float = 0.0,
+    end_s: float = 2.0,
+    face_track_id: UUID | None = None,
+) -> SpeakerTurn:
+    return await uow.repo(SpeakerTurnRepository).add(
+        SpeakerTurn(
+            episode_id=episode_id,
+            cluster=cluster,
+            start_s=start_s,
+            end_s=end_s,
+            face_track_id=face_track_id,
+        )
+    )
+
+
+async def _source(uow: UnitOfWork, episode_id: UUID) -> UUID:
+    from app.models.source import Source
+
+    source = await uow.repo(SourceRepository).add(
+        Source(episode_id=episode_id, kind="angle", key="wide", path="angles/wide.mp4")
+    )
+    return source.id
+
+
+async def _track(
+    uow: UnitOfWork,
+    episode_id: UUID,
+    source_id: UUID,
+    *,
+    start_s: float = 0.5,
+    end_s: float = 1.5,
+    cluster: str = "wide:c1",
+    quality: float = 0.8,
+    embedding: list[float] | None = None,
+) -> FaceTrack:
+    return await uow.repo(FaceTrackRepository).add(
+        FaceTrack(
+            episode_id=episode_id,
+            source_id=source_id,
+            start_s=start_s,
+            end_s=end_s,
+            cx=0.4,
+            cy=0.3,
+            w=0.2,
+            h=0.2,
+            cluster=cluster,
+            quality=quality,
+            embedding=embedding,
+        )
+    )
+
+
+def _voice_vector(*values: float) -> list[float]:
+    return list(values) + [0.0] * (192 - len(values))
+
+
+def _face_vector(*values: float) -> list[float]:
+    return list(values) + [0.0] * (512 - len(values))
+
+
+def _entry(
+    cluster: str,
+    vector: list[float],
+    *,
+    model: str = MODEL,
+    dim: int = 192,
+    quality: float = 0.9,
+) -> dict[str, Any]:
+    return {
+        "cluster": cluster,
+        "model": model,
+        "dim": dim,
+        "quality": quality,
+        "vector": vector,
+    }
+
+
+def _write_voiceprints(root: Path, entries: list[dict[str, Any]]) -> None:
+    directory = root / "analysis"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "voiceprints.json").write_text(json.dumps(entries), encoding="utf-8")
+
+
+async def _voiceprint(
+    uow: UnitOfWork,
+    person_id: UUID,
+    vector: list[float],
+    *,
+    model: str = MODEL,
+) -> Voiceprint:
+    return await uow.repo(VoiceprintRepository).add(
+        Voiceprint(person_id=person_id, model=model, embedding=vector, quality=0.9)
+    )
+
+
+async def _faceprint(
+    uow: UnitOfWork,
+    person_id: UUID,
+    vector: list[float],
+    *,
+    model: str = FACE_MODEL,
+) -> Faceprint:
+    return await uow.repo(FaceprintRepository).add(
+        Faceprint(person_id=person_id, model=model, embedding=vector, quality=0.9)
+    )
+
+
+async def _suggest(
+    uow: UnitOfWork, episode_id: UUID, datasets: Path
+) -> IdentitySuggestions:
+    return await IdentityService(uow, datasets_dir=datasets).suggest(episode_id)
+
+
+def _cosine_vector(cosine: float) -> list[float]:
+    return _voice_vector(cosine, math.sqrt(1.0 - cosine * cosine))
+
+
+# --------------------------------------------------------------------------- voice
+
+
+async def test_voice_candidates_rank_show_prints_by_cosine(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    show, episode, datasets, root = await _episode(uow, tmp_path)
+    await _turn(uow, episode.id, "S0")
+    dana = await _person(uow, show.id, "Dana")
+    noa = await _person(uow, show.id, "Noa")
+    await _voiceprint(uow, dana.id, _voice_vector(1.0, 0.0))
+    await _voiceprint(uow, noa.id, _voice_vector(0.6, 0.8))
+    _write_voiceprints(root, [_entry("S0", _voice_vector(1.0, 0.0), quality=0.75)])
+
+    result = await _suggest(uow, episode.id, datasets)
+
+    assert result.match_floor == pytest.approx(0.65)
+    assert result.match_margin == pytest.approx(0.06)
+    assert result.threshold_source.startswith("settings")
+    assert result.skipped == ["no faceprints"]
+    assert [cluster.cluster for cluster in result.clusters] == ["S0"]
+    cluster = result.clusters[0]
+    assert cluster.voice_quality == pytest.approx(0.75)
+    assert [candidate.person_name for candidate in cluster.voice_candidates] == [
+        "Dana",
+        "Noa",
+    ]
+    best = cluster.voice_candidates[0]
+    assert best.person_id == dana.id
+    assert best.score == pytest.approx(1.0)
+    assert best.margin == pytest.approx(0.4)
+    assert best.accepted is True
+    assert best.evidence == "voice"
+    assert cluster.voice_candidates[1].accepted is False
+    assert cluster.face_suggestions == []
+
+
+async def test_voice_prints_are_scoped_to_the_show(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    show, episode, datasets, root = await _episode(uow, tmp_path)
+    other = await _show(uow)
+    await _turn(uow, episode.id, "S0")
+    ours = await _person(uow, show.id, "Ours")
+    stranger = await _person(uow, other.id, "Stranger")
+    await _voiceprint(uow, ours.id, _voice_vector(0.6, 0.8))
+    await _voiceprint(uow, stranger.id, _voice_vector(1.0, 0.0))
+    _write_voiceprints(root, [_entry("S0", _voice_vector(1.0, 0.0))])
+
+    result = await _suggest(uow, episode.id, datasets)
+
+    names = [c.person_name for c in result.clusters[0].voice_candidates]
+    assert names == ["Ours"]
+    assert stranger.id not in {
+        candidate.person_id for candidate in result.clusters[0].voice_candidates
+    }
+
+
+async def test_voice_prints_are_scoped_to_the_model(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    show, episode, datasets, root = await _episode(uow, tmp_path)
+    await _turn(uow, episode.id, "S0")
+    other = await _person(uow, show.id, "Other model")
+    ours = await _person(uow, show.id, "Ours")
+    await _voiceprint(uow, other.id, _voice_vector(1.0, 0.0), model="other-model")
+    await _voiceprint(uow, ours.id, _voice_vector(0.2, 1.0))
+    _write_voiceprints(root, [_entry("S0", _voice_vector(1.0, 0.0))])
+
+    result = await _suggest(uow, episode.id, datasets)
+
+    names = [c.person_name for c in result.clusters[0].voice_candidates]
+    assert names == ["Ours"]
+
+
+async def test_per_person_centroid_is_renormalised(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    show, episode, datasets, root = await _episode(uow, tmp_path)
+    await _turn(uow, episode.id, "S0")
+    dana = await _person(uow, show.id, "Dana")
+    noa = await _person(uow, show.id, "Noa")
+    # Dana's centroid is mean([1,0], [0.8,0.6]) re-normalised: ~[0.949,0.316].
+    await _voiceprint(uow, dana.id, _voice_vector(1.0, 0.0))
+    await _voiceprint(uow, dana.id, _voice_vector(0.8, 0.6))
+    await _voiceprint(uow, noa.id, _voice_vector(0.6, 0.8))
+    _write_voiceprints(root, [_entry("S0", _voice_vector(1.0, 0.0))])
+
+    result = await _suggest(uow, episode.id, datasets)
+
+    dana_candidate, noa_candidate = result.clusters[0].voice_candidates
+    expected = 0.9 / math.sqrt(0.9)
+    assert dana_candidate.person_name == "Dana"
+    assert dana_candidate.score == pytest.approx(expected)
+    # Not the raw mean (0.9) and not the best single print (1.0).
+    assert dana_candidate.score != pytest.approx(0.9)
+    assert dana_candidate.score != pytest.approx(1.0)
+    assert dana_candidate.margin == pytest.approx(expected - 0.6)
+    assert dana_candidate.margin != 0.0
+    assert noa_candidate.score == pytest.approx(0.6)
+
+
+async def test_similarity_is_compared_to_the_floor_not_distance(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    show, episode, datasets, root = await _episode(uow, tmp_path)
+    await _turn(uow, episode.id, "S0")
+    dana = await _person(uow, show.id, "Dana")
+    # Cosine similarity 0.66, i.e. cosine distance 0.34. The distance is below
+    # the floor while the similarity is above it: only the similarity counts.
+    await _voiceprint(uow, dana.id, _cosine_vector(0.66))
+    _write_voiceprints(root, [_entry("S0", _voice_vector(1.0, 0.0))])
+
+    result = await _suggest(uow, episode.id, datasets)
+
+    candidate = result.clusters[0].voice_candidates[0]
+    assert candidate.score == pytest.approx(0.66)
+    assert 1.0 - candidate.score == pytest.approx(0.34)
+    assert candidate.margin == pytest.approx(1.0)
+    assert candidate.accepted is True
+
+
+async def test_empty_enrollment_returns_empty_candidates_and_a_reason(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    _show_row, episode, datasets, root = await _episode(uow, tmp_path)
+    await _turn(uow, episode.id, "S0")
+    _write_voiceprints(root, [_entry("S0", _voice_vector(1.0, 0.0))])
+
+    result = await _suggest(uow, episode.id, datasets)
+
+    assert len(result.clusters) == 1
+    assert result.clusters[0].voice_candidates == []
+    assert "no show voiceprints" in result.skipped
+
+
+async def test_suggest_never_writes_or_clears_matches(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    show, episode, datasets, root = await _episode(uow, tmp_path)
+    await _turn(uow, episode.id, "S0")
+    dana = await _person(uow, show.id, "Dana")
+    await _voiceprint(uow, dana.id, _voice_vector(1.0, 0.0))
+    _write_voiceprints(root, [_entry("S0", _voice_vector(1.0, 0.0))])
+    before = await uow.session.scalar(select(func.count()).select_from(PersonMatch))
+
+    await _suggest(uow, episode.id, datasets)
+
+    after = await uow.session.scalar(select(func.count()).select_from(PersonMatch))
+    assert after == before
+    assert (await uow.repo(SpeakerTurnRepository).list_for_episode(episode.id))
+    with pytest.raises(ConflictError):
+        await MatchService(uow).require_cleared(episode.id)
+
+
+async def test_stale_cluster_is_skipped(uow: UnitOfWork, tmp_path: Path) -> None:
+    _show_row, episode, datasets, root = await _episode(uow, tmp_path)
+    await _turn(uow, episode.id, "S0")
+    _write_voiceprints(
+        root,
+        [
+            _entry("S0", _voice_vector(1.0, 0.0)),
+            _entry("S9", _voice_vector(1.0, 0.0)),
+        ],
+    )
+
+    result = await _suggest(uow, episode.id, datasets)
+
+    assert [cluster.cluster for cluster in result.clusters] == ["S0"]
+    assert any("stale cluster 'S9'" in reason for reason in result.skipped)
+
+
+async def test_entry_model_mismatch_is_skipped(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    _show_row, episode, datasets, root = await _episode(uow, tmp_path)
+    await _turn(uow, episode.id, "S0")
+    _write_voiceprints(root, [_entry("S0", _voice_vector(1.0, 0.0), model="other")])
+
+    result = await _suggest(uow, episode.id, datasets)
+
+    assert result.clusters == []
+    assert any("voiceprint model 'other'" in reason for reason in result.skipped)
+
+
+async def test_unusable_entry_vectors_are_skipped(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    _show_row, episode, datasets, root = await _episode(uow, tmp_path)
+    for cluster in ("S0", "S1", "S2"):
+        await _turn(uow, episode.id, cluster)
+    _write_voiceprints(
+        root,
+        [
+            _entry("S0", _voice_vector(1.0, 0.0), dim=128),
+            _entry("S1", _voice_vector()),
+            _entry("S2", [1.0] + [0.0] * 190),
+        ],
+    )
+
+    result = await _suggest(uow, episode.id, datasets)
+
+    assert result.clusters == []
+    reasons = "\n".join(result.skipped)
+    assert "dimension 128 is not 192" in reasons
+    assert reasons.count("no usable vector") == 2
+
+
+async def test_missing_voiceprints_file_is_a_skip(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    _show_row, episode, datasets, _root = await _episode(uow, tmp_path)
+
+    result = await _suggest(uow, episode.id, datasets)
+
+    assert result.clusters == []
+    assert "missing voiceprints.json" in result.skipped
+    assert "no current turns" in result.skipped
+
+
+async def test_episode_without_a_workspace_is_a_skip(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    _show_row, episode, datasets, _root = await _episode(
+        uow, tmp_path, workspace=False
+    )
+    await _turn(uow, episode.id, "S0")
+
+    result = await _suggest(uow, episode.id, datasets)
+
+    assert result.clusters == []
+    assert "missing voiceprints.json" in result.skipped
+
+
+async def test_suggestions_use_calibrated_thresholds(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    show, episode, datasets, root = await _episode(uow, tmp_path)
+    await _turn(uow, episode.id, "S0")
+    dana = await _person(uow, show.id, "Dana")
+    noa = await _person(uow, show.id, "Noa")
+    await _voiceprint(uow, dana.id, _voice_vector(1.0, 0.0))
+    await _voiceprint(uow, noa.id, _voice_vector(0.9, math.sqrt(0.19)))
+    _write_voiceprints(root, [_entry("S0", _voice_vector(1.0, 0.0))])
+    await uow.repository(Model).add(
+        Model(
+            kind="voice",
+            name="calibrated",
+            version="v3",
+            path="",
+            metrics={"thresholds": {"match_floor": 0.95, "match_margin": 0.5}},
+        )
+    )
+
+    result = await _suggest(uow, episode.id, datasets)
+
+    assert result.match_floor == pytest.approx(0.95)
+    assert result.match_margin == pytest.approx(0.5)
+    assert "calibrated" in result.threshold_source
+    best = result.clusters[0].voice_candidates[0]
+    assert best.score == pytest.approx(1.0)
+    assert best.margin == pytest.approx(0.1)
+    assert best.accepted is False
+
+
+# --------------------------------------------------------------------------- face
+
+
+async def _face_episode(
+    uow: UnitOfWork, tmp_path: Path
+) -> tuple[Show, Episode, Path, Path, UUID]:
+    show, episode, datasets, root = await _episode(uow, tmp_path)
+    await _turn(uow, episode.id, "S0", start_s=0.0, end_s=2.0)
+    source_id = await _source(uow, episode.id)
+    _write_voiceprints(root, [_entry("S0", _voice_vector(1.0, 0.0))])
+    return show, episode, datasets, root, source_id
+
+
+async def test_face_suggestions_rank_show_faceprints(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    show, episode, datasets, _root, source_id = await _face_episode(uow, tmp_path)
+    dana = await _person(uow, show.id, "Dana")
+    noa = await _person(uow, show.id, "Noa")
+    await _voiceprint(uow, dana.id, _voice_vector(1.0, 0.0))
+    await _faceprint(uow, dana.id, _face_vector(1.0, 0.0))
+    await _faceprint(uow, noa.id, _face_vector(0.5, math.sqrt(0.75)))
+    track = await _track(
+        uow,
+        episode.id,
+        source_id,
+        start_s=0.5,
+        end_s=1.5,
+        cluster="wide:c7",
+        quality=0.7,
+        embedding=_face_vector(1.0, 0.0),
+    )
+    # A track outside every turn is not on screen while this cluster speaks.
+    await _track(
+        uow,
+        episode.id,
+        source_id,
+        start_s=10.0,
+        end_s=11.0,
+        embedding=_face_vector(1.0, 0.0),
+    )
+
+    result = await _suggest(uow, episode.id, datasets)
+
+    suggestions = result.clusters[0].face_suggestions
+    assert len(suggestions) == 1
+    suggestion = suggestions[0]
+    assert suggestion.face_track_id == track.id
+    assert suggestion.cluster == "wide:c7"
+    assert suggestion.start_s == pytest.approx(0.5)
+    assert suggestion.end_s == pytest.approx(1.5)
+    assert suggestion.quality == pytest.approx(0.7)
+    assert [c.person_name for c in suggestion.candidates] == ["Dana", "Noa"]
+    assert suggestion.candidates[0].accepted is True
+    assert suggestion.candidates[0].evidence == "face"
+
+
+async def test_face_prints_are_scoped_to_the_show_and_model(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    show, episode, datasets, _root, source_id = await _face_episode(uow, tmp_path)
+    other = await _show(uow)
+    ours = await _person(uow, show.id, "Ours")
+    stranger = await _person(uow, other.id, "Stranger")
+    other_model = await _person(uow, show.id, "Other model")
+    await _voiceprint(uow, ours.id, _voice_vector(1.0, 0.0))
+    await _faceprint(uow, ours.id, _face_vector(0.6, 0.8))
+    await _faceprint(uow, stranger.id, _face_vector(1.0, 0.0))
+    await _faceprint(uow, other_model.id, _face_vector(1.0, 0.0), model="arcface")
+    await _track(uow, episode.id, source_id, embedding=_face_vector(1.0, 0.0))
+
+    result = await _suggest(uow, episode.id, datasets)
+
+    names = [
+        candidate.person_name
+        for suggestion in result.clusters[0].face_suggestions
+        for candidate in suggestion.candidates
+    ]
+    assert names == ["Ours"]
+
+
+async def test_face_identity_disabled_is_skipped(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _show_row, episode, datasets, _root, source_id = await _face_episode(
+        uow, tmp_path
+    )
+    monkeypatch.setattr(settings, "face_embed_backend", None)
+    await _track(uow, episode.id, source_id, embedding=_face_vector(1.0, 0.0))
+
+    result = await _suggest(uow, episode.id, datasets)
+
+    assert "face identity not configured" in result.skipped
+    assert result.clusters[0].face_suggestions == []
+
+
+async def test_track_without_embedding_is_skipped(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    show, episode, datasets, _root, source_id = await _face_episode(uow, tmp_path)
+    dana = await _person(uow, show.id, "Dana")
+    await _voiceprint(uow, dana.id, _voice_vector(1.0, 0.0))
+    await _faceprint(uow, dana.id, _face_vector(1.0, 0.0))
+    await _track(uow, episode.id, source_id, embedding=None)
+
+    result = await _suggest(uow, episode.id, datasets)
+
+    assert result.clusters[0].face_suggestions == []
+    assert "track without embedding" in result.skipped
+
+
+async def test_no_faceprints_is_a_skip(uow: UnitOfWork, tmp_path: Path) -> None:
+    _show_row, episode, datasets, _root, source_id = await _face_episode(
+        uow, tmp_path
+    )
+    await _track(uow, episode.id, source_id, embedding=_face_vector(1.0, 0.0))
+
+    result = await _suggest(uow, episode.id, datasets)
+
+    assert "no faceprints" in result.skipped
+    assert result.clusters[0].face_suggestions == []
+
+
+# --------------------------------------------------------------------------- ordering
+
+
+async def test_candidate_order_is_deterministic(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    show, episode, datasets, root = await _episode(uow, tmp_path)
+    await _turn(uow, episode.id, "S0")
+    zed = await _person(uow, show.id, "Zed")
+    amy = await _person(uow, show.id, "Amy")
+    await _voiceprint(uow, zed.id, _voice_vector(0.6, 0.8))
+    await _voiceprint(uow, amy.id, _voice_vector(0.6, 0.8))
+    _write_voiceprints(root, [_entry("S0", _voice_vector(1.0, 0.0))])
+    service = IdentityService(uow, datasets_dir=datasets)
+
+    first = await service.suggest(episode.id)
+    second = await service.suggest(episode.id)
+
+    assert first == second
+    assert [c.person_name for c in first.clusters[0].voice_candidates] == [
+        "Amy",
+        "Zed",
+    ]
+
+
+# --------------------------------------------------------------------------- thresholds
+
+
+async def test_threshold_resolver_prefers_model_metrics(
+    uow: UnitOfWork,
+) -> None:
+    fallback = await resolve_match_thresholds(uow, None)
+    assert fallback == (
+        0.65,
+        0.06,
+        "settings (no calibrated voice model thresholds on record)",
+    )
+    model = await uow.repository(Model).add(
+        Model(
+            kind="voice",
+            name="calibrated",
+            version="v2",
+            path="",
+            metrics={"thresholds": {"match_floor": 0.91, "match_margin": 0.07}},
+        )
+    )
+
+    measured = await resolve_match_thresholds(uow, None)
+    explicit = await resolve_match_thresholds(uow, model.id)
+
+    assert measured == explicit
+    assert measured[:2] == (pytest.approx(0.91), pytest.approx(0.07))
+    assert "calibrated" in measured[2] and "v2" in measured[2]
+
+
+async def test_threshold_resolver_falls_back_on_partial_metrics(
+    uow: UnitOfWork,
+) -> None:
+    await uow.repository(Model).add(
+        Model(
+            kind="voice",
+            name="partial",
+            version="v1",
+            path="",
+            metrics={"thresholds": {"match_floor": 0.9}},
+        )
+    )
+
+    floor, margin, source = await resolve_match_thresholds(uow, None)
+
+    assert (floor, margin) == (pytest.approx(0.65), pytest.approx(0.06))
+    assert source.startswith("settings")
+
+
+async def test_threshold_resolver_rejects_a_non_voice_model(
+    uow: UnitOfWork,
+) -> None:
+    asd = await uow.repository(Model).add(
+        Model(kind="asd", name="asd", version="v1", path="")
+    )
+
+    with pytest.raises(InvalidOperationError, match="not a voice model"):
+        await resolve_match_thresholds(uow, asd.id)
+
+
+async def test_pensieve_thresholds_delegate_to_the_shared_resolver(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    service = PensieveExportService(uow, exports_dir=tmp_path / "exports")
+    assert await service._thresholds(None) == await resolve_match_thresholds(
+        uow, None
+    )
+    await uow.repository(Model).add(
+        Model(
+            kind="voice",
+            name="calibrated",
+            version="v2",
+            path="",
+            metrics={"thresholds": {"match_floor": 0.88, "match_margin": 0.05}},
+        )
+    )
+    assert await service._thresholds(None) == await resolve_match_thresholds(
+        uow, None
+    )
+    assert (await service._thresholds(None))[:2] == (0.88, 0.05)
+
+
+# --------------------------------------------------------------------------- repositories
+
+
+async def test_print_repositories_list_show_rows(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    show, _episode_row, _datasets, _root = await _episode(uow, tmp_path)
+    other = await _show(uow)
+    dana = await _person(uow, show.id, "Dana")
+    noa = await _person(uow, show.id, "Noa")
+    stranger = await _person(uow, other.id, "Stranger")
+    await _voiceprint(uow, dana.id, _voice_vector(1.0, 0.0))
+    await _voiceprint(uow, dana.id, _voice_vector(0.8, 0.6))
+    await _voiceprint(uow, noa.id, _voice_vector(0.0, 1.0))
+    await _voiceprint(uow, stranger.id, _voice_vector(1.0, 0.0))
+    await _voiceprint(uow, noa.id, _voice_vector(1.0, 0.0), model="other")
+    await _faceprint(uow, dana.id, _face_vector(1.0, 0.0))
+    await _faceprint(uow, stranger.id, _face_vector(1.0, 0.0))
+
+    voice_rows = await uow.repo(VoiceprintRepository).list_for_show(
+        show.id, MODEL
+    )
+    face_rows = await uow.repo(FaceprintRepository).list_for_show(
+        show.id, FACE_MODEL
+    )
+
+    assert [name for _id, name, _embedding in voice_rows] == [
+        "Dana",
+        "Dana",
+        "Noa",
+    ]
+    assert {person_id for person_id, _name, _embedding in voice_rows} == {
+        dana.id,
+        noa.id,
+    }
+    assert [(person_id, name) for person_id, name, _e in face_rows] == [
+        (dana.id, "Dana")
+    ]
+
+
+# --------------------------------------------------------------------------- API
+
+
+@pytest.fixture
+async def client(uow: UnitOfWork) -> AsyncIterator[AsyncClient]:
+    async def override_uow() -> AsyncIterator[UnitOfWork]:
+        yield uow
+
+    app.dependency_overrides[get_uow] = override_uow
+    transport = ASGITransport(app=app)
+    try:
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            yield client
+    finally:
+        app.dependency_overrides.clear()
+
+
+async def test_suggestions_endpoint_returns_200_and_404(
+    client: AsyncClient, uow: UnitOfWork, tmp_path: Path
+) -> None:
+    show, episode, datasets, root = await _episode(uow, tmp_path)
+    await _turn(uow, episode.id, "S0")
+    dana = await _person(uow, show.id, "Dana")
+    await _voiceprint(uow, dana.id, _voice_vector(1.0, 0.0))
+    _write_voiceprints(root, [_entry("S0", _voice_vector(1.0, 0.0))])
+    app.dependency_overrides[get_identity_service] = lambda: IdentityService(
+        uow, datasets_dir=datasets
+    )
+
+    response = await client.get(
+        f"/api/episodes/{episode.id}/matches/suggestions"
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["episode_id"] == str(episode.id)
+    assert body["match_floor"] == pytest.approx(0.65)
+    assert body["threshold_source"].startswith("settings")
+    assert [cluster["cluster"] for cluster in body["clusters"]] == ["S0"]
+    assert body["clusters"][0]["voice_candidates"][0]["person_id"] == str(dana.id)
+    assert body["clusters"][0]["voice_candidates"][0]["accepted"] is True
+    assert "embedding" not in response.text and "vector" not in response.text
+
+    missing = await client.get(
+        f"/api/episodes/{new_uuid7()}/matches/suggestions"
+    )
+
+    assert missing.status_code == 404
