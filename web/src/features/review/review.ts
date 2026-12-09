@@ -107,6 +107,43 @@ export function clearedSubject(subject: Subject): boolean {
   );
 }
 
+/**
+ * The queue selection a load should land on.
+ *
+ * `after` is set by a write-triggered reload: rotate to the next uncleared
+ * subject after that cluster (wrapping), falling back to the written cluster
+ * when everything is cleared. Without `after`, keep the current selection when
+ * it still exists, else start at the first uncleared subject (or the first
+ * subject when all are cleared).
+ */
+export function nextSelectedCluster(
+  subjects: Subject[],
+  current: string | null,
+  after?: string,
+): string | null {
+  if (subjects.length === 0) return null;
+  if (after) {
+    const index = subjects.findIndex((subject) => subject.cluster === after);
+    const ordered =
+      index >= 0
+        ? [...subjects.slice(index + 1), ...subjects.slice(0, index + 1)]
+        : subjects;
+    const next = ordered.find(
+      (subject) => !clearedSubject(subject) && subject.cluster !== after,
+    );
+    return (
+      next?.cluster ??
+      (index >= 0 ? after : ordered[0]?.cluster) ??
+      null
+    );
+  }
+  if (current && subjects.some((subject) => subject.cluster === current)) {
+    return current;
+  }
+  const firstUncleared = subjects.find((subject) => !clearedSubject(subject));
+  return (firstUncleared ?? subjects[0])?.cluster ?? null;
+}
+
 /** Whether a pending draft differs from the subject's filed match. */
 export function isDraftDirty(subject: Subject, draft: ReviewDraft): boolean {
   return (
