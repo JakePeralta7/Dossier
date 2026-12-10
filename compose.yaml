@@ -119,6 +119,17 @@ x-app-env: &app-env
   DOSSIER_EDITOR_TOKEN_SECRET: "${DOSSIER_EDITOR_TOKEN_SECRET:-}"
   DOSSIER_EDITOR_TOKEN_TTL_S: "${DOSSIER_EDITOR_TOKEN_TTL_S:-43200}"
 
+  # Object storage (Phase 1: the resources root). The backend switch defaults
+  # to local; endpoint/bucket/region carry no credential material. The single
+  # shared key arrives only as the s3_* file secrets mounted below, never as
+  # an environment value.
+  DOSSIER_STORAGE_BACKEND_RESOURCES: "${DOSSIER_STORAGE_BACKEND_RESOURCES:-local}"
+  DOSSIER_S3_ENDPOINT_URL: "${DOSSIER_S3_ENDPOINT_URL:-}"
+  DOSSIER_S3_BUCKET: "${DOSSIER_S3_BUCKET:-}"
+  DOSSIER_S3_REGION: "${DOSSIER_S3_REGION:-us-east-1}"
+  DOSSIER_S3_ACCESS_KEY_FILE: /run/secrets/s3_access_key
+  DOSSIER_S3_SECRET_KEY_FILE: /run/secrets/s3_secret_key
+
   # FilmCraft CLI (the `edit` worker only). The binary is baked into the
   # FilmCraft image; its version is asserted at worker startup.
   DOSSIER_FILMCRAFT_CLI_PATH: "${DOSSIER_FILMCRAFT_CLI_PATH:-/usr/local/bin/filmcraft-cli}"
@@ -142,9 +153,21 @@ x-app-env: &app-env
 x-db-secrets: &db-secrets
   - postgres_password
 
+# App services that may use the object store: the database password plus the
+# single shared S3 key pair. `postgres` keeps *db-secrets only, and
+# `filmcraft-web` mounts no secret at all.
+x-app-secrets: &app-secrets
+  - postgres_password
+  - s3_access_key
+  - s3_secret_key
+
 secrets:
   postgres_password:
     file: ${POSTGRES_PASSWORD_FILE:-./secrets/postgres_password}
+  s3_access_key:
+    file: ${S3_ACCESS_KEY_FILE:-./secrets/s3_access_key}
+  s3_secret_key:
+    file: ${S3_SECRET_KEY_FILE:-./secrets/s3_secret_key}
 
 services:
   postgres:
@@ -218,7 +241,7 @@ services:
       target: runtime
     environment:
       <<: *app-env
-    secrets: *db-secrets
+    secrets: *app-secrets
     <<: *hardening
     logging: *logging
     mem_limit: 2g
@@ -255,7 +278,7 @@ services:
     environment:
       <<: *app-env
       DOSSIER_QUEUE_NAME: cpu
-    secrets: *db-secrets
+    secrets: *app-secrets
     <<: *hardening
     logging: *logging
     mem_limit: 6g
@@ -290,7 +313,7 @@ services:
       # One GPU, one job: a second concurrent job would only fail the device
       # lock. The lock stays as defense in depth for misconfiguration.
       DOSSIER_WORKER_MAX_JOBS: "1"
-    secrets: *db-secrets
+    secrets: *app-secrets
     <<: [*hardening, *gpu]
     logging: *logging
     # Inference jobs checkpoint slowly; see docs/infra.md.
@@ -323,7 +346,7 @@ services:
       <<: *app-env
       DOSSIER_QUEUE_NAME: edit
       DOSSIER_WORKER_MAX_JOBS: "1"
-    secrets: *db-secrets
+    secrets: *app-secrets
     <<: *hardening
     logging: *logging
     mem_limit: 8g
@@ -378,7 +401,7 @@ services:
       <<: *app-env
       DOSSIER_QUEUE_NAME: train
       DOSSIER_DATASETS_DIR: /data/datasets
-    secrets: *db-secrets
+    secrets: *app-secrets
     <<: [*hardening, *gpu]
     logging: *logging
     stop_grace_period: 5m

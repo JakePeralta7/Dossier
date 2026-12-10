@@ -75,8 +75,24 @@ The blob is content-addressed as
 relative path, the hash and the display filename. Uploads are staged under
 `resources_dir/.staging/<uuid>/` on the same volume, copied in bounded chunks
 while hashing (the per-file cap is enforced during the copy), validated, then
-promoted with `os.replace`. Identical bytes in the same show and kind reuse one
-blob and discard the staging copy.
+promoted. Identical bytes in the same show and kind reuse one blob and discard
+the staging copy.
+
+Promotion goes through the `app/storage/` object-store adapter behind
+`DOSSIER_STORAGE_BACKEND_RESOURCES` (default `local`):
+
+- `local` is byte-identical to the historical behavior: the staged file is
+  promoted onto the resources volume with `os.replace`.
+- `s3` PUTs (multipart above 64 MiB) to the same content-addressed key;
+  HEAD-ing the canonical filename, then listing the SHA prefix, replicates
+  the existing-file-wins reuse rule. Staging and validation stay on the local
+  volume because ffprobe/fontTools need a seekable file. Thumbnails are
+  published to the `.thumbs/<sha256>.jpg` key (decoded from a temporary local
+  download by the same bounded ffmpeg run), and file/thumbnail reads stream
+  through the API with the unchanged `ETag: "<sha256>"`, 304 and single-range
+  / JSON-416 contract - there are no presigned URLs. Rollback is flipping the
+  setting back to `local` (copying objects back first if the bucket holds
+  blobs the volume does not). See "Object store (Phase 1)" below.
 
 Accepted content is validated from the file itself, not from the browser's
 `Content-Type`:
@@ -111,7 +127,10 @@ report counts only, never a host path, and are safe to re-run:
   `.staging/` and prunes empty directories. Symlinks and paths escaping the
   root are never touched. A workspace that is missing or unlistable, a
   symlinked manifests directory or a manifest that cannot be read blocks
-  deletion for that run (a warning is reported) instead of guessing.
+  deletion for that run (a warning is reported) instead of guessing. With
+  `DOSSIER_STORAGE_BACKEND_RESOURCES=s3` the sweep **aborts all deletion**
+  and reports a warning (fail closed) until the listing-based GC phase;
+  local mode is unchanged.
 - `gc_exports` removes published export units (the media and its mandatory
   `.json` sidecar, both or neither) older than `DOSSIER_EXPORTS_RETENTION_DAYS`
   (default 30; `0` keeps every export) and stale temporary files (`.tmp-*`,
@@ -123,8 +142,13 @@ Both kinds are in the "rerun succeeded kinds" set: a repeated request runs the
 sweep again instead of returning the cached succeeded row.
 
 Compose mounts the `resources` named volume read-write on `api`, `worker` and
-`worker-gpu`. The future FilmCraft editor service mounts the same volume
-read-only; it never needs write access to the catalog.
+`worker-gpu`. The FilmCraft editor worker mounts the same volume read-only;
+it never needs write access to the catalog. In `s3` mode the volume still
+carries local staging (and `.staging` scratch for thumbnail decoding); blobs
+and previews live in the bucket. The editor session's resource binding names
+local paths, so bucket resources join editor sessions only when the later
+serving/materialization phase lands - the resources API itself is complete
+in both modes.
 
 ## SMB
 
@@ -196,8 +220,8 @@ until this spike verifies it against the configured endpoint: anything marked
 **UNVERIFIED** below must be feature-detected or fail closed in the
 `ObjectStore` adapter (Task 2).
 
-How to run it (boto3 is a spike-only dependency via `uv run --with`; it is not
-an app dependency yet):
+How to run it (boto3 is a base app dependency since Phase 1; the spike still
+runs standalone):
 
 ```bash
 export DOSSIER_S3_ENDPOINT_URL=https://truenas.elad.net:9000
@@ -268,6 +292,48 @@ only when required) are hypotheses for S3-compatible stores, not verified
 provider facts; re-running the spike against the configured endpoint (and
 flipping `DOSSIER_S3_ADDRESSING_STYLE` if needed) is a Task 2 prerequisite
 before any behavior above is relied on.
+
+### Object store (Phase 1): `app/storage/` + resources
+
+`app/storage/` is the adapter every later phase consumes:
+`LocalObjectStore` (today's filesystem semantics; atomic publish is a
+sibling temp + `os.replace` inside the adapter, conditional create is
+`O_EXCL`, listing never follows symlinks) and `S3ObjectStore` (boto3, a base
+dependency). The async protocol is `head`, `get_stream`/`get_range`,
+`put_stream` (SHA-256 computed while streaming; multipart with ≥8 MiB parts
+above a 64 MiB threshold, aborted from shielded cleanup when cancelled or
+failed, and HEAD-verified after Complete), `put_conditional`, paginated
+`list` (prefix + delimiter, exhausted page by page), `delete` and `copy`
+(HEAD-verified). Provider ETags are opaque and never compared to the
+SHA-256 values rows store.
+
+Capability flags encode the record above. The real endpoint is still
+UNVERIFIED, so the S3 adapter reports `conditional_put=False`: a conditional
+PUT raises `StorageUnsupportedError` instead of silently overwriting, and a
+provider rejection at runtime surfaces as a domain `StorageError` with a
+fixed, secret-free message. Enabling conditional PUT is a one-flag change
+after a real-endpoint spike run proves `If-None-Match` rejection.
+
+The single shared key is delivered as file secrets, mirroring
+`postgres_password`: `secrets/s3_access_key` and `secrets/s3_secret_key`
+(gitignored, mode 600) are mounted at `/run/secrets/...` into `api`,
+`worker`, `worker-gpu`, `filmcraft` and `train` only - never into
+`filmcraft-web`, which stays credential-free, and never into `postgres` or
+`migrate`. `app/config.py` reads the key from those files (never from
+environment values, never logged) and refuses to start with an `s3` backend
+whose endpoint, bucket or credential files are missing or unreadable.
+**Accepted risk, stated plainly:** one pair serves every backend service,
+so any of them can read, write and delete the whole bucket; there is no
+per-service least privilege in v1. Revisit only if the localhost/VPN
+posture changes. Because Compose mounts the files unconditionally, create
+both files before the first `docker compose up` even in `local` mode
+(contents are ignored until the backend flips to `s3`).
+
+Cutover is manual and one-way: `uv run python tools/copy_resources_to_s3.py`
+copies the local resources tree to the same keys, verifying each object's
+SHA-256 by re-reading it, and is idempotent on re-runs. It never runs in
+tests. Flip `DOSSIER_STORAGE_BACKEND_RESOURCES` only after a clean copy;
+rollback is flipping it back.
 
 ## Multi-track recordings
 
