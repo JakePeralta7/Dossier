@@ -10,12 +10,19 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient, Response
 
-from app.api.deps import get_edit_session_service, get_job_queue, get_uow
+from app.api.deps import (
+    get_edit_project_service,
+    get_edit_session_service,
+    get_edit_translation_service,
+    get_job_queue,
+    get_resource_service,
+    get_uow,
+)
 from app.api.schemas.errors import ErrorOut
 from app.config import settings
 from app.core.ids import new_uuid7
@@ -29,7 +36,12 @@ from app.models.show_resource import ShowResource
 from app.models.source import Source
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.edit_sessions import SESSIONS, EditSessionService
-from app.services.paths import proxy_file
+from app.edit.proxy import sidecar_bytes as _proxy_sidecar_bytes
+from app.services.edit_projects import EditProjectService
+from app.services.edit_translation import EditTranslationService
+from app.services.paths import proxy_file, proxy_marker_key, proxy_media_key
+from app.services.resources import ResourceService
+from tests.fakes import FakeObjectStore
 from tests.factories import EpisodeFactory, ShowFactory
 from tests.media_fixtures import make_font
 
@@ -136,12 +148,18 @@ def resources_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture
+def fake_store() -> FakeObjectStore:
+    return FakeObjectStore()
+
+
+@pytest.fixture
 async def client(
     uow: UnitOfWork,
     queue: FakeJobQueue,
     probe: ProbeStub,
     datasets_dir: Path,
     resources_dir: Path,
+    fake_store: FakeObjectStore,
 ) -> AsyncIterator[AsyncClient]:
     async def override_uow() -> AsyncIterator[UnitOfWork]:
         yield uow
@@ -152,11 +170,28 @@ async def client(
             datasets_dir=datasets_dir,
             resources_dir=resources_dir,
             probe=probe,  # type: ignore[arg-type] - a callable probe
+            datasets_store=fake_store,
+            exports_store=fake_store,
+            resources_store=fake_store,
         )
 
     app.dependency_overrides[get_uow] = override_uow
     app.dependency_overrides[get_job_queue] = lambda: queue
     app.dependency_overrides[get_edit_session_service] = override_sessions
+    app.dependency_overrides[get_edit_project_service] = lambda: EditProjectService(
+        uow, datasets_dir=datasets_dir, store=fake_store, exports_store=fake_store
+    )
+    app.dependency_overrides[get_edit_translation_service] = lambda: (
+        EditTranslationService(
+            uow,
+            datasets_dir=datasets_dir,
+            resources_dir=resources_dir,
+            object_store=fake_store,
+        )
+    )
+    app.dependency_overrides[get_resource_service] = lambda: ResourceService(
+        uow, resources_dir=resources_dir, store=fake_store
+    )
     transport = ASGITransport(app=app)
     try:
         async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -209,11 +244,14 @@ async def add_source(
     kind: str = "angle",
     suffix: str = ".mp4",
     content: bytes = b"master-bytes",
+    fake: FakeObjectStore | None = None,
 ) -> Source:
     relative = f"media/{key}{suffix}"
     path = datasets_dir / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content)
+    if fake is not None:
+        fake.objects[f"datasets/{relative}"] = content
     row = await uow.repository(Source).add(
         Source(
             episode_id=episode.id,
@@ -231,19 +269,17 @@ async def add_source(
 
 
 def write_proxy(
-    datasets_dir: Path,
+    fake: FakeObjectStore,
+    episode: Episode,
     source: Source,
     *,
     source_probe: ProbeResult | None = None,
     proxy_probe: ProbeResult | None = None,
     source_id: object | None = None,
     content: bytes = b"proxy-bytes",
-) -> Path:
-    root = datasets_dir / WORKSPACE
-    target = proxy_file(root, source.id, ".mp4")
-    sidecar = proxy_file(root, source.id, ".json")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(content)
+) -> object:
+    generation = uuid4().hex
+    fake.objects[proxy_media_key(episode.id, source.id, generation)] = content
     document = proxy_edit.sidecar_document(
         source_id=source.id if source_id is None else source_id,
         source=source_probe or probe_result(),
@@ -251,8 +287,11 @@ def write_proxy(
         max_width=settings.proxy_max_width,
         created_at="2026-12-10T12:00:00+00:00",
     )
-    sidecar.write_bytes(proxy_edit.sidecar_bytes(document))
-    return target
+    document["generation"] = generation
+    fake.objects[proxy_marker_key(episode.id, source.id)] = _proxy_sidecar_bytes(
+        document
+    )
+    return proxy_media_key(episode.id, source.id, generation)
 
 
 def session_url(episode_id: object) -> str:
@@ -286,7 +325,9 @@ async def create_session(
 # ------------------------------------------------------------------ session
 
 
-async def test_unknown_episode_is_404(client: AsyncClient) -> None:
+async def test_unknown_episode_is_404(client: AsyncClient,
+    fake_store: FakeObjectStore,
+) -> None:
     assert_error(
         await client.post(session_url(new_uuid7())), 404, "NotFoundError"
     )
@@ -294,6 +335,8 @@ async def test_unknown_episode_is_404(client: AsyncClient) -> None:
 
 async def test_no_project_head_is_404(
     client: AsyncClient, episode: Episode
+,
+    fake_store: FakeObjectStore,
 ) -> None:
     assert_error(
         await client.post(session_url(episode.id)), 404, "NotFoundError"
@@ -307,9 +350,11 @@ async def test_missing_proxy_is_409_with_a_queued_job(
     datasets_dir: Path,
     queue: FakeJobQueue,
     probe: ProbeStub,
+
+    fake_store: FakeObjectStore,
 ) -> None:
     await store_project(client, episode.id)
-    await add_source(uow, datasets_dir, episode)
+    await add_source(uow, datasets_dir, episode, fake=fake_store)
     probe.results[:] = [probe_result()]
 
     response = await client.post(session_url(episode.id))
@@ -334,13 +379,15 @@ async def test_a_proxy_with_a_stale_sidecar_is_still_409(
     episode: Episode,
     datasets_dir: Path,
     probe: ProbeStub,
+
+    fake_store: FakeObjectStore,
 ) -> None:
     await store_project(client, episode.id)
-    source = await add_source(uow, datasets_dir, episode)
+    source = await add_source(uow, datasets_dir, episode, fake=fake_store)
     probe.results[:] = [probe_result()]
     # Files exist, but the sidecar describes another source: the Task 15 gate,
     # not mere file existence, decides readiness.
-    write_proxy(datasets_dir, source, source_id=new_uuid7())
+    write_proxy(fake_store, episode, source, source_id=new_uuid7())
 
     response = await client.post(session_url(episode.id))
     assert response.status_code == 409, response.text
@@ -355,10 +402,12 @@ async def test_session_payload_names_media_and_resources(
     resources_dir: Path,
     probe: ProbeStub,
     tmp_path: Path,
+
+    fake_store: FakeObjectStore,
 ) -> None:
     await store_project(client, episode.id)
-    source = await add_source(uow, datasets_dir, episode)
-    write_proxy(datasets_dir, source)
+    source = await add_source(uow, datasets_dir, episode, fake=fake_store)
+    write_proxy(fake_store, episode, source)
     probe.results[:] = [probe_result(), probe_result(width=640, height=360)]
     font = make_font(tmp_path / "uploads" / "Headline.ttf")
     created = await client.post(
@@ -403,6 +452,8 @@ async def test_virtual_media_names_never_carry_a_host_path(
     episode: Episode,
     datasets_dir: Path,
     probe: ProbeStub,
+
+    fake_store: FakeObjectStore,
 ) -> None:
     await store_project(client, episode.id)
     relative = "media/cam0.mp4"
@@ -421,7 +472,7 @@ async def test_virtual_media_names_never_carry_a_host_path(
         )
     )
     await uow.commit()
-    write_proxy(datasets_dir, source)
+    write_proxy(fake_store, episode, source)
     probe.results[:] = [probe_result(), probe_result(width=640, height=360)]
 
     payload = await create_session(client, episode.id)
@@ -433,6 +484,8 @@ async def test_virtual_media_names_never_carry_a_host_path(
 
 async def test_base_revision_follows_the_project_head(
     client: AsyncClient, episode: Episode
+,
+    fake_store: FakeObjectStore,
 ) -> None:
     await store_project(client, episode.id)
     head = (await client.get(f"/api/episodes/{episode.id}/edit/project")).headers[
@@ -456,10 +509,12 @@ async def test_a_newer_session_invalidates_the_older_token(
     episode: Episode,
     datasets_dir: Path,
     probe: ProbeStub,
+
+    fake_store: FakeObjectStore,
 ) -> None:
     await store_project(client, episode.id)
-    source = await add_source(uow, datasets_dir, episode)
-    write_proxy(datasets_dir, source)
+    source = await add_source(uow, datasets_dir, episode, fake=fake_store)
+    write_proxy(fake_store, episode, source)
     probe.results[:] = [probe_result(), probe_result(width=640, height=360)]
 
     first = await create_session(client, episode.id)
@@ -495,6 +550,8 @@ async def test_a_newer_session_invalidates_the_older_token(
 
 async def test_an_empty_episode_session_has_no_media(
     client: AsyncClient, episode: Episode
+,
+    fake_store: FakeObjectStore,
 ) -> None:
     await store_project(client, episode.id)
     payload = await create_session(client, episode.id)
@@ -512,10 +569,11 @@ async def ready_media(
     episode: Episode,
     datasets_dir: Path,
     probe: ProbeStub,
+    fake_store: FakeObjectStore,
 ) -> tuple[dict[str, Any], Source, UUID]:
     await store_project(client, episode.id)
-    source = await add_source(uow, datasets_dir, episode)
-    write_proxy(datasets_dir, source)
+    source = await add_source(uow, datasets_dir, episode, fake=fake_store)
+    write_proxy(fake_store, episode, source)
     probe.results[:] = [probe_result(), probe_result(width=640, height=360)]
     return await create_session(client, episode.id), source, episode.id
 
@@ -524,6 +582,8 @@ async def test_media_serves_the_proxy_with_range_and_head(
     client: AsyncClient,
     ready_media: tuple[dict[str, Any], Source, UUID],
     datasets_dir: Path,
+
+    fake_store: FakeObjectStore,
 ) -> None:
     session, _, _ = ready_media
     url = session["media"][0]["url"]
@@ -558,9 +618,11 @@ async def test_media_serves_the_proxy_with_range_and_head(
 
 async def test_media_falls_back_to_the_master(
     client: AsyncClient, ready_media: tuple[dict[str, Any], Source, UUID], datasets_dir: Path
+,
+    fake_store: FakeObjectStore,
 ) -> None:
-    session, source, _ = ready_media
-    proxy_file(datasets_dir / WORKSPACE, source.id, ".mp4").unlink()
+    session, source, episode_id = ready_media
+    fake_store.objects.pop(proxy_marker_key(episode_id, source.id), None)
 
     response = await client.get(
         session["media"][0]["url"], headers=token_headers(session["token"])
@@ -571,6 +633,8 @@ async def test_media_falls_back_to_the_master(
 
 async def test_media_prefers_the_proxy_over_the_master(
     client: AsyncClient, ready_media: tuple[dict[str, Any], Source, UUID]
+,
+    fake_store: FakeObjectStore,
 ) -> None:
     session, _, _ = ready_media
     response = await client.get(
@@ -584,6 +648,8 @@ async def test_media_requires_a_valid_token(
     client: AsyncClient,
     ready_media: tuple[dict[str, Any], Source, UUID],
     headers: dict[str, str],
+
+    fake_store: FakeObjectStore,
 ) -> None:
     session, _, _ = ready_media
     response = await client.get(session["media"][0]["url"], headers=headers)
@@ -592,6 +658,8 @@ async def test_media_requires_a_valid_token(
 
 async def test_media_accepts_the_query_token(
     client: AsyncClient, ready_media: tuple[dict[str, Any], Source, UUID]
+,
+    fake_store: FakeObjectStore,
 ) -> None:
     session, _, _ = ready_media
     url = session["media"][0]["url"]
@@ -604,6 +672,8 @@ async def test_media_accepts_the_query_token(
 
 async def test_two_different_token_values_are_rejected(
     client: AsyncClient, ready_media: tuple[dict[str, Any], Source, UUID]
+,
+    fake_store: FakeObjectStore,
 ) -> None:
     session, _, _ = ready_media
     response = await client.get(
@@ -616,6 +686,8 @@ async def test_two_different_token_values_are_rejected(
 
 async def test_an_expired_session_is_rejected(
     client: AsyncClient, ready_media: tuple[dict[str, Any], Source, UUID], episode: Episode
+,
+    fake_store: FakeObjectStore,
 ) -> None:
     session, _, _ = ready_media
     active = SESSIONS.get(episode.id)
@@ -636,10 +708,12 @@ async def test_media_token_is_bound_to_its_episode(
     episode: Episode,
     datasets_dir: Path,
     probe: ProbeStub,
+
+    fake_store: FakeObjectStore,
 ) -> None:
     await store_project(client, episode.id)
-    source = await add_source(uow, datasets_dir, episode)
-    write_proxy(datasets_dir, source)
+    source = await add_source(uow, datasets_dir, episode, fake=fake_store)
+    write_proxy(fake_store, episode, source)
     probe.results[:] = [probe_result(), probe_result(width=640, height=360)]
     session = await create_session(client, episode.id)
 
@@ -672,6 +746,8 @@ async def test_unknown_or_traversing_media_names_are_404(
     ready_media: tuple[dict[str, Any], Source, UUID],
     datasets_dir: Path,
     name: str,
+
+    fake_store: FakeObjectStore,
 ) -> None:
     session, _, episode_id = ready_media
     response = await client.get(
@@ -705,11 +781,12 @@ async def ready_resource(
     datasets_dir: Path,
     resources_dir: Path,
     probe: ProbeStub,
+    fake_store: FakeObjectStore,
     tmp_path: Path,
 ) -> tuple[dict[str, Any], dict[str, Any], bytes]:
     await store_project(client, episode.id)
-    source = await add_source(uow, datasets_dir, episode)
-    write_proxy(datasets_dir, source)
+    source = await add_source(uow, datasets_dir, episode, fake=fake_store)
+    write_proxy(fake_store, episode, source)
     probe.results[:] = [probe_result(), probe_result(width=640, height=360)]
     font = make_font(tmp_path / "uploads" / "Headline.ttf")
     row = await upload_font(client, episode.show_id, font)
@@ -719,6 +796,8 @@ async def ready_resource(
 
 async def test_resource_serves_active_bytes_range_and_head(
     client: AsyncClient, ready_resource: tuple[dict[str, Any], dict[str, Any], bytes]
+,
+    fake_store: FakeObjectStore,
 ) -> None:
     session, _, body = ready_resource
     url = session["resources"][0]["url"]
@@ -743,6 +822,8 @@ async def test_archived_resources_are_not_in_a_new_session(
     client: AsyncClient,
     ready_resource: tuple[dict[str, Any], dict[str, Any], bytes],
     episode: Episode,
+
+    fake_store: FakeObjectStore,
 ) -> None:
     session, row, _ = ready_resource
     archived = await client.post(
@@ -824,9 +905,10 @@ async def browser_ready(
     episode: Episode,
     datasets_dir: Path,
     probe: ProbeStub,
+    fake_store: FakeObjectStore,
 ) -> tuple[dict[str, Any], Source, Path]:
-    source = await add_source(uow, datasets_dir, episode)
-    write_proxy(datasets_dir, source)
+    source = await add_source(uow, datasets_dir, episode, fake=fake_store)
+    write_proxy(fake_store, episode, source)
     probe.results[:] = [probe_result(), probe_result(width=640, height=360)]
     master = (datasets_dir / "media" / f"{source.key}.mp4").resolve()
     await store_project_bytes(
@@ -864,6 +946,8 @@ async def test_browser_get_translates_and_hides_host_paths(
     episode: Episode,
     browser_ready: tuple[dict[str, Any], Source, Path],
     datasets_dir: Path,
+
+    fake_store: FakeObjectStore,
 ) -> None:
     session, _, master = browser_ready
 
@@ -911,6 +995,8 @@ async def test_browser_save_round_trips_and_stores_a_web_revision(
     episode: Episode,
     browser_ready: tuple[dict[str, Any], Source, Path],
     datasets_dir: Path,
+
+    fake_store: FakeObjectStore,
 ) -> None:
     session, _, master = browser_ready
     document = await browser_project(client, episode, session)
@@ -951,6 +1037,8 @@ async def test_browser_save_requires_if_match(
     client: AsyncClient,
     episode: Episode,
     browser_ready: tuple[dict[str, Any], Source, Path],
+
+    fake_store: FakeObjectStore,
 ) -> None:
     session, _, _ = browser_ready
     document = await browser_project(client, episode, session)
@@ -968,6 +1056,8 @@ async def test_a_stale_session_cannot_read_or_write(
     client: AsyncClient,
     episode: Episode,
     browser_ready: tuple[dict[str, Any], Source, Path],
+
+    fake_store: FakeObjectStore,
 ) -> None:
     session, _, _ = browser_ready
     advanced = await client.put(
@@ -1001,6 +1091,8 @@ async def test_browser_tokens_are_required_and_episode_bound(
     uow: UnitOfWork,
     episode: Episode,
     browser_ready: tuple[dict[str, Any], Source, Path],
+
+    fake_store: FakeObjectStore,
 ) -> None:
     session, _, _ = browser_ready
 
@@ -1026,6 +1118,8 @@ async def test_an_expired_browser_session_is_rejected(
     client: AsyncClient,
     episode: Episode,
     browser_ready: tuple[dict[str, Any], Source, Path],
+
+    fake_store: FakeObjectStore,
 ) -> None:
     session, _, _ = browser_ready
     active = SESSIONS.get(episode.id)
@@ -1046,6 +1140,8 @@ async def test_a_media_name_from_another_session_is_rejected(
     client: AsyncClient,
     episode: Episode,
     browser_ready: tuple[dict[str, Any], Source, Path],
+
+    fake_store: FakeObjectStore,
 ) -> None:
     first, _, _ = browser_ready
     second = await create_session(client, episode.id)
@@ -1070,6 +1166,8 @@ async def test_the_translated_project_is_capped(
     episode: Episode,
     browser_ready: tuple[dict[str, Any], Source, Path],
     monkeypatch: pytest.MonkeyPatch,
+
+    fake_store: FakeObjectStore,
 ) -> None:
     session, _, _ = browser_ready
     monkeypatch.setattr(settings, "edit_max_project_bytes", 32)
@@ -1090,11 +1188,13 @@ async def test_a_resource_backed_media_item_translates(
     resources_dir: Path,
     probe: ProbeStub,
     tmp_path: Path,
+
+    fake_store: FakeObjectStore,
 ) -> None:
     """Brand/end-card/SFX media come from show resources, not sources."""
 
-    source = await add_source(uow, datasets_dir, episode)
-    write_proxy(datasets_dir, source)
+    source = await add_source(uow, datasets_dir, episode, fake=fake_store)
+    write_proxy(fake_store, episode, source)
     probe.results[:] = [probe_result(), probe_result(width=640, height=360)]
     master = (datasets_dir / "media" / f"{source.key}.mp4").resolve()
     font = make_font(tmp_path / "uploads" / "Headline.ttf")
@@ -1144,6 +1244,8 @@ async def test_two_resources_sharing_one_blob_still_prepare_a_session(
     datasets_dir: Path,
     resources_dir: Path,
     tmp_path: Path,
+
+    fake_store: FakeObjectStore,
 ) -> None:
     """Identical uploads under two names reuse one blob; that is not fatal."""
 
@@ -1206,13 +1308,15 @@ async def test_source_and_resource_names_share_one_namespace(
     datasets_dir: Path,
     probe: ProbeStub,
     tmp_path: Path,
+
+    fake_store: FakeObjectStore,
 ) -> None:
     """A source and a resource with the same stem/suffix stay distinct."""
 
     source = await add_source(
         uow, datasets_dir, episode, key="Headline", suffix=".ttf"
     )
-    write_proxy(datasets_dir, source)
+    write_proxy(fake_store, episode, source)
     probe.results[:] = [probe_result(), probe_result(width=640, height=360)]
     font = make_font(tmp_path / "uploads" / "Headline.ttf")
     created = await client.post(

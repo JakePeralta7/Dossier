@@ -13,8 +13,8 @@ from app.media.storage import UploadItem
 from app.models.episode import Episode
 from app.models.show import Show
 from app.repositories.episode import EpisodeRepository
-from app.services.base import BaseService, PageResult
 from app.repositories.unit_of_work import UnitOfWork
+from app.services.base import BaseService, PageResult
 from app.services.ingest import IngestService
 
 if TYPE_CHECKING:

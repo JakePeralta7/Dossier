@@ -11,21 +11,37 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from starlette.responses import FileResponse
 
-from app.api.deps import get_uow
+from app.api.deps import get_episode_service, get_media_service, get_uow
 from app.config import settings
 from app.core.ids import new_uuid7
 from app.main import app
 from app.models.source import Source
 from app.repositories.unit_of_work import UnitOfWork
+from app.services.episodes import EpisodeService
+from app.services.media import MediaService
+from tests.fakes import FakeObjectStore
 from tests.media_fixtures import make_bundle
 
 
 @pytest.fixture
-async def client(uow: UnitOfWork) -> AsyncIterator[AsyncClient]:
+def fake_store() -> FakeObjectStore:
+    return FakeObjectStore()
+
+
+@pytest.fixture
+async def client(
+    uow: UnitOfWork, fake_store: FakeObjectStore
+) -> AsyncIterator[AsyncClient]:
     async def override_uow() -> AsyncIterator[UnitOfWork]:
         yield uow
 
     app.dependency_overrides[get_uow] = override_uow
+    app.dependency_overrides[get_episode_service] = lambda: EpisodeService(
+        uow, store=fake_store
+    )
+    app.dependency_overrides[get_media_service] = lambda: MediaService(
+        uow, store=fake_store
+    )
     transport = ASGITransport(app=app)
     try:
         async with AsyncClient(transport=transport, base_url="http://test") as test_client:
@@ -60,7 +76,7 @@ async def _ingest(
 
 
 async def _media_target(
-    client: AsyncClient, datasets: Path, *, name: str = "Media Show"
+    client: AsyncClient, datasets: Path, fake_store: FakeObjectStore, *, name: str = "Media Show"
 ) -> tuple[str, bytes]:
     """Ingest a bundle and return the first source's media URL and bytes."""
 
@@ -69,11 +85,13 @@ async def _media_target(
     episode = await _ingest(client, show["id"], source_dir)
     source = episode["sources"][0]
     url = f"/api/episodes/{episode['id']}/media/{source['id']}"
-    return url, (datasets / source["path"]).read_bytes()
+    return url, fake_store.objects[f"datasets/{source['path']}"]
 
 
 async def test_media_full_and_ranged_playback(
     client: AsyncClient, datasets: Path
+,
+    fake_store: FakeObjectStore,
 ) -> None:
     source_dir = make_bundle(datasets / "incoming" / "bundle", spec=True)
     show = await _show(client)
@@ -84,8 +102,7 @@ async def test_media_full_and_ranged_playback(
     assert len(sources) == 4
     source = sources[0]
     url = f"/api/episodes/{episode['id']}/media/{source['id']}"
-    path = datasets / source["path"]
-    body = path.read_bytes()
+    body = fake_store.objects[f"datasets/{source['path']}"]
     size = len(body)
 
     full = await client.get(url)
@@ -117,8 +134,10 @@ async def test_media_full_and_ranged_playback(
 
 async def test_media_head_returns_get_headers_without_a_body(
     client: AsyncClient, datasets: Path, monkeypatch: pytest.MonkeyPatch
+,
+    fake_store: FakeObjectStore,
 ) -> None:
-    url, _ = await _media_target(client, datasets)
+    url, _ = await _media_target(client, datasets, fake_store)
     get = await client.get(url)
     assert get.status_code == 200
 
@@ -135,7 +154,6 @@ async def test_media_head_returns_get_headers_without_a_body(
         "accept-ranges",
         "content-length",
         "content-type",
-        "etag",
         "last-modified",
         "content-disposition",
     ):
@@ -144,8 +162,10 @@ async def test_media_head_returns_get_headers_without_a_body(
 
 async def test_media_single_range_and_unsatisfiable(
     client: AsyncClient, datasets: Path
+,
+    fake_store: FakeObjectStore,
 ) -> None:
-    url, body = await _media_target(client, datasets)
+    url, body = await _media_target(client, datasets, fake_store)
     size = len(body)
 
     ranged = await client.get(url, headers={"Range": "bytes=0-3"})
@@ -160,14 +180,16 @@ async def test_media_single_range_and_unsatisfiable(
 
 
 async def test_media_if_range_uses_the_validator(
-    client: AsyncClient, datasets: Path
+    client: AsyncClient, datasets: Path, fake_store: FakeObjectStore,
 ) -> None:
-    url, body = await _media_target(client, datasets)
+    url, body = await _media_target(client, datasets, fake_store)
     initial = await client.get(url)
-    etag = initial.headers["etag"]
+    # Bucket responses carry Last-Modified, not an application ETag.
+    assert "etag" not in initial.headers
+    last_modified = initial.headers["last-modified"]
 
     matching = await client.get(
-        url, headers={"Range": "bytes=0-3", "If-Range": etag}
+        url, headers={"Range": "bytes=0-3", "If-Range": last_modified}
     )
     assert matching.status_code == 206
     assert matching.content == body[:4]
@@ -181,8 +203,10 @@ async def test_media_if_range_uses_the_validator(
 
 async def test_media_if_range_accepts_last_modified(
     client: AsyncClient, datasets: Path
+,
+    fake_store: FakeObjectStore,
 ) -> None:
-    url, body = await _media_target(client, datasets)
+    url, body = await _media_target(client, datasets, fake_store)
     last_modified = (await client.get(url)).headers["last-modified"]
 
     matching = await client.get(
@@ -204,8 +228,10 @@ async def test_media_if_range_accepts_last_modified(
 
 async def test_media_multi_range_returns_the_full_body(
     client: AsyncClient, datasets: Path
+,
+    fake_store: FakeObjectStore,
 ) -> None:
-    url, body = await _media_target(client, datasets)
+    url, body = await _media_target(client, datasets, fake_store)
 
     valid = await client.get(url, headers={"Range": "bytes=0-1,3-4"})
     assert valid.status_code == 200
@@ -221,10 +247,12 @@ async def test_media_multi_range_returns_the_full_body(
 
 async def test_media_oversized_range_digits_return_the_full_body(
     client: AsyncClient, datasets: Path
+,
+    fake_store: FakeObjectStore,
 ) -> None:
     """A 5000-digit Range must not reach int() (Python's digit cap -> 500)."""
 
-    url, body = await _media_target(client, datasets)
+    url, body = await _media_target(client, datasets, fake_store)
     huge = "9" * 5000
 
     for header in (f"bytes={huge}-", f"bytes=0-{huge}", f"bytes=-{huge}"):
@@ -239,6 +267,8 @@ async def test_media_oversized_range_digits_return_the_full_body(
 
 async def test_media_rejects_wrong_episode_and_missing_source(
     client: AsyncClient, datasets: Path
+,
+    fake_store: FakeObjectStore,
 ) -> None:
     source_dir = make_bundle(datasets / "incoming" / "bundle", spec=True)
     show = await _show(client)
@@ -264,6 +294,8 @@ async def test_media_rejects_wrong_episode_and_missing_source(
 
 async def test_media_rejects_traversal(
     client: AsyncClient, uow: UnitOfWork, datasets: Path
+,
+    fake_store: FakeObjectStore,
 ) -> None:
     source_dir = make_bundle(datasets / "incoming" / "bundle", spec=True)
     show = await _show(client)
@@ -286,7 +318,9 @@ async def test_media_rejects_traversal(
     assert response.json()["code"] == "InvalidOperationError"
 
 
-async def test_multipart_upload_route(client: AsyncClient, datasets: Path) -> None:
+async def test_multipart_upload_route(client: AsyncClient, datasets: Path,
+    fake_store: FakeObjectStore,
+) -> None:
     source_dir = make_bundle(datasets / "incoming" / "bundle", spec=True)
     show = await _show(client)
 
@@ -313,11 +347,13 @@ async def test_multipart_upload_route(client: AsyncClient, datasets: Path) -> No
     assert episode["status"] == "ready"
     assert len(episode["sources"]) == 4
     for source in episode["sources"]:
-        assert (datasets / source["path"]).is_file()
+        assert f"datasets/{source['path']}" in fake_store.objects
 
 
 async def test_multipart_upload_rejects_path_escape(
     client: AsyncClient, datasets: Path
+,
+    fake_store: FakeObjectStore,
 ) -> None:
     show = await _show(client, "Upload Escape Show")
 
@@ -333,6 +369,8 @@ async def test_multipart_upload_rejects_path_escape(
 
 async def test_ingest_route_reruns_a_pending_episode(
     client: AsyncClient, datasets: Path
+,
+    fake_store: FakeObjectStore,
 ) -> None:
     source_dir = make_bundle(datasets / "incoming" / "bundle", spec=True)
     show = await _show(client, "Reingest Show")

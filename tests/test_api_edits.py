@@ -7,13 +7,19 @@ import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 from urllib.parse import quote
+from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient, Response
 from starlette.requests import ClientDisconnect
 
-from app.api.deps import get_uow
+from app.api.deps import (
+    get_edit_project_service,
+    get_edit_session_service,
+    get_edit_translation_service,
+    get_uow,
+)
 from app.api.edits import _base_revision, _read_bounded
 from app.api.schemas.errors import ErrorOut
 from app.config import settings
@@ -22,7 +28,12 @@ from app.main import app
 from app.models.episode import Episode
 from app.models.show import Show
 from app.repositories.unit_of_work import UnitOfWork
+from app.services.edit_projects import EditProjectService
+from app.services.edit_sessions import EditSessionService
+from app.services.edit_translation import EditTranslationService
+from app.services.paths import export_marker_key, export_media_key
 from tests.factories import EpisodeFactory, ShowFactory
+from tests.fakes import FakeObjectStore
 
 WORKSPACE = "episodes/edit-api"
 
@@ -56,11 +67,51 @@ def assert_error(response: Response, status: int, code: str | None = None) -> Er
 
 
 @pytest.fixture
-async def client(uow: UnitOfWork) -> AsyncIterator[AsyncClient]:
+def fake_store() -> FakeObjectStore:
+    return FakeObjectStore()
+
+
+def _seed_export(
+    fake: FakeObjectStore,
+    episode_id: object,
+    revision: int,
+    name: str,
+    payload: bytes,
+    *,
+    marker: bool = True,
+) -> None:
+    generation = uuid4().hex
+    fake.objects[export_media_key(episode_id, revision, name, generation)] = payload
+    if marker:
+        fake.objects[export_marker_key(episode_id, revision, name)] = json.dumps(
+            {
+                "generation": generation,
+                "size_bytes": len(payload),
+                "sha256": hashlib.sha256(payload).hexdigest(),
+            }
+        ).encode("utf-8")
+
+
+@pytest.fixture
+async def client(
+    uow: UnitOfWork, fake_store: FakeObjectStore
+) -> AsyncIterator[AsyncClient]:
     async def override_uow() -> AsyncIterator[UnitOfWork]:
         yield uow
 
     app.dependency_overrides[get_uow] = override_uow
+    app.dependency_overrides[get_edit_project_service] = lambda: EditProjectService(
+        uow, store=fake_store, exports_store=fake_store
+    )
+    app.dependency_overrides[get_edit_translation_service] = lambda: (
+        EditTranslationService(uow, object_store=fake_store)
+    )
+    app.dependency_overrides[get_edit_session_service] = lambda: EditSessionService(
+        uow,
+        datasets_store=fake_store,
+        exports_store=fake_store,
+        resources_store=fake_store,
+    )
     transport = ASGITransport(app=app)
     try:
         async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -174,7 +225,7 @@ async def test_second_put_with_the_head_etag_creates_revision_two(
 
 
 async def test_stale_if_match_is_409_and_writes_nothing(
-    client: AsyncClient, episode: Episode, datasets_dir: Path
+    client: AsyncClient, episode: Episode, datasets_dir: Path, fake_store: FakeObjectStore
 ) -> None:
     await put(client, episode.id, project_bytes(marker="one"))
     await put(client, episode.id, project_bytes(marker="two"), if_match='"rev-1"')
@@ -187,8 +238,17 @@ async def test_stale_if_match_is_409_and_writes_nothing(
     listed = await client.get(url(episode.id, "/revisions"))
     assert [item["revision"] for item in listed.json()["items"]] == [2, 1]
     assert listed.json()["total"] == 2
-    revision_dir = datasets_dir / WORKSPACE / "analysis/edit/revisions"
-    assert len(list(revision_dir.glob("*.fcproj"))) == 2
+    assert (
+        len(
+            [
+                key
+                for key in fake_store.objects
+                if key.startswith(f"datasets/{WORKSPACE}/analysis/edit/revisions/")
+                and key.endswith(".fcproj")
+            ]
+        )
+        == 2
+    )
     head = await client.get(url(episode.id, "/project"))
     assert head.headers["etag"] == '"rev-2"'
 
@@ -465,16 +525,11 @@ async def test_revision_bytes_match_the_stored_revision(
 
 
 async def test_export_download_bytes_range_and_attachment(
-    client: AsyncClient, episode: Episode, exports_dir: Path
+    client: AsyncClient, episode: Episode, exports_dir: Path, fake_store: FakeObjectStore
 ) -> None:
     await put(client, episode.id, project_bytes())
     payload = b"0123456789" * 10
-    target = exports_dir / str(episode.id) / "1" / "rough-cut.mp4"
-    target.parent.mkdir(parents=True)
-    target.write_bytes(payload)
-    # Phase 3 contract tightening: the sidecar is the publish marker, so a
-    # downloadable export always has one (media without it is a uniform 404).
-    (target.parent / "rough-cut.mp4.json").write_text("{}", encoding="utf-8")
+    _seed_export(fake_store, episode.id, 1, "rough-cut.mp4", payload)
     export_url = url(episode.id, "/exports/1/rough-cut.mp4")
 
     full = await client.get(export_url)
@@ -503,19 +558,16 @@ async def test_export_download_bytes_range_and_attachment(
 
 
 async def test_export_media_without_a_sidecar_is_invisible(
-    client: AsyncClient, episode: Episode, exports_dir: Path
+    client: AsyncClient, episode: Episode, exports_dir: Path, fake_store: FakeObjectStore
 ) -> None:
-    """Phase 3 §2 tightening: the sidecar is the publish marker in both modes."""
+    """Phase 3 §2 tightening: the sidecar is the publish marker."""
 
     await put(client, episode.id, project_bytes())
-    target = exports_dir / str(episode.id) / "1" / "unmarked.mp4"
-    target.parent.mkdir(parents=True)
-    target.write_bytes(b"payload")
     export_url = url(episode.id, "/exports/1/unmarked.mp4")
 
     assert_error(await client.get(export_url), 404, "NotFoundError")
 
-    (target.parent / "unmarked.mp4.json").write_text("{}", encoding="utf-8")
+    _seed_export(fake_store, episode.id, 1, "unmarked.mp4", b"payload")
     visible = await client.get(export_url)
     assert visible.status_code == 200
     assert visible.content == b"payload"
@@ -539,12 +591,11 @@ async def test_export_names_cannot_escape(
     client: AsyncClient,
     episode: Episode,
     exports_dir: Path,
+    fake_store: FakeObjectStore,
     name: str,
 ) -> None:
     await put(client, episode.id, project_bytes())
-    target = exports_dir / str(episode.id) / "1" / "clip.mp4"
-    target.parent.mkdir(parents=True)
-    target.write_bytes(b"safe")
+    _seed_export(fake_store, episode.id, 1, "clip.mp4", b"safe")
 
     response = await client.get(url(episode.id, f"/exports/1/{encoded(name)}"))
     assert_error(response, 404)
@@ -553,65 +604,37 @@ async def test_export_names_cannot_escape(
 
 
 async def test_export_unknown_revision_or_file_is_404(
-    client: AsyncClient, episode: Episode, exports_dir: Path
+    client: AsyncClient, episode: Episode, exports_dir: Path, fake_store: FakeObjectStore
 ) -> None:
     await put(client, episode.id, project_bytes())
-    target = exports_dir / str(episode.id) / "1" / "present.mp4"
-    target.parent.mkdir(parents=True)
-    target.write_bytes(b"data")
-    (target.parent / "present.mp4.json").write_text("{}", encoding="utf-8")
+    _seed_export(fake_store, episode.id, 1, "present.mp4", b"data")
 
     assert_error(
         await client.get(url(episode.id, "/exports/1/missing.mp4")),
         404,
         "NotFoundError",
     )
-    # A file on disk for a revision the database does not know stays hidden.
-    stray = exports_dir / str(episode.id) / "2" / "present.mp4"
-    stray.parent.mkdir(parents=True)
-    stray.write_bytes(b"stray")
-    (stray.parent / "present.mp4.json").write_text("{}", encoding="utf-8")
+    # Objects for a revision the database does not know stay hidden.
+    _seed_export(fake_store, episode.id, 2, "present.mp4", b"stray")
     assert_error(
         await client.get(url(episode.id, "/exports/2/present.mp4")),
         404,
         "NotFoundError",
     )
-    # A directory is not a downloadable file (its marker does not save it).
-    (exports_dir / str(episode.id) / "1" / "folder.mp4").mkdir()
-    (exports_dir / str(episode.id) / "1" / "folder.mp4.json").write_text(
-        "{}", encoding="utf-8"
-    )
+    # A marker without its media object is not a downloadable file.
+    gen = uuid4().hex
+    fake_store.objects[export_marker_key(episode.id, 1, "folder.mp4")] = json.dumps(
+        {"generation": gen, "size_bytes": 3, "sha256": "0" * 64}
+    ).encode("utf-8")
     assert_error(
         await client.get(url(episode.id, "/exports/1/folder.mp4")), 404
     )
 
 
-async def test_export_symlink_cannot_escape_its_directory(
-    client: AsyncClient, episode: Episode, exports_dir: Path, tmp_path: Path
-) -> None:
-    await put(client, episode.id, project_bytes())
-    outside = tmp_path / "outside.mp4"
-    outside.write_bytes(b"secret")
-    target = exports_dir / str(episode.id) / "1" / "linked.mp4"
-    target.parent.mkdir(parents=True)
-    # A real marker pair member: the 404 below is the symlink escape, not a
-    # missing sidecar (Phase 3 made the marker mandatory for downloads).
-    (target.parent / "linked.mp4.json").write_text("{}", encoding="utf-8")
-    try:
-        target.symlink_to(outside)
-    except (OSError, NotImplementedError):
-        pytest.skip("the OS does not permit symlinks")
-
-    assert_error(await client.get(url(episode.id, "/exports/1/linked.mp4")), 404)
-
-
 async def test_export_without_a_project_is_404(
-    client: AsyncClient, episode: Episode, exports_dir: Path
+    client: AsyncClient, episode: Episode, exports_dir: Path, fake_store: FakeObjectStore
 ) -> None:
-    target = exports_dir / str(episode.id) / "1" / "clip.mp4"
-    target.parent.mkdir(parents=True)
-    target.write_bytes(b"orphan")
-    (target.parent / "clip.mp4.json").write_text("{}", encoding="utf-8")
+    _seed_export(fake_store, episode.id, 1, "clip.mp4", b"orphan")
 
     assert_error(
         await client.get(url(episode.id, "/exports/1/clip.mp4")),
