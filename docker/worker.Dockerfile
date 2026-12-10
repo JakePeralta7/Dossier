@@ -9,6 +9,18 @@ COPY pyproject.toml uv.lock README.md ./
 FROM base AS dev
 RUN uv sync --frozen --extra dev --extra worker
 COPY app ./app
+# Match the runtime user so dev workers write the same owner as production and
+# as the filmcraft image (which has no separate dev target).
+RUN groupadd --gid 10001 dossier \
+    && useradd --uid 10001 --gid dossier --create-home --shell /usr/sbin/nologin dossier \
+    && mkdir -p /data/uploads /data/datasets /data/models /data/runs /data/exports \
+    && chown -R dossier:dossier /app /data
+USER dossier
+ENV HOME=/tmp UV_CACHE_DIR=/tmp/uv-cache \
+    XDG_CACHE_HOME=/tmp/.cache \
+    XDG_CONFIG_HOME=/tmp/.config \
+    XDG_DATA_HOME=/tmp/.local/share \
+    XDG_STATE_HOME=/tmp/.local/state
 CMD ["uv", "run", "arq", "app.queue.settings.WorkerSettings"]
 
 FROM base AS runtime

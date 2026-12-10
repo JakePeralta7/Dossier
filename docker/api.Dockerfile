@@ -26,6 +26,19 @@ COPY tests ./tests
 COPY .importlinter ./
 COPY --from=web-builder /web/dist ./app/ui
 ENV DOSSIER_UI_DIR=/app/app/ui
+# The dev target keeps a writable layer, but it runs as the same dossier user
+# as the runtime image: a root dev API with cap_drop ALL cannot write the
+# 10001-owned workspace files the worker creates (editor saves would 500).
+RUN groupadd --gid 10001 dossier \
+    && useradd --uid 10001 --gid dossier --create-home --shell /usr/sbin/nologin dossier \
+    && mkdir -p /data/uploads /data/datasets /data/models /data/runs /data/exports /data/resources \
+    && chown -R dossier:dossier /app /data
+USER dossier
+ENV HOME=/tmp UV_CACHE_DIR=/tmp/uv-cache \
+    XDG_CACHE_HOME=/tmp/.cache \
+    XDG_CONFIG_HOME=/tmp/.config \
+    XDG_DATA_HOME=/tmp/.local/share \
+    XDG_STATE_HOME=/tmp/.local/state
 CMD ["uv", "run", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 FROM base AS runtime
