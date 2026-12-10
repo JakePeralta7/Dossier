@@ -3,12 +3,16 @@
 This is the subprocess seam of Phase 4: services that hand media to
 FilmCraft, ffmpeg, ffprobe or OpenCV ask here for a real local path. In
 local mode (no object store) the answer is exactly :func:`source_file`'s
-path. In object-store mode a *managed* source (``root == ""``) whose bucket
-object exists is materialized into the working-set cache and pinned for the
-job's duration; a managed source with no bucket object falls back to its
-local file - the pre-cutover layout the Phase 2/3 suites (and a deployment
-mid-copy) still have - and a *reference* source (named media root) always
-resolves on its read-only filesystem, never through the cache.
+path. In object-store mode a source whose bucket object exists at its
+managed key is materialized into the working-set cache and pinned for the
+job's duration; a source with no bucket object falls back to its local
+file - the pre-cutover layout the Phase 2/3 suites (and a deployment
+mid-copy) still have. Converted reference masters carry ``root == ""``
+with their workspace-relative path, so they pin exactly like managed
+masters; an unconverted reference source derives its key from its
+root-relative path, which the conversion writes under the episode
+workspace prefix instead - so its lookup misses and it keeps resolving
+on its read-only media-root filesystem.
 
 Validity is the cache's HEAD + SHA rule (see :mod:`app.storage.cache`): the
 expected digest is the row's recorded SHA-256 (shared by every row naming
@@ -145,7 +149,7 @@ async def _classify(
     for source in sources:
         if source.path in bucket_paths or source.path in local_paths:
             continue
-        key = None if source.root else managed_source_key(source.path)
+        key = managed_source_key(source.path)
         if key is not None and await store.head(key) is not None:
             bucket_paths[source.path] = key
             requests.append(

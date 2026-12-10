@@ -1548,15 +1548,17 @@ class TrackService(BaseService):
     async def _master_for_extraction(self, source: _SourceRef) -> Path:
         """The master's local file for a one-shot extraction (unpinned).
 
-        Bucket-backed managed masters materialize into the working-set cache
-        (HEAD + row-digest validated); reference and pre-cutover masters
-        resolve on the filesystem. Decode callers pass their own pinned
-        ``master_path`` instead - this is only the extraction fallback.
+        Bucket-backed masters (managed, and reference masters converted
+        into the bucket) materialize into the working-set cache
+        (HEAD + row-digest validated); pre-cutover and unconverted
+        reference masters resolve on the filesystem. Decode callers pass
+        their own pinned ``master_path`` instead - this is only the
+        extraction fallback.
         """
 
         store = self._store
         cache = self._cache
-        if store is not None and cache is not None and not source.root:
+        if store is not None and cache is not None:
             key = managed_source_key(source.path)
             if key is not None and await store.head(key) is not None:
                 return await cache.materialize(

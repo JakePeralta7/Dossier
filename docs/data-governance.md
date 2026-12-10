@@ -54,9 +54,16 @@ Voiceprints and faceprints are biometric templates:
 - Masters, labels, analysis output and model weights live in the `datasets`, `models`, `runs` and
   `exports` volumes. They are gitignored and never part of an image or a release artifact.
 - The release terms of the podcast masters govern the dataset. Do not publish them.
-- A **reference** episode points at masters on a read-only SMB/S3 media root. Dossier copies
-  nothing there, never writes the source, and deleting the episode removes only its local
-  workspace and database rows. The speaker audio cache under `analysis/audio/` is derived data.
+- A **reference** episode points at masters on a read-only SMB/S3 media root, which is an
+  import source and archive only: Dossier never writes the source. The conversion tool
+  (`tools/import_reference_masters.py`) copies each master into the bucket under the episode
+  workspace prefix, verifies HEAD size and SHA-256, and flips the row to managed - after
+  conversion the bucket copy is authoritative and the media-root original is no longer read.
+  New episodes created from a media root in object-store mode are imported the same way at
+  creation. Deleting an episode removes its database rows and workspace, and its bucketed
+  masters then become GC-eligible under the datasets orphan sweep (see `docs/storage.md`).
+  Until conversion runs, an unconverted reference master keeps being read in place from its
+  root. The speaker audio cache under `analysis/audio/` is derived data.
 - `app/ui/` is a build artifact and is gitignored. `web/dist/` is a build artifact.
 
 ## Retention

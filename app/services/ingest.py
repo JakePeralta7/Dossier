@@ -16,7 +16,10 @@ The order is deliberate:
 On the object store (``storage_backend_datasets=s3``, Phase 4) step 4 PUTs
 each file to the bucket instead of copying it (hash captured during the PUT
 stream); the persist order is unchanged and ``episode.toml`` is PUT as an
-object beside its local mirror. Local mode is byte-identical.
+object beside its local mirror. Local mode is byte-identical. A bundle on a
+media root follows the same rule on the object store: its masters are PUT
+from the read-only root and register managed (import-then-register); only
+local mode registers it as a reference episode.
 """
 
 from __future__ import annotations
@@ -155,11 +158,14 @@ class IngestService(BaseService):
         root_name: str,
         source_path: str | Path,
     ) -> Episode:
-        """Register a bundle on a read-only media root without copying it.
+        """Register a bundle found on a read-only media root.
 
-        The database row stores the root name and a path relative to it, while
-        the local workspace holds analysis, labels and the extracted speaker
-        audio. The external files are never written to.
+        In local mode the database row stores the root name and a path
+        relative to it (a reference episode), while the local workspace
+        holds analysis, labels and the extracted speaker audio. On the
+        object store the masters are instead imported into the bucket and
+        register managed (see :meth:`_run_reference_into_store`). The
+        external files are never written to either way.
         """
 
         show = await self._uow.repository(Show).require(show_id)
@@ -550,6 +556,21 @@ class IngestService(BaseService):
             await self._mark_failed(episode_key)
             return await self._detail(other.id)
 
+        if self._store is not None:
+            # Object-store mode: import-then-register-managed. The masters
+            # are PUT from the (read-only) media root into the bucket under
+            # the episode workspace and the rows register managed, exactly
+            # like a managed bundle; the media root was only the import
+            # source. Local mode keeps the reference registration below.
+            return await self._run_reference_into_store(
+                episode_key,
+                episode,
+                bundle,
+                show=show,
+                episode_title=episode_title,
+                source_hash=source_hash,
+            )
+
         await self._set_status(episode_key, EpisodeStatus.INGESTING)
         episode_dir: Path | None = None
         try:
@@ -592,6 +613,141 @@ class IngestService(BaseService):
             raise
 
         return await self._detail(episode_key)
+
+    async def _run_reference_into_store(
+        self,
+        episode_key: UUID,
+        episode: Episode,
+        bundle: Bundle,
+        *,
+        show: Show,
+        episode_title: str,
+        source_hash: str,
+    ) -> Episode:
+        """PUT a media-root bundle's masters to the bucket, then persist.
+
+        The store twin of :meth:`_run_reference`: discovery/probe/hash
+        already happened on the media root (read-only, never written);
+        each distinct file is stream-PUT to ``datasets/<workspace>/…``
+        mirroring the managed layout, with its SHA-256 captured during
+        the PUT stream, ``episode.toml`` is PUT as an object beside its
+        local mirror, and the rows register managed. A failure mid-PUT
+        leaves no DB-visible sources: only the objects this run wrote
+        are deleted (a refresh shares its workspace prefix with
+        labels/analysis objects that are not this run's to delete), the
+        local workspace is removed and the episode marked failed, as in
+        :meth:`_run_reference`'s local-mode cleanup. The bundle's
+        absolute source paths point at the media root, which is only
+        ever read.
+        """
+
+        store = self._store
+        assert store is not None  # narrowed by _run_reference
+        episode_dir = await anyio.to_thread.run_sync(
+            _reuse_or_create_workspace,
+            self._datasets_dir,
+            show.name,
+            episode_title,
+            episode.workspace,
+        )
+        workspace = await anyio.to_thread.run_sync(
+            relative_to, self._datasets_dir, episode_dir
+        )
+        prefix = workspace_prefix_for(workspace)
+        written: list[str] = []
+        await self._set_status(episode_key, EpisodeStatus.INGESTING)
+        try:
+            stored: list[_StoredSource] = []
+            digests: dict[str, str] = {}
+            stored_paths: dict[Path, str] = {}
+            used: set[str] = set()
+            for source in bundle.sources:
+                relative = stored_paths.get(source.path)
+                if relative is None:
+                    folder = _EPISODE_FOLDERS[source.kind]
+                    filename = _unique_filename(
+                        source.key, source.path.suffix, folder, used
+                    )
+                    relative = f"{folder}/{filename}"
+                    result = await put_stream_file(
+                        store, f"{prefix}/{relative}", source.path
+                    )
+                    written.append(f"{prefix}/{relative}")
+                    digests[relative] = result.sha256
+                    stored_paths[source.path] = relative
+                sha = "" if source.stream_index is not None else digests[relative]
+                stored.append(
+                    _StoredSource(source=source, relative=relative, sha256=sha)
+                )
+
+            toml_bytes = await anyio.to_thread.run_sync(
+                partial(
+                    _render_manifest_bytes,
+                    bundle,
+                    stored,
+                    title=episode_title,
+                    language=bundle.language or show.language,
+                )
+            )
+            await store.put_stream(
+                episode_toml_key(prefix),
+                io.BytesIO(toml_bytes),
+                size_hint=len(toml_bytes),
+            )
+            written.append(episode_toml_key(prefix))
+            await anyio.to_thread.run_sync(
+                partial(_write_bytes_file, episode_dir / "episode.toml", toml_bytes)
+            )
+            await self._persist(
+                episode_key,
+                stored,
+                workspace,
+                bundle,
+                source_hash,
+                workspace=workspace,
+            )
+        except IntegrityError:
+            await self._cleanup_written(episode_key, written, episode_dir)
+            other = await self._uow.repo(EpisodeRepository).get_by_source_hash(
+                show.id, source_hash
+            )
+            if other is not None:
+                return await self._detail(other.id)
+            raise InvalidOperationError(
+                "this source is already attached to another episode"
+            ) from None
+        except DomainError:
+            await self._cleanup_written(episode_key, written, episode_dir)
+            raise
+        except (OSError, BundleError, MediaError, ValueError) as exc:
+            await self._cleanup_written(episode_key, written, episode_dir)
+            raise InvalidMediaError(str(exc)) from exc
+        except BaseException:
+            await self._cleanup_written(episode_key, written, episode_dir)
+            raise
+        return await self._detail(episode_key)
+
+    async def _cleanup_written(
+        self, episode_id: UUID, written: Sequence[str], episode_dir: Path
+    ) -> None:
+        """Undo one reference-store run: its objects, its workspace, failed.
+
+        Only the keys this run wrote are deleted - never a prefix sweep,
+        because a refresh shares the workspace prefix with labels and
+        analysis objects that predate the run.
+        """
+
+        if self._store is not None:
+            with anyio.CancelScope(shield=True), suppress(Exception):
+                for key in written:
+                    await self._store.delete(key)
+        with anyio.CancelScope(shield=True), suppress(Exception):
+            await anyio.to_thread.run_sync(shutil.rmtree, episode_dir, True)
+        try:
+            await self._uow.rollback_if_idle()
+        except Exception:  # noqa: BLE001 - cleanup must still try to mark failed
+            logger.warning("could not roll back the failed ingest session", exc_info=True)
+        await self._mark_failed(episode_id)
 
     async def _reingest_in_place(
         self,

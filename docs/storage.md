@@ -6,9 +6,13 @@ Dossier keeps two things separate:
 - **Workspace** — `episode.toml`, `analysis/`, thumbnails, labels and the speaker
   audio cache.
 
-A *managed* episode copies media into `datasets_dir/shows/<show>/<episode>/`.
-A *reference* episode reads media in place from a configured read-only **media
-root** and writes only the workspace locally.
+A *managed* episode copies media into `datasets_dir/shows/<show>/<episode>/`
+(local mode) or the bucket workspace prefix (object-store mode). A *reference*
+episode reads media in place from a configured read-only **media root** and
+writes only the workspace locally - until its masters are imported into the
+bucket (see "Importing reference masters" below), after which it is managed
+and the root is only its import source/archive. Media roots are import-only:
+nothing ever writes to them.
 
 ## Media roots
 
@@ -35,7 +39,44 @@ In the New episode dialog: choose the root, open the episode folder, then press
 speaker tracks, and starts `analyze_episode`. When the job finishes, **Review
 lineup** shows one row per speaker; create people, assign faces, merge splits and
 confirm. Re-ingesting a ready reference episode is allowed and picks up changed
-files on the mount.
+files on the mount. In object-store mode (`DOSSIER_STORAGE_BACKEND_DATASETS=s3`)
+the masters are instead PUT into the bucket from the root during ingest and
+the episode registers managed; the root is then only the import source it
+came from.
+
+## Importing reference masters into the bucket
+
+Media roots are **import-only** in object-store mode: they are where masters
+arrive from (SMB/S3 archive), never where Dossier reads them from once
+converted, and never written to. Existing reference episodes convert with:
+
+```bash
+uv run python tools/import_reference_masters.py --check-config
+uv run python tools/import_reference_masters.py --dry-run
+uv run python tools/import_reference_masters.py [--episode-id <uuid>]
+```
+
+Per distinct master file the tool stream-copies from the media root to the
+managed key `datasets/<episode.workspace>/angles|audio/<file>` (the layout a
+managed ingest writes), verifies the HEAD size and the SHA-256 - against the
+row digest when one exists, against the hashed bytes otherwise, recording the
+computed digest on non-stream rows - and only then flips the row(s) to
+managed in one episode-locked transaction; the episode flips to `managed`
+(and forgets its media root) when its last source converts. Re-runs are
+idempotent: an object that already verifies is skipped and only flipped. A
+missing file, a digest/size mismatch, or an existing bucket object with
+different content fails that file closed and leaves its rows untouched -
+fix the cause and re-run. `--dry-run` writes nothing and flips nothing.
+Exit codes mirror `tools/copy_to_s3.py`: 0 clean, 1 a file failed, 2 missing
+configuration (endpoint/bucket/credential files/database URL, by variable
+name only). Because converted masters live under the episode workspace
+prefix, deleting the episode makes them GC-eligible under the datasets
+orphan sweep like any managed master's. Every reference row must be
+converted before the local-read branches for unconverted references are
+removed. Until a row converts it keeps reading in place from its root, and
+the working-set cache / playback / editor-session seams treat it as before
+(its derived bucket key misses, so nothing is pinned or streamed from the
+bucket for it).
 
 ## Keeping Docker off C:
 
@@ -606,8 +647,11 @@ exists before any PUT, so the prefix is unique per episode by construction
 - same-slug concurrent ingests get different rows and can never interleave
 into one prefix (the local mkdir-loop arbitration is unchanged in local
 mode). `episode.toml` is PUT as an object and mirrored locally for
-training-discovery parity, as in Phase 2. Reference-episode masters never
-enter the bucket; they stay on their read-only media roots.
+training-discovery parity, as in Phase 2. Reference-episode masters enter
+the bucket too once imported: at creation in object-store mode (PUT from
+the read-only root, registered managed), or afterwards via
+`tools/import_reference_masters.py` (see "Importing reference masters"
+above); until converted they stay on their read-only media roots.
 
 Subprocess consumers cannot read bucket objects, so jobs materialize their
 pin set into the bounded working-set cache (`app/storage/cache.py`,
@@ -621,8 +665,9 @@ revision. Fills download to a sibling temp, fsync, verify, then
 `os.replace`. **Validity is HEAD (size + etag/last-modified) plus SHA-256
 where the row has one - never existence-only**; a corrupt or replaced
 entry is refetched or rejected. Managed masters are immutable
-post-ingest by construction, and reference masters never enter the cache,
-so no stale-master path exists for either regime.
+post-ingest by construction, and unconverted reference masters never
+enter the cache (converted ones are managed masters now), so no
+stale-master path exists for either regime.
 
 Jobs pin their working set for their duration: services share one
 process-wide cache instance per `(root, cap)`, so concurrent jobs in a
@@ -658,7 +703,9 @@ Build resource pinning is likewise narrowed to what selection can pick
 `workcache` volume mounts RW at `/data/workcache` in `worker`,
 `worker-gpu` and `filmcraft` only; the API mounts no cache and streams:
 episode playback prefers the bucket speaker-FLAC object, falls back to
-the bucket master, and reference sources keep their filesystem path;
+the bucket master, and unconverted reference sources keep their
+filesystem path (converted ones stream their bucket master like any
+managed source);
 editor-session master fallback streams the bucket master the same way
 (its proxy gate reconstructs source facts from the proxy sidecar
 instead of probing a master the API cannot materialize). The cache is
@@ -816,8 +863,10 @@ becomes the download cache, `runs` the training staging root,
 `datasets`/`exports`/`resources` carry only local staging and scratch
 (the API/workers that stream bucket objects do not need them, but
 leaving them mounted is harmless and keeps the local shape one flag
-away). Reference-episode masters stay on their read-only media roots
-and never enter the bucket, as before.
+away). Reference-episode masters are import-only on their read-only
+media roots and enter the bucket on conversion (at creation in
+object-store mode, or via `tools/import_reference_masters.py` after
+the fact); only unconverted references still read from the root.
 
 ## Multi-track recordings
 

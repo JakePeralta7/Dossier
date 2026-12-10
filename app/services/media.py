@@ -10,12 +10,14 @@ index prefers its bucket cache object - gated by its ``<file>.flac.json``
 sidecar (HEAD size must agree, mirroring the tracks service's bucket-validity
 pre-check; downloaded bytes are digest-verified on the decode paths).
 
-Tier 2 (Phase 4) moves managed masters into the bucket too: a managed
-source (``root == ""``) with a bucket master streams that object - FLAC
-cache object still preferred for stream-indexed sources, the bucket master
-as the fallback, and a pre-cutover local file only when the bucket has no
-master. Reference sources keep their media-root filesystem path end to end.
-The API never materializes masters; it streams throughout.
+Tier 2 (Phase 4) moves managed masters into the bucket too: a source
+with a bucket master streams that object - FLAC cache object still
+preferred for stream-indexed sources, the bucket master as the fallback,
+and a pre-cutover local file only when the bucket has no master.
+Reference masters converted into the bucket carry ``root == ""`` and
+stream like any managed master; unconverted reference sources keep
+their media-root filesystem path end to end (their derived bucket key
+misses). The API never materializes masters; it streams throughout.
 """
 
 from __future__ import annotations
@@ -117,9 +119,10 @@ class MediaService(BaseService):
                 except InvalidOperationError:
                     pass
 
-        # Tier 2: a managed master streams from the bucket when it lives
-        # there; reference roots and pre-cutover local files keep the
-        # filesystem resolution below.
+        # Tier 2: a master streams from the bucket when it lives there
+        # (converted reference masters included); unconverted reference
+        # roots and pre-cutover local files keep the filesystem
+        # resolution below.
         handle = await self._bucket_master_handle(source)
         if handle is not None:
             return handle
@@ -143,15 +146,16 @@ class MediaService(BaseService):
         )
 
     async def _bucket_master_handle(self, source: Source) -> MediaHandle | None:
-        """The bucket master handle for a managed source, else None.
+        """The bucket master handle for a source, else None.
 
-        ``None`` (reference root, local mode, or no bucket object) leaves the
-        familiar filesystem resolution in charge - including the legacy
-        local copy of a pre-cutover managed master.
+        ``None`` (local mode, or no bucket object - the usual outcome for
+        an unconverted reference source) leaves the familiar filesystem
+        resolution in charge - including the legacy local copy of a
+        pre-cutover managed master.
         """
 
         store = self._store
-        if store is None or source.root:
+        if store is None:
             return None
         key = managed_source_key(source.path)
         if key is None:

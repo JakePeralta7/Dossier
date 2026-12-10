@@ -292,14 +292,15 @@ class EditSessionService(BaseService):
                 path: Path | None = source_file(self._datasets_dir, source)
             except (InvalidMediaError, InvalidOperationError):
                 path = None
-            # Tier 2: a managed master with a bucket object is bucket-backed
-            # (the API streams it; it never materializes). Its canonical
-            # spelling is the working-set cache path a bucket-era build
-            # embeds, with the local datasets path as the other-era alias.
+            # Tier 2: a master with a bucket object is bucket-backed
+            # (the API streams it; it never materializes; converted
+            # reference masters included). Its canonical spelling is the
+            # working-set cache path a bucket-era build embeds, with the
+            # local datasets path as the other-era alias.
             bucket_key: str | None = None
             canonical: list[str] = []
             cache_path = self._cache_canonical(source.path)
-            if self._datasets_store is not None and not source.root:
+            if self._datasets_store is not None:
                 key = managed_source_key(source.path)
                 if key is not None:
                     try:
@@ -316,7 +317,7 @@ class EditSessionService(BaseService):
                 )
             elif path is not None:
                 canonical.append(str(path))
-                if self._datasets_store is not None and not source.root:
+                if self._datasets_store is not None:
                     canonical.append(cache_path)
             source_refs.append(
                 _SourceRef(
