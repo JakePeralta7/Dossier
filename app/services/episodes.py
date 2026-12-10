@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from app.core.enums import EpisodeStatus
@@ -13,12 +14,21 @@ from app.models.episode import Episode
 from app.models.show import Show
 from app.repositories.episode import EpisodeRepository
 from app.services.base import BaseService, PageResult
+from app.repositories.unit_of_work import UnitOfWork
 from app.services.ingest import IngestService
+
+if TYPE_CHECKING:
+    from app.storage.base import ObjectStore
 
 _VALID_STATUSES = {status.value for status in EpisodeStatus}
 
 
 class EpisodeService(BaseService):
+    def __init__(self, uow: UnitOfWork, *, store: ObjectStore | None = None) -> None:
+        super().__init__(uow)
+        # Threaded to IngestService children (an injected store wins in tests).
+        self._store = store
+
     async def create(
         self,
         show_id: UUID,
@@ -33,14 +43,14 @@ class EpisodeService(BaseService):
                 raise InvalidOperationError(
                     "source_path is required when storage_root is set"
                 )
-            return await IngestService(self._uow).create_reference(
+            return await IngestService(self._uow, store=self._store).create_reference(
                 show_id,
                 title,
                 root_name=storage_root,
                 source_path=source_path,
             )
         if source_path:
-            return await IngestService(self._uow).create(
+            return await IngestService(self._uow, store=self._store).create(
                 show_id, title, source_path=source_path
             )
 
@@ -55,7 +65,7 @@ class EpisodeService(BaseService):
         title: str,
         uploads: Sequence[UploadItem],
     ) -> Episode:
-        return await IngestService(self._uow).create_from_upload(
+        return await IngestService(self._uow, store=self._store).create_from_upload(
             show_id, title, uploads
         )
 
@@ -65,7 +75,7 @@ class EpisodeService(BaseService):
         *,
         source_path: str | Path | None = None,
     ) -> Episode:
-        return await IngestService(self._uow).ingest(
+        return await IngestService(self._uow, store=self._store).ingest(
             episode_id, source_path=source_path
         )
 

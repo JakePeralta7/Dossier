@@ -100,7 +100,9 @@ class MediaService(BaseService):
         store = self._store
         key = managed_source_key(source.path)
         if key is None:
-            return None
+            raise InvalidOperationError(
+                f"source path is outside its media root: {source.path}"
+            )
         try:
             head = await store.head(key)
         except StorageNotFoundError:
