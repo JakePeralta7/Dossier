@@ -361,6 +361,7 @@ class EditBuildService(BaseService):
                 self._cache,
                 self._datasets_dir,
                 [entry for _key, entry in import_refs],
+                digest_sources=source_refs,
             )
             pinned.extend(pinned_imports)
             imports = tuple(
