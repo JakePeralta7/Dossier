@@ -18,7 +18,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app import __version__
-from app.api.deps import get_job_queue, get_uow
+from app.api.deps import get_job_queue, get_pensieve_export_service, get_uow
 from app.config import settings
 from app.core.exceptions import InvalidOperationError
 from app.core.ids import new_uuid7
@@ -48,7 +48,9 @@ from app.services.pensieve import (
     export_directory,
 )
 from app.services.people import PersonService
+from app.services.paths import pensieve_current_key, pensieve_file_key
 from app.services.shows import ShowService
+from tests.fakes import FakeObjectStore
 
 ROOT = Path(__file__).resolve().parents[1]
 PENSIEVE_ROOT = Path(os.environ.get("PENSIEVE_ROOT", r"E:\Git\Pensieve"))
@@ -151,11 +153,34 @@ def _connect(seed: Path) -> sqlite3.Connection:
     return connection
 
 
+@pytest.fixture
+def fake_store() -> FakeObjectStore:
+    return FakeObjectStore()
+
+
+def _materialize_tree(
+    store: FakeObjectStore, show: Show, manifest: Any, dest: Path
+) -> Path:
+    """Download the published generation tree to ``dest`` for assertions."""
+
+    assert manifest.generation is not None
+    slug = export_directory(dest, show.name).name
+    assert store.objects[pensieve_current_key(slug)].decode() == manifest.generation
+    prefix = f"exports/pensieve/{slug}/generations/{manifest.generation}/"
+    for key, body in sorted(store.objects.items()):
+        if key.startswith(prefix):
+            target = dest / key[len(prefix) :]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(body)
+    return dest
+
+
 # --------------------------------------------------------------------------- seed
 
 
 async def test_seed_is_show_v1_with_only_roster_rows(
-    uow: UnitOfWork, tmp_path: Path
+    uow: UnitOfWork, tmp_path: Path,
+    fake_store: FakeObjectStore,
 ) -> None:
     show = await _show(uow)
     dana = await _person(uow, show.id, "Dana", consent={"granted": True})
@@ -186,15 +211,19 @@ async def test_seed_is_show_v1_with_only_roster_rows(
     )
 
     exports = tmp_path / "exports"
-    manifest = await PensieveExportService(uow, exports_dir=exports).export(show.id)
+    manifest = await PensieveExportService(uow, exports_dir=exports, exports_store=fake_store, models_store=fake_store).export(show.id)
+    directory = _materialize_tree(fake_store, show, manifest, tmp_path / "tree")
 
     assert manifest.person_count == 2
     assert manifest.seat_count == 3
     assert manifest.mic_count == 2
-    assert manifest.directory.parent == exports.resolve()
-    assert manifest.directory.name == "pensieve-" + show.name.rsplit(" ", 1)[1]
+    assert manifest.directory is None
+    assert manifest.generation is not None
+    slug = export_directory(exports, show.name).name
+    assert slug == "pensieve-" + show.name.rsplit(" ", 1)[1]
+    assert fake_store.objects[pensieve_current_key(slug)].decode() == manifest.generation
 
-    seed = manifest.directory / "show.db.seed"
+    seed = directory / "show.db.seed"
     connection = _connect(seed)
     try:
         assert connection.execute("PRAGMA application_id").fetchone()[0] == (
@@ -266,7 +295,7 @@ async def test_seed_is_show_v1_with_only_roster_rows(
         connection.close()
 
     # No vector bytes anywhere in the exported tree.
-    for path in manifest.directory.rglob("*"):
+    for path in directory.rglob("*"):
         if path.is_file():
             body = path.read_bytes()
             assert b"0.123456" not in body
@@ -285,7 +314,7 @@ async def test_seed_is_show_v1_with_only_roster_rows(
     finally:
         connection.close()
 
-    readme = (manifest.directory / "README.md").read_text(encoding="utf-8")
+    readme = (directory / "README.md").read_text(encoding="utf-8")
     assert show.name in readme
     assert "People: 2" in readme
     assert "Seats: 3" in readme
@@ -293,13 +322,14 @@ async def test_seed_is_show_v1_with_only_roster_rows(
     assert "voiceprint" in readme and "faceprint" in readme
     assert "No media, no masters and no embeddings" in readme
 
-    assert (manifest.directory / "thresholds.toml").read_text(
+    assert (directory / "thresholds.toml").read_text(
         encoding="utf-8"
     ) == PLAN_S11_TOML
 
 
 async def test_unconsented_people_never_reach_the_seed(
-    uow: UnitOfWork, tmp_path: Path
+    uow: UnitOfWork, tmp_path: Path,
+    fake_store: FakeObjectStore,
 ) -> None:
     show = await _show(uow)
     granted = await _person(uow, show.id, "Granted", consent={"granted": True})
@@ -310,9 +340,8 @@ async def test_unconsented_people_never_reach_the_seed(
     await _seat(uow, missing.id)
     await _mic(uow, skipped.id)
 
-    manifest = await PensieveExportService(
-        uow, exports_dir=tmp_path / "exports"
-    ).export(show.id)
+    manifest = await PensieveExportService(uow, exports_dir=tmp_path / "exports", exports_store=fake_store, models_store=fake_store).export(show.id)
+    directory = _materialize_tree(fake_store, show, manifest, tmp_path / "tree")
 
     assert manifest.person_count == 1
     assert manifest.seat_count == 1
@@ -323,11 +352,11 @@ async def test_unconsented_people_never_reach_the_seed(
     assert "Missing" in joined and str(missing.id) in joined
     assert any("consent" in warning for warning in manifest.warnings)
 
-    readme = (manifest.directory / "README.md").read_text(encoding="utf-8")
+    readme = (directory / "README.md").read_text(encoding="utf-8")
     assert "Unasked" in readme and "Missing" in readme
     assert "Skipped (no active consent for pensieve): 2" in readme
 
-    connection = _connect(manifest.directory / "show.db.seed")
+    connection = _connect(directory / "show.db.seed")
     try:
         names = [
             row[0] for row in connection.execute("SELECT name FROM person ORDER BY name")
@@ -338,7 +367,8 @@ async def test_unconsented_people_never_reach_the_seed(
 
 
 async def test_expired_consent_is_skipped_and_reported(
-    uow: UnitOfWork, tmp_path: Path
+    uow: UnitOfWork, tmp_path: Path,
+    fake_store: FakeObjectStore,
 ) -> None:
     show = await _show(uow)
     expired = await _person(
@@ -352,9 +382,8 @@ async def test_expired_consent_is_skipped_and_reported(
     await _seat(uow, active.id)
     await _mic(uow, expired.id)
 
-    manifest = await PensieveExportService(
-        uow, exports_dir=tmp_path / "exports"
-    ).export(show.id)
+    manifest = await PensieveExportService(uow, exports_dir=tmp_path / "exports", exports_store=fake_store, models_store=fake_store).export(show.id)
+    directory = _materialize_tree(fake_store, show, manifest, tmp_path / "tree")
 
     assert manifest.person_count == 1
     assert manifest.seat_count == 1
@@ -363,7 +392,7 @@ async def test_expired_consent_is_skipped_and_reported(
     assert "Expired" in joined and str(expired.id) in joined
     assert "expired" in joined
     assert any("expired" in warning for warning in manifest.warnings)
-    readme = (manifest.directory / "README.md").read_text(encoding="utf-8")
+    readme = (directory / "README.md").read_text(encoding="utf-8")
     assert "Expired" in readme and "expired" in readme
 
 
@@ -371,7 +400,8 @@ async def test_expired_consent_is_skipped_and_reported(
 
 
 async def test_measured_thresholds_beat_settings(
-    uow: UnitOfWork, tmp_path: Path
+    uow: UnitOfWork, tmp_path: Path,
+    fake_store: FakeObjectStore,
 ) -> None:
     show = await _show(uow)
     await _person(uow, show.id, "Dana", consent={"granted": True})
@@ -384,33 +414,32 @@ async def test_measured_thresholds_beat_settings(
         metrics={"thresholds": {"match_floor": 0.91, "match_margin": 0.07}},
     )
 
-    manifest = await PensieveExportService(
-        uow, exports_dir=tmp_path / "exports"
-    ).export(show.id)
+    manifest = await PensieveExportService(uow, exports_dir=tmp_path / "exports", exports_store=fake_store, models_store=fake_store).export(show.id)
+    directory = _materialize_tree(fake_store, show, manifest, tmp_path / "tree")
 
-    text = (manifest.directory / "thresholds.toml").read_text(encoding="utf-8")
+    text = (directory / "thresholds.toml").read_text(encoding="utf-8")
     assert text.startswith("[show]\nmatch_floor = 0.91\nmatch_margin = 0.07\n")
     assert "min_score = 0.8" in text
     assert manifest.match_floor == pytest.approx(0.91)
     assert manifest.match_margin == pytest.approx(0.07)
     assert "finetuned" in manifest.threshold_source
-    readme = (manifest.directory / "README.md").read_text(encoding="utf-8")
+    readme = (directory / "README.md").read_text(encoding="utf-8")
     assert "finetuned" in readme
 
 
 async def test_missing_thresholds_fall_back_to_settings(
-    uow: UnitOfWork, tmp_path: Path
+    uow: UnitOfWork, tmp_path: Path,
+    fake_store: FakeObjectStore,
 ) -> None:
     show = await _show(uow)
     await _person(uow, show.id, "Dana", consent={"granted": True})
     await _model(uow, "voice", name="uncalibrated", path="", metrics={})
 
-    manifest = await PensieveExportService(
-        uow, exports_dir=tmp_path / "exports"
-    ).export(show.id)
+    manifest = await PensieveExportService(uow, exports_dir=tmp_path / "exports", exports_store=fake_store, models_store=fake_store).export(show.id)
+    directory = _materialize_tree(fake_store, show, manifest, tmp_path / "tree")
 
     assert manifest.threshold_source.startswith("settings")
-    assert (manifest.directory / "thresholds.toml").read_text(
+    assert (directory / "thresholds.toml").read_text(
         encoding="utf-8"
     ) == PLAN_S11_TOML
 
@@ -419,7 +448,8 @@ async def test_missing_thresholds_fall_back_to_settings(
 
 
 async def test_weights_are_copied_from_the_latest_readable_models(
-    uow: UnitOfWork, tmp_path: Path
+    uow: UnitOfWork, tmp_path: Path,
+    fake_store: FakeObjectStore,
 ) -> None:
     show = await _show(uow)
     await _person(uow, show.id, "Dana", consent={"granted": True})
@@ -428,53 +458,52 @@ async def test_weights_are_copied_from_the_latest_readable_models(
     await _model(uow, "voice", name="voice-v1", path=str(voice))
     await _model(uow, "asd", name="asd-v1", path=str(asd))
 
-    manifest = await PensieveExportService(
-        uow, exports_dir=tmp_path / "exports"
-    ).export(show.id)
+    manifest = await PensieveExportService(uow, exports_dir=tmp_path / "exports", exports_store=fake_store, models_store=fake_store).export(show.id)
+    directory = _materialize_tree(fake_store, show, manifest, tmp_path / "tree")
 
     assert {weight.kind for weight in manifest.weights} == {"voice", "asd"}
-    assert (manifest.directory / "weights" / "voice.onnx").read_bytes() == (
+    assert (directory / "weights" / "voice.onnx").read_bytes() == (
         b"VOICE-ONNX-BYTES"
     )
-    assert (manifest.directory / "weights" / "asd.pt").read_bytes() == b"ASD-PT-BYTES"
-    assert not (manifest.directory / "weights" / "README.md").exists()
-    readme = (manifest.directory / "README.md").read_text(encoding="utf-8")
+    assert (directory / "weights" / "asd.pt").read_bytes() == b"ASD-PT-BYTES"
+    assert not (directory / "weights" / "README.md").exists()
+    readme = (directory / "README.md").read_text(encoding="utf-8")
     assert "voice-v1" in readme and "asd-v1" in readme
 
 
 async def test_missing_weights_warn_but_do_not_fail(
-    uow: UnitOfWork, tmp_path: Path
+    uow: UnitOfWork, tmp_path: Path,
+    fake_store: FakeObjectStore,
 ) -> None:
     show = await _show(uow)
     await _person(uow, show.id, "Dana", consent={"granted": True})
 
-    manifest = await PensieveExportService(
-        uow, exports_dir=tmp_path / "exports"
-    ).export(show.id)
+    manifest = await PensieveExportService(uow, exports_dir=tmp_path / "exports", exports_store=fake_store, models_store=fake_store).export(show.id)
+    directory = _materialize_tree(fake_store, show, manifest, tmp_path / "tree")
 
     assert manifest.weights == ()
-    assert (manifest.directory / "weights").is_dir()
-    assert (manifest.directory / "weights" / "README.md").is_file()
-    assert (manifest.directory / "show.db.seed").is_file()
+    assert (directory / "weights").is_dir()
+    assert (directory / "weights" / "README.md").is_file()
+    assert (directory / "show.db.seed").is_file()
     assert any("voice.onnx" in warning for warning in manifest.warnings)
     assert any("asd.pt" in warning for warning in manifest.warnings)
 
 
 async def test_explicit_model_ids_and_seed_only_export(
-    uow: UnitOfWork, tmp_path: Path
+    uow: UnitOfWork, tmp_path: Path,
+    fake_store: FakeObjectStore,
 ) -> None:
     show = await _show(uow)
     await _person(uow, show.id, "Dana", consent={"granted": True})
     voice = _fake_model_file(tmp_path / "models", "chosen.onnx", b"CHOSEN")
     model = await _model(uow, "voice", name="chosen", path=str(voice))
 
-    manifest = await PensieveExportService(
-        uow, exports_dir=tmp_path / "exports"
-    ).export(show.id, voice_model_id=model.id, include_weights=False)
+    manifest = await PensieveExportService(uow, exports_dir=tmp_path / "exports", exports_store=fake_store, models_store=fake_store).export(show.id, voice_model_id=model.id, include_weights=False)
+    directory = _materialize_tree(fake_store, show, manifest, tmp_path / "tree")
 
     assert manifest.weights == ()
-    assert list((manifest.directory / "weights").iterdir()) == [
-        manifest.directory / "weights" / "README.md"
+    assert list((directory / "weights").iterdir()) == [
+        directory / "weights" / "README.md"
     ]
     assert any("not requested" in warning for warning in manifest.warnings)
 
@@ -483,44 +512,52 @@ async def test_explicit_model_ids_and_seed_only_export(
 
 
 async def test_reexport_replaces_the_tree_atomically(
-    uow: UnitOfWork, tmp_path: Path
+    uow: UnitOfWork, tmp_path: Path,
+    fake_store: FakeObjectStore,
 ) -> None:
     show = await _show(uow)
     await _person(uow, show.id, "Dana", consent={"granted": True})
     exports = tmp_path / "exports"
-    service = PensieveExportService(uow, exports_dir=exports)
+    service = PensieveExportService(uow, exports_dir=exports, exports_store=fake_store, models_store=fake_store)
+    slug = export_directory(exports, show.name).name
 
     first = await service.export(show.id)
-    stale = first.directory / "stale.txt"
-    stale.write_text("old", encoding="utf-8")
+    assert first.generation is not None
+    stale_key = f"exports/pensieve/{slug}/generations/{first.generation}/stale.txt"
+    fake_store.objects[stale_key] = b"old"
     second = await service.export(show.id)
 
-    assert second.directory == first.directory
-    assert not stale.exists()
-    assert (second.directory / "show.db.seed").is_file()
-    leftovers = [
-        path.name for path in exports.iterdir() if path.name.startswith(".")
-    ]
-    assert leftovers == []
+    assert second.generation is not None and second.generation != first.generation
+    assert fake_store.objects[pensieve_current_key(slug)].decode() == second.generation
+    assert not any(
+        key == stale_key.replace(first.generation, second.generation)
+        for key in fake_store.objects
+    )
+    seed_key = pensieve_file_key(slug, second.generation, "show.db.seed")
+    assert seed_key in fake_store.objects
 
 
 async def test_show_name_is_slugged_and_contained(
-    uow: UnitOfWork, tmp_path: Path
+    uow: UnitOfWork, tmp_path: Path,
+    fake_store: FakeObjectStore,
 ) -> None:
     show = await ShowService(uow).create(f"../../Evil {new_uuid7().hex[:8]}")
     await _person(uow, show.id, "Dana", consent={"granted": True})
     exports = tmp_path / "exports"
 
-    manifest = await PensieveExportService(uow, exports_dir=exports).export(show.id)
+    manifest = await PensieveExportService(uow, exports_dir=exports, exports_store=fake_store, models_store=fake_store).export(show.id)
+    directory = _materialize_tree(fake_store, show, manifest, tmp_path / "tree")
 
-    assert manifest.directory.parent == exports.resolve()
-    assert ".." not in manifest.directory.name
-    assert "\\" not in manifest.directory.name
-    assert manifest.directory.is_relative_to(exports.resolve())
+    slug = export_directory(exports, show.name).name
+    assert manifest.directory is None
+    assert ".." not in slug
+    assert "\\" not in slug
+    assert fake_store.objects[pensieve_current_key(slug)].decode() == manifest.generation
 
 
 async def test_manifest_lists_every_written_file_with_digest(
-    uow: UnitOfWork, tmp_path: Path
+    uow: UnitOfWork, tmp_path: Path,
+    fake_store: FakeObjectStore,
 ) -> None:
     show = await _show(uow)
     dana = await _person(
@@ -550,21 +587,20 @@ async def test_manifest_lists_every_written_file_with_digest(
         )
     )
 
-    manifest = await PensieveExportService(
-        uow, exports_dir=tmp_path / "exports"
-    ).export(show.id)
+    manifest = await PensieveExportService(uow, exports_dir=tmp_path / "exports", exports_store=fake_store, models_store=fake_store).export(show.id)
+    directory = _materialize_tree(fake_store, show, manifest, tmp_path / "tree")
     payload = json.loads(
-        (manifest.directory / MANIFEST_NAME).read_text(encoding="utf-8")
+        (directory / MANIFEST_NAME).read_text(encoding="utf-8")
     )
 
     written = {
-        path.relative_to(manifest.directory).as_posix()
-        for path in manifest.directory.rglob("*")
+        path.relative_to(directory).as_posix()
+        for path in directory.rglob("*")
         if path.is_file()
     } - {MANIFEST_NAME}
     assert set(payload["files"]) == written
     for name, entry in payload["files"].items():
-        body = (manifest.directory / name).read_bytes()
+        body = (directory / name).read_bytes()
         assert entry == {
             "sha256": hashlib.sha256(body).hexdigest(),
             "bytes": len(body),
@@ -593,7 +629,7 @@ async def test_manifest_lists_every_written_file_with_digest(
     assert "0.123456" not in raw and "0.654321" not in raw
     assert "embedding" not in raw and "faceprint" not in raw
 
-    notices = (manifest.directory / THIRD_PARTY_NOTICES).read_text(encoding="utf-8")
+    notices = (directory / THIRD_PARTY_NOTICES).read_text(encoding="utf-8")
     for fragment in (
         "Light-ASD",
         "3D-Speaker",
@@ -657,18 +693,23 @@ def test_write_seed_rejects_an_invalid_foreign_key(tmp_path: Path) -> None:
 
 
 async def test_failed_export_keeps_the_previous_tree(
-    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    fake_store: FakeObjectStore,
 ) -> None:
     show = await _show(uow)
     await _person(uow, show.id, "Dana", consent={"granted": True})
     exports = tmp_path / "exports"
-    service = PensieveExportService(uow, exports_dir=exports)
+    service = PensieveExportService(uow, exports_dir=exports, exports_store=fake_store, models_store=fake_store)
     first = await service.export(show.id)
+    assert first.generation is not None
+    slug = export_directory(exports, show.name).name
+    prefix = f"exports/pensieve/{slug}/generations/{first.generation}/"
     before = {
-        path.relative_to(first.directory).as_posix(): path.read_bytes()
-        for path in first.directory.rglob("*")
-        if path.is_file()
+        key.removeprefix(prefix): body
+        for key, body in fake_store.objects.items()
+        if key.startswith(prefix)
     }
+    assert before
 
     def failing_write_seed(path: Path, *_args: object, **_kwargs: object) -> None:
         Path(path).write_bytes(b"partial")
@@ -679,69 +720,14 @@ async def test_failed_export_keeps_the_previous_tree(
     with pytest.raises(RuntimeError, match="simulated seed failure"):
         await service.export(show.id)
 
+    # The pointer still names the first generation, byte-identical.
+    assert fake_store.objects[pensieve_current_key(slug)].decode() == first.generation
     after = {
-        path.relative_to(first.directory).as_posix(): path.read_bytes()
-        for path in first.directory.rglob("*")
-        if path.is_file()
+        key.removeprefix(prefix): body
+        for key, body in fake_store.objects.items()
+        if key.startswith(prefix)
     }
     assert after == before
-    assert not [path for path in exports.iterdir() if path.name.startswith(".")]
-
-
-async def test_publish_removes_stale_leftovers_but_keeps_fresh_ones(
-    uow: UnitOfWork, tmp_path: Path
-) -> None:
-    show = await _show(uow)
-    await _person(uow, show.id, "Dana", consent={"granted": True})
-    exports = tmp_path / "exports"
-    exports.mkdir()
-    target = export_directory(exports, show.name)
-    stale_old = exports / f".{target.name}.old-stale"
-    stale_tmp = exports / f".{target.name}.tmp-stale"
-    fresh_old = exports / f".{target.name}.old-fresh"
-    for path in (stale_old, stale_tmp, fresh_old):
-        path.mkdir()
-        (path / "leftover.txt").write_text("old", encoding="utf-8")
-    two_days_ago = time.time() - 2 * 24 * 60 * 60
-    os.utime(stale_old, (two_days_ago, two_days_ago))
-    os.utime(stale_tmp, (two_days_ago, two_days_ago))
-
-    await PensieveExportService(uow, exports_dir=exports).export(show.id)
-
-    assert not stale_old.exists()
-    assert not stale_tmp.exists()
-    assert fresh_old.exists()
-
-
-async def test_cleanup_failure_does_not_fail_the_export(
-    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import shutil
-
-    show = await _show(uow)
-    await _person(uow, show.id, "Dana", consent={"granted": True})
-    exports = tmp_path / "exports"
-    exports.mkdir()
-    target = export_directory(exports, show.name)
-    stale = exports / f".{target.name}.old-stale"
-    stale.mkdir()
-    two_days_ago = time.time() - 2 * 24 * 60 * 60
-    os.utime(stale, (two_days_ago, two_days_ago))
-    original_rmtree = shutil.rmtree
-
-    def failing_rmtree(path: object, *args: object, **kwargs: object) -> None:
-        if Path(str(path)) == stale:
-            raise OSError("directory is locked")
-        original_rmtree(path, *args, **kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr("app.services.pensieve.shutil.rmtree", failing_rmtree)
-
-    manifest = await PensieveExportService(
-        uow, exports_dir=exports
-    ).export(show.id)
-
-    assert (manifest.directory / "show.db.seed").is_file()
-    assert stale.exists()
 
 
 def test_schema_copy_is_structurally_show_v1() -> None:
@@ -782,7 +768,7 @@ class FakeJobQueue:
 
 @pytest.fixture
 async def client(
-    uow: UnitOfWork,
+    uow: UnitOfWork, fake_store: FakeObjectStore
 ) -> AsyncIterator[tuple[AsyncClient, FakeJobQueue]]:
     queue = FakeJobQueue()
 
@@ -791,6 +777,9 @@ async def client(
 
     app.dependency_overrides[get_uow] = override_uow
     app.dependency_overrides[get_job_queue] = lambda: queue
+    app.dependency_overrides[get_pensieve_export_service] = lambda: (
+        PensieveExportService(uow, exports_store=fake_store, models_store=fake_store)
+    )
     transport = ASGITransport(app=app)
     try:
         async with AsyncClient(
@@ -837,7 +826,8 @@ async def test_api_enqueues_the_cpu_job(
 
 
 async def test_api_accepts_model_ids_and_weight_opt_out(
-    client: tuple[AsyncClient, FakeJobQueue], uow: UnitOfWork, tmp_path: Path
+    client: tuple[AsyncClient, FakeJobQueue], uow: UnitOfWork, tmp_path: Path,
+    fake_store: FakeObjectStore,
 ) -> None:
     http, queue = client
     show = await _show(uow)
@@ -870,7 +860,8 @@ def test_export_task_is_registered_on_cpu() -> None:
 
 
 async def test_task_calls_the_service(
-    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    fake_store: FakeObjectStore,
 ) -> None:
     from contextlib import asynccontextmanager
 
@@ -879,6 +870,12 @@ async def test_task_calls_the_service(
     show = await _show(uow)
     await _person(uow, show.id, "Dana", consent={"granted": True})
     monkeypatch.setattr(settings, "exports_dir", tmp_path / "exports")
+    monkeypatch.setattr(
+        "app.queue.tasks.PensieveExportService",
+        lambda uow_: PensieveExportService(
+            uow_, exports_store=fake_store, models_store=fake_store
+        ),
+    )
 
     @asynccontextmanager
     async def fake_open_uow() -> AsyncIterator[UnitOfWork]:
@@ -894,8 +891,11 @@ async def test_task_calls_the_service(
 
     assert payload["person_count"] == 1
     assert payload["weights"] == []
-    assert Path(str(payload["directory"])).is_dir()
-    assert (Path(str(payload["directory"])) / "show.db.seed").is_file()
+    assert "generation" in payload
+    slug = export_directory(tmp_path / "exports", show.name).name
+    assert pensieve_file_key(slug, str(payload["generation"]), "show.db.seed") in (
+        fake_store.objects
+    )
 
 
 # --------------------------------------------------------------------------- Pensieve
@@ -915,7 +915,8 @@ def _pensieve_src() -> Path | None:
 
 
 async def test_generated_seed_opens_with_pensieve(
-    uow: UnitOfWork, tmp_path: Path
+    uow: UnitOfWork, tmp_path: Path,
+    fake_store: FakeObjectStore,
 ) -> None:
     """Read the seed through Pensieve itself (skipped without a checkout)."""
 
@@ -928,15 +929,14 @@ async def test_generated_seed_opens_with_pensieve(
     dana = await _person(uow, show.id, "Dana", consent={"granted": True})
     await _seat(uow, dana.id)
     await _mic(uow, dana.id)
-    manifest = await PensieveExportService(
-        uow, exports_dir=tmp_path / "exports"
-    ).export(show.id)
+    manifest = await PensieveExportService(uow, exports_dir=tmp_path / "exports", exports_store=fake_store, models_store=fake_store).export(show.id)
+    directory = _materialize_tree(fake_store, show, manifest, tmp_path / "tree")
 
     result = subprocess.run(
         [
             str(python),
             str(ROOT / "tools" / "check_pensieve_seed.py"),
-            str(manifest.directory / "show.db.seed"),
+            str(directory / "show.db.seed"),
             "--pensieve-src",
             str(src),
             "--expect-people",
