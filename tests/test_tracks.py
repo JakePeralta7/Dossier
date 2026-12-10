@@ -29,6 +29,7 @@ from app.models.speaker_turn import SpeakerTurn
 from app.models.voiceprint import Voiceprint
 from app.queue.registry import TASK_REGISTRY
 from app.queue.tasks import backfill_asd_tracks, diarize_episode
+from app.repositories.episode import SourceRepository
 from app.repositories.track import FaceTrackRepository, SpeakerTurnRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.episodes import EpisodeService
@@ -1288,18 +1289,74 @@ async def test_analyze_keeps_asd_error_when_cleanup_fails(
         lambda message, *args, **_kwargs: warnings.append(message % args),
     )
 
+    leak = tmp_path / "datasets" / "episode" / "analysis" / "asd.json"
+
     async def failing_list(_self: SpeakerTurnRepository, _episode_id: UUID) -> list[Any]:
-        raise RuntimeError("database is gone")
+        raise RuntimeError(f"database is gone at {leak}")
 
     monkeypatch.setattr(SpeakerTurnRepository, "list_for_episode", failing_list)
 
+    async def failing_rollback() -> None:
+        raise RuntimeError(f"session reset failed at {leak}")
+
+    monkeypatch.setattr(uow, "rollback_if_idle", failing_rollback)
+
     result = await TrackService(uow, datasets_dir=datasets).analyze(episode.id)
 
-    # A cleanup failure is logged, never replacing the original ASD error.
+    # A cleanup failure is logged, never replacing the original ASD error,
+    # and the log line carries no host path (no traceback either: the
+    # captured line is the formatted message only).
     assert result["asd_error"] == "RuntimeError: bad artifact"
-    assert any("stale ASD scores" in warning for warning in warnings)
+    stale = [warning for warning in warnings if "stale ASD scores" in warning]
+    assert stale
+    assert all(str(tmp_path) not in warning for warning in stale)
+    assert any("<path>" in warning for warning in stale)
+    reset = [warning for warning in warnings if "reset the session" in warning]
+    assert reset
+    assert all(str(tmp_path) not in warning for warning in reset)
+    assert any("<path>" in warning for warning in reset)
     stored = await uow.repo(SpeakerTurnRepository).require(turn_id)
     assert stored.asd_score == pytest.approx(0.7)
+
+
+async def test_record_asd_failure_payload_log_carries_no_host_path(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed payload write logs the redacted message, never a traceback."""
+
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    turn = await _stored_turn(uow, episode, asd_score=0.7)
+    await uow.commit()
+    leak = datasets / "episode" / "analysis" / "asd.json"
+
+    async def failing_write(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError(f"cannot write {leak}")
+
+    monkeypatch.setattr("app.services.tracks._write_json", failing_write)
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        "app.services.tracks.logger.warning",
+        lambda message, *args, **_kwargs: warnings.append(message % args),
+    )
+    sources = await uow.repo(SourceRepository).list_for_episode(episode.id)
+
+    await TrackService(uow, datasets_dir=datasets)._record_asd_failure(  # noqa: SLF001
+        episode.id,
+        episode=episode,
+        sources=sources,
+        error_type="RuntimeError",
+        message="bad artifact",
+    )
+
+    payload_warnings = [w for w in warnings if "ASD error payload" in w]
+    assert payload_warnings
+    assert all(str(tmp_path) not in warning for warning in payload_warnings)
+    assert any("cannot write <path>" in warning for warning in payload_warnings)
+    assert all("Traceback" not in warning for warning in warnings)
+    # The stale-score cleanup still ran despite the payload failure.
+    stored = await uow.repo(SpeakerTurnRepository).require(turn.id)
+    assert stored.asd_score is None
 
 
 async def test_energy_vad_diarization_makes_one_turn_per_mic(

@@ -371,6 +371,11 @@ class TrackService(BaseService):
         failure cannot leave some turns showing an old score as current.
         """
 
+        # Cleanup failures are logged with the redacted exception message
+        # only, never exc_info: a traceback's frames carry workspace paths
+        # into the worker log (the known paths are named so a path with
+        # spaces is removed whole).
+        root: Path | None = None
         try:
             root = require_workspace(self._datasets_dir, episode, sources)
             await _write_json(
@@ -382,11 +387,11 @@ class TrackService(BaseService):
                     "tracks": [],
                 },
             )
-        except Exception:  # noqa: BLE001 - the original ASD error is the result
+        except Exception as exc:  # noqa: BLE001 - the original ASD error is the result
             logger.warning(
-                "could not write the ASD error payload for episode %s",
+                "could not write the ASD error payload for episode %s: %s",
                 episode_id,
-                exc_info=True,
+                redact_paths(str(exc), root, self._datasets_dir, settings.asd_model_path),
             )
         try:
             async with self._uow.transaction():
@@ -396,20 +401,20 @@ class TrackService(BaseService):
                 for turn in turns:
                     turn.asd_score = None
                     turn.face_track_id = None
-        except Exception:  # noqa: BLE001 - keep the original ASD error
+        except Exception as exc:  # noqa: BLE001 - keep the original ASD error
             logger.warning(
-                "could not clear stale ASD scores for episode %s",
+                "could not clear stale ASD scores for episode %s: %s",
                 episode_id,
-                exc_info=True,
+                redact_paths(str(exc), root, self._datasets_dir, settings.asd_model_path),
             )
             try:
                 # A driver-level failure can leave the session unusable; reset
                 # it so a later step in this unit still has a chance.
                 await self._uow.rollback_if_idle()
-            except Exception:  # noqa: BLE001 - cleanup never masks the ASD error
+            except Exception as exc:  # noqa: BLE001 - cleanup never masks the ASD error
                 logger.warning(
-                    "could not reset the session after the ASD cleanup failure",
-                    exc_info=True,
+                    "could not reset the session after the ASD cleanup failure: %s",
+                    redact_paths(str(exc), root, self._datasets_dir, settings.asd_model_path),
                 )
 
     async def _face_identity_available(self) -> bool:

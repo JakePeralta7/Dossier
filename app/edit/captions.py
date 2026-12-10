@@ -56,7 +56,10 @@ def remap_cues(cues: Iterable[Cue], cuts: Iterable[Cut]) -> list[Cue]:
     cue spanning a cut boundary is split into one piece per cut it touches.
     Pieces land on the millisecond grid SRT uses, so a sub-millisecond sliver
     at a boundary drops instead of becoming a zero-length cue. A plan that is
-    one contiguous cut from zero leaves every cue unchanged.
+    one contiguous cut from zero leaves every cue unchanged. The pieces are
+    returned in chronological ``(start_s, end_s)`` order: cuts whose source
+    intervals overlap (crosstalk turns on different angles are not merged)
+    can otherwise emit a later piece before an earlier one.
     """
 
     cut_list = list(cuts)
@@ -79,7 +82,7 @@ def remap_cues(cues: Iterable[Cue], cuts: Iterable[Cut]) -> list[Cue]:
             if out_end <= out_start:
                 continue
             remapped.append(Cue(start_s=out_start, end_s=out_end, text=cue.text))
-    return remapped
+    return sorted(remapped, key=lambda cue: (cue.start_s, cue.end_s))
 
 
 def remap_srt(text: str, cuts: Iterable[Cut]) -> str:

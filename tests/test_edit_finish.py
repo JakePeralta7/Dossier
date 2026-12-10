@@ -239,6 +239,35 @@ def test_remap_clamps_cue_ends_to_the_cut_end() -> None:
     ]
 
 
+def test_remap_output_is_chronological_when_cuts_overlap_in_source() -> None:
+    # Crosstalk: a long cam-1 turn (source 0-20 s, out 0-20 s) overlaps a
+    # program turn (source 5-6 s, out 20-21 s) on a different angle, so the
+    # two are not merged. The first cue's program piece (out 20.5-21) is
+    # emitted before the second cue's cam-1 piece (out 7-8); the result must
+    # still be chronological.
+    plan = build_plan(
+        turns=[TurnSpan("A", 0.0, 20.0), TurnSpan("B", 5.0, 6.0)],
+        matches={"A": PERSON},
+        seats={PERSON: ["cam-1"]},
+        angles=["cam-1", "program"],
+        program="program",
+        duration_s=30.0,
+        fps=25.0,
+    )
+    cues = [Cue(5.5, 6.5, "cross"), Cue(7.0, 8.0, "after")]
+
+    remapped = captions.remap_cues(cues, plan.cuts)
+
+    assert remapped == [
+        Cue(5.5, 6.5, "cross"),
+        Cue(7.0, 8.0, "after"),
+        Cue(20.5, 21.0, "cross"),
+    ]
+    assert [(cue.start_s, cue.end_s) for cue in remapped] == sorted(
+        (cue.start_s, cue.end_s) for cue in remapped
+    )
+
+
 def test_remap_drops_cues_outside_the_cuts_and_clamps_to_the_first_cut() -> None:
     # One cut from source [2, 4] onto output [0, 2].
     plan = build_plan(
