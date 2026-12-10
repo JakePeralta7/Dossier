@@ -16,6 +16,17 @@ licences:
 Transitive dependencies pulled in by the `asr` extra keep their own licences;
 `uv.lock` is the exact record of what is installed.
 
+The object-store adapter (`app/storage/`) uses boto3 from the base
+dependencies, so every app image carries it:
+
+| Package | Licence | Project |
+|---|---|---|
+| `boto3` | Apache-2.0 | <https://github.com/boto/boto3> |
+| `botocore` | Apache-2.0 | <https://github.com/boto/botocore> |
+
+Their transitive dependencies keep their own licences; `uv.lock` is the
+exact record of what is installed.
+
 Speech-recognition model weights are never committed or baked into an image;
 they are fetched into the `models` volume with `tools/fetch_models.py`:
 

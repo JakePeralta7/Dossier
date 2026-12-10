@@ -1,0 +1,216 @@
+"""The object-store protocol every storage root consumes.
+
+Keys are POSIX-relative strings mirroring today's stored relative paths
+verbatim, so database pointers need no migration when a root flips from
+``local`` to ``s3``. All operations are async: the filesystem and boto3
+adapters run their blocking calls in worker threads (or stepwise awaits)
+behind this surface, which is what makes a shielded multipart abort on
+cancellation possible in the S3 adapter.
+
+Errors are :mod:`app.core.exceptions` domain errors. Their messages never
+carry credential material, endpoint secrets or absolute host paths, and
+provider exceptions are never chained into them (``raise ... from None``).
+"""
+
+from __future__ import annotations
+
+import io
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import BinaryIO, Protocol
+
+from app.core.exceptions import StorageError
+
+# Chunk size for streaming reads/writes shared by the adapters.
+CHUNK_SIZE = 1024 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class StorageCapabilities:
+    """Which operations this backend has verified it can perform.
+
+    The S3 adapter sets ``conditional_put=False`` until a real-endpoint run
+    verifies ``If-None-Match`` rejection (the Phase 0 capability record in
+    ``docs/storage.md`` verifies it against a local moto mock only): the
+    operation raises :class:`~app.core.exceptions.StorageUnsupportedError`
+    instead of silently degrading to an unconditional write.
+    """
+
+    conditional_put: bool = False
+    multipart: bool = False
+    server_side_copy: bool = False
+    range_get: bool = False
+    listing: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ObjectHead:
+    """Metadata for one stored object. ``etag`` is opaque provider data."""
+
+    key: str
+    size_bytes: int
+    last_modified: datetime | None = None
+    etag: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PutResult:
+    """What a write stored: the SHA-256 computed while streaming, and size."""
+
+    key: str
+    sha256: str
+    size_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
+class ObjectEntry:
+    """One listing entry: an object, or a common prefix when delimited."""
+
+    key: str
+    size_bytes: int | None = None
+    last_modified: datetime | None = None
+    is_prefix: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class StreamedObject:
+    """An open read stream over stored bytes; the caller closes ``stream``.
+
+    ``size_bytes`` is the number of bytes available from this stream (the
+    full object for :meth:`ObjectStore.get_stream`, the clamped slice for
+    :meth:`ObjectStore.get_range`) when the backend reports it.
+    """
+
+    stream: BinaryIO
+    size_bytes: int | None = None
+    content_range: str | None = None
+    total_size: int | None = None
+
+
+def validate_object_key(key: str, *, allow_prefix: bool = False) -> str:
+    """Reject keys that could escape a root or name no object.
+
+    A valid key is a non-empty POSIX-relative path: no leading slash, no
+    backslash, no empty/``.``/``..`` segments and no control characters.
+    With ``allow_prefix`` an empty key (list the whole store) and a trailing
+    slash (a prefix directory) are also accepted.
+    """
+
+    if not isinstance(key, str) or any(ord(char) < 32 or ord(char) == 127 for char in key):
+        raise StorageError("invalid object key")
+    if allow_prefix and key in {"", "/"}:
+        if key == "/":
+            raise StorageError("invalid object key")
+        return key
+    if not key or key.startswith("/") or "\\" in key:
+        raise StorageError("invalid object key")
+    parts = key.split("/")
+    if allow_prefix and parts[-1] == "":
+        parts = parts[:-1]
+    if not parts or any(part in {"", ".", ".."} for part in parts):
+        raise StorageError("invalid object key")
+    return key
+
+
+def as_utc(value: object) -> datetime | None:
+    """Normalise a provider timestamp to tz-aware UTC (never order on it)."""
+
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    if isinstance(value, str) and value:
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+    return None
+
+
+def read_up_to(stream: BinaryIO, size: int) -> bytes:
+    """Read up to ``size`` bytes, looping over short reads; b"" means EOF."""
+
+    chunks: list[bytes] = []
+    remaining = size
+    while remaining > 0:
+        chunk = stream.read(remaining)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def stream_remaining(stream: BinaryIO) -> int | None:
+    """Bytes left in a seekable stream, or None when it cannot be sought."""
+
+    try:
+        position = stream.tell()
+        stream.seek(0, io.SEEK_END)
+        end = stream.tell()
+        stream.seek(position, io.SEEK_SET)
+    except (OSError, ValueError, AttributeError):
+        return None
+    return max(end - position, 0)
+
+
+class ObjectStore(Protocol):
+    """The async object-store surface implemented by every adapter."""
+
+    @property
+    def capabilities(self) -> StorageCapabilities: ...
+
+    async def head(self, key: str) -> ObjectHead | None:
+        """Metadata for ``key``, or None when the object is absent."""
+        ...
+
+    async def get_stream(self, key: str) -> StreamedObject:
+        """The whole object as a readable stream the caller must close."""
+        ...
+
+    async def get_range(
+        self, key: str, start: int, end: int | None = None
+    ) -> StreamedObject:
+        """Bytes ``start..end`` (inclusive, clamped to the object)."""
+        ...
+
+    async def put_stream(
+        self, key: str, stream: BinaryIO, *, size_hint: int | None = None
+    ) -> PutResult:
+        """Store ``stream`` at ``key``, hashing while writing."""
+        ...
+
+    async def put_conditional(
+        self, key: str, stream: BinaryIO, *, size_hint: int | None = None
+    ) -> PutResult:
+        """Store ``stream`` only when ``key`` is absent."""
+        ...
+
+    def list_objects(
+        self, prefix: str = "", *, delimiter: str | None = None
+    ) -> AsyncIterator[ObjectEntry]:
+        """Yield entries under ``prefix`` exhausting every page."""
+        ...
+
+    async def delete(self, key: str) -> None:
+        """Delete ``key``; deleting a missing object is not an error."""
+        ...
+
+    async def copy(self, source_key: str, destination_key: str) -> ObjectHead:
+        """Server-side copy, verified by a HEAD of the destination."""
+        ...
+
+
+__all__ = [
+    "CHUNK_SIZE",
+    "ObjectEntry",
+    "ObjectHead",
+    "ObjectStore",
+    "PutResult",
+    "StorageCapabilities",
+    "StreamedObject",
+    "as_utc",
+    "read_up_to",
+    "stream_remaining",
+    "validate_object_key",
+]

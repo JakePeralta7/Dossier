@@ -67,3 +67,37 @@ class UnsupportedMediaTypeError(DomainError):
     """The uploaded file's extension or content is not accepted for its kind."""
 
     status_code = 415
+
+
+class StorageError(DomainError):
+    """An object-store operation failed.
+
+    Messages are deliberately generic: they never carry credential material,
+    endpoint secrets or absolute host paths from the underlying backend.
+    """
+
+    status_code = 500
+
+
+class StorageNotFoundError(StorageError):
+    """The requested object does not exist in the object store."""
+
+    status_code = 404
+
+
+class StorageAlreadyExistsError(StorageError):
+    """A conditional create found the object already present."""
+
+    status_code = 409
+
+
+class StorageUnsupportedError(StorageError):
+    """The selected backend does not support the requested operation."""
+
+    status_code = 501
+
+
+class StorageRangeNotSatisfiableError(StorageError):
+    """The requested byte range lies outside the stored object."""
+
+    status_code = 416

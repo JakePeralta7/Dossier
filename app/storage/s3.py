@@ -1,0 +1,519 @@
+"""S3-compatible object store over a boto3 sync client.
+
+Every boto3 call runs via ``anyio.to_thread`` behind the async protocol.
+SHA-256 is computed while streaming the source; S3 ETags are opaque and
+never compared to stored hashes. Multipart parts are at least 8 MiB (above
+any provider minimum) and only streams at or above the 64 MiB threshold go
+multipart; a failed or cancelled multipart is aborted from shielded
+cleanup so a half-uploaded object never becomes visible.
+
+Capability flags follow the Phase 0 record in ``docs/storage.md``: the real
+endpoint is UNVERIFIED, so conditional PUT (verified on a local moto mock
+only) stays unsupported and raises ``StorageUnsupportedError`` rather than
+degrading. Provider errors surface as domain errors with fixed messages -
+never the provider's message, which may echo credential material.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import AsyncIterator, Iterable
+from contextlib import suppress
+from functools import partial
+from typing import Any, BinaryIO, cast
+
+import anyio
+
+from app.core.exceptions import (
+    StorageAlreadyExistsError,
+    StorageError,
+    StorageNotFoundError,
+    StorageRangeNotSatisfiableError,
+    StorageUnsupportedError,
+)
+from app.storage.base import (
+    CHUNK_SIZE,
+    ObjectEntry,
+    ObjectHead,
+    PutResult,
+    StorageCapabilities,
+    StreamedObject,
+    as_utc,
+    read_up_to,
+    stream_remaining,
+    validate_object_key,
+)
+
+DEFAULT_MULTIPART_THRESHOLD = 64 * 1024 * 1024
+DEFAULT_PART_SIZE = 8 * 1024 * 1024
+
+_CAPABILITIES = StorageCapabilities(
+    conditional_put=False,
+    multipart=True,
+    server_side_copy=True,
+    range_get=True,
+    listing=True,
+)
+
+_NOT_FOUND_CODES = frozenset({"NoSuchKey", "NotFound", "404"})
+_ALREADY_EXISTS_CODES = frozenset({"PreconditionFailed"})
+_RANGE_CODES = frozenset({"InvalidRange"})
+_UNSUPPORTED_CODES = frozenset({"NotImplemented", "501"})
+
+
+def _build_client(
+    *,
+    endpoint_url: str,
+    region: str,
+    access_key: str,
+    secret_key: str,
+) -> Any:
+    """A boto3 S3 client shaped like the Phase 0 spike's (hypotheses, not facts)."""
+
+    try:
+        import boto3
+        from botocore.config import Config
+    except ImportError:
+        raise StorageUnsupportedError("boto3 is not installed") from None
+    kwargs: dict[str, Any] = {
+        "signature_version": "s3v4",
+        "connect_timeout": 5,
+        "read_timeout": 60,
+        "retries": {"max_attempts": 4, "mode": "standard"},
+        "request_checksum_calculation": "when_required",
+        "response_checksum_validation": "when_required",
+        "s3": {"addressing_style": "path"},
+    }
+    try:
+        client_config = Config(**kwargs)
+    except TypeError:  # older botocore without checksum knobs
+        kwargs.pop("request_checksum_calculation", None)
+        kwargs.pop("response_checksum_validation", None)
+        client_config = Config(**kwargs)
+    try:
+        return boto3.client(
+            "s3",
+            endpoint_url=endpoint_url,
+            region_name=region,
+            aws_access_key_id=access_key,
+            aws_secret_access_key=secret_key,
+            config=client_config,
+        )
+    except Exception:
+        raise StorageError("object store is not configured") from None
+
+
+class S3ObjectStore:
+    """Object store over an injected boto3-shaped client and bucket."""
+
+    def __init__(
+        self,
+        client: Any,
+        bucket: str,
+        *,
+        multipart_threshold: int = DEFAULT_MULTIPART_THRESHOLD,
+        part_size: int = DEFAULT_PART_SIZE,
+    ) -> None:
+        # The credential values live only inside the boto3 client; error
+        # mapping below uses fixed messages, so nothing here needs them.
+        if not str(bucket).strip():
+            raise StorageError("object storage bucket is not configured")
+        if multipart_threshold < 0 or part_size < 1:
+            raise StorageError("object storage operation failed")
+        self._client = client
+        self._bucket = str(bucket).strip()
+        self._multipart_threshold = multipart_threshold
+        self._part_size = part_size
+
+    @classmethod
+    def from_config(
+        cls,
+        *,
+        endpoint_url: str,
+        bucket: str,
+        region: str = "us-east-1",
+        access_key: str,
+        secret_key: str,
+        multipart_threshold: int = DEFAULT_MULTIPART_THRESHOLD,
+        part_size: int = DEFAULT_PART_SIZE,
+    ) -> S3ObjectStore:
+        client = _build_client(
+            endpoint_url=endpoint_url,
+            region=region,
+            access_key=access_key,
+            secret_key=secret_key,
+        )
+        return cls(
+            client,
+            bucket,
+            multipart_threshold=multipart_threshold,
+            part_size=part_size,
+        )
+
+    @property
+    def capabilities(self) -> StorageCapabilities:
+        return _CAPABILITIES
+
+    @property
+    def bucket(self) -> str:
+        return self._bucket
+
+    @property
+    def multipart_threshold(self) -> int:
+        return self._multipart_threshold
+
+    # -------------------------------------------------------------- errors
+
+    def _map_error(self, exc: BaseException) -> StorageError:
+        """Classify a provider error without ever carrying its message."""
+
+        code: str | None = None
+        status: int | None = None
+        response = getattr(exc, "response", None)
+        if isinstance(response, dict):
+            error = response.get("Error") or {}
+            if isinstance(error, dict) and error.get("Code") is not None:
+                code = str(error["Code"])
+            metadata = response.get("ResponseMetadata") or {}
+            if isinstance(metadata, dict) and isinstance(
+                metadata.get("HTTPStatusCode"), int
+            ):
+                status = metadata["HTTPStatusCode"]
+        if code in _UNSUPPORTED_CODES or status == 501:
+            return StorageUnsupportedError(
+                "object storage operation is not supported by this backend"
+            )
+        if code in _NOT_FOUND_CODES or status == 404:
+            return StorageNotFoundError("object was not found in object storage")
+        if code in _ALREADY_EXISTS_CODES or status == 412:
+            return StorageAlreadyExistsError("object already exists in object storage")
+        if code in _RANGE_CODES or status == 416:
+            return StorageRangeNotSatisfiableError(
+                "requested byte range not satisfiable"
+            )
+        return StorageError("object storage operation failed")
+
+    async def _call(self, func: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return await anyio.to_thread.run_sync(partial(func, *args, **kwargs))
+        except StorageError:
+            raise
+        except Exception as exc:
+            if isinstance(exc, anyio.get_cancelled_exc_class()):
+                raise
+            raise self._map_error(exc) from None
+
+    # --------------------------------------------------------------- reads
+
+    async def head(self, key: str) -> ObjectHead | None:
+        validate_object_key(key)
+        try:
+            response = await self._call(
+                self._client.head_object, Bucket=self._bucket, Key=key
+            )
+        except StorageNotFoundError:
+            return None
+        size = response.get("ContentLength") if isinstance(response, dict) else None
+        if not isinstance(size, int):
+            raise StorageError("object storage operation failed")
+        etag = response.get("ETag")
+        return ObjectHead(
+            key=key,
+            size_bytes=size,
+            last_modified=as_utc(response.get("LastModified")),
+            etag=str(etag) if etag is not None else None,
+        )
+
+    async def get_stream(self, key: str) -> StreamedObject:
+        validate_object_key(key)
+        response = await self._call(
+            self._client.get_object, Bucket=self._bucket, Key=key
+        )
+        return self._streamed(response)
+
+    async def get_range(
+        self, key: str, start: int, end: int | None = None
+    ) -> StreamedObject:
+        validate_object_key(key)
+        if start < 0 or (end is not None and end < start):
+            raise StorageRangeNotSatisfiableError("requested byte range not satisfiable")
+        range_header = f"bytes={start}-" if end is None else f"bytes={start}-{end}"
+        response = await self._call(
+            self._client.get_object, Bucket=self._bucket, Key=key, Range=range_header
+        )
+        return self._streamed(response)
+
+    def _streamed(self, response: Any) -> StreamedObject:
+        if not isinstance(response, dict):
+            raise StorageError("object storage operation failed")
+        body = response.get("Body")
+        if body is None:
+            raise StorageError("object storage operation failed")
+        size = response.get("ContentLength")
+        content_range = response.get("ContentRange")
+        total: int | None = None
+        if isinstance(content_range, str) and "/" in content_range:
+            tail = content_range.rsplit("/", 1)[-1].strip()
+            if tail.isdigit():
+                total = int(tail)
+        return StreamedObject(
+            stream=cast(BinaryIO, body),
+            size_bytes=size if isinstance(size, int) else None,
+            content_range=str(content_range) if content_range is not None else None,
+            total_size=total if total is not None else (size if isinstance(size, int) else None),
+        )
+
+    # -------------------------------------------------------------- writes
+
+    async def put_stream(
+        self, key: str, stream: BinaryIO, *, size_hint: int | None = None
+    ) -> PutResult:
+        validate_object_key(key)
+        known = size_hint
+        if known is None:
+            known = await anyio.to_thread.run_sync(partial(stream_remaining, stream))
+        if known is not None:
+            if known < self._multipart_threshold:
+                return await self._put_single(key, stream)
+            return await self._put_multipart(key, stream)
+        return await self._put_unknown_size(key, stream)
+
+    async def put_conditional(
+        self, key: str, stream: BinaryIO, *, size_hint: int | None = None
+    ) -> PutResult:
+        validate_object_key(key)
+        if not self.capabilities.conditional_put:
+            raise StorageUnsupportedError(
+                "object storage operation is not supported by this backend"
+            )
+        data, sha256, size = await self._spool(stream)
+        await self._call(
+            self._client.put_object,
+            Bucket=self._bucket,
+            Key=key,
+            Body=data,
+            IfNoneMatch="*",
+        )
+        await self._verify_head(key, size)
+        return PutResult(key=key, sha256=sha256, size_bytes=size)
+
+    async def _spool(self, stream: BinaryIO) -> tuple[bytes, str, int]:
+        """Read a single-part body (below the multipart threshold) hashing it."""
+
+        digest = hashlib.sha256()
+        chunks: list[bytes] = []
+        size = 0
+        while True:
+            chunk = await anyio.to_thread.run_sync(
+                partial(read_up_to, stream, CHUNK_SIZE)
+            )
+            if not chunk:
+                break
+            digest.update(chunk)
+            chunks.append(chunk)
+            size += len(chunk)
+        return b"".join(chunks), digest.hexdigest(), size
+
+    async def _put_single(self, key: str, stream: BinaryIO) -> PutResult:
+        data, sha256, size = await self._spool(stream)
+        await self._call(
+            self._client.put_object, Bucket=self._bucket, Key=key, Body=data
+        )
+        await self._verify_head(key, size)
+        return PutResult(key=key, sha256=sha256, size_bytes=size)
+
+    async def _verify_head(self, key: str, expected_size: int) -> None:
+        head = await self.head(key)
+        if head is None or head.size_bytes != expected_size:
+            raise StorageError("object storage operation failed")
+
+    async def _put_unknown_size(self, key: str, stream: BinaryIO) -> PutResult:
+        """Buffer up to the threshold to decide single vs multipart."""
+
+        digest = hashlib.sha256()
+        buffered: list[bytes] = []
+        total = 0
+        while total <= self._multipart_threshold:
+            chunk = await anyio.to_thread.run_sync(
+                partial(read_up_to, stream, self._part_size)
+            )
+            if not chunk:
+                data = b"".join(buffered)
+                await self._call(
+                    self._client.put_object, Bucket=self._bucket, Key=key, Body=data
+                )
+                await self._verify_head(key, total)
+                return PutResult(key=key, sha256=digest.hexdigest(), size_bytes=total)
+            digest.update(chunk)
+            total += len(chunk)
+            buffered.append(chunk)
+        return await self._put_multipart(
+            key, stream, initial_parts=buffered, initial_digest=digest, initial_size=total
+        )
+
+    async def _put_multipart(
+        self,
+        key: str,
+        stream: BinaryIO,
+        *,
+        initial_parts: Iterable[bytes] = (),
+        initial_digest: Any = None,
+        initial_size: int = 0,
+    ) -> PutResult:
+        digest = initial_digest if initial_digest is not None else hashlib.sha256()
+        size = initial_size
+        parts: list[dict[str, Any]] = []
+        upload_id: str | None = None
+        try:
+            created = await self._call(
+                self._client.create_multipart_upload, Bucket=self._bucket, Key=key
+            )
+            upload_id = str(created.get("UploadId")) if isinstance(created, dict) else ""
+            if not upload_id:
+                raise StorageError("object storage operation failed")
+            part_number = 0
+            for buffered in initial_parts:
+                part_number += 1
+                etag = await self._upload_part(key, upload_id, part_number, buffered)
+                parts.append({"PartNumber": part_number, "ETag": etag})
+            while True:
+                part = await anyio.to_thread.run_sync(
+                    partial(read_up_to, stream, self._part_size)
+                )
+                if not part:
+                    break
+                digest.update(part)
+                size += len(part)
+                part_number += 1
+                etag = await self._upload_part(key, upload_id, part_number, part)
+                parts.append({"PartNumber": part_number, "ETag": etag})
+            if not parts:
+                # A misleading size hint over an empty stream: publish empty.
+                await self._abort_quietly(key, upload_id)
+                upload_id = None
+                await self._call(
+                    self._client.put_object, Bucket=self._bucket, Key=key, Body=b""
+                )
+                await self._verify_head(key, 0)
+                return PutResult(key=key, sha256=digest.hexdigest(), size_bytes=0)
+            await self._call(
+                self._client.complete_multipart_upload,
+                Bucket=self._bucket,
+                Key=key,
+                UploadId=upload_id,
+                MultipartUpload={"Parts": parts},
+            )
+            upload_id = None
+        except BaseException:
+            if upload_id is not None:
+                await self._abort_quietly(key, upload_id)
+            raise
+        await self._verify_head(key, size)
+        return PutResult(key=key, sha256=digest.hexdigest(), size_bytes=size)
+
+    async def _upload_part(
+        self, key: str, upload_id: str, part_number: int, body: bytes
+    ) -> str:
+        response = await self._call(
+            self._client.upload_part,
+            Bucket=self._bucket,
+            Key=key,
+            UploadId=upload_id,
+            PartNumber=part_number,
+            Body=body,
+        )
+        etag = response.get("ETag") if isinstance(response, dict) else None
+        if etag is None:
+            raise StorageError("object storage operation failed")
+        return str(etag)
+
+    async def _abort_quietly(self, key: str, upload_id: str) -> None:
+        with anyio.CancelScope(shield=True), suppress(Exception):
+            await anyio.to_thread.run_sync(
+                partial(
+                    self._client.abort_multipart_upload,
+                    Bucket=self._bucket,
+                    Key=key,
+                    UploadId=upload_id,
+                )
+            )
+
+    # -------------------------------------------------------------- listing
+
+    async def list_objects(
+        self, prefix: str = "", *, delimiter: str | None = None
+    ) -> AsyncIterator[ObjectEntry]:
+        validate_object_key(prefix, allow_prefix=True)
+        token: str | None = None
+        while True:
+            kwargs: dict[str, Any] = {"Bucket": self._bucket, "Prefix": prefix}
+            if delimiter:
+                kwargs["Delimiter"] = delimiter
+            if token:
+                kwargs["ContinuationToken"] = token
+            page = await self._call(self._client.list_objects_v2, **kwargs)
+            if not isinstance(page, dict):
+                raise StorageError("object storage operation failed")
+            entries: list[ObjectEntry] = []
+            for item in page.get("Contents") or []:
+                if not isinstance(item, dict) or item.get("Key") is None:
+                    raise StorageError("object storage operation failed")
+                size = item.get("Size")
+                entries.append(
+                    ObjectEntry(
+                        key=str(item["Key"]),
+                        size_bytes=size if isinstance(size, int) else None,
+                        last_modified=as_utc(item.get("LastModified")),
+                    )
+                )
+            for item in page.get("CommonPrefixes") or []:
+                if isinstance(item, dict) and item.get("Prefix") is not None:
+                    entries.append(ObjectEntry(key=str(item["Prefix"]), is_prefix=True))
+            for entry in sorted(entries, key=lambda candidate: candidate.key):
+                yield entry
+            if not page.get("IsTruncated"):
+                return
+            next_token = page.get("NextContinuationToken")
+            if not next_token:
+                # A truncated page without a token can never be exhausted:
+                # fail closed instead of silently returning a partial list.
+                raise StorageError("object storage operation failed")
+            token = str(next_token)
+
+    # -------------------------------------------------------------- delete
+
+    async def delete(self, key: str) -> None:
+        validate_object_key(key)
+        try:
+            await self._call(
+                self._client.delete_object, Bucket=self._bucket, Key=key
+            )
+        except StorageNotFoundError:
+            # Unverified providers may error on a missing key DELETE; the
+            # protocol is idempotent either way.
+            return
+
+    async def copy(self, source_key: str, destination_key: str) -> ObjectHead:
+        validate_object_key(source_key)
+        validate_object_key(destination_key)
+        source = await self.head(source_key)
+        if source is None:
+            raise StorageNotFoundError("object was not found in object storage")
+        if source_key != destination_key:
+            await self._call(
+                self._client.copy_object,
+                Bucket=self._bucket,
+                Key=destination_key,
+                CopySource={"Bucket": self._bucket, "Key": source_key},
+            )
+        destination = await self.head(destination_key)
+        if destination is None or destination.size_bytes != source.size_bytes:
+            raise StorageError("object storage operation failed")
+        return destination
+
+
+__all__ = [
+    "DEFAULT_MULTIPART_THRESHOLD",
+    "DEFAULT_PART_SIZE",
+    "S3ObjectStore",
+]

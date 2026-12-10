@@ -296,6 +296,51 @@ class Settings(BaseSettings):
         self.database_url = url.render_as_string(hide_password=False)
         return self
 
+    @model_validator(mode="after")
+    def _validate_s3_storage(self) -> Settings:
+        """Fail closed when an ``s3`` backend has incomplete configuration.
+
+        Mirrors the postgres-password file pattern: the credential *files*
+        must exist and be non-empty. Validation messages name the missing
+        setting only - never a file's contents.
+        """
+
+        if self.storage_backend_resources != "s3":
+            return self
+        self.s3_endpoint_url = self.s3_endpoint_url.strip()
+        self.s3_bucket = self.s3_bucket.strip()
+        problems: list[str] = []
+        if not self.s3_endpoint_url:
+            problems.append(
+                "DOSSIER_S3_ENDPOINT_URL is required when "
+                "DOSSIER_STORAGE_BACKEND_RESOURCES=s3"
+            )
+        if not self.s3_bucket:
+            problems.append(
+                "DOSSIER_S3_BUCKET is required when "
+                "DOSSIER_STORAGE_BACKEND_RESOURCES=s3"
+            )
+        for variable, path in (
+            ("DOSSIER_S3_ACCESS_KEY_FILE", self.s3_access_key_file),
+            ("DOSSIER_S3_SECRET_KEY_FILE", self.s3_secret_key_file),
+        ):
+            if path is None:
+                problems.append(
+                    f"{variable} is required when "
+                    "DOSSIER_STORAGE_BACKEND_RESOURCES=s3"
+                )
+                continue
+            try:
+                value = path.read_text(encoding="utf-8").strip()
+            except OSError:
+                problems.append(f"{variable} cannot be read")
+                continue
+            if not value:
+                problems.append(f"{variable} is empty")
+        if problems:
+            raise ValueError("; ".join(problems))
+        return self
+
     # Matching gates. A wrong name is worse than a missed one.
     match_floor: float = Field(default=0.65, ge=0.0, le=1.0)
     match_margin: float = Field(default=0.06, ge=0.0, le=1.0)
@@ -333,6 +378,17 @@ class Settings(BaseSettings):
     # its own data root, not a subdirectory of models_dir, so it is not part of
     # the model-path rebase.
     resources_dir: Path = Path("/data/resources")
+    # Per-root object-store backend switch (Phase 1: resources only). Other
+    # roots get their own switch in their phase; do not add unused ones.
+    storage_backend_resources: Literal["local", "s3"] = "local"
+    # External provider-agnostic S3 endpoint for an ``s3`` backend. The key
+    # pair arrives as file secrets (the postgres-password precedent): values
+    # are read from the files, never from environment values, never logged.
+    s3_endpoint_url: str = ""
+    s3_bucket: str = ""
+    s3_region: str = "us-east-1"
+    s3_access_key_file: Path | None = None
+    s3_secret_key_file: Path | None = None
     resources_max_bytes: int = Field(default=536_870_912, ge=1)
     resources_max_per_show: int = Field(default=200, ge=1)
     resources_gc_grace_days: int = Field(default=7, ge=0)
