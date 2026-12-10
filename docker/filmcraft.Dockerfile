@@ -62,3 +62,20 @@ ENV UV_NO_SYNC=1 UV_CACHE_DIR=/tmp/uv-cache \
     FONTCONFIG_PATH=/tmp/fontconfig:/etc/fonts \
     FILMCRAFT_DATA_DIR=/tmp/filmcraft
 CMD ["uv", "run", "arq", "app.queue.settings.WorkerSettings"]
+
+# Test target for real-CLI verification. It carries the same Linux CLI as the
+# runtime image, so integration tests exercise the deployed binary rather than
+# a host install. Build it with
+# ``docker build -f docker/filmcraft.Dockerfile --target test -t dossier-filmcraft-test .``
+# and point DOSSIER_TEST_DATABASE_URL at a disposable database.
+FROM base AS test
+RUN uv sync --frozen --extra dev
+COPY app ./app
+COPY tests ./tests
+COPY tools ./tools
+COPY migrations ./migrations
+COPY alembic.ini ./
+COPY --from=cli /usr/local/bin/filmcraft-cli /usr/local/bin/filmcraft-cli
+COPY --from=cli /usr/local/share/filmcraft /usr/local/share/filmcraft
+ENV UV_NO_SYNC=1 UV_CACHE_DIR=/tmp/uv-cache
+CMD ["uv", "run", "pytest", "-q"]
