@@ -27,8 +27,14 @@ from tools.spike_s3 import (
     FAIL,
     PASS,
     UNVERIFIED,
+    SpikeConfig,
     SpikeConfigError,
     SpikeDependencyError,
+    _Context,
+    _is_not_found,
+    _list_multipart_uploads,
+    _list_versions,
+    _probe_versioned_scratch_bucket,
     classify_range_beyond_eof,
     cleanup_prefix,
     create_client,
@@ -123,8 +129,8 @@ class FakeS3Client:
             self._check_bucket()
             if IfNoneMatch == "*" and not self.ignore_conditional and self._live(Key) is not None:
                 raise FakeClientError("PreconditionFailed", 412, "key exists")
-            self._store(Key, data)
-        return {"ETag": _etag(data)}
+            version_id = self._store(Key, data)
+        return {"ETag": _etag(data), "VersionId": version_id}
 
     def get_object(self, *, Key: str, Range: str | None = None, **_: Any) -> dict[str, Any]:
         with self._lock:
@@ -470,6 +476,45 @@ def test_cli_check_config_with_complete_env_needs_no_network(
 # ------------------------------------------------------------------ fake runs
 
 
+def test_fake_config_scratch_probe_passes_with_both_versions() -> None:
+    """Offline PASS path for the scratch probe (fake config, fake client).
+
+    The probe is invoked directly with a ``SpikeConfig`` naming a scratch
+    bucket so the default-checksum probe's real-client branch is not in
+    play; the fake is versioning-enabled, so both PUTs return VersionIds,
+    both versions list, the marker is latest, conditional create against
+    the marker wins, and cleanup leaves nothing behind.
+    """
+
+    fake = FakeS3Client(versioning_enabled=True)
+    config = SpikeConfig(
+        endpoint_url="https://s3.example.test:9000",
+        bucket="spike-bucket",
+        versioned_bucket="scratch-bucket",
+        access_key=_ACCESS_SENTINEL,
+        secret_key=_SECRET_SENTINEL,
+    )
+    ctx = _Context(
+        client=fake,
+        bucket="spike-bucket",
+        prefix="spike-test/",
+        secrets=config.secret_values,
+        config=config,
+        versioned_bucket=config.versioned_bucket,
+    )
+
+    status, detail = _probe_versioned_scratch_bucket(ctx)
+
+    assert status == PASS
+    assert detail["put_returns_version_id"] is True
+    assert detail["object_versions_listed"] == 2
+    assert detail["delete_markers_listed"] == 1
+    assert detail["conditional_against_delete_marker"] == "success"
+    assert detail["cleanup"]["versions_remaining"] == 0
+    assert fake.versions == {}
+    assert fake.objects == {}
+
+
 def test_fake_versioning_off_delete_erases() -> None:
     fake = FakeS3Client(versioning_enabled=False)
     report = run_spike(fake, bucket="spike-bucket", pagination_keys=2)
@@ -669,7 +714,10 @@ def real_s3() -> Any:
     try:
         yield client, config.bucket, prefix
     finally:
-        cleanup_prefix(client, config.bucket, prefix, secrets=config.secret_values)
+        detail = cleanup_prefix(
+            client, config.bucket, prefix, secrets=config.secret_values
+        )
+        assert detail["confirmed_empty"] is True, detail
 
 
 def _assert_client_error(call: Any) -> dict[str, Any]:
@@ -718,7 +766,7 @@ def test_real_multipart_invisible_until_complete_and_abort_discards(real_s3: Any
     upload_id = client.create_multipart_upload(Bucket=bucket, Key=key)["UploadId"]
     part = client.upload_part(Bucket=bucket, Key=key, UploadId=upload_id, PartNumber=1, Body=b"part-one")
     _assert_client_error(lambda: client.head_object(Bucket=bucket, Key=key))
-    listed = client.list_multipart_uploads(Bucket=bucket, Prefix=prefix).get("Uploads", [])
+    listed = _list_multipart_uploads(client, bucket, prefix)
     assert any(u["UploadId"] == upload_id for u in listed)
     client.complete_multipart_upload(
         Bucket=bucket, Key=key, UploadId=upload_id,
@@ -730,7 +778,7 @@ def test_real_multipart_invisible_until_complete_and_abort_discards(real_s3: Any
     abort_id = client.create_multipart_upload(Bucket=bucket, Key=abort_key)["UploadId"]
     client.upload_part(Bucket=bucket, Key=abort_key, UploadId=abort_id, PartNumber=1, Body=b"discard")
     client.abort_multipart_upload(Bucket=bucket, Key=abort_key, UploadId=abort_id)
-    listed = client.list_multipart_uploads(Bucket=bucket, Prefix=prefix).get("Uploads", [])
+    listed = _list_multipart_uploads(client, bucket, prefix)
     assert all(u["UploadId"] != abort_id for u in listed)
     _assert_client_error(lambda: client.head_object(Bucket=bucket, Key=abort_key))
 
@@ -790,18 +838,26 @@ def test_real_conditional_write_under_concurrent_delete_is_coherent(real_s3: Any
             try:
                 _barrier.wait(timeout=30)
                 client.put_object(Bucket=bucket, Key=_key, Body=b"version-2", IfNoneMatch="*")
-                _outcomes["conditional"] = ("success", None)
+                _outcomes["conditional"] = ("success", None, None)
             except Exception as exc:  # noqa: BLE001 - classified by assertion below
-                response = getattr(exc, "response", {}) or {}
+                info = error_detail(exc)
                 _outcomes["conditional"] = (
-                    "error", (response.get("ResponseMetadata") or {}).get("HTTPStatusCode"),
+                    "error", info.get("code"), info.get("http_status"),
                 )
 
         def _deleter(
             _barrier: threading.Barrier = barrier, _key: str = key,
+            _outcomes: dict[str, Any] = outcomes,
         ) -> None:
-            _barrier.wait(timeout=30)
-            client.delete_object(Bucket=bucket, Key=_key)
+            try:
+                _barrier.wait(timeout=30)
+                client.delete_object(Bucket=bucket, Key=_key)
+                _outcomes["delete"] = ("success", None, None)
+            except Exception as exc:  # noqa: BLE001 - classified by assertion below
+                info = error_detail(exc)
+                _outcomes["delete"] = (
+                    "error", info.get("code"), info.get("http_status"),
+                )
 
         threads = [threading.Thread(target=_conditional), threading.Thread(target=_deleter)]
         for thread in threads:
@@ -809,17 +865,25 @@ def test_real_conditional_write_under_concurrent_delete_is_coherent(real_s3: Any
         barrier.wait(timeout=30)
         for thread in threads:
             thread.join(timeout=60)
-        outcome, status = outcomes["conditional"]
+        # Mirror the probe: a thread that never recorded an outcome is an
+        # incoherent "error/no_outcome", never a KeyError masking the race.
+        cond = outcomes.get("conditional", ("error", "no_outcome", None))
+        dele = outcomes.get("delete", ("error", "no_outcome", None))
+        assert dele[0] == "success", outcomes
         try:
             final: bytes | None = client.get_object(Bucket=bucket, Key=key)["Body"].read()
-        except Exception:
+        except Exception as exc:
+            info = error_detail(exc)
+            assert _is_not_found(info), f"final GET errored (not absent): {info}"
             final = None
-        if outcome == "success":
+        if cond[0] == "success":
             assert final in (b"version-2", None)
-        elif status == 409:
-            assert final in (None, b"version-1")
+        elif cond[2] == 409:
+            # Rejected conditional + successful racing DELETE: the object
+            # must be absent - a surviving version-1 means the delete was lost.
+            assert final is None
         else:
-            assert status == 412
+            assert cond[2] == 412, outcomes
             assert final is None
 
 
@@ -853,14 +917,19 @@ def test_real_versioned_scratch_bucket_delete_marker_and_conditional(real_s3: An
         client.put_object(Bucket=scratch, Key=key, Body=b"version-1")
         client.delete_object(Bucket=scratch, Key=key)
         _assert_client_error(lambda: client.head_object(Bucket=scratch, Key=key))
-        page = client.list_object_versions(Bucket=scratch, Prefix=key)
-        markers = [m for m in page.get("DeleteMarkers", []) if m.get("Key") == key]
+        entries = _list_versions(client, scratch, key)
+        markers = [
+            m for m in entries
+            if m.get("_kind") == "DeleteMarkers" and m.get("Key") == key
+        ]
         assert markers and any(m.get("IsLatest") for m in markers)
         # Current version is a delete marker = no live object: create wins.
         client.put_object(Bucket=scratch, Key=key, Body=b"version-2", IfNoneMatch="*")
         assert client.get_object(Bucket=scratch, Key=key)["Body"].read() == b"version-2"
     finally:
-        page = client.list_object_versions(Bucket=scratch, Prefix=prefix)
-        for field_name in ("Versions", "DeleteMarkers"):
-            for item in page.get(field_name, []):
-                client.delete_object(Bucket=scratch, Key=item["Key"], VersionId=item["VersionId"])
+        # Paginated VersionId cleanup across every page, then assert empty.
+        for entry in _list_versions(client, scratch, prefix):
+            client.delete_object(
+                Bucket=scratch, Key=entry["Key"], VersionId=entry["VersionId"]
+            )
+        assert _list_versions(client, scratch, prefix) == []

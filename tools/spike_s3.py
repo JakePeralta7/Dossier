@@ -857,8 +857,11 @@ def _probe_conditional_concurrent_delete(ctx: _Context) -> tuple[str, dict[str, 
             # Saw version-1, so the delete landed after the check: absent.
             coherent = final is None
         elif cond[2] == 409:
-            # Concurrent-delete conflict: unchanged or already deleted.
-            coherent = final in (None, b"version-1")
+            # Concurrent-delete conflict: the conditional write was
+            # rejected, so it cannot have created version-2; a surviving
+            # version-1 after the successful racing DELETE would mean the
+            # delete was lost. The final state must be absent.
+            coherent = final is None
         else:
             coherent = False
         if not coherent:
@@ -981,6 +984,25 @@ def _probe_multipart(ctx: _Context) -> tuple[str, dict[str, Any]]:
     return PASS, detail
 
 
+def _conditional_complete_classification(info: dict[str, Any]) -> str:
+    """Classify a conditional-Complete error into the shared vocabulary.
+
+    ``conditional_rejection`` is a 412/409 answer; ``client_side_rejection``
+    is a codeless/statusless failure raised before any provider answer
+    (this botocore shape does not carry the conditional parameter);
+    anything else is an ``other_provider_error``. The two stages below
+    consume the same vocabulary but grade it differently (see the probe
+    docstring); both stay fail-closed - neither non-412/409 outcome on
+    an existing key can ever PASS.
+    """
+
+    if info.get("http_status") in (412, 409):
+        return "conditional_rejection"
+    if info.get("http_status") is None and info.get("code") is None:
+        return "client_side_rejection"
+    return "other_provider_error"
+
+
 def _probe_conditional_multipart(ctx: _Context) -> tuple[str, dict[str, Any]]:
     """Conditional CompleteMultipartUpload (``If-None-Match: *``).
 
@@ -991,6 +1013,19 @@ def _probe_conditional_multipart(ctx: _Context) -> tuple[str, dict[str, Any]]:
     silent overwrite of an existing key is FAIL. Whether the conditional
     flip (Task 2) uses multipart at all is decided there - ``put_conditional``
     spools small marker bodies single-part today.
+
+    Stage-specific grading over the shared classification above:
+
+    - Missing-key stage: success is required to proceed. A
+      ``client_side_rejection`` (the call never reached the provider) is
+      UNVERIFIED; any provider answer that does not create the object -
+      including a 412/409, which on a missing key is incoherent - is FAIL.
+    - Existing-key stage: only a ``conditional_rejection`` that preserves
+      the original bytes is PASS. A ``client_side_rejection`` is
+      UNVERIFIED, and any other provider error that preserves the bytes
+      is UNVERIFIED (rejected, but not by a recognized conditional code;
+      fail closed, never assumed). Preserved-bytes checks apply in every
+      error branch; a changed object is always FAIL.
     """
     detail: dict[str, Any] = {}
     missing_key = ctx.prefix + "conditional-multipart-missing.bin"
@@ -1009,7 +1044,8 @@ def _probe_conditional_multipart(ctx: _Context) -> tuple[str, dict[str, Any]]:
         info = error_detail(exc, ctx.secrets)
         _abort_quietly(ctx.client, ctx.bucket, missing_key, uid)
         ctx.active_uploads.pop(uid, None)
-        if info.get("http_status") is None and info.get("code") is None:
+        classification = _conditional_complete_classification(info)
+        if classification == "client_side_rejection":
             return UNVERIFIED, {
                 **detail, "missing_key_complete": {"outcome": "error", **info},
                 "message": (
@@ -1019,7 +1055,12 @@ def _probe_conditional_multipart(ctx: _Context) -> tuple[str, dict[str, Any]]:
                 ),
             }
         raise _ProbeFailure(
-            {**detail, "missing_key_complete": {"outcome": "error", **info}}
+            {
+                **detail,
+                "missing_key_complete": {
+                    "outcome": "error", "classification": classification, **info,
+                },
+            }
         ) from exc
     ctx.active_uploads.pop(uid, None)
     detail["missing_key_complete"] = "success"
@@ -1041,15 +1082,27 @@ def _probe_conditional_multipart(ctx: _Context) -> tuple[str, dict[str, Any]]:
         )
     except Exception as exc:
         info = error_detail(exc, ctx.secrets)
-        detail["existing_key_complete"] = {"outcome": "error", **info}
+        classification = _conditional_complete_classification(info)
+        detail["existing_key_complete"] = {
+            "outcome": "error", "classification": classification, **info,
+        }
         _abort_quietly(ctx.client, ctx.bucket, existing_key, uid)
         ctx.active_uploads.pop(uid, None)
         body = _body_bytes(ctx.client.get_object(Bucket=ctx.bucket, Key=existing_key))
         detail["preserved_original"] = body == b"original"
         if body != b"original":
             raise _ProbeFailure({**detail, "message": "rejected but object changed"}) from exc
-        if info.get("http_status") in (412, 409):
+        if classification == "conditional_rejection":
             return PASS, detail
+        if classification == "client_side_rejection":
+            return UNVERIFIED, {
+                **detail,
+                "message": (
+                    "client rejected the conditional-complete call before any "
+                    "provider answer; conditional multipart is not supported "
+                    "by this botocore shape (fail closed)"
+                ),
+            }
         return UNVERIFIED, {
             **detail,
             "message": (
@@ -1188,7 +1241,6 @@ def _probe_listing_pagination_after_deletes(ctx: _Context) -> tuple[str, dict[st
     page_prefix = ctx.prefix + "pagination-after-delete/"
     keys = [f"{page_prefix}{i:05d}.txt" for i in range(ctx.pagination_keys)]
     detail: dict[str, Any] = {}
-    stage1_ok = False
     try:
         for key in keys:
             ctx.client.put_object(Bucket=ctx.bucket, Key=key, Body=b"x")
@@ -1210,8 +1262,7 @@ def _probe_listing_pagination_after_deletes(ctx: _Context) -> tuple[str, dict[st
             "listed": len(listed), "duplicates": duplicates,
             "missing_sample": missing[:5], "extra_sample": extra[:5],
         }
-        stage1_ok = not duplicates and not missing and not extra
-        if not stage1_ok:
+        if duplicates or missing or extra:
             raise _ProbeFailure({
                 **detail, "message": "post-delete pagination is not exact (see stage1)",
             })
@@ -1263,8 +1314,6 @@ def _probe_listing_pagination_after_deletes(ctx: _Context) -> tuple[str, dict[st
             _bulk_delete(ctx.client, existing, ctx.bucket)
         except Exception:
             pass
-    if not stage1_ok:  # unreachable (raises above), kept for clarity
-        raise _ProbeFailure({**detail, "message": "post-delete pagination is not exact"})
     return PASS, detail
 
 
@@ -1466,7 +1515,11 @@ def _probe_versioned_scratch_bucket(ctx: _Context) -> tuple[str, dict[str, Any]]
     unversioned. Unset leaves this UNVERIFIED; set-but-not-Enabled is FAIL
     (the probe's prerequisite is part of its contract). Every version and
     marker created here is deleted by VersionId in the ``finally`` cleanup
-    and emptiness is re-listed before PASS. The graded property includes
+    and emptiness is re-listed before PASS; PASS additionally requires
+    both PUTs to return a VersionId and both versions to be listed (a
+    provider that versions silently without reporting ids cannot support
+    VersionId-addressed cleanup, so counts are graded, not observational).
+    The graded property includes
     ``If-None-Match: *`` against a key whose current version is a delete
     marker: a delete marker means "no live object", so conditional create
     should succeed (AWS semantics); a 412 there is recorded FAIL.
@@ -1519,7 +1572,13 @@ def _probe_versioned_scratch_bucket(ctx: _Context) -> tuple[str, dict[str, Any]]
             "delete_markers_listed": len(markers),
             "delete_marker_is_latest": any(e.get("IsLatest") for e in markers),
         })
-        if readable or not markers or not detail["delete_marker_is_latest"]:
+        if (
+            readable
+            or not markers
+            or not detail["delete_marker_is_latest"]
+            or len(versions) != 2
+            or not detail["put_returns_version_id"]
+        ):
             failure = {**detail, "message": "delete-marker behavior deviates"}
         else:
             try:
@@ -1567,10 +1626,11 @@ def _probe_versioned_scratch_bucket(ctx: _Context) -> tuple[str, dict[str, Any]]
             cleanup["errors"] = [f"cleanup listing: {error_detail(exc, ctx.secrets)}"]
             cleanup["versions_remaining"] = None
         detail["cleanup"] = cleanup
+    # ``versions_remaining is None`` only ever accompanies a recorded
+    # cleanup error (the listing-failure branch), so the errors check
+    # below subsumes it: no separate None guard is needed.
     if detail.get("cleanup", {}).get("versions_remaining") not in (0, None) or detail.get("cleanup", {}).get("errors"):
         raise _ProbeFailure({**detail, "message": "scratch-bucket cleanup did not confirm empty"})
-    if detail.get("cleanup", {}).get("versions_remaining") is None:
-        raise _ProbeFailure({**detail, "message": "scratch-bucket cleanup listing failed"})
     if failure is not None:
         raise _ProbeFailure(failure)
     return PASS, detail
