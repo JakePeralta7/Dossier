@@ -13,7 +13,7 @@ COPY app ./app
 # as the filmcraft image (which has no separate dev target).
 RUN groupadd --gid 10001 dossier \
     && useradd --uid 10001 --gid dossier --create-home --shell /usr/sbin/nologin dossier \
-    && mkdir -p /data/uploads /data/datasets /data/models /data/runs /data/exports \
+    && mkdir -p /data/uploads /data/datasets /data/models /data/runs /data/exports /data/resources \
     && chown -R dossier:dossier /app /data
 USER dossier
 ENV HOME=/tmp UV_CACHE_DIR=/tmp/uv-cache \

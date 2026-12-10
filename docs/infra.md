@@ -247,10 +247,14 @@ docker run --rm --user root -v dossier_uploads:/data/uploads --entrypoint chown 
 docker run --rm --user root -v dossier_models:/data/models --entrypoint chown dossier-api -R 10001:10001 /data/models
 docker run --rm --user root -v dossier_exports:/data/exports --entrypoint chown dossier-api -R 10001:10001 /data/exports
 docker run --rm --user root -v dossier_runs:/data/runs --entrypoint chown dossier-api -R 10001:10001 /data/runs
+docker run --rm --user root -v dossier_resources:/data/resources --entrypoint chown dossier-api -R 10001:10001 /data/resources
 ```
 
-The dev targets stay root and writable (`compose.dev.yaml` sets `read_only: false`): they install
-and run through `uv` with caches and tests writing into `/app`. The runtime services use
+The dev targets are writable (`compose.dev.yaml` sets `read_only: false`) and run as the same `dossier`
+user: they install and run through `uv` with `HOME` and caches under `/tmp`, and tests write into
+`/app`. Volumes created by the earlier root-running dev targets stay root-owned, so an upgraded dev
+environment must either `docker compose -f compose.yaml -f compose.dev.yaml down -v` or run the chown
+lines above once. The runtime services use
 `init: true`, `cap_drop: [ALL]`, `no-new-privileges`, and for `api`/`worker`/`filmcraft`/`migrate` a
 read-only root filesystem with a `/tmp` tmpfs. `filmcraft-web` is read-only too, with tmpfs on
 `/tmp`, `/var/cache/nginx` and `/var/run`; the unprivileged nginx image runs as uid 101 and needs no

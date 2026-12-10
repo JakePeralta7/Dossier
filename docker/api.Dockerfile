@@ -51,7 +51,7 @@ ENV DOSSIER_UI_DIR=/app/app/ui
 # inherits their ownership on first use, so the non-root user can write them.
 RUN groupadd --gid 10001 dossier \
     && useradd --uid 10001 --gid dossier --create-home --shell /usr/sbin/nologin dossier \
-    && mkdir -p /data/uploads /data/datasets /data/models /data/runs /data/exports \
+    && mkdir -p /data/uploads /data/datasets /data/models /data/runs /data/exports /data/resources \
     && chown -R dossier:dossier /app /data
 USER dossier
 # The runtime container is read-only apart from /tmp: uv must not sync (the

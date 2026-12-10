@@ -24,6 +24,13 @@ CMD ["python", "-m", "dossier_training.worker"]
 # Compose dev target. Training dependencies come from training/pyproject.toml;
 # M6/M7 can add a dev extra here without changing the runtime image.
 FROM base AS dev
+# Same user as runtime: a root dev trainer with cap_drop ALL cannot write the
+# dossier-owned named volumes (the failure fixed for api/worker).
+RUN groupadd --gid 10001 dossier \
+    && useradd --uid 10001 --gid dossier --create-home --shell /usr/sbin/nologin dossier \
+    && mkdir -p /data/datasets /data/models /data/runs \
+    && chown -R dossier:dossier /training /data
+USER dossier
 
 # Default target used by compose.yaml's profile-gated train service.
 FROM base AS runtime
