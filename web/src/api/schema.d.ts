@@ -38,6 +38,107 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/readyz": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Readyz
+         * @description Setup-aware readiness.
+         *
+         *     Until first-run setup completes this answers 503
+         *     ``{"setup_complete": false}`` (a malformed persisted file reads as
+         *     not-ready here rather than raising); afterwards it mirrors
+         *     :func:`ready` exactly. ``/health`` stays pure liveness either way so
+         *     container healthchecks never flap during setup.
+         */
+        get: operations["readyz_readyz_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/setup/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Setup Status */
+        get: operations["setup_status_setup_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/s3": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * S3 Settings
+         * @description Post-setup read-only S3 facts for the Settings page.
+         *
+         *     ``/setup/*`` locks out (404) after completion, so this separate
+         *     surface carries the same secret-free status shape for the one page
+         *     that displays configured facts. It never returns credential values.
+         */
+        get: operations["s3_settings_api_settings_s3_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/setup/test-s3": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Test S3 */
+        post: operations["test_s3_setup_test_s3_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/setup/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Complete Setup */
+        post: operations["complete_setup_setup_complete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/shows": {
         parameters: {
             query?: never;
@@ -347,9 +448,10 @@ export interface paths {
          * @description Download one export as an attachment, with byte-range support.
          *
          *     ``name`` must be one plain component: the service rejects separators,
-         *     ``..``, absolute names and control characters, and resolves the file under
-         *     ``exports/<episode>/<revision>``. An unknown revision, a missing file and an
-         *     unsafe name are all 404, and no host path is ever echoed back.
+         *     ``..``, absolute names and control characters, and resolves the export
+         *     through its sidecar marker (a media file without one is invisible). An
+         *     unknown revision, a missing marker and an unsafe name are all 404, and
+         *     no host path is ever echoed back.
          */
         get: operations["download_edit_export_api_episodes__episode_id__edit_exports__revision___name__get"];
         put?: never;
@@ -1815,6 +1917,18 @@ export interface components {
              */
             checks: components["schemas"]["ReadyChecks"];
         };
+        /**
+         * ReadyzIncompleteOut
+         * @description Pre-setup readiness body: the API is up but not yet configured.
+         */
+        ReadyzIncompleteOut: {
+            /**
+             * Setup Complete
+             * @default false
+             * @constant
+             */
+            setup_complete: false;
+        };
         /** ResourceOut */
         ResourceOut: {
             /**
@@ -1865,6 +1979,16 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /**
+         * S3ConnectionTestOut
+         * @description Structured, secret-free probe result.
+         */
+        S3ConnectionTestOut: {
+            /** Ok */
+            ok: boolean;
+            /** Error Code */
+            error_code?: ("unreachable" | "bucket_not_found" | "access_denied" | "invalid_request" | "not_configured") | null;
+        };
         /** SeatOut */
         SeatOut: {
             /** Camera Key */
@@ -1875,6 +1999,144 @@ export interface components {
             cy: number;
             /** Confidence */
             confidence: number;
+        };
+        /** SetupCompleteOut */
+        SetupCompleteOut: {
+            /**
+             * Setup Complete
+             * @default false
+             */
+            setup_complete: boolean;
+            /**
+             * S3 Configured
+             * @default false
+             */
+            s3_configured: boolean;
+            /** S3 Endpoint Url */
+            s3_endpoint_url?: string | null;
+            /** S3 Bucket */
+            s3_bucket?: string | null;
+            /** S3 Region */
+            s3_region?: string | null;
+            /** S3 Addressing Style */
+            s3_addressing_style?: string | null;
+            /**
+             * Access Key Present
+             * @default false
+             */
+            access_key_present: boolean;
+            /**
+             * Secret Key Present
+             * @default false
+             */
+            secret_key_present: boolean;
+            /**
+             * Ok
+             * @default true
+             */
+            ok: boolean;
+        };
+        /**
+         * SetupCompleteRequest
+         * @description Completion submission. ``force`` is the save-anyway hatch that skips
+         *     the live probe when the bucket is temporarily unreachable.
+         */
+        SetupCompleteRequest: {
+            /** S3 Endpoint Url */
+            s3_endpoint_url: string;
+            /** S3 Bucket */
+            s3_bucket: string;
+            /**
+             * S3 Region
+             * @default us-east-1
+             */
+            s3_region: string;
+            /**
+             * S3 Addressing Style
+             * @default path
+             * @enum {string}
+             */
+            s3_addressing_style: "path" | "virtual" | "auto";
+            /**
+             * S3 Access Key
+             * @default
+             */
+            s3_access_key: string;
+            /**
+             * S3 Secret Key
+             * @default
+             */
+            s3_secret_key: string;
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
+        };
+        /**
+         * SetupStatusOut
+         * @description Secret-free setup facts: what is configured, never credential values.
+         */
+        SetupStatusOut: {
+            /**
+             * Setup Complete
+             * @default false
+             */
+            setup_complete: boolean;
+            /**
+             * S3 Configured
+             * @default false
+             */
+            s3_configured: boolean;
+            /** S3 Endpoint Url */
+            s3_endpoint_url?: string | null;
+            /** S3 Bucket */
+            s3_bucket?: string | null;
+            /** S3 Region */
+            s3_region?: string | null;
+            /** S3 Addressing Style */
+            s3_addressing_style?: string | null;
+            /**
+             * Access Key Present
+             * @default false
+             */
+            access_key_present: boolean;
+            /**
+             * Secret Key Present
+             * @default false
+             */
+            secret_key_present: boolean;
+        };
+        /**
+         * SetupTestS3Request
+         * @description Probe-only submission; persists nothing.
+         */
+        SetupTestS3Request: {
+            /** S3 Endpoint Url */
+            s3_endpoint_url: string;
+            /** S3 Bucket */
+            s3_bucket: string;
+            /**
+             * S3 Region
+             * @default us-east-1
+             */
+            s3_region: string;
+            /**
+             * S3 Addressing Style
+             * @default path
+             * @enum {string}
+             */
+            s3_addressing_style: "path" | "virtual" | "auto";
+            /**
+             * S3 Access Key
+             * @default
+             */
+            s3_access_key: string;
+            /**
+             * S3 Secret Key
+             * @default
+             */
+            s3_secret_key: string;
         };
         /** ShowCreate */
         ShowCreate: {
@@ -2111,6 +2373,244 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReadyOut"];
+                };
+            };
+        };
+    };
+    readyz_readyz_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadyOut"];
+                };
+            };
+            /** @description Initial setup incomplete */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadyzIncompleteOut"];
+                };
+            };
+        };
+    };
+    setup_status_setup_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetupStatusOut"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description A required service is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    s3_settings_api_settings_s3_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetupStatusOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description A required service is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    test_s3_setup_test_s3_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "setup-token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetupTestS3Request"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["S3ConnectionTestOut"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description A required service is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    complete_setup_setup_complete_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "setup-token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetupCompleteRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetupCompleteOut"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description A required service is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
                 };
             };
         };

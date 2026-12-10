@@ -57,6 +57,309 @@
         }
       }
     },
+    "/readyz": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Readyz",
+        "description": "Setup-aware readiness.\n\nUntil first-run setup completes this answers 503\n``{\"setup_complete\": false}`` (a malformed persisted file reads as\nnot-ready here rather than raising); afterwards it mirrors\n:func:`ready` exactly. ``/health`` stays pure liveness either way so\ncontainer healthchecks never flap during setup.",
+        "operationId": "readyz_readyz_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadyOut"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Initial setup incomplete",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadyzIncompleteOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/setup/status": {
+      "get": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Setup Status",
+        "operationId": "setup_status_setup_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupStatusOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A required service is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/settings/s3": {
+      "get": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "S3 Settings",
+        "description": "Post-setup read-only S3 facts for the Settings page.\n\n``/setup/*`` locks out (404) after completion, so this separate\nsurface carries the same secret-free status shape for the one page\nthat displays configured facts. It never returns credential values.",
+        "operationId": "s3_settings_api_settings_s3_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupStatusOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A required service is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/setup/test-s3": {
+      "post": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Test S3",
+        "operationId": "test_s3_setup_test_s3_post",
+        "parameters": [
+          {
+            "name": "setup-token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Setup-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupTestS3Request"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3ConnectionTestOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A required service is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/setup/complete": {
+      "post": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Complete Setup",
+        "operationId": "complete_setup_setup_complete_post",
+        "parameters": [
+          {
+            "name": "setup-token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Setup-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupCompleteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupCompleteOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A required service is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/shows": {
       "get": {
         "tags": [
@@ -6128,6 +6431,19 @@
         "type": "object",
         "title": "ReadyOut"
       },
+      "ReadyzIncompleteOut": {
+        "properties": {
+          "setup_complete": {
+            "type": "boolean",
+            "const": false,
+            "title": "Setup Complete",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "ReadyzIncompleteOut",
+        "description": "Pre-setup readiness body: the API is up but not yet configured."
+      },
       "ResourceOut": {
         "properties": {
           "id": {
@@ -6239,6 +6555,38 @@
         "type": "object",
         "title": "ResourceUpdate"
       },
+      "S3ConnectionTestOut": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "unreachable",
+                  "bucket_not_found",
+                  "access_denied",
+                  "invalid_request",
+                  "not_configured"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "title": "S3ConnectionTestOut",
+        "description": "Structured, secret-free probe result."
+      },
       "SeatOut": {
         "properties": {
           "camera_key": {
@@ -6266,6 +6614,245 @@
           "confidence"
         ],
         "title": "SeatOut"
+      },
+      "SetupCompleteOut": {
+        "properties": {
+          "setup_complete": {
+            "type": "boolean",
+            "title": "Setup Complete",
+            "default": false
+          },
+          "s3_configured": {
+            "type": "boolean",
+            "title": "S3 Configured",
+            "default": false
+          },
+          "s3_endpoint_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "S3 Endpoint Url"
+          },
+          "s3_bucket": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "S3 Bucket"
+          },
+          "s3_region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "S3 Region"
+          },
+          "s3_addressing_style": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "S3 Addressing Style"
+          },
+          "access_key_present": {
+            "type": "boolean",
+            "title": "Access Key Present",
+            "default": false
+          },
+          "secret_key_present": {
+            "type": "boolean",
+            "title": "Secret Key Present",
+            "default": false
+          },
+          "ok": {
+            "type": "boolean",
+            "title": "Ok",
+            "default": true
+          }
+        },
+        "type": "object",
+        "title": "SetupCompleteOut"
+      },
+      "SetupCompleteRequest": {
+        "properties": {
+          "s3_endpoint_url": {
+            "type": "string",
+            "title": "S3 Endpoint Url"
+          },
+          "s3_bucket": {
+            "type": "string",
+            "title": "S3 Bucket"
+          },
+          "s3_region": {
+            "type": "string",
+            "title": "S3 Region",
+            "default": "us-east-1"
+          },
+          "s3_addressing_style": {
+            "type": "string",
+            "enum": [
+              "path",
+              "virtual",
+              "auto"
+            ],
+            "title": "S3 Addressing Style",
+            "default": "path"
+          },
+          "s3_access_key": {
+            "type": "string",
+            "title": "S3 Access Key",
+            "default": ""
+          },
+          "s3_secret_key": {
+            "type": "string",
+            "title": "S3 Secret Key",
+            "default": ""
+          },
+          "force": {
+            "type": "boolean",
+            "title": "Force",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "s3_endpoint_url",
+          "s3_bucket"
+        ],
+        "title": "SetupCompleteRequest",
+        "description": "Completion submission. ``force`` is the save-anyway hatch that skips\nthe live probe when the bucket is temporarily unreachable."
+      },
+      "SetupStatusOut": {
+        "properties": {
+          "setup_complete": {
+            "type": "boolean",
+            "title": "Setup Complete",
+            "default": false
+          },
+          "s3_configured": {
+            "type": "boolean",
+            "title": "S3 Configured",
+            "default": false
+          },
+          "s3_endpoint_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "S3 Endpoint Url"
+          },
+          "s3_bucket": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "S3 Bucket"
+          },
+          "s3_region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "S3 Region"
+          },
+          "s3_addressing_style": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "S3 Addressing Style"
+          },
+          "access_key_present": {
+            "type": "boolean",
+            "title": "Access Key Present",
+            "default": false
+          },
+          "secret_key_present": {
+            "type": "boolean",
+            "title": "Secret Key Present",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "SetupStatusOut",
+        "description": "Secret-free setup facts: what is configured, never credential values."
+      },
+      "SetupTestS3Request": {
+        "properties": {
+          "s3_endpoint_url": {
+            "type": "string",
+            "title": "S3 Endpoint Url"
+          },
+          "s3_bucket": {
+            "type": "string",
+            "title": "S3 Bucket"
+          },
+          "s3_region": {
+            "type": "string",
+            "title": "S3 Region",
+            "default": "us-east-1"
+          },
+          "s3_addressing_style": {
+            "type": "string",
+            "enum": [
+              "path",
+              "virtual",
+              "auto"
+            ],
+            "title": "S3 Addressing Style",
+            "default": "path"
+          },
+          "s3_access_key": {
+            "type": "string",
+            "title": "S3 Access Key",
+            "default": ""
+          },
+          "s3_secret_key": {
+            "type": "string",
+            "title": "S3 Secret Key",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "s3_endpoint_url",
+          "s3_bucket"
+        ],
+        "title": "SetupTestS3Request",
+        "description": "Probe-only submission; persists nothing."
       },
       "ShowCreate": {
         "properties": {

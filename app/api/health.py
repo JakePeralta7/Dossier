@@ -41,6 +41,12 @@ class ReadyOut(BaseModel):
     checks: ReadyChecks = ReadyChecks()
 
 
+class ReadyzIncompleteOut(BaseModel):
+    """Pre-setup readiness body: the API is up but not yet configured."""
+
+    setup_complete: Literal[False] = False
+
+
 async def _check_database() -> DependencyState:
     try:
         async with engine.connect() as connection:
@@ -90,3 +96,34 @@ async def ready() -> JSONResponse:
         status_code=200 if ready_now else 503,
         content=payload.model_dump(),
     )
+
+
+@router.get(
+    "/readyz",
+    response_model=ReadyOut,
+    responses={
+        200: {"model": ReadyOut},
+        503: {"model": ReadyzIncompleteOut, "description": "Initial setup incomplete"},
+    },
+    include_in_schema=True,
+)
+async def readyz() -> JSONResponse:
+    """Setup-aware readiness.
+
+    Until first-run setup completes this answers 503
+    ``{"setup_complete": false}`` (a malformed persisted file reads as
+    not-ready here rather than raising); afterwards it mirrors
+    :func:`ready` exactly. ``/health`` stays pure liveness either way so
+    container healthchecks never flap during setup.
+    """
+
+    try:
+        complete = bool(settings.setup_complete)
+    except ValueError:
+        complete = False
+    if not complete:
+        return JSONResponse(
+            status_code=503,
+            content=ReadyzIncompleteOut().model_dump(),
+        )
+    return await ready()

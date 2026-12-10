@@ -1,0 +1,568 @@
+"""First-run setup logic: token, loopback gate, S3 probe, completion writes.
+
+No FastAPI here (house rule: services stay transport-free). The router maps
+:class:`SetupProblem` onto the house error envelope. Secret values never
+appear in exception messages, log lines, or status payloads: errors carry
+fixed text or a closed S3 error-code vocabulary only, and provider
+exceptions are classified by code/class-name without ever stringifying
+them (a provider message may echo request or credential material).
+
+Completion write order is the safety contract: volume secret files first,
+then ``settings.json`` *without* the completion marker (which by itself is
+never ``setup_complete``), then ``settings.json`` *with* the marker, and
+the setup token deleted last. A crash between steps leaves a resumable,
+visibly incomplete setup - never a half-complete one that reads complete.
+"""
+
+from __future__ import annotations
+
+import os
+import secrets
+from contextlib import suppress
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from app.config import (
+    read_persisted_settings_file,
+    write_persisted_settings,
+)
+from app.storage import resolve_s3_config
+
+if TYPE_CHECKING:
+    from app.config import Settings
+
+SETUP_TOKEN_FILENAME = "setup.token"
+SECRETS_DIRNAME = "secrets"
+ACCESS_KEY_FILENAME = "s3_access_key"
+SECRET_KEY_FILENAME = "s3_secret_key"
+
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+S3_ERROR_CODES = frozenset(
+    {
+        "unreachable",
+        "bucket_not_found",
+        "access_denied",
+        "invalid_request",
+        "not_configured",
+    }
+)
+
+
+class SetupProblem(Exception):
+    """A secret-free setup failure the router maps onto an HTTP response."""
+
+    def __init__(
+        self,
+        status_code: int,
+        detail: str,
+        *,
+        error_code: str | None = None,
+        fields: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+        self.error_code = error_code
+        self.fields = fields
+
+
+# --------------------------------------------------------------------- hosts
+
+
+def parse_host_header(host: str | None) -> str:
+    """Normalise a ``Host`` header to a bare hostname (no port/brackets)."""
+
+    if not host:
+        return ""
+    text = host.strip().lower()
+    if text.startswith("[") and "]" in text:
+        return text[1 : text.index("]")].rstrip(".")
+    if text.count(":") == 1:
+        return text.split(":", 1)[0].rstrip(".")
+    return text.rstrip(".")
+
+
+def is_loopback_host(host: str | None) -> bool:
+    return parse_host_header(host) in LOOPBACK_HOSTS
+
+
+# --------------------------------------------------------------------- token
+
+
+def setup_token_path(config_dir: Path | str) -> Path:
+    return Path(config_dir) / SETUP_TOKEN_FILENAME
+
+
+def volume_secret_paths(config_dir: Path | str) -> tuple[Path, Path]:
+    """The wizard-owned secret files: ``<config_dir>/secrets/s3_*``."""
+
+    directory = Path(config_dir) / SECRETS_DIRNAME
+    return directory / ACCESS_KEY_FILENAME, directory / SECRET_KEY_FILENAME
+
+
+def _fsync_dir(directory: Path) -> None:
+    try:  # best-effort (unsupported on some platforms, e.g. Windows dirs)
+        dir_fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        pass
+
+
+def _restrict_permissions(handle: int) -> None:
+    fchmod = getattr(os, "fchmod", None)
+    if fchmod is not None:
+        with suppress(OSError):
+            fchmod(handle, 0o600)
+
+
+def ensure_setup_token(config_dir: Path | str) -> Path:
+    """Create ``<config_dir>/setup.token`` (0600) if absent; return its path.
+
+    The token is generated with ``secrets.token_urlsafe(32)`` and is never
+    logged. ``O_EXCL`` makes concurrent first-boots converge on one token.
+    """
+
+    path = setup_token_path(config_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return path
+    try:
+        _restrict_permissions(handle)
+        os.write(handle, (secrets.token_urlsafe(32) + "\n").encode("utf-8"))
+        os.fsync(handle)
+    finally:
+        os.close(handle)
+    _fsync_dir(path.parent)
+    return path
+
+
+def read_setup_token(config_dir: Path | str) -> str | None:
+    try:
+        value = setup_token_path(config_dir).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return value or None
+
+
+def setup_token_matches(config_dir: Path | str, provided: str | None) -> bool:
+    """Constant-time check of the ``X-Setup-Token`` header against the file."""
+
+    if not provided:
+        return False
+    stored = read_setup_token(config_dir)
+    if not stored:
+        return False
+    return secrets.compare_digest(provided.strip(), stored)
+
+
+def delete_setup_token(config_dir: Path | str) -> None:
+    with suppress(OSError):
+        setup_token_path(config_dir).unlink(missing_ok=True)
+
+
+# ------------------------------------------------------------------- secrets
+
+
+def _read_secret_value(path: Path | None) -> str | None:
+    if path is None:
+        return None
+    try:
+        value = Path(path).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return value or None
+
+
+def _stored_secret(
+    config: Settings, *, access: bool
+) -> tuple[str | None, Path | None]:
+    """The stored secret value and where it came from.
+
+    The wizard-owned volume file wins; otherwise the file the live resolver
+    currently points at (a host-mounted secret file) is the stored value.
+    """
+
+    volume_access, volume_secret = volume_secret_paths(config.config_dir)
+    volume_path = volume_access if access else volume_secret
+    value = _read_secret_value(volume_path)
+    if value is not None:
+        return value, volume_path
+    resolved = resolve_s3_config(config)
+    resolved_path = resolved.access_key_file if access else resolved.secret_key_file
+    value = _read_secret_value(resolved_path)
+    if value is not None:
+        return value, resolved_path
+    return None, resolved_path
+
+
+def _effective_secret(
+    config: Settings, submitted: str, *, access: bool
+) -> tuple[str, Path | None]:
+    """Submitted value if non-blank, else the stored one (blank = unchanged)."""
+
+    if submitted:
+        return submitted, None
+    stored, source = _stored_secret(config, access=access)
+    return stored or "", source
+
+
+def write_secret_file(path: Path, value: str) -> None:
+    """Atomically write one secret file (tmp + fsync + rename, mode 0600)."""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.parent / f".{path.name}.tmp-{os.getpid()}-{secrets.token_hex(4)}"
+    handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        _restrict_permissions(handle)
+        os.write(handle, (value + "\n").encode("utf-8"))
+        os.fsync(handle)
+    finally:
+        os.close(handle)
+    try:
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    _fsync_dir(path.parent)
+
+
+# -------------------------------------------------------------------- status
+
+
+def build_status(config: Settings) -> dict[str, Any]:
+    """Secret-free status facts from the *live* provider, never snapshots.
+
+    ``setup_complete`` is live-read from disk by ``Settings`` and the S3
+    fields come through ``resolve_s3_config`` (env > persisted file >
+    snapshot), so a completion performed by another request in this same
+    process is visible immediately. A malformed persisted file raises its
+    fail-closed ``ValueError`` for the caller to map onto 503.
+    """
+
+    resolved = resolve_s3_config(config)
+    access_stored, _ = _stored_secret(config, access=True)
+    secret_stored, _ = _stored_secret(config, access=False)
+    configured = resolved.configured
+    return {
+        "setup_complete": bool(config.setup_complete),
+        "s3_configured": configured,
+        "s3_endpoint_url": resolved.endpoint_url if configured else None,
+        "s3_bucket": resolved.bucket if configured else None,
+        "s3_region": resolved.region if configured else None,
+        "s3_addressing_style": resolved.addressing_style if configured else None,
+        "access_key_present": access_stored is not None,
+        "secret_key_present": secret_stored is not None,
+    }
+
+
+# ---------------------------------------------------------------------- probe
+
+_BUCKET_NOT_FOUND_CODES = frozenset({"NoSuchBucket", "404"})
+_ACCESS_DENIED_CODES = frozenset(
+    {
+        "AccessDenied",
+        "InvalidAccessKeyId",
+        "SignatureDoesNotMatch",
+        "AuthFailure",
+        "401",
+        "403",
+        "InvalidClientTokenId",
+        "RequestTokenNotProvided",
+    }
+)
+_INVALID_REQUEST_CODES = frozenset(
+    {
+        "InvalidRequest",
+        "MalformedXML",
+        "InvalidArgument",
+        "ValidationError",
+        "400",
+        "InvalidBucketName",
+        "PermanentRedirect",
+        "AuthorizationHeaderMalformed",
+    }
+)
+_NOT_CONFIGURED_NAMES = frozenset({"NoCredentialsError", "PartialCredentialsError"})
+_UNREACHABLE_NAMES = frozenset(
+    {
+        "EndpointConnectionError",
+        "ConnectTimeoutError",
+        "ReadTimeoutError",
+        "ConnectionError",
+        "ConnectTimeout",
+        "NewConnectionError",
+        "MaxRetryError",
+        "ProxyConnectionError",
+        "SSLError",
+        "SSLCertVerificationError",
+        "NameResolutionError",
+        "InterfaceError",
+        "TimeoutError",
+        "ConnectionResetError",
+    }
+)
+
+
+def classify_s3_error(exc: BaseException) -> str:
+    """Map a provider failure onto the closed vocabulary, message-free."""
+
+    name = type(exc).__name__
+    if name in _NOT_CONFIGURED_NAMES:
+        return "not_configured"
+    code: str | None = None
+    status: int | None = None
+    response = getattr(exc, "response", None)
+    if isinstance(response, dict):
+        error = response.get("Error") or {}
+        if isinstance(error, dict) and error.get("Code") is not None:
+            code = str(error["Code"]).strip() or None
+        metadata = response.get("ResponseMetadata") or {}
+        if isinstance(metadata, dict) and isinstance(
+            metadata.get("HTTPStatusCode"), int
+        ):
+            status = metadata["HTTPStatusCode"]
+    if code is not None:
+        if code in _BUCKET_NOT_FOUND_CODES:
+            return "bucket_not_found"
+        if code in _ACCESS_DENIED_CODES:
+            return "access_denied"
+        if code in _INVALID_REQUEST_CODES:
+            return "invalid_request"
+        if code.isdigit():
+            numeric = int(code)
+            if numeric == 404:
+                return "bucket_not_found"
+            if numeric in {401, 403}:
+                return "access_denied"
+            if 400 <= numeric < 500:
+                return "invalid_request"
+            return "unreachable"
+        return "invalid_request"
+    if status is not None:
+        if status == 404:
+            return "bucket_not_found"
+        if status in {401, 403}:
+            return "access_denied"
+        if 400 <= status < 500:
+            return "invalid_request"
+        return "unreachable"
+    if name in _UNREACHABLE_NAMES:
+        return "unreachable"
+    return "unreachable"
+
+
+def build_s3_client(
+    *,
+    endpoint_url: str,
+    region: str,
+    access_key: str,
+    secret_key: str,
+    addressing_style: str = "path",
+) -> Any:
+    """The boto3 client for a probe. A seam: tests stub this (or
+    ``app.storage.s3._build_client``) so no real endpoint is contacted.
+    """
+
+    from app.storage import s3 as s3_module
+
+    return s3_module._build_client(  # noqa: SLF001 - shared probe seam
+        endpoint_url=endpoint_url,
+        region=region,
+        access_key=access_key,
+        secret_key=secret_key,
+        addressing_style=addressing_style,
+    )
+
+
+def probe_s3_bucket(
+    *,
+    endpoint_url: str,
+    bucket: str,
+    region: str = "us-east-1",
+    addressing_style: str = "path",
+    access_key: str,
+    secret_key: str,
+) -> str | None:
+    """Read-only HeadBucket probe; returns an error code or ``None`` when ok.
+
+    Persists nothing and never surfaces provider message text.
+    """
+
+    if (
+        not endpoint_url.strip()
+        or not bucket.strip()
+        or not access_key
+        or not secret_key
+    ):
+        return "not_configured"
+    try:
+        client = build_s3_client(
+            endpoint_url=endpoint_url.strip(),
+            region=region.strip() or "us-east-1",
+            access_key=access_key,
+            secret_key=secret_key,
+            addressing_style=addressing_style,
+        )
+    except Exception as exc:  # noqa: BLE001 - classified, never propagated
+        return classify_s3_error(exc)
+    try:
+        client.head_bucket(Bucket=bucket.strip())
+    except Exception as exc:  # noqa: BLE001 - classified, never propagated
+        return classify_s3_error(exc)
+    return None
+
+
+def test_connection(
+    config: Settings,
+    *,
+    endpoint_url: str,
+    bucket: str,
+    region: str,
+    addressing_style: str,
+    access_key: str,
+    secret_key: str,
+) -> dict[str, Any]:
+    """Probe submitted values (blank fields fall back to stored secrets)."""
+
+    effective_access, _ = _effective_secret(config, access_key, access=True)
+    effective_secret, _ = _effective_secret(config, secret_key, access=False)
+    error_code = probe_s3_bucket(
+        endpoint_url=endpoint_url,
+        bucket=bucket,
+        region=region,
+        addressing_style=addressing_style,
+        access_key=effective_access,
+        secret_key=effective_secret,
+    )
+    return {"ok": error_code is None, "error_code": error_code}
+
+
+# ------------------------------------------------------------------ complete
+
+
+def complete_setup(
+    config: Settings,
+    *,
+    endpoint_url: str,
+    bucket: str,
+    region: str,
+    addressing_style: str,
+    access_key: str,
+    secret_key: str,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Persist a completed setup. See the module docstring for write order."""
+
+    effective_access, access_source = _effective_secret(config, access_key, access=True)
+    effective_secret, secret_source = _effective_secret(config, secret_key, access=False)
+
+    missing: dict[str, str] = {}
+    if not effective_access:
+        missing["s3_access_key"] = "access key is required on first setup"
+    if not effective_secret:
+        missing["s3_secret_key"] = "secret key is required on first setup"
+    if missing:
+        raise SetupProblem(
+            422,
+            "request validation failed",
+            fields=missing,
+        )
+
+    if not force:
+        error_code = probe_s3_bucket(
+            endpoint_url=endpoint_url,
+            bucket=bucket,
+            region=region,
+            addressing_style=addressing_style,
+            access_key=effective_access,
+            secret_key=effective_secret,
+        )
+        if error_code is not None:
+            raise SetupProblem(
+                422,
+                f"S3 connection test failed ({error_code})",
+                error_code=error_code,
+                fields={"s3_endpoint_url": f"S3 connection test failed ({error_code})"},
+            )
+
+    config_dir = Path(config.config_dir)
+    volume_access, volume_secret = volume_secret_paths(config_dir)
+
+    # Secrets first. A blank submission whose stored value already lives in
+    # the volume file leaves that file untouched ("blank = unchanged").
+    if access_key:
+        write_secret_file(volume_access, access_key)
+    elif _read_secret_value(volume_access) is None:
+        write_secret_file(volume_access, effective_access)
+    if secret_key:
+        write_secret_file(volume_secret, secret_key)
+    elif _read_secret_value(volume_secret) is None:
+        write_secret_file(volume_secret, effective_secret)
+    del access_source, secret_source  # provenance consumed above
+
+    try:
+        parsed = read_persisted_settings_file(config_dir)
+    except ValueError:
+        raise SetupProblem(503, "setup configuration is unavailable") from None
+    values: dict[str, Any] = dict(parsed.values) if parsed is not None else {}
+    values.update(
+        {
+            "s3_endpoint_url": endpoint_url.strip(),
+            "s3_bucket": bucket.strip(),
+            "s3_region": region.strip() or "us-east-1",
+            "s3_addressing_style": addressing_style,
+            "s3_access_key_file": str(volume_access),
+            "s3_secret_key_file": str(volume_secret),
+        }
+    )
+
+    # Settings without the marker first: not setup_complete by itself.
+    write_persisted_settings(config_dir, values, setup_completed_at=None)
+    # Marker last (the ``setup_completed_at`` field Task 4 defined), then
+    # the one-time token is deleted.
+    marker = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    write_persisted_settings(config_dir, values, setup_completed_at=marker)
+    delete_setup_token(config_dir)
+
+    return build_status(config)
+
+
+def ensure_token_when_incomplete(config: Settings) -> None:
+    """Generate the first-boot token when setup is incomplete and absent."""
+
+    try:
+        if not config.setup_complete:
+            ensure_setup_token(config.config_dir)
+    except (ValueError, OSError):
+        # A malformed persisted file or an unwritable config dir surfaces on
+        # the setup routes themselves; token creation must not wedge boot.
+        pass
+
+
+__all__ = [
+    "LOOPBACK_HOSTS",
+    "S3_ERROR_CODES",
+    "SetupProblem",
+    "build_s3_client",
+    "build_status",
+    "classify_s3_error",
+    "complete_setup",
+    "delete_setup_token",
+    "ensure_setup_token",
+    "ensure_token_when_incomplete",
+    "is_loopback_host",
+    "parse_host_header",
+    "probe_s3_bucket",
+    "read_setup_token",
+    "setup_token_matches",
+    "setup_token_path",
+    "test_connection",
+    "volume_secret_paths",
+    "write_secret_file",
+]

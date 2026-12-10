@@ -60,6 +60,7 @@ from pydantic import (
 from pydantic.fields import FieldInfo
 from pydantic_settings import (
     BaseSettings,
+    NoDecode,
     PydanticBaseSettingsSource,
     SettingsConfigDict,
 )
@@ -437,6 +438,64 @@ class Settings(BaseSettings):
     api_host: str = "127.0.0.1"
     api_port: int = 8000
     ui_dir: Path | None = None
+    # Host-header allowlist (post-setup DNS-rebinding defense, Nextcloud
+    # ``trusted_domains`` pattern). Env ``DOSSIER_TRUSTED_HOSTS`` is
+    # comma-separated; bootstrap-only like the database DSN, so it is
+    # deliberately absent from ``PERSISTED_FIELDS`` (the wizard can never
+    # widen it). ``testserver``/``test`` are the Starlette TestClient /
+    # httpx in-process transport hostnames: they never occur on a real
+    # network path - a rebinding browser page cannot make a victim resolve
+    # those names to loopback through public DNS - so listing them by
+    # default only keeps in-process tests working. Loopback names are
+    # always permitted on top of this list (see ``trusted_host_set``).
+    trusted_hosts: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: [
+            "localhost",
+            "127.0.0.1",
+            "::1",
+            "testserver",
+            "test",
+        ]
+    )
+
+    @field_validator("trusted_hosts", mode="before")
+    @classmethod
+    def _trusted_hosts_may_be_csv(cls, value: Any) -> Any:
+        """Accept the comma-separated env form as well as a list."""
+
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [part.strip() for part in value.split(",") if part.strip()]
+        return value
+
+    @property
+    def trusted_host_set(self) -> frozenset[str]:
+        """Normalised effective allowlist: configured hosts plus loopback/tests.
+
+        Loopback names are always permitted (the plan's rebinding defense
+        keeps local operator access working even when the operator pins an
+        explicit LAN hostname), as are the in-process test hostnames above.
+        Entries are lowercased and stripped of brackets/ports so ``[::1]``
+        and ``::1`` compare equal.
+        """
+
+        def normalise(entry: Any) -> str:
+            text = str(entry).strip().lower()
+            if text.startswith("[") and "]" in text:
+                text = text[1 : text.index("]")]
+            elif text.count(":") == 1 and not text.startswith("::"):
+                text = text.split(":", 1)[0]
+            return text.strip("[]").rstrip(".")
+
+        # Tolerate a plain string assigned directly (tests monkeypatch the
+        # field, bypassing the validator): treat it as the CSV env form.
+        entries: Any = self.trusted_hosts
+        if isinstance(entries, str):
+            entries = [part for part in entries.split(",") if part.strip()]
+        hosts = {normalise(entry) for entry in entries}
+        hosts |= {"localhost", "127.0.0.1", "::1", "testserver", "test"}
+        return frozenset(host for host in hosts if host)
 
     # Queue. Each Compose worker pins its queue through DOSSIER_QUEUE_NAME.
     # ``queue_name`` is the queue *this* worker consumes; ``queue_names`` is the

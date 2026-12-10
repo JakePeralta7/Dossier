@@ -396,13 +396,16 @@ def test_error_responses_are_documented() -> None:
     }
 
     # No route documents FastAPI's default validation shape any more. /ready
-    # keeps its own ReadyOut 503 contract.
+    # keeps its own ReadyOut 503 contract, and /readyz keeps its setup-mode
+    # ReadyzIncompleteOut 503 contract.
     for path, operations in schema["paths"].items():
         for method, operation in operations.items():
             if method == "parameters":
                 continue
             for status, response in operation.get("responses", {}).items():
-                if status.startswith("2") or (path == "/ready" and status == "503"):
+                if status.startswith("2") or (
+                    path in {"/ready", "/readyz"} and status == "503"
+                ):
                     continue
                 for media, content in (response.get("content") or {}).items():
                     expected_ref = structured.get(

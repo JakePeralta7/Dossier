@@ -1,0 +1,612 @@
+"""First-run setup wizard: token/loopback guards, probe, completion writes,
+lockout, pre-setup gating, and the trusted-host allowlist.
+
+All S3 probing is stubbed at the service client-builder seam - no real
+endpoint is contacted. The singleton ``settings`` is repointed at a tmp
+config dir per test; the rest of the suite runs against the completed
+config dir prepared in ``conftest``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
+from starlette.websockets import WebSocketDisconnect
+
+from app.api import health as health_module
+from app.config import Settings, settings
+from app.main import app
+from app.services import setup as setup_service
+from app.storage import resolve_s3_config
+
+ACCESS_SENTINEL = "AKIA-SENTINEL-ACCESS-VALUE"
+SECRET_SENTINEL = "SECRET-SENTINEL-VALUE-xyz"
+
+PAYLOAD = {
+    "s3_endpoint_url": "https://s3.example.test:9000",
+    "s3_bucket": "media-bucket",
+    "s3_region": "us-east-1",
+    "s3_addressing_style": "path",
+    "s3_access_key": ACCESS_SENTINEL,
+    "s3_secret_key": SECRET_SENTINEL,
+}
+
+
+class EndpointConnectionError(Exception):
+    """Stand-in with the botocore class name the classifier keys on."""
+
+
+class FakeS3Error(Exception):
+    def __init__(self, code: str, status: int) -> None:
+        super().__init__(f"provider failure leaked {SECRET_SENTINEL}")
+        self.response = {
+            "Error": {"Code": code},
+            "ResponseMetadata": {"HTTPStatusCode": status},
+        }
+
+
+class FakeS3Client:
+    def __init__(self, error: BaseException | None = None) -> None:
+        self.error = error
+        self.head_bucket_calls: list[str] = []
+
+    def head_bucket(self, *, Bucket: str) -> dict[str, Any]:
+        self.head_bucket_calls.append(Bucket)
+        if self.error is not None:
+            raise self.error
+        return {}
+
+
+@pytest.fixture
+def config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    for variable in (
+        "DOSSIER_S3_ENDPOINT_URL",
+        "DOSSIER_S3_BUCKET",
+        "DOSSIER_S3_REGION",
+        "DOSSIER_S3_ADDRESSING_STYLE",
+        "DOSSIER_S3_ACCESS_KEY_FILE",
+        "DOSSIER_S3_SECRET_KEY_FILE",
+        "DOSSIER_TRUSTED_HOSTS",
+    ):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setattr(settings, "config_dir", tmp_path)
+    return tmp_path
+
+
+@pytest.fixture
+async def client(config_dir: Path) -> AsyncIterator[AsyncClient]:
+    # base_url host is localhost, so setup routes see a loopback Host.
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport, base_url="http://localhost"
+    ) as http_client:
+        yield http_client
+
+
+def _token(config_dir: Path) -> str:
+    setup_service.ensure_setup_token(config_dir)
+    return (config_dir / "setup.token").read_text(encoding="utf-8").strip()
+
+
+def _stub_probe(
+    monkeypatch: pytest.MonkeyPatch, error: BaseException | None
+) -> FakeS3Client:
+    fake = FakeS3Client(error)
+    monkeypatch.setattr(
+        setup_service, "build_s3_client", lambda **kwargs: fake
+    )
+    return fake
+
+
+def _assert_secret_free(*texts: str) -> None:
+    for text in texts:
+        assert ACCESS_SENTINEL not in text
+        assert SECRET_SENTINEL not in text
+
+
+async def _complete(
+    client: AsyncClient, config_dir: Path, **overrides: Any
+) -> Any:
+    payload = {**PAYLOAD, **overrides}
+    return await client.post(
+        "/setup/complete",
+        json=payload,
+        headers={"X-Setup-Token": _token(config_dir)},
+    )
+
+
+def test_trusted_hosts_parsing_defaults_and_persisted_exclusion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    defaults = Settings(config_dir=tmp_path)
+    assert "localhost" in defaults.trusted_host_set
+    assert "127.0.0.1" in defaults.trusted_host_set
+    assert "::1" in defaults.trusted_host_set
+    # Starlette TestClient / httpx in-process transports (documented in
+    # app/config.py: never reachable from a real network path).
+    assert "testserver" in defaults.trusted_host_set
+    assert "test" in defaults.trusted_host_set
+
+    csv = Settings(config_dir=tmp_path, trusted_hosts="nas.local, Example.COM:8000")
+    assert csv.trusted_hosts == ["nas.local", "Example.COM:8000"]
+    assert "nas.local" in csv.trusted_host_set
+    assert "example.com" in csv.trusted_host_set
+
+    listed = Settings(config_dir=tmp_path, trusted_hosts=["only.example.com"])
+    assert listed.trusted_hosts == ["only.example.com"]
+    # Loopback always permitted on top of an operator-pinned list.
+    assert "localhost" in listed.trusted_host_set
+
+    monkeypatch.setenv("DOSSIER_TRUSTED_HOSTS", "env-host.example.com,other.local")
+    from_env = Settings(config_dir=tmp_path)
+    assert "env-host.example.com" in from_env.trusted_host_set
+    monkeypatch.delenv("DOSSIER_TRUSTED_HOSTS")
+
+    # Bootstrap-excluded from the persisted layer: a hostile file entry is
+    # filtered out, never widening the allowlist.
+    (tmp_path / "settings.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "trusted_hosts": ["evil.example.com"],
+                "s3_bucket": "kept",
+            }
+        ),
+        encoding="utf-8",
+    )
+    from_file = Settings(config_dir=tmp_path)
+    assert "evil.example.com" not in from_file.trusted_host_set
+    assert from_file.s3_bucket == "kept"
+
+
+async def test_status_pre_setup_is_secret_free_and_tokenless(
+    client: AsyncClient, config_dir: Path
+) -> None:
+    response = await client.get("/setup/status")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["setup_complete"] is False
+    assert body["s3_configured"] is False
+    assert body["s3_endpoint_url"] is None
+    assert body["s3_bucket"] is None
+    assert body["access_key_present"] is False
+    assert body["secret_key_present"] is False
+    _assert_secret_free(response.text)
+    # First boot mints the token file (0600 on POSIX) for host retrieval.
+    token_path = config_dir / "setup.token"
+    assert token_path.is_file()
+    if os.name == "posix":
+        assert stat.S_IMODE(token_path.stat().st_mode) == 0o600
+
+
+async def test_status_requires_loopback_host_while_incomplete(
+    client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "trusted_hosts", ["nas.local"])
+
+    response = await client.get(
+        "/setup/status", headers={"Host": "nas.local:8000"}
+    )
+
+    assert response.status_code == 403
+
+
+async def test_token_required_and_wrong_token_forbidden(
+    client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_probe(monkeypatch, None)
+    missing = await client.post("/setup/test-s3", json=PAYLOAD)
+    wrong = await client.post(
+        "/setup/test-s3",
+        json=PAYLOAD,
+        headers={"X-Setup-Token": "not-the-token"},
+    )
+    complete_missing = await client.post("/setup/complete", json=PAYLOAD)
+
+    for response in (missing, wrong, complete_missing):
+        assert response.status_code == 403, response.text
+    _assert_secret_free(missing.text, wrong.text, complete_missing.text)
+
+
+async def test_non_loopback_host_on_setup_post_forbidden(
+    client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "trusted_hosts", ["nas.local"])
+    _stub_probe(monkeypatch, None)
+
+    response = await client.post(
+        "/setup/test-s3",
+        json=PAYLOAD,
+        headers={"Host": "nas.local:8000", "X-Setup-Token": _token(config_dir)},
+    )
+
+    assert response.status_code == 403
+    _assert_secret_free(response.text)
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_code"),
+    [
+        (None, None),
+        (FakeS3Error("NoSuchBucket", 404), "bucket_not_found"),
+        (FakeS3Error("AccessDenied", 403), "access_denied"),
+        (FakeS3Error("InvalidRequest", 400), "invalid_request"),
+        (EndpointConnectionError(f"dial failed {SECRET_SENTINEL}"), "unreachable"),
+    ],
+)
+async def test_test_s3_stubbed_probe_outcomes(
+    client: AsyncClient,
+    config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error: BaseException | None,
+    expected_code: str | None,
+) -> None:
+    fake = _stub_probe(monkeypatch, error)
+
+    response = await client.post(
+        "/setup/test-s3",
+        json=PAYLOAD,
+        headers={"X-Setup-Token": _token(config_dir)},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ok"] is (expected_code is None)
+    assert body["error_code"] == expected_code
+    assert fake.head_bucket_calls == ["media-bucket"]
+    _assert_secret_free(response.text)
+    # Persist nothing.
+    assert not (config_dir / "settings.json").exists()
+    assert not (config_dir / "secrets").exists()
+
+
+async def test_test_s3_not_configured_without_secrets(
+    client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def forbidden_builder(**kwargs: Any) -> Any:
+        raise AssertionError("builder must not run without credentials")
+
+    monkeypatch.setattr(setup_service, "build_s3_client", forbidden_builder)
+
+    response = await client.post(
+        "/setup/test-s3",
+        json={**PAYLOAD, "s3_access_key": "", "s3_secret_key": ""},
+        headers={"X-Setup-Token": _token(config_dir)},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": False, "error_code": "not_configured"}
+    _assert_secret_free(response.text)
+
+
+async def test_test_s3_blank_fields_fall_back_to_stored_volume_secrets(
+    client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secrets_dir = config_dir / "secrets"
+    secrets_dir.mkdir()
+    (secrets_dir / "s3_access_key").write_text(
+        "stored-access\n", encoding="utf-8"
+    )
+    (secrets_dir / "s3_secret_key").write_text(
+        "stored-secret\n", encoding="utf-8"
+    )
+    captured: dict[str, Any] = {}
+
+    def builder(**kwargs: Any) -> FakeS3Client:
+        captured.update(kwargs)
+        return FakeS3Client()
+
+    monkeypatch.setattr(setup_service, "build_s3_client", builder)
+
+    response = await client.post(
+        "/setup/test-s3",
+        json={**PAYLOAD, "s3_access_key": "", "s3_secret_key": ""},
+        headers={"X-Setup-Token": _token(config_dir)},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+    assert captured["access_key"] == "stored-access"
+    assert captured["secret_key"] == "stored-secret"
+    _assert_secret_free(response.text)
+
+
+async def test_complete_writes_secrets_settings_marker_last_and_deletes_token(
+    client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record: list[tuple[str | None, bool]] = []
+    original_write = setup_service.write_persisted_settings
+
+    def recording_write(
+        target: Any, values: Any, *, setup_completed_at: str | None = None
+    ) -> Any:
+        path = original_write(
+            target, values, setup_completed_at=setup_completed_at
+        )
+        # Marker-last made observable: at each write, is setup complete yet?
+        record.append(
+            (setup_completed_at, Settings(config_dir=config_dir).setup_complete)
+        )
+        return path
+
+    monkeypatch.setattr(setup_service, "write_persisted_settings", recording_write)
+    _stub_probe(monkeypatch, None)
+    token = _token(config_dir)
+
+    response = await client.post(
+        "/setup/complete",
+        json=PAYLOAD,
+        headers={"X-Setup-Token": token},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ok"] is True
+    assert body["setup_complete"] is True
+    assert body["s3_bucket"] == "media-bucket"
+    assert body["access_key_present"] is True
+    _assert_secret_free(response.text)
+
+    # Write order: markerless settings first (never setup_complete), marker
+    # second (complete). Token deleted last.
+    assert len(record) == 2
+    assert record[0][0] is None and record[0][1] is False
+    assert record[1][0] and record[1][1] is True
+    assert not (config_dir / "setup.token").exists()
+
+    access = config_dir / "secrets" / "s3_access_key"
+    secret = config_dir / "secrets" / "s3_secret_key"
+    assert access.read_text(encoding="utf-8").strip() == ACCESS_SENTINEL
+    assert secret.read_text(encoding="utf-8").strip() == SECRET_SENTINEL
+    if os.name == "posix":
+        assert stat.S_IMODE(access.stat().st_mode) == 0o600
+        assert stat.S_IMODE(secret.stat().st_mode) == 0o600
+
+    document = json.loads((config_dir / "settings.json").read_text(encoding="utf-8"))
+    assert document["setup_completed_at"]
+    assert document["s3_bucket"] == "media-bucket"
+    assert document["s3_access_key_file"] == str(access)
+    assert document["s3_secret_key_file"] == str(secret)
+    _assert_secret_free(json.dumps(document))
+
+    # Live pickup without restart: the singleton was constructed before
+    # completion (its snapshot fields are empty) yet the factory seam
+    # resolves the wizard-written config.
+    assert resolve_s3_config(settings).configured is True
+    assert Settings(config_dir=config_dir).setup_complete is True
+
+
+async def test_complete_probe_failure_persists_nothing(
+    client: AsyncClient,
+    config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _stub_probe(monkeypatch, FakeS3Error("NoSuchBucket", 404))
+
+    response = await client.post(
+        "/setup/complete",
+        json=PAYLOAD,
+        headers={"X-Setup-Token": _token(config_dir)},
+    )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["error_code"] == "bucket_not_found"
+    _assert_secret_free(response.text, caplog.text)
+    assert not (config_dir / "settings.json").exists()
+    assert not (config_dir / "secrets").exists()
+    assert (config_dir / "setup.token").is_file()
+    status = await client.get("/setup/status")
+    assert status.json()["setup_complete"] is False
+
+
+async def test_complete_force_skips_probe_save_anyway(
+    client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def forbidden_builder(**kwargs: Any) -> Any:
+        raise AssertionError("force must skip the live probe")
+
+    monkeypatch.setattr(setup_service, "build_s3_client", forbidden_builder)
+
+    response = await _complete(client, config_dir, force=True)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["setup_complete"] is True
+    _assert_secret_free(response.text)
+
+
+async def test_complete_blank_secret_keeps_stored_and_submitted_replaces(
+    client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secrets_dir = config_dir / "secrets"
+    secrets_dir.mkdir()
+    (secrets_dir / "s3_access_key").write_text(
+        "stored-access\n", encoding="utf-8"
+    )
+    (secrets_dir / "s3_secret_key").write_text(
+        "stored-secret\n", encoding="utf-8"
+    )
+    _stub_probe(monkeypatch, None)
+
+    response = await _complete(
+        client,
+        config_dir,
+        s3_access_key="replacement-access",
+        s3_secret_key="",
+    )
+
+    assert response.status_code == 200, response.text
+    assert (secrets_dir / "s3_access_key").read_text(
+        encoding="utf-8"
+    ).strip() == "replacement-access"
+    # Blank kept the stored secret untouched.
+    assert (
+        secrets_dir / "s3_secret_key"
+    ).read_text(encoding="utf-8").strip() == "stored-secret"
+    _assert_secret_free(response.text)
+
+
+async def test_complete_blank_secret_without_stored_is_error(
+    client: AsyncClient, config_dir: Path
+) -> None:
+    response = await _complete(
+        client, config_dir, s3_access_key="", s3_secret_key="", force=True
+    )
+
+    assert response.status_code == 422, response.text
+    fields = response.json()["fields"]
+    assert "s3_access_key" in fields
+    assert "s3_secret_key" in fields
+    assert not (config_dir / "settings.json").exists()
+
+
+async def test_complete_validation_errors(
+    client: AsyncClient, config_dir: Path
+) -> None:
+    token = _token(config_dir)
+
+    bad_scheme = await client.post(
+        "/setup/complete",
+        json={**PAYLOAD, "s3_endpoint_url": "ftp://s3.example.test"},
+        headers={"X-Setup-Token": token},
+    )
+    empty_bucket = await client.post(
+        "/setup/complete",
+        json={**PAYLOAD, "s3_bucket": "  "},
+        headers={"X-Setup-Token": token},
+    )
+    bad_addressing = await client.post(
+        "/setup/complete",
+        json={**PAYLOAD, "s3_addressing_style": "sideways"},
+        headers={"X-Setup-Token": token},
+    )
+
+    for response in (bad_scheme, empty_bucket, bad_addressing):
+        assert response.status_code == 422, response.text
+    _assert_secret_free(bad_scheme.text, empty_bucket.text, bad_addressing.text)
+    assert not (config_dir / "settings.json").exists()
+
+
+async def test_post_complete_setup_routes_return_404(
+    client: AsyncClient, config_dir: Path
+) -> None:
+    completed = await _complete(client, config_dir, force=True)
+    assert completed.status_code == 200, completed.text
+
+    status = await client.get("/setup/status")
+    test_s3 = await client.post("/setup/test-s3", json=PAYLOAD)
+    complete = await client.post("/setup/complete", json=PAYLOAD)
+    for response in (status, test_s3, complete):
+        assert response.status_code == 404, response.text
+    _assert_secret_free(status.text, test_s3.text, complete.text)
+
+
+async def test_settings_s3_facts_after_completion(
+    client: AsyncClient, config_dir: Path
+) -> None:
+    await _complete(client, config_dir, force=True)
+
+    response = await client.get("/api/settings/s3")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["setup_complete"] is True
+    assert body["s3_endpoint_url"] == "https://s3.example.test:9000"
+    assert body["s3_bucket"] == "media-bucket"
+    assert body["access_key_present"] is True
+    assert body["secret_key_present"] is True
+    _assert_secret_free(response.text)
+
+
+async def test_pre_setup_gating_allowlist(
+    client: AsyncClient, config_dir: Path
+) -> None:
+    gated = await client.get("/api/shows")
+    assert gated.status_code == 503, gated.text
+    assert gated.json()["code"] == "setup_required"
+
+    health = await client.get("/health")
+    assert health.status_code == 200
+    assert health.json() == {"status": "ok"}
+
+    readyz = await client.get("/readyz")
+    assert readyz.status_code == 503
+    assert readyz.json() == {"setup_complete": False}
+
+    # /ready is not allowlisted pre-setup.
+    ready = await client.get("/ready")
+    assert ready.status_code == 503
+    assert ready.json()["code"] == "setup_required"
+
+    # UI serving passes the gate (200 JSON root here because no built SPA
+    # is present under app/ui in tests; 307 to /ui/ when it is).
+    root = await client.get("/")
+    assert root.status_code in {200, 307}
+    ui = await client.get("/ui/")
+    assert ui.status_code != 503
+
+
+async def test_readyz_mirrors_ready_after_completion(
+    client: AsyncClient,
+    config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def ok() -> health_module.DependencyState:
+        return "ok"
+
+    monkeypatch.setattr(health_module, "_check_database", ok)
+    monkeypatch.setattr(health_module, "_check_valkey", ok)
+
+    await _complete(client, config_dir, force=True)
+
+    readyz = await client.get("/readyz")
+    ready = await client.get("/ready")
+    assert readyz.status_code == 200
+    assert readyz.json() == {
+        "status": "ok",
+        "checks": {"database": "ok", "valkey": "ok"},
+    }
+    assert ready.status_code == 200
+
+
+async def test_trusted_host_rejects_rebinding_style_host_post_setup(
+    client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _complete(client, config_dir, force=True)
+
+    rebinding = await client.get(
+        "/health", headers={"Host": "evil.example.com"}
+    )
+    assert rebinding.status_code == 400
+    _assert_secret_free(rebinding.text)
+
+    # An operator-pinned trusted host is admitted.
+    monkeypatch.setattr(settings, "trusted_hosts", ["nas.local"])
+    admitted = await client.get("/health", headers={"Host": "nas.local"})
+    assert admitted.status_code == 200
+
+    loopback = await client.get("/health", headers={"Host": "127.0.0.1:8000"})
+    assert loopback.status_code == 200
+
+
+def test_websocket_rejected_pre_setup(
+    config_dir: Path,
+) -> None:
+    sync_client = TestClient(app, raise_server_exceptions=False)
+
+    with (
+        pytest.raises(WebSocketDisconnect) as caught,
+        sync_client.websocket_connect("/ws/jobs") as socket,
+    ):
+        socket.receive_json()
+
+    assert caught.value.code == 1013

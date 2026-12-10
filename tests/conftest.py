@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import tempfile
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -54,6 +55,19 @@ os.environ["DOSSIER_TEST_DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["DOSSIER_DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["DOSSIER_MIGRATION_DATABASE_URL"] = TEST_DATABASE_URL
 os.environ.setdefault("DOSSIER_ENV", "dev")
+
+# The suite exercises a configured (post-setup) application: point the
+# settings singleton at a completed config dir so the first-run gate lets
+# requests through. Setup-mode tests repoint ``settings.config_dir`` at
+# their own tmp dirs. The file carries only the completion marker - no
+# S3 fields - so constructing ``Settings()`` elsewhere stays unaffected.
+_TEST_CONFIG_DIR = Path(tempfile.gettempdir()) / "dossier-test-config"
+_TEST_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+(_TEST_CONFIG_DIR / "settings.json").write_text(
+    '{"schema_version": 1, "setup_completed_at": "2026-01-01T00:00:00Z"}\n',
+    encoding="utf-8",
+)
+os.environ["DOSSIER_CONFIG_DIR"] = str(_TEST_CONFIG_DIR)
 
 
 def alembic_config(url: str) -> Config:

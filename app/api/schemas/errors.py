@@ -29,6 +29,7 @@ class ErrorOut(APIModel):
 
 COMMON_ERRORS: dict[int | str, dict[str, Any]] = {
     401: {"model": ErrorOut, "description": "Missing or invalid capability token"},
+    403: {"model": ErrorOut, "description": "Forbidden"},
     404: {"model": ErrorOut, "description": "Resource not found"},
     409: {"model": ErrorOut, "description": "Conflicting state"},
     413: {"model": ErrorOut, "description": "Uploaded payload exceeds a size cap"},

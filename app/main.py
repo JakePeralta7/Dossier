@@ -18,12 +18,14 @@ from app import models as _models  # noqa: F401  (populate MODEL_REGISTRY)
 from app import repositories as _repositories  # noqa: F401  (populate REPOSITORY_REGISTRY)
 from app.api import api_router
 from app.api.errors import install_error_handlers
+from app.api.middleware import SetupGateMiddleware, TrustedHostMiddleware
 from app.checks import freeze_registries, validate_backends
 from app.checks import run as run_checks
 from app.config import settings
 from app.core.logging import install_access_log_redaction
 from app.db.session import engine
 from app.queue import tasks as _tasks  # noqa: F401  (populate TASK_REGISTRY)
+from app.services.setup import ensure_token_when_incomplete
 
 logger = logging.getLogger("dossier.api")
 
@@ -56,6 +58,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from arq.connections import RedisSettings
 
     logger.info("dossier %s starting (env=%s)", __version__, settings.env)
+    # First boot: mint the one-time setup token on the config volume when
+    # setup is incomplete (retrieved host-side, never logged). The setup
+    # routes also ensure it lazily, which covers in-process transports
+    # that never run this lifespan.
+    ensure_token_when_incomplete(settings)
     if settings.env == "dev" and run_checks() != 0:
         raise RuntimeError("startup checks failed")
     if settings.env != "dev":
@@ -102,6 +109,10 @@ app = FastAPI(
 )
 
 install_error_handlers(app)
+# Gate first, trusted-host outermost of the pair (added last): an untrusted
+# Host is rejected 400 before setup routing is even considered.
+app.add_middleware(SetupGateMiddleware)
+app.add_middleware(TrustedHostMiddleware)
 
 
 def _content_security_policy(request: Request) -> str:

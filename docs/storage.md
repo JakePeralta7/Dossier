@@ -309,6 +309,55 @@ Failure and setup semantics:
 - `app.config.write_persisted_settings()` is the shared atomic
   (tmp-write/fsync/rename) writer restricted to the operator keys.
 
+### First-run setup wizard (Phase 3b)
+
+On first boot (no completion marker) the API serves only the wizard UI,
+`GET /health` (always 200), `GET /readyz` (503 `{"setup_complete": false}`),
+and the setup routes; every other API route answers 503 `setup_required`
+and the jobs WebSocket is closed pre-setup (code 1013, retry later). The
+SPA redirects any non-Settings route to `/settings`, where the wizard
+lives. Routes:
+
+- `GET /setup/status` - no token needed, loopback `Host` only while
+  incomplete. Returns secret-free facts only: `setup_complete`, the live
+  endpoint/bucket/region/addressing when configured, and
+  `access_key_present`/`secret_key_present` booleans.
+- `POST /setup/test-s3` - read-only `HeadBucket` probe of the submitted
+  values (blank key fields fall back to the stored volume secrets),
+  persisting nothing. Returns `{ok, error_code}` with `error_code` in
+  `unreachable|bucket_not_found|access_denied|invalid_request|not_configured`.
+- `POST /setup/complete` - same probe (skipped with `force: true`, the
+  save-anyway hatch), then writes, in order: the secret files
+  `/config/secrets/s3_access_key|s3_secret_key` (0600, atomic), settings
+  without the marker, settings with `setup_completed_at` (the marker is
+  what `setup_complete` reads), and finally deletes the setup token.
+  Blank key fields keep the stored secret; blank with nothing stored is
+  an error on first setup.
+
+Both POSTs require the one-time token generated to `/config/setup.token`
+(0600) on first boot - retrieve it host-side, e.g.
+`docker compose exec api cat /config/setup.token`; it is never logged -
+sent as `X-Setup-Token`, plus a loopback-only `Host`
+(`localhost`/`127.0.0.1`/`[::1]`; use localhost or an SSH tunnel).
+After completion all of `/setup/*` returns 404: re-setup and S3 secret
+rotation are host-side operations (replace the volume secret files, or
+reset the volume), never web endpoints. The Settings page reads the
+same secret-free facts post-setup from `GET /api/settings/s3`.
+
+A `Host`-header allowlist (`DOSSIER_TRUSTED_HOSTS`, comma-separated,
+bootstrap/env-only - never persisted, never wizard-writable) rejects
+untrusted hosts with 400 as a DNS-rebinding defense; loopback names are
+always permitted, and the defaults also include `testserver`/`test`,
+the Starlette/httpx in-process transport hostnames that cannot occur on
+a real network path.
+
+Worker pickup boundary: jobs and every newly constructed object store
+resolve S3 config live (`resolve_s3_config`), so completing setup needs
+no API/worker restart for job execution. Model-cache materialization at
+worker startup is the one startup-only step: if setup completes while a
+worker is already running (or credentials rotate), restart that worker
+so models materialize from the bucket.
+
 Migration credential: the `migrate` compose service no longer loads
 `.env.migrate`. It gets the same passwordless `DOSSIER_DATABASE_URL` +
 `DOSSIER_DATABASE_PASSWORD_FILE` shape as the app services; dev reuses the
