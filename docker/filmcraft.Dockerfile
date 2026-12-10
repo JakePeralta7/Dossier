@@ -35,6 +35,24 @@ RUN curl -fsSL --retry 3 -o /tmp/filmcraft.tar.gz \
     && ls /usr/local/share/filmcraft/OFL-* \
     && rm -rf /tmp/filmcraft.tar.gz "/tmp/filmcraft-${FILMCRAFT_VERSION}-linux-x86_64"
 
+# Test target for real-CLI verification. It carries the same Linux CLI as the
+# runtime image, so integration tests exercise the deployed binary rather than
+# a host install. Build it with
+# ``docker build -f docker/filmcraft.Dockerfile --target test -t dossier-filmcraft-test .``
+# and point DOSSIER_TEST_DATABASE_URL at a disposable database. It stays before
+# the runtime stage so `runtime` remains the default (last) target.
+FROM base AS test
+RUN uv sync --frozen --extra dev
+COPY app ./app
+COPY tests ./tests
+COPY tools ./tools
+COPY migrations ./migrations
+COPY alembic.ini ./
+COPY --from=cli /usr/local/bin/filmcraft-cli /usr/local/bin/filmcraft-cli
+COPY --from=cli /usr/local/share/filmcraft /usr/local/share/filmcraft
+ENV UV_NO_SYNC=1 UV_CACHE_DIR=/tmp/uv-cache
+CMD ["uv", "run", "pytest", "-q"]
+
 FROM base AS runtime
 # Base dependencies only: app.queue.tasks imports the services at module import,
 # so the worker extra (inference libraries) is not needed to run the worker.
@@ -62,20 +80,3 @@ ENV UV_NO_SYNC=1 UV_CACHE_DIR=/tmp/uv-cache \
     FONTCONFIG_PATH=/tmp/fontconfig:/etc/fonts \
     FILMCRAFT_DATA_DIR=/tmp/filmcraft
 CMD ["uv", "run", "arq", "app.queue.settings.WorkerSettings"]
-
-# Test target for real-CLI verification. It carries the same Linux CLI as the
-# runtime image, so integration tests exercise the deployed binary rather than
-# a host install. Build it with
-# ``docker build -f docker/filmcraft.Dockerfile --target test -t dossier-filmcraft-test .``
-# and point DOSSIER_TEST_DATABASE_URL at a disposable database.
-FROM base AS test
-RUN uv sync --frozen --extra dev
-COPY app ./app
-COPY tests ./tests
-COPY tools ./tools
-COPY migrations ./migrations
-COPY alembic.ini ./
-COPY --from=cli /usr/local/bin/filmcraft-cli /usr/local/bin/filmcraft-cli
-COPY --from=cli /usr/local/share/filmcraft /usr/local/share/filmcraft
-ENV UV_NO_SYNC=1 UV_CACHE_DIR=/tmp/uv-cache
-CMD ["uv", "run", "pytest", "-q"]

@@ -295,6 +295,9 @@ services:
     build:
       context: .
       dockerfile: docker/filmcraft.Dockerfile
+      # `test` comes before `runtime` in the Dockerfile; pin the target so a
+      # stage reorder can never ship the dev/test image as the worker.
+      target: runtime
     command: ["uv", "run", "arq", "app.queue.settings.WorkerSettings"]
     environment:
       <<: *app-env
