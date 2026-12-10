@@ -51,9 +51,14 @@ export interface paths {
          *
          *     Until first-run setup completes this answers 503
          *     ``{"setup_complete": false}`` (a malformed persisted file reads as
-         *     not-ready here rather than raising); afterwards it mirrors
-         *     :func:`ready` exactly. ``/health`` stays pure liveness either way so
-         *     container healthchecks never flap during setup.
+         *     not-ready here rather than raising). After setup it additionally
+         *     requires the *live* S3 config to be configured (endpoint + bucket +
+         *     both key files named - a local check, no network): a marker with a
+         *     blank/broken endpoint answers 503 with the secret-free
+         *     ``s3_not_configured`` reason instead of reporting ready while every
+         *     storage route fails. With S3 configured it mirrors :func:`ready`
+         *     exactly. ``/health`` stays pure liveness either way so container
+         *     healthchecks never flap during setup.
          */
         get: operations["readyz_readyz_get"];
         put?: never;
@@ -2395,7 +2400,7 @@ export interface operations {
                     "application/json": components["schemas"]["ReadyOut"];
                 };
             };
-            /** @description Initial setup incomplete */
+            /** @description Initial setup incomplete, or post-setup S3 configuration incomplete (secret-free ``s3_not_configured`` reason) */
             503: {
                 headers: {
                     [name: string]: unknown;

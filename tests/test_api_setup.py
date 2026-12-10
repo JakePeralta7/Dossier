@@ -743,6 +743,37 @@ async def test_readyz_mirrors_ready_after_completion(
     assert ready.status_code == 200
 
 
+async def test_readyz_complete_but_blank_s3_endpoint_is_503_secret_free(
+    client: AsyncClient,
+    config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def must_not_probe() -> health_module.DependencyState:
+        raise AssertionError("/readyz must not probe dependencies when S3 is unconfigured")
+
+    monkeypatch.setattr(health_module, "_check_database", must_not_probe)
+    monkeypatch.setattr(health_module, "_check_valkey", must_not_probe)
+
+    await _complete(client, config_dir, force=True)
+
+    # Marker-present-but-blank-endpoint: setup reads complete, but the live
+    # S3 config is not configured, so readiness must not report ready.
+    persisted_path = config_dir / "settings.json"
+    persisted = json.loads(persisted_path.read_text(encoding="utf-8"))
+    persisted["s3_endpoint_url"] = ""
+    persisted_path.write_text(json.dumps(persisted), encoding="utf-8")
+
+    response = await client.get("/readyz")
+
+    assert response.status_code == 503, response.text
+    assert response.json() == {
+        "setup_complete": True,
+        "s3_configured": False,
+        "reason": "s3_not_configured",
+    }
+    _assert_secret_free(response.text)
+
+
 async def test_trusted_host_rejects_rebinding_style_host_post_setup(
     client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

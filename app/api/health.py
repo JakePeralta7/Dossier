@@ -19,6 +19,7 @@ from sqlalchemy import text
 
 from app.config import settings
 from app.db.session import engine
+from app.storage import resolve_s3_config
 
 logger = logging.getLogger("dossier.health")
 
@@ -45,6 +46,18 @@ class ReadyzIncompleteOut(BaseModel):
     """Pre-setup readiness body: the API is up but not yet configured."""
 
     setup_complete: Literal[False] = False
+
+
+class ReadyzS3NotConfiguredOut(BaseModel):
+    """Post-setup readiness body when the live S3 config is incomplete.
+
+    Fixed, secret-free text only: ``reason`` is a closed literal, never a
+    setting value or a file path.
+    """
+
+    setup_complete: Literal[True] = True
+    s3_configured: Literal[False] = False
+    reason: Literal["s3_not_configured"] = "s3_not_configured"
 
 
 async def _check_database() -> DependencyState:
@@ -103,7 +116,13 @@ async def ready() -> JSONResponse:
     response_model=ReadyOut,
     responses={
         200: {"model": ReadyOut},
-        503: {"model": ReadyzIncompleteOut, "description": "Initial setup incomplete"},
+        503: {
+            "model": ReadyzIncompleteOut,
+            "description": (
+                "Initial setup incomplete, or post-setup S3 configuration "
+                "incomplete (secret-free ``s3_not_configured`` reason)"
+            ),
+        },
     },
     include_in_schema=True,
 )
@@ -112,9 +131,14 @@ async def readyz() -> JSONResponse:
 
     Until first-run setup completes this answers 503
     ``{"setup_complete": false}`` (a malformed persisted file reads as
-    not-ready here rather than raising); afterwards it mirrors
-    :func:`ready` exactly. ``/health`` stays pure liveness either way so
-    container healthchecks never flap during setup.
+    not-ready here rather than raising). After setup it additionally
+    requires the *live* S3 config to be configured (endpoint + bucket +
+    both key files named - a local check, no network): a marker with a
+    blank/broken endpoint answers 503 with the secret-free
+    ``s3_not_configured`` reason instead of reporting ready while every
+    storage route fails. With S3 configured it mirrors :func:`ready`
+    exactly. ``/health`` stays pure liveness either way so container
+    healthchecks never flap during setup.
     """
 
     try:
@@ -125,5 +149,14 @@ async def readyz() -> JSONResponse:
         return JSONResponse(
             status_code=503,
             content=ReadyzIncompleteOut().model_dump(),
+        )
+    try:
+        s3_configured = resolve_s3_config(settings).configured
+    except ValueError:
+        s3_configured = False
+    if not s3_configured:
+        return JSONResponse(
+            status_code=503,
+            content=ReadyzS3NotConfiguredOut().model_dump(),
         )
     return await ready()
