@@ -51,14 +51,15 @@ class MediaBinding:
     """One immutable name -> canonical media fact recorded for a session.
 
     ``canonical_path`` is the path the canonical project used for this media
-    (the ``saved_media_paths`` override when one exists). ``proxy_json`` and
-    ``identity_json`` are the canonical item's ``proxy``/``identity`` fields as
-    JSON text, kept so the manifest itself records everything the name maps
-    back to; the reverse pass restores the values from the verified base item.
+    (the ``saved_media_paths`` override when one exists). One name may be
+    shared by several canonical items; the reverse pass restores each item
+    from its own verified base item, so the manifest deliberately records no
+    single item id. ``proxy_json`` and ``identity_json`` are the canonical
+    item's ``proxy``/``identity`` fields as JSON text, kept so the manifest
+    itself records everything the name maps back to.
     """
 
     name: str
-    item_id: str
     canonical_path: str
     kind: str
     proxy_json: str
@@ -114,7 +115,6 @@ def bind_media(
             continue
         bindings[name] = MediaBinding(
             name=name,
-            item_id=str(key),
             canonical_path=effective,
             kind=kind,
             proxy_json=_json(media.get("proxy")),

@@ -177,7 +177,6 @@ def test_bind_media_records_the_canonical_item_facts() -> None:
 
     assert set(manifest) == {CAM_NAME, MIC_NAME}
     cam = manifest[CAM_NAME]
-    assert cam.item_id == "1"
     assert cam.kind == "angle"
     assert cam.canonical_path == str(CAM)
     assert json.loads(cam.proxy_json) == PROXY
