@@ -291,9 +291,13 @@ def create_client(config: SpikeConfig, *, checksum_mode: str | None = "when_requ
         kwargs.pop("request_checksum_calculation", None)
         kwargs.pop("response_checksum_validation", None)
         client_config = Config(**kwargs)
+    endpoint = config.endpoint_url.strip()
+    if endpoint and "://" not in endpoint:
+        # Scheme-less endpoints are plain-http S3 (mirrors app/storage/s3.py).
+        endpoint = "http://" + endpoint.lstrip("/")
     return boto3.client(
         "s3",
-        endpoint_url=config.endpoint_url,
+        endpoint_url=endpoint,
         region_name=config.region,
         aws_access_key_id=config.access_key,
         aws_secret_access_key=config.secret_key,

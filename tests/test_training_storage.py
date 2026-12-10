@@ -657,3 +657,47 @@ def test_training_from_env_reads_persisted_file(
     assert store._bucket == "file-bucket"  # noqa: SLF001 - no public accessor
     assert captured["endpoint_url"] == "https://file.example.test:9000"
     assert captured["config"].kwargs["s3"] == {"addressing_style": "virtual"}
+
+
+def test_training_from_env_defaults_schemesless_endpoint_to_http(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_s3_env(monkeypatch)
+    access = tmp_path / "s3_access_key"
+    secret = tmp_path / "s3_secret_key"
+    access.write_text("AKID\n", encoding="utf-8")
+    secret.write_text("SECRET\n", encoding="utf-8")
+    (tmp_path / "settings.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "s3_endpoint_url": "file.example.test:9000",
+                "s3_bucket": "file-bucket",
+                "s3_access_key_file": str(access),
+                "s3_secret_key_file": str(secret),
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(tmp_path))
+
+    captured: dict[str, Any] = {}
+    fake_client = FakeS3Client()
+    boto3 = types.ModuleType("boto3")
+
+    def client(service: str, **kwargs: Any) -> FakeS3Client:
+        captured.update(kwargs)
+        return fake_client
+
+    boto3.client = client  # type: ignore[attr-defined]
+    botocore = types.ModuleType("botocore")
+    config_module = types.ModuleType("botocore.config")
+    config_module.Config = _FakeBotocoreConfig  # type: ignore[attr-defined]
+    botocore.config = config_module  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "boto3", boto3)
+    monkeypatch.setitem(sys.modules, "botocore", botocore)
+    monkeypatch.setitem(sys.modules, "botocore.config", config_module)
+
+    TrainingObjectStore.from_env()
+
+    assert captured["endpoint_url"] == "http://file.example.test:9000"

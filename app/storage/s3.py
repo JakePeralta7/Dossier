@@ -75,6 +75,20 @@ _CONTENT_RANGE_RE = re.compile(r"^bytes (\d+)-(\d+)/(\d+|\*)$")
 _ADDRESSING_STYLES = frozenset({"path", "virtual", "auto"})
 
 
+def _normalize_endpoint_url(endpoint_url: str) -> str:
+    """Scheme-less endpoints (``truenas.example:9000``) are plain-http S3.
+
+    Env/persisted values may omit the scheme (the wizard schema normalizes
+    its own input the same way); boto3 needs an explicit scheme, and the
+    LAN default is http, never an silent https upgrade.
+    """
+
+    text = str(endpoint_url).strip()
+    if text and "://" not in text:
+        return "http://" + text.lstrip("/")
+    return text
+
+
 def _build_client(
     *,
     endpoint_url: str,
@@ -117,7 +131,7 @@ def _build_client(
     try:
         return boto3.client(
             "s3",
-            endpoint_url=endpoint_url,
+            endpoint_url=_normalize_endpoint_url(endpoint_url),
             region_name=region,
             aws_access_key_id=access_key,
             aws_secret_access_key=secret_key,

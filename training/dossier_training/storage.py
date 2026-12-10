@@ -199,6 +199,9 @@ class TrainingObjectStore:
     def from_env(cls) -> TrainingObjectStore:
         resolved = resolve_s3_settings()
         endpoint = resolved["endpoint_url"]
+        # Scheme-less endpoints are plain-http S3 (mirrors app/storage/s3.py).
+        if endpoint and "://" not in endpoint:
+            endpoint = "http://" + endpoint.lstrip("/")
         if not endpoint:
             raise TrainingStorageError("DOSSIER_S3_ENDPOINT_URL is not configured")
         bucket = resolved["bucket"]

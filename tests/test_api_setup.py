@@ -603,6 +603,23 @@ async def test_complete_rejects_userinfo_query_fragment_endpoints(
     assert (config_dir / "setup.token").is_file()
 
 
+async def test_complete_normalizes_schemesless_endpoint_to_http(
+    client: AsyncClient, config_dir: Path
+) -> None:
+    completed = await _complete(
+        client,
+        config_dir,
+        force=True,
+        s3_endpoint_url="truenas.example.test:9000",
+    )
+
+    assert completed.status_code == 200, completed.text
+    assert completed.json()["s3_endpoint_url"] == "http://truenas.example.test:9000"
+    document = json.loads((config_dir / "settings.json").read_text(encoding="utf-8"))
+    assert document["s3_endpoint_url"] == "http://truenas.example.test:9000"
+    _assert_secret_free(completed.text)
+
+
 async def test_trusted_host_middleware_rejects_missing_host() -> None:
     from app.api.middleware import TrustedHostMiddleware
 

@@ -1008,6 +1008,25 @@ def test_from_config_wires_addressing_style_into_boto3_config(
         assert captured["config"].kwargs["s3"] == expected_s3
 
 
+@pytest.mark.parametrize(
+    "raw", ["s3.example.test:9000", "//s3.example.test:9000"]
+)
+def test_from_config_defaults_schemesless_endpoint_to_http(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    captured: dict[str, Any] = {}
+    _install_fake_boto3(monkeypatch, captured)
+
+    S3ObjectStore.from_config(
+        endpoint_url=raw,
+        bucket="bucket",
+        access_key="akid",
+        secret_key="secret",
+    )
+
+    assert captured["endpoint_url"] == "http://s3.example.test:9000"
+
+
 def test_from_config_rejects_unknown_addressing_style(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

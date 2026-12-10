@@ -85,6 +85,11 @@ class S3ConnectionRequest(APIModel):
     @classmethod
     def _endpoint_must_be_http_url(cls, value: str) -> str:
         text = value.strip()
+        # Scheme-less endpoints ("truenas.example:9000", as NAS UIs show
+        # them) are plain-http S3: normalize to an explicit http URL so the
+        # stored value is canonical. https stays explicit-only.
+        if "://" not in text:
+            text = "http://" + text.lstrip("/")
         parsed = urlparse(text)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError("endpoint must be an http(s) URL")

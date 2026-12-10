@@ -200,10 +200,10 @@ function SetupWizard({ status }: { status: SetupStatus }) {
               label="Endpoint URL"
               value={endpoint}
               onChange={setEndpoint}
-              placeholder="https://s3.example.test:9000"
+              placeholder="s3.example.test:9000 or https://s3.example.test:9000"
               required
               autoComplete="off"
-              hint="External S3-compatible endpoint (http or https)."
+              hint="External S3-compatible endpoint (http or https; a bare host:port defaults to http)."
             />
             <FormField
               id="setup-bucket"
