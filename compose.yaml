@@ -26,9 +26,9 @@ x-hardening: &hardening
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
 
-# App containers get an explicit environment, never `.env` wholesale (the app
-# no longer reads any env *file*; Compose interpolation from the host shell /
-# a host `.env` still works for the `${...:-default}` values below). Every
+# App containers get an explicit environment, never an env file wholesale
+# (the app no longer reads any env *file*; Compose interpolation from the
+# host shell still works for the `${...:-default}` values below). Every
 # non-optional runtime setting is listed here with its app/config.py default.
 # Operator settings (S3 endpoint/bucket/region/addressing/keys, media roots)
 # are NOT passed here: they live in the persisted settings.json on the config

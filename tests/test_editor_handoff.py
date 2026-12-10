@@ -87,9 +87,9 @@ def test_editor_token_env_is_forwarded_by_compose_and_documented() -> None:
     assert 'DOSSIER_EDITOR_TOKEN_SECRET: "${DOSSIER_EDITOR_TOKEN_SECRET:-}"' in app_env
     assert 'DOSSIER_EDITOR_TOKEN_TTL_S: "${DOSSIER_EDITOR_TOKEN_TTL_S:-43200}"' in app_env
 
-    example = (ROOT / ".env.example").read_text(encoding="utf-8")
-    assert "DOSSIER_EDITOR_TOKEN_SECRET" in example
-    assert "DOSSIER_EDITOR_TOKEN_TTL_S" in example
+    infra = INFRA_DOC.read_text(encoding="utf-8")
+    assert "DOSSIER_EDITOR_TOKEN_SECRET" in infra
+    assert "DOSSIER_EDITOR_TOKEN_TTL_S" in infra
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not installed")
