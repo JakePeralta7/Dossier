@@ -123,12 +123,19 @@ class EditProjectService(BaseService):
         self._exports_dir = Path(
             settings.exports_dir if exports_dir is None else exports_dir
         )
-        # None keeps the local sibling-temp publish byte-identical; an injected
-        # store (or the s3 backend switch) routes revisions through it.
         self._store = datasets_store(settings, injected=store)
-        # The deliverables twin: exports resolution (below) reads the marker
-        # through this store.
-        self._exports_store = make_exports_store(settings, injected=exports_store)
+        # The deliverables twin is resolved lazily at export-resolution
+        # time: revision reads/stores never need it, so constructing this
+        # service for those paths must not build (or fail on) that root.
+        self._exports_store_injected = exports_store
+        self._exports_store_cache: ObjectStore | None = None
+
+    def _get_exports_store(self) -> ObjectStore:
+        if self._exports_store_cache is None:
+            self._exports_store_cache = make_exports_store(
+                settings, injected=self._exports_store_injected
+            )
+        return self._exports_store_cache
 
     # ------------------------------------------------------------------ reads
 
@@ -221,7 +228,7 @@ class EditProjectService(BaseService):
     async def _resolve_export_from_store(
         self, episode_id: UUID, revision: int, name: str
     ) -> ExportDownload:
-        store = self._exports_store
+        store = self._get_exports_store()
         try:
             streamed = await store.get_stream(export_marker_key(episode_id, revision, name))
         except StorageNotFoundError as exc:

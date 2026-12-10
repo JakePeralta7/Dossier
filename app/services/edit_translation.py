@@ -69,9 +69,11 @@ class EditTranslationService(BaseService):
             resources_dir=self._resources_dir,
             store=self._store,
             datasets_store=resolved,
+            exports_store=resolved,
+            resources_store=resolved,
         )
         self._projects = EditProjectService(
-            uow, datasets_dir=self._datasets_dir, store=resolved
+            uow, datasets_dir=self._datasets_dir, store=resolved, exports_store=resolved
         )
 
     # -------------------------------------------------------------- browser GET
