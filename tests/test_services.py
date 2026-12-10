@@ -6,6 +6,8 @@ import asyncio
 from uuid import UUID
 
 import pytest
+
+from tests.fakes import FakeObjectStore
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -244,7 +246,7 @@ async def test_merge_clusters_moves_turns_and_match(uow) -> None:  # type: ignor
     )
     await uow.session.flush()
 
-    moved = await MatchService(uow).merge_clusters(episode.id, "S1", "S0")
+    moved = await MatchService(uow, store=FakeObjectStore()).merge_clusters(episode.id, "S1", "S0")
 
     assert moved == 1
     clusters = {
@@ -340,7 +342,7 @@ async def test_merge_and_split_record_audit_events(uow) -> None:  # type: ignore
         ]
     )
     await uow.session.flush()
-    service = MatchService(uow)
+    service = MatchService(uow, store=FakeObjectStore())
 
     moved = await service.merge_clusters(episode.id, "S0", "S1")
     assert moved == 2
@@ -397,7 +399,7 @@ async def test_split_rejects_foreign_turns_and_moves_nothing(uow) -> None:  # ty
     async with uow.transaction():
         uow.session.add_all([source, other])
         await uow.session.flush()
-    service = MatchService(uow)
+    service = MatchService(uow, store=FakeObjectStore())
     episode_id = episode.id
     source_id, other_id = source.id, other.id
 
@@ -435,7 +437,7 @@ async def test_split_emptying_an_unconfirmed_cluster_deletes_its_match(uow) -> N
         )
     )
     await uow.session.flush()
-    service = MatchService(uow)
+    service = MatchService(uow, store=FakeObjectStore())
     episode_id = episode.id
     turn_id = turn.id
 
@@ -470,7 +472,7 @@ async def test_split_emptying_a_confirmed_cluster_is_refused(uow) -> None:  # ty
             )
         )
         await uow.session.flush()
-    service = MatchService(uow)
+    service = MatchService(uow, store=FakeObjectStore())
     episode_id = episode.id
     person_id = person.id
     turn_id = turn.id
@@ -517,7 +519,7 @@ async def test_split_into_an_existing_cluster_is_refused(uow) -> None:  # type: 
             )
         )
         await uow.session.flush()
-    service = MatchService(uow)
+    service = MatchService(uow, store=FakeObjectStore())
     episode_id = episode.id
     person_id = person.id
     first_id = first.id
@@ -548,7 +550,7 @@ async def test_merge_and_split_of_a_vanished_cluster_conflict(uow) -> None:  # t
     async with uow.transaction():
         uow.session.add(turn)
         await uow.session.flush()
-    service = MatchService(uow)
+    service = MatchService(uow, store=FakeObjectStore())
     episode_id = episode.id
     turn_id = turn.id
 
@@ -578,7 +580,7 @@ async def test_identity_write_maps_deadlock_to_conflict(uow, monkeypatch) -> Non
 
     monkeypatch.setattr(uow.session, "flush", deadlock)
     with pytest.raises(ConflictError, match="retry the operation"):
-        await MatchService(uow).upsert(episode.id, "S0")
+        await MatchService(uow, store=FakeObjectStore()).upsert(episode.id, "S0")
 
 
 async def test_identity_write_maps_integrity_error_to_conflict(uow, monkeypatch) -> None:  # type: ignore[no-untyped-def]
@@ -598,7 +600,7 @@ async def test_identity_write_maps_integrity_error_to_conflict(uow, monkeypatch)
 
     monkeypatch.setattr(uow.session, "flush", duplicate)
     with pytest.raises(ConflictError, match="retry the operation"):
-        await MatchService(uow).upsert(episode.id, "S0")
+        await MatchService(uow, store=FakeObjectStore()).upsert(episode.id, "S0")
 
 
 async def test_confirm_and_merge_serialize_per_episode(engine, monkeypatch) -> None:  # type: ignore[no-untyped-def]
@@ -670,13 +672,13 @@ async def test_confirm_and_merge_serialize_per_episode(engine, monkeypatch) -> N
             monkeypatch.setattr(repo_b, "lock", waiting_lock)
 
             confirm = asyncio.create_task(
-                MatchService(uow_a).upsert(
+                MatchService(uow_a, store=FakeObjectStore()).upsert(
                     episode_id, "S0", person_id=person_id, confirmed=True
                 )
             )
             await asyncio.wait_for(locked.wait(), timeout=10)
             merge = asyncio.create_task(
-                MatchService(uow_b).merge_clusters(episode_id, "S0", "S1")
+                MatchService(uow_b, store=FakeObjectStore()).merge_clusters(episode_id, "S0", "S1")
             )
             await asyncio.wait_for(attempting.wait(), timeout=10)
             await asyncio.sleep(0.1)
@@ -746,7 +748,7 @@ async def test_confirming_a_match_writes_exactly_one_faceprint(
     uow, monkeypatch  # type: ignore[no-untyped-def]
 ) -> None:
     episode, person, track = await _faceprint_fixture(uow, monkeypatch)
-    service = MatchService(uow)
+    service = MatchService(uow, store=FakeObjectStore())
     faceprints = uow.repo(FaceprintRepository)
 
     await service.upsert(
@@ -768,7 +770,7 @@ async def test_faceprint_dedupe_replaces_only_a_higher_quality_sample(
     uow, monkeypatch  # type: ignore[no-untyped-def]
 ) -> None:
     episode, person, track = await _faceprint_fixture(uow, monkeypatch, quality=0.4)
-    service = MatchService(uow)
+    service = MatchService(uow, store=FakeObjectStore())
     faceprints = uow.repo(FaceprintRepository)
     await service.upsert(
         episode.id, "S0", person_id=person.id, face_track_id=track.id, confirmed=True
@@ -810,7 +812,7 @@ async def test_faceprint_hook_needs_confirmation_embedding_and_face_identity(
     uow, monkeypatch  # type: ignore[no-untyped-def]
 ) -> None:
     episode, person, track = await _faceprint_fixture(uow, monkeypatch)
-    service = MatchService(uow)
+    service = MatchService(uow, store=FakeObjectStore())
     faceprints = uow.repo(FaceprintRepository)
 
     await service.upsert(

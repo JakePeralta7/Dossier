@@ -15,15 +15,19 @@ from app.repositories.episode import EpisodeRepository, SourceRepository
 from app.services.episodes import EpisodeService
 from app.services.ingest import IngestService
 from app.services.shows import ShowService
+from tests.fakes import FakeObjectStore
 from tests.media_fixtures import make_bundle, make_video
 
 
 def _service(uow, tmp_path: Path) -> IngestService:  # type: ignore[no-untyped-def]
-    return IngestService(
+    service = IngestService(
         uow,
         datasets_dir=tmp_path / "datasets",
         upload_dir=tmp_path / "uploads",
+        store=FakeObjectStore(),
     )
+    service.fake_store = service._store  # type: ignore[attr-defined]
+    return service
 
 
 async def test_ingest_bundle_creates_ready_episode(uow, tmp_path) -> None:  # type: ignore[no-untyped-def]
@@ -31,9 +35,9 @@ async def test_ingest_bundle_creates_ready_episode(uow, tmp_path) -> None:  # ty
     source = make_bundle(datasets / "incoming" / "bundle", spec=True)
     show = await ShowService(uow).create("Ingest Show")
 
-    episode = await _service(uow, tmp_path).create(
-        show.id, "Episode 12", source_path=source
-    )
+    service = _service(uow, tmp_path)
+    episode = await service.create(show.id, "Episode 12", source_path=source)
+    fake_store = service.fake_store  # type: ignore[attr-defined]
 
     assert episode.status == "ready"
     assert episode.duration_s == pytest.approx(1.0, abs=0.3)
@@ -48,8 +52,8 @@ async def test_ingest_bundle_creates_ready_episode(uow, tmp_path) -> None:  # ty
     ]
     for item in episode.sources:
         assert not Path(item.path).is_absolute()
-        assert item.path.startswith("shows/ingest-show/episode-12/")
-        assert (datasets / item.path).is_file()
+        assert item.path.startswith("shows/ingest-show/episode-12-")
+        assert f"datasets/{item.path}" in fake_store.objects
         assert len(item.sha256) == 64
 
     program = next(
@@ -57,7 +61,7 @@ async def test_ingest_bundle_creates_ready_episode(uow, tmp_path) -> None:  # ty
     )
     assert program.sha256 == episode.source_hash
 
-    manifest = datasets / "shows" / "ingest-show" / "episode-12" / "episode.toml"
+    manifest = datasets / episode.workspace / "episode.toml"
     assert manifest.is_file()
     text = manifest.read_text(encoding="utf-8")
     assert 'kind = "multicam"' in text
@@ -92,10 +96,10 @@ async def test_failure_marks_failed_and_can_be_reingested(
     show = await ShowService(uow).create("Failure Show")
     service = _service(uow, tmp_path)
 
-    def boom(*_args: object, **_kwargs: object) -> None:
+    async def boom(*_args: object, **_kwargs: object) -> None:
         raise OSError("disk full")
 
-    monkeypatch.setattr(ingest_module, "_materialize", boom)
+    monkeypatch.setattr(service.fake_store, "put_stream", boom)  # type: ignore[attr-defined]
     with pytest.raises(InvalidMediaError):
         await service.create(show.id, "Episode 12", source_path=source)
 
@@ -175,14 +179,14 @@ async def test_upload_stages_and_moves_files(uow, tmp_path) -> None:  # type: ig
         if path.is_file()
     ]
 
-    episode = await _service(uow, tmp_path).create_from_upload(
-        show.id, "Uploaded", items
-    )
+    service = _service(uow, tmp_path)
+    episode = await service.create_from_upload(show.id, "Uploaded", items)
+    fake_store = service.fake_store  # type: ignore[attr-defined]
 
     assert episode.status == "ready"
     assert len(episode.sources) == 4
     for item in episode.sources:
-        assert (datasets / item.path).is_file()
+        assert f"datasets/{item.path}" in fake_store.objects
     assert list((tmp_path / "uploads").iterdir()) == []
 
 
@@ -204,12 +208,14 @@ async def test_single_file_creates_angle_and_mixed(uow, tmp_path) -> None:  # ty
     clip = make_video(datasets / "incoming" / "clip.mp4", audio=True)
     show = await ShowService(uow).create("Single File Show")
 
-    episode = await _service(uow, tmp_path).create(show.id, "", source_path=clip)
+    service = _service(uow, tmp_path)
+    episode = await service.create(show.id, "", source_path=clip)
+    fake_store = service.fake_store  # type: ignore[attr-defined]
 
     assert episode.title == "clip"
     assert sorted(item.kind for item in episode.sources) == ["angle", "mixed"]
     assert len({item.path for item in episode.sources}) == 1
-    assert (datasets / episode.sources[0].path).is_file()
+    assert f"datasets/{episode.sources[0].path}" in fake_store.objects
 
 
 async def test_reingest_in_place_uses_stored_manifest(uow, tmp_path) -> None:  # type: ignore[no-untyped-def]

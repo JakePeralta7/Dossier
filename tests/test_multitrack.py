@@ -19,6 +19,7 @@ from app.media.probe import ProbeResult, VideoInfo, probe
 from app.repositories.episode import EpisodeRepository
 from app.services.ingest import IngestService
 from app.services.shows import ShowService
+from tests.fakes import FakeObjectStore
 from tests.media_fixtures import (
     make_mixed_multitrack_video,
     make_multitrack_video,
@@ -27,11 +28,14 @@ from tests.media_fixtures import (
 
 
 def _service(uow, tmp_path: Path) -> IngestService:  # type: ignore[no-untyped-def]
-    return IngestService(
+    service = IngestService(
         uow,
         datasets_dir=tmp_path / "datasets",
         upload_dir=tmp_path / "uploads",
+        store=FakeObjectStore(),
     )
+    service.fake_store = service._store  # type: ignore[attr-defined]
+    return service
 
 
 def _video_result(
@@ -223,26 +227,36 @@ async def test_reference_ingest_keeps_media_outside_dataset(
         f'[{{"name":"podcasts","kind":"smb","path":"{media.as_posix()}"}}]',
     )
 
-    episode = await _service(uow, tmp_path).create_reference(
+    service = _service(uow, tmp_path)
+    episode = await service.create_reference(
         show.id,
         "S7E10",
         root_name="podcasts",
         source_path="E10",
     )
+    fake_store = service.fake_store  # type: ignore[attr-defined]
 
     assert episode.status == "ready"
-    assert episode.storage == "reference"
+    # Masters are imported into the bucket at creation and register managed.
+    assert episode.storage == "managed"
     assert episode.workspace
     assert (datasets / episode.workspace).is_dir()
     angles = [item for item in episode.sources if item.kind == KIND_ANGLE]
     mics = [item for item in episode.sources if item.kind == KIND_MIC]
     assert len(angles) == 2
     assert [item.stream_index for item in mics] == [2]
-    assert all(item.root == "podcasts" for item in episode.sources)
+    assert all(item.root == "" for item in episode.sources)
+    assert all(f"datasets/{item.path}" in fake_store.objects for item in episode.sources)
     assert all(not (datasets / item.path).exists() for item in episode.sources)
     assert await uow.repo(EpisodeRepository).count_for_show(show.id) == 1
 
-    refreshed = await _service(uow, tmp_path).ingest(episode.id)
+    refresh_service = _service(uow, tmp_path)
+    refresh_service.fake_store = fake_store  # type: ignore[attr-defined]
+    refresh_service._store = fake_store  # noqa: SLF001
+    from app.services.episodes import EpisodeService
+
+    await EpisodeService(uow).update(episode.id, status="failed")
+    refreshed = await refresh_service.ingest(episode.id)
     assert refreshed.status == "ready"
     assert refreshed.workspace == episode.workspace
     workspaces = [path for path in (datasets / "shows").glob("*/*") if path.is_dir()]
