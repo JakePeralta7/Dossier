@@ -378,6 +378,18 @@ async def test_unconditional_put_sends_no_if_none_match(
     assert stub.put_if_none_match == [("a.bin", None)]
 
 
+async def test_unconditional_multipart_complete_sends_no_if_none_match(
+    store: S3ObjectStore, stub: StubS3Client
+) -> None:
+    body = b"0123456789abcdef" * 100  # 1600 bytes: above the 1024 threshold
+
+    await store.put_stream("big.bin", io.BytesIO(body))
+
+    assert stub.calls.count("create_multipart_upload") == 1
+    assert stub.complete_if_none_match == [("big.bin", None)]
+    assert stub.put_if_none_match == []  # multipart path never single-PUTs
+
+
 async def test_conditional_put_large_uses_multipart_complete_with_if_none_match(
     store: S3ObjectStore, stub: StubS3Client
 ) -> None:
@@ -407,6 +419,25 @@ async def test_conditional_multipart_412_aborts_and_preserves_winner(
     assert stub.objects == {"big.bin": b"winner"}
     assert stub.complete_if_none_match == [("big.bin", "*")]
     # The rejected Complete leaves the upload to the shielded abort.
+    assert stub.abort_calls == [("big.bin", "upload-1")]
+    assert stub.uploads == {}
+
+
+async def test_conditional_unknown_size_multipart_412_aborts_and_preserves(
+    store: S3ObjectStore, stub: StubS3Client
+) -> None:
+    """Unknown-size stream spooled past the threshold: 412 on Complete."""
+
+    stub.objects["big.bin"] = b"winner"
+    body = b"x" * 1500  # above the 1024 threshold once spooled
+
+    with pytest.raises(StorageAlreadyExistsError) as caught:
+        await store.put_conditional("big.bin", NonSeekableReader(body))  # type: ignore[arg-type]
+
+    assert _SECRET not in str(caught.value)
+    assert caught.value.__cause__ is None
+    assert stub.objects == {"big.bin": b"winner"}
+    assert stub.complete_if_none_match == [("big.bin", "*")]
     assert stub.abort_calls == [("big.bin", "upload-1")]
     assert stub.uploads == {}
 
@@ -488,6 +519,25 @@ async def test_conditional_multipart_complete_409_is_plain_storage_error_and_abo
     assert stub.calls.count("complete_multipart_upload") == 1
     assert stub.abort_calls == [("big.bin", "upload-1")]
     assert stub.uploads == {}
+
+
+async def test_conditional_put_codeless_409_is_plain_fail_closed_storage_error(
+    store: S3ObjectStore, stub: StubS3Client
+) -> None:
+    """Status-only 409 (no error Code) takes the status fallback branch."""
+
+    stub.errors["put_object"] = StubClientError(
+        "", 409, f"conflict for key signed with {_SECRET}"
+    )
+
+    with pytest.raises(StorageError) as caught:
+        await store.put_conditional("a.bin", io.BytesIO(b"data"))
+
+    assert type(caught.value) is StorageError
+    assert not isinstance(caught.value, StorageAlreadyExistsError)
+    assert _SECRET not in str(caught.value)
+    assert caught.value.__cause__ is None
+    assert stub.objects == {}
 
 
 async def test_provider_rejection_maps_to_domain_error_without_secrets(
@@ -1061,3 +1111,48 @@ async def test_real_s3_object_store_round_trip() -> None:
     finally:
         await store.delete(key)
         await store.delete(conditional_key)
+
+
+@pytest.mark.skipif(
+    not _real_s3_ready(),
+    reason="set DOSSIER_S3_* endpoint/bucket/file credentials for the gated test",
+)
+async def test_real_s3_conditional_multipart_conflict_preserves_original() -> None:
+    """Adapter-level conditional MULTIPART against the real endpoint.
+
+    A body above a 5 MiB threshold/part size goes through
+    ``put_conditional`` as multipart (Complete carries ``If-None-Match``);
+    the second conditional PUT is already-exists and the winner's bytes
+    survive intact. The 5 MiB part size keeps non-final parts at the
+    provider minimum without a 64 MiB default-threshold body.
+    """
+    import uuid
+
+    from tools.spike_s3 import create_client, load_config
+
+    config = load_config()
+    part = 5 * 1024 * 1024
+    store = S3ObjectStore(
+        create_client(config), config.bucket,
+        multipart_threshold=part, part_size=part,
+    )
+    key = f"object-store-test-{uuid.uuid4().hex}/conditional-multipart.bin"
+    winner = b"w" * part + b"tail-winner"
+    loser = b"l" * part + b"tail-loser"
+    try:
+        created = await store.put_conditional(
+            key, io.BytesIO(winner), size_hint=len(winner)
+        )
+        assert created.sha256 == hashlib.sha256(winner).hexdigest()
+        assert created.size_bytes == len(winner)
+        with pytest.raises(StorageAlreadyExistsError):
+            await store.put_conditional(
+                key, io.BytesIO(loser), size_hint=len(loser)
+            )
+        streamed = await store.get_stream(key)
+        try:
+            assert streamed.stream.read() == winner
+        finally:
+            streamed.stream.close()
+    finally:
+        await store.delete(key)
