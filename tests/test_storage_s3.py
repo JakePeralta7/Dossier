@@ -8,7 +8,10 @@ import asyncio
 import hashlib
 import importlib.util
 import io
+import json
+import sys
 import threading
+import types
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -726,34 +729,226 @@ def _clear_s3_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "DOSSIER_S3_ENDPOINT_URL",
         "DOSSIER_S3_BUCKET",
         "DOSSIER_S3_REGION",
+        "DOSSIER_S3_ADDRESSING_STYLE",
         "DOSSIER_S3_ACCESS_KEY_FILE",
         "DOSSIER_S3_SECRET_KEY_FILE",
         "DOSSIER_STORAGE_BACKEND_RESOURCES",
+        "DOSSIER_CONFIG_DIR",
     ):
         monkeypatch.delenv(variable, raising=False)
 
 
-def test_s3_settings_require_endpoint_bucket_and_readable_key_files(
+def _write_persisted_s3(tmp_path: Path, *, bucket: str = "persisted-bucket") -> tuple[Path, Path]:
+    access = tmp_path / "s3_access_key"
+    secret = tmp_path / "s3_secret_key"
+    access.write_text("AKID-SENTINEL\n", encoding="utf-8")
+    secret.write_text(f"{_SECRET}\n", encoding="utf-8")
+    (tmp_path / "settings.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "s3_endpoint_url": "https://persisted.example.test:9000",
+                "s3_bucket": bucket,
+                "s3_access_key_file": str(access),
+                "s3_secret_key_file": str(secret),
+            }
+        ),
+        encoding="utf-8",
+    )
+    return access, secret
+
+
+class _FakeBotocoreConfig:
+    def __init__(self, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+
+
+def _install_fake_boto3(
+    monkeypatch: pytest.MonkeyPatch, captured: dict[str, Any]
+) -> None:
+    boto3 = types.ModuleType("boto3")
+
+    def client(service: str, **kwargs: Any) -> StubS3Client:
+        captured["service"] = service
+        captured.update(kwargs)
+        return StubS3Client()
+
+    boto3.client = client  # type: ignore[attr-defined]
+    botocore = types.ModuleType("botocore")
+    config_module = types.ModuleType("botocore.config")
+    config_module.Config = _FakeBotocoreConfig  # type: ignore[attr-defined]
+    botocore.config = config_module  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "boto3", boto3)
+    monkeypatch.setitem(sys.modules, "botocore", botocore)
+    monkeypatch.setitem(sys.modules, "botocore.config", config_module)
+
+
+def test_s3_settings_defer_incomplete_configuration_to_setup_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Backend=s3 with nothing configured imports cleanly (setup mode)."""
+    _clear_s3_env(monkeypatch)
+
+    parsed = Settings(
+        _env_file=None,
+        config_dir=tmp_path,
+        storage_backend_resources="s3",
+    )
+
+    assert parsed.s3_endpoint_url == ""
+    assert parsed.s3_bucket == ""
+    assert parsed.s3_configured is False
+    assert parsed.setup_complete is False
+
+
+def test_s3_factory_stays_fail_closed_for_partial_configuration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _clear_s3_env(monkeypatch)
-    access = tmp_path / "access.txt"
-    secret = tmp_path / "secret.txt"
-    access.write_text("AKID-SENTINEL\n", encoding="utf-8")
-    secret.write_text(f"{_SECRET}\n", encoding="utf-8")
+    from app.storage import object_store_for_datasets
 
-    with pytest.raises(ValidationError) as caught:
-        Settings(
-            _env_file=None,
-            storage_backend_resources="s3",
-            s3_access_key_file=access,
-            s3_secret_key_file=secret,
+    parsed = Settings(
+        _env_file=None,
+        config_dir=tmp_path,
+        storage_backend_datasets="s3",
+    )
+    with pytest.raises(StorageError) as caught:
+        object_store_for_datasets(parsed)
+    assert "DOSSIER_S3_ENDPOINT_URL" in str(caught.value)
+
+    endpoint_only = Settings(
+        _env_file=None,
+        config_dir=tmp_path,
+        storage_backend_datasets="s3",
+        s3_endpoint_url="https://s3.example.test:9000",
+        s3_bucket="bucket",
+    )
+    with pytest.raises(StorageError) as caught_keys:
+        object_store_for_datasets(endpoint_only)
+    assert "DOSSIER_S3_ACCESS_KEY_FILE" in str(caught_keys.value)
+
+
+def test_s3_factory_sees_persisted_values_written_after_construction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The live re-read seam: a wizard write needs no process restart."""
+    _clear_s3_env(monkeypatch)
+    from app.storage import object_store_for_datasets
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    parsed = Settings(
+        _env_file=None,
+        config_dir=config_dir,
+        storage_backend_datasets="s3",
+    )
+    assert parsed.s3_configured is False
+
+    access, _secret = _write_persisted_s3(config_dir)
+    assert access.is_file()
+    captured: dict[str, Any] = {}
+    _install_fake_boto3(monkeypatch, captured)
+
+    store = object_store_for_datasets(parsed)
+
+    assert store.bucket == "persisted-bucket"
+    assert captured["endpoint_url"] == "https://persisted.example.test:9000"
+    assert captured["config"].kwargs["s3"] == {"addressing_style": "path"}
+
+
+def test_s3_factory_env_still_wins_over_the_persisted_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_s3_env(monkeypatch)
+    from app.storage import object_store_for_datasets
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    _write_persisted_s3(config_dir)
+    parsed = Settings(
+        _env_file=None,
+        config_dir=config_dir,
+        storage_backend_datasets="s3",
+    )
+    monkeypatch.setenv("DOSSIER_S3_BUCKET", "env-live-bucket")
+    captured: dict[str, Any] = {}
+    _install_fake_boto3(monkeypatch, captured)
+
+    store = object_store_for_datasets(parsed)
+
+    assert store.bucket == "env-live-bucket"
+
+
+def test_s3_factory_init_kwargs_win_over_the_persisted_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_s3_env(monkeypatch)
+    from app.storage import object_store_for_datasets
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    _write_persisted_s3(config_dir)
+    parsed = Settings(
+        _env_file=None,
+        config_dir=config_dir,
+        storage_backend_datasets="s3",
+        s3_bucket="init-bucket",
+        s3_endpoint_url="https://init.example.test:9000",
+    )
+    captured: dict[str, Any] = {}
+    _install_fake_boto3(monkeypatch, captured)
+
+    store = object_store_for_datasets(parsed)
+
+    assert store.bucket == "init-bucket"
+    assert captured["endpoint_url"] == "https://init.example.test:9000"
+
+
+@pytest.mark.parametrize(
+    ("addressing_style", "expected_s3"),
+    [
+        ("path", {"addressing_style": "path"}),
+        ("virtual", {"addressing_style": "virtual"}),
+        ("auto", None),
+    ],
+)
+def test_from_config_wires_addressing_style_into_boto3_config(
+    monkeypatch: pytest.MonkeyPatch,
+    addressing_style: str,
+    expected_s3: dict[str, str] | None,
+) -> None:
+    captured: dict[str, Any] = {}
+    _install_fake_boto3(monkeypatch, captured)
+
+    S3ObjectStore.from_config(
+        endpoint_url="https://s3.example.test:9000",
+        bucket="bucket",
+        access_key="akid",
+        secret_key="secret",
+        addressing_style=addressing_style,
+    )
+
+    if expected_s3 is None:
+        assert "s3" not in captured["config"].kwargs  # auto: botocore decides
+    else:
+        assert captured["config"].kwargs["s3"] == expected_s3
+
+
+def test_from_config_rejects_unknown_addressing_style(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+    _install_fake_boto3(monkeypatch, captured)
+
+    with pytest.raises(StorageError):
+        S3ObjectStore.from_config(
+            endpoint_url="https://s3.example.test:9000",
+            bucket="bucket",
+            access_key="akid",
+            secret_key="secret",
+            addressing_style="bogus",
         )
-    message = str(caught.value)
-    assert "DOSSIER_S3_ENDPOINT_URL" in message
-    assert "DOSSIER_S3_BUCKET" in message
-    assert _SECRET not in message
-    assert "AKID-SENTINEL" not in message
+    assert "client" not in captured
 
 
 def test_s3_settings_reject_missing_or_empty_key_files_without_leaking(
@@ -798,6 +993,8 @@ def test_s3_settings_accept_complete_file_configuration(
 
     assert parsed.s3_endpoint_url == "https://s3.example.test:9000"
     assert parsed.s3_region == "eu-test-1"
+    assert parsed.s3_addressing_style == "path"
+    assert parsed.s3_configured is True
     assert _SECRET not in repr(parsed)
     assert "AKID-SENTINEL" not in repr(parsed)
 

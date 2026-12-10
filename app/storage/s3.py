@@ -72,15 +72,27 @@ _UNSUPPORTED_CODES = frozenset({"NotImplemented", "501"})
 _CONTENT_RANGE_RE = re.compile(r"^bytes (\d+)-(\d+)/(\d+|\*)$")
 
 
+_ADDRESSING_STYLES = frozenset({"path", "virtual", "auto"})
+
+
 def _build_client(
     *,
     endpoint_url: str,
     region: str,
     access_key: str,
     secret_key: str,
+    addressing_style: str = "path",
 ) -> Any:
-    """A boto3 S3 client shaped like the Phase 0 spike's (hypotheses, not facts)."""
+    """A boto3 S3 client shaped like the Phase 0 spike's (hypotheses, not facts).
 
+    ``addressing_style`` follows the spike tool: ``path``/``virtual`` pin the
+    botocore ``s3.addressing_style`` knob, ``auto`` omits it and lets
+    botocore decide. An unknown style fails closed before any client exists.
+    """
+
+    style = str(addressing_style).strip().lower() or "path"
+    if style not in _ADDRESSING_STYLES:
+        raise StorageError("object store is not configured")
     try:
         import boto3
         from botocore.config import Config
@@ -93,8 +105,9 @@ def _build_client(
         "retries": {"max_attempts": 4, "mode": "standard"},
         "request_checksum_calculation": "when_required",
         "response_checksum_validation": "when_required",
-        "s3": {"addressing_style": "path"},
     }
+    if style in {"path", "virtual"}:
+        kwargs["s3"] = {"addressing_style": style}
     try:
         client_config = Config(**kwargs)
     except TypeError:  # older botocore without checksum knobs
@@ -145,6 +158,7 @@ class S3ObjectStore:
         region: str = "us-east-1",
         access_key: str,
         secret_key: str,
+        addressing_style: str = "path",
         multipart_threshold: int = DEFAULT_MULTIPART_THRESHOLD,
         part_size: int = DEFAULT_PART_SIZE,
     ) -> S3ObjectStore:
@@ -153,6 +167,7 @@ class S3ObjectStore:
             region=region,
             access_key=access_key,
             secret_key=secret_key,
+            addressing_style=addressing_style,
         )
         return cls(
             client,

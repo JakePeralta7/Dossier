@@ -19,6 +19,13 @@ Configuration comes from the environment:
   versioning *Enabled* for the delete-marker / conditional-vs-marker probe;
   unset leaves that probe UNVERIFIED
 
+When run against the real process environment (no explicit env mapping),
+values missing from the environment fall back to the persisted
+``<DOSSIER_CONFIG_DIR>/settings.json`` operator file (schema version 1) -
+the same env > persisted > defaults precedence as the app, so the spike
+keeps working pre-setup via env override and post-setup via the wizard's
+file. Explicit env mappings (tests, harnesses) are used verbatim.
+
 Secret *values* are never printed; the report records only presence/source.
 
 Exit codes: 0 = no FAIL probes, 1 = at least one FAIL, 2 = cannot run
@@ -155,9 +162,55 @@ def _credential_state(env: dict[str, str]) -> tuple[str, str | None, str | None,
     return ("env" if access and secret else "none"), access or None, secret or None, missing
 
 
+_PERSISTED_FIELD_TO_ENV = {
+    "s3_endpoint_url": _ENDPOINT_VAR,
+    "s3_bucket": _BUCKET_VAR,
+    "s3_region": _REGION_VAR,
+    "s3_addressing_style": _ADDRESSING_VAR,
+    "s3_access_key_file": _ACCESS_FILE_VAR,
+    "s3_secret_key_file": _SECRET_FILE_VAR,
+}
+
+
+def _with_persisted_overlay(environ: dict[str, str]) -> tuple[dict[str, str], list[str]]:
+    """Fill absent env keys from ``settings.json`` (env keeps precedence).
+
+    Returns the merged mapping plus any problems (an unreadable/malformed
+    persisted file is reported by name, never by content, and supplies no
+    values). Only the real process environment is overlaid - explicit env
+    mappings passed by callers are used verbatim.
+    """
+
+    merged = dict(environ)
+    config_dir = merged.get("DOSSIER_CONFIG_DIR", "").strip() or "/config"
+    path = Path(config_dir) / "settings.json"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return merged, []
+    except (OSError, UnicodeDecodeError):
+        return merged, [f"persisted settings file {path} cannot be read"]
+    try:
+        raw = json.loads(text)
+    except json.JSONDecodeError:
+        return merged, [f"persisted settings file {path} is not valid JSON"]
+    if not isinstance(raw, dict) or raw.get("schema_version") != 1:
+        return merged, [f"persisted settings file {path} has an unsupported schema_version"]
+    for field_name, variable in _PERSISTED_FIELD_TO_ENV.items():
+        if variable not in merged and field_name in raw and raw[field_name] is not None:
+            merged[variable] = str(raw[field_name])
+    return merged, []
+
+
+def _effective_env(env: dict[str, str] | None) -> tuple[dict[str, str], list[str]]:
+    if env is not None:
+        return dict(env), []
+    return _with_persisted_overlay(dict(os.environ))
+
+
 def spike_env_missing(env: dict[str, str] | None = None) -> list[str]:
-    environ = dict(os.environ if env is None else env)
-    missing: list[str] = []
+    environ, problems = _effective_env(env)
+    missing: list[str] = list(problems)
     if not environ.get(_ENDPOINT_VAR, "").strip():
         missing.append(_ENDPOINT_VAR)
     if not environ.get(_BUCKET_VAR, "").strip():
@@ -171,8 +224,8 @@ def spike_env_missing(env: dict[str, str] | None = None) -> list[str]:
 
 
 def load_config(env: dict[str, str] | None = None) -> SpikeConfig:
-    environ = dict(os.environ if env is None else env)
-    missing = spike_env_missing(environ)
+    environ, _ = _effective_env(env)
+    missing = spike_env_missing(env)
     if missing:
         raise SpikeConfigError(missing)
     source, access, secret, _ = _credential_state(environ)
@@ -189,7 +242,7 @@ def load_config(env: dict[str, str] | None = None) -> SpikeConfig:
 
 
 def describe_env(env: dict[str, str] | None = None) -> dict[str, Any]:
-    environ = dict(os.environ if env is None else env)
+    environ, problems = _effective_env(env)
     source, access, secret, _ = _credential_state(environ)
     endpoint = environ.get(_ENDPOINT_VAR, "").strip()
     return {
@@ -201,7 +254,7 @@ def describe_env(env: dict[str, str] | None = None) -> dict[str, Any]:
         "credential_source": source,
         "access_key_present": bool(access),
         "secret_key_present": bool(secret),
-        "missing": spike_env_missing(environ),
+        "missing": [*problems, *spike_env_missing(environ)],
     }
 
 

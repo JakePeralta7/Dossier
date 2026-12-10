@@ -25,7 +25,6 @@ from uuid import UUID, uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from app.api.deps import (
@@ -472,15 +471,21 @@ def test_exports_backend_setting_validation(tmp_path: Path) -> None:
     access.write_text("ak", encoding="utf-8")
     secret.write_text("sk", encoding="utf-8")
 
-    with pytest.raises(ValidationError, match="DOSSIER_STORAGE_BACKEND_EXPORTS"):
-        Settings(
-            _env_file=None,
-            storage_backend_exports="s3",
-            s3_access_key_file=access,
-            s3_secret_key_file=secret,
-        )
+    # Setup mode (Task 4): backend=s3 with no endpoint/bucket imports cleanly
+    # and reports unconfigured; factories fail closed at use time instead.
+    incomplete = Settings(
+        _env_file=None,
+        config_dir=tmp_path,
+        storage_backend_exports="s3",
+        s3_access_key_file=access,
+        s3_secret_key_file=secret,
+    )
+    assert incomplete.s3_bucket == ""
+    assert incomplete.s3_configured is False
+
     parsed = Settings(
         _env_file=None,
+        config_dir=tmp_path,
         storage_backend_exports="s3",
         s3_endpoint_url="https://s3.example.test:9000",
         s3_bucket="bucket",
@@ -488,6 +493,7 @@ def test_exports_backend_setting_validation(tmp_path: Path) -> None:
         s3_secret_key_file=secret,
     )
     assert parsed.storage_backend_exports == "s3"
+    assert parsed.s3_configured is True
     assert Settings(_env_file=None).storage_backend_exports == "local"
 
 

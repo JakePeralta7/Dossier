@@ -1,11 +1,25 @@
-"""Provider-agnostic object storage behind one async protocol."""
+"""Provider-agnostic object storage behind one async protocol.
+
+Live re-read seam (Task 4 boundary): the ``s3`` branch of
+:func:`create_object_store` resolves its endpoint/bucket/region/addressing
+style and key-file paths through :func:`resolve_s3_config` on *every*
+construction, so a wizard write to ``<config_dir>/settings.json`` is picked
+up without a process restart. Precedence per field is init kwargs (on the
+``Settings`` instance) > live environment > live persisted file > the
+instance's as-constructed value. Already-imported singletons for bootstrap
+fields (database, queue, dirs) are unaffected by design, and no other
+``settings.*`` call site is re-resolved - only these factories and the
+worker model-materialization seam consult the live resolver.
+"""
 
 from __future__ import annotations
 
+import os
 from contextlib import suppress
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, BinaryIO, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, cast
 
 import anyio
 
@@ -42,20 +56,114 @@ def read_credential_file(path: Path | None, variable: str) -> str:
     return value
 
 
+_S3_ENV_VARS = {
+    "s3_endpoint_url": "DOSSIER_S3_ENDPOINT_URL",
+    "s3_bucket": "DOSSIER_S3_BUCKET",
+    "s3_region": "DOSSIER_S3_REGION",
+    "s3_addressing_style": "DOSSIER_S3_ADDRESSING_STYLE",
+    "s3_access_key_file": "DOSSIER_S3_ACCESS_KEY_FILE",
+    "s3_secret_key_file": "DOSSIER_S3_SECRET_KEY_FILE",
+}
+
+
+@dataclass(frozen=True)
+class ResolvedS3Config:
+    """Effective S3 settings for one factory call (see :func:`resolve_s3_config`)."""
+
+    endpoint_url: str = ""
+    bucket: str = ""
+    region: str = "us-east-1"
+    addressing_style: str = "path"
+    access_key_file: Path | None = None
+    secret_key_file: Path | None = None
+
+    @property
+    def configured(self) -> bool:
+        """Endpoint + bucket present and both key files named (contents unchecked)."""
+
+        return bool(
+            self.endpoint_url.strip()
+            and self.bucket.strip()
+            and self.access_key_file is not None
+            and self.secret_key_file is not None
+        )
+
+
+def _path_or_none(value: Any) -> Path | None:
+    if value is None:
+        return None
+    text = str(value)
+    return Path(text) if text else None
+
+
+def resolve_s3_config(config: Settings) -> ResolvedS3Config:
+    """Resolve the effective S3 config for ``config`` at use time (live seam).
+
+    Per field: explicit init kwargs on the instance win, then the live
+    process environment, then the live persisted file (mtime-checked via
+    ``app.config.live_persisted_settings``), then the instance's
+    as-constructed value. A malformed persisted file raises its fail-closed
+    ``ValueError`` naming the file instead of silently resolving stale data.
+    """
+
+    from app.config import live_persisted_settings
+
+    explicit: frozenset[str] = getattr(config, "_explicit_init_fields", frozenset())
+    config_dir_value = getattr(config, "config_dir", None) or os.environ.get(
+        "DOSSIER_CONFIG_DIR"
+    )
+    parsed = live_persisted_settings(config_dir_value) if config_dir_value else None
+    persisted: dict[str, Any] = parsed.values if parsed is not None else {}
+
+    def pick(field: str, default: Any) -> Any:
+        if field in explicit:
+            return getattr(config, field, default)
+        env_var = _S3_ENV_VARS[field]
+        if env_var in os.environ:
+            return os.environ[env_var]
+        if field in persisted:
+            return persisted[field]
+        return getattr(config, field, default)
+
+    return ResolvedS3Config(
+        endpoint_url=str(pick("s3_endpoint_url", "") or "").strip(),
+        bucket=str(pick("s3_bucket", "") or "").strip(),
+        region=str(pick("s3_region", "us-east-1") or "").strip() or "us-east-1",
+        addressing_style=(
+            str(pick("s3_addressing_style", "path") or "").strip().lower() or "path"
+        ),
+        access_key_file=_path_or_none(pick("s3_access_key_file", None)),
+        secret_key_file=_path_or_none(pick("s3_secret_key_file", None)),
+    )
+
+
 def create_s3_object_store(
     *,
     endpoint_url: str,
     bucket: str,
     region: str = "us-east-1",
+    addressing_style: str = "path",
     access_key_file: Path | None,
     secret_key_file: Path | None,
 ) -> S3ObjectStore:
-    """Build the S3 adapter, reading the single shared key from its files."""
+    """Build the S3 adapter, reading the single shared key from its files.
 
+    Fail-closed at use time: an absent endpoint or bucket raises a
+    ``StorageError`` naming the setting (setup-mode imports stay clean;
+    the factory is the authority once a caller actually wants the bucket).
+    """
+
+    endpoint = endpoint_url.strip()
+    if not endpoint:
+        raise StorageError("DOSSIER_S3_ENDPOINT_URL is not configured")
+    bucket = bucket.strip()
+    if not bucket:
+        raise StorageError("DOSSIER_S3_BUCKET is not configured")
     return S3ObjectStore.from_config(
-        endpoint_url=endpoint_url.strip(),
-        bucket=bucket.strip(),
+        endpoint_url=endpoint,
+        bucket=bucket,
         region=region.strip() or "us-east-1",
+        addressing_style=addressing_style,
         access_key=read_credential_file(access_key_file, "DOSSIER_S3_ACCESS_KEY_FILE"),
         secret_key=read_credential_file(secret_key_file, "DOSSIER_S3_SECRET_KEY_FILE"),
     )
@@ -69,12 +177,14 @@ def create_object_store(
     if backend == "local":
         return LocalObjectStore(local_root)
     if backend == "s3":
+        resolved = resolve_s3_config(config)
         return create_s3_object_store(
-            endpoint_url=config.s3_endpoint_url,
-            bucket=config.s3_bucket,
-            region=config.s3_region,
-            access_key_file=config.s3_access_key_file,
-            secret_key_file=config.s3_secret_key_file,
+            endpoint_url=resolved.endpoint_url,
+            bucket=resolved.bucket,
+            region=resolved.region,
+            addressing_style=resolved.addressing_style,
+            access_key_file=resolved.access_key_file,
+            secret_key_file=resolved.secret_key_file,
         )
     raise StorageError("unknown object storage backend")
 
@@ -228,6 +338,7 @@ __all__ = [
     "ObjectHead",
     "ObjectStore",
     "PutResult",
+    "ResolvedS3Config",
     "S3ObjectStore",
     "StorageCapabilities",
     "StreamedObject",
@@ -244,6 +355,7 @@ __all__ = [
     "object_store_for_runs",
     "put_stream_file",
     "read_credential_file",
+    "resolve_s3_config",
     "resources_store_or_none",
     "runs_store_or_none",
     "validate_object_key",

@@ -368,6 +368,55 @@ def test_config_from_files_strips_newlines_and_never_reprs_secrets(tmp_path: Pat
     assert "SECRET-FROM-FILE" not in json.dumps(public)
 
 
+def test_load_config_falls_back_to_the_persisted_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for variable in (
+        "DOSSIER_S3_ENDPOINT_URL",
+        "DOSSIER_S3_BUCKET",
+        "DOSSIER_S3_REGION",
+        "DOSSIER_S3_ADDRESSING_STYLE",
+        "DOSSIER_S3_ACCESS_KEY_FILE",
+        "DOSSIER_S3_SECRET_KEY_FILE",
+        "DOSSIER_S3_ACCESS_KEY_ID",
+        "DOSSIER_S3_SECRET_ACCESS_KEY",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+    ):
+        monkeypatch.delenv(variable, raising=False)
+    access_file = tmp_path / "access.txt"
+    secret_file = tmp_path / "secret.txt"
+    access_file.write_text("AKID-FROM-FILE\n", encoding="utf-8")
+    secret_file.write_text("SECRET-FROM-FILE\n", encoding="utf-8")
+    (tmp_path / "settings.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "s3_endpoint_url": "https://file.example.test:9000",
+                "s3_bucket": "file-bucket",
+                "s3_region": "eu-file-1",
+                "s3_addressing_style": "virtual",
+                "s3_access_key_file": str(access_file),
+                "s3_secret_key_file": str(secret_file),
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(tmp_path))
+
+    config = load_config()
+
+    assert config.endpoint_url == "https://file.example.test:9000"
+    assert config.bucket == "file-bucket"
+    assert config.region == "eu-file-1"
+    assert config.addressing_style == "virtual"
+    assert config.access_key == "AKID-FROM-FILE"
+
+    # Env still wins over the persisted file (pre-setup override hatch).
+    monkeypatch.setenv("DOSSIER_S3_BUCKET", "env-bucket")
+    assert load_config().bucket == "env-bucket"
+
+
 def test_versioned_bucket_env_is_parsed_as_name_only() -> None:
     assert load_config(_base_env()).versioned_bucket is None
     env = _base_env()

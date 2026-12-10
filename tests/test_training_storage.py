@@ -10,6 +10,8 @@ import hashlib
 import io
 import json
 import os
+import sys
+import types
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +25,7 @@ from dossier_training.storage import (
     TrainingObjectStore,
     TrainingStorageError,
     materialize_prefix,
+    resolve_s3_settings,
 )
 
 
@@ -487,3 +490,142 @@ def test_finalize_metric_paths_mixed_modes(tmp_path: Path) -> None:
     }
     # Local mode (no replacements) is byte-identical.
     assert train_worker._finalize_metric_paths(metrics, []) == metrics
+
+
+# ------------------------------------------------- persisted settings reader
+
+
+def _clear_s3_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for variable in (
+        "DOSSIER_S3_ENDPOINT_URL",
+        "DOSSIER_S3_BUCKET",
+        "DOSSIER_S3_REGION",
+        "DOSSIER_S3_ADDRESSING_STYLE",
+        "DOSSIER_S3_ACCESS_KEY_FILE",
+        "DOSSIER_S3_SECRET_KEY_FILE",
+        "DOSSIER_CONFIG_DIR",
+    ):
+        monkeypatch.delenv(variable, raising=False)
+
+
+def test_training_reader_uses_defaults_when_no_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_s3_env(monkeypatch)
+    monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(tmp_path))
+
+    resolved = resolve_s3_settings()
+
+    assert resolved["endpoint_url"] == ""
+    assert resolved["bucket"] == ""
+    assert resolved["region"] == "us-east-1"
+    assert resolved["addressing_style"] == "path"
+    assert resolved["access_key_file"] is None
+    assert resolved["secret_key_file"] is None
+
+
+def test_training_reader_env_beats_persisted_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_s3_env(monkeypatch)
+    access = tmp_path / "s3_access_key"
+    secret = tmp_path / "s3_secret_key"
+    access.write_text("AKID\n", encoding="utf-8")
+    secret.write_text("SECRET\n", encoding="utf-8")
+    (tmp_path / "settings.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "setup_completed_at": "2026-12-10T00:00:00Z",
+                "s3_endpoint_url": "https://file.example.test:9000",
+                "s3_bucket": "file-bucket",
+                "s3_region": "eu-file-1",
+                "s3_addressing_style": "virtual",
+                "s3_access_key_file": str(access),
+                "s3_secret_key_file": str(secret),
+                # Bootstrap keys in the file are never training config.
+                "database_url": "postgresql://evil",
+                "media_roots": "[]",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("DOSSIER_S3_BUCKET", "env-bucket")
+
+    resolved = resolve_s3_settings()
+
+    assert resolved["endpoint_url"] == "https://file.example.test:9000"
+    assert resolved["bucket"] == "env-bucket"  # env-first, same as app
+    assert resolved["region"] == "eu-file-1"
+    assert resolved["addressing_style"] == "virtual"
+    assert resolved["access_key_file"] == access
+    assert resolved["secret_key_file"] == secret
+    assert "database_url" not in resolved
+
+
+def test_training_reader_malformed_file_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_s3_env(monkeypatch)
+    monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "settings.json").write_text(
+        '{"schema_version": 2, "s3_bucket": "SECRET-SENTINEL"}', encoding="utf-8"
+    )
+
+    with pytest.raises(TrainingStorageError) as caught:
+        resolve_s3_settings()
+
+    assert "settings.json" in str(caught.value)
+    assert "SECRET-SENTINEL" not in str(caught.value)
+
+
+class _FakeBotocoreConfig:
+    def __init__(self, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+
+
+def test_training_from_env_reads_persisted_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_s3_env(monkeypatch)
+    access = tmp_path / "s3_access_key"
+    secret = tmp_path / "s3_secret_key"
+    access.write_text("AKID\n", encoding="utf-8")
+    secret.write_text("SECRET\n", encoding="utf-8")
+    (tmp_path / "settings.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "s3_endpoint_url": "https://file.example.test:9000",
+                "s3_bucket": "file-bucket",
+                "s3_addressing_style": "virtual",
+                "s3_access_key_file": str(access),
+                "s3_secret_key_file": str(secret),
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(tmp_path))
+
+    captured: dict[str, Any] = {}
+    fake_client = FakeS3Client()
+    boto3 = types.ModuleType("boto3")
+
+    def client(service: str, **kwargs: Any) -> FakeS3Client:
+        captured["service"] = service
+        captured.update(kwargs)
+        return fake_client
+
+    boto3.client = client  # type: ignore[attr-defined]
+    botocore = types.ModuleType("botocore")
+    config_module = types.ModuleType("botocore.config")
+    config_module.Config = _FakeBotocoreConfig  # type: ignore[attr-defined]
+    botocore.config = config_module  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "boto3", boto3)
+    monkeypatch.setitem(sys.modules, "botocore", botocore)
+    monkeypatch.setitem(sys.modules, "botocore.config", config_module)
+
+    store = TrainingObjectStore.from_env()
+
+    assert store._bucket == "file-bucket"  # noqa: SLF001 - no public accessor
+    assert captured["endpoint_url"] == "https://file.example.test:9000"
+    assert captured["config"].kwargs["s3"] == {"addressing_style": "virtual"}

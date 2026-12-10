@@ -279,17 +279,22 @@ def test_datasets_backend_settings_validation(
     access.write_text("AKID\n", encoding="utf-8")
     secret.write_text("secret\n", encoding="utf-8")
 
-    with pytest.raises(Exception, match="DOSSIER_S3_BUCKET") as caught:  # noqa: B017, PT011
-        Settings(
-            _env_file=None,
-            storage_backend_datasets="s3",
-            s3_access_key_file=access,
-            s3_secret_key_file=secret,
-        )
-    assert "DOSSIER_STORAGE_BACKEND_DATASETS=s3" in str(caught.value)
+    # Setup mode (Task 4): backend=s3 with no endpoint/bucket imports cleanly
+    # and reports unconfigured; factories fail closed at use time instead.
+    monkeypatch.delenv("DOSSIER_CONFIG_DIR", raising=False)
+    incomplete = Settings(
+        _env_file=None,
+        config_dir=tmp_path,
+        storage_backend_datasets="s3",
+        s3_access_key_file=access,
+        s3_secret_key_file=secret,
+    )
+    assert incomplete.s3_bucket == ""
+    assert incomplete.s3_configured is False
 
     parsed = Settings(
         _env_file=None,
+        config_dir=tmp_path,
         storage_backend_datasets="s3",
         s3_endpoint_url="https://s3.example.test:9000",
         s3_bucket="bucket",
@@ -297,6 +302,7 @@ def test_datasets_backend_settings_validation(
         s3_secret_key_file=secret,
     )
     assert parsed.storage_backend_datasets == "s3"
+    assert parsed.s3_configured is True
     assert Settings(_env_file=None).storage_backend_datasets == "local"
 
 

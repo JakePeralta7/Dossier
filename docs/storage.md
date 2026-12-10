@@ -253,6 +253,71 @@ Set `DOSSIER_RCLONE_CACHE` to a directory on `D:`. The VFS cache is bounded by
 `RCLONE_CACHE_SIZE` (default `50G`). The sidecar needs `/dev/fuse` and
 `SYS_ADMIN`; that is already in the override.
 
+## Persisted operator settings (`settings.json`)
+
+Operator S3/media-root settings persist in `<config_dir>/settings.json`
+(`DOSSIER_CONFIG_DIR`, default `/config` - the `config` compose volume:
+read-write in `api`, read-only in `worker`/`worker-gpu`/`filmcraft`/`train`)
+instead of a `.env` file, which the app no longer reads at all. Precedence
+everywhere is **env > persisted file > code defaults** (init kwargs beat env
+in tests). The first-run setup wizard (Phase 3b) is the writer; the reader
+contract it implements against is:
+
+```json
+{
+  "schema_version": 1,
+  "setup_completed_at": "2026-12-10T12:00:00Z",
+  "s3_endpoint_url": "https://<endpoint>:9000",
+  "s3_bucket": "<bucket>",
+  "s3_region": "us-east-1",
+  "s3_addressing_style": "path",
+  "s3_access_key_file": "/config/secrets/s3_access_key",
+  "s3_secret_key_file": "/config/secrets/s3_secret_key",
+  "media_roots": "[{\"name\": \"podcasts\", \"kind\": \"smb\", \"path\": \"/media/podcasts\"}]",
+  "media_roots_file": "/media-roots.json"
+}
+```
+
+Only the eight operator keys above may carry into settings - bootstrap
+fields (database/queue/`*_dir` paths, backend switches) in the file are
+ignored, so the file can never redirect the database or code paths.
+`media_roots` accepts the env JSON string form or a JSON array.
+`s3_addressing_style` is `path` (default) | `virtual` | `auto` and is wired
+into the boto3 client (`auto` omits the knob, letting botocore decide).
+
+Failure and setup semantics:
+
+- **Missing file** = pre-setup defaults; the app imports and boots into setup
+  mode. `Settings.setup_complete` is true only when a current-schema file
+  carries a non-empty `setup_completed_at`; `Settings.s3_configured` is
+  endpoint + bucket + both key files named. Absent/incomplete S3 config
+  never raises at import (any `storage_backend_*=s3`, including
+  `tools/export_openapi.py`); the storage factories fail closed at use
+  time instead. An *explicitly set but unreadable/empty* key file is broken
+  config and still raises at settings construction.
+- **Malformed file** (bad JSON, non-object, missing/wrong
+  `schema_version`) fails closed with a `ValueError` naming the file -
+  corrupt is never treated as absent.
+- **Live pickup:** factories re-resolve S3 config through an mtime-checked
+  provider on every construction (`app.storage.resolve_s3_config`), so a
+  wizard write is picked up without restart; env vars still win, explicit
+  init kwargs on a `Settings` instance still win over both. Bootstrap
+  singletons are not re-resolved. The training worker has its own reader of
+  the same file/format (`training/dossier_training/storage.py`), and
+  `tools/spike_s3.py` falls back to it under env vars when run against the
+  real environment.
+- `app.config.write_persisted_settings()` is the shared atomic
+  (tmp-write/fsync/rename) writer restricted to the operator keys.
+
+Migration credential: the `migrate` compose service no longer loads
+`.env.migrate`. It gets the same passwordless `DOSSIER_DATABASE_URL` +
+`DOSSIER_DATABASE_PASSWORD_FILE` shape as the app services; dev reuses the
+one `postgres_password` secret, and `app/config.py` injects the password
+into whichever URL migrations actually use (`DOSSIER_MIGRATION_DATABASE_URL`
+when set, else `DOSSIER_DATABASE_URL`). Production role separation is a
+compose override mounting a dedicated DDL-role secret (see the comment on
+the `migrate` service in `compose.yaml`).
+
 ### S3 capability record (Phase 0 provider spike)
 
 Backend media storage is migrating to an external provider-agnostic S3 bucket

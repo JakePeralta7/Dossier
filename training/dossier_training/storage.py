@@ -15,6 +15,15 @@ Configuration comes from the same environment the app uses:
 select the bucket, and the single shared key arrives through the
 ``DOSSIER_S3_ACCESS_KEY_FILE``/``DOSSIER_S3_SECRET_KEY_FILE`` file secrets
 the train service already mounts.
+
+This module also implements its own minimal reader of the persisted
+operator-settings contract (``<config_dir>/settings.json``, schema version
+1 - the same document ``app/config.py`` reads and the Task 5 wizard writes):
+environment variables win over the persisted file, which wins over code
+defaults, exactly like the app. Training never imports ``app``; the small
+amount of parsing is duplicated deliberately so the import-linter contract
+holds. A missing file means defaults; a malformed file or a wrong schema
+version fails closed naming the file (never its contents).
 """
 
 from __future__ import annotations
@@ -65,9 +74,106 @@ def s3_backends_from_env() -> dict[str, bool]:
     }
 
 
-def _read_secret_file(variable: str) -> str:
-    path = os.environ.get(variable, "").strip()
-    if not path:
+PERSISTED_SETTINGS_SCHEMA_VERSION = 1
+PERSISTED_SETTINGS_FILENAME = "settings.json"
+_DEFAULT_CONFIG_DIR = "/config"
+
+#: The persisted keys this reader consumes (the app's contract minus media
+#: roots, which training never reads). Any other key in the file is ignored.
+_PERSISTED_S3_FIELDS = {
+    "s3_endpoint_url": "DOSSIER_S3_ENDPOINT_URL",
+    "s3_bucket": "DOSSIER_S3_BUCKET",
+    "s3_region": "DOSSIER_S3_REGION",
+    "s3_addressing_style": "DOSSIER_S3_ADDRESSING_STYLE",
+    "s3_access_key_file": "DOSSIER_S3_ACCESS_KEY_FILE",
+    "s3_secret_key_file": "DOSSIER_S3_SECRET_KEY_FILE",
+}
+
+
+def _persisted_config_dir() -> Path:
+    return Path(os.environ.get("DOSSIER_CONFIG_DIR", "").strip() or _DEFAULT_CONFIG_DIR)
+
+
+def read_persisted_s3_values(
+    config_dir: Path | str | None = None,
+) -> dict[str, Any]:
+    """The persisted S3 fields from ``settings.json`` ({} when absent).
+
+    A malformed document, a non-object, or a missing/wrong schema version
+    raises ``TrainingStorageError`` naming the file - never its contents.
+    """
+
+    directory = Path(config_dir) if config_dir is not None else _persisted_config_dir()
+    path = directory / PERSISTED_SETTINGS_FILENAME
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeDecodeError):
+        raise TrainingStorageError(
+            f"persisted settings file {path} cannot be read"
+        ) from None
+    try:
+        raw = json.loads(text)
+    except json.JSONDecodeError:
+        raise TrainingStorageError(
+            f"persisted settings file {path} is not valid JSON"
+        ) from None
+    if not isinstance(raw, dict):
+        raise TrainingStorageError(
+            f"persisted settings file {path} must contain a JSON object"
+        )
+    version = raw.get("schema_version")
+    if (
+        not isinstance(version, int)
+        or isinstance(version, bool)
+        or version != PERSISTED_SETTINGS_SCHEMA_VERSION
+    ):
+        raise TrainingStorageError(
+            f"persisted settings file {path} has an unsupported schema_version"
+        )
+    return {field: raw[field] for field in _PERSISTED_S3_FIELDS if field in raw}
+
+
+def resolve_s3_settings(
+    config_dir: Path | str | None = None,
+) -> dict[str, Any]:
+    """Effective S3 settings: env > persisted file > defaults (app parity).
+
+    Keys: ``endpoint_url``, ``bucket``, ``region``, ``addressing_style``,
+    ``access_key_file``, ``secret_key_file`` (paths as :class:`Path`).
+    """
+
+    persisted = read_persisted_s3_values(config_dir)
+
+    def pick(field: str, default: Any) -> Any:
+        env_var = _PERSISTED_S3_FIELDS[field]
+        if env_var in os.environ:
+            return os.environ[env_var]
+        return persisted.get(field, default)
+
+    def path_or_none(value: Any) -> Path | None:
+        if value is None:
+            return None
+        text = str(value)
+        return Path(text) if text else None
+
+    return {
+        "endpoint_url": str(pick("s3_endpoint_url", "") or "").strip(),
+        "bucket": str(pick("s3_bucket", "") or "").strip(),
+        "region": str(pick("s3_region", "us-east-1") or "").strip() or "us-east-1",
+        "addressing_style": (
+            str(pick("s3_addressing_style", "path") or "").strip().lower() or "path"
+        ),
+        "access_key_file": path_or_none(pick("s3_access_key_file", None)),
+        "secret_key_file": path_or_none(pick("s3_secret_key_file", None)),
+    }
+
+
+def _read_secret_file(variable: str, path: Path | None) -> str:
+    """Read one resolved key file; errors name the setting, never contents."""
+
+    if path is None:
         raise TrainingStorageError(f"{variable} is not configured")
     try:
         value = Path(path).read_text(encoding="utf-8").strip()
@@ -89,13 +195,21 @@ class TrainingObjectStore:
 
     @classmethod
     def from_env(cls) -> TrainingObjectStore:
-        endpoint = os.environ.get("DOSSIER_S3_ENDPOINT_URL", "").strip()
+        resolved = resolve_s3_settings()
+        endpoint = resolved["endpoint_url"]
         if not endpoint:
             raise TrainingStorageError("DOSSIER_S3_ENDPOINT_URL is not configured")
-        bucket = os.environ.get("DOSSIER_S3_BUCKET", "").strip()
-        region = os.environ.get("DOSSIER_S3_REGION", "").strip() or "us-east-1"
-        access_key = _read_secret_file("DOSSIER_S3_ACCESS_KEY_FILE")
-        secret_key = _read_secret_file("DOSSIER_S3_SECRET_KEY_FILE")
+        bucket = resolved["bucket"]
+        region = resolved["region"]
+        addressing_style = resolved["addressing_style"]
+        if addressing_style not in {"path", "virtual", "auto"}:
+            raise TrainingStorageError("object storage is not configured")
+        access_key = _read_secret_file(
+            "DOSSIER_S3_ACCESS_KEY_FILE", resolved["access_key_file"]
+        )
+        secret_key = _read_secret_file(
+            "DOSSIER_S3_SECRET_KEY_FILE", resolved["secret_key_file"]
+        )
         try:
             import boto3
             from botocore.config import Config
@@ -108,8 +222,9 @@ class TrainingObjectStore:
             "retries": {"max_attempts": 4, "mode": "standard"},
             "request_checksum_calculation": "when_required",
             "response_checksum_validation": "when_required",
-            "s3": {"addressing_style": "path"},
         }
+        if addressing_style in {"path", "virtual"}:
+            kwargs["s3"] = {"addressing_style": addressing_style}
         try:
             client_config = Config(**kwargs)
         except TypeError:  # older botocore without checksum knobs
@@ -527,6 +642,8 @@ __all__ = [
     "create_store_from_env",
     "materialize_prefix",
     "materialized_relative",
+    "read_persisted_s3_values",
     "resolve_label_generations",
+    "resolve_s3_settings",
     "s3_backends_from_env",
 ]

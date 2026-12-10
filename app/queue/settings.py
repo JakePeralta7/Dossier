@@ -183,22 +183,32 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     # bucket is authoritative, so fill ``models_dir`` before any job can
     # construct a backend from a settings path. A missing/unreadable bucket
     # copy fails startup here - fail closed, never a half-loaded worker.
-    # Local mode skips this entirely (files on the volume, as today).
+    # Local mode skips this entirely (files on the volume, as today). Setup
+    # mode also skips it: backend=s3 with no bucket configured yet (the
+    # wizard has not run) must not crash-loop the worker - the live resolver
+    # picks the persisted config up on the next factory construction.
     if settings.storage_backend_models == "s3":
         from app.core.exceptions import StorageError
-        from app.storage import models_store_or_none
+        from app.storage import models_store_or_none, resolve_s3_config
         from app.storage.models import ensure_configured_models
 
-        store = models_store_or_none(settings)
-        if store is None:  # pragma: no cover - settings validation forbids it
-            raise RuntimeError("model download cache: object store unavailable")
-        try:
-            materialized = await ensure_configured_models(store, settings)
-        except StorageError as exc:
-            raise RuntimeError(f"model download cache: {exc.message}") from None
-        logger.info(
-            "model download cache ready: %d file(s) materialized", len(materialized)
-        )
+        if not resolve_s3_config(settings).configured:
+            logger.warning(
+                "model download cache: s3 models backend requested but no "
+                "bucket is configured yet (setup incomplete); skipping "
+                "materialization"
+            )
+        else:
+            store = models_store_or_none(settings)
+            if store is None:  # pragma: no cover - the s3 branch always builds
+                raise RuntimeError("model download cache: object store unavailable")
+            try:
+                materialized = await ensure_configured_models(store, settings)
+            except StorageError as exc:
+                raise RuntimeError(f"model download cache: {exc.message}") from None
+            logger.info(
+                "model download cache ready: %d file(s) materialized", len(materialized)
+            )
 
     freeze_registries()
     ctx["queue_name"] = settings.queue_name
