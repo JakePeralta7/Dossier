@@ -15,7 +15,8 @@ Conversion is per file and fail-closed: the copy is verified (HEAD size
 and SHA-256 - against the row digest when one exists, against the bytes
 just hashed otherwise) before any row changes, an existing bucket object
 with different content fails the file without touching it, and any
-copy/verify failure leaves every row of that file untouched. Re-runs are
+copy/verify/flip failure leaves every row of that file untouched (the
+failure is recorded per file and the run continues). Re-runs are
 idempotent: a file whose managed object already verifies is skipped and
 only flipped. Media roots are only ever read.
 
@@ -64,6 +65,7 @@ _REASON_LOCAL_READ = "local read failed"
 _REASON_STREAM = "stream read failed"
 _REASON_NO_WORKSPACE = "episode has no workspace"
 _REASON_CHANGED = "source changed during import"
+_REASON_FLIP = "row flip failed"
 _REASON_KIND = "unknown source kind"
 _REASON_KEY = "managed key invalid"
 
@@ -233,15 +235,16 @@ class ReferenceImportService(BaseService):
             result.record_failure(label, _REASON_LOCAL_READ)
             return
 
-        if dry_run:
-            await self._plan_group(store, key, local_size, label, result)
-            return
-
         try:
             local_sha = await sha256_file_async(local_path)
         except OSError:
             result.record_failure(label, _REASON_LOCAL_READ)
             return
+
+        if dry_run:
+            await self._plan_group(store, key, local_size, local_sha, label, result)
+            return
+
         if expected_sha and local_sha != expected_sha:
             result.record_failure(label, _REASON_SHA)
             return
@@ -281,9 +284,23 @@ class ReferenceImportService(BaseService):
             result.record_failure(label, _REASON_STREAM)
             return
 
-        if not await self._flip_group(
-            episode_id, group, new_path, local_sha, result
-        ):
+        try:
+            flipped = await self._flip_group(
+                episode_id, group, new_path, local_sha, result
+            )
+        except Exception:  # noqa: BLE001 - one bad file never stops the run
+            # The copied object stays in the bucket for a later
+            # verified-skip run, and no counter was advanced (increments
+            # happen only after the commit inside _flip_group). Roll the
+            # session back when idle so flushed-but-uncommitted flip
+            # writes from a failed commit can never be persisted by the
+            # next file's transaction. The recorded reason is fixed
+            # text, never the provider/DB error (secret-bearing).
+            with suppress(Exception):
+                await self._uow.rollback_if_idle()
+            result.record_failure(label, _REASON_FLIP)
+            return
+        if not flipped:
             result.record_failure(label, _REASON_CHANGED)
 
     async def _plan_group(
@@ -291,10 +308,17 @@ class ReferenceImportService(BaseService):
         store: ObjectStore,
         key: str,
         local_size: int,
+        local_sha: str,
         label: str,
         result: ReferenceImportResult,
     ) -> None:
-        """Dry-run accounting: reads only, never writes, never flips."""
+        """Dry-run accounting: reads only, never writes, never flips.
+
+        A same-size HEAD is *not* a verified skip: planned-skip requires
+        the stored object's bytes to re-hash to the local digest (a
+        read-only GET), exactly like the real run's adoption check. A
+        same-size impostor is a planned mismatch failure, not a skip.
+        """
 
         try:
             head = await store.head(key)
@@ -306,7 +330,19 @@ class ReferenceImportService(BaseService):
             return
         if head is None:
             result.files_planned_copy += 1
-        elif head.size_bytes == local_size:
+            return
+        if head.size_bytes != local_size:
+            result.record_failure(label, _REASON_DIFFERS)
+            return
+        try:
+            stored_sha = await _stored_sha256(store, key)
+        except StorageError:
+            result.record_failure(label, _REASON_STORAGE)
+            return
+        except Exception:  # noqa: BLE001 - one bad file never stops the run
+            result.record_failure(label, _REASON_STREAM)
+            return
+        if stored_sha == local_sha:
             result.files_planned_skip += 1
         else:
             result.record_failure(label, _REASON_DIFFERS)
@@ -337,13 +373,18 @@ class ReferenceImportService(BaseService):
                 row.path = new_path
                 if row.stream_index is None:
                     row.sha256 = computed_sha
-            result.rows_flipped += len(group)
-            if all(row.root == "" for row in rows):
+            flipped_episode = all(row.root == "" for row in rows)
+            if flipped_episode:
                 episode.storage = "managed"
                 episode.media_root = ""
                 episode.media_path = ""
-                result.episodes_flipped += 1
             await self._uow.session.flush()
+        # Counters advance only after the transaction commits: a failed
+        # commit/flush raises out of the block above and must not report
+        # rows as flipped.
+        result.rows_flipped += len(group)
+        if flipped_episode:
+            result.episodes_flipped += 1
         return True
 
     @staticmethod

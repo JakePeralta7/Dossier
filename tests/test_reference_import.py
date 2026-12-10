@@ -15,6 +15,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from functools import partial
 from pathlib import Path
+from typing import BinaryIO
 from uuid import UUID
 
 import anyio
@@ -30,7 +31,7 @@ from app.services.reference_import import ReferenceImportService
 from app.services.shows import ShowService
 from app.services.tracks import TrackService, _SourceRef
 from app.services.workcache import pin_sources
-from app.storage.base import ObjectStore
+from app.storage.base import ObjectStore, PutResult
 from app.storage.cache import WorkingSetCache
 from tests.factories import EpisodeFactory, ShowFactory
 from tests.fakes import CountingStore as _SharedCountingStore
@@ -49,6 +50,36 @@ def sha(data: bytes) -> str:
 
 class CountingStore(_SharedCountingStore):
     """Fake bucket counting PUTs (idempotency assertions)."""
+
+
+class _CorruptFirstPutStore(CountingStore):
+    """First PUT of the angle key stores impostor bytes and reports them.
+
+    Simulates a PUT whose stored bytes do not verify against the local
+    digest: the service must fail the file, leave the object in the
+    bucket, and only adopt it on a later run once a re-hash of the stored
+    bytes matches the source file.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._corrupted = False
+
+    async def put_stream(
+        self, key: str, stream: BinaryIO, *, size_hint: int | None = None
+    ) -> PutResult:
+        data = stream.read()
+        if isinstance(data, str):
+            data = data.encode()
+        if key == ANGLE_KEY and not self._corrupted:
+            self._corrupted = True
+            impostor = b"X" * len(data)
+            self.put(key, impostor)
+            self.put_count += 1
+            return PutResult(
+                key=key, sha256=sha(impostor), size_bytes=len(impostor)
+            )
+        return await super().put_stream(key, io.BytesIO(data), size_hint=size_hint)
 
 
 @pytest.fixture
@@ -318,6 +349,149 @@ async def test_dry_run_writes_nothing_and_flips_nothing(
     assert await bucket.head(ANGLE_KEY) is None
     rows = await _rows(uow, episode.id)
     assert all(row.root == "podcasts" for row in rows.values())
+
+
+async def test_dry_run_same_size_impostor_is_not_a_planned_skip(
+    uow, tmp_path: Path, bucket: CountingStore, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    episode, _sources, _media = await _reference_episode(uow, tmp_path, monkeypatch)
+    impostor = b"X" * len(ANGLE_BYTES)  # same size, different content
+    await put_bytes(bucket, ANGLE_KEY, impostor)
+    bucket.put_count = 0
+
+    result = await _service(uow, tmp_path, bucket).convert_episode(
+        episode.id, dry_run=True
+    )
+
+    assert result.failures == [("E10/cam1.mp4", "existing object differs")]
+    assert result.files_planned_skip == 0  # size alone never verifies
+    assert result.files_planned_copy == 1  # the mic file only
+    assert bucket.put_count == 0
+    assert await read_bytes(bucket, ANGLE_KEY) == impostor  # untouched
+    rows = await _rows(uow, episode.id)
+    assert all(row.root == "podcasts" for row in rows.values())
+
+
+async def test_dry_run_verified_object_plans_skip_after_rehash(
+    uow, tmp_path: Path, bucket: CountingStore, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    episode, _sources, _media = await _reference_episode(uow, tmp_path, monkeypatch)
+    await put_bytes(bucket, ANGLE_KEY, ANGLE_BYTES)
+    await put_bytes(bucket, MIC_KEY, MIC_BYTES)
+    bucket.put_count = 0
+
+    result = await _service(uow, tmp_path, bucket).convert_episode(
+        episode.id, dry_run=True
+    )
+
+    assert result.files_failed == 0
+    assert result.files_planned_skip == 2
+    assert result.files_planned_copy == 0
+    assert bucket.put_count == 0
+    rows = await _rows(uow, episode.id)
+    assert all(row.root == "podcasts" for row in rows.values())
+
+
+async def test_put_verify_mismatch_leaves_object_then_rerun_adopts_after_rehash(
+    uow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    bucket = _CorruptFirstPutStore()
+    episode, _sources, _media = await _reference_episode(uow, tmp_path, monkeypatch)
+    service = _service(uow, tmp_path, bucket)  # type: ignore[arg-type]
+    impostor = b"X" * len(ANGLE_BYTES)
+
+    first = await service.convert_episode(episode.id)
+
+    assert first.failures == [("E10/cam1.mp4", "sha256 mismatch")]
+    assert await read_bytes(bucket, ANGLE_KEY) == impostor  # left in the bucket
+    rows = await _rows(uow, episode.id)
+    assert rows["cam-1"].root == "podcasts"  # no flip on a verify mismatch
+    assert rows["moran"].root == ""
+
+    # Honest re-run while the stored bytes are still wrong: re-hash
+    # refuses adoption (no PUT, no flip).
+    puts_before = bucket.put_count
+    second = await service.convert_episode(episode.id)
+    assert second.failures == [("E10/cam1.mp4", "existing object differs")]
+    assert bucket.put_count == puts_before
+    rows = await _rows(uow, episode.id)
+    assert rows["cam-1"].root == "podcasts"
+
+    # Once the stored bytes are the source bytes, a re-run adopts the
+    # object by verified skip (still no PUT) and flips.
+    bucket.put(ANGLE_KEY, ANGLE_BYTES)
+    third = await service.convert_episode(episode.id)
+    assert third.failures == []
+    assert third.files_skipped_verified == 1
+    assert third.files_copied == 0
+    assert bucket.put_count == puts_before
+    rows = await _rows(uow, episode.id)
+    assert rows["cam-1"].root == ""
+
+
+async def test_flip_commit_failure_is_per_file_and_counters_stay_honest(
+    uow, tmp_path: Path, bucket: CountingStore, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    episode, _sources, _media = await _reference_episode(uow, tmp_path, monkeypatch)
+    original_commit = uow.commit
+    attempts = {"count": 0}
+
+    async def flaky_commit() -> None:
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise RuntimeError("db exploded with SECRET-SENTINEL-VALUE inside")
+        await original_commit()
+
+    monkeypatch.setattr(uow, "commit", flaky_commit)
+
+    result = await _service(uow, tmp_path, bucket).convert_episode(episode.id)
+
+    # The run did not abort: the angle file failed per-file with a fixed
+    # reason, the mic file converted, and counters reflect only the mic.
+    assert result.failures == [("E10/cam1.mp4", "row flip failed")]
+    assert "SECRET-SENTINEL-VALUE" not in str(result.failures)
+    assert result.files_copied == 2
+    assert result.rows_flipped == 1  # mic row only; angle group has two rows
+    assert result.episodes_flipped == 0
+    assert await bucket.head(ANGLE_KEY) is not None  # copied object left behind
+    rows = await _rows(uow, episode.id)
+    assert rows["cam-1"].root == "podcasts"
+    assert rows["vered"].root == "podcasts"
+    assert rows["moran"].root == ""
+    converted = await uow.repository(Episode).get(episode.id)
+    assert converted is not None
+    assert converted.storage == "reference"
+
+
+async def test_changed_during_flip_records_failure_and_continues(
+    uow, tmp_path: Path, bucket: CountingStore, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    episode, _sources, _media = await _reference_episode(uow, tmp_path, monkeypatch)
+    service = _service(uow, tmp_path, bucket)
+    original_flip = service._flip_group  # noqa: SLF001 - seam under test
+    calls = {"count": 0}
+
+    async def flip_after_moving_source(episode_id, group, new_path, computed_sha, result):  # type: ignore[no-untyped-def]
+        calls["count"] += 1
+        if calls["count"] == 1:
+            rows = await uow.repo(SourceRepository).list_for_episode(episode_id)
+            angle = next(row for row in rows if row.key == "cam-1")
+            angle.path = "E10/moved.mp4"
+            await uow.commit()
+        return await original_flip(episode_id, group, new_path, computed_sha, result)
+
+    monkeypatch.setattr(service, "_flip_group", flip_after_moving_source)
+
+    result = await service.convert_episode(episode.id)
+
+    assert result.failures == [("E10/cam1.mp4", "source changed during import")]
+    assert result.files_copied == 2
+    assert result.rows_flipped == 1  # mic row only
+    assert result.episodes_flipped == 0
+    rows = await _rows(uow, episode.id)
+    assert rows["cam-1"].root == "podcasts"
+    assert rows["cam-1"].path == "E10/moved.mp4"  # the concurrent change stands
+    assert rows["moran"].root == ""
 
 
 async def test_converted_source_is_workcache_media_and_tracks_eligible(
