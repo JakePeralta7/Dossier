@@ -130,7 +130,8 @@ class ExportGcResult:
     every file removed (a deleted export unit counts its media and sidecar;
     stale temp files count one each), ``bytes_freed`` their total size and
     ``dirs_pruned`` the empty directories removed. ``warnings`` never carries
-    a host path; in s3 mode the sweep skips everything and warns instead.
+    a host path; in s3 mode the sweep is listing-based (``dirs_pruned`` is
+    then always 0) and aborts with a warning on any listing/reference doubt.
     """
 
     seen: int = 0

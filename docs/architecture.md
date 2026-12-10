@@ -269,6 +269,24 @@ validates configured backend names in every env, runs the full `app.checks.run()
 the arq pool and closes it plus the engine on shutdown. The worker performs the same validation in
 `on_startup`, freezes every registry, and disposes the engine in `on_shutdown`.
 
+Object storage (Phases 1-5) lives in `app/storage/`: one async
+`ObjectStore` protocol (`head`, streaming/range reads, SHA-256-hashing
+writes, conditional PUT, paginated listing, multipart listing/abort,
+delete, server-side copy) with a filesystem adapter (the dev default and
+the whole local test suite's behavior) and a boto3 S3 adapter. Every
+data root selects `local|s3` independently (`DOSSIER_STORAGE_BACKEND_*`
+for resources, datasets, exports, models, runs; all default `local`),
+key layouts mirror today's relative paths under a per-root prefix, and
+publish contracts are marker/generation based (sidecar PUT last, DB row
+or pointer flip as the commit). The Tier 2 working-set cache
+(`app/storage/cache.py`) materializes managed masters for subprocess
+consumers with pin leases; the models download cache
+(`app/storage/models.py`) reuses the same mechanics under `models_dir`;
+GC (`app/services/gc.py`) is listing-based and fail-closed in `s3` mode.
+The train profile never imports `app/`: `training/dossier_training/
+storage.py` is its own minimal sync client for dataset materialization
+and run/model uploads.
+
 ## Deferred decisions
 
 Auth is deferred for v1 behind localhost/VPN; if the API is exposed, copy Plogger's Argon2 +

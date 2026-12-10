@@ -458,7 +458,7 @@ async def gc_exports(ctx: dict[str, Any]) -> dict[str, object]:
 
     Manual invocation: ``POST /api/jobs`` with ``{"kind": "gc_exports"}``.
     The sweep is idempotent and reports counts only (never a host path);
-    interim s3 skips add the path-free warning list to the result.
+    fail-closed skips add the path-free warning list to the result.
     """
 
     await report_progress(ctx, 0.01, "export sweep started")

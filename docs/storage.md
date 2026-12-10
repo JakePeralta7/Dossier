@@ -128,9 +128,9 @@ report counts only, never a host path, and are safe to re-run:
   root are never touched. A workspace that is missing or unlistable, a
   symlinked manifests directory or a manifest that cannot be read blocks
   deletion for that run (a warning is reported) instead of guessing. With
-  `DOSSIER_STORAGE_BACKEND_RESOURCES=s3` the sweep **aborts all deletion**
-  and reports a warning (fail closed) until the listing-based GC phase;
-  local mode is unchanged.
+  `DOSSIER_STORAGE_BACKEND_RESOURCES=s3` (Phase 5) the sweep is
+  listing-based with the same fail-closed contract - see "Object store
+  (Phase 5)" below; local mode is unchanged.
 - `gc_exports` removes published export units (the media and its mandatory
   `.json` sidecar, both or neither) older than `DOSSIER_EXPORTS_RETENTION_DAYS`
   (default 30; `0` keeps every export) and stale temporary files (`.tmp-*`,
@@ -293,6 +293,19 @@ provider facts; re-running the spike against the configured endpoint (and
 flipping `DOSSIER_S3_ADDRESSING_STYLE` if needed) is a Task 2 prerequisite
 before any behavior above is relied on.
 
+**Phase 5 re-run (2026-12-10): still UNVERIFIED.** The gate re-ran
+`uv run python tools/spike_s3.py --check-config` on this host: it reported
+`ready: false` (exit 2) with `DOSSIER_S3_ENDPOINT_URL`, `DOSSIER_S3_BUCKET`
+and both credential sources missing - no endpoint env or key files exist
+here, exactly as in Phase 0. No probe could run against a real endpoint,
+so every configured-endpoint cell above remains **UNVERIFIED**,
+`conditional_put` stays `False` in the S3 adapter, and the export
+no-overwrite lock arbiter remains the production path (conditional PUT
+stays available only where a backend reports the capability). Do not
+flip the flag until a run against the operator endpoint records PASS for
+`conditional_create_if_none_match`. Nothing else in Phase 5 depends on
+the unverified behaviors beyond what the record already constrains.
+
 ### Object store (Phase 1): `app/storage/` + resources
 
 `app/storage/` is the adapter every later phase consumes:
@@ -325,9 +338,11 @@ whose endpoint, bucket or credential files are missing or unreadable.
 **Accepted risk, stated plainly:** one pair serves every backend service,
 so any of them can read, write and delete the whole bucket; there is no
 per-service least privilege in v1. Revisit only if the localhost/VPN
-posture changes. Because Compose mounts the files unconditionally, create
-both files before the first `docker compose up` even in `local` mode
-(contents are ignored until the backend flips to `s3`).
+posture changes. Since Phase 5 the base `compose.yaml` mounts **no** S3
+secret; the opt-in `compose.s3-storage.yaml` adds the mounts (and flips
+every backend switch to `s3`), so a local-only `docker compose up` needs
+no dummy secret files - create both files only when including that
+override.
 
 Cutover is manual and one-way: `uv run python tools/copy_resources_to_s3.py`
 copies the local resources tree to the same keys, verifying each object's
@@ -377,9 +392,9 @@ included). Ingest still writes the local `episode.toml` and also PUTs it as an
 object for training-discovery parity; a later phase may revisit that. Until
 the listing-based GC phase, `gc_resources` aborts all deletion with either
 backend on `s3`, and `gc_exports` skips workspace revision/proxy temp sweeps
-with a warning (the exports root itself is still swept locally while the
-exports backend is `local`; with `storage_backend_exports=s3` the whole
-sweep skips - see Phase 3 below). The endpoint
+with a warning. Phase 5 replaced those interim skips with the listing-based
+GC below; an `s3` backend whose store cannot be built still fails closed
+with a warning and zero deletes. The endpoint
 capability caveats above apply unchanged: conditional PUT stays fail-closed
 until a real-endpoint spike verifies it, and no code path here depends on it.
 
@@ -431,8 +446,8 @@ the Phase 2 omission - sessions bind the canonical resources-dir path
 while the bytes come from the store), and export downloads resolve
 through the marker with `no-store`. No presigned URLs anywhere; the
 editor token never reaches a bucket URL. `gc_exports` with
-`storage_backend_exports=s3` skips retention and temp deletion entirely
-with a path-free warning (result + log) until the listing-based GC phase.
+`storage_backend_exports=s3` is listing-based since Phase 5 (below);
+until then it skipped entirely with a path-free warning.
 
 ### Object store (Phase 4): managed masters + working-set cache
 
@@ -508,6 +523,102 @@ instead of probing a master the API cannot materialize). The cache is
 derived/ephemeral: deleting the `workcache` volume is a non-event (the
 next job re-materializes), and it is never backed up. Local mode is
 byte-identical to the pre-Phase-4 behavior.
+
+### Object store (Phase 5): models, runs/train, listing GC, cutover
+
+`DOSSIER_STORAGE_BACKEND_MODELS` and `DOSSIER_STORAGE_BACKEND_RUNS`
+(default `local`) complete the five roots; every root still defaults to
+`local` and flips independently. With all five on `s3` plus a fake store
+the full lifecycle (ingest → analyze → transcribe → build → export → GC)
+runs in tests; local mode is byte-identical to the pre-migration
+behavior throughout.
+
+**Models.** Artifacts live under the `models/` prefix mirroring their
+`models_dir`-relative paths (ONNX files, sherpa trees, whole
+faster-whisper snapshot directories). `tools/fetch_models.py
+--upload-to-s3` PUTs every present, verified artifact (including a
+locally exported `asd.onnx`) to its bucket key after the usual pin
+checks, verifying the streamed SHA-256 per object. Workers materialize
+the configured files and snapshot trees into `models_dir` at startup
+(`app/storage/models.py`, the Tier 2 cache rooted at `models_dir`:
+temp download, HEAD+SHA validity, `os.replace`); a missing bucket copy
+fails worker startup instead of the first job. Backend constructors keep
+receiving the same local settings paths. `Model.path` rows resolve as
+before for local files - absolute paths are host files in every mode,
+relative paths read under `models_dir` - and in `s3` mode a relative row
+(`voice.onnx`, or a full `models/voice.onnx` key) is materialized through
+the download cache, SHA-verified against `metrics["sha256"]` when the
+row records one (Pensieve weights use this; legacy absolute rows are
+unchanged and never looked up in the bucket). Paths pinned outside
+`models_dir` by an explicit `DOSSIER_*_MODEL_PATH` stay host files.
+
+**Runs + train.** Training stages locally, then PUTs the run tree to
+`runs/<kind>/<run>/…` and exported artifacts to `models/<filename>`
+(metrics and the model row carry those bucket keys and the usual
+SHA-256 lineage); a failed upload deletes the partial run prefix
+(shielded cleanup) before the error propagates, and staging scratch is
+removed after the job. The ruling for training *input* discovery:
+**listing-based discovery + per-episode materialization**, not a
+whole-tree mirror and not a pure listing rewrite. The loaders
+(OpenCV seek sampling, ffmpeg decode) need seekable local files, so
+masters must be downloaded anyway; but only discovered episodes are
+materialized (eval_run takes just `episode.toml` + the RTTM labels), into
+bounded scratch evicted after the job. Discovery lists `datasets/` keys
+exhaustively, so episode keys match the local glob exactly. Training
+cannot import `app/`, so `training/dossier_training/storage.py` is its
+own minimal sync client (boto3 added to the training environment; same
+file-secret delivery, same env switches) - the separation is intact in
+both directions.
+
+**Listing GC (final contract).** Both sweeps keep the Task 20 fail-closed
+rules, translated to listings; `docs/storage.md`'s earlier "both or
+neither" export contract is restated for objects as follows:
+exhaustive paginated listing per prefix *before* any delete (any list
+error, unresolved workspace, unreadable manifest or marker ⇒ abort the
+sweep, zero deletes, path-free warning); references are all
+`show_resource` rows (active **and** archived: SHAs + exact keys) plus
+every revision-manifest object discovered via DB `episode.workspace`
+values (legacy rows HEAD-walk `episode.toml`); age is `LastModified`
+(server clock - never order sub-second events on it) with the usual
+windows (resources 7d / exports 30d / temps 1d); every candidate is
+re-HEADed immediately before DELETE and kept unless size, `LastModified`
+and version still match the listing snapshot. Export pairs delete
+**marker-first** (the sidecar is the publish authority, so removing it
+makes the unit invisible at that instant), then the generation media; a
+crash in between leaves orphan media, reaped by the orphan sweep below.
+Generation media with no live marker was never published (marker PUTs
+last) and is swept by the temp grace; live proxies are derived data but
+still marker-referenced, so retention never deletes them. Incomplete
+multipart uploads per prefix are aborted once older than the temp grace
+(counted in the warnings). `gc_resources` also sweeps `datasets/`
+orphans: objects under a workspace prefix no live `episode.workspace`
+matches (deleted episodes, failed-ingest residue), resource-grace aged,
+with shallow keys (`datasets/<seg>/<file>` and up only) left alone
+because their ownership cannot be decided fail-closed. Results are
+counts only everywhere and both sweeps are idempotent. The interim
+"unavailable in s3 mode" warnings survive only where a backend says
+`s3` but no store can be built (settings incomplete): fail closed,
+nothing deleted. Empty-directory pruning is a local-mode concept; in
+`s3` mode `dirs_pruned` is always 0.
+
+**Cutover.** `tools/copy_to_s3.py --root {resources,datasets,exports,
+models,runs}` generalizes the Phase 1 tool (which still works):
+local tree → bucket keys, SHA-256 verified per object by re-read,
+idempotent on re-runs, counts plus failing relative keys only,
+operator-run only. A missing source root exits 2 (an empty scan never
+looks like success), and a mid-stream read failure fails only that
+object (`stream read failed`), never the whole copy.
+
+**Compose / volume retirement.** `compose.s3-storage.yaml` is the opt-in
+s3 shape (all backends `s3` + the key mounts); the base file mounts no
+S3 secret, so local-only `up` needs no dummy files. In `s3` mode the
+named volumes stay mounted but hold no authoritative data: `models`
+becomes the download cache, `runs` the training staging root,
+`datasets`/`exports`/`resources` carry only local staging and scratch
+(the API/workers that stream bucket objects do not need them, but
+leaving them mounted is harmless and keeps the local shape one flag
+away). Reference-episode masters stay on their read-only media roots
+and never enter the bucket, as before.
 
 ## Multi-track recordings
 

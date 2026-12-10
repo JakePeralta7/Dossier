@@ -119,14 +119,18 @@ x-app-env: &app-env
   DOSSIER_EDITOR_TOKEN_SECRET: "${DOSSIER_EDITOR_TOKEN_SECRET:-}"
   DOSSIER_EDITOR_TOKEN_TTL_S: "${DOSSIER_EDITOR_TOKEN_TTL_S:-43200}"
 
-  # Object storage (Phase 1: the resources root; Phase 2: episode workspaces
-  # under the datasets root). The backend switches default to local;
-  # endpoint/bucket/region carry no credential material. The single
-  # shared key arrives only as the s3_* file secrets mounted below, never as
-  # an environment value.
+  # Object storage (Phases 1-5: resources, datasets, exports, models, runs).
+  # The backend switches default to local; endpoint/bucket/region carry no
+  # credential material. The single shared key arrives only as the s3_*
+  # file secrets, which the opt-in compose.s3-storage.yaml mounts - the
+  # base file mounts no S3 secret, so a local-only `up` needs no dummy
+  # secret files. Include that override (and set endpoint/bucket) for any
+  # root whose backend is s3.
   DOSSIER_STORAGE_BACKEND_RESOURCES: "${DOSSIER_STORAGE_BACKEND_RESOURCES:-local}"
   DOSSIER_STORAGE_BACKEND_DATASETS: "${DOSSIER_STORAGE_BACKEND_DATASETS:-local}"
   DOSSIER_STORAGE_BACKEND_EXPORTS: "${DOSSIER_STORAGE_BACKEND_EXPORTS:-local}"
+  DOSSIER_STORAGE_BACKEND_MODELS: "${DOSSIER_STORAGE_BACKEND_MODELS:-local}"
+  DOSSIER_STORAGE_BACKEND_RUNS: "${DOSSIER_STORAGE_BACKEND_RUNS:-local}"
   # Phase 4 working-set cache (managed masters): the `workcache` volume is
   # mounted here in worker/worker-gpu/filmcraft only - never the API, which
   # streams bucket objects. Sized by the host; derived data, safe to wipe.
@@ -161,13 +165,12 @@ x-app-env: &app-env
 x-db-secrets: &db-secrets
   - postgres_password
 
-# App services that may use the object store: the database password plus the
-# single shared S3 key pair. `postgres` keeps *db-secrets only, and
-# `filmcraft-web` mounts no secret at all.
+# App services always mount the database password. The single shared S3 key
+# pair is added by the opt-in compose.s3-storage.yaml override (Phase 5), so
+# local-only deployments never need the S3 secret files to exist. `postgres`
+# keeps *db-secrets only, and `filmcraft-web` mounts no secret at all.
 x-app-secrets: &app-secrets
   - postgres_password
-  - s3_access_key
-  - s3_secret_key
 
 secrets:
   postgres_password:

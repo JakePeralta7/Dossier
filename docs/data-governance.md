@@ -64,6 +64,8 @@ Voiceprints and faceprints are biometric templates:
 - `DOSSIER_RETENTION_DAYS` sets the retention window (default 365 days).
 - A `gc` command (M2+) removes stale `analysis/` output and old runs. It never deletes labels
   without explicit confirmation.
+- The `gc_resources`/`gc_exports` sweeps apply the same retention windows in object-store
+  mode (listing-based, fail-closed on any unreadable reference); see `docs/storage.md`.
 - Deleting a person deletes biometric samples immediately, independent of the retention window.
 - Deleting an episode cascades to its sources, tracks, turns, matches and labels; derived files in
   the episode directory are removed separately by the media layer.

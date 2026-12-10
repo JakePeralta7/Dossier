@@ -1,0 +1,51 @@
+# Opt-in: run every storage root from the external S3-compatible bucket.
+#
+#   1. Create secrets/s3_access_key and secrets/s3_secret_key (gitignored,
+#      mode 600) - the single shared key pair (see docs/storage.md).
+#   2. Cut over each root's data first (tools/copy_to_s3.py --root <root>).
+#   3. docker compose -f compose.yaml -f compose.dev.yaml \
+#        -f compose.s3-storage.yaml up -d --build
+#
+# This override flips all five backend switches to s3 and mounts the key
+# pair into api/worker/worker-gpu/filmcraft/train (never filmcraft-web,
+# postgres or migrate). The base compose.yaml mounts no S3 secret, so a
+# local-only `up` needs no dummy secret files; include this file whenever
+# any DOSSIER_STORAGE_BACKEND_* is s3. Endpoint/bucket/region still come
+# from the host environment (.env). Local volumes stay mounted and become
+# staging/scratch only (models_dir is the download cache, runs_dir the
+# training staging root) - see "Object store (Phase 5)" in docs/storage.md.
+x-s3-env: &s3-env
+  DOSSIER_STORAGE_BACKEND_RESOURCES: "s3"
+  DOSSIER_STORAGE_BACKEND_DATASETS: "s3"
+  DOSSIER_STORAGE_BACKEND_EXPORTS: "s3"
+  DOSSIER_STORAGE_BACKEND_MODELS: "s3"
+  DOSSIER_STORAGE_BACKEND_RUNS: "s3"
+  DOSSIER_S3_ENDPOINT_URL: "${DOSSIER_S3_ENDPOINT_URL:-}"
+  DOSSIER_S3_BUCKET: "${DOSSIER_S3_BUCKET:-}"
+  DOSSIER_S3_REGION: "${DOSSIER_S3_REGION:-us-east-1}"
+
+x-s3-secrets: &s3-secrets
+  - s3_access_key
+  - s3_secret_key
+
+services:
+  api:
+    environment:
+      <<: *s3-env
+    secrets: *s3-secrets
+  worker:
+    environment:
+      <<: *s3-env
+    secrets: *s3-secrets
+  worker-gpu:
+    environment:
+      <<: *s3-env
+    secrets: *s3-secrets
+  filmcraft:
+    environment:
+      <<: *s3-env
+    secrets: *s3-secrets
+  train:
+    environment:
+      <<: *s3-env
+    secrets: *s3-secrets
