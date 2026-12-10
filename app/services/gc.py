@@ -512,15 +512,19 @@ def _sweep_exports(
 
     temp_cutoff = clock - temp_grace_seconds
     edits = [edit_dir(workspace) for workspace in workspaces]
-    for temp_root in [
-        root,
-        *(
-            path
-            for edit in edits
-            for path in (edit / "revisions", edit / "proxies")
-        ),
-    ]:
-        removed, freed, pruned = _sweep_temps(temp_root, cutoff=temp_cutoff)
+    # The exports root holds user-chosen names, so only hidden temporaries are
+    # swept there. The revisions/proxies roots are app-generated only: the
+    # proxy writer's visible ``<source_id>.tmp-<hex>.mp4`` is a leftover there.
+    temp_roots: list[tuple[Path, bool]] = [(root, False)]
+    temp_roots.extend(
+        (path, True)
+        for edit in edits
+        for path in (edit / "revisions", edit / "proxies")
+    )
+    for temp_root, allow_visible_marker in temp_roots:
+        removed, freed, pruned = _sweep_temps(
+            temp_root, cutoff=temp_cutoff, allow_visible_marker=allow_visible_marker
+        )
         outcome.deleted += removed
         outcome.bytes_freed += freed
         outcome.dirs_pruned += pruned
@@ -532,8 +536,14 @@ def _sweep_exports(
     return outcome
 
 
-def _sweep_temps(root: Path, *, cutoff: float) -> tuple[int, int, int]:
-    """Remove stale temp files/dirs below ``root``; returns (files, bytes, dirs)."""
+def _sweep_temps(
+    root: Path, *, cutoff: float, allow_visible_marker: bool = False
+) -> tuple[int, int, int]:
+    """Remove stale temp files/dirs below ``root``; returns (files, bytes, dirs).
+
+    ``allow_visible_marker`` is True only for app-generated roots
+    (revisions/proxies), where a visible ``.tmp-<hex>`` name is a leftover.
+    """
 
     try:
         if _is_link(root) or not root.is_dir():
@@ -544,7 +554,10 @@ def _sweep_temps(root: Path, *, cutoff: float) -> tuple[int, int, int]:
     directories, files = _walk_tree(root)
     deleted = bytes_freed = 0
     for path in files:
-        if not _is_temp_name(path.name) or _mtime(path) >= cutoff:
+        if (
+            not _is_temp_name(path.name, allow_visible_marker=allow_visible_marker)
+            or _mtime(path) >= cutoff
+        ):
             continue
         size = _remove_file(path, None)
         if size is None:
@@ -553,7 +566,11 @@ def _sweep_temps(root: Path, *, cutoff: float) -> tuple[int, int, int]:
         bytes_freed += size
 
     for directory in sorted(
-        (path for path in directories if _is_temp_name(path.name)),
+        (
+            path
+            for path in directories
+            if _is_temp_name(path.name, allow_visible_marker=allow_visible_marker)
+        ),
         key=lambda path: len(path.parts),
         reverse=True,
     ):
@@ -570,18 +587,22 @@ def _sweep_temps(root: Path, *, cutoff: float) -> tuple[int, int, int]:
     return deleted, bytes_freed, _prune_empty(directories, root=root)
 
 
-def _is_temp_name(name: str) -> bool:
-    """A hidden temporary name: ``.tmp-*``, ``.staging*`` or ``.<name>.tmp-<uuid>``.
+def _is_temp_name(name: str, *, allow_visible_marker: bool = False) -> bool:
+    """A temporary name: ``.tmp-*``, ``.staging*`` or ``.<name>.tmp-<uuid>``.
 
-    The ``.tmp-<uuid>`` marker only counts on a hidden (leading dot) name: a
-    visible name is a real blob or export the user chose, and
-    ``safe_resource_filename`` keeps dots and word characters, so
-    ``clip.tmp-<32 hex>.ttf`` is a legitimate blob, not a leftover.
+    The ``.tmp-<uuid>`` marker counts on a hidden (leading dot) name everywhere.
+    On a visible name it counts only when ``allow_visible_marker`` is set -
+    only for app-generated roots (revisions/proxies), where nobody chooses a
+    name. In user-named roots (resources, exports) a visible name is a real
+    blob or export the user chose, and ``safe_resource_filename`` keeps dots
+    and word characters, so ``clip.tmp-<32 hex>.ttf`` is a legitimate blob.
     """
 
     if name.startswith((".tmp-", ".staging")):
         return True
-    return name.startswith(".") and _TEMP_MARKER.search(name) is not None
+    if _TEMP_MARKER.search(name) is None:
+        return False
+    return allow_visible_marker or name.startswith(".")
 
 
 def _remove_unit(media: Path, sidecar: Path) -> int | None:

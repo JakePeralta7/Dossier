@@ -215,8 +215,9 @@ async def test_stale_temporaries_are_swept_and_fresh_kept(
 
     stale_revision = revisions / f".000001.fcproj.tmp-{'a' * 32}"
     fresh_revision = revisions / f".000002.fcproj.tmp-{'b' * 32}"
-    stale_proxy = proxies / f".{uuid4()}.mp4.tmp-{'c' * 32}"
-    fresh_proxy = proxies / f".{uuid4()}.mp4.tmp-{'d' * 32}"
+    # The app's own proxy temporary is visible: <source_id>.tmp-<hex>.mp4.
+    stale_proxy = proxies / f"{uuid4()}.tmp-{'c' * 32}.mp4"
+    fresh_proxy = proxies / f"{uuid4()}.tmp-{'d' * 32}.mp4"
     stale_staging = staging / "leftover" / "project.fcproj"
     stale_export = exports_dir / f".tmp-{'e' * 32}"
     fresh_export = exports_dir / f".tmp-{'f' * 32}"
@@ -238,6 +239,27 @@ async def test_stale_temporaries_are_swept_and_fresh_kept(
     assert fresh_proxy.is_file()
     assert fresh_export.is_file()
     assert result.deleted == 4
+
+
+async def test_visible_marker_under_exports_is_kept(
+    service: ExportGcService, exports_dir: Path
+) -> None:
+    """Exports are user-named: a visible ``.tmp-<hex>`` name is not swept."""
+
+    directory = exports_dir / str(uuid4()) / "3"
+    directory.mkdir(parents=True)
+    visible = directory / f"episode-one.tmp-{'a' * 32}.mp4"
+    visible.write_bytes(b"not a temp")
+    age(visible, 2 * DAY)
+    hidden = directory / f".tmp-{'b' * 32}"
+    hidden.write_bytes(b"temp")
+    age(hidden, 2 * DAY)
+
+    result = await service.sweep()
+
+    assert visible.is_file()
+    assert not hidden.exists()
+    assert result.deleted == 1
 
 
 async def test_unresolved_workspace_is_reported_but_exports_still_swept(
