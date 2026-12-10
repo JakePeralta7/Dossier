@@ -45,10 +45,12 @@ const EPISODE_TONES: Record<string, BadgeVariant> = {
 /**
  * The FilmCraft host page is published beside the API (compose maps it to
  * 8001). The host name comes from the page the operator is already on, so no
- * new setting is needed; an IPv6 literal is bracketed.
+ * new setting is needed. `location.hostname` already brackets an IPv6 literal
+ * (`[::1]`), so strip the brackets before deciding whether to add them back.
  */
 export function editorUrl(episodeId: string, hostname = window.location.hostname): string {
-  const host = hostname.includes(':') ? `[${hostname}]` : hostname;
+  const bare = hostname.replace(/^\[|\]$/g, '');
+  const host = bare.includes(':') ? `[${bare}]` : bare;
   return `http://${host}:8001/host/?episode=${encodeURIComponent(episodeId)}`;
 }
 

@@ -38,21 +38,26 @@ export function withToken(url, token) {
  * The virtual files the project may reference, as one shared `/files/<name>`
  * namespace: media first, then show resources. The session builder guarantees
  * the names are unique across both lists; a duplicate is reported (and the
- * first entry kept) instead of silently overwriting a file.
+ * first entry kept) instead of silently overwriting a file. Entries without a
+ * string name or url are reported as invalid, never silently dropped.
  *
- * @returns {{imports: Array<{name: string, url: string, kind: string, source: string}>, conflicts: string[]}}
+ * @returns {{imports: Array<{name: string, url: string, kind: string, source: string}>, conflicts: string[], invalid: number}}
  */
 export function collectImports(session) {
   const imports = [];
   const conflicts = [];
   const seen = new Set();
+  let invalid = 0;
   const lists = [
     ['media', session && session.media],
     ['resource', session && session.resources],
   ];
   for (const [source, list] of lists) {
     for (const item of Array.isArray(list) ? list : []) {
-      if (!item || typeof item.name !== 'string' || typeof item.url !== 'string') continue;
+      if (!item || typeof item.name !== 'string' || typeof item.url !== 'string') {
+        invalid += 1;
+        continue;
+      }
       if (seen.has(item.name)) {
         conflicts.push(item.name);
         continue;
@@ -61,17 +66,23 @@ export function collectImports(session) {
       imports.push({ name: item.name, url: item.url, kind: item.kind || '', source });
     }
   }
-  return { imports, conflicts };
+  return { imports, conflicts, invalid };
 }
+
+/** Upper bound for parsing a save as JSON; the exact prefix covers the rest. */
+const MAX_SNIFF_BYTES = 16 * 1024 * 1024;
 
 /**
  * Whether a `filmcraft:save` payload is the edit project (and so a Dossier
  * revision) rather than a browser download.
  *
  * The project opened from `/api/episodes/<id>/edit/project?browser=1` has the
- * document name `project` - no extension - so the name alone is not enough:
- * the saved bytes are sniffed for the project envelope the API validates.
- * Exports (video, audio, captions, interchange, schema backup) stay downloads.
+ * document name `project` - no extension - so the name alone is not enough.
+ * The bytes are checked for the project envelope the API validates: the exact
+ * compact prefix first (what FilmCraft writes), then a JSON parse when the
+ * body starts with `{` but whitespace or key order moved `format` out of the
+ * sniff window. Exports (video, audio, captions, interchange, schema backup)
+ * stay downloads.
  */
 export function isProjectSave(name, bytes) {
   if (typeof name === 'string' && name.toLowerCase().endsWith('.fcproj')) return true;
@@ -83,7 +94,27 @@ export function isProjectSave(name, bytes) {
         : null;
   if (view === null) return false;
   const head = new TextDecoder().decode(view.subarray(0, 64)).trimStart();
-  return head.startsWith('{"format":"filmcraft.project"');
+  if (head.startsWith('{"format":"filmcraft.project"')) return true;
+  if (!head.startsWith('{') || view.byteLength > MAX_SNIFF_BYTES) return false;
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(view));
+    return Boolean(parsed) && parsed.format === 'filmcraft.project';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Normalize the `missingMedia` field of an `openProject` result: the shipped
+ * build reports a number, but an array or truthy value must not be silently
+ * treated as zero.
+ */
+export function missingMediaCount(result) {
+  const value = result && result.missingMedia;
+  if (typeof value === 'number') return value;
+  if (Array.isArray(value)) return value.length;
+  if (value && typeof value === 'object') return Object.keys(value).length || 1;
+  return value ? 1 : 0;
 }
 
 /** Remove capability tokens from text that is about to be shown in the DOM. */

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 import { ReactRouterUiProvider } from '@ui/adapters/react-router';
-import { ShowPage } from './ShowPage';
+import { ShowPage, editorUrl } from './ShowPage';
 import { serveShowResourcesApi } from '../test/resources-api';
 import { EPISODE_ID, SHOW_ID, makeResource } from '../test/fixtures';
 
@@ -97,5 +97,17 @@ describe('ShowPage tabs', () => {
     );
     expect(link).toHaveAttribute('target', '_blank');
     expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  });
+
+  it('brackets an IPv6 host exactly once', () => {
+    expect(editorUrl(EPISODE_ID, '[::1]')).toBe(
+      `http://[::1]:8001/host/?episode=${EPISODE_ID}`,
+    );
+    expect(editorUrl(EPISODE_ID, '::1')).toBe(
+      `http://[::1]:8001/host/?episode=${EPISODE_ID}`,
+    );
+    expect(editorUrl(EPISODE_ID, 'dossier.local')).toBe(
+      `http://dossier.local:8001/host/?episode=${EPISODE_ID}`,
+    );
   });
 });

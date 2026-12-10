@@ -114,11 +114,15 @@ def test_nginx_proxy_locations_stream_and_disable_access_log() -> None:
 
     assert len(blocks) == 2
     for block in blocks:
-        # Media importUrl URLs carry ?token=: nothing about them may be logged.
+        # Media importUrl URLs carry ?token=: nothing about them may be logged,
+        # in the access log or in the error log (upstream failures include the
+        # request line and upstream URL at error level).
         assert "access_log off;" in block
+        assert "error_log /dev/null crit;" in block
         assert "proxy_buffering off;" in block
         assert "proxy_request_buffering off;" in block
     assert config.count("access_log off;") == 2
+    assert config.count("error_log /dev/null crit;") == 2
 
 
 def test_nginx_sends_no_isolation_headers_and_frames_only_same_origin() -> None:
@@ -151,6 +155,10 @@ def test_dockerfile_pins_the_web_release_by_checksum() -> None:
     assert "EXPOSE 8080" in text
     # The wasm size is asserted, so a substituted build fails the image build.
     assert '69985540' in text
+    # Only the served host files are copied; the node test is not a web asset.
+    for name in ("index.html", "host.css", "host.js", "host-logic.js"):
+        assert f"docker/filmcraft-web/host/{name}" in text
+    assert "host-logic.test.mjs" not in text
 
 
 def test_infra_docs_record_the_pinned_asset() -> None:
@@ -179,6 +187,10 @@ def test_host_page_keeps_the_token_out_of_urls_storage_and_dom() -> None:
     assert "collectImports(state.session)" in host_js
     assert "session.media" in logic_js
     assert "session.resources" in logic_js
+    # Nothing malformed is dropped silently.
+    assert "invalid > 0" in host_js
+    assert "without file bytes; nothing was written." in host_js
+    assert "missingMediaCount(result)" in host_js
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")

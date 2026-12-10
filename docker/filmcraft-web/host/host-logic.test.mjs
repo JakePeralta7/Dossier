@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import {
   collectImports,
   isProjectSave,
+  missingMediaCount,
   parseEpisodeId,
   scrubToken,
   withToken,
@@ -43,7 +44,7 @@ test('withToken keeps the path and existing query, drops the origin', () => {
 });
 
 test('collectImports merges media and resources into one namespace', () => {
-  const { imports, conflicts } = collectImports({
+  const { imports, conflicts, invalid } = collectImports({
     media: [
       { name: 'a.mp4', url: '/media/a.mp4', kind: 'video' },
       { name: 'b.wav', url: '/media/b.wav', kind: 'audio' },
@@ -51,6 +52,7 @@ test('collectImports merges media and resources into one namespace', () => {
     resources: [{ name: 'logo.png', url: '/resources/logo.png', kind: 'image' }],
   });
   assert.deepEqual(conflicts, []);
+  assert.equal(invalid, 0);
   assert.deepEqual(
     imports.map((item) => [item.name, item.source]),
     [
@@ -71,9 +73,22 @@ test('collectImports keeps the first entry and reports a duplicate name', () => 
   assert.equal(imports[0].url, '/media/shared');
 });
 
+test('collectImports counts malformed entries instead of dropping them silently', () => {
+  const { imports, invalid } = collectImports({
+    media: [{}, null, { name: 'ok.wav', url: '/media/ok.wav' }, { name: 42, url: '/x' }],
+    resources: [{ name: 'no-url' }],
+  });
+  assert.equal(invalid, 4);
+  assert.deepEqual(imports.map((item) => item.name), ['ok.wav']);
+});
+
 test('collectImports tolerates an empty or malformed session', () => {
-  assert.deepEqual(collectImports(null), { imports: [], conflicts: [] });
-  assert.deepEqual(collectImports({ media: [{}, null] }), { imports: [], conflicts: [] });
+  assert.deepEqual(collectImports(null), { imports: [], conflicts: [], invalid: 0 });
+  assert.deepEqual(collectImports({ media: [{}, null] }), {
+    imports: [],
+    conflicts: [],
+    invalid: 2,
+  });
 });
 
 test('isProjectSave accepts .fcproj names and the extensionless project document', () => {
@@ -87,8 +102,35 @@ test('isProjectSave accepts .fcproj names and the extensionless project document
   assert.equal(isProjectSave('project', null), false);
 });
 
+test('isProjectSave parses JSON when whitespace or key order moves the prefix', () => {
+  assert.equal(
+    isProjectSave('project', bytesOf('\n  {"format":"filmcraft.project","schema_version":19}')),
+    true,
+  );
+  assert.equal(
+    isProjectSave('project', bytesOf('{"schema_version":19,"format":"filmcraft.project"}')),
+    true,
+  );
+  assert.equal(
+    isProjectSave('project', bytesOf('{"schema_version":19,"format":"something.else"}')),
+    false,
+  );
+  // Truncated or non-JSON bodies stay downloads.
+  assert.equal(isProjectSave('project', bytesOf('{"format":')), false);
+});
+
 test('isProjectSave accepts a Uint8Array as well as an ArrayBuffer', () => {
   assert.equal(isProjectSave('project', new TextEncoder().encode(PROJECT_JSON)), true);
+});
+
+test('missingMediaCount handles every shape openProject may report', () => {
+  assert.equal(missingMediaCount(null), 0);
+  assert.equal(missingMediaCount({ missingMedia: 0 }), 0);
+  assert.equal(missingMediaCount({ missingMedia: 3 }), 3);
+  assert.equal(missingMediaCount({ missingMedia: ['a', 'b'] }), 2);
+  assert.equal(missingMediaCount({ missingMedia: { a: 1, b: 2 } }), 2);
+  assert.equal(missingMediaCount({ missingMedia: true }), 1);
+  assert.equal(missingMediaCount({ missingMedia: '2 files' }), 1);
 });
 
 test('scrubToken removes capability tokens from displayed text', () => {

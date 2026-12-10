@@ -34,6 +34,11 @@ FROM nginxinc/nginx-unprivileged:1.29-alpine@sha256:0c79d56aee561a1d81c63f00eee5
 # server config replaces the stock default.conf.
 COPY docker/filmcraft-web/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=release /tmp/web/filmcraft-web-0.21.1 /usr/share/nginx/html/editor
-COPY docker/filmcraft-web/host /usr/share/nginx/html/host
+# Only the served host files: the node test beside them is not a web asset.
+COPY docker/filmcraft-web/host/index.html \
+     docker/filmcraft-web/host/host.css \
+     docker/filmcraft-web/host/host.js \
+     docker/filmcraft-web/host/host-logic.js \
+     /usr/share/nginx/html/host/
 
 EXPOSE 8080

@@ -12,6 +12,7 @@
 import {
   collectImports,
   isProjectSave,
+  missingMediaCount,
   parseEpisodeId,
   scrubToken,
   withToken,
@@ -159,7 +160,12 @@ function editorApi() {
 
 async function importVirtualFiles(generation) {
   const api = editorApi();
-  const { imports, conflicts } = collectImports(state.session);
+  const { imports, conflicts, invalid } = collectImports(state.session);
+  if (invalid > 0) {
+    showError(
+      `The session listed ${invalid} file(s) without a name or URL; they were skipped.`,
+    );
+  }
   if (conflicts.length > 0) {
     setStatus(`Warning: duplicate virtual file names: ${conflicts.join(', ')}`);
   }
@@ -193,9 +199,10 @@ async function openBrowserProject(generation) {
   setStatus('Opening the project…');
   const result = await api.openProject(url);
   if (generation !== state.generation) return;
-  if (result && typeof result.missingMedia === 'number' && result.missingMedia > 0) {
+  const missing = missingMediaCount(result);
+  if (missing > 0) {
     showError(
-      `The project opened with ${result.missingMedia} missing media file(s); the session may not cover every clip in it.`,
+      `The project opened with ${missing} missing media file(s); the session may not cover every clip in it.`,
     );
   }
 }
@@ -321,14 +328,20 @@ async function handleSave(payload) {
 }
 
 function enqueueSave(data) {
+  const bytes = data.bytes;
+  const hasBytes = bytes instanceof ArrayBuffer || ArrayBuffer.isView(bytes);
+  if (!hasBytes) {
+    setStatus('Save failed');
+    showError('The editor sent a save without file bytes; nothing was written.');
+    return;
+  }
   const payload = {
     name: typeof data.name === 'string' ? data.name : '',
-    bytes: data.bytes,
+    bytes,
     baseRevision: state.baseRevision,
     token: state.token,
     projectUrl: state.session ? state.session.project.url : null,
   };
-  if (!payload.bytes) return;
   state.saveChain = state.saveChain
     .then(() => handleSave(payload))
     .catch((error) => {
