@@ -10,6 +10,7 @@ config dir prepared in ``conftest``.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import stat
 import threading
@@ -221,6 +222,45 @@ def test_empty_token_file_is_regenerated_instead_of_bricking(
     # A healthy token is stable across calls (never regenerated away).
     setup_service.ensure_setup_token(tmp_path)
     assert setup_service.read_setup_token(tmp_path) == regenerated
+
+
+def test_non_utf8_setup_token_reads_as_absent_and_regenerates(tmp_path: Path) -> None:
+    token_path = tmp_path / "setup.token"
+    token_path.write_bytes(b"\xff\xfe-not-utf8")
+
+    assert setup_service.read_setup_token(tmp_path) is None
+    assert setup_service.setup_token_matches(tmp_path, "anything") is False
+
+    setup_service.ensure_setup_token(tmp_path)
+    token = setup_service.read_setup_token(tmp_path)
+    assert token
+    assert setup_service.setup_token_matches(tmp_path, token) is True
+
+
+def test_token_creation_failure_when_incomplete_warns_naming_config_dir(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def denied(_config_dir: Path | str) -> Path:
+        raise OSError("denied")
+
+    monkeypatch.setattr(setup_service, "ensure_setup_token", denied)
+    config = Settings(config_dir=tmp_path)
+
+    # Alembic's fileConfig disables loggers created at collection time
+    # (see tests/test_logging.py); re-enable this one for the capture.
+    setup_logger = logging.getLogger("dossier.setup")
+    was_disabled = setup_logger.disabled
+    setup_logger.disabled = False
+    try:
+        with caplog.at_level(logging.WARNING, logger="dossier.setup"):
+            setup_service.ensure_token_when_incomplete(config)
+    finally:
+        setup_logger.disabled = was_disabled
+
+    assert "setup token could not be created" in caplog.text
+    assert str(tmp_path) in caplog.text
 
 
 async def test_non_ascii_setup_token_header_is_403_not_500(

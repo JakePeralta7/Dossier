@@ -16,6 +16,7 @@ visibly incomplete setup - never a half-complete one that reads complete.
 
 from __future__ import annotations
 
+import logging
 import os
 import secrets
 import threading
@@ -32,6 +33,8 @@ from app.storage import resolve_s3_config
 
 if TYPE_CHECKING:
     from app.config import Settings
+
+logger = logging.getLogger("dossier.setup")
 
 SETUP_TOKEN_FILENAME = "setup.token"
 SECRETS_DIRNAME = "secrets"
@@ -143,7 +146,7 @@ def ensure_setup_token(config_dir: Path | str) -> Path:
         # instead of bricking setup. A non-empty token is left untouched.
         try:
             existing = path.read_text(encoding="utf-8").strip()
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             existing = ""
         if existing:
             with suppress(OSError):
@@ -164,7 +167,7 @@ def ensure_setup_token(config_dir: Path | str) -> Path:
 def read_setup_token(config_dir: Path | str) -> str | None:
     try:
         value = setup_token_path(config_dir).read_text(encoding="utf-8").strip()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     return value or None
 
@@ -569,7 +572,15 @@ def ensure_token_when_incomplete(config: Settings) -> None:
     except (ValueError, OSError):
         # A malformed persisted file or an unwritable config dir surfaces on
         # the setup routes themselves; token creation must not wedge boot.
-        pass
+        # Still name the config dir (never the token) so a host run pointed
+        # at an unwritable default (e.g. C:\config on Windows) is diagnosable
+        # instead of silently bricked.
+        logger.warning(
+            "setup incomplete but the setup token could not be created "
+            "under config dir %s; point DOSSIER_CONFIG_DIR at a writable "
+            "directory",
+            getattr(config, "config_dir", "<unknown>"),
+        )
 
 
 __all__ = [
