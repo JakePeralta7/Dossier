@@ -20,8 +20,10 @@ the train service already mounts.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
-from collections.abc import Callable
+import tempfile
+from collections.abc import Callable, Iterable
 from contextlib import suppress
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -166,8 +168,9 @@ class TrainingObjectStore:
             if not page.get("IsTruncated"):
                 return keys
             next_token = page.get("NextContinuationToken")
-            if not next_token:
-                # A truncated page without a token can never be exhausted.
+            if not next_token or str(next_token) == token:
+                # A truncated page without a token can never be exhausted, and
+                # a repeated token would loop forever: fail closed.
                 raise _failure()
             token = str(next_token)
 
@@ -206,6 +209,34 @@ class TrainingObjectStore:
                 with suppress(Exception):
                     body.close()
         return digest.hexdigest(), size
+
+    def read_bytes(self, key: str, *, max_bytes: int = 16 * 1024 * 1024) -> bytes:
+        """Fetch one small object whole (labels pointers/manifests)."""
+
+        body = None
+        chunks: list[bytes] = []
+        size = 0
+        try:
+            response = self._client.get_object(Bucket=self._bucket, Key=key)
+            body = response.get("Body") if isinstance(response, dict) else None
+            if body is None:
+                raise _failure()
+            while chunk := body.read(_CHUNK):
+                size += len(chunk)
+                if size > max_bytes:
+                    raise _failure()
+                chunks.append(chunk)
+        except TrainingStorageError:
+            raise
+        except Exception as exc:
+            if _error_code(exc) in {"NoSuchKey", "NotFound", "404"}:
+                raise _not_found() from None
+            raise _failure() from None
+        finally:
+            if body is not None:
+                with suppress(Exception):
+                    body.close()
+        return b"".join(chunks)
 
     def upload(self, path: Path, key: str) -> tuple[str, int]:
         """PUT one local file to ``key``; returns ``(sha256, size)``.
@@ -263,7 +294,8 @@ class TrainingObjectStore:
             if not page.get("IsTruncated"):
                 return entries
             next_token = page.get("NextContinuationToken")
-            if not next_token:
+            if not next_token or str(next_token) == token:
+                # No token (or a repeated one) can never exhaust the listing.
                 raise _failure()
             token = str(next_token)
 
@@ -324,6 +356,127 @@ def create_store_from_env() -> TrainingObjectStore | None:
     return TrainingObjectStore.from_env()
 
 
+# ------------------------------------------------------- labels generations
+#
+# In s3 mode the app publishes confirmed labels as a generation tree plus a
+# pointer (``<episode>/labels/<gen>/<file>``,
+# ``<episode>/labels/manifest-<gen>.json``, ``<episode>/labels/current``),
+# while the training loaders read the flat local layout
+# (``<episode>/labels/turns.rttm`` ...) directly. Materialization resolves
+# the pointer (and verifies the manifest names the same generation) and
+# maps only the current generation's files onto the flat layout, so a
+# stale verbatim top-level copy (e.g. from a byte-for-byte datasets
+# cutover) can never shadow the published generation. Episodes without a
+# pointer keep the historical verbatim layout.
+
+_LABELS_SEGMENT = "/labels/"
+_POINTER_NAME = "current"
+_MAX_POINTER_BYTES = 1024
+
+
+def _is_generation_id(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 32
+        and all(char in "0123456789abcdef" for char in value)
+    )
+
+
+def _object_bytes(store: TrainingObjectStore, key: str) -> bytes:
+    read_bytes = getattr(store, "read_bytes", None)
+    if callable(read_bytes):
+        return read_bytes(key)  # type: ignore[no-any-return]
+    # Minimal-store fallback: stage through a temp file via ``download``.
+    with tempfile.TemporaryDirectory() as scratch:
+        staged = Path(scratch) / "object"
+        store.download(key, staged)
+        return staged.read_bytes()
+
+
+def resolve_label_generations(
+    store: TrainingObjectStore, keys: Iterable[str]
+) -> dict[str, str]:
+    """Map each workspace prefix with labels to its current generation.
+
+    Only workspaces whose ``labels/current`` pointer appears in ``keys``
+    are read. A malformed pointer, an unreadable/invalid manifest or a
+    manifest naming a different generation fails closed (a readable
+    pointer promises a complete generation; never fall back silently).
+    """
+
+    generations: dict[str, str] = {}
+    for key in keys:
+        if not key.endswith(f"{_LABELS_SEGMENT}{_POINTER_NAME}"):
+            continue
+        workspace = key[: -len(f"{_LABELS_SEGMENT}{_POINTER_NAME}")]
+        try:
+            raw = _object_bytes(store, key)
+        except TrainingStorageError:
+            raise
+        except Exception:
+            raise _failure() from None
+        if len(raw) > _MAX_POINTER_BYTES:
+            raise _failure()
+        generation = raw.decode("utf-8", errors="replace").strip()
+        if not _is_generation_id(generation):
+            raise _failure()
+        manifest_key = (
+            f"{workspace}/labels/manifest-{generation}.json"
+            if workspace
+            else f"labels/manifest-{generation}.json"
+        )
+        try:
+            manifest_raw = _object_bytes(store, manifest_key)
+            manifest = json.loads(manifest_raw.decode("utf-8"))
+        except TrainingStorageError:
+            raise
+        except Exception:
+            raise _failure() from None
+        if not isinstance(manifest, dict) or manifest.get("generation") != generation:
+            raise _failure()
+        generations[workspace] = generation
+    return generations
+
+
+def materialized_relative(
+    key: str, listing_prefix: str, generations: dict[str, str]
+) -> PurePosixPath | None:
+    """The local relative path ``key`` materializes to, or None to skip it.
+
+    With a current labels generation for the workspace, only that
+    generation's files land (top-level ``labels/<file>``), its
+    ``manifest-<gen>.json`` becomes ``labels/manifest.json``, and the
+    pointer, other generations and verbatim top-level label files are
+    skipped so nothing stale can shadow the current generation. Without
+    a pointer the key keeps its verbatim relative layout.
+    """
+
+    relative = key[len(listing_prefix) :] if listing_prefix else key
+    marker_at = key.rfind(_LABELS_SEGMENT)
+    if marker_at < 0:
+        return PurePosixPath(relative)
+    workspace = key[:marker_at]
+    generation = generations.get(workspace)
+    if generation is None:
+        return PurePosixPath(relative)
+    after = key[marker_at + len(_LABELS_SEGMENT) :]
+    if after == _POINTER_NAME:
+        return None
+    relative_marker_at = relative.rfind(_LABELS_SEGMENT)
+    head = relative[:relative_marker_at] if relative_marker_at >= 0 else ""
+    labels_dir = f"{head}/labels" if head else "labels"
+    if after == f"manifest-{generation}.json":
+        return PurePosixPath(labels_dir) / "manifest.json"
+    if after.startswith(f"{generation}/"):
+        return PurePosixPath(labels_dir) / after[len(generation) + 1 :]
+    first, separator, _rest = after.partition("/")
+    if separator and _is_generation_id(first):
+        return None  # a non-current generation never lands
+    if not separator:
+        return None  # verbatim top-level copy: the generation replaces it
+    return PurePosixPath(relative)
+
+
 def materialize_prefix(
     store: TrainingObjectStore,
     key_prefix: str,
@@ -335,21 +488,28 @@ def materialize_prefix(
 
     The local tree mirrors the key layout below the prefix, so a datasets
     materialization lands at the exact relative paths the local loaders
-    glob (``<episode>/episode.toml``, ``<episode>/labels/...``). Returns
-    the downloaded local paths in key order.
+    glob (``<episode>/episode.toml``, ``<episode>/labels/...``) - with
+    current label generations flattened onto that layout (see
+    :func:`materialized_relative`). ``include`` filters on the bucket
+    key and is applied after generation resolution, so a filter like
+    eval's can stay key-shaped while the pointer is still resolved.
+    Returns the downloaded local paths in key order.
     """
 
     base = key_prefix.strip("/")
     listing_prefix = f"{base}/" if base else ""
     keys = store.list_keys(listing_prefix)
+    generations = resolve_label_generations(store, keys)
     root = Path(dest_root)
     root.mkdir(parents=True, exist_ok=True)
     downloaded: list[Path] = []
     for key in keys:
         if include is not None and not include(key):
             continue
-        relative = key[len(listing_prefix) :] if listing_prefix else key
-        parts = PurePosixPath(relative).parts
+        relative = materialized_relative(key, listing_prefix, generations)
+        if relative is None:
+            continue
+        parts = relative.parts
         if not parts or any(part in {"", ".", ".."} for part in parts):
             raise _failure()
         target = root.joinpath(*parts)
@@ -366,5 +526,7 @@ __all__ = [
     "TrainingStorageError",
     "create_store_from_env",
     "materialize_prefix",
+    "materialized_relative",
+    "resolve_label_generations",
     "s3_backends_from_env",
 ]

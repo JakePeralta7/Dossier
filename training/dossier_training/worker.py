@@ -47,6 +47,8 @@ from .storage import (
     TrainingStorageError,
     create_store_from_env,
     materialize_prefix,
+    materialized_relative,
+    resolve_label_generations,
     s3_backends_from_env,
 )
 
@@ -185,6 +187,71 @@ def _upload_tree(
     return uploaded
 
 
+def _finalize_metric_paths(
+    metrics: Mapping[str, Any],
+    replacements: Sequence[tuple[Path, str]],
+) -> dict[str, Any]:
+    """Rewrite scratch-staging paths in metrics to their stored location.
+
+    Trainers record absolute paths (checkpoint, exported artifacts, run
+    logs, config roots) captured while a root was staged in scratch. When
+    that root is bucket-backed the stored location is its bucket key;
+    when it is local the path is durable and kept verbatim. ``replacements``
+    carries only the scratch-staged roots as ``(local root, bucket
+    prefix)`` pairs, so every mode combination finalizes correctly and a
+    mixed-mode run never persists a DB path into deleted scratch.
+    """
+
+    if not replacements:
+        return dict(metrics)
+    resolved = [(Path(root).resolve(), prefix.strip("/")) for root, prefix in replacements]
+
+    def _rewrite(value: Any) -> Any:
+        if isinstance(value, str):
+            try:
+                candidate = Path(value).resolve()
+            except (OSError, RuntimeError, ValueError):
+                return value
+            for root, prefix in resolved:
+                try:
+                    relative = candidate.relative_to(root)
+                except ValueError:
+                    continue
+                if relative == Path("."):
+                    return prefix
+                return f"{prefix}/{relative.as_posix()}"
+            return value
+        if isinstance(value, Mapping):
+            return {key: _rewrite(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [_rewrite(item) for item in value]
+        return value
+
+    rewritten = _rewrite(dict(metrics))
+    assert isinstance(rewritten, dict)
+    return rewritten
+
+
+def _metric_path_replacements(
+    store: TrainingObjectStore | None,
+    backends: Mapping[str, bool],
+    *,
+    datasets: Path,
+    runs: Path,
+    models: Path,
+) -> list[tuple[Path, str]]:
+    """Scratch roots a finished run must rewrite to bucket keys in metrics."""
+
+    replacements: list[tuple[Path, str]] = []
+    if store is not None and backends.get("datasets", False):
+        replacements.append((Path(datasets), DATASETS_PREFIX))
+    if store is not None and backends.get("runs", False):
+        replacements.append((Path(runs), RUNS_PREFIX))
+    if store is not None and backends.get("models", False):
+        replacements.append((Path(models), MODELS_PREFIX))
+    return replacements
+
+
 def _scratch_max_bytes() -> int:
     """The materialization bound (``DOSSIER_TRAINING_SCRATCH_MAX_BYTES``)."""
 
@@ -222,12 +289,28 @@ def _materialize_episodes(store: TrainingObjectStore, scratch: Path) -> int:
             if key.endswith(f"/{SPEC_NAME}")
         }
     )
-    selected = [
-        (key, size)
-        for key, size in entries
-        if any(key.startswith(f"{prefix}/") for prefix in prefixes)
-    ]
-    total = sum(size for _key, size in selected)
+
+    def _selected(key: str) -> bool:
+        return any(key.startswith(f"{prefix}/") for prefix in prefixes)
+
+    # Resolve s3 label generations under discovered episodes only, then
+    # map the current generation onto the flat layout the loaders read;
+    # stale verbatim copies and non-current generations never land.
+    generations = resolve_label_generations(
+        store, [key for key, _size in entries if _selected(key)]
+    )
+    selected: list[tuple[str, Path]] = []
+    total = 0
+    for key, size in entries:
+        if not _selected(key):
+            continue
+        relative = materialized_relative(
+            key, f"{DATASETS_PREFIX}/", generations
+        )
+        if relative is None:
+            continue
+        selected.append((key, relative))
+        total += size
     bound = _scratch_max_bytes()
     if total > bound:
         raise WorkerError(
@@ -236,9 +319,8 @@ def _materialize_episodes(store: TrainingObjectStore, scratch: Path) -> int:
             f"({bound}); raise it or train on a subset"
         )
     downloaded = 0
-    for key, _size in selected:
-        relative = key.removeprefix(f"{DATASETS_PREFIX}/")
-        parts = relative.split("/")
+    for key, relative in selected:
+        parts = relative.parts
         if not parts or any(part in {"", ".", ".."} for part in parts):
             raise WorkerError("dataset materialization failed: invalid object key")
         store.download(key, scratch.joinpath(*parts))
@@ -632,12 +714,15 @@ def _resolve_eval_root(
     assert store is not None
     scratch = _make_scratch()
     try:
+        # Generation-shaped label keys (``labels/<gen>/turns.rttm``) match
+        # here too; materialize_prefix resolves labels/current and lands
+        # only the current generation at ``labels/turns.rttm``.
         materialize_prefix(
             store,
             prefix,
             scratch,
             include=lambda key: key.endswith("episode.toml")
-            or key.endswith(f"/labels/{LABELS_NAME}"),
+            or ("/labels/" in key and key.endswith(f"/{LABELS_NAME}")),
         )
     except TrainingStorageError as exc:
         _remove_scratch(scratch)
@@ -1033,6 +1118,16 @@ def train_asd_and_store(
         )
         if exported.warnings:
             metrics["warnings"] = list(exported.warnings)
+        metrics = _finalize_metric_paths(
+            metrics,
+            _metric_path_replacements(
+                resolved_store,
+                resolved_backends,
+                datasets=datasets,
+                runs=runs,
+                models=models,
+            ),
+        )
         _store_model_row(model_id, path=artifact_row_path, metrics=metrics)
         return metrics
     finally:
@@ -1294,6 +1389,16 @@ def train_voice_and_store(
         )
         if export.warnings:
             metrics["warnings"] = list(export.warnings)
+        metrics = _finalize_metric_paths(
+            metrics,
+            _metric_path_replacements(
+                resolved_store,
+                resolved_backends,
+                datasets=datasets,
+                runs=runs,
+                models=models,
+            ),
+        )
         _store_model_row(
             model_id,
             path=row_path,

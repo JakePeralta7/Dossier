@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,7 @@ import pytest
 
 from app.core.ids import new_uuid7
 from dossier_training import worker as train_worker
-from dossier_training.asd.dataset import discover_episodes
+from dossier_training.asd.dataset import discover_episodes, load_turns
 from dossier_training.storage import (
     TrainingObjectStore,
     TrainingStorageError,
@@ -107,6 +108,32 @@ def seed_episode(client: FakeS3Client, workspace: str = "shows/s/ep1") -> None:
     client.objects[f"datasets/{workspace}/angles/wide.mp4"] = b"video-bytes"
     client.objects[f"datasets/{workspace}/labels/turns.rttm"] = b"turns"
     client.objects[f"datasets/{workspace}/labels/people.json"] = b"[]"
+
+
+GEN = "0123456789abcdef0123456789abcdef"
+OLD_GEN = "fedcba9876543210fedcba9876543210"
+GEN_TURNS = b"SPEAKER wide 0 1.000 2.000 <NA> <NA> person_1 <NA> <NA>\n"
+GEN_PEOPLE = b'[{"id": "person_1", "name": "Ada"}]'
+
+
+def seed_episode_generations(client: FakeS3Client, workspace: str = "shows/s/ep1") -> None:
+    """S3-mode labels shape: generation tree + pointer, plus stale copies."""
+
+    base = f"datasets/{workspace}"
+    client.objects[f"{base}/episode.toml"] = EPISODE_TOML.encode()
+    client.objects[f"{base}/angles/wide.mp4"] = b"video-bytes"
+    # Stale verbatim top-level copies (e.g. a byte-for-byte datasets cutover)
+    # and an older generation must never shadow the current generation.
+    client.objects[f"{base}/labels/turns.rttm"] = b"STALE-TURNS"
+    client.objects[f"{base}/labels/people.json"] = b'"stale"'
+    client.objects[f"{base}/labels/{OLD_GEN}/turns.rttm"] = b"OLD-TURNS"
+    client.objects[f"{base}/labels/current"] = GEN.encode()
+    manifest = {"generation": GEN, "files": {"turns.rttm": {}, "people.json": {}}}
+    client.objects[f"{base}/labels/manifest-{GEN}.json"] = json.dumps(manifest).encode()
+    client.objects[f"{base}/labels/{GEN}/turns.rttm"] = GEN_TURNS
+    client.objects[f"{base}/labels/{GEN}/people.json"] = GEN_PEOPLE
+    client.objects[f"{base}/labels/{GEN}/faces.json"] = b"[]"
+    client.objects[f"{base}/labels/{GEN}/turns.uem"] = b"uem"
 
 
 def test_list_keys_exhausts_pages(store: TrainingObjectStore, client: FakeS3Client) -> None:
@@ -329,3 +356,134 @@ def test_episode_workspace_prefix_legacy_head_walk(
         with psycopg.connect(train_worker.database_dsn()) as conn, conn.cursor() as cursor:
             cursor.execute("DELETE FROM episode WHERE id IN (%s, %s)", (episode_id, recorded_id))
             cursor.execute("DELETE FROM show WHERE id = %s", (show_id,))
+
+
+def test_materialize_episodes_flattens_current_labels_generation(
+    store: TrainingObjectStore, client: FakeS3Client, tmp_path: Path
+) -> None:
+    seed_episode_generations(client)
+    scratch = tmp_path / "scratch"
+
+    train_worker._materialize_episodes(store, scratch)
+
+    episode = scratch / "shows/s/ep1"
+    assert (episode / "labels/turns.rttm").read_bytes() == GEN_TURNS
+    assert (episode / "labels/people.json").read_bytes() == GEN_PEOPLE
+    assert (episode / "labels/manifest.json").is_file()
+    assert not (episode / "labels" / GEN).exists()
+    assert not (episode / "labels" / OLD_GEN).exists()
+    assert not (episode / "labels/current").exists()
+    specs = discover_episodes(scratch)
+    assert [turn.speaker for turn in load_turns(specs[0])] == ["person_1"]
+
+
+def test_eval_materialization_resolves_labels_generation(
+    store: TrainingObjectStore, client: FakeS3Client, tmp_path: Path
+) -> None:
+    seed_episode_generations(client)
+
+    root, scratch = train_worker._resolve_eval_root(
+        None,  # type: ignore[arg-type] - the override+s3 branch never uses conn
+        None,
+        {"dataset_dir": "shows/s/ep1"},
+        store,
+        {"datasets": True, "models": False, "runs": False},
+    )
+    try:
+        assert (root / "episode.toml").is_file()
+        assert (root / "labels/turns.rttm").read_bytes() == GEN_TURNS
+        assert not (root / "angles").exists()  # eval never materializes masters
+        assert not (root / "labels" / GEN).exists()
+    finally:
+        train_worker._remove_scratch(scratch)
+
+
+def test_labels_pointer_manifest_mismatch_fails_closed(
+    store: TrainingObjectStore, client: FakeS3Client, tmp_path: Path
+) -> None:
+    seed_episode_generations(client)
+    base = "datasets/shows/s/ep1"
+    client.objects[f"{base}/labels/manifest-{GEN}.json"] = json.dumps(
+        {"generation": OLD_GEN}
+    ).encode()
+
+    with pytest.raises(TrainingStorageError):
+        train_worker._materialize_episodes(store, tmp_path / "scratch")
+
+
+class _RepeatingTokenClient(FakeS3Client):
+    def __init__(self) -> None:
+        super().__init__()
+        self.list_calls = 0
+
+    def list_objects_v2(self, **kwargs: Any) -> dict[str, Any]:
+        self.list_calls += 1
+        return {
+            "Contents": [{"Key": "datasets/x", "Size": 1}],
+            "IsTruncated": True,
+            "NextContinuationToken": "same-token",
+        }
+
+
+def test_repeating_continuation_token_fails_closed() -> None:
+    client = _RepeatingTokenClient()
+    repeating_store = TrainingObjectStore(client, "test-bucket")
+
+    with pytest.raises(TrainingStorageError):
+        repeating_store.list_keys("datasets/")
+    assert client.list_calls == 2  # bounded: no endless pagination loop
+
+    client.list_calls = 0
+    with pytest.raises(TrainingStorageError):
+        repeating_store.list_objects("datasets/")
+    assert client.list_calls == 2
+
+
+def test_finalize_metric_paths_mixed_modes(tmp_path: Path) -> None:
+    runs_root = tmp_path / "scratch" / "runs"
+    models_root = tmp_path / "scratch" / "models"
+    datasets_root = tmp_path / "scratch" / "datasets"
+    durable = tmp_path / "durable-runs"
+    metrics: dict[str, Any] = {
+        "checkpoint": str(runs_root / "asd/r1/best.pt"),
+        "artifact": str(models_root / "asd.pt"),
+        "onnx": str(models_root / "asd.onnx"),
+        "config_path": str(runs_root / "voice/r1/config.yaml"),
+        "config": {
+            "runs_dir": str(runs_root),
+            "models_dir": str(models_root),
+            "datasets_dir": str(datasets_root),
+        },
+        "history": [{"log": str(runs_root / "train.log")}],
+        "local_checkpoint": str(durable / "best.pt"),
+        "name": "asd",
+    }
+
+    # runs s3 only: checkpoint/run paths become bucket keys, model and
+    # durable-local paths stay verbatim.
+    out = train_worker._finalize_metric_paths(metrics, [(runs_root, "runs")])
+    assert out["checkpoint"] == "runs/asd/r1/best.pt"
+    assert out["config_path"] == "runs/voice/r1/config.yaml"
+    assert out["config"]["runs_dir"] == "runs"
+    assert out["config"]["datasets_dir"] == str(datasets_root)
+    assert out["artifact"] == str(models_root / "asd.pt")
+    assert out["local_checkpoint"] == str(durable / "best.pt")
+    assert out["history"] == [{"log": "runs/train.log"}]
+
+    replacements = train_worker._metric_path_replacements(
+        TrainingObjectStore(FakeS3Client(), "b"),
+        {"datasets": True, "runs": False, "models": True},
+        datasets=datasets_root,
+        runs=runs_root,
+        models=models_root,
+    )
+    assert replacements == [(datasets_root, "datasets"), (models_root, "models")]
+    out = train_worker._finalize_metric_paths(metrics, replacements)
+    assert out["artifact"] == "models/asd.pt"
+    assert out["config"] == {
+        "runs_dir": str(runs_root),
+        "models_dir": "models",
+        "datasets_dir": "datasets",
+    }
+    # Local mode (no replacements) is byte-identical.
+    assert train_worker._finalize_metric_paths(metrics, []) == metrics
