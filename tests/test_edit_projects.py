@@ -297,6 +297,64 @@ async def test_concurrent_stores_take_exactly_one_revision(
     assert row.revision == 1
 
 
+async def test_concurrent_second_saves_cannot_share_revision_two(
+    engine: AsyncEngine, committed_episode: UUID, datasets_dir: Path
+) -> None:
+    """The stale-head case: both saves start from an existing revision 1."""
+
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with factory() as session, UnitOfWork(session) as uow:
+        first = await EditProjectService(uow, datasets_dir=datasets_dir).store(
+            committed_episode,
+            content=project_bytes(marker="base"),
+            source="worker",
+            base_revision=None,
+            schema_version=19,
+            expected_head=None,
+        )
+    assert first.revision == 1
+
+    async def store_once() -> tuple[EditProjectRevision, bytes]:
+        content = project_bytes(marker=uuid4().hex)
+        async with factory() as session, UnitOfWork(session) as uow:
+            row = await EditProjectService(
+                uow, datasets_dir=datasets_dir
+            ).store(
+                committed_episode,
+                content=content,
+                source="web",
+                base_revision=1,
+                schema_version=19,
+                expected_head=1,
+            )
+        return row, content
+
+    results = await asyncio.gather(
+        store_once(), store_once(), return_exceptions=True
+    )
+    winners = [result for result in results if isinstance(result, tuple)]
+    conflicts = [result for result in results if isinstance(result, ConflictError)]
+    assert len(winners) == 1
+    assert len(conflicts) == 1
+
+    row, content = winners[0]
+    assert row.revision == 2
+    root = workspace(datasets_dir)
+    stored = (root / "analysis/edit/revisions/000002.fcproj").read_bytes()
+    # The loser must never publish over the winner: bytes and row agree.
+    assert stored == content
+    assert row.sha256 == hashlib.sha256(stored).hexdigest()
+
+    async with factory() as session, UnitOfWork(session) as uow:
+        projects = uow.repo(EditProjectRepository)
+        project = await projects.require_by_episode(committed_episode)
+        assert project.head_revision == 2
+        assert await projects.count_revisions(project.id) == 2
+        revision = await projects.revision(project.id, 2)
+        assert revision is not None
+        assert revision.sha256 == row.sha256
+
+
 async def test_oversized_project_is_rejected(
     service: EditProjectService, episode: Episode, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -390,6 +448,17 @@ async def test_read_rejects_a_tampered_path(
     await uow.session.flush()
 
     with pytest.raises(NotFoundError):
+        await service.read(episode.id, row.revision)
+
+
+async def test_read_rejects_bytes_that_do_not_match_the_recorded_hash(
+    service: EditProjectService, episode: Episode, datasets_dir: Path
+) -> None:
+    row = await store(service, episode.id)
+    path = workspace(datasets_dir) / "analysis/edit/revisions/000001.fcproj"
+    path.write_bytes(project_bytes(marker="corrupted"))
+
+    with pytest.raises(InvalidOperationError):
         await service.read(episode.id, row.revision)
 
 

@@ -1,9 +1,10 @@
 """Edit project and revision queries.
 
 The project row is the per-episode head counter; revisions are ordered by
-their number and never updated. ``lock_by_episode`` is the compare-and-set
-point: a store takes the row ``FOR UPDATE`` before allocating the next
-revision, so two saves for one episode serialize. Every method is SQL-only; the
+their number and never updated. ``lock_head`` is the compare-and-set point: a
+store takes the row ``FOR UPDATE`` and reads the head as a scalar before
+allocating the next revision, so two saves for one episode serialize and the
+loser never trusts a stale identity-mapped value. Every method is SQL-only; the
 service owns transaction boundaries and the unit of work commits.
 """
 
@@ -33,11 +34,18 @@ class EditProjectRepository(BaseRepository[EditProject]):
             raise NotFoundError(EditProject.__name__, episode_id)
         return project
 
-    async def lock_by_episode(self, episode_id: UUID) -> EditProject | None:
-        """The episode's project row held for update (None before the first store)."""
+    async def lock_head(self, episode_id: UUID) -> int | None:
+        """Lock the episode's project row and read its head fresh.
+
+        Returns None before the first store. The scalar column is never served
+        from the identity map, unlike a locked entity select: a session that
+        loaded the project earlier (the optimistic pre-check) still sees the
+        committed head here, so a concurrent save cannot pass the re-check with
+        a stale value and overwrite the winner's revision file.
+        """
 
         stmt = (
-            self._select()
+            select(EditProject.head_revision)
             .where(EditProject.episode_id == episode_id)
             .with_for_update()
         )

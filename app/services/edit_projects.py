@@ -123,7 +123,9 @@ class EditProjectService(BaseService):
         """The exact stored project bytes for one revision.
 
         The stored path is resolved under the episode workspace, so a tampered
-        or escaping row is a 404 rather than a host-file read.
+        or escaping row is a 404 rather than a host-file read. The bytes are
+        also checked against the row's sha256: a corrupted or overwritten
+        revision is an error, never returned silently.
         """
 
         row = await self.revision(episode_id, revision)
@@ -133,9 +135,14 @@ class EditProjectService(BaseService):
         except ValueError as exc:
             raise NotFoundError("edit revision", revision) from exc
         try:
-            return await anyio.to_thread.run_sync(path.read_bytes)
+            content = await anyio.to_thread.run_sync(path.read_bytes)
         except OSError as exc:
             raise NotFoundError("edit revision", revision) from exc
+        if hashlib.sha256(content).hexdigest() != row.sha256:
+            raise InvalidOperationError(
+                f"edit revision {revision} does not match its recorded sha256"
+            )
+        return content
 
     # ------------------------------------------------------------------ store
 
@@ -184,21 +191,26 @@ class EditProjectService(BaseService):
                     partial(_write_temporary, manifest_target, manifest_bytes)
                 )
             async with self._uow.transaction():
-                locked = await projects.lock_by_episode(episode_id)
-                locked_head = 0 if locked is None else locked.head_revision
-                _require_expected_head(expected_head, locked_head)
-                if locked_head != head:
+                # The scalar lock is read fresh from the database, never from
+                # the identity map: the pre-read above must not let a
+                # concurrent save pass this re-check with a stale head.
+                locked_head = await projects.lock_head(episode_id)
+                current = 0 if locked_head is None else locked_head
+                _require_expected_head(expected_head, current)
+                if current != head:
                     # The temporary file was written for head + 1; never publish
                     # it over a revision chosen for a different head.
                     raise ConflictError(
-                        f"the edit project head moved to {locked_head}; "
+                        f"the edit project head moved to {current}; "
                         f"expected {head}"
                     )
-                if locked is None:
-                    locked = await projects.add(
+                if locked_head is None:
+                    project_row = await projects.add(
                         EditProject(episode_id=episode_id, head_revision=0)
                     )
-                revision = locked_head + 1
+                else:
+                    project_row = await projects.require_by_episode(episode_id)
+                revision = current + 1
                 await anyio.to_thread.run_sync(partial(_publish, temporary, target))
                 published = True
                 if manifest_target is not None and manifest_temporary is not None:
@@ -208,7 +220,7 @@ class EditProjectService(BaseService):
                     manifest_published = True
                 row = await self._uow.repo(EditProjectRevisionRepository).add(
                     EditProjectRevision(
-                        project_id=locked.id,
+                        project_id=project_row.id,
                         revision=revision,
                         source=source,
                         base_revision=base_revision,
@@ -218,7 +230,7 @@ class EditProjectService(BaseService):
                         path=target.relative_to(root).as_posix(),
                     )
                 )
-                locked.head_revision = revision
+                project_row.head_revision = revision
                 await self._uow.session.flush()
                 return row
         except IntegrityError as exc:
