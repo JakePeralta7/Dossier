@@ -262,6 +262,10 @@ export interface paths {
          *     A supplied editor token (header or query) must name this episode's active
          *     session; without a token the route behaves as before, because the token is
          *     a capability for the media names, not authentication for the project.
+         *
+         *     With ``browser=1`` the token is mandatory and the bytes are translated for
+         *     the session's virtual media (never a host path). A session whose base moved
+         *     is 409 so the client re-opens one instead of editing a stale copy.
          */
         get: operations["get_edit_project_api_episodes__episode_id__edit_project_get"];
         /**
@@ -278,6 +282,10 @@ export interface paths {
          *     rejected: it would authorize a blind overwrite. A well-formed stale base is
          *     a 409 from the service's compare-and-set, and the body must be a JSON object
          *     with ``format`` and ``schema_version == 19``.
+         *
+         *     With ``browser=1`` the token is mandatory, the body is the browser project
+         *     and it is reverse-translated before the same store: a stale session base or
+         *     an unknown virtual media name fails before anything is written.
          */
         put: operations["put_edit_project_api_episodes__episode_id__edit_project_put"];
         post?: never;
@@ -2717,6 +2725,7 @@ export interface operations {
         parameters: {
             query?: {
                 token?: string | null;
+                browser?: boolean;
             };
             header?: never;
             path: {
@@ -2726,7 +2735,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The current head revision bytes; ETag and X-Dossier-Revision carry its number */
+            /** @description The current head revision bytes (or the translated browser project with browser=1); ETag and X-Dossier-Revision carry its number */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2753,6 +2762,24 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorOut"];
                 };
             };
+            /** @description Conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Uploaded payload exceeds a size cap */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
             /** @description Request validation or domain rule failed */
             422: {
                 headers: {
@@ -2766,7 +2793,10 @@ export interface operations {
     };
     put_edit_project_api_episodes__episode_id__edit_project_put: {
         parameters: {
-            query?: never;
+            query?: {
+                token?: string | null;
+                browser?: boolean;
+            };
             header?: never;
             path: {
                 episode_id: string;
@@ -2786,6 +2816,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EditRevisionOut"];
+                };
+            };
+            /** @description Missing or invalid capability token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
                 };
             };
             /** @description Resource not found */

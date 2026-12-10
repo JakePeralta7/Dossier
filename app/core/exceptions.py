@@ -41,6 +41,16 @@ class InvalidOperationError(DomainError):
     status_code = 422
 
 
+class TranslationError(DomainError):
+    """A stored project cannot be translated without exposing host data.
+
+    A server-side inconsistency (never a caller mistake), so it answers 500:
+    the message says what failed and never echoes a path.
+    """
+
+    status_code = 500
+
+
 class InvalidMediaError(DomainError):
     """The supplied file or bundle cannot be read as media."""
 

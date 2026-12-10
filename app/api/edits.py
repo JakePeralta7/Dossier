@@ -27,6 +27,7 @@ from starlette.requests import ClientDisconnect
 from app.api.deps import (
     EditProjectServiceDep,
     EditSessionServiceDep,
+    EditTranslationServiceDep,
     JobQueueDep,
     JobServiceDep,
 )
@@ -71,12 +72,13 @@ _BASE_REVISION = re.compile(r"[1-9][0-9]{0,17}")
     responses={
         200: {
             "description": (
-                "The current head revision bytes; ETag and X-Dossier-Revision "
-                "carry its number"
+                "The current head revision bytes (or the translated browser "
+                "project with browser=1); ETag and X-Dossier-Revision carry "
+                "its number"
             ),
             "content": {_PROJECT_MEDIA_TYPE: {}},
         },
-        **errors(401, 404, 422),
+        **errors(401, 404, 409, 413, 422),
     },
 )
 async def get_edit_project(
@@ -84,7 +86,9 @@ async def get_edit_project(
     request: Request,
     service: EditProjectServiceDep,
     sessions: EditSessionServiceDep,
+    translations: EditTranslationServiceDep,
     token: Annotated[str | None, Query(max_length=MAX_TOKEN_CHARS)] = None,
+    browser: Annotated[bool, Query()] = False,
 ) -> Response:
     """The head revision bytes with their validator headers.
 
@@ -94,9 +98,18 @@ async def get_edit_project(
     A supplied editor token (header or query) must name this episode's active
     session; without a token the route behaves as before, because the token is
     a capability for the media names, not authentication for the project.
+
+    With ``browser=1`` the token is mandatory and the bytes are translated for
+    the session's virtual media (never a host path). A session whose base moved
+    is 409 so the client re-opens one instead of editing a stale copy.
     """
 
     supplied = _edit_token(request, token)
+    if browser:
+        revision, content = await translations.browser_project(
+            episode_id, token=supplied
+        )
+        return _project_response(revision, content)
     if supplied is not None:
         sessions.authorize(episode_id, supplied)
     row, content = await service.read_head(episode_id)
@@ -106,7 +119,7 @@ async def get_edit_project(
 @router.put(
     "/api/episodes/{episode_id}/edit/project",
     response_model=EditRevisionOut,
-    responses=errors(404, 409, 413, 422, 428),
+    responses=errors(401, 404, 409, 413, 422, 428),
     # The handler streams raw bytes from Request, so FastAPI cannot infer a
     # body parameter on its own; document it for the generated web types.
     openapi_extra={
@@ -124,6 +137,9 @@ async def put_edit_project(
     episode_id: UUID,
     request: Request,
     service: EditProjectServiceDep,
+    translations: EditTranslationServiceDep,
+    token: Annotated[str | None, Query(max_length=MAX_TOKEN_CHARS)] = None,
+    browser: Annotated[bool, Query()] = False,
 ) -> EditRevisionOut:
     """Save one immutable revision of the raw ``.fcproj`` body.
 
@@ -137,6 +153,10 @@ async def put_edit_project(
     rejected: it would authorize a blind overwrite. A well-formed stale base is
     a 409 from the service's compare-and-set, and the body must be a JSON object
     with ``format`` and ``schema_version == 19``.
+
+    With ``browser=1`` the token is mandatory, the body is the browser project
+    and it is reverse-translated before the same store: a stale session base or
+    an unknown virtual media name fails before anything is written.
     """
 
     base = _base_revision(request)
@@ -151,14 +171,22 @@ async def put_edit_project(
             ),
         )
     content = await _read_bounded(request, settings.edit_max_project_bytes)
-    row = await service.store(
-        episode_id,
-        content=content,
-        source="web",
-        base_revision=base,
-        schema_version=PROJECT_SCHEMA_VERSION,
-        expected_head=base,
-    )
+    if browser:
+        row = await translations.save_browser_project(
+            episode_id,
+            token=_edit_token(request, token),
+            content=content,
+            base_revision=base,
+        )
+    else:
+        row = await service.store(
+            episode_id,
+            content=content,
+            source="web",
+            base_revision=base,
+            schema_version=PROJECT_SCHEMA_VERSION,
+            expected_head=base,
+        )
     return EditRevisionOut.from_row(row)
 
 

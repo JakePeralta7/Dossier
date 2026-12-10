@@ -951,7 +951,7 @@
           "edits"
         ],
         "summary": "Get Edit Project",
-        "description": "The head revision bytes with their validator headers.\n\n``ETag: \"rev-<n>\"`` is the value a save must send back as ``If-Match``.\n``Cache-Control: no-store`` because a project changes on every save.\n\nA supplied editor token (header or query) must name this episode's active\nsession; without a token the route behaves as before, because the token is\na capability for the media names, not authentication for the project.",
+        "description": "The head revision bytes with their validator headers.\n\n``ETag: \"rev-<n>\"`` is the value a save must send back as ``If-Match``.\n``Cache-Control: no-store`` because a project changes on every save.\n\nA supplied editor token (header or query) must name this episode's active\nsession; without a token the route behaves as before, because the token is\na capability for the media names, not authentication for the project.\n\nWith ``browser=1`` the token is mandatory and the bytes are translated for\nthe session's virtual media (never a host path). A session whose base moved\nis 409 so the client re-opens one instead of editing a stale copy.",
         "operationId": "get_edit_project_api_episodes__episode_id__edit_project_get",
         "parameters": [
           {
@@ -980,11 +980,21 @@
               ],
               "title": "Token"
             }
+          },
+          {
+            "name": "browser",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Browser"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "The current head revision bytes; ETag and X-Dossier-Revision carry its number",
+            "description": "The current head revision bytes (or the translated browser project with browser=1); ETag and X-Dossier-Revision carry its number",
             "content": {
               "application/octet-stream": {}
             }
@@ -1001,6 +1011,26 @@
           },
           "404": {
             "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Uploaded payload exceeds a size cap",
             "content": {
               "application/json": {
                 "schema": {
@@ -1026,7 +1056,7 @@
           "edits"
         ],
         "summary": "Put Edit Project",
-        "description": "Save one immutable revision of the raw ``.fcproj`` body.\n\nThe body is read with a hard cap: a declared ``Content-Length`` over the\nlimit is rejected before reading, and a streamed body stops as soon as it\ncrosses the cap instead of being buffered whole.\n\nAn existing project requires ``If-Match: \"rev-<n>\"`` (strictly one strong\ntag) or the fallback ``X-Dossier-Base-Revision: <n>``. The first save may\nomit both; omitting them once a head exists is 428. ``If-Match: *`` is\nrejected: it would authorize a blind overwrite. A well-formed stale base is\na 409 from the service's compare-and-set, and the body must be a JSON object\nwith ``format`` and ``schema_version == 19``.",
+        "description": "Save one immutable revision of the raw ``.fcproj`` body.\n\nThe body is read with a hard cap: a declared ``Content-Length`` over the\nlimit is rejected before reading, and a streamed body stops as soon as it\ncrosses the cap instead of being buffered whole.\n\nAn existing project requires ``If-Match: \"rev-<n>\"`` (strictly one strong\ntag) or the fallback ``X-Dossier-Base-Revision: <n>``. The first save may\nomit both; omitting them once a head exists is 428. ``If-Match: *`` is\nrejected: it would authorize a blind overwrite. A well-formed stale base is\na 409 from the service's compare-and-set, and the body must be a JSON object\nwith ``format`` and ``schema_version == 19``.\n\nWith ``browser=1`` the token is mandatory, the body is the browser project\nand it is reverse-translated before the same store: a stale session base or\nan unknown virtual media name fails before anything is written.",
         "operationId": "put_edit_project_api_episodes__episode_id__edit_project_put",
         "parameters": [
           {
@@ -1038,6 +1068,33 @@
               "format": "uuid",
               "title": "Episode Id"
             }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "browser",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Browser"
+            }
           }
         ],
         "responses": {
@@ -1047,6 +1104,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/EditRevisionOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid capability token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
                 }
               }
             }

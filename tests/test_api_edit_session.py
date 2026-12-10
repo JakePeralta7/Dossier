@@ -177,17 +177,23 @@ async def episode(uow: UnitOfWork) -> Episode:
 
 def project_bytes(**overrides: object) -> bytes:
     payload: dict[str, object] = {
-        "format": "filmcraft",
+        "format": "filmcraft.project",
         "schema_version": 19,
-        "items": {},
+        "project": {"items": {}},
     }
     payload.update(overrides)
     return json.dumps(payload).encode("utf-8")
 
 
 async def store_project(client: AsyncClient, episode_id: object) -> None:
+    await store_project_bytes(client, episode_id, project_bytes())
+
+
+async def store_project_bytes(
+    client: AsyncClient, episode_id: object, body: bytes
+) -> None:
     response = await client.put(
-        f"/api/episodes/{episode_id}/edit/project", content=project_bytes()
+        f"/api/episodes/{episode_id}/edit/project", content=body
     )
     assert response.status_code == 200, response.text
 
@@ -368,7 +374,7 @@ async def test_session_payload_names_media_and_resources(
     assert expires > datetime.now(UTC) + timedelta(hours=11)
     assert payload["base_revision"] == 1
     assert payload["project"] == {
-        "url": f"/api/episodes/{episode.id}/edit/project",
+        "url": f"/api/episodes/{episode.id}/edit/project?browser=1",
         "etag": '"rev-1"',
     }
     assert len(payload["media"]) == 1
@@ -432,7 +438,7 @@ async def test_base_revision_follows_the_project_head(
     ]
     saved = await client.put(
         f"/api/episodes/{episode.id}/edit/project",
-        content=project_bytes(marker="two"),
+        content=project_bytes(project={"items": {}, "name": "two"}),
         headers={"If-Match": head},
     )
     assert saved.status_code == 200, saved.text
@@ -749,3 +755,299 @@ async def test_archived_resources_are_not_in_a_new_session(
         session["resources"][0]["url"], headers=token_headers(session["token"])
     )
     assert_error(stale, 401, "UnauthorizedError")
+
+
+# --------------------------------------------------------- browser project
+
+
+def canonical_browser_project(media_paths: list[Path], *, workspace: Path) -> bytes:
+    """A real-shaped v19 project naming the given host media paths."""
+
+    items: dict[str, Any] = {}
+    saved: dict[str, Any] = {}
+    for index, path in enumerate(media_paths, start=1):
+        items[str(index)] = {
+            "id": index,
+            "name": f"media{index}",
+            "label": f"Media {index}",
+            "metadata": {"note": "keep"},
+            "created": "2026-12-01T10:00:00Z",
+            "kind": {
+                "Media": {
+                    "media": {
+                        "File": {"path": str(path)},
+                        "info": {"duration": 1.0},
+                        "proxy": {"File": {"path": str(path) + ".proxy"}},
+                        "identity": {"size": 1, "fingerprint": "fp"},
+                    }
+                }
+            },
+        }
+        saved[str(index)] = {"media": str(path)}
+    return json.dumps(
+        {
+            "format": "filmcraft.project",
+            "schema_version": 19,
+            "generator": {"name": "FilmCraft", "version": "0.21.1"},
+            "project": {
+                "name": "Browser",
+                "settings": {
+                    "scratch": str(workspace / "scratch"),
+                    "ingest": {"destination": str(workspace / "ingest")},
+                },
+                "root": str(workspace),
+                "items": items,
+                "next_id": len(media_paths) + 1,
+                "saved_media_paths": saved,
+            },
+            "view": {"zoom": 1.0},
+        }
+    ).encode("utf-8")
+
+
+@pytest.fixture
+async def browser_ready(
+    client: AsyncClient,
+    uow: UnitOfWork,
+    episode: Episode,
+    datasets_dir: Path,
+    probe: ProbeStub,
+) -> tuple[dict[str, Any], Source, Path]:
+    source = await add_source(uow, datasets_dir, episode)
+    write_proxy(datasets_dir, source)
+    probe.results[:] = [probe_result(), probe_result(width=640, height=360)]
+    master = (datasets_dir / "media" / f"{source.key}.mp4").resolve()
+    await store_project_bytes(
+        client,
+        episode.id,
+        canonical_browser_project([master], workspace=datasets_dir / WORKSPACE),
+    )
+    return await create_session(client, episode.id), source, master
+
+
+def project_url(episode_id: object) -> str:
+    return f"/api/episodes/{episode_id}/edit/project"
+
+
+def assert_not_spelled(text: str, value: str) -> None:
+    """Neither the raw value nor its JSON-escaped form appears in ``text``."""
+
+    assert value not in text
+    assert json.dumps(value)[1:-1] not in text
+
+
+async def browser_project(
+    client: AsyncClient, episode: Episode, session: dict[str, Any]
+) -> dict[str, Any]:
+    response = await client.get(
+        project_url(episode.id),
+        params={"browser": 1, "token": session["token"]},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def test_browser_get_translates_and_hides_host_paths(
+    client: AsyncClient,
+    episode: Episode,
+    browser_ready: tuple[dict[str, Any], Source, Path],
+    datasets_dir: Path,
+) -> None:
+    session, _, master = browser_ready
+
+    response = await client.get(
+        project_url(episode.id),
+        params={"browser": 1, "token": session["token"]},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["etag"] == '"rev-1"'
+    assert response.headers["x-dossier-revision"] == "1"
+    assert response.headers["cache-control"] == "no-store"
+    document = response.json()
+    media = document["project"]["items"]["1"]["kind"]["Media"]["media"]
+    assert media["File"]["path"] == f"/files/{session['media'][0]['name']}"
+    assert media["proxy"] is None
+    assert media["identity"] is None
+    assert document["project"]["root"] == ""
+    assert "saved_media_paths" not in document["project"]
+    for hidden in (str(master), str(datasets_dir), session["token"]):
+        assert_not_spelled(response.text, hidden)
+
+    # The browser read never mutates the canonical project.
+    canonical = await client.get(project_url(episode.id))
+    assert canonical.headers["etag"] == '"rev-1"'
+    stored = canonical.json()
+    assert (
+        stored["project"]["items"]["1"]["kind"]["Media"]["media"]["File"]["path"]
+        == str(master)
+    )
+
+
+async def test_browser_save_round_trips_and_stores_a_web_revision(
+    client: AsyncClient,
+    episode: Episode,
+    browser_ready: tuple[dict[str, Any], Source, Path],
+    datasets_dir: Path,
+) -> None:
+    session, _, master = browser_ready
+    document = await browser_project(client, episode, session)
+    document["project"]["name"] = "Edited in browser"
+
+    saved = await client.put(
+        project_url(episode.id),
+        params={"browser": 1, "token": session["token"]},
+        headers={"If-Match": '"rev-1"'},
+        content=json.dumps(document).encode("utf-8"),
+    )
+
+    assert saved.status_code == 200, saved.text
+    row = saved.json()
+    assert row["revision"] == 2
+    assert row["source"] == "web"
+    assert row["base_revision"] == 1
+    canonical = (await client.get(project_url(episode.id))).json()
+    assert canonical["project"]["name"] == "Edited in browser"
+    assert canonical["project"]["root"] == str(datasets_dir / WORKSPACE)
+    assert canonical["project"]["settings"]["scratch"] == str(
+        datasets_dir / WORKSPACE / "scratch"
+    )
+    media = canonical["project"]["items"]["1"]["kind"]["Media"]["media"]
+    assert media["File"]["path"] == str(master)
+    assert media["proxy"] == {"File": {"path": str(master) + ".proxy"}}
+    assert media["identity"] == {"size": 1, "fingerprint": "fp"}
+
+
+async def test_browser_save_requires_if_match(
+    client: AsyncClient,
+    episode: Episode,
+    browser_ready: tuple[dict[str, Any], Source, Path],
+) -> None:
+    session, _, _ = browser_ready
+    document = await browser_project(client, episode, session)
+
+    response = await client.put(
+        project_url(episode.id),
+        params={"browser": 1, "token": session["token"]},
+        content=json.dumps(document).encode("utf-8"),
+    )
+
+    assert_error(response, 428, "HTTPError")
+
+
+async def test_a_stale_session_cannot_read_or_write(
+    client: AsyncClient,
+    episode: Episode,
+    browser_ready: tuple[dict[str, Any], Source, Path],
+) -> None:
+    session, _, _ = browser_ready
+    advanced = await client.put(
+        project_url(episode.id),
+        content=project_bytes(project={"items": {}, "name": "new head"}),
+        headers={"If-Match": '"rev-1"'},
+    )
+    assert advanced.status_code == 200, advanced.text
+
+    read = await client.get(
+        project_url(episode.id),
+        params={"browser": 1, "token": session["token"]},
+    )
+    assert_error(read, 409, "ConflictError")
+
+    save = await client.put(
+        project_url(episode.id),
+        params={"browser": 1, "token": session["token"]},
+        headers={"If-Match": '"rev-1"'},
+        content=project_bytes(),
+    )
+    assert_error(save, 409, "ConflictError")
+    listed = await client.get(
+        f"/api/episodes/{episode.id}/edit/revisions"
+    )
+    assert listed.json()["total"] == 2
+
+
+async def test_browser_tokens_are_required_and_episode_bound(
+    client: AsyncClient,
+    uow: UnitOfWork,
+    episode: Episode,
+    browser_ready: tuple[dict[str, Any], Source, Path],
+) -> None:
+    session, _, _ = browser_ready
+
+    missing = await client.get(project_url(episode.id), params={"browser": 1})
+    assert_error(missing, 401, "UnauthorizedError")
+    tampered = await client.get(
+        project_url(episode.id), params={"browser": 1, "token": "tampered"}
+    )
+    assert_error(tampered, 401, "UnauthorizedError")
+
+    other = await uow.repository(Episode).add(
+        EpisodeFactory.build(show_id=episode.show_id, workspace="episodes/other")
+    )
+    await uow.commit()
+    crossed = await client.get(
+        project_url(other.id),
+        params={"browser": 1, "token": session["token"]},
+    )
+    assert_error(crossed, 401, "UnauthorizedError")
+
+
+async def test_an_expired_browser_session_is_rejected(
+    client: AsyncClient,
+    episode: Episode,
+    browser_ready: tuple[dict[str, Any], Source, Path],
+) -> None:
+    session, _, _ = browser_ready
+    active = SESSIONS.get(episode.id)
+    assert active is not None
+    SESSIONS.replace(
+        replace(active, expires_at=datetime.now(UTC) - timedelta(seconds=1))
+    )
+
+    response = await client.get(
+        project_url(episode.id),
+        params={"browser": 1, "token": session["token"]},
+    )
+
+    assert_error(response, 401, "UnauthorizedError")
+
+
+async def test_a_media_name_from_another_session_is_rejected(
+    client: AsyncClient,
+    episode: Episode,
+    browser_ready: tuple[dict[str, Any], Source, Path],
+) -> None:
+    first, _, _ = browser_ready
+    second = await create_session(client, episode.id)
+    assert first["media"][0]["name"] != second["media"][0]["name"]
+
+    document = await browser_project(client, episode, second)
+    document["project"]["items"]["1"]["kind"]["Media"]["media"]["File"][
+        "path"
+    ] = f"/files/{first['media'][0]['name']}"
+    response = await client.put(
+        project_url(episode.id),
+        params={"browser": 1, "token": second["token"]},
+        headers={"If-Match": '"rev-1"'},
+        content=json.dumps(document).encode("utf-8"),
+    )
+
+    assert_error(response, 422, "InvalidOperationError")
+
+
+async def test_the_translated_project_is_capped(
+    client: AsyncClient,
+    episode: Episode,
+    browser_ready: tuple[dict[str, Any], Source, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, _, _ = browser_ready
+    monkeypatch.setattr(settings, "edit_max_project_bytes", 32)
+
+    response = await client.get(
+        project_url(episode.id),
+        params={"browser": 1, "token": session["token"]},
+    )
+
+    assert_error(response, 413, "PayloadTooLargeError")

@@ -92,7 +92,7 @@ class EditSessionOut(APIModel):
             expires_at=session.expires_at,
             base_revision=session.base_revision,
             project=EditProjectLinkOut(
-                url=f"{base}/project", etag=session.project_etag
+                url=f"{base}/project?browser=1", etag=session.project_etag
             ),
             media=[
                 EditMediaOut(

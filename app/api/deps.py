@@ -18,6 +18,7 @@ from app.queue.client import JobQueue
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.edit_projects import EditProjectService
 from app.services.edit_sessions import EditSessionService
+from app.services.edit_translation import EditTranslationService
 from app.services.episodes import EpisodeService
 from app.services.identity import IdentityService
 from app.services.jobs import JobService
@@ -68,6 +69,10 @@ def get_edit_project_service(uow: UoWDep) -> EditProjectService:
 
 def get_edit_session_service(uow: UoWDep) -> EditSessionService:
     return EditSessionService(uow)
+
+
+def get_edit_translation_service(uow: UoWDep) -> EditTranslationService:
+    return EditTranslationService(uow)
 
 
 def get_person_service(uow: UoWDep) -> PersonService:
@@ -140,4 +145,7 @@ EditProjectServiceDep = Annotated[
 ]
 EditSessionServiceDep = Annotated[
     EditSessionService, Depends(get_edit_session_service)
+]
+EditTranslationServiceDep = Annotated[
+    EditTranslationService, Depends(get_edit_translation_service)
 ]

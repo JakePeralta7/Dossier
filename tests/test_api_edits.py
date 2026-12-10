@@ -287,6 +287,31 @@ async def test_no_project_is_404_for_the_head_and_unknown_revision(
     assert listed.json() == {"items": [], "total": 0, "limit": 50, "offset": 0}
 
 
+async def test_browser_mode_requires_a_session(
+    client: AsyncClient, episode: Episode
+) -> None:
+    """The browser project is a capability view: no token, no bytes."""
+
+    missing = await client.get(url(episode.id, "/project"), params={"browser": 1})
+    assert_error(missing, 401, "UnauthorizedError")
+    tampered = await client.get(
+        url(episode.id, "/project"), params={"browser": 1, "token": "tampered"}
+    )
+    assert_error(tampered, 401, "UnauthorizedError")
+
+
+async def test_browser_put_without_a_token_is_401_and_writes_nothing(
+    client: AsyncClient, episode: Episode
+) -> None:
+    response = await client.put(
+        url(episode.id, "/project"),
+        params={"browser": 1},
+        content=project_bytes(),
+    )
+    assert_error(response, 401, "UnauthorizedError")
+    assert_error(await client.get(url(episode.id, "/project")), 404)
+
+
 async def test_unknown_revision_is_404(client: AsyncClient, episode: Episode) -> None:
     await put(client, episode.id, project_bytes())
     assert_error(

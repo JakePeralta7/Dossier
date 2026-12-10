@@ -20,6 +20,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from uuid import UUID
 
 from app.config import settings
@@ -31,6 +32,7 @@ from app.core.exceptions import (
 )
 from app.edit.proxy import proxy_pair_matches
 from app.edit.token import mint, verify
+from app.edit.translation import MediaBinding, bind_media
 from app.media.probe import MediaError, ProbeResult, probe_async
 from app.models.episode import Episode
 from app.repositories.episode import SourceRepository
@@ -74,7 +76,13 @@ class SessionResource:
 
 @dataclass(frozen=True, slots=True)
 class EditSession:
-    """One episode's active editor session, held in process memory only."""
+    """One episode's active editor session, held in process memory only.
+
+    ``media`` and ``resources`` are what the browser may fetch; ``bindings`` is
+    the immutable translation manifest built from the base revision, mapping
+    each virtual media name back to its canonical item. It is never exposed to
+    the browser.
+    """
 
     episode_id: UUID
     session_id: str
@@ -83,6 +91,7 @@ class EditSession:
     base_revision: int
     media: Mapping[str, SessionMedia]
     resources: Mapping[str, SessionResource]
+    bindings: Mapping[str, MediaBinding]
 
     @property
     def project_etag(self) -> str:
@@ -186,6 +195,11 @@ class EditSessionService(BaseService):
         head = await projects.head(episode_id)
         if head is None or head.revision is None:
             raise NotFoundError("edit project", episode_id)
+        base_revision = head.head_revision
+        # Read the verified base once, inside the read phase: the translation
+        # manifest is derived from plain parsed values, never from ORM rows
+        # after the transaction is released.
+        _, base_content = await projects.read_revision(episode_id, base_revision)
         episode = await self._uow.repository(Episode).require(episode_id)
         show_id = episode.show_id
         sources = await self._uow.repo(SourceRepository).list_for_episode(episode_id)
@@ -213,7 +227,6 @@ class EditSessionService(BaseService):
                 )
             )
         resources = await self._resource_files(show_id)
-        base_revision = head.head_revision
         await self._uow.end_read_transaction()
 
         missing = [
@@ -253,6 +266,12 @@ class EditSessionService(BaseService):
                 path=path,
                 media_type=media_type,
             )
+        # The manifest is fixed for the session: one name per canonical media
+        # item, built from the base bytes read above.
+        bindings = bind_media(
+            base_content,
+            {str(entry.master): (name, entry.kind) for name, entry in media.items()},
+        )
         session = EditSession(
             episode_id=episode_id,
             session_id=minted.nonce,
@@ -261,6 +280,7 @@ class EditSessionService(BaseService):
             base_revision=base_revision,
             media=media,
             resources=named_resources,
+            bindings=MappingProxyType(bindings),
         )
         self._store.replace(session)
         return SessionPreparation(session=session)
