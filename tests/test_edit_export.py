@@ -52,11 +52,21 @@ from app.repositories.episode import SourceRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.edit_exports import EditExportService
 from app.services.edit_projects import EditProjectService
-from app.services.paths import edit_dir, proxy_file, qc_dir
+from app.services.paths import (
+    edit_dir,
+    export_marker_key,
+    proxy_marker_key,
+    proxy_file,
+    qc_current_key,
+    qc_dir,
+    workspace_prefix_for,
+)
 from tests.factories import EpisodeFactory, ShowFactory
+from tests.fakes import FakeObjectStore
 from tests.filmcraft_fakes import FakeRunner
 
 WORKSPACE = "episodes/ep-one"
+PREFIX = workspace_prefix_for(WORKSPACE)
 
 
 # ------------------------------------------------------------------ fixtures
@@ -115,12 +125,18 @@ def runner() -> FakeRunner:
 
 
 @pytest.fixture
+def fake_store() -> FakeObjectStore:
+    return FakeObjectStore()
+
+
+@pytest.fixture
 def service(
     uow: UnitOfWork,
     datasets_dir: Path,
     exports_dir: Path,
     runner: FakeRunner,
     probe: ProbeStub,
+    fake_store: FakeObjectStore,
 ) -> EditExportService:
     return EditExportService(
         uow,
@@ -129,6 +145,9 @@ def service(
         runner=runner,  # type: ignore[arg-type] - the fake has run/run_script
         ffmpeg_runner=runner,  # type: ignore[arg-type] - the fake has run
         probe=probe,  # type: ignore[arg-type] - a callable probe
+        store=fake_store,
+        exports_store=fake_store,
+        resources_store=fake_store,
     )
 
 
@@ -217,10 +236,13 @@ async def store_revision(
     uow: UnitOfWork,
     episode: Episode,
     datasets_dir: Path,
+    fake: FakeObjectStore,
     *,
     content: bytes | None = None,
 ) -> int:
-    service = EditProjectService(uow, datasets_dir=datasets_dir)
+    service = EditProjectService(
+        uow, datasets_dir=datasets_dir, store=fake, exports_store=fake
+    )
     head = await service.head(episode.id)
     row = await service.store(
         episode.id,
@@ -235,9 +257,9 @@ async def store_revision(
 
 @pytest.fixture
 async def revision(
-    uow: UnitOfWork, episode: Episode, datasets_dir: Path
+    uow: UnitOfWork, episode: Episode, datasets_dir: Path, fake_store: FakeObjectStore
 ) -> int:
-    return await store_revision(uow, episode, datasets_dir)
+    return await store_revision(uow, episode, datasets_dir, fake_store)
 
 
 def probe_result(
@@ -281,7 +303,7 @@ def probe_result(
 def media_file(datasets_dir: Path, relative: str) -> Path:
     path = datasets_dir / relative
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"fake source media")
+    path.write_bytes(f"fake source media:{relative}".encode())
     return path
 
 
@@ -292,10 +314,20 @@ async def add_source(
     *,
     key: str,
     path: str,
+    fake: FakeObjectStore | None = None,
 ) -> Source:
     media_file(datasets_dir, path)
+    data = (datasets_dir / path).read_bytes()
+    if fake is not None:
+        fake.objects[f"datasets/{path}"] = data
     source = await uow.repo(SourceRepository).add(
-        Source(episode_id=episode.id, kind="angle", key=key, path=path)
+        Source(
+            episode_id=episode.id,
+            kind="angle",
+            key=key,
+            path=path,
+            sha256=hashlib.sha256(data).hexdigest(),
+        )
     )
     await uow.commit()
     return source
@@ -731,6 +763,7 @@ async def test_export_publishes_the_media_and_its_manifest(
     datasets_dir: Path,
     runner: FakeRunner,
     probe: ProbeStub,
+    fake_store: FakeObjectStore,
 ) -> None:
     probe.results[:] = [probe_result()]
 
@@ -741,10 +774,11 @@ async def test_export_publishes_the_media_and_its_manifest(
     assert (outcome.width, outcome.height, outcome.fps) == (640, 360, 30.0)
     assert (outcome.video_codec, outcome.audio_codec) == ("h264", "aac")
 
-    directory = exports_dir / str(episode.id) / "1"
-    target = directory / "episode-one-1.mp4"
-    assert target.read_bytes() == b"fake-export"
-    manifest = json.loads((directory / "episode-one-1.mp4.json").read_text("utf-8"))
+    manifest = json.loads(
+        fake_store.objects[export_marker_key(episode.id, 1, "episode-one-1.mp4")]
+    )
+    media_key = f"exports/{episode.id}/1/generations/{manifest['generation']}/episode-one-1.mp4"
+    assert fake_store.objects[media_key] == b"fake-export"
     assert manifest["name"] == "episode-one-1.mp4"
     assert manifest["revision"] == 1
     assert manifest["sha256"] == outcome.sha256
@@ -754,10 +788,11 @@ async def test_export_publishes_the_media_and_its_manifest(
     assert str(datasets_dir) not in rendered
     assert str(exports_dir) not in rendered
     # The temporary export and the staged project copy are gone.
-    assert sorted(path.name for path in directory.iterdir()) == [
-        "episode-one-1.mp4",
-        "episode-one-1.mp4.json",
-    ]
+    assert sorted(
+        key.rsplit("/", 1)[-1] if "/generations/" not in key else f"gen/{key.rsplit('/', 1)[-1]}"
+        for key in fake_store.objects
+        if key.startswith(f"exports/{episode.id}/1/")
+    ) == ["episode-one-1.mp4.json", "gen/episode-one-1.mp4"]
     assert list((edit_dir(datasets_dir / WORKSPACE) / ".staging").glob("*")) == []
 
     script = runner.scripts[-1]
@@ -777,6 +812,7 @@ async def test_export_uses_an_explicit_name(
     episode: Episode,
     revision: int,
     exports_dir: Path,
+    fake_store: FakeObjectStore,
     probe: ProbeStub,
 ) -> None:
     probe.results[:] = [probe_result()]
@@ -784,7 +820,7 @@ async def test_export_uses_an_explicit_name(
     outcome = await service.export(episode.id, revision, name="deliverable.mp4")
 
     assert outcome.name == "deliverable.mp4"
-    assert (exports_dir / str(episode.id) / "1" / "deliverable.mp4").is_file()
+    assert any(key.endswith("/deliverable.mp4") for key in fake_store.objects)
 
 
 async def test_an_existing_export_is_a_conflict(
@@ -792,17 +828,17 @@ async def test_an_existing_export_is_a_conflict(
     episode: Episode,
     revision: int,
     exports_dir: Path,
+    fake_store: FakeObjectStore,
     runner: FakeRunner,
     probe: ProbeStub,
 ) -> None:
-    directory = exports_dir / str(episode.id) / "1"
-    directory.mkdir(parents=True)
-    (directory / "episode-one-1.mp4").write_bytes(b"old")
+    marker_key = export_marker_key(episode.id, 1, "episode-one-1.mp4")
+    fake_store.objects[marker_key] = b"old"
 
     with pytest.raises(ConflictError):
         await service.export(episode.id, revision)
 
-    assert (directory / "episode-one-1.mp4").read_bytes() == b"old"
+    assert fake_store.objects[marker_key] == b"old"
     assert runner.scripts == []
     assert probe.calls == []
 
@@ -812,10 +848,9 @@ async def test_an_existing_sidecar_alone_is_a_conflict(
     episode: Episode,
     revision: int,
     exports_dir: Path,
+    fake_store: FakeObjectStore,
 ) -> None:
-    directory = exports_dir / str(episode.id) / "1"
-    directory.mkdir(parents=True)
-    (directory / "episode-one-1.mp4.json").write_text("{}", encoding="utf-8")
+    fake_store.objects[export_marker_key(episode.id, 1, "episode-one-1.mp4")] = b"{}"
 
     with pytest.raises(ConflictError):
         await service.export(episode.id, revision)
@@ -870,8 +905,9 @@ async def test_a_failed_export_validation_publishes_nothing(
     with pytest.raises(InvalidOperationError, match="failed validation"):
         await service.export(episode.id, revision)
 
-    directory = exports_dir / str(episode.id) / "1"
-    assert list(directory.iterdir()) == []
+    assert not [
+        key for key in service._store.objects if key.startswith(f"exports/{episode.id}/")  # noqa: SLF001
+    ]
     assert list((edit_dir(datasets_dir / WORKSPACE) / ".staging").glob("*")) == []
 
 
@@ -887,7 +923,9 @@ async def test_an_empty_export_publishes_nothing(
     with pytest.raises(InvalidOperationError, match="failed validation"):
         await service.export(episode.id, revision)
 
-    assert list((exports_dir / str(episode.id) / "1").iterdir()) == []
+    assert not [
+        key for key in service._store.objects if key.startswith(f"exports/{episode.id}/")  # noqa: SLF001
+    ]
 
 
 async def test_a_failed_export_command_publishes_nothing(
@@ -903,7 +941,9 @@ async def test_a_failed_export_command_publishes_nothing(
     with pytest.raises(InvalidOperationError, match="FilmCraft export failed"):
         await service.export(episode.id, revision)
 
-    assert list((exports_dir / str(episode.id) / "1").iterdir()) == []
+    assert not [
+        key for key in service._store.objects if key.startswith(f"exports/{episode.id}/")  # noqa: SLF001
+    ]
     assert list((edit_dir(datasets_dir / WORKSPACE) / ".staging").glob("*")) == []
 
 
@@ -939,6 +979,7 @@ async def test_cancelling_an_export_leaves_nothing(
     revision: int,
     datasets_dir: Path,
     exports_dir: Path,
+    fake_store: FakeObjectStore,
     probe: ProbeStub,
 ) -> None:
     runner = BlockingExportRunner()
@@ -948,6 +989,9 @@ async def test_cancelling_an_export_leaves_nothing(
         exports_dir=exports_dir,
         runner=runner,  # type: ignore[arg-type] - the fake has run/run_script
         probe=probe,  # type: ignore[arg-type] - a callable probe
+        store=fake_store,
+        exports_store=fake_store,
+        resources_store=fake_store,
     )
 
     task = asyncio.create_task(service.export(episode.id, revision))
@@ -956,8 +1000,9 @@ async def test_cancelling_an_export_leaves_nothing(
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    directory = exports_dir / str(episode.id) / "1"
-    assert list(directory.iterdir()) == []
+    assert not [
+        key for key in service._store.objects if key.startswith(f"exports/{episode.id}/")  # noqa: SLF001
+    ]
     assert list((edit_dir(datasets_dir / WORKSPACE) / ".staging").glob("*")) == []
 
 
@@ -979,16 +1024,20 @@ async def test_render_publishes_validated_stills(
     assert outcome.directory == "analysis/edit/qc/000001/qc-check"
     assert [still.seconds for still in outcome.stills] == [0.5, 1.5]
     assert all(still.width == 640 and still.size_bytes > 0 for still in outcome.stills)
-    target = qc_dir(datasets_dir / WORKSPACE, 1) / "qc-check"
-    assert sorted(path.name for path in target.glob("*.png")) == [
-        still.name for still in outcome.stills
-    ]
+    assert outcome.generation is not None
+    bucket_stills = sorted(
+        key.rsplit("/", 1)[-1]
+        for key in service._store.objects  # noqa: SLF001
+        if key.startswith(f"{PREFIX}/analysis/edit/qc/000001/qc-check/generations/")
+        and key.endswith(".png")
+    )
+    assert bucket_stills == sorted(still.name for still in outcome.stills)
     assert str(datasets_dir) not in outcome.directory
     # Every render opened the staged copy, never the stored revision.
     stored = edit_dir(datasets_dir / WORKSPACE) / "revisions" / "000001.fcproj"
-    original = stored.read_bytes()
+    original = service._store.objects[f"{PREFIX}/analysis/edit/revisions/000001.fcproj"]  # noqa: SLF001
     assert all(str(stored) not in render for render in runner.renders)
-    assert stored.read_bytes() == original
+    assert service._store.objects[f"{PREFIX}/analysis/edit/revisions/000001.fcproj"] == original  # noqa: SLF001
 
 
 async def test_render_defaults_to_cuts_and_even_frames(
@@ -1014,19 +1063,24 @@ async def test_render_replaces_only_its_own_set(
     revision: int,
     datasets_dir: Path,
 ) -> None:
-    qc_dir(datasets_dir / WORKSPACE, 1).mkdir(parents=True, exist_ok=True)
-    (qc_dir(datasets_dir / WORKSPACE, 1) / "qc-00-000.000.png").write_bytes(b"gate")
+    gate_key = f"{PREFIX}/analysis/edit/qc/000001/qc-00-000.000.png"
+    service._store.objects[gate_key] = b"gate"  # noqa: SLF001
 
     first = await service.render(episode.id, revision, seconds=[0.5])
     second = await service.render(episode.id, revision, seconds=[1.0])
 
-    target = qc_dir(datasets_dir / WORKSPACE, 1) / "render"
-    assert [path.name for path in target.glob("*.png")] == [
-        second.stills[0].name
-    ]
+    current = service._store.objects[  # noqa: SLF001
+        f"{PREFIX}/analysis/edit/qc/000001/render/current"
+    ].decode()
+    target_prefix = f"{PREFIX}/analysis/edit/qc/000001/render/generations/{current}/"
+    assert [
+        key.removeprefix(target_prefix)
+        for key in sorted(service._store.objects)  # noqa: SLF001
+        if key.startswith(target_prefix) and key.endswith(".png")
+    ] == [second.stills[0].name]
     assert first.stills[0].name != second.stills[0].name
     # The build's gate still is untouched.
-    assert (qc_dir(datasets_dir / WORKSPACE, 1) / "qc-00-000.000.png").is_file()
+    assert service._store.objects[gate_key] == b"gate"  # noqa: SLF001
 
 
 @pytest.mark.parametrize(
@@ -1063,9 +1117,11 @@ async def test_a_failed_render_removes_partial_stills(
     with pytest.raises(InvalidOperationError, match="FilmCraft render failed"):
         await service.render(episode.id, revision, seconds=[0.5, 1.5])
 
-    directory = qc_dir(datasets_dir / WORKSPACE, 1)
-    assert not (directory / "render").exists()
-    assert list(directory.glob(".tmp-*")) == []
+    assert not [
+        key
+        for key in service._store.objects  # noqa: SLF001
+        if key.startswith(f"{PREFIX}/analysis/edit/qc/000001/render/")
+    ]
 
 
 class BlockingRenderRunner(FakeRunner):
@@ -1090,6 +1146,7 @@ async def test_cancelling_a_render_removes_partial_stills(
     episode: Episode,
     revision: int,
     datasets_dir: Path,
+    fake_store: FakeObjectStore,
     probe: ProbeStub,
 ) -> None:
     runner = BlockingRenderRunner()
@@ -1098,6 +1155,9 @@ async def test_cancelling_a_render_removes_partial_stills(
         datasets_dir=datasets_dir,
         runner=runner,  # type: ignore[arg-type] - the fake has run/run_script
         probe=probe,  # type: ignore[arg-type] - a callable probe
+        store=fake_store,
+        exports_store=fake_store,
+        resources_store=fake_store,
     )
 
     task = asyncio.create_task(service.render(episode.id, revision, seconds=[0.5]))
@@ -1106,9 +1166,11 @@ async def test_cancelling_a_render_removes_partial_stills(
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    directory = qc_dir(datasets_dir / WORKSPACE, 1)
-    assert not (directory / "render").exists()
-    assert list(directory.glob(".tmp-*")) == []
+    assert not [
+        key
+        for key in service._store.objects  # noqa: SLF001
+        if key.startswith(f"{PREFIX}/analysis/edit/qc/000001/render/")
+    ]
 
 
 # ------------------------------------------------------------------ proxy service
@@ -1145,12 +1207,16 @@ def proxy_service(
     datasets_dir: Path,
     ffmpeg: FakeFfmpegRunner,
     probe: ProbeStub,
+    fake: FakeObjectStore,
 ) -> EditExportService:
     return EditExportService(
         uow,
         datasets_dir=datasets_dir,
         ffmpeg_runner=ffmpeg,  # type: ignore[arg-type] - has the run surface
         probe=probe,  # type: ignore[arg-type] - a callable probe
+        store=fake,
+        exports_store=fake,
+        resources_store=fake,
     )
 
 
@@ -1158,13 +1224,14 @@ async def test_proxy_is_generated_validated_and_then_reused(
     uow: UnitOfWork,
     episode: Episode,
     datasets_dir: Path,
+    fake_store: FakeObjectStore,
     probe: ProbeStub,
 ) -> None:
     source = await add_source(
-        uow, episode, datasets_dir, key="cam-1", path="angles/cam-1.mp4"
+        uow, episode, datasets_dir, key="cam-1", path="angles/cam-1.mp4", fake=fake_store
     )
     ffmpeg = FakeFfmpegRunner()
-    service = proxy_service(uow, datasets_dir, ffmpeg, probe)
+    service = proxy_service(uow, datasets_dir, ffmpeg, probe, fake_store)
     source_probe = probe_result(width=1920, height=1080, fps=30.0, duration_s=3.0)
     proxy_probe = probe_result(width=1280, height=720, fps=30.0, duration_s=3.0)
     probe.results[:] = [source_probe, proxy_probe, source_probe, proxy_probe]
@@ -1172,15 +1239,15 @@ async def test_proxy_is_generated_validated_and_then_reused(
     first = await service.proxy(episode.id, source_ids=[source.id])
 
     assert (first.generated, first.reused) == (1, 0)
-    root = datasets_dir / WORKSPACE
-    target = proxy_file(root, source.id, ".mp4")
-    sidecar = proxy_file(root, source.id, ".json")
-    assert target.read_bytes() == b"fake proxy"
-    document = json.loads(sidecar.read_text("utf-8"))
+    marker = json.loads(fake_store.objects[proxy_marker_key(episode.id, source.id)])
+    generation = marker["generation"]
+    media_key = f"exports/{episode.id}/proxies/generations/{generation}/{source.id}.mp4"
+    assert fake_store.objects[media_key] == b"fake proxy"
+    document = marker
     assert document["source_id"] == str(source.id)
     assert document["source"]["video"]["width"] == 1920
     assert document["proxy"]["video"]["width"] == 1280
-    assert str(datasets_dir) not in sidecar.read_text("utf-8")
+    assert str(datasets_dir) not in json.dumps(document)
     assert len(ffmpeg.calls) == 1
     args = ffmpeg.calls[0]
     assert args[args.index("-fps_mode") + 1] == "passthrough"
@@ -1191,20 +1258,23 @@ async def test_proxy_is_generated_validated_and_then_reused(
 
     assert (second.generated, second.reused) == (0, 1)
     assert len(ffmpeg.calls) == 1  # reused: ffmpeg did not run again
-    assert list((edit_dir(root) / "proxies").glob("*.tmp-*")) == []
+    assert not [
+        key for key in fake_store.objects if ".tmp-" in key
+    ]
 
 
 async def test_a_stale_proxy_is_replaced(
     uow: UnitOfWork,
     episode: Episode,
     datasets_dir: Path,
+    fake_store: FakeObjectStore,
     probe: ProbeStub,
 ) -> None:
     source = await add_source(
-        uow, episode, datasets_dir, key="cam-1", path="angles/cam-1.mp4"
+        uow, episode, datasets_dir, key="cam-1", path="angles/cam-1.mp4", fake=fake_store
     )
     ffmpeg = FakeFfmpegRunner()
-    service = proxy_service(uow, datasets_dir, ffmpeg, probe)
+    service = proxy_service(uow, datasets_dir, ffmpeg, probe, fake_store)
     probe.results[:] = [
         probe_result(width=1920, height=1080, fps=30.0, duration_s=3.0),
         probe_result(width=1280, height=720, fps=30.0, duration_s=3.0),
@@ -1218,9 +1288,7 @@ async def test_a_stale_proxy_is_replaced(
 
     assert outcome.generated == 1
     assert len(ffmpeg.calls) == 2
-    document = json.loads(
-        proxy_file(datasets_dir / WORKSPACE, source.id, ".json").read_text("utf-8")
-    )
+    document = json.loads(fake_store.objects[proxy_marker_key(episode.id, source.id)])
     assert document["source"]["video"]["fps"] == 25.0
 
 
@@ -1228,13 +1296,14 @@ async def test_a_proxy_that_fails_the_gate_publishes_nothing(
     uow: UnitOfWork,
     episode: Episode,
     datasets_dir: Path,
+    fake_store: FakeObjectStore,
     probe: ProbeStub,
 ) -> None:
     source = await add_source(
-        uow, episode, datasets_dir, key="cam-1", path="angles/cam-1.mp4"
+        uow, episode, datasets_dir, key="cam-1", path="angles/cam-1.mp4", fake=fake_store
     )
     ffmpeg = FakeFfmpegRunner()
-    service = proxy_service(uow, datasets_dir, ffmpeg, probe)
+    service = proxy_service(uow, datasets_dir, ffmpeg, probe, fake_store)
     probe.results[:] = [
         probe_result(width=1920, height=1080, fps=30.0, duration_s=3.0),
         probe_result(width=1280, height=720, fps=30.0, duration_s=9.0),
@@ -1243,16 +1312,18 @@ async def test_a_proxy_that_fails_the_gate_publishes_nothing(
     with pytest.raises(InvalidOperationError, match="failed its gate"):
         await service.proxy(episode.id, source_ids=[source.id])
 
-    root = datasets_dir / WORKSPACE
-    assert not proxy_file(root, source.id, ".mp4").exists()
-    assert not proxy_file(root, source.id, ".json").exists()
-    assert list((edit_dir(root) / "proxies").glob("*.tmp-*")) == []
+    assert proxy_marker_key(episode.id, source.id) not in fake_store.objects
+    assert not [
+        key
+        for key in fake_store.objects
+        if key.startswith(f"exports/{episode.id}/proxies/")
+    ]
 
 
 async def test_an_unknown_source_id_is_not_found(
     uow: UnitOfWork, episode: Episode, datasets_dir: Path, probe: ProbeStub
 ) -> None:
-    service = proxy_service(uow, datasets_dir, FakeFfmpegRunner(), probe)
+    service = proxy_service(uow, datasets_dir, FakeFfmpegRunner(), probe, fake_store)
 
     with pytest.raises(NotFoundError):
         await service.proxy(episode.id, source_ids=[uuid4()])
@@ -1262,16 +1333,17 @@ async def test_proxy_only_builds_the_requested_sources(
     uow: UnitOfWork,
     episode: Episode,
     datasets_dir: Path,
+    fake_store: FakeObjectStore,
     probe: ProbeStub,
 ) -> None:
     first = await add_source(
-        uow, episode, datasets_dir, key="cam-1", path="angles/cam-1.mp4"
+        uow, episode, datasets_dir, key="cam-1", path="angles/cam-1.mp4", fake=fake_store
     )
     await add_source(
-        uow, episode, datasets_dir, key="cam-2", path="angles/cam-2.mp4"
+        uow, episode, datasets_dir, key="cam-2", path="angles/cam-2.mp4", fake=fake_store
     )
     ffmpeg = FakeFfmpegRunner()
-    service = proxy_service(uow, datasets_dir, ffmpeg, probe)
+    service = proxy_service(uow, datasets_dir, ffmpeg, probe, fake_store)
     probe.results[:] = [
         probe_result(width=1920, height=1080, fps=30.0),
         probe_result(width=1280, height=720, fps=30.0),
@@ -1280,9 +1352,12 @@ async def test_proxy_only_builds_the_requested_sources(
     outcome = await service.proxy(episode.id, source_ids=[first.id])
 
     assert [item.source_id for item in outcome.items] == [first.id]
-    root = datasets_dir / WORKSPACE
-    assert proxy_file(root, first.id, ".mp4").is_file()
-    built = sorted(path.name for path in (edit_dir(root) / "proxies").glob("*.mp4"))
+    built = sorted(
+        key.rsplit("/", 1)[-1]
+        for key in fake_store.objects
+        if key.startswith(f"exports/{episode.id}/proxies/generations/")
+        and key.endswith(".mp4")
+    )
     assert built == [f"{first.id}.mp4"]
 
 
@@ -1307,13 +1382,14 @@ async def test_cancelling_a_proxy_leaves_nothing(
     uow: UnitOfWork,
     episode: Episode,
     datasets_dir: Path,
+    fake_store: FakeObjectStore,
     probe: ProbeStub,
 ) -> None:
     source = await add_source(
-        uow, episode, datasets_dir, key="cam-1", path="angles/cam-1.mp4"
+        uow, episode, datasets_dir, key="cam-1", path="angles/cam-1.mp4", fake=fake_store
     )
     ffmpeg = BlockingFfmpegRunner()
-    service = proxy_service(uow, datasets_dir, ffmpeg, probe)
+    service = proxy_service(uow, datasets_dir, ffmpeg, probe, fake_store)
     probe.results[:] = [probe_result(width=1920, height=1080)]
 
     task = asyncio.create_task(service.proxy(episode.id, source_ids=[source.id]))
@@ -1322,10 +1398,12 @@ async def test_cancelling_a_proxy_leaves_nothing(
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    root = datasets_dir / WORKSPACE
-    assert not proxy_file(root, source.id, ".mp4").exists()
-    assert not proxy_file(root, source.id, ".json").exists()
-    assert list((edit_dir(root) / "proxies").glob("*.tmp-*")) == []
+    assert proxy_marker_key(episode.id, source.id) not in fake_store.objects
+    assert not [
+        key
+        for key in fake_store.objects
+        if key.startswith(f"exports/{episode.id}/proxies/")
+    ]
 
 
 # ------------------------------------------------------------------ real media
@@ -1376,6 +1454,7 @@ async def test_real_cli_exports_a_stored_revision_that_the_endpoint_serves(
     episode: Episode,
     datasets_dir: Path,
     exports_dir: Path,
+    fake_store: FakeObjectStore,
     tmp_path: Path,
     client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -1415,7 +1494,8 @@ async def test_real_cli_exports_a_stored_revision_that_the_endpoint_serves(
         project_name="Real export test",
     )
     projects = EditProjectService(
-        uow, datasets_dir=datasets_dir, exports_dir=exports_dir
+        uow, datasets_dir=datasets_dir, exports_dir=exports_dir,
+        store=fake_store, exports_store=fake_store,
     )
     stored = await projects.store(
         episode.id,
@@ -1432,6 +1512,9 @@ async def test_real_cli_exports_a_stored_revision_that_the_endpoint_serves(
         exports_dir=exports_dir,
         runner=FilmCraftRunner(REAL_CLI),
         probe=probe_async,
+        store=fake_store,
+        exports_store=fake_store,
+        resources_store=fake_store,
     )
     outcome = await service.export(episode.id, stored.revision, name="real.mp4")
 
@@ -1440,17 +1523,23 @@ async def test_real_cli_exports_a_stored_revision_that_the_endpoint_serves(
     assert outcome.duration_s == pytest.approx(3.0, abs=0.2)
     assert outcome.size_bytes > 0
     resolved = await projects.resolve_export(episode.id, stored.revision, "real.mp4")
-    assert resolved.path is not None and resolved.path.is_file()
+    assert resolved.path is None and resolved.key is not None
     assert resolved.size_bytes == outcome.size_bytes
-    served = resolved.path
+    served_bytes = fake_store.objects[resolved.key]
 
+    from app.api.deps import get_edit_project_service
+
+    app.dependency_overrides[get_edit_project_service] = lambda: EditProjectService(
+        uow, datasets_dir=datasets_dir, exports_dir=exports_dir,
+        store=fake_store, exports_store=fake_store,
+    )
     # The Task 12 endpoint range-serves exactly the published bytes.
     response = await client.get(
         f"/api/episodes/{episode.id}/edit/exports/{stored.revision}/real.mp4",
         headers={"Range": "bytes=0-15"},
     )
     assert response.status_code == 206, response.text
-    assert response.content == served.read_bytes()[:16]
+    assert response.content == served_bytes[:16]
     assert response.headers["accept-ranges"] == "bytes"
     assert response.headers["content-range"].startswith("bytes 0-15/")
     assert str(exports_dir) not in response.text
@@ -1464,11 +1553,13 @@ async def test_real_ffmpeg_builds_a_browser_proxy(
     uow: UnitOfWork,
     episode: Episode,
     datasets_dir: Path,
+    fake_store: FakeObjectStore,
     tmp_path: Path,
 ) -> None:
     clip = synthetic_clip(tmp_path / "source.mp4", seconds=2.0)
     media_file(datasets_dir, "angles/source.mp4")
     shutil.copy2(clip, datasets_dir / "angles" / "source.mp4")
+    fake_store.objects["datasets/angles/source.mp4"] = clip.read_bytes()
     source = await uow.repo(SourceRepository).add(
         Source(
             episode_id=episode.id,
@@ -1483,16 +1574,18 @@ async def test_real_ffmpeg_builds_a_browser_proxy(
         datasets_dir=datasets_dir,
         ffmpeg_runner=FilmCraftRunner(Path("ffmpeg")),
         probe=probe_async,
+        store=fake_store,
+        exports_store=fake_store,
+        resources_store=fake_store,
     )
 
     first = await service.proxy(episode.id, source_ids=[source.id])
 
     assert first.generated == 1
-    root = datasets_dir / WORKSPACE
-    target = proxy_file(root, source.id, ".mp4")
-    sidecar = proxy_file(root, source.id, ".json")
-    assert target.is_file() and sidecar.is_file()
-    document = json.loads(sidecar.read_text("utf-8"))
+    document = json.loads(fake_store.objects[proxy_marker_key(episode.id, source.id)])
+    generation = document["generation"]
+    media_key = f"exports/{episode.id}/proxies/generations/{generation}/{source.id}.mp4"
+    assert fake_store.objects[media_key]
     assert document["proxy"]["video"]["codec"] == "h264"
     assert document["proxy"]["video"]["pix_fmt"] == "yuv420p"
     assert document["proxy"]["audio"]["codec"] == "aac"
@@ -1500,12 +1593,15 @@ async def test_real_ffmpeg_builds_a_browser_proxy(
     assert document["source"]["duration_s"] == pytest.approx(
         document["proxy"]["duration_s"], abs=0.1
     )
-    stamp = target.stat().st_mtime_ns
-
     second = await service.proxy(episode.id, source_ids=[source.id])
 
     assert second.reused == 1
-    assert target.stat().st_mtime_ns == stamp  # no re-encode
+    assert (
+        json.loads(fake_store.objects[proxy_marker_key(episode.id, source.id)])[
+            "generation"
+        ]
+        == generation
+    )  # no re-encode: same generation marker
 
 
 @pytest.mark.skipif(
