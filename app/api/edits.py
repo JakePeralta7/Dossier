@@ -17,6 +17,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse
+from starlette.requests import ClientDisconnect
 
 from app.api.deps import EditProjectServiceDep
 from app.api.responses import drop_implausible_range, file_response
@@ -32,9 +33,11 @@ router = APIRouter(tags=["edits"])
 # The project is opaque bytes to the transport; the editor knows the format.
 _PROJECT_MEDIA_TYPE = "application/octet-stream"
 _NO_STORE = "no-store"
-# Exactly one strong entity tag for a positive revision.
-_IF_MATCH = re.compile(r'"rev-([1-9][0-9]*)"')
-_BASE_REVISION = re.compile(r"[1-9][0-9]*")
+# Exactly one strong entity tag for a positive revision. ASCII digits only and
+# bounded: a huge value must fail as 422, never reach int() and raise.
+_MAX_DIGITS = 18
+_IF_MATCH = re.compile(r'"rev-([1-9][0-9]{0,17})"')
+_BASE_REVISION = re.compile(r"[1-9][0-9]{0,17}")
 
 
 @router.get(
@@ -68,6 +71,18 @@ async def get_edit_project(
     "/api/episodes/{episode_id}/edit/project",
     response_model=EditRevisionOut,
     responses=errors(404, 409, 413, 422, 428),
+    # The handler streams raw bytes from Request, so FastAPI cannot infer a
+    # body parameter on its own; document it for the generated web types.
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/octet-stream": {
+                    "schema": {"type": "string", "format": "binary"}
+                }
+            },
+        }
+    },
 )
 async def put_edit_project(
     episode_id: UUID,
@@ -182,10 +197,7 @@ async def download_edit_export(
     path = await service.export_file(episode_id, revision, name)
     drop_implausible_range(request)
     response = file_response(path, _PROJECT_MEDIA_TYPE, cache_control=_NO_STORE)
-    # filename* is ASCII and keeps unicode names intact through latin-1 headers.
-    response.headers["Content-Disposition"] = (
-        f"attachment; filename*=utf-8''{quote(name, safe='')}"
-    )
+    response.headers["Content-Disposition"] = _attachment(name)
     return response
 
 
@@ -200,6 +212,24 @@ def _project_response(revision: int, content: bytes) -> Response:
             "X-Dossier-Revision": str(revision),
             "Cache-Control": _NO_STORE,
         },
+    )
+
+
+def _attachment(name: str) -> str:
+    """An attachment disposition with an ASCII fallback and the exact name.
+
+    ``filename`` is a sanitized ASCII rendering for old clients; ``filename*``
+    carries the real (possibly unicode) name. Both stay within latin-1 headers
+    because the fallback is ASCII and the extended value is percent-encoded.
+    """
+
+    fallback = "".join(
+        char if char.isascii() and char.isprintable() and char not in '"\\' else "_"
+        for char in name
+    )
+    return (
+        f'attachment; filename="{fallback}"; '
+        f"filename*=utf-8''{quote(name, safe='')}"
     )
 
 
@@ -245,23 +275,39 @@ async def _read_bounded(request: Request, limit: int) -> bytes:
 
     The declared length is checked before the first chunk; a chunked upload is
     counted as it arrives and rejected the moment it crosses the cap, so the
-    rest of an unbounded stream is never read into memory.
+    rest of an unbounded stream is never read into memory. Length values are
+    ASCII digits of bounded width, so a hostile header cannot overflow int().
+    A client that disconnects mid-upload is a quiet 400, not a traceback.
     """
 
     declared = request.headers.get("content-length")
-    if declared is not None and declared.isdigit() and int(declared) > limit:
-        raise PayloadTooLargeError(
-            f"the project is {declared} bytes; the limit is {limit}"
-        )
+    if declared is not None:
+        if (
+            not declared.isascii()
+            or not declared.isdigit()
+            or len(declared) > _MAX_DIGITS
+        ):
+            raise PayloadTooLargeError(
+                "the project body length is not a valid byte count"
+            )
+        if int(declared) > limit:
+            raise PayloadTooLargeError(
+                f"the project is {declared} bytes; the limit is {limit}"
+            )
     chunks: list[bytes] = []
     total = 0
-    async for chunk in request.stream():
-        total += len(chunk)
-        if total > limit:
-            raise PayloadTooLargeError(
-                f"the project exceeds the {limit}-byte limit"
-            )
-        chunks.append(chunk)
+    try:
+        async for chunk in request.stream():
+            total += len(chunk)
+            if total > limit:
+                raise PayloadTooLargeError(
+                    f"the project exceeds the {limit}-byte limit"
+                )
+            chunks.append(chunk)
+    except ClientDisconnect as exc:
+        raise HTTPException(
+            status_code=400, detail="the client disconnected during the upload"
+        ) from exc
     return b"".join(chunks)
 
 

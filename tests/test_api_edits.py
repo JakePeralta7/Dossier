@@ -9,9 +9,12 @@ from pathlib import Path
 from urllib.parse import quote
 
 import pytest
+from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient, Response
+from starlette.requests import ClientDisconnect
 
 from app.api.deps import get_uow
+from app.api.edits import _base_revision, _read_bounded
 from app.api.schemas.errors import ErrorOut
 from app.config import settings
 from app.core.ids import new_uuid7
@@ -139,6 +142,18 @@ async def test_first_put_then_get_returns_the_exact_bytes(
     assert fetched.headers["cache-control"] == "no-store"
 
 
+def test_put_documents_the_binary_request_body() -> None:
+    """The generated web types need a request body for the raw-bytes PUT."""
+
+    operation = app.openapi()["paths"][
+        "/api/episodes/{episode_id}/edit/project"
+    ]["put"]
+    body = operation["requestBody"]
+    assert body["required"] is True
+    schema = body["content"]["application/octet-stream"]["schema"]
+    assert schema == {"type": "string", "format": "binary"}
+
+
 async def test_second_put_with_the_head_etag_creates_revision_two(
     client: AsyncClient, episode: Episode
 ) -> None:
@@ -172,8 +187,8 @@ async def test_stale_if_match_is_409_and_writes_nothing(
     listed = await client.get(url(episode.id, "/revisions"))
     assert [item["revision"] for item in listed.json()["items"]] == [2, 1]
     assert listed.json()["total"] == 2
-    revision_file = datasets_dir / WORKSPACE / "analysis/edit/revisions"
-    assert not (revision_file / "000003.fcproj").exists()
+    revision_dir = datasets_dir / WORKSPACE / "analysis/edit/revisions"
+    assert len(list(revision_dir.glob("*.fcproj"))) == 2
     head = await client.get(url(episode.id, "/project"))
     assert head.headers["etag"] == '"rev-2"'
 
@@ -214,6 +229,7 @@ async def test_base_revision_header_is_accepted(
         '"rev-01"',
         "*",
         "",
+        pytest.param('"rev-' + "1" * 5000 + '"', id="5000-digits"),
     ],
 )
 async def test_malformed_if_match_is_422(
@@ -288,6 +304,50 @@ async def test_oversized_declared_body_is_413(
     response = await put(client, episode.id, b"x" * 65)
     assert_error(response, 413, "PayloadTooLargeError")
     assert_error(await client.get(url(episode.id, "/project")), 404)
+
+
+async def test_absurdly_long_content_length_is_413(
+    client: AsyncClient, episode: Episode
+) -> None:
+    response = await client.put(
+        url(episode.id, "/project"),
+        content=b"{}",
+        headers={"Content-Length": "1" * 5000},
+    )
+    assert_error(response, 413, "PayloadTooLargeError")
+    assert_error(await client.get(url(episode.id, "/project")), 404)
+
+
+class _HeaderRequest:
+    """Just enough of a Request for the header parsers."""
+
+    def __init__(self, headers: dict[str, str]) -> None:
+        self.headers = headers
+
+
+def test_non_ascii_revision_headers_are_422() -> None:
+    # str.isdigit() accepts these; the parsers must not.
+    for headers in (
+        {"if-match": '"rev-\u00b2"'},
+        {"x-dossier-base-revision": "\u00b2"},
+    ):
+        with pytest.raises(HTTPException) as raised:
+            _base_revision(_HeaderRequest(headers))  # type: ignore[arg-type]
+        assert raised.value.status_code == 422
+
+
+class _DisconnectingRequest:
+    headers: dict[str, str] = {}
+
+    async def stream(self) -> AsyncIterator[bytes]:
+        yield b"{}"
+        raise ClientDisconnect()
+
+
+async def test_client_disconnect_during_the_put_body_is_a_quiet_400() -> None:
+    with pytest.raises(HTTPException) as raised:
+        await _read_bounded(_DisconnectingRequest(), 64)  # type: ignore[arg-type]
+    assert raised.value.status_code == 400
 
 
 async def test_oversized_streamed_body_stops_at_the_cap(
@@ -423,6 +483,7 @@ async def test_export_download_bytes_range_and_attachment(
         "a\\b",
         "C:\\windows\\win.ini",
         "/etc/passwd",
+        "clip.mp4:ads",
         "with\x00nul",
         "with\x7fdel",
     ],
@@ -471,6 +532,22 @@ async def test_export_unknown_revision_or_file_is_404(
     assert_error(
         await client.get(url(episode.id, "/exports/1/folder.mp4")), 404
     )
+
+
+async def test_export_symlink_cannot_escape_its_directory(
+    client: AsyncClient, episode: Episode, exports_dir: Path, tmp_path: Path
+) -> None:
+    await put(client, episode.id, project_bytes())
+    outside = tmp_path / "outside.mp4"
+    outside.write_bytes(b"secret")
+    target = exports_dir / str(episode.id) / "1" / "linked.mp4"
+    target.parent.mkdir(parents=True)
+    try:
+        target.symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("the OS does not permit symlinks")
+
+    assert_error(await client.get(url(episode.id, "/exports/1/linked.mp4")), 404)
 
 
 async def test_export_without_a_project_is_404(

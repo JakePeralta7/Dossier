@@ -186,15 +186,11 @@ class EditProjectService(BaseService):
             path = resolve_under(root, row.path)
         except ValueError as exc:
             raise NotFoundError("edit revision", row.revision) from exc
-        try:
-            content = await anyio.to_thread.run_sync(path.read_bytes)
-        except OSError as exc:
-            raise NotFoundError("edit revision", row.revision) from exc
-        if hashlib.sha256(content).hexdigest() != row.sha256:
-            raise InvalidOperationError(
-                f"edit revision {row.revision} does not match its recorded sha256"
-            )
-        return content
+        # One worker call covers the (up to 64 MiB) read and its SHA-256: the
+        # hash must not run on the event loop after the read returns.
+        return await anyio.to_thread.run_sync(
+            partial(_read_verified, path, row.sha256, row.revision)
+        )
 
     # ------------------------------------------------------------------ store
 
@@ -361,6 +357,24 @@ def _require_export_name(name: str) -> None:
     )
     if unsafe:
         raise NotFoundError("export", name)
+
+
+def _read_verified(path: Path, sha256: str, revision: int) -> bytes:
+    """Read and hash one revision in a worker thread; raises domain errors.
+
+    Runs inside ``anyio.to_thread.run_sync`` so both the file read and the
+    SHA-256 of up to 64 MiB stay off the event loop.
+    """
+
+    try:
+        content = path.read_bytes()
+    except OSError as exc:
+        raise NotFoundError("edit revision", revision) from exc
+    if hashlib.sha256(content).hexdigest() != sha256:
+        raise InvalidOperationError(
+            f"edit revision {revision} does not match its recorded sha256"
+        )
+    return content
 
 
 def _validate_source(source: str, base_revision: int | None) -> None:
