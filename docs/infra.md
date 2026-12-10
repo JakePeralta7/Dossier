@@ -32,13 +32,16 @@ land on the image filesystem. The `filmcraft` worker mounts no uploads volume (p
 media roots read-only when the storage overlays are used). `filmcraft-web` mounts no volume at
 all: it is static files and a proxy, and everything it serves comes from the image or the API.
 The `workcache` volume (derived/ephemeral - safe to wipe, never backed up) mounts read-write at
-`/data` in `api`, `worker`, `worker-gpu`, `filmcraft` and `train`: the workers and train use
-`/data/workcache` as the Tier 2 working-set cache (managed bucket masters materialize there for
-subprocess jobs), while the API uses the same volume only as ephemeral scratch (upload-staging
-mirrors, thumbnail renders) and streams bucket objects itself. Size the volume for the sum of
-the per-container cache caps (each cache-using container enforces
-`DOSSIER_STORAGE_CACHE_MAX_BYTES` independently; 96 GiB at the 32 GiB default across
-`worker` + `worker-gpu` + `filmcraft`), or lower the cap per service. The `config` volume holds
+`/data` in `api`, `worker`, `worker-gpu`, `filmcraft` and `train`: `worker`, `worker-gpu` and
+`filmcraft` use `/data/workcache` as the Tier 2 working-set cache (managed bucket masters
+materialize there for subprocess jobs), while the API uses the same volume only as ephemeral
+scratch (upload-staging mirrors, thumbnail renders) and streams bucket objects itself, and
+`train` uses it only for staging scratch (`/data/runs/.training-scratch`, bounded separately
+by `DOSSIER_TRAINING_SCRATCH_MAX_BYTES` — train never pins masters through the Tier 2 cache).
+Size the volume for the sum of the Tier 2 per-container cache caps (each cache-using container
+enforces `DOSSIER_STORAGE_CACHE_MAX_BYTES` independently; 96 GiB at the 32 GiB default across
+`worker` + `worker-gpu` + `filmcraft`), plus headroom for api/train scratch on the same
+volume (up to train's scratch bound while a train job runs), or lower the caps per service. The `config` volume holds
 the persisted operator settings (`settings.json`) and the wizard-written S3 key files:
 read-write in `api` only, read-only in the workers/train. Back it up together with `pgdata`.
 

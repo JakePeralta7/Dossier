@@ -805,11 +805,14 @@ and free disk) and fails before any CLI launch if the set cannot fit -
 never mid-render with ENOSPC. Eviction is LRU over unpinned,
 unleased files at job start/end and on capacity pressure, counts-only
 logging. **Volume sizing:** each container enforces the cap
-independently, so size the `workcache` volume for the *sum* of the
+independently, so size the `workcache` volume for the *sum* of the Tier 2
 per-container caps of the cache-using services (worker + worker-gpu +
-filmcraft: 96 GiB at the 32 GiB default; `api` and `train` share the same
-volume for scratch/staging without pinning masters through this cache) or
-lower the per-service `DOSSIER_STORAGE_CACHE_MAX_BYTES` accordingly.
+filmcraft: 96 GiB at the 32 GiB default), plus headroom for the scratch the
+other services keep on the same volume: `api` uses it only as ephemeral
+scratch and `train` only for staging scratch (`/data/runs/.training-scratch`,
+bounded by `DOSSIER_TRAINING_SCRATCH_MAX_BYTES`, not by this cap) — neither
+pins masters through the Tier 2 cache, so neither is in the cap sum. Lower
+the per-service `DOSSIER_STORAGE_CACHE_MAX_BYTES` accordingly.
 
 Export/render pin sets are **derived from the stored revision**, not the
 whole episode: the effective `File.path` of every media item (the
@@ -823,8 +826,9 @@ fails pre-CLI with a domain error naming counts and file names only.
 Build resource pinning is likewise narrowed to what selection can pick
 (first active row per single-use kind, every active SFX row). The
 `workcache` volume mounts RW at `/data` in `worker`, `worker-gpu`,
-`filmcraft` and `train` (the workers/train pin their Tier 2 cache under
-`/data/workcache` there) and also in `api`, which uses the volume only as
+`filmcraft` and `train` (`worker`/`worker-gpu`/`filmcraft` pin their Tier 2
+cache under `/data/workcache` there; `train` uses the volume only for its
+staging scratch, separately bounded) and also in `api`, which uses the volume only as
 ephemeral scratch and streams bucket objects itself — it operates no
 working-set cache: episode playback prefers the bucket speaker-FLAC object, falls back to
 the bucket master, and an unconverted reference source fails visibly on
@@ -954,14 +958,14 @@ zero deletes. There are no directories to prune in object storage;
 `dirs_pruned` is always 0.
 
 **Cutover.** `tools/copy_to_s3.py --root {resources,datasets,exports,
-models,runs}` generalizes the Phase 1 tool (which still works).
-**Deprecated pending cutover:** the tool is retained only until the operator
-confirms the production cutover below; deleting it before then would strand
-an un-migrated deployment with no supported copy path. Delete it in a
-follow-up change once production is confirmed on the bucket.
-local tree → bucket keys, SHA-256 verified per object by re-read,
-idempotent on re-runs, counts plus failing relative keys only,
-operator-run only. The `exports` root is the one exception to the
+models,runs}` generalizes the Phase 1 tool (which still works): local tree →
+bucket keys, SHA-256 verified per object by re-read, idempotent on re-runs,
+counts plus failing relative keys only, operator-run only. **Deprecated
+pending cutover:** the tool is retained only until the operator confirms the
+production cutover below; deleting it before then would strand an
+un-migrated deployment with no supported copy path. Delete it in a follow-up
+change once production is confirmed on the bucket. The `exports` root is the
+one exception to the
 verbatim mirror: each legacy episode pair
 (`<episode>/<revision>/<name>` plus its generation-less `.json`
 sidecar) is *transformed* - media PUT to
@@ -988,8 +992,24 @@ the app (they remain untouched on disk as volumes until step e).
 
 a. **Copy, with the pre-swap code still running** (or host-side from a
    checkout whose env vars point `DOSSIER_*_DIR` at the old trees / bind-mounted
-   volume paths and `DOSSIER_S3_*` at the bucket + key files). Every root must
-   exit 0:
+   volume paths and `DOSSIER_S3_*` at the bucket + key files). For a
+   named-volume deployment, mount the old volume read-only into a throwaway
+   container instead of stopping the stack — e.g. datasets (adjust the volume
+   and `--src` per root; key files are mounted read-only and referenced by
+   their `*_FILE` paths, never passed as values):
+
+   ```bash
+   docker run --rm \
+     -v dossier_datasets:/src:ro \
+     -v /path/to/keydir:/keys:ro \
+     -e DOSSIER_S3_ENDPOINT_URL=https://<endpoint>:9000 \
+     -e DOSSIER_S3_BUCKET=<bucket> \
+     -e DOSSIER_S3_ACCESS_KEY_FILE=/keys/access_key.txt \
+     -e DOSSIER_S3_SECRET_KEY_FILE=/keys/secret_key.txt \
+     dossier-api python tools/copy_to_s3.py --root datasets --src /src
+   ```
+
+   Every root must exit 0:
 
    ```bash
    uv run python tools/copy_to_s3.py --root resources

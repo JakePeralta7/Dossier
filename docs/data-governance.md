@@ -65,8 +65,11 @@ Voiceprints and faceprints are biometric templates:
   New episodes created from a media root in object-store mode are imported the same way at
   creation. Deleting an episode removes its database rows and workspace, and its bucketed
   masters then become GC-eligible under the datasets orphan sweep (see `docs/storage.md`).
-  Until conversion runs, an unconverted reference master keeps being read in place from its
-  root. The speaker audio cache under `analysis/audio/` is derived data.
+  Until conversion runs, an unconverted reference master exists only on its root: root
+  browsing in the UI still works, but playback and job paths resolve the missing bucket
+  master and fail visibly — conversion (via the tool above or a re-ingest) is required
+  before the episode works again. The speaker audio cache under `analysis/audio/` is
+  derived data.
 - `app/ui/` is a build artifact and is gitignored. `web/dist/` is a build artifact.
 
 ## Retention

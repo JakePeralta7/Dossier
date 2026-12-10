@@ -54,9 +54,10 @@ docker compose -f compose.yaml -f compose.dev.yaml -f compose.storage.yaml up -d
 ```
 
 To import masters from SMB or S3 media roots instead of uploading them, see
-[docs/storage.md](docs/storage.md). The UI exposes the configured roots and browses them;
-masters are PUT into the bucket on conversion (unconverted reference rows keep reading
-read-only in place), while analysis and labels live in the bucket workspace.
+[docs/storage.md](docs/storage.md). The UI exposes the configured roots and browses them
+(root browsing itself still works); masters are PUT into the bucket on conversion
+(unconverted reference rows fail visibly on the missing bucket object until imported or
+re-ingested), while analysis and labels live in the bucket workspace.
 
 ## Develop
 
@@ -112,8 +113,9 @@ All milestones are implemented end to end:
 - **Data foundation** — 14 typed ORM models, repositories, UnitOfWork, services, registries,
   Alembic revisions (including biometric FK indexes and null-safe job idempotency).
 - **Ingest and playback** — bundle discovery, ffprobe, hashing, dedupe, dataset storage, range
-  media streaming, multi-track speaker detection, and show/episode pages. Reference episodes can
-  read read-only SMB/S3 mounts in place.
+  media streaming, multi-track speaker detection, and show/episode pages. Masters created from
+  read-only SMB/S3 roots are imported into the bucket at creation; not-yet-converted reference
+  rows fail visibly until imported/re-ingested.
 - **Detection** — YuNet face tracks and thumbnails, per-mic VAD + sherpa diarization,
   ERes2Net voiceprints, Light-ASD scoring, GPU locks, jobs, `/ws/jobs`, and the episode timeline.
 - **Mapping and labels** — cluster ↔ person ↔ face-track mapping, confirmation, voiceprint
