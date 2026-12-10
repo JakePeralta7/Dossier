@@ -14,7 +14,7 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import FileResponse, Response
 
 from app.api.deps import TrackServiceDep
-from app.api.responses import store_file_response
+from app.api.responses import drop_implausible_range, file_response, store_file_response
 from app.api.schemas.common import Page
 from app.api.schemas.errors import errors
 from app.api.schemas.tracks import FaceTrackOut, SpeakerTurnOut
@@ -83,10 +83,14 @@ async def face_track_thumb(
             header_only=request.method == "HEAD",
         )
     assert handle.path is not None  # noqa: S101 - store handles returned above
-    return FileResponse(
+    # Same range contract as every sibling file route: malformed and
+    # multi-range headers drop to a plain 200, an unsatisfiable single
+    # range answers the JSON 416 envelope (via MediaFileResponse).
+    drop_implausible_range(request)
+    return file_response(
         handle.path,
         media_type="image/jpeg",
-        headers={"Cache-Control": "private, max-age=300"},
+        cache_control="private, max-age=300",
     )
 
 

@@ -36,6 +36,7 @@ from app.core.exceptions import (
     InvalidMediaError,
     InvalidOperationError,
     NotFoundError,
+    StorageError,
     StorageNotFoundError,
 )
 from app.core.ids import new_uuid7
@@ -695,16 +696,18 @@ class TrackService(BaseService):
                         h=draft.h,
                     )
                     data = await anyio.to_thread.run_sync(target.read_bytes)
-                except (ThumbnailError, OSError):
+                    await store.put_stream(
+                        analysis_key(workspace_prefix, f"thumbs/{draft.id}.jpg"),
+                        io.BytesIO(data),
+                        size_hint=len(data),
+                    )
+                except (ThumbnailError, OSError, StorageError):
+                    # Detection remains useful without a thumbnail, exactly
+                    # like a failed local write (the API 404s that track).
                     logger.warning(
                         "could not write thumbnail for track %s", draft.id, exc_info=True
                     )
                     continue
-                await store.put_stream(
-                    analysis_key(workspace_prefix, f"thumbs/{draft.id}.jpg"),
-                    io.BytesIO(data),
-                    size_hint=len(data),
-                )
         finally:
             with anyio.CancelScope(shield=True):
                 await anyio.to_thread.run_sync(

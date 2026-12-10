@@ -72,6 +72,7 @@ from app.services.paths import (
     manifest_key,
     resolve_workspace_prefix,
     revision_key,
+    thumbnail_file,
     transcript_key,
     workspace_prefix_for,
 )
@@ -883,6 +884,153 @@ async def test_thumbnail_written_to_store_and_served(
         assert response.status_code == 200, response.text
         assert response.content == b"\xff\xd8fake-jpeg"
         assert "max-age=300" in response.headers["cache-control"]
+    finally:
+        app.dependency_overrides.clear()
+
+
+async def _draft(
+    uow: UnitOfWork, episode: Episode, source: Source
+) -> _TrackDraft:
+    track = await uow.repo(FaceTrackRepository).add(
+        FaceTrack(
+            episode_id=episode.id,
+            source_id=source.id,
+            start_s=0.0,
+            end_s=2.0,
+            cx=0.5,
+            cy=0.4,
+            w=0.2,
+            h=0.2,
+            cluster="cam-1:c1",
+            quality=0.7,
+        )
+    )
+    return _TrackDraft(
+        id=track.id,
+        source_id=source.id,
+        cluster="cam-1:c1",
+        start_s=0.0,
+        end_s=2.0,
+        cx=0.5,
+        cy=0.4,
+        w=0.2,
+        h=0.2,
+        quality=0.7,
+        frame_width=640,
+        frame_height=360,
+    )
+
+
+async def test_thumbnail_put_failure_does_not_abort_detection(
+    uow: UnitOfWork,
+    datasets_dir: Path,
+    store: FakeObjectStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    show = await uow.repository(Show).add(ShowFactory.build())
+    episode = await uow.repository(Episode).add(
+        EpisodeFactory.build(show_id=show.id, workspace=WORKSPACE)
+    )
+    source = await uow.repo(SourceRepository).add(
+        Source(
+            episode_id=episode.id, kind="angle", key="cam-1", path="angles/cam-1.mp4"
+        )
+    )
+    first = await _draft(uow, episode, source)
+    second = await _draft(uow, episode, source)
+    await uow.commit()
+    failing_key = analysis_key(PREFIX, f"thumbs/{first.id}.jpg")
+
+    async def fake_write(video: Any, output: Any, **kwargs: Any) -> Path:
+        target = Path(output)
+        target.write_bytes(b"\xff\xd8fake-jpeg")
+        return target
+
+    monkeypatch.setattr("app.services.tracks.write_thumbnail_async", fake_write)
+    original_put = store.put_stream
+
+    async def flaky_put(
+        key: str, stream: BinaryIO, *, size_hint: int | None = None
+    ) -> PutResult:
+        if key == failing_key:
+            raise StorageError("object storage operation failed")
+        return await original_put(key, stream, size_hint=size_hint)
+
+    monkeypatch.setattr(store, "put_stream", flaky_put)
+    service = TrackService(uow, datasets_dir=datasets_dir, store=store)
+
+    # Detection completion must not depend on one thumbnail PUT succeeding.
+    await service._write_thumbnails(  # noqa: SLF001
+        datasets_dir / WORKSPACE,
+        [first, second],
+        {source.id: datasets_dir / "angles" / "cam-1.mp4"},
+        workspace_prefix=PREFIX,
+    )
+
+    assert failing_key not in store.objects
+    assert store.objects[analysis_key(PREFIX, f"thumbs/{second.id}.jpg")] == (
+        b"\xff\xd8fake-jpeg"
+    )
+
+
+async def test_local_thumbnail_range_contract(
+    uow: UnitOfWork, datasets_dir: Path
+) -> None:
+    show = await uow.repository(Show).add(ShowFactory.build())
+    episode = await uow.repository(Episode).add(
+        EpisodeFactory.build(show_id=show.id, workspace=WORKSPACE)
+    )
+    source = await uow.repo(SourceRepository).add(
+        Source(
+            episode_id=episode.id, kind="angle", key="cam-1", path="angles/cam-1.mp4"
+        )
+    )
+    track = await uow.repo(FaceTrackRepository).add(
+        FaceTrack(
+            episode_id=episode.id,
+            source_id=source.id,
+            start_s=0.0,
+            end_s=2.0,
+            cx=0.5,
+            cy=0.4,
+            w=0.2,
+            h=0.2,
+            cluster="cam-1:c1",
+            quality=0.7,
+        )
+    )
+    await uow.commit()
+    body = b"\xff\xd8fake-jpeg-body"
+    target = thumbnail_file(datasets_dir / WORKSPACE, track.id)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(body)
+
+    async def override_uow() -> AsyncIterator[UnitOfWork]:
+        yield uow
+
+    def override_service() -> TrackService:
+        return TrackService(uow, datasets_dir=datasets_dir)
+
+    app.dependency_overrides[get_uow] = override_uow
+    app.dependency_overrides[get_track_service] = override_service
+    url = f"/api/face-tracks/{track.id}/thumb"
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            huge = "9" * 5000
+            for header in (f"bytes={huge}-", f"bytes=0-{huge}", "bytes=0-1,3-4"):
+                response = await client.get(url, headers={"Range": header})
+                assert response.status_code == 200, header[:24]
+                assert response.content == body
+            unsatisfiable = await client.get(
+                url, headers={"Range": f"bytes={len(body) + 10}-"}
+            )
+            assert unsatisfiable.status_code == 416
+            assert unsatisfiable.json()["code"] == "RangeNotSatisfiable"
+            partial = await client.get(url, headers={"Range": "bytes=0-3"})
+            assert partial.status_code == 206
+            assert partial.content == body[:4]
     finally:
         app.dependency_overrides.clear()
 
