@@ -10,7 +10,10 @@ on a machine with network access:
 The ASD artifact has no download URL: it is a pinned local export of the
 vendored MIT Light-ASD checkpoint (``--check`` prints the export command when
 it is absent). ArcFace weights are non-commercial and never downloaded here;
-SFace (OpenCV Zoo, Apache-2.0) is the bundled face-identity artifact.
+SFace (OpenCV Zoo, Apache-2.0) is the bundled face-identity artifact. The two
+faster-whisper speech snapshots (MIT multilingual default, Apache-2.0 Hebrew
+fine-tune) and the sherpa-onnx whisper fallback triple are plain pinned
+files; ``--check`` reports each one missing or invalid.
 """
 
 from __future__ import annotations
@@ -27,9 +30,14 @@ from pathlib import Path
 
 from app.config import (
     ASD_MODEL_FILENAME,
+    ASR_HEBREW_MODEL_DIRNAME,
+    ASR_MODEL_DIRNAME,
     DIARIZATION_EMBEDDING_FILENAME,
     DIARIZATION_SEGMENTATION_FILENAME,
     SFACE_MODEL_FILENAME,
+    SHERPA_WHISPER_DECODER_FILENAME,
+    SHERPA_WHISPER_ENCODER_FILENAME,
+    SHERPA_WHISPER_TOKENS_FILENAME,
     YUNET_MODEL_FILENAME,
     settings,
 )
@@ -51,6 +59,106 @@ class ModelArtifact:
     archive_member_suffix: str | None = None
     # Printed by --check when a manual artifact is absent.
     manual_hint: str | None = None
+
+
+def _asr_artifacts() -> tuple[ModelArtifact, ...]:
+    """The pinned speech-recognition snapshots, five plain files each.
+
+    Both faster-whisper snapshots are CTranslate2 conversions of Whisper
+    large-v3-turbo. The default (``deepdml``, MIT) is multilingual; the Hebrew
+    snapshot (``ivrit-ai``, Apache-2.0) is the fine-tune a Hebrew show selects.
+    ``tokenizer.json`` and ``vocabulary.json`` are byte-identical in both. The
+    sherpa-onnx fallback triple is size-pinned only (its hashes are not
+    recorded here).
+    """
+
+    snapshots = (
+        (
+            "faster-whisper large-v3-turbo",
+            "deepdml/faster-whisper-large-v3-turbo-ct2",
+            ASR_MODEL_DIRNAME,
+            {
+                "model.bin": (
+                    1_617_884_929,
+                    "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da",
+                ),
+                "config.json": (
+                    2263,
+                    "b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e",
+                ),
+                "preprocessor_config.json": (
+                    340,
+                    "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
+                ),
+                "tokenizer.json": (
+                    2_710_337,
+                    "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd",
+                ),
+                "vocabulary.json": (
+                    1_068_114,
+                    "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1",
+                ),
+            },
+        ),
+        (
+            "faster-whisper large-v3-turbo (Hebrew)",
+            "ivrit-ai/whisper-large-v3-turbo-ct2",
+            ASR_HEBREW_MODEL_DIRNAME,
+            {
+                "model.bin": (
+                    1_617_884_968,
+                    "db2a2265aa012c16c7db9edda3d699c99f984efdd3f2e22a72a8ce7e9720f3a2",
+                ),
+                "config.json": (
+                    1405,
+                    "c805eff43fc2a1d00d5cfa315e4b2230895f34994257c185959808a116e7c4f0",
+                ),
+                "preprocessor_config.json": (
+                    357,
+                    "654cf18d3e163b948ceaf9766da56ce0b52de265d58673cf61c9376f126bd499",
+                ),
+                "tokenizer.json": (
+                    2_710_337,
+                    "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd",
+                ),
+                "vocabulary.json": (
+                    1_068_114,
+                    "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1",
+                ),
+            },
+        ),
+    )
+    artifacts: list[ModelArtifact] = []
+    for label, repo, dirname, files in snapshots:
+        for filename, (size_bytes, sha256) in files.items():
+            artifacts.append(
+                ModelArtifact(
+                    name=f"{label} {filename}",
+                    url=f"https://huggingface.co/{repo}/resolve/main/{filename}",
+                    relative_path=Path(dirname) / filename,
+                    sha256=sha256,
+                    size_bytes=size_bytes,
+                )
+            )
+    sherpa_files = (
+        ("encoder", SHERPA_WHISPER_ENCODER_FILENAME, 112_442_483),
+        ("decoder", SHERPA_WHISPER_DECODER_FILENAME, 262_226_114),
+        ("tokens", SHERPA_WHISPER_TOKENS_FILENAME, 816_730),
+    )
+    for label, relative, size_bytes in sherpa_files:
+        artifacts.append(
+            ModelArtifact(
+                name=f"sherpa-onnx whisper small {label}",
+                url=(
+                    "https://huggingface.co/csukuangfj/"
+                    f"sherpa-onnx-whisper-small/resolve/main/{Path(relative).name}"
+                ),
+                relative_path=Path(relative),
+                size_bytes=size_bytes,
+            )
+        )
+    return tuple(artifacts)
+
 
 
 ARTIFACTS: tuple[ModelArtifact, ...] = (
@@ -108,6 +216,7 @@ ARTIFACTS: tuple[ModelArtifact, ...] = (
             "path; the local export is the fallback)"
         ),
     ),
+    *_asr_artifacts(),
 )
 
 

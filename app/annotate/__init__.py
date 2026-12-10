@@ -1,1 +1,1 @@
-"""Annotation formats: RTTM and label JSON."""
+"""Annotation formats: RTTM, label JSON and SRT captions."""

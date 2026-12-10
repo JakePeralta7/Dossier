@@ -1,0 +1,30 @@
+# Third-party notices
+
+Dossier itself is MIT (see `LICENSE`). The optional speech-recognition stack
+added for the `transcribe` task ships in the worker image through the `asr`
+optional-dependency group. Its direct dependencies keep their upstream
+licences:
+
+| Package | Licence | Project |
+|---|---|---|
+| `faster-whisper` | MIT | <https://github.com/SYSTRAN/faster-whisper> |
+| `CTranslate2` | MIT | <https://github.com/OpenNMT/CTranslate2> |
+| `PyAV` (`av`) | BSD 3-Clause | <https://github.com/PyAV-Org/PyAV> |
+| `tokenizers` | Apache-2.0 | <https://github.com/huggingface/tokenizers> |
+| `huggingface-hub` | Apache-2.0 | <https://github.com/huggingface/huggingface_hub> |
+
+Transitive dependencies pulled in by the `asr` extra keep their own licences;
+`uv.lock` is the exact record of what is installed.
+
+Speech-recognition model weights are never committed or baked into an image;
+they are fetched into the `models` volume with `tools/fetch_models.py`:
+
+| Model | Licence |
+|---|---|
+| `deepdml/faster-whisper-large-v3-turbo-ct2` (default) | MIT |
+| `ivrit-ai/whisper-large-v3-turbo-ct2` (Hebrew) | Apache-2.0 |
+| `csukuangfj/sherpa-onnx-whisper-small` (sherpa fallback) | conversion of OpenAI Whisper weights (MIT) published by sherpa-onnx (Apache-2.0) |
+
+The worker and FilmCraft images also install `ffmpeg` from the distribution;
+ffmpeg is a runtime dependency, not vendored code, and its build's licence
+(LGPL or GPL depending on the enabled components) is unchanged by Dossier.

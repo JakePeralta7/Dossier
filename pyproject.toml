@@ -41,6 +41,11 @@ worker = [
   "sherpa-onnx>=1.12,<2",
   "onnxruntime>=1.20,<2",
 ]
+# Local ASR for the `transcribe` task. The worker image installs it; the API
+# and FilmCraft images do not, so `app/asr` imports it lazily.
+asr = [
+  "faster-whisper>=1.1,<2",
+]
 
 [tool.setuptools.packages.find]
 include = ["app*"]
@@ -82,7 +87,17 @@ plugins = ["pydantic.mypy"]
 # The worker-only inference libraries are intentionally absent from the base
 # environment; mypy should not require stubs for code it never sees.
 [[tool.mypy.overrides]]
-module = ["cv2", "sherpa_onnx", "onnxruntime", "torch", "torch.*", "onnx"]
+module = [
+  "cv2",
+  "sherpa_onnx",
+  "onnxruntime",
+  "torch",
+  "torch.*",
+  "onnx",
+  "faster_whisper",
+  "ctranslate2",
+  "av",
+]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

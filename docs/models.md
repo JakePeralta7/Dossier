@@ -2,9 +2,9 @@
 
 Dossier does not commit model weights. The worker image installs the inference
 libraries (`opencv-python-headless`, `sherpa-onnx`, CPU `onnxruntime`) through
-the `worker` optional-dependency group; the API image installs neither. Model
-files live under `DOSSIER_MODELS_DIR` (default `/data/models`, the `models`
-volume in Compose).
+the `worker` optional-dependency group, plus `faster-whisper` through the
+`asr` group; the API image installs neither. Model files live under
+`DOSSIER_MODELS_DIR` (default `/data/models`, the `models` volume in Compose).
 
 ## Public artifacts
 
@@ -113,6 +113,44 @@ exclusivity rule). The single-source path instead asks the diarizer, passing
 `speakers=<mic count>` when one mic exists, and stores the diarizer's
 `overlap` (default `false`). `speaker_turn.overlap` is nullable: NULL means the
 producer did not report it (legacy rows or human edits), not "no overlap".
+
+## Speech recognition
+
+The `transcribe` task (cpu queue) turns an episode's program audio into
+`analysis/transcript.json` and `analysis/captions.srt`; the `filmcraft_build`
+finish pass imports that SRT when it exists. `faster-whisper` is the default
+backend and loads a CTranslate2 snapshot from disk with `local_files_only=True`,
+so a run makes no model-hub call. `sherpa` reuses the worker's sherpa-onnx
+whisper recognizer; it is built for one language and therefore cannot detect
+one (`DOSSIER_ASR_LANGUAGE` or a Hebrew show is required).
+
+| Model | Directory | Licence |
+|---|---|---|
+| [deepdml/faster-whisper-large-v3-turbo-ct2](https://huggingface.co/deepdml/faster-whisper-large-v3-turbo-ct2) (default, multilingual incl. Hebrew) | `faster-whisper-large-v3-turbo-ct2` | MIT |
+| [ivrit-ai/whisper-large-v3-turbo-ct2](https://huggingface.co/ivrit-ai/whisper-large-v3-turbo-ct2) (Hebrew show language) | `faster-whisper-large-v3-turbo-ct2-he` | Apache-2.0 |
+
+Each snapshot is five files (`model.bin`, `config.json`,
+`preprocessor_config.json`, `tokenizer.json`, `vocabulary.json`) fetched from
+`https://huggingface.co/<repo>/resolve/main/<file>` and verified by size and
+sha256 by `tools/fetch_models.py`. The two `tokenizer.json`/`vocabulary.json`
+pairs are byte-identical across the snapshots. The sherpa fallback is
+`csukuangfj/sherpa-onnx-whisper-small`'s int8 encoder/decoder plus tokens,
+pinned by size.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `DOSSIER_ASR_BACKEND` | `faster-whisper` | `faster-whisper` or `sherpa` (validated at startup) |
+| `DOSSIER_ASR_MODEL_PATH` | `<models>/faster-whisper-large-v3-turbo-ct2` | Default snapshot |
+| `DOSSIER_ASR_HEBREW_MODEL_PATH` | `<models>/faster-whisper-large-v3-turbo-ct2-he` | Snapshot for a Hebrew show |
+| `DOSSIER_ASR_LANGUAGE` | unset (auto) | Whisper language code; a Hebrew show always uses `he` |
+| `DOSSIER_ASR_DEVICE` | `cpu` | `cpu` (int8) or a CUDA device (float16) |
+| `DOSSIER_ASR_MAX_CHARS_PER_CUE` | `42` | Per-cue character cap of the generated SRT |
+| `DOSSIER_ASR_CPS` | `15` | Minimum caption reading speed (characters per second) |
+| `DOSSIER_ASR_SHERPA_ENCODER` / `_DECODER` / `_TOKENS` | `sherpa-onnx-whisper-small/small-{encoder,decoder}.int8.onnx`, `small-tokens.txt` | Sherpa fallback triple |
+
+Speaker labels on transcript segments come from the diarization turns by time
+overlap (a turn must cover at least half of the segment); they are the turn's
+cluster name, never a person identity, and no biometric data is written.
 
 ## Active speaker scoring and turn fusion
 

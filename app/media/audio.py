@@ -9,6 +9,7 @@ Importing this module does not require ffmpeg: only the functions do.
 from __future__ import annotations
 
 import subprocess
+import wave
 from pathlib import Path
 
 import anyio
@@ -261,6 +262,94 @@ def extract_audio_streams(
     return result
 
 
+def extract_wav(
+    path: Path | str,
+    destination: Path | str,
+    *,
+    stream_index: int | None = None,
+    sample_rate: int = DEFAULT_SAMPLE_RATE,
+    timeout_s: float = 3600.0,
+) -> Path:
+    """Extract one audio stream as a mono 16-bit PCM WAV at ``sample_rate``.
+
+    Speech recognition reads this small local copy instead of decoding a master
+    that may sit on a slow mount. ``stream_index`` selects an absolute ffprobe
+    stream of a multi-track container; without it ffmpeg keeps the file's
+    default audio stream. ``destination`` is a scratch file the caller owns and
+    removes; a failed run leaves nothing behind.
+    """
+
+    if stream_index is not None and stream_index < 0:
+        raise ValueError("stream_index must be non-negative")
+    if sample_rate <= 0:
+        raise ValueError("sample_rate must be positive")
+    media_path = Path(path).expanduser()
+    if not media_path.is_file():
+        raise MediaError(f"media file is missing: {media_path}")
+    target = Path(destination)
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    argv = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(media_path)]
+    if stream_index is not None:
+        argv += ["-map", f"0:{stream_index}"]
+    argv += [
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        str(sample_rate),
+        "-c:a",
+        "pcm_s16le",
+        "-f",
+        "wav",
+        str(target),
+    ]
+    try:
+        completed = subprocess.run(
+            argv,
+            capture_output=True,
+            check=False,
+            timeout=timeout_s,
+        )
+    except FileNotFoundError as exc:
+        raise MediaError("ffmpeg was not found on PATH") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise MediaError(f"ffmpeg timed out extracting {media_path.name}") from exc
+    except OSError as exc:
+        raise MediaError(f"could not run ffmpeg: {exc}") from exc
+
+    if completed.returncode != 0:
+        target.unlink(missing_ok=True)
+        detail = (completed.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+        reason = detail[-1] if detail else "ffmpeg failed"
+        raise MediaError(f"could not extract audio from {media_path.name}: {reason}")
+    return target
+
+
+def read_pcm16_wav(path: Path | str) -> tuple[int, np.ndarray]:
+    """Read a 16-bit PCM WAV file as mono float32 samples at its own rate.
+
+    Stereo (or wider) input is averaged to mono. A file that is not 16-bit PCM
+    raises ``ValueError``; a missing or unreadable file raises ``OSError``.
+    """
+
+    try:
+        with wave.open(str(path), "rb") as handle:
+            if handle.getcomptype() != "NONE" or handle.getsampwidth() != 2:
+                raise ValueError("expected uncompressed 16-bit PCM")
+            sample_rate = handle.getframerate()
+            channels = handle.getnchannels()
+            raw = handle.readframes(handle.getnframes())
+    except (wave.Error, EOFError) as exc:
+        raise ValueError(f"not a readable WAV file: {Path(path).name}") from exc
+    if sample_rate <= 0 or channels <= 0:
+        raise ValueError("WAV file has no audio frames")
+    samples = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+    if channels > 1:
+        samples = samples.reshape(-1, channels).mean(axis=1)
+    return sample_rate, samples.reshape(-1)
+
+
 def duration(path: Path | str) -> float:
     """Container duration in seconds, through the shared ffprobe helper."""
 
@@ -364,4 +453,6 @@ __all__ = [
     "energy_vad",
     "extract_audio_stream",
     "extract_audio_streams",
+    "extract_wav",
+    "read_pcm16_wav",
 ]

@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, StringConstraints, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
@@ -33,6 +33,19 @@ ASD_MODEL_FILENAME = "asd.onnx"
 # a feature-input graph and therefore uses the `eres2net-onnx` backend rather
 # than `eres2net` (sherpa's waveform front end).
 VOICE_EXPORT_FILENAME = "voice.onnx"
+# Local speech recognition. ``tools/fetch_models.py`` pins two CTranslate2
+# snapshots of Whisper large-v3-turbo (five files each): the multilingual
+# default and a Hebrew fine-tune. The sherpa-onnx fallback reads three
+# ``sherpa-onnx-whisper-small`` files instead (see docs/models.md).
+ASR_MODEL_DIRNAME = "faster-whisper-large-v3-turbo-ct2"
+ASR_HEBREW_MODEL_DIRNAME = "faster-whisper-large-v3-turbo-ct2-he"
+SHERPA_WHISPER_ENCODER_FILENAME = "sherpa-onnx-whisper-small/small-encoder.int8.onnx"
+SHERPA_WHISPER_DECODER_FILENAME = "sherpa-onnx-whisper-small/small-decoder.int8.onnx"
+SHERPA_WHISPER_TOKENS_FILENAME = "sherpa-onnx-whisper-small/small-tokens.txt"
+
+# A Whisper language code: two or three lowercase ASCII letters (``he``, ``en``,
+# ``yue``). A typo is a startup failure, not a failed transcription job.
+AsrLanguage = Annotated[str, StringConstraints(pattern=r"^[a-z]{2,3}$")]
 
 
 class Settings(BaseSettings):
@@ -162,6 +175,16 @@ class Settings(BaseSettings):
             return value.strip() or None
         return value
 
+    @field_validator("asr_language", mode="before")
+    @classmethod
+    def _auto_asr_language(cls, value: object) -> object:
+        """A blank value or ``auto`` means "detect the language per episode"."""
+
+        if isinstance(value, str):
+            text = value.strip().lower()
+            return text if text and text != "auto" else None
+        return value
+
     # Backend artifacts. The public models default under ``models_dir``; an
     # explicit DOSSIER_*_MODEL_PATH wins. SFace is bundled; ArcFace is opt-in
     # (non-commercial), so its path has no default.
@@ -179,6 +202,29 @@ class Settings(BaseSettings):
     )
     # No default artifact: without it the VAD falls back to the energy gate.
     vad_model_path: Path | None = None
+    # Local speech recognition (the ``transcribe`` task). ``faster-whisper`` is
+    # the default: it loads the pinned snapshot from disk and never calls a
+    # model hub. ``sherpa`` runs the sherpa-onnx whisper fallback from the three
+    # ``asr_sherpa_*`` files; that backend cannot detect a language, so it needs
+    # ``asr_language`` or a Hebrew show.
+    asr_backend: Literal["faster-whisper", "sherpa"] = "faster-whisper"
+    asr_model_path: Path = Path("/data/models") / ASR_MODEL_DIRNAME
+    # Selected for a Hebrew show (``Show.language == "he"``) together with
+    # ``language=he``.
+    asr_hebrew_model_path: Path = Path("/data/models") / ASR_HEBREW_MODEL_DIRNAME
+    asr_sherpa_encoder: Path = Path("/data/models") / SHERPA_WHISPER_ENCODER_FILENAME
+    asr_sherpa_decoder: Path = Path("/data/models") / SHERPA_WHISPER_DECODER_FILENAME
+    asr_sherpa_tokens: Path = Path("/data/models") / SHERPA_WHISPER_TOKENS_FILENAME
+    # The spoken language given to the model. ``None`` (also ``auto`` or blank)
+    # lets faster-whisper detect it per episode; a Hebrew show always uses
+    # ``he``. An explicit value wins for every other show language.
+    asr_language: AsrLanguage | None = None
+    # ``cpu`` runs the int8 model; ``cuda`` or ``auto`` allows float16 on a GPU.
+    asr_device: str = "cpu"
+    # Caption cues hold at most this many characters and stay on screen for at
+    # least ``characters / asr_cps`` seconds.
+    asr_max_chars_per_cue: int = Field(default=42, ge=1)
+    asr_cps: float = Field(default=15.0, gt=0)
 
     # Face sampling and the Â§9.1 acceptance filters.
     face_sample_every_s: float = Field(default=2.0, gt=0)
@@ -206,6 +252,11 @@ class Settings(BaseSettings):
             "voice_model_path": DIARIZATION_EMBEDDING_FILENAME,
             "asd_model_path": ASD_MODEL_FILENAME,
             "face_embed_model_path": SFACE_MODEL_FILENAME,
+            "asr_model_path": ASR_MODEL_DIRNAME,
+            "asr_hebrew_model_path": ASR_HEBREW_MODEL_DIRNAME,
+            "asr_sherpa_encoder": SHERPA_WHISPER_ENCODER_FILENAME,
+            "asr_sherpa_decoder": SHERPA_WHISPER_DECODER_FILENAME,
+            "asr_sherpa_tokens": SHERPA_WHISPER_TOKENS_FILENAME,
         }
         for field_name, filename in defaults.items():
             if field_name not in self.model_fields_set:
