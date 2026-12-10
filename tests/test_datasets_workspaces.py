@@ -1,8 +1,7 @@
 """Episode workspaces on the object store (Phase 2): fake-store lifecycle.
 
-Local mode is covered unchanged by the existing suites; here the store is
-injected into each service, which selects the same code paths as
-``storage_backend_datasets=s3``. The fake is an in-memory ``ObjectStore`` - no
+The store is injected into each service (the only production path).
+The fake is an in-memory ``ObjectStore`` - no
 endpoint is assumed beyond the protocol.
 """
 
@@ -268,8 +267,6 @@ def test_datasets_backend_settings_validation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     for variable in (
-        "DOSSIER_STORAGE_BACKEND_DATASETS",
-        "DOSSIER_STORAGE_BACKEND_RESOURCES",
         "DOSSIER_S3_ENDPOINT_URL",
         "DOSSIER_S3_BUCKET",
     ):
@@ -279,13 +276,12 @@ def test_datasets_backend_settings_validation(
     access.write_text("AKID\n", encoding="utf-8")
     secret.write_text("secret\n", encoding="utf-8")
 
-    # Setup mode (Task 4): backend=s3 with no endpoint/bucket imports cleanly
-    # and reports unconfigured; factories fail closed at use time instead.
+    # Setup mode (Task 4): no endpoint/bucket imports cleanly and reports
+    # unconfigured; factories fail closed at use time instead.
     monkeypatch.delenv("DOSSIER_CONFIG_DIR", raising=False)
     incomplete = Settings(
         _env_file=None,
         config_dir=tmp_path,
-        storage_backend_datasets="s3",
         s3_access_key_file=access,
         s3_secret_key_file=secret,
     )
@@ -295,15 +291,14 @@ def test_datasets_backend_settings_validation(
     parsed = Settings(
         _env_file=None,
         config_dir=tmp_path,
-        storage_backend_datasets="s3",
         s3_endpoint_url="https://s3.example.test:9000",
         s3_bucket="bucket",
         s3_access_key_file=access,
         s3_secret_key_file=secret,
     )
-    assert parsed.storage_backend_datasets == "s3"
     assert parsed.s3_configured is True
-    assert Settings(_env_file=None).storage_backend_datasets == "local"
+    # The deleted per-root backend switches are gone (extra keys ignored).
+    assert not hasattr(Settings(_env_file=None), "storage_backend_datasets")
 
 
 # ------------------------------------------------------------ revisions
@@ -554,7 +549,7 @@ def _install_transcribe_fakes(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _seed_transcribe_episode(
-    uow: UnitOfWork, datasets_dir: Path
+    uow: UnitOfWork, datasets_dir: Path, store: FakeObjectStore
 ) -> Episode:
     show = await uow.repository(Show).add(ShowFactory.build(language="he"))
     episode_row = await uow.repository(Episode).add(
@@ -565,6 +560,7 @@ async def _seed_transcribe_episode(
     media = datasets_dir / "angles" / "program.mp4"
     media.parent.mkdir(parents=True, exist_ok=True)
     media.write_bytes(b"fake media")
+    store.objects["datasets/angles/program.mp4"] = b"fake media"
     await uow.repo(SourceRepository).add(
         Source(
             episode_id=episode_row.id,
@@ -599,7 +595,7 @@ async def _pointer(uow: UnitOfWork, episode_id: UUID) -> tuple[int, str, str]:
 async def test_transcribe_publishes_generation_and_flips_pointer(
     uow: UnitOfWork, datasets_dir: Path, store: FakeObjectStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    episode = await _seed_transcribe_episode(uow, datasets_dir)
+    episode = await _seed_transcribe_episode(uow, datasets_dir, store)
     _install_transcribe_fakes(monkeypatch)
 
     outcome = await TranscribeService(
@@ -636,9 +632,9 @@ class _FailSrtPutStore(FakeObjectStore):
 async def test_transcribe_failed_second_put_keeps_previous_generation(
     uow: UnitOfWork, datasets_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    episode = await _seed_transcribe_episode(uow, datasets_dir)
-    _install_transcribe_fakes(monkeypatch)
     store = _FailSrtPutStore()
+    episode = await _seed_transcribe_episode(uow, datasets_dir, store)
+    _install_transcribe_fakes(monkeypatch)
     service = TranscribeService(
         uow,
         datasets_dir=datasets_dir,
@@ -691,9 +687,10 @@ class _FlipGenerationStore(FakeObjectStore):
 async def test_transcribe_concurrent_flip_conflicts_without_publishing(
     uow: UnitOfWork, datasets_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    episode = await _seed_transcribe_episode(uow, datasets_dir)
+    store = _FlipGenerationStore(uow, uuid4())
+    episode = await _seed_transcribe_episode(uow, datasets_dir, store)
     _install_transcribe_fakes(monkeypatch)
-    store = _FlipGenerationStore(uow, episode.id)
+    store._episode_id = episode.id
     await TranscribeService(
         uow,
         datasets_dir=datasets_dir,
@@ -979,8 +976,8 @@ async def test_thumbnail_put_failure_does_not_abort_detection(
     )
 
 
-async def test_local_thumbnail_range_contract(
-    uow: UnitOfWork, datasets_dir: Path
+async def test_thumbnail_range_contract(
+    uow: UnitOfWork, datasets_dir: Path, store: FakeObjectStore
 ) -> None:
     show = await uow.repository(Show).add(ShowFactory.build())
     episode = await uow.repository(Episode).add(
@@ -1007,15 +1004,13 @@ async def test_local_thumbnail_range_contract(
     )
     await uow.commit()
     body = b"\xff\xd8fake-jpeg-body"
-    target = thumbnail_file(datasets_dir / WORKSPACE, track.id)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(body)
+    store.objects[analysis_key(PREFIX, f"thumbs/{track.id}.jpg")] = body
 
     async def override_uow() -> AsyncIterator[UnitOfWork]:
         yield uow
 
     def override_service() -> TrackService:
-        return TrackService(uow, datasets_dir=datasets_dir)
+        return TrackService(uow, datasets_dir=datasets_dir, store=store)
 
     app.dependency_overrides[get_uow] = override_uow
     app.dependency_overrides[get_track_service] = override_service
@@ -1052,7 +1047,8 @@ async def test_flac_stale_cache_rejection_reextracts(
     episode = await uow.repository(Episode).add(
         EpisodeFactory.build(show_id=show.id, workspace=WORKSPACE)
     )
-    make_video(datasets_dir / "angles" / "prog.mp4", audio=True, duration=1.0)
+    master = make_video(datasets_dir / "angles" / "prog.mp4", audio=True, duration=1.0)
+    store.objects["datasets/angles/prog.mp4"] = master.read_bytes()
     source = await uow.repo(SourceRepository).add(
         Source(
             episode_id=episode.id,
@@ -1105,7 +1101,8 @@ async def test_flac_same_size_bucket_corruption_is_detected_and_repaired(
     episode = await uow.repository(Episode).add(
         EpisodeFactory.build(show_id=show.id, workspace=WORKSPACE)
     )
-    make_video(datasets_dir / "angles" / "prog.mp4", audio=True, duration=1.0)
+    master = make_video(datasets_dir / "angles" / "prog.mp4", audio=True, duration=1.0)
+    store.objects["datasets/angles/prog.mp4"] = master.read_bytes()
     source = await uow.repo(SourceRepository).add(
         Source(
             episode_id=episode.id,
@@ -1219,6 +1216,7 @@ async def test_build_finish_resolves_srt_via_pointer(
         media = datasets_dir / path
         media.parent.mkdir(parents=True, exist_ok=True)
         media.write_bytes(b"fake media")
+        store.objects[f"datasets/{path}"] = b"fake media"
         await uow.repo(SourceRepository).add(
             Source(episode_id=episode.id, kind="angle", key=key, path=path, role=role)
         )
@@ -1242,6 +1240,7 @@ async def test_build_finish_resolves_srt_via_pointer(
         resources_dir=tmp_path / "resources",
         runner=runner,
         store=store,
+        resources_store=store,
     )
     outcome = await service.build(episode.id)
     assert outcome.revision == 1
@@ -1305,37 +1304,18 @@ async def test_gc_exports_aborts_all_when_datasets_store_unavailable(
         EpisodeFactory.build(show_id=show.id, workspace=WORKSPACE)
     )
     await uow.commit()
-    stale = (
-        datasets_dir
-        / WORKSPACE
-        / "analysis/edit/revisions"
-        / f".000001.fcproj.tmp-{'a' * 32}"
-    )
-    stale.parent.mkdir(parents=True)
-    stale.write_bytes(b"stale temp")
-    exports_dir = tmp_path / "exports"
-    exports_dir.mkdir()
-    hidden = exports_dir / ".tmp-stale"
-    hidden.write_bytes(b"stale export temp")
-    old = time.time() - 7 * 24 * 60 * 60
-    os.utime(stale, (old, old))
-    os.utime(hidden, (old, old))
 
     service = ExportGcService(
         uow,
-        exports_dir=exports_dir,
+        exports_dir=tmp_path / "exports",
         datasets_dir=datasets_dir,
         retention_days=0,
         temp_grace_days=0,
-        datasets_backend="s3",
     )
     with caplog.at_level(logging.WARNING, logger="dossier.gc"):
         result = await service.sweep()
 
-    # Datasets on s3 with no resolvable store: the whole sweep aborts with
-    # zero deletes (exports root included), mirroring gc_resources.
-    assert stale.is_file()
-    assert hidden.is_file()
+    # No resolvable object store: the whole sweep aborts with zero deletes.
     assert result.deleted == 0
     assert any("nothing was deleted" in w for w in result.warnings)
     assert "nothing was deleted" in caplog.text
@@ -1344,22 +1324,18 @@ async def test_gc_exports_aborts_all_when_datasets_store_unavailable(
 async def test_gc_resources_aborts_all_in_s3_datasets_mode(
     uow: UnitOfWork, datasets_dir: Path, tmp_path: Path
 ) -> None:
-    resources_dir = tmp_path / "resources"
-    blob = resources_dir / "some-show/font/abc123/file.ttf"
-    blob.parent.mkdir(parents=True)
-    blob.write_bytes(b"blob")
-    old = time.time() - 30 * 24 * 60 * 60
-    os.utime(blob, (old, old))
-
     service = ResourceGcService(
         uow,
-        resources_dir=resources_dir,
+        resources_dir=tmp_path / "resources",
         datasets_dir=datasets_dir,
         grace_days=0,
-        datasets_backend="s3",
     )
     result = await service.sweep()
 
     assert result.deleted == 0
-    assert blob.is_file()
-    assert any("datasets backend is s3" in w and "nothing was deleted" in w for w in result.warnings)
+    assert any(
+        "object store is unavailable" in w and "nothing was deleted" in w
+        for w in result.warnings
+    )
+
+

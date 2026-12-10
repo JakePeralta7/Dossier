@@ -15,7 +15,8 @@ import pytest
 from app.config import Settings
 from app.core.exceptions import StorageError
 from app.repositories.unit_of_work import UnitOfWork
-from app.services.pensieve import PensieveExportService
+from app.services.paths import pensieve_file_key
+from app.services.pensieve import PensieveExportService, export_directory
 from app.storage.base import (
     ObjectEntry,
     ObjectHead,
@@ -209,12 +210,16 @@ async def test_pensieve_resolves_bucket_relative_model_row(
         uow,
         exports_dir=tmp_path / "exports",
         models_dir=tmp_path / "models",
+        exports_store=store,
         models_store=store,
     )
     manifest = await service.export(show.id)
 
-    assert manifest.directory is not None
-    assert (manifest.directory / "weights" / "voice.onnx").read_bytes() == b"bucket-weight-bytes"
+    assert manifest.directory is None
+    assert manifest.generation is not None
+    slug = export_directory(tmp_path / "exports", show.name).name
+    weight_key = pensieve_file_key(slug, manifest.generation, "weights/voice.onnx")
+    assert store.objects[weight_key] == b"bucket-weight-bytes"
     assert not [w for w in manifest.warnings if "voice.onnx was not written" in w]
 
 
@@ -241,14 +246,16 @@ async def test_pensieve_bucket_wins_over_stale_local_cache(
         uow,
         exports_dir=tmp_path / "exports",
         models_dir=models_dir,
+        exports_store=store,
         models_store=store,
     )
     manifest = await service.export(show.id)
 
-    assert manifest.directory is not None
-    assert (
-        manifest.directory / "weights" / "voice.onnx"
-    ).read_bytes() == b"fresh-trained-bytes"
+    assert manifest.directory is None
+    assert manifest.generation is not None
+    slug = export_directory(tmp_path / "exports", show.name).name
+    weight_key = pensieve_file_key(slug, manifest.generation, "weights/voice.onnx")
+    assert store.objects[weight_key] == b"fresh-trained-bytes"
 
 
 async def test_pensieve_absolute_legacy_row_still_resolves_locally(
@@ -267,9 +274,13 @@ async def test_pensieve_absolute_legacy_row_still_resolves_locally(
         uow,
         exports_dir=tmp_path / "exports",
         models_dir=tmp_path / "models",
+        exports_store=store,
         models_store=store,
     )
     manifest = await service.export(show.id)
 
-    assert manifest.directory is not None
-    assert (manifest.directory / "weights" / "voice.onnx").read_bytes() == b"host-weight-bytes"
+    assert manifest.directory is None
+    assert manifest.generation is not None
+    slug = export_directory(tmp_path / "exports", show.name).name
+    weight_key = pensieve_file_key(slug, manifest.generation, "weights/voice.onnx")
+    assert store.objects[weight_key] == b"host-weight-bytes"

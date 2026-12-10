@@ -1,9 +1,9 @@
 """Deliverables on the object store (Phase 3): fake-store lifecycle.
 
-Local mode is covered by the existing suites (plus the deliberate §2
+The bucket is authoritative throughout (plus the deliberate §2
 sidecar-marker updates); here an in-memory ``ObjectStore`` is injected into
 the deliverable services, which selects the same code paths as
-``storage_backend_exports=s3`` (and the datasets twin where the brief ties
+(the datasets twin where the brief ties
 them). No endpoint is assumed beyond the protocol.
 """
 
@@ -413,6 +413,7 @@ def export_service(
         probe=probe,
         store=fake,
         exports_store=fake,
+        resources_store=fake,
     )
 
 
@@ -426,10 +427,13 @@ async def add_source(
     content: bytes = b"master-bytes",
     stream_index: int | None = None,
     kind: str = "angle",
+    fake: FakeObjectStore | None = None,
 ) -> Source:
     media = datasets_dir / path
     media.parent.mkdir(parents=True, exist_ok=True)
     media.write_bytes(content)
+    if fake is not None:
+        fake.objects[f"datasets/{path}"] = content
     source = await uow.repo(SourceRepository).add(
         Source(
             episode_id=episode.id,
@@ -471,12 +475,11 @@ def test_exports_backend_setting_validation(tmp_path: Path) -> None:
     access.write_text("ak", encoding="utf-8")
     secret.write_text("sk", encoding="utf-8")
 
-    # Setup mode (Task 4): backend=s3 with no endpoint/bucket imports cleanly
-    # and reports unconfigured; factories fail closed at use time instead.
+    # Setup mode (Task 4): no endpoint/bucket imports cleanly and reports
+    # unconfigured; factories fail closed at use time instead.
     incomplete = Settings(
         _env_file=None,
         config_dir=tmp_path,
-        storage_backend_exports="s3",
         s3_access_key_file=access,
         s3_secret_key_file=secret,
     )
@@ -486,15 +489,13 @@ def test_exports_backend_setting_validation(tmp_path: Path) -> None:
     parsed = Settings(
         _env_file=None,
         config_dir=tmp_path,
-        storage_backend_exports="s3",
         s3_endpoint_url="https://s3.example.test:9000",
         s3_bucket="bucket",
         s3_access_key_file=access,
         s3_secret_key_file=secret,
     )
-    assert parsed.storage_backend_exports == "s3"
     assert parsed.s3_configured is True
-    assert Settings(_env_file=None).storage_backend_exports == "local"
+    assert not hasattr(Settings(_env_file=None), "storage_backend_exports")
 
 
 # ------------------------------------------------------------------ exports
@@ -522,7 +523,7 @@ async def test_export_marker_last_publish_and_resolution(
     assert marker["size_bytes"] == len(b"export-bytes")
 
     projects = EditProjectService(
-        uow, datasets_dir=datasets_dir, exports_store=store
+        uow, datasets_dir=datasets_dir, store=store, exports_store=store
     )
     resolved = await projects.resolve_export(episode.id, revision, "movie.mp4")
     assert resolved.key == media_key
@@ -656,7 +657,7 @@ async def test_export_marker_landing_then_error_leaves_nothing_downloadable(
     assert marker_key not in store.objects
     assert not [key for key in store.objects if "/generations/" in key]
     projects = EditProjectService(
-        uow, datasets_dir=datasets_dir, exports_store=store
+        uow, datasets_dir=datasets_dir, store=store, exports_store=store
     )
     with pytest.raises(NotFoundError):
         await projects.resolve_export(episode.id, revision, "movie.mp4")
@@ -691,7 +692,7 @@ async def test_export_cancellation_after_marker_leaves_nothing_downloadable(
     assert marker_key not in store.objects
     assert not [key for key in store.objects if "/generations/" in key]
     projects = EditProjectService(
-        uow, datasets_dir=datasets_dir, exports_store=store
+        uow, datasets_dir=datasets_dir, store=store, exports_store=store
     )
     with pytest.raises(NotFoundError):
         await projects.resolve_export(episode.id, revision, "movie.mp4")
@@ -749,7 +750,7 @@ async def test_proxy_bucket_reuse_gate_and_replace_flip(
     exports_dir: Path,
     store: FakeObjectStore,
 ) -> None:
-    source = await add_source(uow, episode, datasets_dir)
+    source = await add_source(uow, episode, datasets_dir, fake=store)
     ffmpeg = FakeFfmpegRunner(data=b"proxy-v1")
     probe = ProbeStub()
     service = export_service(
@@ -938,7 +939,6 @@ async def test_gc_exports_s3_skips_with_warning(
         exports_dir=exports_dir,
         datasets_dir=datasets_dir,
         retention_days=30,
-        exports_backend="s3",
     )
     with _enabled_logger("dossier.gc"), caplog.at_level(
         logging.WARNING, logger="dossier.gc"
@@ -952,10 +952,10 @@ async def test_gc_exports_s3_skips_with_warning(
         "dirs_pruned": 0,
     }
     assert any(
-        "exports backend is s3" in warning and "nothing was deleted" in warning
+        "object store is unavailable" in warning and "nothing was deleted" in warning
         for warning in result.warnings
     )
-    assert "exports backend is s3" in caplog.text
+    assert "object store is unavailable" in caplog.text
     assert media.is_file() and temp.is_file()
     assert str(exports_dir) not in result.warnings[0]
 
@@ -983,6 +983,7 @@ async def test_episode_playback_serves_bucket_flac(
         content=b"master-audio",
         stream_index=1,
         kind="mic",
+        fake=store,
     )
     flac = b"flac-bytes-0123456789"
     await _put(store, audio_cache_key(PREFIX, source.id), flac)
@@ -1021,7 +1022,7 @@ async def test_episode_playback_serves_bucket_flac(
         assert multi.status_code == 200
         assert multi.content == flac
 
-        # A stale/absent bucket pair falls back to the master on disk.
+        # A stale/absent bucket pair falls back to the bucket master.
         store.objects.pop(audio_cache_sidecar_key(PREFIX, source.id))
         master = await client.get(url)
         assert master.status_code == 200
@@ -1054,7 +1055,7 @@ async def test_editor_session_media_and_resources_from_the_store(
     revision = await store_revision(
         uow, episode, datasets_dir, store, content=empty_project
     )
-    source = await add_source(uow, episode, datasets_dir, content=b"master-bytes")
+    source = await add_source(uow, episode, datasets_dir, content=b"master-bytes", fake=store)
     source_probe = probe_result(width=1920, height=1080)
     proxy_probe = probe_result(width=1280, height=720)
 
@@ -1090,7 +1091,7 @@ async def test_editor_session_media_and_resources_from_the_store(
     )
     await uow.commit()
 
-    probe = ProbeStub(source_probe, proxy_probe)
+    probe = ProbeStub(proxy_probe)
 
     def override_sessions() -> Any:
         from app.services.edit_sessions import EditSessionService
