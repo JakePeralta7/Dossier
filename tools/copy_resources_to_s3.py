@@ -19,7 +19,9 @@ Reporting is counts plus the relative keys of failures - never a credential
 value and never an absolute host path.
 
 Exit codes: 0 = every object verified in the bucket, 1 = at least one
-object failed, 2 = configuration incomplete (variable names only).
+object failed, 2 = configuration incomplete or source root missing
+(variable names only). A missing source root is always an error exit -
+an empty scan must never look like a successful copy.
 """
 
 from __future__ import annotations
@@ -81,6 +83,14 @@ def copy_config_from_settings(current: Settings) -> CopyConfig:
         access_key_file=current.s3_access_key_file,
         secret_key_file=current.s3_secret_key_file,
     )
+
+
+def root_problems(config: CopyConfig) -> list[str]:
+    """The source-root check: a missing tree must exit non-zero, never 0."""
+
+    if not config.resources_dir.is_dir():
+        return ["source root does not exist"]
+    return []
 
 
 def config_problems(config: CopyConfig) -> list[str]:
@@ -221,6 +231,11 @@ async def copy_resources(store: ObjectStore, files: list[tuple[str, Path]]) -> C
         except StorageError:
             result.record_failure(key, "object storage operation failed")
             continue
+        except Exception:  # noqa: BLE001 - a stream error fails this object only
+            # Mid-stream read failures (local handle or stored stream) must
+            # never abort the whole copy: count this object and move on.
+            result.record_failure(key, "stream read failed")
+            continue
         result.bytes_copied += size
         if repairing:
             result.repaired += 1
@@ -268,7 +283,7 @@ def main(argv: list[str] | None = None, *, config: Settings | None = None) -> in
     copy_config = copy_config_from_settings(config if config is not None else Settings())
     if args.resources_dir is not None:
         copy_config = replace(copy_config, resources_dir=Path(args.resources_dir))
-    problems = config_problems(copy_config)
+    problems = config_problems(copy_config) + root_problems(copy_config)
     if args.check_config:
         print(
             json.dumps(
