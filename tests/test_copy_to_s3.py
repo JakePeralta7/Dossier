@@ -5,14 +5,18 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, BinaryIO
+from uuid import UUID, uuid4
 
 import pytest
 
 from app.config import Settings
+from app.services.edit_projects import EditProjectService
+from app.services.paths import export_marker_key, export_media_key, is_generation_id
 from app.storage.base import (
     ObjectEntry,
     ObjectHead,
@@ -266,3 +270,108 @@ async def test_generalized_copy_into_local_adapter(tmp_path: Path) -> None:
     assert (dest_root / "models" / "asd.onnx").read_bytes() == b"asd"
     again = await copy_resources(store, files_for_root(config))
     assert again.skipped_verified == 2
+
+
+def _legacy_export_tree(tmp_path: Path, episode_id: UUID) -> tuple[Path, bytes, bytes]:
+    """A local-mode export pair (media + generation-less sidecar)."""
+
+    media = b"export-bytes"
+    sidecar = {
+        "version": 1,
+        "episode_id": str(episode_id),
+        "revision": 1,
+        "name": "movie.mp4",
+        "sha256": hashlib.sha256(media).hexdigest(),
+        "size_bytes": len(media),
+    }
+    sidecar_bytes = (
+        json.dumps(sidecar, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
+    ).encode()
+    src = tmp_path / "exports"
+    pair_dir = src / str(episode_id) / "1"
+    pair_dir.mkdir(parents=True)
+    (pair_dir / "movie.mp4").write_bytes(media)
+    (pair_dir / "movie.mp4.json").write_bytes(sidecar_bytes)
+    return src, media, sidecar_bytes
+
+
+async def _resolve_through_s3_reader(store: FakeCutoverStore, episode_id: UUID) -> Any:
+    service = EditProjectService(
+        None,  # type: ignore[arg-type] - the store reader never touches the uow
+        exports_store=store,  # type: ignore[arg-type]
+    )
+    return await service._resolve_export_from_store(episode_id, 1, "movie.mp4")  # noqa: SLF001
+
+
+async def test_exports_cutover_transforms_legacy_pair_and_is_idempotent(
+    tmp_path: Path,
+) -> None:
+    from tools.copy_to_s3 import CutoverConfig, copy_root
+
+    episode_id = uuid4()
+    src, media, _sidecar_bytes = _legacy_export_tree(tmp_path, episode_id)
+    store = FakeCutoverStore()
+    config = CutoverConfig(root="exports", src_dir=src)
+
+    first = await copy_root(store, config)
+
+    assert first.failed == 0
+    assert first.scanned == 2 and first.copied == 2
+    marker_key = export_marker_key(episode_id, 1, "movie.mp4")
+    marker = json.loads(store.objects[marker_key])
+    assert is_generation_id(marker["generation"])
+    media_key = export_media_key(episode_id, 1, "movie.mp4", marker["generation"])
+    assert store.objects[media_key] == media
+    assert f"exports/{episode_id}/1/movie.mp4" not in store.objects
+
+    resolved = await _resolve_through_s3_reader(store, episode_id)
+    assert resolved.key == media_key
+    assert resolved.size_bytes == len(media)
+
+    snapshot = dict(store.objects)
+    second = await copy_root(store, config)
+    assert second.failed == 0 and second.copied == 0
+    assert second.skipped_verified == 2
+    assert store.objects == snapshot  # same generation, never re-transformed
+
+
+async def test_exports_cutover_repairs_preseeded_verbatim_pair(tmp_path: Path) -> None:
+    """A bucket seeded by the old byte-for-byte tool transforms in place."""
+
+    from tools.copy_to_s3 import CutoverConfig, copy_root
+
+    episode_id = uuid4()
+    src, media, sidecar_bytes = _legacy_export_tree(tmp_path, episode_id)
+    store = FakeCutoverStore()
+    store.objects[f"exports/{episode_id}/1/movie.mp4"] = media
+    store.objects[export_marker_key(episode_id, 1, "movie.mp4")] = sidecar_bytes
+
+    result = await copy_root(store, CutoverConfig(root="exports", src_dir=src))
+
+    assert result.failed == 0
+    marker = json.loads(store.objects[export_marker_key(episode_id, 1, "movie.mp4")])
+    assert is_generation_id(marker["generation"])
+    assert store.objects[
+        export_media_key(episode_id, 1, "movie.mp4", marker["generation"])
+    ] == media
+    assert f"exports/{episode_id}/1/movie.mp4" not in store.objects
+    resolved = await _resolve_through_s3_reader(store, episode_id)
+    assert resolved.size_bytes == len(media)
+
+
+async def test_exports_cutover_unpaired_media_fails_without_publishing(
+    tmp_path: Path,
+) -> None:
+    from tools.copy_to_s3 import CutoverConfig, copy_root
+
+    episode_id = uuid4()
+    src = tmp_path / "exports"
+    pair_dir = src / str(episode_id) / "1"
+    pair_dir.mkdir(parents=True)
+    (pair_dir / "movie.mp4").write_bytes(b"orphan")
+    store = FakeCutoverStore()
+
+    result = await copy_root(store, CutoverConfig(root="exports", src_dir=src))
+
+    assert result.failed == 2
+    assert store.objects == {}
