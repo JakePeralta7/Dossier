@@ -218,6 +218,39 @@ async def test_pensieve_resolves_bucket_relative_model_row(
     assert not [w for w in manifest.warnings if "voice.onnx was not written" in w]
 
 
+async def test_pensieve_bucket_wins_over_stale_local_cache(
+    uow: UnitOfWork, tmp_path: Path, store: FakeModelStore
+) -> None:
+    """A newer bucket artifact (just trained) beats a stale local copy."""
+    show = await _show(uow)
+    await _person(uow, show.id, "Dana", consent={"granted": True})
+    models_dir = tmp_path / "models"
+    models_dir.mkdir(parents=True)
+    (models_dir / "voice.onnx").write_bytes(b"stale-old-bytes")
+    fresh_sha = hashlib.sha256(b"fresh-trained-bytes").hexdigest()
+    await _model(
+        uow,
+        "voice",
+        name=f"fresh-voice-{uuid4().hex[:8]}",
+        path="voice.onnx",
+        metrics={"sha256": fresh_sha},
+    )
+    store.put("models/voice.onnx", b"fresh-trained-bytes")
+
+    service = PensieveExportService(
+        uow,
+        exports_dir=tmp_path / "exports",
+        models_dir=models_dir,
+        models_store=store,
+    )
+    manifest = await service.export(show.id)
+
+    assert manifest.directory is not None
+    assert (
+        manifest.directory / "weights" / "voice.onnx"
+    ).read_bytes() == b"fresh-trained-bytes"
+
+
 async def test_pensieve_absolute_legacy_row_still_resolves_locally(
     uow: UnitOfWork, tmp_path: Path, store: FakeModelStore
 ) -> None:

@@ -510,41 +510,67 @@ class PensieveExportService(BaseService):
     async def _resolve_model_file(self, model: Model) -> Path | None:
         """Resolve one ``model.path`` row to a readable local file.
 
-        Resolution order (Phase 5): a local file under ``models_dir`` (or at
-        an absolute legacy host path) wins - absolute rows are host files in
-        every mode. Otherwise, with the models backend on ``s3``, the row's
-        bucket-relative path (``voice.onnx`` or ``models/voice.onnx``) is
-        materialized through the download cache - SHA-verified against
-        ``metrics["sha256"]`` when the row records one - falling back to a
-        scratch download when ``models_dir`` is not writable here (the API
-        mounts no models volume). Scratch copies are deleted after export.
+        Resolution order: absolute rows are legacy host files and resolve
+        locally only, in every mode. Relative rows in ``s3`` models mode
+        go through the download cache **first** - the bucket copy is
+        authoritative and SHA-verified against ``metrics["sha256"]``
+        when recorded - so a stale local download-cache file can never
+        shadow a newer trained artifact. Only when the bucket has no
+        usable copy does a local file under the injected ``models_dir``
+        serve, and then only if its digest matches the row's recorded
+        SHA-256 (when one is recorded); the last resort is a scratch
+        download (deleted after export) for processes whose
+        ``models_dir`` is not writable (the API mounts no models volume).
+        In local mode relative rows resolve under ``models_dir`` as
+        before, with the same digest check when recorded.
         """
 
         raw = model.path
         if not raw:
             return None
-        local = _model_file(raw)
-        if local is not None:
-            return local
-        if self._models_store is None or Path(raw).is_absolute():
-            return None
-        relative = raw.removeprefix("models/")
-        try:
-            key = model_key(relative)
-        except StorageError:
-            return None
         expect = model.metrics.get("sha256")
         expect_sha256 = expect if isinstance(expect, str) and expect else None
+        if Path(raw).is_absolute():
+            return _model_file(raw, self._models_dir)
+        if self._models_store is not None:
+            relative = raw.removeprefix("models/")
+            try:
+                key = model_key(relative)
+            except StorageError:
+                key = None
+            if key is not None:
+                try:
+                    cache = shared_model_cache(
+                        self._models_dir, settings.storage_cache_max_bytes
+                    )
+                    return await cache.materialize_file(
+                        self._models_store, relative, expect_sha256=expect_sha256
+                    )
+                except (StorageError, OSError):
+                    pass  # verified-local / scratch fallbacks below
+                local = _model_file(raw, self._models_dir)
+                if local is not None and await self._local_matches(
+                    local, expect_sha256
+                ):
+                    return local
+                return await self._download_model_temp(
+                    key, expect_sha256=expect_sha256
+                )
+        local = _model_file(raw, self._models_dir)
+        if local is not None and await self._local_matches(local, expect_sha256):
+            return local
+        return None
+
+    async def _local_matches(self, path: Path, expect_sha256: str | None) -> bool:
+        """A local candidate is usable when it matches the recorded digest."""
+
+        if expect_sha256 is None:
+            return True
         try:
-            cache = shared_model_cache(
-                self._models_dir, settings.storage_cache_max_bytes
-            )
-            return await cache.materialize_file(
-                self._models_store, relative, expect_sha256=expect_sha256
-            )
-        except (StorageError, OSError):
-            pass
-        return await self._download_model_temp(key, expect_sha256=expect_sha256)
+            digest = await anyio.to_thread.run_sync(partial(file_digest, path))
+        except OSError:
+            return False
+        return digest["sha256"] == expect_sha256
 
     async def _download_model_temp(
         self, key: str, *, expect_sha256: str | None
@@ -671,13 +697,17 @@ def _close_stream_quietly(stream: object) -> None:
             close()
 
 
-def _model_file(raw: str) -> Path | None:
-    """Resolve a ``model.path``: absolute as-is, relative under ``models_dir``."""
+def _model_file(raw: str, models_dir: Path) -> Path | None:
+    """Resolve a ``model.path``: absolute as-is, relative under ``models_dir``.
+
+    ``models_dir`` is the caller's injected root (never the global
+    settings), so tests and non-default deployments resolve alike.
+    """
 
     if not raw:
         return None
     path = Path(raw)
-    candidates = [path] if path.is_absolute() else [Path(settings.models_dir) / path, path]
+    candidates = [path] if path.is_absolute() else [Path(models_dir) / path, path]
     for candidate in candidates:
         if candidate.is_file():
             return candidate
