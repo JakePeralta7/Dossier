@@ -433,8 +433,28 @@ Publish protocols (each documented in its module):
 - **Pensieve** builds its tree locally (SQLite seed included), then PUTs
   it to `exports/pensieve/<slug>/generations/<gen>/` with `manifest.json`
   last in the generation and a `current` pointer after it. There is no
-  download API in this phase - retrieval is the Phase 5 copy/download
-  tooling, and the job result states the generation written.
+  download API - retrieval is manual against the same endpoint/bucket:
+  read the pointer object `exports/pensieve/<slug>/current` (its body is
+  the generation id), then sync that generation prefix and verify the
+  digests in its `manifest.json` before importing into Pensieve:
+
+  ```sh
+  GEN=$(aws --endpoint-url "$DOSSIER_S3_ENDPOINT_URL" s3 cp \
+    "s3://$DOSSIER_S3_BUCKET/exports/pensieve/<slug>/current" -)
+  aws --endpoint-url "$DOSSIER_S3_ENDPOINT_URL" s3 cp --recursive \
+    "s3://$DOSSIER_S3_BUCKET/exports/pensieve/<slug>/generations/$GEN/" \
+    ./pensieve-handoff/
+  ```
+
+  Credentials come from the same key files as the app
+  (`DOSSIER_S3_ACCESS_KEY_FILE`/`DOSSIER_S3_SECRET_KEY_FILE`, exported as
+  `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`); an `rclone copy` from an
+  `s3` remote configured for that endpoint/bucket with the same
+  `exports/pensieve/<slug>/generations/$GEN` paths is equivalent. The job
+  result states the generation written. A Pensieve tree copied by the
+  cutover tool from a local-mode exports root lands verbatim at
+  `exports/<slug>/` instead (no pointer was ever published for it) and is
+  retrieved from that prefix the same way.
 
 All media routes now stream through the API with the unchanged range
 contract (drop-to-200 for malformed/multi-range, HEAD header-only, JSON
@@ -524,6 +544,18 @@ derived/ephemeral: deleting the `workcache` volume is a non-event (the
 next job re-materializes), and it is never backed up. Local mode is
 byte-identical to the pre-Phase-4 behavior.
 
+**Cache-dir immutability.** `DOSSIER_STORAGE_CACHE_DIR` is effectively
+immutable once any s3-era revision exists. Stored revisions embed the
+absolute cache paths (`<cache>/datasets/...`) minted at build time, and
+export/render derivation recognizes a cache-era path only under the
+*current* cache root; the exact-path copy that rescues a missing file
+applies only to datasets-era (local-tree) paths, never to cache-era
+ones. Pointing the variable at a new root therefore strands every
+s3-era revision (its embedded media resolves nowhere and the job fails
+pre-CLI), while new builds happily embed the new root. Migrate the
+volume by recreating it at the *same* container path; do not rename
+the setting.
+
 ### Object store (Phase 5): models, runs/train, listing GC, cutover
 
 `DOSSIER_STORAGE_BACKEND_MODELS` and `DOSSIER_STORAGE_BACKEND_RUNS`
@@ -542,7 +574,13 @@ checks, verifying the streamed SHA-256 per object. Workers materialize
 the configured files and snapshot trees into `models_dir` at startup
 (`app/storage/models.py`, the Tier 2 cache rooted at `models_dir`:
 temp download, HEAD+SHA validity, `os.replace`); a missing bucket copy
-fails worker startup instead of the first job. Backend constructors keep
+fails worker startup instead of the first job. Startup materialization
+is queue-agnostic - every worker process (including the `edit`/
+`filmcraft` worker, which never loads ASR/voice models) materializes
+the full configured set, so a missing ASR tree in the bucket breaks
+filmcraft startup too. That fail-closed coupling is deliberate: keep
+the bucket's model set complete for every worker sharing the settings,
+or give queues that must start independently their own settings. Backend constructors keep
 receiving the same local settings paths. `Model.path` rows resolve as
 before for local files - absolute paths are host files in every mode,
 relative paths read under `models_dir` - and in `s3` mode a relative row
@@ -567,7 +605,12 @@ whole-tree mirror and not a pure listing rewrite. The loaders
 masters must be downloaded anyway; but only discovered episodes (prefixes
 holding an `episode.toml`) are materialized - stray objects never enter
 the train container - and eval_run takes just `episode.toml` + the RTTM
-labels. Materialization is preflight-bounded: summed listing sizes must
+labels. Both corpus and eval materialization resolve the s3 labels
+pointer (`labels/current`, manifest generation verified) and flatten
+only the current generation's files onto `labels/<file>`, so stale
+verbatim top-level copies (e.g. from a byte-for-byte datasets cutover)
+never shadow a published generation; episodes with no pointer keep the
+historical verbatim layout. Materialization is preflight-bounded: summed listing sizes must
 fit `DOSSIER_TRAINING_SCRATCH_MAX_BYTES` (default 64 GiB) or the job
 fails before downloading anything. In `s3` mode the bucket is
 authoritative: an explicit local `datasets_dir` never shadows it.
@@ -626,9 +669,22 @@ nothing deleted. Empty-directory pruning is a local-mode concept; in
 models,runs}` generalizes the Phase 1 tool (which still works):
 local tree → bucket keys, SHA-256 verified per object by re-read,
 idempotent on re-runs, counts plus failing relative keys only,
-operator-run only. A missing source root exits 2 (an empty scan never
-looks like success), and a mid-stream read failure fails only that
-object (`stream read failed`), never the whole copy.
+operator-run only. The `exports` root is the one exception to the
+verbatim mirror: each legacy episode pair
+(`<episode>/<revision>/<name>` plus its generation-less `.json`
+sidecar) is *transformed* - media PUT to
+`generations/<gen>/<name>` first, sidecar + `generation` PUT last -
+because the s3 reader resolves only through that marker, so a
+byte-for-byte copy would 404 every pre-existing export after the
+flip. The generation is discovered from an existing bucket marker
+when one is present, so re-runs verify/skip (or repair in place) an
+already-transformed pair instead of re-generating it; a stale
+verbatim media object left by an earlier byte-for-byte copy is
+removed once the transformed marker is live. Other exports-root
+files (e.g. legacy Pensieve trees) still copy verbatim. A missing
+source root exits 2 (an empty scan never looks like success), and a
+mid-stream read failure fails only that object (`stream read
+failed`), never the whole copy.
 
 **Compose / volume retirement.** `compose.s3-storage.yaml` is the opt-in
 s3 shape (all backends `s3` + the key mounts); the base file mounts no
