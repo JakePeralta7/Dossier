@@ -71,6 +71,10 @@ class StubS3Client:
         self.truncated_without_token = False
         self.delete_missing_errors = False
         self.corrupt_copy = False
+        self.ignore_range = False
+        self.range_start_override: int | None = None
+        self.range_end_override: int | None = None
+        self.range_total_override: str | None = None
         self.block_part: int | None = None
         self.part_entered = threading.Event()
         self.part_release = threading.Event()
@@ -95,6 +99,9 @@ class StubS3Client:
             raise StubClientError("NoSuchKey", 404, f"missing {_SECRET}")
         if Range is None:
             return {"Body": io.BytesIO(data), "ContentLength": len(data)}
+        if self.ignore_range:
+            # A provider that ignores Range: 200 full body, no ContentRange.
+            return {"Body": io.BytesIO(data), "ContentLength": len(data)}
         spec = Range.removeprefix("bytes=")
         if spec.startswith("-"):
             count = int(spec[1:])
@@ -111,10 +118,13 @@ class StubS3Client:
             raise StubClientError("InvalidRange", 416, "beyond EOF")
         end = len(data) - 1 if not end_text else min(int(end_text), len(data) - 1)
         body = data[start : end + 1]
+        header_start = start if self.range_start_override is None else self.range_start_override
+        header_end = end if self.range_end_override is None else self.range_end_override
+        header_total = str(len(data)) if self.range_total_override is None else self.range_total_override
         return {
             "Body": io.BytesIO(body),
             "ContentLength": len(body),
-            "ContentRange": f"bytes {start}-{end}/{len(data)}",
+            "ContentRange": f"bytes {header_start}-{header_end}/{header_total}",
         }
 
     def head_object(self, *, Bucket: str, Key: str, **_: Any) -> dict[str, Any]:
@@ -379,6 +389,96 @@ async def test_range_get_clamps_and_beyond_eof_is_domain_range_error(
         await store.get_range("a.bin", 10)
     with pytest.raises(StorageNotFoundError):
         await store.get_stream("missing.bin")
+
+
+async def test_range_get_rejects_full_body_without_content_range(
+    store: S3ObjectStore, stub: StubS3Client
+) -> None:
+    """A provider ignoring Range (200 full body) must not become a corrupt 206."""
+
+    stub.objects["a.bin"] = b"0123456789"
+    stub.ignore_range = True
+
+    with pytest.raises(StorageUnsupportedError) as caught:
+        await store.get_range("a.bin", 2, 5)
+
+    assert type(caught.value) is StorageUnsupportedError
+    assert _SECRET not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "overrides"),
+    [
+        (2, 5, {"range_start_override": 0}),
+        (2, 5, {"range_end_override": 4}),
+        (8, None, {"range_end_override": 8}),
+        (2, 10_000, {"range_end_override": 5}),
+        (2, 5, {"range_total_override": "*"}),
+    ],
+)
+async def test_range_get_rejects_mismatched_content_range(
+    store: S3ObjectStore,
+    stub: StubS3Client,
+    start: int,
+    end: int | None,
+    overrides: dict[str, Any],
+) -> None:
+    stub.objects["a.bin"] = b"0123456789"
+    for attribute, value in overrides.items():
+        setattr(stub, attribute, value)
+
+    with pytest.raises(StorageError) as caught:
+        await store.get_range("a.bin", start, end)
+
+    assert type(caught.value) is StorageError
+    assert _SECRET not in str(caught.value)
+
+
+async def test_no_such_bucket_on_head_is_generic_storage_error(
+    store: S3ObjectStore, stub: StubS3Client
+) -> None:
+    """A bucket-level 404 is not a missing object: code wins over status."""
+
+    stub.errors["head_object"] = StubClientError(
+        "NoSuchBucket", 404, f"bucket is gone for {_SECRET}"
+    )
+    with pytest.raises(StorageError) as caught:
+        await store.head("a.bin")
+    assert type(caught.value) is StorageError
+    assert not isinstance(caught.value, StorageNotFoundError)
+    assert _SECRET not in str(caught.value)
+    assert caught.value.__cause__ is None
+
+    # Any coded error outranks a bare 404 status, not just NoSuchBucket.
+    stub.errors["head_object"] = StubClientError("AccessDenied", 404, "denied")
+    with pytest.raises(StorageError) as coded:
+        await store.head("a.bin")
+    assert type(coded.value) is StorageError
+
+
+async def test_no_such_bucket_on_delete_raises_instead_of_succeeding(
+    store: S3ObjectStore, stub: StubS3Client
+) -> None:
+    stub.errors["delete_object"] = StubClientError(
+        "NoSuchBucket", 404, f"bucket is gone for {_SECRET}"
+    )
+
+    with pytest.raises(StorageError) as caught:
+        await store.delete("a.bin")
+
+    assert type(caught.value) is StorageError
+    assert not isinstance(caught.value, StorageNotFoundError)
+    assert _SECRET not in str(caught.value)
+
+
+async def test_codeless_404_still_falls_back_to_status(
+    store: S3ObjectStore, stub: StubS3Client
+) -> None:
+    stub.errors["head_object"] = StubClientError("", 404, "not found")
+    assert await store.head("missing.bin") is None
+
+    stub.errors["delete_object"] = StubClientError("", 404, "not found")
+    await store.delete("missing.bin")  # status fallback: idempotent delete
 
 
 async def test_listing_exhausts_pages_and_delimiter_groups_prefixes(

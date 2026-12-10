@@ -17,6 +17,7 @@ never the provider's message, which may echo credential material.
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import AsyncIterator, Iterable
 from contextlib import suppress
 from functools import partial
@@ -59,6 +60,7 @@ _NOT_FOUND_CODES = frozenset({"NoSuchKey", "NotFound", "404"})
 _ALREADY_EXISTS_CODES = frozenset({"PreconditionFailed"})
 _RANGE_CODES = frozenset({"InvalidRange"})
 _UNSUPPORTED_CODES = frozenset({"NotImplemented", "501"})
+_CONTENT_RANGE_RE = re.compile(r"^bytes (\d+)-(\d+)/(\d+|\*)$")
 
 
 def _build_client(
@@ -165,7 +167,12 @@ class S3ObjectStore:
     # -------------------------------------------------------------- errors
 
     def _map_error(self, exc: BaseException) -> StorageError:
-        """Classify a provider error without ever carrying its message."""
+        """Classify a provider error without ever carrying its message.
+
+        The provider error *code* decides whenever one is present: a bare
+        HTTP 404 must never mask a bucket-level failure (``NoSuchBucket``)
+        as a missing object. Status is only a fallback for codeless errors.
+        """
 
         code: str | None = None
         status: int | None = None
@@ -173,21 +180,37 @@ class S3ObjectStore:
         if isinstance(response, dict):
             error = response.get("Error") or {}
             if isinstance(error, dict) and error.get("Code") is not None:
-                code = str(error["Code"])
+                code = str(error["Code"]).strip() or None
             metadata = response.get("ResponseMetadata") or {}
             if isinstance(metadata, dict) and isinstance(
                 metadata.get("HTTPStatusCode"), int
             ):
                 status = metadata["HTTPStatusCode"]
-        if code in _UNSUPPORTED_CODES or status == 501:
+        if code is not None:
+            if code in _UNSUPPORTED_CODES:
+                return StorageUnsupportedError(
+                    "object storage operation is not supported by this backend"
+                )
+            if code in _NOT_FOUND_CODES:
+                return StorageNotFoundError("object was not found in object storage")
+            if code in _ALREADY_EXISTS_CODES:
+                return StorageAlreadyExistsError(
+                    "object already exists in object storage"
+                )
+            if code in _RANGE_CODES:
+                return StorageRangeNotSatisfiableError(
+                    "requested byte range not satisfiable"
+                )
+            return StorageError("object storage operation failed")
+        if status == 501:
             return StorageUnsupportedError(
                 "object storage operation is not supported by this backend"
             )
-        if code in _NOT_FOUND_CODES or status == 404:
+        if status == 404:
             return StorageNotFoundError("object was not found in object storage")
-        if code in _ALREADY_EXISTS_CODES or status == 412:
+        if status == 412:
             return StorageAlreadyExistsError("object already exists in object storage")
-        if code in _RANGE_CODES or status == 416:
+        if status == 416:
             return StorageRangeNotSatisfiableError(
                 "requested byte range not satisfiable"
             )
@@ -241,7 +264,64 @@ class S3ObjectStore:
         response = await self._call(
             self._client.get_object, Bucket=self._bucket, Key=key, Range=range_header
         )
+        self._validate_range_response(response, start, end)
         return self._streamed(response)
+
+    def _validate_range_response(
+        self, response: Any, start: int, end: int | None
+    ) -> None:
+        """Require the provider's range shape to match the request exactly.
+
+        The endpoint is unverified: a provider that ignores ``Range``
+        answers a 200 full body with no ``ContentRange``, and trusting its
+        ``ContentLength`` would corrupt the caller's 206. Absence of the
+        header is therefore unsupported; a malformed or mismatched header
+        (wrong start, wrong clamped end, unknown total, or a length that
+        disagrees with the header) is a storage failure. The body is
+        closed on every rejection so no connection leaks.
+        """
+
+        if not isinstance(response, dict):
+            raise StorageError("object storage operation failed")
+        body = response.get("Body")
+
+        def reject(error: StorageError) -> None:
+            self._close_body(body)
+            raise error
+
+        content_range = response.get("ContentRange")
+        if content_range is None:
+            reject(
+                StorageUnsupportedError(
+                    "object storage operation is not supported by this backend"
+                )
+            )
+        match = (
+            _CONTENT_RANGE_RE.match(content_range.strip())
+            if isinstance(content_range, str)
+            else None
+        )
+        if match is None or match.group(3) == "*":
+            reject(StorageError("object storage operation failed"))
+        assert match is not None  # narrowed by the reject above
+        range_start = int(match.group(1))
+        range_end = int(match.group(2))
+        total = int(match.group(3))
+        expected_end = total - 1 if end is None else min(end, total - 1)
+        size = response.get("ContentLength")
+        if (
+            range_start != start
+            or range_end != expected_end
+            or (isinstance(size, int) and size != range_end - range_start + 1)
+        ):
+            reject(StorageError("object storage operation failed"))
+
+    @staticmethod
+    def _close_body(body: Any) -> None:
+        close = getattr(body, "close", None)
+        if callable(close):
+            with suppress(Exception):
+                close()
 
     def _streamed(self, response: Any) -> StreamedObject:
         if not isinstance(response, dict):
