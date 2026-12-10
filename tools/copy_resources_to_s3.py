@@ -55,6 +55,7 @@ class CopyConfig:
     endpoint_url: str = ""
     bucket: str = ""
     region: str = "us-east-1"
+    addressing_style: str = "path"
     access_key_file: Path | None = None
     secret_key_file: Path | None = None
 
@@ -81,6 +82,7 @@ def copy_config_from_settings(current: Settings) -> CopyConfig:
         endpoint_url=resolved.endpoint_url,
         bucket=resolved.bucket,
         region=resolved.region,
+        addressing_style=resolved.addressing_style,
         access_key_file=resolved.access_key_file,
         secret_key_file=resolved.secret_key_file,
     )
@@ -260,6 +262,7 @@ async def _run(config: CopyConfig) -> int:
         endpoint_url=config.endpoint_url,
         bucket=config.bucket,
         region=config.region,
+        addressing_style=config.addressing_style,
         access_key_file=config.access_key_file,
         secret_key_file=config.secret_key_file,
     )

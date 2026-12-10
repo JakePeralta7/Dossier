@@ -42,7 +42,7 @@ from app.services.reference_import import (
     ReferenceImportResult,
     ReferenceImportService,
 )
-from app.storage import ObjectStore, create_s3_object_store
+from app.storage import ObjectStore, create_s3_object_store, resolve_s3_config
 
 _ACCESS_VAR = "DOSSIER_S3_ACCESS_KEY_FILE"
 _SECRET_VAR = "DOSSIER_S3_SECRET_KEY_FILE"
@@ -53,6 +53,7 @@ class ImportConfig:
     endpoint_url: str = ""
     bucket: str = ""
     region: str = "us-east-1"
+    addressing_style: str = "path"
     access_key_file: Path | None = None
     secret_key_file: Path | None = None
     database_url: str = ""
@@ -60,12 +61,14 @@ class ImportConfig:
 
 
 def import_config_from_settings(current: Settings) -> ImportConfig:
+    resolved = resolve_s3_config(current)
     return ImportConfig(
-        endpoint_url=current.s3_endpoint_url.strip(),
-        bucket=current.s3_bucket.strip(),
-        region=current.s3_region.strip() or "us-east-1",
-        access_key_file=current.s3_access_key_file,
-        secret_key_file=current.s3_secret_key_file,
+        endpoint_url=resolved.endpoint_url,
+        bucket=resolved.bucket,
+        region=resolved.region,
+        addressing_style=resolved.addressing_style,
+        access_key_file=resolved.access_key_file,
+        secret_key_file=resolved.secret_key_file,
         database_url=current.database_url.strip(),
         datasets_dir=Path(current.datasets_dir),
     )
@@ -110,6 +113,7 @@ async def _convert(
         endpoint_url=config.endpoint_url,
         bucket=config.bucket,
         region=config.region,
+        addressing_style=config.addressing_style,
         access_key_file=config.access_key_file,
         secret_key_file=config.secret_key_file,
     )

@@ -560,6 +560,37 @@ async def test_tool_check_config_exit_codes(tmp_path: Path) -> None:
     assert main([], config=Settings(_env_file=None)) == 2
 
 
+async def test_tool_threads_resolved_addressing_style_to_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tools.import_reference_masters as tool
+
+    config = tool.import_config_from_settings(
+        _valid_settings(tmp_path, s3_addressing_style="virtual")
+    )
+    assert config.addressing_style == "virtual"
+
+    captured: dict[str, object] = {}
+
+    def fake_factory(**kwargs: object) -> object:
+        captured.update(kwargs)
+        return object()
+
+    def exploding_session_factory() -> None:
+        raise RuntimeError("session factory reached after store construction")
+
+    monkeypatch.setattr(tool, "create_s3_object_store", fake_factory)
+    with pytest.raises(RuntimeError, match="session factory reached"):
+        await tool._convert(  # noqa: SLF001 - the tool's own async entry
+            config,
+            episode_id=None,
+            dry_run=True,
+            store=None,
+            session_factory=exploding_session_factory,  # type: ignore[arg-type]
+        )
+    assert captured["addressing_style"] == "virtual"
+
+
 async def test_tool_convert_dry_run_then_real_run(
     uow, session, tmp_path: Path, bucket: CountingStore,  # type: ignore[no-untyped-def]
     monkeypatch: pytest.MonkeyPatch,

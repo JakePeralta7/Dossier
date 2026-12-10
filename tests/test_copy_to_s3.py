@@ -137,6 +137,55 @@ def test_missing_root_exits_nonzero_generalized_tool(
     assert "source root does not exist" in err
 
 
+async def test_cutover_threads_resolved_addressing_style_to_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tools.copy_to_s3 as cutover_tool
+
+    src = tmp_path / "datasets"
+    src.mkdir()
+    config = cutover_tool.cutover_config_from_settings(
+        _valid_settings(
+            tmp_path, datasets_dir=src, s3_addressing_style="virtual"
+        ),
+        "datasets",
+    )
+    assert config.addressing_style == "virtual"
+
+    captured: dict[str, Any] = {}
+
+    def fake_factory(**kwargs: Any) -> FakeCutoverStore:
+        captured.update(kwargs)
+        return FakeCutoverStore()
+
+    monkeypatch.setattr(cutover_tool, "create_s3_object_store", fake_factory)
+    assert await cutover_tool._run(config) == 0  # noqa: SLF001 - tool entry seam
+    assert captured["addressing_style"] == "virtual"
+
+
+async def test_copy_resources_threads_resolved_addressing_style_to_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tools.copy_resources_to_s3 as copy_tool
+
+    src = tmp_path / "resources"
+    src.mkdir()
+    config = copy_tool.copy_config_from_settings(
+        _valid_settings(tmp_path, resources_dir=src, s3_addressing_style="virtual")
+    )
+    assert config.addressing_style == "virtual"
+
+    captured: dict[str, Any] = {}
+
+    def fake_factory(**kwargs: Any) -> FakeCutoverStore:
+        captured.update(kwargs)
+        return FakeCutoverStore()
+
+    monkeypatch.setattr(copy_tool, "create_s3_object_store", fake_factory)
+    assert await copy_tool._run(config) == 0  # noqa: SLF001 - tool entry seam
+    assert captured["addressing_style"] == "virtual"
+
+
 async def test_stream_failure_is_per_object_accounting(tmp_path: Path) -> None:
     from tools.copy_resources_to_s3 import copy_resources, resource_files
 
