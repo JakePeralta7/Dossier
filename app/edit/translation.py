@@ -165,12 +165,15 @@ def forward_project(
         media["proxy"] = None
         media["identity"] = None
     project.pop("saved_media_paths", None)
-    if "root" in project:
-        project["root"] = ""
+    # `project.root` is an item tree, not a path: preserve it (the reverse
+    # restores the canonical tree anyway). `settings.scratch` is a ScratchDisks
+    # struct whose four fields are paths; null the values but keep the struct,
+    # because FilmCraft rejects a string where it expects the struct.
     settings = project.get("settings")
     if isinstance(settings, dict):
-        if "scratch" in settings:
-            settings["scratch"] = ""
+        scratch = settings.get("scratch")
+        if isinstance(scratch, dict):
+            settings["scratch"] = {key: None for key in scratch}
         ingest = settings.get("ingest")
         if isinstance(ingest, dict) and "destination" in ingest:
             ingest["destination"] = None

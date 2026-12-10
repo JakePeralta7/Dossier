@@ -794,10 +794,20 @@ def canonical_browser_project(media_paths: list[Path], *, workspace: Path) -> by
             "project": {
                 "name": "Browser",
                 "settings": {
-                    "scratch": str(workspace / "scratch"),
+                    # Real v19 shapes: ScratchDisks is a struct, root is a tree.
+                    "scratch": {
+                        "captured": str(workspace / "scratch"),
+                        "videoPreviews": None,
+                        "audioPreviews": None,
+                        "autoSave": None,
+                    },
                     "ingest": {"destination": str(workspace / "ingest")},
                 },
-                "root": str(workspace),
+                "root": {
+                    "id": 0,
+                    "name": "root",
+                    "children": [{"Item": index} for index in range(1, len(media_paths) + 1)],
+                },
                 "items": items,
                 "next_id": len(media_paths) + 1,
                 "saved_media_paths": saved,
@@ -871,7 +881,17 @@ async def test_browser_get_translates_and_hides_host_paths(
     assert media["File"]["path"] == f"/files/{session['media'][0]['name']}"
     assert media["proxy"] is None
     assert media["identity"] is None
-    assert document["project"]["root"] == ""
+    assert document["project"]["root"] == {
+        "id": 0,
+        "name": "root",
+        "children": [{"Item": 1}],
+    }
+    assert document["project"]["settings"]["scratch"] == {
+        "captured": None,
+        "videoPreviews": None,
+        "audioPreviews": None,
+        "autoSave": None,
+    }
     assert "saved_media_paths" not in document["project"]
     for hidden in (str(master), str(datasets_dir), session["token"]):
         assert_not_spelled(response.text, hidden)
@@ -910,10 +930,17 @@ async def test_browser_save_round_trips_and_stores_a_web_revision(
     assert row["base_revision"] == 1
     canonical = (await client.get(project_url(episode.id))).json()
     assert canonical["project"]["name"] == "Edited in browser"
-    assert canonical["project"]["root"] == str(datasets_dir / WORKSPACE)
-    assert canonical["project"]["settings"]["scratch"] == str(
-        datasets_dir / WORKSPACE / "scratch"
-    )
+    assert canonical["project"]["root"] == {
+        "id": 0,
+        "name": "root",
+        "children": [{"Item": 1}],
+    }
+    assert canonical["project"]["settings"]["scratch"] == {
+        "captured": str(datasets_dir / WORKSPACE / "scratch"),
+        "videoPreviews": None,
+        "audioPreviews": None,
+        "autoSave": None,
+    }
     media = canonical["project"]["items"]["1"]["kind"]["Media"]["media"]
     assert media["File"]["path"] == str(master)
     assert media["proxy"] == {"File": {"path": str(master) + ".proxy"}}

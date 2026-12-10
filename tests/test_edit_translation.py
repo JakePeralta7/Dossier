@@ -56,13 +56,21 @@ def canonical_project() -> dict[str, Any]:
         "project": {
             "name": "Episode One",
             "settings": {
-                "scratch": str(DATASETS / "scratch"),
+                # Real v19 shape: ScratchDisks is a struct of four paths, not a
+                # single string; FilmCraft rejects a string here.
+                "scratch": {
+                    "captured": str(DATASETS / "scratch"),
+                    "videoPreviews": None,
+                    "audioPreviews": None,
+                    "autoSave": str(DATASETS / "autosave"),
+                },
                 "ingest": {"destination": str(DATASETS / "ingest"), "copy": True},
                 "lut": str(DATASETS / "luts" / "show.cube"),
                 "frame_rate": 29.97,
                 "audio": {"rate": 48_000},
             },
-            "root": str(WORKSPACE),
+            # Real v19 shape: root is an item tree, not a path.
+            "root": {"id": 0, "name": "root", "children": [{"Item": 1}, {"Item": 4}]},
             "items": {
                 "1": {
                     "id": 1,
@@ -249,8 +257,19 @@ def test_forward_removes_every_host_path() -> None:
     document = json.loads(translated)
     project = document["project"]
     assert "saved_media_paths" not in project
-    assert project["root"] == ""
-    assert project["settings"]["scratch"] == ""
+    # The item tree is preserved; the ScratchDisks struct keeps its keys but
+    # every path value is null, so FilmCraft can still parse it.
+    assert project["root"] == {
+        "id": 0,
+        "name": "root",
+        "children": [{"Item": 1}, {"Item": 4}],
+    }
+    assert project["settings"]["scratch"] == {
+        "captured": None,
+        "videoPreviews": None,
+        "audioPreviews": None,
+        "autoSave": None,
+    }
     assert project["settings"]["ingest"]["destination"] is None
     # An unknown path-like setting is cleared, not returned.
     assert project["settings"]["lut"] is None
@@ -419,8 +438,13 @@ def test_reverse_restores_stripped_fields_from_the_base_not_the_browser() -> Non
     document = browser_document()
     project = document["project"]
     project["saved_media_paths"] = {"1": {"media": FILES_PREFIX + MIC_NAME}}
-    project["root"] = ""
-    project["settings"]["scratch"] = ""
+    project["root"] = {"id": 0, "name": "tampered", "children": []}
+    project["settings"]["scratch"] = {
+        "captured": None,
+        "videoPreviews": None,
+        "audioPreviews": None,
+        "autoSave": None,
+    }
     project["settings"]["ingest"]["destination"] = None
     project["settings"]["lut"] = None
 
@@ -430,8 +454,17 @@ def test_reverse_restores_stripped_fields_from_the_base_not_the_browser() -> Non
         "1": {"media": str(CAM)},
         "4": {"media": str(MIC)},
     }
-    assert restored["project"]["root"] == str(WORKSPACE)
-    assert restored["project"]["settings"]["scratch"] == str(DATASETS / "scratch")
+    assert restored["project"]["root"] == {
+        "id": 0,
+        "name": "root",
+        "children": [{"Item": 1}, {"Item": 4}],
+    }
+    assert restored["project"]["settings"]["scratch"] == {
+        "captured": str(DATASETS / "scratch"),
+        "videoPreviews": None,
+        "audioPreviews": None,
+        "autoSave": str(DATASETS / "autosave"),
+    }
     assert restored["project"]["settings"]["ingest"]["destination"] == str(
         DATASETS / "ingest"
     )
