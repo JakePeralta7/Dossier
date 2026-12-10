@@ -335,6 +335,52 @@ SHA-256 by re-reading it, and is idempotent on re-runs. It never runs in
 tests. Flip `DOSSIER_STORAGE_BACKEND_RESOURCES` only after a clean copy;
 rollback is flipping it back.
 
+### Object store (Phase 2): episode workspaces (`datasets`)
+
+`DOSSIER_STORAGE_BACKEND_DATASETS` (default `local`) moves the writable episode
+workspace onto the same bucket behind the same single key and config rules,
+under a `datasets/` prefix: keys are `datasets/<episode.workspace>/` plus the
+exact local suffixes (`analysis/edit/revisions/000001.fcproj`,
+`analysis/voiceprints.json`, `labels/...`), so workspace-relative paths stored
+in rows mean the same thing in both modes. Masters stay on the local datasets
+volume until Tier 2 (Phase 4); only derived workspace data moves here. Local
+mode is byte-identical to the pre-Phase-2 behavior.
+
+Publish protocols per site (each documented in its module):
+
+- **Edit revisions** PUT to unique staging keys outside any transaction, then
+  a short row-lock transaction re-checks the head, copies revision and then
+  manifest to their immutable final keys, and inserts the row. Losers delete
+  staging and never copy; readers resolve via DB rows and SHA-verify bytes.
+- **Analysis JSON and thumbnails** are single PUTs to their final keys (the
+  bytes are rendered locally first; ffmpeg still needs local scratch).
+- **Labels** publish a generation: data files under `labels/<generation>/`,
+  `labels/manifest-<generation>.json` (same payload with per-file digests, plus
+  the generation id), then the `labels/current` pointer PUT last. Readers go
+  pointer -> manifest -> files and never list the prefix, so a torn generation
+  is invisible.
+- **Speaker FLACs** are stored once at `analysis/audio/<source>.flac` with a
+  `<file>.flac.json` sidecar (`sha256`, `size_bytes`). Validity is HEAD size
+  against the sidecar plus the local working copy's digest - never existence
+  only; a mismatch re-extracts and re-PUTs. Decode reads the validated local
+  working copy.
+- **Transcript/SRT** publish generation objects
+  (`analysis/transcript/gen-<n>.json`, `analysis/captions/gen-<n>.srt`) and the
+  episode-lock transaction flips `transcript_generation` + both digests
+  (migration 0014). Rollback is not flipping; the build finish pass resolves
+  the SRT through the pointer and stages the remapped copy as before. Local
+  mode keeps the fixed files and never writes the pointer columns.
+
+Legacy rows without a recorded workspace resolve in s3 mode by HEAD-ing
+`episode.toml` at ancestor prefixes (nearest first, the datasets root
+included). Ingest still writes the local `episode.toml` and also PUTs it as an
+object for training-discovery parity; a later phase may revisit that. Until
+the listing-based GC phase, `gc_resources` aborts all deletion with either
+backend on `s3`, and `gc_exports` skips workspace revision/proxy temp sweeps
+with a warning (the exports root itself is still swept locally). The endpoint
+capability caveats above apply unchanged: conditional PUT stays fail-closed
+until a real-endpoint spike verifies it, and no code path here depends on it.
+
 ## Multi-track recordings
 
 A video container may carry several named audio streams: the program mix plus
