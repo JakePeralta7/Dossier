@@ -253,9 +253,20 @@ class PensieveExportService(BaseService):
         self._models_dir = Path(
             settings.models_dir if models_dir is None else models_dir
         )
-        self._models_store = make_models_store(settings, injected=models_store)
+        self._models_store_injected = models_store
+        self._models_store_cache: ObjectStore | None = None
         # Bucket weights downloaded to scratch for one export (deleted after).
         self._temp_model_files: list[Path] = []
+
+    @property
+    def _models_store(self) -> ObjectStore:
+        """The models store, built on first use (see EditProjectService)."""
+
+        if self._models_store_cache is None:
+            self._models_store_cache = make_models_store(
+                settings, injected=self._models_store_injected
+            )
+        return self._models_store_cache
 
     # ------------------------------------------------------------------ reads
 

@@ -187,12 +187,21 @@ class EditBuildService(BaseService):
         self._runner = runner
         self._timeout_s = timeout_s
         self._store = datasets_store(settings, injected=store)
-        self._resources_store = make_resources_store(
-            settings, injected=resources_store
-        )
+        self._resources_store_injected = resources_store
+        self._resources_store_cache: ObjectStore | None = None
         # Masters and finish resources materialize pinned in the cache for
         # the CLI passes; present when either root is bucket-backed.
         self._cache = working_set_cache(self._store, cache)
+
+    @property
+    def _resources_store(self) -> ObjectStore:
+        """The resources store, built on first use (see EditProjectService)."""
+
+        if self._resources_store_cache is None:
+            self._resources_store_cache = make_resources_store(
+                settings, injected=self._resources_store_injected
+            )
+        return self._resources_store_cache
 
     async def build(
         self,

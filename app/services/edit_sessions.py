@@ -241,8 +241,30 @@ class EditSessionService(BaseService):
         # the Task 3 Minor): injected fakes reach EditProjectService and
         # ResourceService instead of settings-default resolution.
         self._datasets_store = make_datasets_store(settings, injected=datasets_store)
-        self._exports_store = make_exports_store(settings, injected=exports_store)
-        self._resources_store = make_resources_store(settings, injected=resources_store)
+        self._exports_store_injected = exports_store
+        self._exports_store_cache: ObjectStore | None = None
+        self._resources_store_injected = resources_store
+        self._resources_store_cache: ObjectStore | None = None
+
+    @property
+    def _exports_store(self) -> ObjectStore:
+        """The exports store, built on first use (see EditProjectService)."""
+
+        if self._exports_store_cache is None:
+            self._exports_store_cache = make_exports_store(
+                settings, injected=self._exports_store_injected
+            )
+        return self._exports_store_cache
+
+    @property
+    def _resources_store(self) -> ObjectStore:
+        """The resources store, built on first use (see EditProjectService)."""
+
+        if self._resources_store_cache is None:
+            self._resources_store_cache = make_resources_store(
+                settings, injected=self._resources_store_injected
+            )
+        return self._resources_store_cache
 
     # ----------------------------------------------------------------- prepare
 
