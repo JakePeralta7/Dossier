@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import threading
 import uuid
 from datetime import UTC, datetime
@@ -46,7 +47,7 @@ _SECRET_SENTINEL = "SECRET-SENTINEL-VALUE"
 class FakeClientError(Exception):
     def __init__(self, code: str, status: int, message: str) -> None:
         super().__init__(message)
-        self.response = {
+        self.response: dict[str, Any] = {
             "Error": {"Code": code, "Message": message},
             "ResponseMetadata": {"HTTPStatusCode": status},
         }
@@ -265,10 +266,15 @@ class FakeS3Client:
         return {"ETag": _etag(data)}
 
     def complete_multipart_upload(self, *, Key: str, UploadId: str,
-                                  MultipartUpload: dict[str, Any], **_: Any) -> dict[str, Any]:
+                                  MultipartUpload: dict[str, Any],
+                                  IfNoneMatch: str | None = None, **_: Any) -> dict[str, Any]:
         with self._lock:
             self._check_bucket()
             upload = self._upload(Key, UploadId)
+            if IfNoneMatch == "*" and self._live(Key) is not None:
+                # Rejected conditional complete: the upload stays alive
+                # (the caller aborts it), the live object is untouched.
+                raise FakeClientError("PreconditionFailed", 412, "key exists")
             ordered = sorted(MultipartUpload.get("Parts", []), key=lambda p: p["PartNumber"])
             if self.enforce_min_part:
                 for part in ordered[:-1]:
@@ -362,6 +368,33 @@ def test_config_from_files_strips_newlines_and_never_reprs_secrets(tmp_path: Pat
     assert "SECRET-FROM-FILE" not in json.dumps(public)
 
 
+def test_versioned_bucket_env_is_parsed_as_name_only() -> None:
+    assert load_config(_base_env()).versioned_bucket is None
+    env = _base_env()
+    env["DOSSIER_S3_VERSIONED_BUCKET"] = "scratch-bucket"
+    config = load_config(env)
+    assert config.versioned_bucket == "scratch-bucket"
+    public = config.public_dict()
+    assert public["versioned_bucket"] == "scratch-bucket"
+    assert _SECRET_SENTINEL not in json.dumps(public)
+
+
+def test_fake_complete_multipart_if_none_match_rejects_existing() -> None:
+    fake = FakeS3Client()
+    fake.put_object(Key="k", Body=b"original")
+    uid = str(fake.create_multipart_upload(Key="k")["UploadId"])
+    part = fake.upload_part(Key="k", UploadId=uid, PartNumber=1, Body=b"replacement")
+    with pytest.raises(FakeClientError) as excinfo:
+        fake.complete_multipart_upload(
+            Key="k", UploadId=uid, IfNoneMatch="*",
+            MultipartUpload={"Parts": [{"PartNumber": 1, "ETag": part["ETag"]}]},
+        )
+    assert excinfo.value.response["Error"]["Code"] == "PreconditionFailed"
+    assert excinfo.value.response["ResponseMetadata"]["HTTPStatusCode"] == 412
+    assert fake.get_object(Key="k")["Body"].read() == b"original"
+    assert uid in fake.uploads  # rejected complete leaves the upload abortable
+
+
 def test_create_client_without_boto3_is_a_clear_dependency_error() -> None:
     if importlib.util.find_spec("boto3") is not None:
         pytest.skip("boto3 is installed in this interpreter")
@@ -388,6 +421,17 @@ def test_cli_check_config_with_complete_env_needs_no_network(
 # ------------------------------------------------------------------ fake runs
 
 
+def test_fake_versioning_off_delete_erases() -> None:
+    fake = FakeS3Client(versioning_enabled=False)
+    report = run_spike(fake, bucket="spike-bucket", pagination_keys=2)
+
+    probe = _probe(report, "versioned_delete_marker")
+    assert probe["status"] == PASS
+    assert probe["detail"]["mode"] == "versioning_not_enabled_erase_check"
+    assert probe["detail"]["readable_after_delete"] is False
+    assert probe["detail"]["version_entries_after_delete"] == 0
+
+
 def test_fake_run_passes_and_cleans_everything() -> None:
     fake = FakeS3Client()
     report = run_spike(
@@ -397,6 +441,12 @@ def test_fake_run_passes_and_cleans_everything() -> None:
 
     assert report["summary"][FAIL] == 0, json.dumps(report["probes"], indent=2, default=str)
     assert _probe(report, "conditional_create_if_none_match")["status"] == PASS
+    assert _probe(report, "default_checksum_acceptance")["status"] == PASS
+    assert _probe(report, "default_checksum_multipart")["status"] == PASS
+    assert _probe(report, "conditional_write_concurrent_delete")["status"] == PASS
+    assert _probe(report, "conditional_multipart_complete")["status"] == PASS
+    assert _probe(report, "listing_pagination_after_deletes")["status"] == PASS
+    assert _probe(report, "versioned_scratch_bucket")["status"] == UNVERIFIED
     assert _probe(report, "versioned_delete_marker")["status"] == PASS
     range_probe = _probe(report, "range_get_and_head")
     assert range_probe["detail"]["beyond_eof"]["classification"] == "error_416_invalid_range"
@@ -654,3 +704,114 @@ def test_real_range_beyond_eof_shape_is_documented(real_s3: Any) -> None:
     assert result["classification"] in {
         "error_416_invalid_range", "empty_body", "clamped_body",
     }
+
+
+@requires_real_s3
+def test_real_default_checksum_client_is_accepted(real_s3: Any) -> None:
+    """A botocore-default client (checksum knobs omitted) round-trips."""
+    _client, bucket, prefix = real_s3
+    config = load_config()
+    default_client = create_client(config, checksum_mode=None)
+    key = prefix + "default-checksum.bin"
+    content = b"default-checksum-probe"
+    default_client.put_object(Bucket=bucket, Key=key, Body=content)
+    assert default_client.get_object(Bucket=bucket, Key=key)["Body"].read() == content
+    assert default_client.head_object(Bucket=bucket, Key=key)["ContentLength"] == len(content)
+
+
+@requires_real_s3
+def test_real_conditional_write_under_concurrent_delete_is_coherent(real_s3: Any) -> None:
+    """No silent overwrite after rejection, no lost update after success.
+
+    A 409 (412 on some providers) from the conditional PUT is coherent;
+    the graded property is that the final body matches the reported
+    outcome (see the spike's conditional_write_concurrent_delete probe).
+    """
+    client, bucket, prefix = real_s3
+    for index in range(4):
+        key = f"{prefix}race/{index}.txt"
+        client.put_object(Bucket=bucket, Key=key, Body=b"version-1")
+        barrier = threading.Barrier(3)
+        outcomes: dict[str, Any] = {}
+
+        def _conditional(
+            _barrier: threading.Barrier = barrier, _key: str = key,
+            _outcomes: dict[str, Any] = outcomes,
+        ) -> None:
+            try:
+                _barrier.wait(timeout=30)
+                client.put_object(Bucket=bucket, Key=_key, Body=b"version-2", IfNoneMatch="*")
+                _outcomes["conditional"] = ("success", None)
+            except Exception as exc:  # noqa: BLE001 - classified by assertion below
+                response = getattr(exc, "response", {}) or {}
+                _outcomes["conditional"] = (
+                    "error", (response.get("ResponseMetadata") or {}).get("HTTPStatusCode"),
+                )
+
+        def _deleter(
+            _barrier: threading.Barrier = barrier, _key: str = key,
+        ) -> None:
+            _barrier.wait(timeout=30)
+            client.delete_object(Bucket=bucket, Key=_key)
+
+        threads = [threading.Thread(target=_conditional), threading.Thread(target=_deleter)]
+        for thread in threads:
+            thread.start()
+        barrier.wait(timeout=30)
+        for thread in threads:
+            thread.join(timeout=60)
+        outcome, status = outcomes["conditional"]
+        try:
+            final: bytes | None = client.get_object(Bucket=bucket, Key=key)["Body"].read()
+        except Exception:
+            final = None
+        if outcome == "success":
+            assert final in (b"version-2", None)
+        elif status == 409:
+            assert final in (None, b"version-1")
+        else:
+            assert status == 412
+            assert final is None
+
+
+@requires_real_s3
+def test_real_pagination_after_deletes_is_exact(real_s3: Any) -> None:
+    client, bucket, prefix = real_s3
+    page_prefix = prefix + "page-after-delete/"
+    keys = [f"{page_prefix}{i:02d}.txt" for i in range(25)]
+    for key in keys:
+        client.put_object(Bucket=bucket, Key=key, Body=b"x")
+    deleted = keys[::3]
+    client.delete_objects(Bucket=bucket, Delete={"Objects": [{"Key": k} for k in deleted]})
+    listed = list_all_keys(client, bucket, page_prefix, max_keys=7)
+    assert set(listed) == set(keys) - set(deleted)
+    assert len(listed) == len(set(listed))  # no duplicates
+
+
+@requires_real_s3
+@pytest.mark.skipif(
+    not os.environ.get("DOSSIER_S3_VERSIONED_BUCKET"),
+    reason="set DOSSIER_S3_VERSIONED_BUCKET to a versioning-Enabled throwaway bucket",
+)
+def test_real_versioned_scratch_bucket_delete_marker_and_conditional(real_s3: Any) -> None:
+    """Delete marker is latest + unreadable; conditional create vs marker wins."""
+    client, _bucket, prefix = real_s3
+    scratch = load_config().versioned_bucket
+    assert scratch
+    assert client.get_bucket_versioning(Bucket=scratch).get("Status") == "Enabled"
+    key = prefix + "versioned.txt"
+    try:
+        client.put_object(Bucket=scratch, Key=key, Body=b"version-1")
+        client.delete_object(Bucket=scratch, Key=key)
+        _assert_client_error(lambda: client.head_object(Bucket=scratch, Key=key))
+        page = client.list_object_versions(Bucket=scratch, Prefix=key)
+        markers = [m for m in page.get("DeleteMarkers", []) if m.get("Key") == key]
+        assert markers and any(m.get("IsLatest") for m in markers)
+        # Current version is a delete marker = no live object: create wins.
+        client.put_object(Bucket=scratch, Key=key, Body=b"version-2", IfNoneMatch="*")
+        assert client.get_object(Bucket=scratch, Key=key)["Body"].read() == b"version-2"
+    finally:
+        page = client.list_object_versions(Bucket=scratch, Prefix=prefix)
+        for field_name in ("Versions", "DeleteMarkers"):
+            for item in page.get(field_name, []):
+                client.delete_object(Bucket=scratch, Key=item["Key"], VersionId=item["VersionId"])

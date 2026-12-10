@@ -15,6 +15,9 @@ Configuration comes from the environment:
   ``DOSSIER_S3_ACCESS_KEY_ID`` / ``DOSSIER_S3_SECRET_ACCESS_KEY``
   (``AWS_*`` pair accepted as fallback)
 - ``DOSSIER_S3_ADDRESSING_STYLE``: ``path`` (default), ``virtual`` or ``auto``
+- ``DOSSIER_S3_VERSIONED_BUCKET`` (optional): a throwaway bucket with
+  versioning *Enabled* for the delete-marker / conditional-vs-marker probe;
+  unset leaves that probe UNVERIFIED
 
 Secret *values* are never printed; the report records only presence/source.
 
@@ -31,10 +34,12 @@ The capability record for the last real run lives in ``docs/storage.md``.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
 import sys
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -56,6 +61,7 @@ _SECRET_FILE_VAR = "DOSSIER_S3_SECRET_KEY_FILE"
 _ACCESS_ENV_VAR = "DOSSIER_S3_ACCESS_KEY_ID"
 _SECRET_ENV_VAR = "DOSSIER_S3_SECRET_ACCESS_KEY"
 _ADDRESSING_VAR = "DOSSIER_S3_ADDRESSING_STYLE"
+_VERSIONED_BUCKET_VAR = "DOSSIER_S3_VERSIONED_BUCKET"
 _DEFAULT_REGION = "us-east-1"
 _DEFAULT_ADDRESSING = "path"
 _MIN_PART_BYTES = 5 * 1024 * 1024
@@ -86,6 +92,7 @@ class SpikeConfig:
     bucket: str
     region: str = _DEFAULT_REGION
     addressing_style: str = _DEFAULT_ADDRESSING
+    versioned_bucket: str | None = None
     credential_source: str = "none"
     access_key: str | None = field(default=None, repr=False)
     secret_key: str | None = field(default=None, repr=False)
@@ -100,6 +107,7 @@ class SpikeConfig:
             "bucket": self.bucket,
             "region": self.region,
             "addressing_style": self.addressing_style,
+            "versioned_bucket": self.versioned_bucket,
             "credential_source": self.credential_source,
             "access_key_present": bool(self.access_key),
             "secret_key_present": bool(self.secret_key),
@@ -173,6 +181,7 @@ def load_config(env: dict[str, str] | None = None) -> SpikeConfig:
         bucket=environ[_BUCKET_VAR].strip(),
         region=environ.get(_REGION_VAR, "").strip() or _DEFAULT_REGION,
         addressing_style=environ.get(_ADDRESSING_VAR, "").strip() or _DEFAULT_ADDRESSING,
+        versioned_bucket=environ.get(_VERSIONED_BUCKET_VAR, "").strip() or None,
         credential_source=source,
         access_key=access,
         secret_key=secret,
@@ -188,6 +197,7 @@ def describe_env(env: dict[str, str] | None = None) -> dict[str, Any]:
         "bucket": environ.get(_BUCKET_VAR, "").strip() or None,
         "region": environ.get(_REGION_VAR, "").strip() or _DEFAULT_REGION,
         "addressing_style": environ.get(_ADDRESSING_VAR, "").strip() or _DEFAULT_ADDRESSING,
+        "versioned_bucket": environ.get(_VERSIONED_BUCKET_VAR, "").strip() or None,
         "credential_source": source,
         "access_key_present": bool(access),
         "secret_key_present": bool(secret),
@@ -195,7 +205,14 @@ def describe_env(env: dict[str, str] | None = None) -> dict[str, Any]:
     }
 
 
-def create_client(config: SpikeConfig) -> Any:
+def create_client(config: SpikeConfig, *, checksum_mode: str | None = "when_required") -> Any:
+    """Build a spike client.
+
+    ``checksum_mode=None`` omits the checksum knobs entirely, i.e. current
+    botocore defaults (``when_supported`` on recent releases); the default
+    mode pins ``when_required`` because newest botocore sends checksum
+    headers by default, which several S3-compatible stores reject.
+    """
     try:
         import boto3
         from botocore.config import Config
@@ -209,18 +226,17 @@ def create_client(config: SpikeConfig) -> Any:
         "connect_timeout": 5,
         "read_timeout": 30,
         "retries": {"max_attempts": 2, "mode": "standard"},
-        # Newest boto3 sends checksum headers by default, which several
-        # S3-compatible stores reject; probe the least surprising shape.
-        "request_checksum_calculation": "when_required",
-        "response_checksum_validation": "when_required",
     }
+    if checksum_mode is not None:
+        kwargs["request_checksum_calculation"] = checksum_mode
+        kwargs["response_checksum_validation"] = checksum_mode
     if config.addressing_style in {"path", "virtual"}:
         kwargs["s3"] = {"addressing_style": config.addressing_style}
     try:
         client_config = Config(**kwargs)
     except TypeError:  # older botocore without checksum knobs
-        kwargs.pop("request_checksum_calculation")
-        kwargs.pop("response_checksum_validation")
+        kwargs.pop("request_checksum_calculation", None)
+        kwargs.pop("response_checksum_validation", None)
         client_config = Config(**kwargs)
     return boto3.client(
         "s3",
@@ -297,6 +313,35 @@ def _etag_shape(etag: Any) -> dict[str, Any]:
         ),
         "note": "ETag is opaque; never treat it as a content hash",
     }
+
+
+def _botocore_version() -> str:
+    try:
+        import botocore
+
+        return str(botocore.__version__)
+    except Exception:
+        return "unknown (injected client, no botocore)"
+
+
+def _checksum_fields(response: Any) -> list[str]:
+    """Checksum *field names* a response carried (values are content hashes,
+    never credentials; names alone are the contract-level observation)."""
+    if not isinstance(response, dict):
+        return []
+    return sorted(k for k in response if k.startswith("Checksum"))
+
+
+def _default_checksum_client(ctx: _Context) -> tuple[Any, str]:
+    """A client under botocore-default checksum behaviour for probing.
+
+    With a real ``SpikeConfig`` that is a dedicated client built with the
+    checksum knobs omitted; injected fake clients (offline tests) are used
+    as-is and the probe records that source.
+    """
+    if ctx.config is not None:
+        return create_client(ctx.config, checksum_mode=None), "dedicated_default_client"
+    return ctx.client, "injected_client"
 
 
 def list_all_keys(client: Any, bucket: str, prefix: str, *, max_keys: int | None = None) -> list[str]:
@@ -502,6 +547,8 @@ class _Context:
     secrets: tuple[str, ...] = ()
     pagination_keys: int = _DEFAULT_PAGINATION_KEYS
     versioning_status: str | None = None
+    config: SpikeConfig | None = None
+    versioned_bucket: str | None = None
     active_uploads: dict[str, str] = field(default_factory=dict)  # upload_id -> key
 
 
@@ -549,6 +596,98 @@ def _probe_basic(ctx: _Context) -> tuple[str, dict[str, Any]]:
     }
 
 
+def _probe_default_checksum(ctx: _Context) -> tuple[str, dict[str, Any]]:
+    """PUT/GET/HEAD under botocore-*default* checksum behaviour.
+
+    The spike's main client pins ``when_required``; this probe builds a
+    second client with the knobs omitted (what current botocore sends and
+    validates by default, ``when_supported``) and records, contract-level
+    only, whether the endpoint accepts the write and which checksum fields
+    it returns/stores. Explicit-algorithm PUTs (CRC32, CRC64NVME) are
+    recorded as sub-observations for the pinning decision; they do not
+    gate this probe.
+    """
+    client, source = _default_checksum_client(ctx)
+    content = b"dossier spike default-checksum\n" * 64
+    detail: dict[str, Any] = {
+        "client_source": source,
+        "botocore_version": _botocore_version(),
+        "checksum_knobs": "omitted (botocore defaults)",
+    }
+    key = ctx.prefix + "default-checksum.bin"
+    try:
+        put = client.put_object(Bucket=ctx.bucket, Key=key, Body=content)
+    except Exception as exc:
+        raise _ProbeFailure(
+            {"stage": "put", **detail, **error_detail(exc, ctx.secrets)}
+        ) from exc
+    detail["put_response_checksum_fields"] = _checksum_fields(put)
+    explicit: dict[str, Any] = {}
+    for algorithm in ("CRC32", "CRC64NVME"):
+        ekey = ctx.prefix + f"checksum-explicit-{algorithm.lower()}.bin"
+        try:
+            resp = client.put_object(
+                Bucket=ctx.bucket, Key=ekey, Body=content, ChecksumAlgorithm=algorithm
+            )
+            matched = _body_bytes(client.get_object(Bucket=ctx.bucket, Key=ekey)) == content
+            explicit[algorithm] = {
+                "outcome": "accepted" if matched else "accepted_bytes_mismatch",
+                "response_checksum_fields": _checksum_fields(resp),
+            }
+        except Exception as exc:
+            explicit[algorithm] = {"outcome": "error", **error_detail(exc, ctx.secrets)}
+    detail["explicit_algorithms"] = explicit
+    try:
+        head = client.head_object(Bucket=ctx.bucket, Key=key)
+        body = _body_bytes(client.get_object(Bucket=ctx.bucket, Key=key))
+    except Exception as exc:
+        raise _ProbeFailure(
+            {"stage": "head_or_get", **detail, **error_detail(exc, ctx.secrets)}
+        ) from exc
+    detail["head_response_checksum_fields"] = _checksum_fields(head)
+    detail["bytes_match"] = body == content
+    if body != content:
+        raise _ProbeFailure({**detail, "message": "GET bytes differ under default checksums"})
+    return PASS, detail
+
+
+def _probe_default_checksum_multipart(ctx: _Context) -> tuple[str, dict[str, Any]]:
+    """Multipart PUT under botocore-default checksum behaviour (per-part)."""
+    client, source = _default_checksum_client(ctx)
+    detail: dict[str, Any] = {
+        "client_source": source,
+        "botocore_version": _botocore_version(),
+        "checksum_knobs": "omitted (botocore defaults)",
+    }
+    key = ctx.prefix + "default-checksum-multipart.bin"
+    first = b"0123456789abcdef" * (_MIN_PART_BYTES // 16)
+    second = b"tail-end"
+    uid = str(client.create_multipart_upload(Bucket=ctx.bucket, Key=key)["UploadId"])
+    ctx.active_uploads[uid] = key
+    try:
+        p1 = client.upload_part(Bucket=ctx.bucket, Key=key, UploadId=uid, PartNumber=1, Body=first)
+        p2 = client.upload_part(Bucket=ctx.bucket, Key=key, UploadId=uid, PartNumber=2, Body=second)
+        detail["part_response_checksum_fields"] = {
+            "part1": _checksum_fields(p1), "part2": _checksum_fields(p2)
+        }
+        completed = client.complete_multipart_upload(
+            Bucket=ctx.bucket, Key=key, UploadId=uid,
+            MultipartUpload={"Parts": [
+                {"PartNumber": 1, "ETag": p1["ETag"]},
+                {"PartNumber": 2, "ETag": p2["ETag"]},
+            ]},
+        )
+    except Exception as exc:
+        raise _ProbeFailure({**detail, **error_detail(exc, ctx.secrets)}) from exc
+    ctx.active_uploads.pop(uid, None)
+    detail["complete_response_checksum_fields"] = _checksum_fields(completed)
+    if _body_bytes(client.get_object(Bucket=ctx.bucket, Key=key)) != first + second:
+        raise _ProbeFailure({**detail, "message": "completed bytes differ"})
+    detail["bytes_match"] = True
+    ctx.client.delete_object(Bucket=ctx.bucket, Key=key)
+    return PASS, detail
+
+
 def _probe_conditional(ctx: _Context) -> tuple[str, dict[str, Any]]:
     key = ctx.prefix + "conditional.txt"
     try:
@@ -586,6 +725,111 @@ def _probe_conditional(ctx: _Context) -> tuple[str, dict[str, Any]]:
         ),
     })
     return FAIL, detail
+
+
+def _probe_conditional_concurrent_delete(ctx: _Context) -> tuple[str, dict[str, Any]]:
+    """Conditional PUT racing a DELETE of the same key (the AWS 409 case).
+
+    AWS documents that a conditional write concurrent with a delete can
+    return 409 Conflict (the caller must retry the whole write). Whether
+    that reproduces on this endpoint is opportunistic; what must hold is
+    coherence: no silent overwrite after a rejection, no lost update after
+    a reported success. Iterations are small and the race is released from
+    a barrier so both operations genuinely overlap.
+    """
+    iterations = 8
+    base = ctx.prefix + "conditional-delete-race/"
+    counts = {"success": 0, "412": 0, "409": 0, "other_error": 0}
+    violations: list[dict[str, Any]] = []
+
+    for index in range(iterations):
+        key = f"{base}{index:02d}.txt"
+        ctx.client.put_object(Bucket=ctx.bucket, Key=key, Body=b"version-1")
+        barrier = threading.Barrier(3)
+        outcomes: dict[str, Any] = {}
+
+        def _conditional(
+            _barrier: threading.Barrier = barrier, _key: str = key,
+            _outcomes: dict[str, Any] = outcomes,
+        ) -> None:
+            try:
+                _barrier.wait(timeout=30)
+                ctx.client.put_object(
+                    Bucket=ctx.bucket, Key=_key, Body=b"version-2", IfNoneMatch="*"
+                )
+                _outcomes["conditional"] = ("success", None, None)
+            except Exception as exc:  # noqa: BLE001 - classified below
+                info = error_detail(exc, ctx.secrets)
+                _outcomes["conditional"] = ("error", info.get("code"), info.get("http_status"))
+
+        def _deleter(
+            _barrier: threading.Barrier = barrier, _key: str = key,
+            _outcomes: dict[str, Any] = outcomes,
+        ) -> None:
+            try:
+                _barrier.wait(timeout=30)
+                ctx.client.delete_object(Bucket=ctx.bucket, Key=_key)
+                _outcomes["delete"] = ("success", None, None)
+            except Exception as exc:  # noqa: BLE001 - classified below
+                info = error_detail(exc, ctx.secrets)
+                _outcomes["delete"] = ("error", info.get("code"), info.get("http_status"))
+
+        threads = [threading.Thread(target=_conditional), threading.Thread(target=_deleter)]
+        for thread in threads:
+            thread.start()
+        barrier.wait(timeout=30)
+        for thread in threads:
+            thread.join(timeout=60)
+        cond = outcomes.get("conditional", ("error", "no_outcome", None))
+        dele = outcomes.get("delete", ("error", "no_outcome", None))
+        if cond[0] == "success":
+            counts["success"] += 1
+        elif cond[2] == 412:
+            counts["412"] += 1
+        elif cond[2] == 409:
+            counts["409"] += 1
+        else:
+            counts["other_error"] += 1
+        try:
+            final: bytes | None = _body_bytes(ctx.client.get_object(Bucket=ctx.bucket, Key=key))
+        except Exception as exc:
+            final = None if _is_not_found(error_detail(exc, ctx.secrets)) else b"<error>"
+        coherent = True
+        if dele[0] != "success":
+            coherent = False
+        elif cond[0] == "success":
+            # Won the race then (maybe) deleted, or created after the delete.
+            coherent = final in (b"version-2", None)
+        elif cond[2] == 412:
+            # Saw version-1, so the delete landed after the check: absent.
+            coherent = final is None
+        elif cond[2] == 409:
+            # Concurrent-delete conflict: unchanged or already deleted.
+            coherent = final in (None, b"version-1")
+        else:
+            coherent = False
+        if not coherent:
+            violations.append({
+                "key_index": index,
+                "conditional": {"outcome": cond[0], "code": cond[1], "http_status": cond[2]},
+                "delete": {"outcome": dele[0], "code": dele[1], "http_status": dele[2]},
+                "final_body": (final.decode("ascii", "replace") if isinstance(final, bytes) else final),
+            })
+
+    detail: dict[str, Any] = {
+        "iterations": iterations,
+        "conditional_outcome_counts": counts,
+        "observed_409": counts["409"] > 0,
+        "violations": violations,
+        "note": (
+            "409 reproduction is opportunistic (single endpoint, tiny race "
+            "window); coherence is the graded property, a 409 when observed "
+            "means the caller must retry the whole conditional write"
+        ),
+    }
+    if violations:
+        raise _ProbeFailure({**detail, "message": "incoherent conditional-write/delete races"})
+    return PASS, detail
 
 
 def _visible_upload_ids(ctx: _Context) -> set[str]:
@@ -684,6 +928,104 @@ def _probe_multipart(ctx: _Context) -> tuple[str, dict[str, Any]]:
     return PASS, detail
 
 
+def _probe_conditional_multipart(ctx: _Context) -> tuple[str, dict[str, Any]]:
+    """Conditional CompleteMultipartUpload (``If-None-Match: *``).
+
+    Recorded for the capability record: a coherent PASS is success on a
+    missing key plus a 412/409 rejection that preserves an existing key.
+    A provider that rejects the conditional parameter outright (non-
+    conditional error) is UNVERIFIED for this feature, never assumed; a
+    silent overwrite of an existing key is FAIL. Whether the conditional
+    flip (Task 2) uses multipart at all is decided there - ``put_conditional``
+    spools small marker bodies single-part today.
+    """
+    detail: dict[str, Any] = {}
+    missing_key = ctx.prefix + "conditional-multipart-missing.bin"
+    uid = str(ctx.client.create_multipart_upload(Bucket=ctx.bucket, Key=missing_key)["UploadId"])
+    ctx.active_uploads[uid] = missing_key
+    part = ctx.client.upload_part(
+        Bucket=ctx.bucket, Key=missing_key, UploadId=uid, PartNumber=1,
+        Body=b"multipart-conditional-one",
+    )
+    try:
+        ctx.client.complete_multipart_upload(
+            Bucket=ctx.bucket, Key=missing_key, UploadId=uid, IfNoneMatch="*",
+            MultipartUpload={"Parts": [{"PartNumber": 1, "ETag": part["ETag"]}]},
+        )
+    except Exception as exc:
+        info = error_detail(exc, ctx.secrets)
+        _abort_quietly(ctx.client, ctx.bucket, missing_key, uid)
+        ctx.active_uploads.pop(uid, None)
+        if info.get("http_status") is None and info.get("code") is None:
+            return UNVERIFIED, {
+                **detail, "missing_key_complete": {"outcome": "error", **info},
+                "message": (
+                    "client rejected the conditional-complete call before any "
+                    "provider answer; conditional multipart is not supported "
+                    "by this botocore shape"
+                ),
+            }
+        raise _ProbeFailure(
+            {**detail, "missing_key_complete": {"outcome": "error", **info}}
+        ) from exc
+    ctx.active_uploads.pop(uid, None)
+    detail["missing_key_complete"] = "success"
+    if _body_bytes(ctx.client.get_object(Bucket=ctx.bucket, Key=missing_key)) != b"multipart-conditional-one":
+        raise _ProbeFailure({**detail, "message": "completed bytes differ on missing key"})
+
+    existing_key = ctx.prefix + "conditional-multipart-existing.txt"
+    ctx.client.put_object(Bucket=ctx.bucket, Key=existing_key, Body=b"original")
+    uid = str(ctx.client.create_multipart_upload(Bucket=ctx.bucket, Key=existing_key)["UploadId"])
+    ctx.active_uploads[uid] = existing_key
+    part = ctx.client.upload_part(
+        Bucket=ctx.bucket, Key=existing_key, UploadId=uid, PartNumber=1,
+        Body=b"replacement-content",
+    )
+    try:
+        ctx.client.complete_multipart_upload(
+            Bucket=ctx.bucket, Key=existing_key, UploadId=uid, IfNoneMatch="*",
+            MultipartUpload={"Parts": [{"PartNumber": 1, "ETag": part["ETag"]}]},
+        )
+    except Exception as exc:
+        info = error_detail(exc, ctx.secrets)
+        detail["existing_key_complete"] = {"outcome": "error", **info}
+        _abort_quietly(ctx.client, ctx.bucket, existing_key, uid)
+        ctx.active_uploads.pop(uid, None)
+        body = _body_bytes(ctx.client.get_object(Bucket=ctx.bucket, Key=existing_key))
+        detail["preserved_original"] = body == b"original"
+        if body != b"original":
+            raise _ProbeFailure({**detail, "message": "rejected but object changed"}) from exc
+        if info.get("http_status") in (412, 409):
+            return PASS, detail
+        return UNVERIFIED, {
+            **detail,
+            "message": (
+                "provider answered the conditional complete with a "
+                "non-conditional error; conditional multipart Complete is "
+                "not verified on this endpoint (fail closed)"
+            ),
+        }
+    ctx.active_uploads.pop(uid, None)
+    body = _body_bytes(ctx.client.get_object(Bucket=ctx.bucket, Key=existing_key))
+    detail["existing_key_complete"] = "success"
+    detail["preserved_original"] = body == b"original"
+    raise _ProbeFailure({
+        **detail,
+        "message": (
+            "provider ignored If-None-Match on CompleteMultipartUpload and "
+            "overwrote the existing key; conditional multipart is absent"
+        ),
+    })
+
+
+def _abort_quietly(client: Any, bucket: str, key: str, upload_id: str) -> None:
+    """Best-effort abort of a rejected conditional upload; global cleanup
+    also aborts anything left in ``active_uploads`` regardless."""
+    # Already gone (e.g. consumed by the rejected complete) is fine.
+    with contextlib.suppress(Exception):
+        client.abort_multipart_upload(Bucket=bucket, Key=key, UploadId=upload_id)
+
+
 def _probe_listing_immediate(ctx: _Context) -> tuple[str, dict[str, Any]]:
     key = ctx.prefix + "listing/probe.txt"
     ctx.client.put_object(Bucket=ctx.bucket, Key=key, Body=b"probe")
@@ -733,6 +1075,144 @@ def _probe_listing_pagination(ctx: _Context) -> tuple[str, dict[str, Any]]:
             "message": "pagination did not exhaust to the created key set",
         })
     return PASS, {"keys_created": len(expected), "pages": pages, "exhaustive": True}
+
+
+def _paginate(client: Any, bucket: str, prefix: str, max_keys: int) -> tuple[list[str], int]:
+    listed: list[str] = []
+    pages = 0
+    token: str | None = None
+    while True:
+        kwargs: dict[str, Any] = {"Bucket": bucket, "Prefix": prefix, "MaxKeys": max_keys}
+        if token:
+            kwargs["ContinuationToken"] = token
+        page = client.list_objects_v2(**kwargs)
+        pages += 1
+        listed.extend(str(i["Key"]) for i in page.get("Contents", []))
+        if not page.get("IsTruncated"):
+            return listed, pages
+        token = page.get("NextContinuationToken")
+        if not token:
+            raise RuntimeError("truncated page without continuation token")
+
+
+def _bulk_delete(client: Any, keys: list[str], bucket: str) -> list[str]:
+    """DeleteKeys in <=1000 chunks; returns keys whose delete errored/survived."""
+    failed: list[str] = []
+    for start in range(0, len(keys), 1000):
+        chunk = keys[start:start + 1000]
+        try:
+            response = client.delete_objects(
+                Bucket=bucket, Delete={"Objects": [{"Key": k} for k in chunk]}
+            )
+        except Exception:
+            response = None
+        if response is None:
+            for key in chunk:
+                try:
+                    client.delete_object(Bucket=bucket, Key=key)
+                except Exception:
+                    failed.append(key)
+            continue
+        failed.extend(
+            str(e.get("Key")) for e in (response.get("Errors") or [])
+            if isinstance(e, dict) and e.get("Key")
+        )
+    return failed
+
+
+def _probe_listing_pagination_after_deletes(ctx: _Context) -> tuple[str, dict[str, Any]]:
+    """Pagination correctness over a key set that has already been thinned.
+
+    Stage 1 (graded): create ``pagination_keys`` keys, delete every third,
+    then paginate what remains - the listing must be exactly the survivors,
+    no duplicates, no gaps. This is the GC's post-delete listing shape.
+
+    Stage 2 (observational only): delete keys *during* pagination and
+    record what happened. Listings are not snapshots, so appearance or
+    disappearance mid-pagination is not by itself a defect; the numbers
+    inform how much re-HEAD/re-list discipline the GC needs.
+    """
+    page_prefix = ctx.prefix + "pagination-after-delete/"
+    keys = [f"{page_prefix}{i:05d}.txt" for i in range(ctx.pagination_keys)]
+    detail: dict[str, Any] = {}
+    stage1_ok = False
+    try:
+        for key in keys:
+            ctx.client.put_object(Bucket=ctx.bucket, Key=key, Body=b"x")
+        to_delete = [k for i, k in enumerate(keys) if i % 3 == 0]
+        failed = _bulk_delete(ctx.client, to_delete, ctx.bucket)
+        if failed:
+            raise _ProbeFailure({
+                "stage": "delete", "failed_deletes": failed[:5],
+                "message": "bulk delete reported per-key errors",
+            })
+        expected = set(keys) - set(to_delete)
+        listed, pages = _paginate(ctx.client, ctx.bucket, page_prefix, 250)
+        duplicates = len(listed) - len(set(listed))
+        missing = sorted(expected - set(listed))
+        extra = sorted(set(listed) - expected)
+        detail["stage1_before_listing_deletes"] = {
+            "keys_created": len(keys), "deleted": len(to_delete),
+            "survivors_expected": len(expected), "pages": pages,
+            "listed": len(listed), "duplicates": duplicates,
+            "missing_sample": missing[:5], "extra_sample": extra[:5],
+        }
+        stage1_ok = not duplicates and not missing and not extra
+        if not stage1_ok:
+            raise _ProbeFailure({
+                **detail, "message": "post-delete pagination is not exact (see stage1)",
+            })
+    finally:
+        try:
+            existing = [k for k in list_all_keys(ctx.client, ctx.bucket, page_prefix) if k in set(keys)]
+            _bulk_delete(ctx.client, existing, ctx.bucket)
+        except Exception:
+            pass  # global cleanup repeats under the whole prefix
+
+    # Stage 2: observational mid-pagination deletes.
+    s2_prefix = ctx.prefix + "pagination-during-delete/"
+    s2_count = max(12, min(300, ctx.pagination_keys))
+    s2_keys = [f"{s2_prefix}{i:04d}.txt" for i in range(s2_count)]
+    try:
+        for key in s2_keys:
+            ctx.client.put_object(Bucket=ctx.bucket, Key=key, Body=b"x")
+        mid_deleted = s2_keys[10:35] if s2_count >= 35 else s2_keys[5:]
+        listed2: list[str] = []
+        token: str | None = None
+        first_page = True
+        while True:
+            kwargs: dict[str, Any] = {"Bucket": ctx.bucket, "Prefix": s2_prefix, "MaxKeys": 50}
+            if token:
+                kwargs["ContinuationToken"] = token
+            page = ctx.client.list_objects_v2(**kwargs)
+            listed2.extend(str(i["Key"]) for i in page.get("Contents", []))
+            if first_page:
+                first_page = False
+                _bulk_delete(ctx.client, mid_deleted, ctx.bucket)
+            if not page.get("IsTruncated"):
+                break
+            token = page.get("NextContinuationToken")
+            if not token:
+                break
+        listed2_set = set(listed2)
+        survivors = set(s2_keys) - set(mid_deleted)
+        detail["stage2_during_pagination_deletes"] = {
+            "keys_created": s2_count,
+            "deleted_after_first_page": len(mid_deleted),
+            "deleted_keys_still_listed": len(listed2_set & set(mid_deleted)),
+            "duplicates": len(listed2) - len(listed2_set),
+            "survivors_never_listed": len(survivors - listed2_set),
+            "note": "listings are not snapshots; observational only, not graded",
+        }
+    finally:
+        try:
+            existing = [k for k in list_all_keys(ctx.client, ctx.bucket, s2_prefix) if k in set(s2_keys)]
+            _bulk_delete(ctx.client, existing, ctx.bucket)
+        except Exception:
+            pass
+    if not stage1_ok:  # unreachable (raises above), kept for clarity
+        raise _ProbeFailure({**detail, "message": "post-delete pagination is not exact"})
+    return PASS, detail
 
 
 def _probe_concurrent(ctx: _Context) -> tuple[str, dict[str, Any]]:
@@ -869,14 +1349,40 @@ def _probe_delete_missing(ctx: _Context) -> tuple[str, dict[str, Any]]:
 
 def _probe_versioned_delete(ctx: _Context) -> tuple[str, dict[str, Any]]:
     if ctx.versioning_status != "Enabled":
-        return UNVERIFIED, {
+        # Versioning-off semantics: DELETE must erase - HEAD 404 and no
+        # version/delete-marker entries left behind for the key. (The
+        # Enabled path below and the scratch-bucket probe cover markers.)
+        key = ctx.prefix + "versioned-off.txt"
+        ctx.client.put_object(Bucket=ctx.bucket, Key=key, Body=b"versioned-off")
+        ctx.client.delete_object(Bucket=ctx.bucket, Key=key)
+        try:
+            ctx.client.head_object(Bucket=ctx.bucket, Key=key)
+            readable = True
+        except Exception as exc:
+            readable = not _is_not_found(error_detail(exc, ctx.secrets))
+        try:
+            entries = [e for e in _list_versions(ctx.client, ctx.bucket, key) if e.get("Key") == key]
+            listing_error: dict[str, Any] | None = None
+        except Exception as exc:
+            entries = []
+            listing_error = error_detail(exc, ctx.secrets)
+        detail_off: dict[str, Any] = {
             "versioning_status": ctx.versioning_status or "NotEnabled (absent)",
-            "message": (
-                "versioning is not enabled; delete-marker behavior cannot be "
-                "verified on this bucket. When versioning is on, the adapter "
-                "must list versions and must not assume DELETE erases history."
+            "mode": "versioning_not_enabled_erase_check",
+            "readable_after_delete": readable,
+            "version_entries_after_delete": len(entries),
+            "version_listing_error": listing_error,
+            "note": (
+                "on this bucket DELETE erases; delete-marker behavior is "
+                "spiked on the versioned scratch bucket instead "
+                "(DOSSIER_S3_VERSIONED_BUCKET). When versioning is on, the "
+                "adapter must list versions and must not assume DELETE "
+                "erases history."
             ),
         }
+        if readable or entries or listing_error is not None:
+            raise _ProbeFailure({**detail_off, "message": "versioning-off delete did not erase"})
+        return PASS, detail_off
     key = ctx.prefix + "versioned.txt"
     ctx.client.put_object(Bucket=ctx.bucket, Key=key, Body=b"versioned")
     ctx.client.delete_object(Bucket=ctx.bucket, Key=key)
@@ -899,20 +1405,144 @@ def _probe_versioned_delete(ctx: _Context) -> tuple[str, dict[str, Any]]:
     return PASS, detail
 
 
+def _probe_versioned_scratch_bucket(ctx: _Context) -> tuple[str, dict[str, Any]]:
+    """Delete-marker + conditional-vs-marker semantics on a scratch bucket.
+
+    Uses ``DOSSIER_S3_VERSIONED_BUCKET`` - a throwaway bucket the operator
+    created with versioning Enabled - so the main bucket can stay
+    unversioned. Unset leaves this UNVERIFIED; set-but-not-Enabled is FAIL
+    (the probe's prerequisite is part of its contract). Every version and
+    marker created here is deleted by VersionId in the ``finally`` cleanup
+    and emptiness is re-listed before PASS. The graded property includes
+    ``If-None-Match: *`` against a key whose current version is a delete
+    marker: a delete marker means "no live object", so conditional create
+    should succeed (AWS semantics); a 412 there is recorded FAIL.
+    """
+    bucket = ctx.versioned_bucket
+    if not bucket:
+        return UNVERIFIED, {
+            "message": (
+                "DOSSIER_S3_VERSIONED_BUCKET is not set; delete-marker and "
+                "conditional-vs-marker semantics cannot be verified. Point "
+                "it at a throwaway bucket with versioning Enabled."
+            ),
+        }
+    status = ctx.client.get_bucket_versioning(Bucket=bucket).get("Status")
+    detail: dict[str, Any] = {
+        "scratch_bucket": bucket,
+        "versioning_status": status or "NotEnabled (absent)",
+    }
+    if status != "Enabled":
+        raise _ProbeFailure({
+            **detail,
+            "message": "scratch bucket must have versioning Enabled for this probe",
+        })
+    prefix = ctx.prefix + "versioned-scratch/"
+    key = prefix + "object.txt"
+    failure: dict[str, Any] | None = None
+    try:
+        put1 = ctx.client.put_object(Bucket=bucket, Key=key, Body=b"version-1")
+        put2 = ctx.client.put_object(Bucket=bucket, Key=key, Body=b"version-2")
+        detail["put_returns_version_id"] = all(
+            bool(r.get("VersionId")) for r in (put1, put2)
+        )
+        ctx.client.delete_object(Bucket=bucket, Key=key)
+        try:
+            ctx.client.head_object(Bucket=bucket, Key=key)
+            readable = True
+        except Exception as exc:
+            readable = not _is_not_found(error_detail(exc, ctx.secrets))
+        entries = _list_versions(ctx.client, bucket, key)
+        markers = [
+            e for e in entries
+            if e.get("_kind") == "DeleteMarkers" and e.get("Key") == key
+        ]
+        versions = [
+            e for e in entries if e.get("_kind") == "Versions" and e.get("Key") == key
+        ]
+        detail.update({
+            "readable_after_delete": readable,
+            "object_versions_listed": len(versions),
+            "delete_markers_listed": len(markers),
+            "delete_marker_is_latest": any(e.get("IsLatest") for e in markers),
+        })
+        if readable or not markers or not detail["delete_marker_is_latest"]:
+            failure = {**detail, "message": "delete-marker behavior deviates"}
+        else:
+            try:
+                ctx.client.put_object(
+                    Bucket=bucket, Key=key, Body=b"version-3", IfNoneMatch="*"
+                )
+                recreated = _body_bytes(ctx.client.get_object(Bucket=bucket, Key=key))
+            except Exception as exc:
+                info = error_detail(exc, ctx.secrets)
+                detail["conditional_against_delete_marker"] = {"outcome": "error", **info}
+                failure = {
+                    **detail,
+                    "message": (
+                        "conditional create against a delete-marker current "
+                        "version was rejected; provider does not treat a "
+                        "marker as absent (fail closed for conditional PUT "
+                        "on versioned buckets)"
+                    ),
+                }
+            else:
+                detail["conditional_against_delete_marker"] = "success"
+                detail["conditional_put_body_matches"] = recreated == b"version-3"
+                if recreated != b"version-3":
+                    failure = {**detail, "message": "conditional create body mismatch"}
+    except _ProbeFailure:
+        raise
+    except Exception as exc:
+        failure = {**detail, "stage": "probe_body", **error_detail(exc, ctx.secrets)}
+    finally:
+        cleanup: dict[str, Any] = {}
+        try:
+            leftover = _list_versions(ctx.client, bucket, prefix)
+            for entry in leftover:
+                try:
+                    ctx.client.delete_object(
+                        Bucket=bucket, Key=entry["Key"], VersionId=entry["VersionId"]
+                    )
+                except Exception as exc:
+                    cleanup.setdefault("errors", []).append(
+                        f"delete version {entry.get('Key')}: {error_detail(exc, ctx.secrets)}"
+                    )
+            remaining = _list_versions(ctx.client, bucket, prefix)
+            cleanup["versions_remaining"] = len(remaining)
+        except Exception as exc:
+            cleanup["errors"] = [f"cleanup listing: {error_detail(exc, ctx.secrets)}"]
+            cleanup["versions_remaining"] = None
+        detail["cleanup"] = cleanup
+    if detail.get("cleanup", {}).get("versions_remaining") not in (0, None) or detail.get("cleanup", {}).get("errors"):
+        raise _ProbeFailure({**detail, "message": "scratch-bucket cleanup did not confirm empty"})
+    if detail.get("cleanup", {}).get("versions_remaining") is None:
+        raise _ProbeFailure({**detail, "message": "scratch-bucket cleanup listing failed"})
+    if failure is not None:
+        raise _ProbeFailure(failure)
+    return PASS, detail
+
+
 _PROBES: tuple[tuple[str, Any], ...] = (
     ("bucket_access", _probe_bucket_access),
     ("versioning_status", _probe_versioning),
     ("basic_put_get_head_delete", _probe_basic),
+    ("default_checksum_acceptance", _probe_default_checksum),
+    ("default_checksum_multipart", _probe_default_checksum_multipart),
     ("conditional_create_if_none_match", _probe_conditional),
+    ("conditional_write_concurrent_delete", _probe_conditional_concurrent_delete),
     ("multipart_lifecycle", _probe_multipart),
+    ("conditional_multipart_complete", _probe_conditional_multipart),
     ("listing_immediate_visibility", _probe_listing_immediate),
     ("listing_pagination", _probe_listing_pagination),
+    ("listing_pagination_after_deletes", _probe_listing_pagination_after_deletes),
     ("concurrent_put_delete_listing", _probe_concurrent),
     ("last_modified_granularity", _probe_last_modified),
     ("range_get_and_head", _probe_range),
     ("copy_object", _probe_copy),
     ("delete_missing_key", _probe_delete_missing),
     ("versioned_delete_marker", _probe_versioned_delete),
+    ("versioned_scratch_bucket", _probe_versioned_scratch_bucket),
 )
 
 
@@ -927,11 +1557,13 @@ def run_spike(
     client: Any, *, bucket: str, prefix: str | None = None,
     pagination_keys: int = _DEFAULT_PAGINATION_KEYS,
     secrets: tuple[str, ...] = (), config_summary: dict[str, Any] | None = None,
+    config: SpikeConfig | None = None,
 ) -> dict[str, Any]:
     """Run every probe against ``client``; always appends a cleanup result."""
     run_prefix = prefix or f"spike-{uuid.uuid4().hex}/"
     ctx = _Context(client=client, bucket=bucket, prefix=run_prefix, secrets=secrets,
-                   pagination_keys=pagination_keys)
+                   pagination_keys=pagination_keys, config=config,
+                   versioned_bucket=config.versioned_bucket if config else None)
     probes: list[dict[str, Any]] = []
     bucket_reachable = False
     try:
@@ -971,6 +1603,8 @@ def format_report(report: dict[str, Any], *, fmt: str = "table") -> str:
         f"endpoint: {config.get('endpoint')}",
         f"bucket: {report.get('bucket')}",
         f"region: {config.get('region')}",
+        f"addressing: {config.get('addressing_style')}",
+        f"versioned_bucket: {config.get('versioned_bucket')}",
         f"prefix: {report.get('prefix')}",
         f"credentials: source={config.get('credential_source')} "
         f"access_present={config.get('access_key_present')} "
@@ -1036,6 +1670,7 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
     report = run_spike(
         client, bucket=config.bucket, pagination_keys=args.pagination_keys,
         secrets=config.secret_values, config_summary=config.public_dict(),
+        config=config,
     )
     print(format_report(report, fmt=args.format))
     return 1 if report["summary"].get(FAIL, 0) else 0

@@ -332,6 +332,75 @@ the default path) because this record is per-endpoint: flip the flag in
 `conditional_create_if_none_match` row here, and re-run the spike for
 any other provider before relying on it.
 
+**Phase 0 spike refresh (2026-12-10, S3-only plan Task 1): extended probes
+against the same local RustFS instance.** The harness gained probes for
+default-checksum acceptance (single-PUT and multipart), conditional writes
+racing a concurrent DELETE (the AWS 409 case), conditional
+`CompleteMultipartUpload`, pagination after deletes, a versioning-off
+erase check on the main bucket, and - via the new optional
+`DOSSIER_S3_VERSIONED_BUCKET` env var pointing at a throwaway bucket with
+versioning Enabled (`dossier-test-v` here; `dossier-test` itself stayed
+unversioned) - delete-marker semantics including conditional create
+against a delete-marker current version. Full spike runs (20 probes incl.
+cleanup) under all three addressing styles each came back **20 PASS /
+0 FAIL / 0 UNVERIFIED** (exit 0), and the gated suite against RustFS
+passed (**25 passed, 1 skipped** - the skip is the no-boto3 dependency
+test). Verified on RustFS specifically:
+
+- **Addressing styles:** `path`, `virtual` and `auto` all pass the full
+  spike. Virtual-hosted addressing worked at `http://127.0.0.1:9000` on
+  this host (Windows resolves `<bucket>.127.0.0.1` as loopback); that says
+  nothing about a LAN-IP endpoint without wildcard DNS resolving
+  `<bucket>.<host>`, so the adapter's hardcoded path-style
+  (`app/storage/s3.py`) remains the portable default and any virtual/auto
+  deployment still needs its own spike row.
+- **Default checksums (botocore/boto3 1.44.22):** with the checksum knobs
+  omitted (current defaults, `when_supported`), RustFS accepted the
+  writes: single PUTs and per-part multipart PUTs carried `CRC32`
+  (PUT/part responses returned `ChecksumCRC32`; HEAD echoed no checksum
+  fields and Complete returned none), bytes verified. `CRC64NVME` was
+  **never sent**: it requires the `botocore[crt]` extra, which is not
+  installed here, so the explicit-algorithm probe failed client-side
+  (`MissingDependencyException`) before any request. RustFS acceptance of
+  CRC64NVME is therefore **UNVERIFIED**; the adapter's
+  `when_required` pinning is unaffected either way, and SHA-256 stays the
+  only content authority.
+- **409 concurrent-delete:** 24 barrier races across the three runs (plus
+  4 in the gated suite) were all coherent - every conditional PUT that
+  raced a DELETE returned 412 `PreconditionFailed` with the key absent
+  afterwards; **409 was not reproduced** on this single-node endpoint.
+  409 handling stays fail-closed: conditional-write callers must still
+  treat a 409 as "retry the whole write", per AWS semantics, until an
+  endpoint records otherwise.
+- **Conditional multipart Complete:** PASS as an observation (missing-key
+  complete with `If-None-Match: *` succeeded; existing-key complete
+  returned 412 with the original preserved), so RustFS implements
+  conditional `CompleteMultipartUpload`. Recorded for Task 2 only; the
+  conditional-PUT flip there is an operator decision and is not gated on
+  this observation.
+- **Versioning off (main bucket):** DELETE erases - HEAD 404 after
+  delete and zero version/delete-marker entries for the key.
+- **Versioning on (scratch bucket):** PUTs return `VersionId`; after two
+  PUTs and a bare DELETE both object versions remain listed, the delete
+  marker is latest, and HEAD is 404. Conditional create
+  (`If-None-Match: *`) against that delete-marker current version
+  **succeeded** and the new body verified - RustFS treats a delete
+  marker as "no live object" for conditional PUT. Cleanup deleted every
+  version by `VersionId` and re-listed empty.
+- **Pagination after deletes:** 1005 keys created, every third deleted
+  (335), then the 670 survivors paginated exhaustively (`MaxKeys=250`,
+  3 pages) with no duplicates, gaps or extras. Deleting 25 keys
+  mid-pagination (observational stage): all 25 still appeared in the
+  listing, no survivor was missed and nothing duplicated - listings are
+  not snapshots, so GC still re-HEADs candidates as recorded above.
+
+Residual fail-closed items after this refresh: **409 reproduction
+UNVERIFIED**, **CRC64NVME acceptance UNVERIFIED** (needs `botocore[crt]`
+to even send), and the operator's configured endpoint remains
+**UNVERIFIED** - every result above is the local RustFS instance only
+and does not transfer to another provider. No production code changed in
+this task (`conditional_put` stays as shipped until Task 2).
+
 ### Object store (Phase 1): `app/storage/` + resources
 
 `app/storage/` is the adapter every later phase consumes:
