@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import uuid
@@ -231,11 +232,18 @@ def create_client(config: SpikeConfig) -> Any:
     )
 
 
+# URL userinfo (``scheme://user:password@host``): provider errors may echo
+# the endpoint URL with credentials embedded even when the password is not
+# one of the configured secret values, so scrub the userinfo wholesale.
+_USERINFO_PATTERN = re.compile(r"://[^\s/?#]*@")
+
+
 def _scrub(text: str, secrets: tuple[str, ...]) -> str:
     cleaned = text
     for secret in secrets:
         if secret:
             cleaned = cleaned.replace(secret, "<redacted>")
+    cleaned = _USERINFO_PATTERN.sub("://<redacted>@", cleaned)
     return cleaned[:300]
 
 

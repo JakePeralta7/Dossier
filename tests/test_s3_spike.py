@@ -31,6 +31,7 @@ from tools.spike_s3 import (
     classify_range_beyond_eof,
     cleanup_prefix,
     create_client,
+    error_detail,
     list_all_keys,
     load_config,
     main,
@@ -432,6 +433,21 @@ def test_fake_unreachable_bucket_marks_rest_unverified_and_scrubs_secrets() -> N
     assert _probe(report, "basic_put_get_head_delete")["status"] == UNVERIFIED
     assert _SECRET_SENTINEL not in json.dumps(report, default=str)
     assert _SECRET_SENTINEL not in json.dumps(report, default=str).replace("<redacted>", "")
+
+
+def test_error_detail_scrubs_url_userinfo_password() -> None:
+    # The sentinel is NOT a configured secret: the provider echoed an
+    # endpoint URL with embedded credentials, and the scrubber must still
+    # remove the userinfo password while keeping the host readable.
+    sentinel = "URL-PASSWORD-SENTINEL"
+    message = f"connect failed for https://svc:{sentinel}@s3.example.test:9000/bucket"
+    exc = FakeClientError("AccessDenied", 403, message)
+
+    detail = error_detail(exc, ())
+
+    assert sentinel not in detail["message"]
+    assert "s3.example.test" in detail["message"]
+    assert "<redacted>" in detail["message"]
 
 
 def test_list_all_keys_exhausts_pages_with_small_max_keys() -> None:
