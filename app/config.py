@@ -381,7 +381,7 @@ class _BlankAsAbsentEnvSource(EnvSettingsSource):
     and code defaults apply only when the persisted file lacks the field.
     """
 
-    def get_field_value(  # type: ignore[override]
+    def get_field_value(
         self, field: FieldInfo, field_name: str
     ) -> tuple[Any, str, bool]:
         value, key, is_complex = super().get_field_value(field, field_name)
