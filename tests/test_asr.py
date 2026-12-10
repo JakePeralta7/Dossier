@@ -10,7 +10,6 @@ installed (the Hebrew case also needs a fixture path).
 from __future__ import annotations
 
 import importlib.util
-import json
 import os
 import subprocess
 import sys
@@ -38,7 +37,6 @@ from app.annotate.srt import (
 from app.asr.base import (
     AsrArtifacts,
     AsrBackendError,
-    Transcript,
     TranscriptSegment,
     create_transcriber,
 )
@@ -187,6 +185,14 @@ def test_build_cues_bounds_the_last_cue_by_the_duration() -> None:
     )
 
     assert cues[-1].end_s <= 5.0
+    # Even a timestamp past the end is clamped; the minimum cue length wins.
+    late = build_cues(
+        [TranscriptSegment(10.0, 11.0, "late")],
+        max_chars=42,
+        cps=1,
+        duration_s=1.0,
+    )
+    assert late[0].end_s == pytest.approx(10.001)
 
 
 def test_build_cues_rejects_invalid_limits() -> None:
@@ -207,6 +213,14 @@ def test_redact_paths_removes_host_paths_but_keeps_urls_and_fractions() -> None:
     assert redact_paths(text) == (
         "cannot open <path> or <path>; see https://example.com/a/b and 1/2 km/h"
     )
+
+
+def test_build_cues_treats_the_hebrew_sof_pasuq_as_a_sentence_end() -> None:
+    cues = build_cues(
+        [TranscriptSegment(0.0, 6.0, "ראשון׃ שני שלישי")], max_chars=12, cps=100
+    )
+
+    assert cues[0].text == "ראשון׃"
 
 
 def test_clean_text_strips_control_markup_and_invisible_characters() -> None:
@@ -535,6 +549,31 @@ def test_faster_whisper_maps_segments_and_detected_language(
     ]
 
 
+@pytest.mark.parametrize(
+    ("device", "compute_type"),
+    [
+        ("cpu", "int8"),
+        # "auto" may land on a CPU-only worker: never pick float16 blindly.
+        ("auto", "int8"),
+        ("cuda", "float16"),
+        ("cuda:1", "float16"),
+    ],
+)
+def test_faster_whisper_compute_type_follows_the_device(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    device: str,
+    compute_type: str,
+) -> None:
+    install_faster_whisper(monkeypatch)
+
+    transcriber = FasterWhisperTranscriber(
+        _artifacts(tmp_path, whisper=_snapshot(tmp_path / "snap")), device=device
+    )
+
+    assert transcriber.compute_type == compute_type
+
+
 def test_faster_whisper_keeps_an_explicit_language(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -759,16 +798,24 @@ def test_extract_wav_writes_mono_16k_pcm(tmp_path: Path) -> None:
     assert samples.size == pytest.approx(16_000, rel=0.05)
 
 
-def test_extract_wav_selects_an_audio_stream(tmp_path: Path) -> None:
+def _dominant_hz(rate: int, samples: np.ndarray) -> float:
+    spectrum = np.abs(np.fft.rfft(samples))
+    frequencies = np.fft.rfftfreq(samples.size, 1 / rate)
+    return float(frequencies[int(np.argmax(spectrum))])
+
+
+def test_extract_wav_selects_the_requested_audio_stream(tmp_path: Path) -> None:
     require_ffmpeg()
     from tests.media_fixtures import make_multitrack_video
 
+    # Speaker tracks are 300 Hz and 340 Hz: absolute stream 2 is the second one.
     source = make_multitrack_video(tmp_path / "multi.mp4", speakers=("A", "B"))
 
-    target = extract_wav(source, tmp_path / "out.wav", stream_index=2)
+    first = read_pcm16_wav(extract_wav(source, tmp_path / "first.wav", stream_index=1))
+    second = read_pcm16_wav(extract_wav(source, tmp_path / "second.wav", stream_index=2))
 
-    rate, samples = read_pcm16_wav(target)
-    assert rate == 16_000 and samples.size > 0
+    assert _dominant_hz(*first) == pytest.approx(300, abs=5)
+    assert _dominant_hz(*second) == pytest.approx(340, abs=5)
 
 
 def test_extract_wav_failure_leaves_no_file(tmp_path: Path) -> None:
@@ -781,6 +828,27 @@ def test_extract_wav_failure_leaves_no_file(tmp_path: Path) -> None:
 
     with pytest.raises(MediaError):
         extract_wav(bad, target)
+    assert not target.exists()
+
+
+def test_extract_wav_cleans_up_after_a_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.media import audio as audio_module
+    from app.media.probe import MediaError
+
+    source = tmp_path / "in.mp4"
+    source.write_bytes(b"media")
+    target = tmp_path / "out.wav"
+
+    def timing_out(argv: list[str], *, timeout_s: float, action: str) -> Any:
+        target.write_bytes(b"partial")
+        raise MediaError(f"ffmpeg timed out {action}")
+
+    monkeypatch.setattr(audio_module, "_run_ffmpeg", timing_out)
+
+    with pytest.raises(MediaError, match="timed out"):
+        extract_wav(source, target)
     assert not target.exists()
 
 
@@ -886,13 +954,4 @@ def test_real_model_transcribes_a_hebrew_fixture(tmp_path: Path) -> None:
     assert cues and parse_srt(format_srt(cues))
 
 
-def test_the_transcript_payload_is_json_serializable() -> None:
-    result = Transcript(
-        language="he",
-        duration_s=1.0,
-        segments=(TranscriptSegment(0.0, 1.0, "שלום"),),
-    )
 
-    assert json.loads(json.dumps({"segments": [s.text for s in result.segments]})) == {
-        "segments": ["שלום"]
-    }

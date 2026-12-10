@@ -46,7 +46,11 @@ class FasterWhisperTranscriber:
         self.model = self.model_path.name
         self.device = device or "cpu"
         # int8 is the portable CPU quantisation; float16 needs a CUDA device.
-        self.compute_type = "int8" if self.device == "cpu" else "float16"
+        # Only an explicit CUDA device qualifies: "auto" on a CPU-only worker
+        # would otherwise select float16 and fail at load.
+        self.compute_type = (
+            "float16" if self.device.startswith("cuda") else "int8"
+        )
 
         missing = [
             name for name in SNAPSHOT_FILES if not (self.model_path / name).is_file()

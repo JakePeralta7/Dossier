@@ -39,9 +39,10 @@ _INVISIBLE = re.compile(
 _MARKUP = re.compile(r"<[^<>]*>|\{[^{}]*\}")
 # Angle and brace characters left without a matching tag.
 _STRAY = re.compile(r"[<>{}]")
-# Sentence enders (Western, Hebrew sof pasuq, Arabic, CJK) and clause enders.
-# The Hebrew maqaf (``U+05BE``) joins words and is deliberately not a break.
-_SENTENCE_END = ".!?…։۔。"
+# Sentence enders (Western, Hebrew sof pasuq U+05C3, Armenian U+0589, Arabic,
+# CJK) and clause enders. The Hebrew maqaf (U+05BE) joins words and is
+# deliberately not a break.
+_SENTENCE_END = ".!?…։۔。\u05c3"
 _CLAUSE_END = ",;:،؛"
 _CLOSERS = "\"'”’»״׳)〕』"
 _TIMING = re.compile(
@@ -192,8 +193,10 @@ def _retime(cues: Sequence[Cue], *, cps: float, duration_s: float | None) -> lis
         end = max(cue.end_s, start + len(cue.text) / cps)
         if index + 1 < len(cues):
             end = min(end, cues[index + 1].start_s + MAX_LAG_S)
-        elif duration_s is not None and duration_s > start:
-            end = min(end, duration_s)
+        elif duration_s is not None and duration_s > 0:
+            # Clamp whenever the audio length is known, but never below the
+            # minimum cue length (a segment timestamp may overshoot it).
+            end = max(start + _MIN_CUE_S, min(end, duration_s))
         start = _on_grid(start, up=False)
         end = max(_on_grid(end, up=True), start + _MIN_CUE_S)
         retimed.append(Cue(start_s=start, end_s=end, text=cue.text))

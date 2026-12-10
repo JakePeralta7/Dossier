@@ -174,10 +174,20 @@ def speaker_for(segment: TranscriptSegment, turns: Sequence[_TurnRef]) -> str | 
             covers = overlap > 0.0
         if not covers:
             continue
-        candidate = (overlap, -turn.start_s, turn.cluster)
-        if best is None or candidate > best:
+        candidate = (overlap, turn.start_s, turn.cluster)
+        if best is None or _ranks_before(candidate, best):
             best = candidate
     return best[2] if best is not None else None
+
+
+def _ranks_before(candidate: tuple[float, float, str], best: tuple[float, float, str]) -> bool:
+    """More overlap wins, then the earlier turn, then the first cluster name."""
+
+    if candidate[0] != best[0]:
+        return candidate[0] > best[0]
+    if candidate[1] != best[1]:
+        return candidate[1] < best[1]
+    return candidate[2] < best[2]
 
 
 class TranscribeService(BaseService):
@@ -232,7 +242,9 @@ class TranscribeService(BaseService):
         stream_index = audio.stream_index
         if stream_index is None and audio.id == program.id and probe.audio is not None:
             stream_index = probe.audio.index
-        duration_hint = probe.duration_s
+        # The probe described the program file; a microphone's own length comes
+        # from the backend's transcript instead.
+        duration_hint = probe.duration_s if audio.id == program.id else 0.0
         source_path = source_file(self._datasets_dir, audio)
 
         language = resolve_language(show_language, settings.asr_language)
@@ -347,7 +359,10 @@ class TranscribeService(BaseService):
                 for turn in turn_rows
             ]
             show_language = str(show.language or "")
-        existing = await _digests(root)
+            # The snapshot must be taken while the lock is held: a run that
+            # publishes right after we release it would otherwise become our
+            # baseline and be silently overwritten instead of a conflict.
+            existing = await _digests(root)
         return root, source_refs, turns, show_language, existing
 
     async def _publish(

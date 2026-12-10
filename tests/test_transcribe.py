@@ -357,6 +357,35 @@ async def test_the_episode_lock_is_taken_for_read_and_publish(
     assert locked == [episode.id, episode.id]
 
 
+async def test_the_output_snapshot_is_taken_inside_the_locked_transaction(
+    uow: UnitOfWork, datasets_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A publish after the read lock is released must not become the baseline."""
+
+    seeded = await seed_episode(uow, datasets_dir)
+    episode: Episode = seeded["episode"]  # type: ignore[assignment]
+    install_probe(monkeypatch)
+    install_extract(monkeypatch)
+    original = transcribe_module._digests
+    in_transaction: list[bool] = []
+
+    async def tracking(root: Path):  # noqa: ANN202 - test helper
+        in_transaction.append(uow.session.in_transaction())
+        return await original(root)
+
+    monkeypatch.setattr(transcribe_module, "_digests", tracking)
+
+    await TranscribeService(
+        uow,
+        datasets_dir=datasets_dir,
+        transcriber_factory=factory_for(FakeTranscriber()),
+    ).transcribe(episode.id)
+
+    # Both the baseline snapshot and the publish re-check hold the lock, so
+    # each runs with an open session transaction.
+    assert in_transaction == [True, True]
+
+
 # ------------------------------------------------------------------ failures
 
 
@@ -632,3 +661,13 @@ def test_speaker_for_labels_by_turn_overlap(
     segment: TranscriptSegment, turns: Sequence[_TurnRef], expected: str | None
 ) -> None:
     assert speaker_for(segment, turns) == expected
+
+
+def test_speaker_for_breaks_a_tie_by_earliest_turn_then_first_cluster() -> None:
+    segment = TranscriptSegment(0.0, 2.0, "x")
+
+    # Equal overlap: the earlier turn wins whatever order the turns arrive in.
+    assert speaker_for(segment, [turn("S1", 1.0, 2.0), turn("S0", 0.0, 1.0)]) == "S0"
+    # Equal start too: the lexicographically first cluster wins.
+    assert speaker_for(segment, [turn("S1", 0.0, 1.0), turn("S0", 0.0, 1.0)]) == "S0"
+    assert speaker_for(segment, [turn("S0", 0.0, 1.0), turn("S1", 0.0, 1.0)]) == "S0"

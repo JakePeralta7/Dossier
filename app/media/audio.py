@@ -25,6 +25,25 @@ _DEFAULT_TIMEOUT_S = 600.0
 _ADAPTIVE_PEAK_HEADROOM_DB = 3.0
 
 
+def _run_ffmpeg(
+    argv: list[str], *, timeout_s: float, action: str
+) -> subprocess.CompletedProcess[bytes]:
+    """Run ffmpeg and map every launch failure to :class:`MediaError`.
+
+    ``action`` names what was being done (``decoding clip.mp4``) for the
+    timeout message. ffmpeg always receives an argv list, never a shell string.
+    """
+
+    try:
+        return subprocess.run(argv, capture_output=True, check=False, timeout=timeout_s)
+    except FileNotFoundError as exc:
+        raise MediaError("ffmpeg was not found on PATH") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise MediaError(f"ffmpeg timed out {action}") from exc
+    except OSError as exc:
+        raise MediaError(f"could not run ffmpeg: {exc}") from exc
+
+
 def decode_audio(
     path: Path | str,
     *,
@@ -71,19 +90,9 @@ def decode_audio(
             "pipe:1",
         ]
     )
-    try:
-        completed = subprocess.run(
-            argv,
-            capture_output=True,
-            check=False,
-            timeout=timeout_s,
-        )
-    except FileNotFoundError as exc:
-        raise MediaError("ffmpeg was not found on PATH") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise MediaError(f"ffmpeg timed out decoding {media_path.name}") from exc
-    except OSError as exc:
-        raise MediaError(f"could not run ffmpeg: {exc}") from exc
+    completed = _run_ffmpeg(
+        argv, timeout_s=timeout_s, action=f"decoding {media_path.name}"
+    )
 
     if completed.returncode != 0:
         detail = (completed.stderr or b"").decode("utf-8", "replace").strip().splitlines()
@@ -163,19 +172,9 @@ def extract_audio_stream(
         "flac",
         str(temporary),
     ]
-    try:
-        completed = subprocess.run(
-            argv,
-            capture_output=True,
-            check=False,
-            timeout=timeout_s,
-        )
-    except FileNotFoundError as exc:
-        raise MediaError("ffmpeg was not found on PATH") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise MediaError(f"ffmpeg timed out extracting {media_path.name}") from exc
-    except OSError as exc:
-        raise MediaError(f"could not run ffmpeg: {exc}") from exc
+    completed = _run_ffmpeg(
+        argv, timeout_s=timeout_s, action=f"extracting {media_path.name}"
+    )
 
     if completed.returncode != 0:
         temporary.unlink(missing_ok=True)
@@ -232,19 +231,9 @@ def extract_audio_streams(
             str(temp),
         ]
 
-    try:
-        completed = subprocess.run(
-            argv,
-            capture_output=True,
-            check=False,
-            timeout=timeout_s,
-        )
-    except FileNotFoundError as exc:
-        raise MediaError("ffmpeg was not found on PATH") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise MediaError(f"ffmpeg timed out extracting {media_path.name}") from exc
-    except OSError as exc:
-        raise MediaError(f"could not run ffmpeg: {exc}") from exc
+    completed = _run_ffmpeg(
+        argv, timeout_s=timeout_s, action=f"extracting {media_path.name}"
+    )
 
     if completed.returncode != 0:
         for temp in temporary.values():
@@ -305,18 +294,13 @@ def extract_wav(
         str(target),
     ]
     try:
-        completed = subprocess.run(
-            argv,
-            capture_output=True,
-            check=False,
-            timeout=timeout_s,
+        completed = _run_ffmpeg(
+            argv, timeout_s=timeout_s, action=f"extracting {media_path.name}"
         )
-    except FileNotFoundError as exc:
-        raise MediaError("ffmpeg was not found on PATH") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise MediaError(f"ffmpeg timed out extracting {media_path.name}") from exc
-    except OSError as exc:
-        raise MediaError(f"could not run ffmpeg: {exc}") from exc
+    except MediaError:
+        # A timeout or launch failure can leave a partial WAV behind.
+        target.unlink(missing_ok=True)
+        raise
 
     if completed.returncode != 0:
         target.unlink(missing_ok=True)
