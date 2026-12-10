@@ -15,12 +15,15 @@ path.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
+import anyio
+
 from app.edit.runner import FilmCraftResult
-from app.media.probe import ProbeResult, VideoInfo
+from app.media.probe import MediaError, ProbeResult, VideoInfo
 
 SIDECAR_VERSION = 1
 # ffprobe rates are rounded to three decimals.
@@ -324,6 +327,58 @@ def sidecar_bytes(document: Mapping[str, Any]) -> bytes:
     ).encode("utf-8")
 
 
+# The async probe the gate needs; ``probe_async`` accepts a wider input type,
+# so it satisfies this narrower alias.
+ProbeCallable = Callable[[Path], Awaitable[ProbeResult]]
+
+
+async def proxy_pair_matches(
+    probe: ProbeCallable,
+    *,
+    source_probe: ProbeResult,
+    target: Path,
+    sidecar: Path,
+    source_id: object,
+    max_width: int,
+) -> bool:
+    """Whether an existing proxy pair still passes the sidecar gate.
+
+    This is the one definition of a reusable proxy, shared by the proxy task
+    (which may encode a replacement) and the editor session (which only asks
+    whether playback is ready). Both files must exist, the sidecar must be
+    readable JSON for this source and width cap, the proxy must probe as media
+    and :func:`sidecar_matches` must accept the stored facts against the fresh
+    probes. Any missing, corrupt or drifted piece is simply "not reusable".
+    """
+
+    exists = await anyio.to_thread.run_sync(partial(_pair_exists, target, sidecar))
+    if not exists:
+        return False
+    try:
+        document = await anyio.to_thread.run_sync(partial(_read_json, sidecar))
+    except (OSError, ValueError):
+        return False
+    try:
+        proxy_probe = await probe(target)
+    except MediaError:
+        return False
+    return sidecar_matches(
+        document,
+        source_id=source_id,
+        source=source_probe,
+        proxy=proxy_probe,
+        max_width=max_width,
+    )
+
+
+def _pair_exists(target: Path, sidecar: Path) -> bool:
+    return target.is_file() and sidecar.is_file()
+
+
+def _read_json(path: Path) -> object:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def _facts_match(stored: object, current: Mapping[str, Any]) -> bool:
     """Compare a stored fact block with a fresh probe, tolerating float noise."""
 
@@ -366,6 +421,7 @@ def _float(value: object) -> float:
 
 __all__ = [
     "FPS_TOLERANCE",
+    "ProbeCallable",
     "ProcessRunner",
     "ProxyError",
     "SIDECAR_VERSION",
@@ -374,6 +430,7 @@ __all__ = [
     "encode_proxy",
     "ffmpeg_args",
     "proxy_dimensions",
+    "proxy_pair_matches",
     "sidecar_bytes",
     "sidecar_document",
     "sidecar_matches",

@@ -31,6 +31,12 @@ class ConflictError(DomainError):
     status_code = 409
 
 
+class UnauthorizedError(DomainError):
+    """A missing, invalid or expired capability token."""
+
+    status_code = 401
+
+
 class InvalidOperationError(DomainError):
     status_code = 422
 

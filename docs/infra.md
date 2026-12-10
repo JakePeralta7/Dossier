@@ -133,8 +133,12 @@ Key runtime settings:
   (default 3 h, inside the 4 h task timeout) and the size cap of a published deliverable
   (default 32 GiB)
 - `DOSSIER_PROXY_MAX_WIDTH`, `DOSSIER_PROXY_CRF`, `DOSSIER_PROXY_AUDIO_BITRATE_K`,
-  `DOSSIER_PROXY_TIMEOUT_S` — browser proxy bounds: at most 1280 px wide, x264 CRF 23,
+  `DOSSIER_PROXY_TIMEOUT_S` - browser proxy bounds: at most 1280 px wide, x264 CRF 23,
   128 kbit/s AAC and 30 min per ffmpeg pass
+- `DOSSIER_EDITOR_TOKEN_SECRET`, `DOSSIER_EDITOR_TOKEN_TTL_S` - the editor session
+  capability: an optional HMAC secret (unset = a random process-local secret, so
+  sessions end at restart) and the token lifetime (default 12 h). The token is a
+  capability, not authentication, and is never logged.
 
 Model paths default under `DOSSIER_MODELS_DIR`, but `x-app-env` passes them
 explicitly. An explicit path wins over `app/config.py`'s `models_dir` rebase, so
@@ -337,6 +341,15 @@ atomically:
 All three are `max_tries=1` with timeouts of 10 min (render), 4 h (export) and 60 min (proxy);
 `job.params` keeps `revision`/`name`/`source_ids` so a retry re-runs the exact revision. A
 failure or cancellation kills the CLI/ffmpeg tree and leaves no partial output.
+
+The browser editor opens `POST /api/episodes/{id}/edit/session` and receives a short-lived
+capability token plus virtual names for the project, the media proxies and the active show
+resources. Sessions are process-local (no table): a restart or a newer session invalidates the
+old token. If a source proxy is missing or stale, the route enqueues `filmcraft_proxy` and
+answers 409 with the job id and `Retry-After` instead of a broken session. Media and resource
+bytes are served with `Range`/HEAD support under the same session allowlist and
+`Cache-Control: no-store`; the token travels in `X-Dossier-Edit-Token` (or the `token` query
+parameter, which access logs would record) and is never logged.
 
 ## GPU (Windows / Docker Desktop)
 

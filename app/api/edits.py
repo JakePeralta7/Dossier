@@ -6,6 +6,11 @@ check and path decision belongs to :class:`EditProjectService`. A revision is
 served only from bytes the service verified against its recorded sha256, and an
 export only after the service resolved the caller's name under the
 episode/revision directory.
+
+The editor session routes add one more layer: a short-lived HMAC capability
+minted by :class:`EditSessionService` names the project, the media proxies and
+the active resources of one episode with virtual names. The router never builds
+a path and never logs the token.
 """
 
 from __future__ import annotations
@@ -16,16 +21,30 @@ from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from starlette.requests import ClientDisconnect
 
-from app.api.deps import EditProjectServiceDep
-from app.api.responses import drop_implausible_range, file_response
+from app.api.deps import (
+    EditProjectServiceDep,
+    EditSessionServiceDep,
+    JobQueueDep,
+    JobServiceDep,
+)
+from app.api.responses import (
+    drop_implausible_range,
+    drop_range,
+    file_response,
+)
 from app.api.schemas.common import Page
-from app.api.schemas.edits import EditRevisionOut
+from app.api.schemas.edits import (
+    EditProxiesPreparingOut,
+    EditRevisionOut,
+    EditSessionOut,
+)
 from app.api.schemas.errors import errors
 from app.config import settings
-from app.core.exceptions import PayloadTooLargeError
+from app.core.exceptions import PayloadTooLargeError, UnauthorizedError
+from app.edit.token import MAX_TOKEN_CHARS
 from app.services.edit_projects import PROJECT_SCHEMA_VERSION
 
 router = APIRouter(tags=["edits"])
@@ -33,6 +52,12 @@ router = APIRouter(tags=["edits"])
 # The project is opaque bytes to the transport; the editor knows the format.
 _PROJECT_MEDIA_TYPE = "application/octet-stream"
 _NO_STORE = "no-store"
+# The capability header is preferred over the query: a query string lands in
+# access logs, and the token must never be logged.
+_EDIT_TOKEN_HEADER = "x-dossier-edit-token"
+# A proxy encode can take minutes; a client that retried immediately would only
+# queue duplicate work. The job row is the source of truth for progress.
+_PROXY_RETRY_AFTER_S = 5
 # Exactly one strong entity tag for a positive revision. ASCII digits only and
 # bounded: a huge value must fail as 422, never reach int() and raise.
 _MAX_DIGITS = 18
@@ -51,18 +76,29 @@ _BASE_REVISION = re.compile(r"[1-9][0-9]{0,17}")
             ),
             "content": {_PROJECT_MEDIA_TYPE: {}},
         },
-        **errors(404, 422),
+        **errors(401, 404, 422),
     },
 )
 async def get_edit_project(
-    episode_id: UUID, service: EditProjectServiceDep
+    episode_id: UUID,
+    request: Request,
+    service: EditProjectServiceDep,
+    sessions: EditSessionServiceDep,
+    token: Annotated[str | None, Query(max_length=MAX_TOKEN_CHARS)] = None,
 ) -> Response:
     """The head revision bytes with their validator headers.
 
     ``ETag: "rev-<n>"`` is the value a save must send back as ``If-Match``.
     ``Cache-Control: no-store`` because a project changes on every save.
+
+    A supplied editor token (header or query) must name this episode's active
+    session; without a token the route behaves as before, because the token is
+    a capability for the media names, not authentication for the project.
     """
 
+    supplied = _edit_token(request, token)
+    if supplied is not None:
+        sessions.authorize(episode_id, supplied)
     row, content = await service.read_head(episode_id)
     return _project_response(row.revision, content)
 
@@ -199,6 +235,180 @@ async def download_edit_export(
     response = file_response(path, _PROJECT_MEDIA_TYPE, cache_control=_NO_STORE)
     response.headers["Content-Disposition"] = _attachment(name)
     return response
+
+
+# ------------------------------------------------------------------ session
+
+
+@router.post(
+    "/api/episodes/{episode_id}/edit/session",
+    response_model=EditSessionOut,
+    responses={
+        409: {
+            "model": EditProxiesPreparingOut,
+            "description": (
+                "The browser proxies are being prepared; retry after the job"
+            ),
+            "headers": {
+                "Retry-After": {
+                    "description": "Seconds to wait before retrying",
+                    "schema": {"type": "integer"},
+                }
+            },
+        },
+        **errors(404, 422),
+    },
+)
+async def create_edit_session(
+    episode_id: UUID,
+    sessions: EditSessionServiceDep,
+    jobs: JobServiceDep,
+    queue: JobQueueDep,
+) -> EditSessionOut | JSONResponse:
+    """Open (or replace) the editor session for one episode.
+
+    The project head must exist. When any source proxy is missing or stale the
+    route enqueues ``filmcraft_proxy`` and answers 409 with the job id and a
+    ``Retry-After``: never a half session whose media would not play. A newer
+    session invalidates the previous token.
+    """
+
+    prepared = await sessions.prepare(episode_id)
+    if prepared.session is None:
+        job = await jobs.create(
+            "filmcraft_proxy", episode_id=episode_id, rerun_succeeded=True
+        )
+        job = await jobs.enqueue(job, queue)
+        body = EditProxiesPreparingOut(
+            detail=(
+                f"the browser proxies for {len(prepared.missing_source_ids)} "
+                "source(s) are being prepared; retry when the proxy job finishes"
+            ),
+            job_id=job.id,
+            retry_after_s=_PROXY_RETRY_AFTER_S,
+        )
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content=body.model_dump(mode="json"),
+            headers={"Retry-After": str(_PROXY_RETRY_AFTER_S)},
+        )
+    return EditSessionOut.from_session(prepared.session)
+
+
+@router.get(
+    "/api/episodes/{episode_id}/edit/media/{name}",
+    response_class=FileResponse,
+    responses={
+        200: {
+            "description": "The proxy (or master) bytes, or the requested range",
+            "content": {"video/mp4": {}},
+        },
+        **errors(401, 404, 416, 422),
+    },
+)
+async def get_edit_media(
+    episode_id: UUID,
+    name: str,
+    request: Request,
+    sessions: EditSessionServiceDep,
+    token: Annotated[str | None, Query(max_length=MAX_TOKEN_CHARS)] = None,
+) -> Response:
+    """Serve one session-allowlisted media name with byte-range support.
+
+    The proxy is preferred; the master is served in place when the proxy is
+    gone. A name outside the session, an unknown or expired token and another
+    episode's token are all the same 401/404, so file existence never leaks.
+    """
+
+    served = await sessions.media(
+        episode_id, name, token=_edit_token(request, token)
+    )
+    drop_implausible_range(request)
+    return file_response(served.path, served.media_type, cache_control=_NO_STORE)
+
+
+@router.head(
+    "/api/episodes/{episode_id}/edit/media/{name}",
+    response_class=FileResponse,
+    responses=errors(401, 404, 422),
+)
+async def head_edit_media(
+    episode_id: UUID,
+    name: str,
+    request: Request,
+    sessions: EditSessionServiceDep,
+    token: Annotated[str | None, Query(max_length=MAX_TOKEN_CHARS)] = None,
+) -> Response:
+    """The GET headers for one media name, without a body or range handling."""
+
+    served = await sessions.media(
+        episode_id, name, token=_edit_token(request, token)
+    )
+    drop_range(request)
+    file = file_response(served.path, served.media_type, cache_control=_NO_STORE)
+    return Response(status_code=200, headers=dict(file.headers))
+
+
+@router.get(
+    "/api/episodes/{episode_id}/edit/resources/{name}",
+    response_class=FileResponse,
+    responses={
+        200: {
+            "description": "The resource bytes, or the requested range",
+            "content": {"application/octet-stream": {}},
+        },
+        **errors(401, 404, 416, 422),
+    },
+)
+async def get_edit_resource(
+    episode_id: UUID,
+    name: str,
+    request: Request,
+    sessions: EditSessionServiceDep,
+    token: Annotated[str | None, Query(max_length=MAX_TOKEN_CHARS)] = None,
+) -> Response:
+    """Serve one active show resource under its session virtual name."""
+
+    served = await sessions.resource(
+        episode_id, name, token=_edit_token(request, token)
+    )
+    drop_implausible_range(request)
+    return file_response(served.path, served.media_type, cache_control=_NO_STORE)
+
+
+@router.head(
+    "/api/episodes/{episode_id}/edit/resources/{name}",
+    response_class=FileResponse,
+    responses=errors(401, 404, 422),
+)
+async def head_edit_resource(
+    episode_id: UUID,
+    name: str,
+    request: Request,
+    sessions: EditSessionServiceDep,
+    token: Annotated[str | None, Query(max_length=MAX_TOKEN_CHARS)] = None,
+) -> Response:
+    """The GET headers for one resource name, without a body or range handling."""
+
+    served = await sessions.resource(
+        episode_id, name, token=_edit_token(request, token)
+    )
+    drop_range(request)
+    file = file_response(served.path, served.media_type, cache_control=_NO_STORE)
+    return Response(status_code=200, headers=dict(file.headers))
+
+
+def _edit_token(request: Request, query: str | None) -> str | None:
+    """The capability from the allowlisted header or the query string.
+
+    The header wins because a query string is written to access logs. Two
+    different values are never guessed between: that request is rejected.
+    """
+
+    header = request.headers.get(_EDIT_TOKEN_HEADER)
+    if header is not None and query is not None and header != query:
+        raise UnauthorizedError("the edit token is missing, invalid or expired")
+    return header if header is not None else query
 
 
 def _project_response(revision: int, content: bytes) -> Response:

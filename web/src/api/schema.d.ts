@@ -258,6 +258,10 @@ export interface paths {
          *
          *     ``ETag: "rev-<n>"`` is the value a save must send back as ``If-Match``.
          *     ``Cache-Control: no-store`` because a project changes on every save.
+         *
+         *     A supplied editor token (header or query) must name this episode's active
+         *     session; without a token the route behaves as before, because the token is
+         *     a capability for the media names, not authentication for the project.
          */
         get: operations["get_edit_project_api_episodes__episode_id__edit_project_get"];
         /**
@@ -345,6 +349,83 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/edit/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Edit Session
+         * @description Open (or replace) the editor session for one episode.
+         *
+         *     The project head must exist. When any source proxy is missing or stale the
+         *     route enqueues ``filmcraft_proxy`` and answers 409 with the job id and a
+         *     ``Retry-After``: never a half session whose media would not play. A newer
+         *     session invalidates the previous token.
+         */
+        post: operations["create_edit_session_api_episodes__episode_id__edit_session_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/edit/media/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Edit Media
+         * @description Serve one session-allowlisted media name with byte-range support.
+         *
+         *     The proxy is preferred; the master is served in place when the proxy is
+         *     gone. A name outside the session, an unknown or expired token and another
+         *     episode's token are all the same 401/404, so file existence never leaks.
+         */
+        get: operations["get_edit_media_api_episodes__episode_id__edit_media__name__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /**
+         * Head Edit Media
+         * @description The GET headers for one media name, without a body or range handling.
+         */
+        head: operations["head_edit_media_api_episodes__episode_id__edit_media__name__head"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/edit/resources/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Edit Resource
+         * @description Serve one active show resource under its session virtual name.
+         */
+        get: operations["get_edit_resource_api_episodes__episode_id__edit_resources__name__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /**
+         * Head Edit Resource
+         * @description The GET headers for one resource name, without a body or range handling.
+         */
+        head: operations["head_edit_resource_api_episodes__episode_id__edit_resources__name__head"];
         patch?: never;
         trace?: never;
     };
@@ -896,6 +977,69 @@ export interface components {
             /** Face Suggestions */
             face_suggestions: components["schemas"]["FaceSuggestionOut"][];
         };
+        /**
+         * EditMediaOut
+         * @description One virtual media name; the URL never carries the token.
+         */
+        EditMediaOut: {
+            /** Name */
+            name: string;
+            /** Url */
+            url: string;
+            /** Kind */
+            kind: string;
+        };
+        /**
+         * EditProjectLinkOut
+         * @description Where the canonical project lives and the validator it currently has.
+         */
+        EditProjectLinkOut: {
+            /** Url */
+            url: string;
+            /** Etag */
+            etag: string;
+        };
+        /**
+         * EditProxiesPreparingOut
+         * @description The 409 body while the browser proxies are being encoded.
+         *
+         *     Deliberately structured rather than the generic error envelope: the client
+         *     needs the job id and how long to wait before retrying the session request.
+         */
+        EditProxiesPreparingOut: {
+            /**
+             * Code
+             * @default ProxiesPreparing
+             * @constant
+             */
+            code: "ProxiesPreparing";
+            /** Detail */
+            detail: string;
+            /**
+             * Job Id
+             * Format: uuid
+             */
+            job_id: string;
+            /** Retry After S */
+            retry_after_s: number;
+        };
+        /**
+         * EditResourceOut
+         * @description One active show resource under a virtual name.
+         */
+        EditResourceOut: {
+            /** Name */
+            name: string;
+            /** Url */
+            url: string;
+            /** Kind */
+            kind: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+        };
         /** EditRevisionOut */
         EditRevisionOut: {
             /**
@@ -923,6 +1067,30 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+        };
+        /**
+         * EditSessionOut
+         * @description A capability session for the browser editor.
+         *
+         *     ``token`` is the capability itself (send it as ``X-Dossier-Edit-Token`` or
+         *     the ``token`` query parameter); it is not authentication and must not be
+         *     logged. Every URL is episode-relative and names only virtual media.
+         */
+        EditSessionOut: {
+            /** Token */
+            token: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Base Revision */
+            base_revision: number;
+            project: components["schemas"]["EditProjectLinkOut"];
+            /** Media */
+            media: components["schemas"]["EditMediaOut"][];
+            /** Resources */
+            resources: components["schemas"]["EditResourceOut"][];
         };
         /** EnrollRequest */
         EnrollRequest: {
@@ -2547,7 +2715,9 @@ export interface operations {
     };
     get_edit_project_api_episodes__episode_id__edit_project_get: {
         parameters: {
-            query?: never;
+            query?: {
+                token?: string | null;
+            };
             header?: never;
             path: {
                 episode_id: string;
@@ -2563,6 +2733,15 @@ export interface operations {
                 };
                 content: {
                     "application/octet-stream": unknown;
+                };
+            };
+            /** @description Missing or invalid capability token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
                 };
             };
             /** @description Resource not found */
@@ -2773,6 +2952,279 @@ export interface operations {
             };
             /** @description Requested byte range not satisfiable */
             416: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    create_edit_session_api_episodes__episode_id__edit_session_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EditSessionOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description The browser proxies are being prepared; retry after the job */
+            409: {
+                headers: {
+                    /** @description Seconds to wait before retrying */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EditProxiesPreparingOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    get_edit_media_api_episodes__episode_id__edit_media__name__get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                episode_id: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The proxy (or master) bytes, or the requested range */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "video/mp4": unknown;
+                };
+            };
+            /** @description Missing or invalid capability token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Requested byte range not satisfiable */
+            416: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    head_edit_media_api_episodes__episode_id__edit_media__name__head: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                episode_id: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing or invalid capability token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    get_edit_resource_api_episodes__episode_id__edit_resources__name__get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                episode_id: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The resource bytes, or the requested range */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": unknown;
+                };
+            };
+            /** @description Missing or invalid capability token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Requested byte range not satisfiable */
+            416: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    head_edit_resource_api_episodes__episode_id__edit_resources__name__head: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                episode_id: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing or invalid capability token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -44,6 +44,7 @@ from app.edit.export import (
     validate_export,
 )
 from app.edit.inputs import utc_now
+from app.edit.proxy import proxy_pair_matches
 from app.edit.qc import QcError, StillRunner
 from app.edit.render import RenderedStill, default_times, render_frames, requested_times
 from app.edit.runner import FilmCraftRunner
@@ -499,26 +500,12 @@ class EditExportService(BaseService):
     ) -> bool:
         """Whether an existing proxy and sidecar still pass the gate."""
 
-        exists = await anyio.to_thread.run_sync(
-            partial(_pair_exists, target, sidecar)
-        )
-        if not exists:
-            return False
-        try:
-            document = await anyio.to_thread.run_sync(
-                partial(_read_json, sidecar)
-            )
-        except (OSError, ValueError):
-            return False
-        try:
-            proxy_probe = await self._probe(target)
-        except MediaError:
-            return False
-        return proxy_edit.sidecar_matches(
-            document,
+        return await proxy_pair_matches(
+            self._probe,
+            source_probe=source_probe,
+            target=target,
+            sidecar=sidecar,
             source_id=source_id,
-            source=source_probe,
-            proxy=proxy_probe,
             max_width=settings.proxy_max_width,
         )
 
@@ -656,14 +643,6 @@ def _publish_export(
     except BaseException:
         sidecar_temporary.unlink(missing_ok=True)
         raise
-
-
-def _pair_exists(target: Path, sidecar: Path) -> bool:
-    return target.is_file() and sidecar.is_file()
-
-
-def _read_json(path: Path) -> object:
-    return json.loads(path.read_text(encoding="utf-8"))
 
 
 async def _cleanup(*paths: Path) -> None:

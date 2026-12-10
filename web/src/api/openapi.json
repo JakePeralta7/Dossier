@@ -951,7 +951,7 @@
           "edits"
         ],
         "summary": "Get Edit Project",
-        "description": "The head revision bytes with their validator headers.\n\n``ETag: \"rev-<n>\"`` is the value a save must send back as ``If-Match``.\n``Cache-Control: no-store`` because a project changes on every save.",
+        "description": "The head revision bytes with their validator headers.\n\n``ETag: \"rev-<n>\"`` is the value a save must send back as ``If-Match``.\n``Cache-Control: no-store`` because a project changes on every save.\n\nA supplied editor token (header or query) must name this episode's active\nsession; without a token the route behaves as before, because the token is\na capability for the media names, not authentication for the project.",
         "operationId": "get_edit_project_api_episodes__episode_id__edit_project_get",
         "parameters": [
           {
@@ -963,6 +963,23 @@
               "format": "uuid",
               "title": "Episode Id"
             }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
           }
         ],
         "responses": {
@@ -970,6 +987,16 @@
             "description": "The current head revision bytes; ETag and X-Dossier-Revision carry its number",
             "content": {
               "application/octet-stream": {}
+            }
+          },
+          "401": {
+            "description": "Missing or invalid capability token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
             }
           },
           "404": {
@@ -1281,6 +1308,432 @@
           },
           "416": {
             "description": "Requested byte range not satisfiable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/episodes/{episode_id}/edit/session": {
+      "post": {
+        "tags": [
+          "edits"
+        ],
+        "summary": "Create Edit Session",
+        "description": "Open (or replace) the editor session for one episode.\n\nThe project head must exist. When any source proxy is missing or stale the\nroute enqueues ``filmcraft_proxy`` and answers 409 with the job id and a\n``Retry-After``: never a half session whose media would not play. A newer\nsession invalidates the previous token.",
+        "operationId": "create_edit_session_api_episodes__episode_id__edit_session_post",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EditSessionOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The browser proxies are being prepared; retry after the job",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EditProxiesPreparingOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/episodes/{episode_id}/edit/media/{name}": {
+      "get": {
+        "tags": [
+          "edits"
+        ],
+        "summary": "Get Edit Media",
+        "description": "Serve one session-allowlisted media name with byte-range support.\n\nThe proxy is preferred; the master is served in place when the proxy is\ngone. A name outside the session, an unknown or expired token and another\nepisode's token are all the same 401/404, so file existence never leaks.",
+        "operationId": "get_edit_media_api_episodes__episode_id__edit_media__name__get",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The proxy (or master) bytes, or the requested range",
+            "content": {
+              "video/mp4": {}
+            }
+          },
+          "401": {
+            "description": "Missing or invalid capability token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "416": {
+            "description": "Requested byte range not satisfiable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "tags": [
+          "edits"
+        ],
+        "summary": "Head Edit Media",
+        "description": "The GET headers for one media name, without a body or range handling.",
+        "operationId": "head_edit_media_api_episodes__episode_id__edit_media__name__head",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Missing or invalid capability token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/episodes/{episode_id}/edit/resources/{name}": {
+      "get": {
+        "tags": [
+          "edits"
+        ],
+        "summary": "Get Edit Resource",
+        "description": "Serve one active show resource under its session virtual name.",
+        "operationId": "get_edit_resource_api_episodes__episode_id__edit_resources__name__get",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The resource bytes, or the requested range",
+            "content": {
+              "application/octet-stream": {}
+            }
+          },
+          "401": {
+            "description": "Missing or invalid capability token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "416": {
+            "description": "Requested byte range not satisfiable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "tags": [
+          "edits"
+        ],
+        "summary": "Head Edit Resource",
+        "description": "The GET headers for one resource name, without a body or range handling.",
+        "operationId": "head_edit_resource_api_episodes__episode_id__edit_resources__name__head",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Missing or invalid capability token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -3748,6 +4201,110 @@
         ],
         "title": "ClusterSuggestionOut"
       },
+      "EditMediaOut": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "url",
+          "kind"
+        ],
+        "title": "EditMediaOut",
+        "description": "One virtual media name; the URL never carries the token."
+      },
+      "EditProjectLinkOut": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "etag": {
+            "type": "string",
+            "title": "Etag"
+          }
+        },
+        "type": "object",
+        "required": [
+          "url",
+          "etag"
+        ],
+        "title": "EditProjectLinkOut",
+        "description": "Where the canonical project lives and the validator it currently has."
+      },
+      "EditProxiesPreparingOut": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "const": "ProxiesPreparing",
+            "title": "Code",
+            "default": "ProxiesPreparing"
+          },
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "job_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Job Id"
+          },
+          "retry_after_s": {
+            "type": "integer",
+            "title": "Retry After S"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail",
+          "job_id",
+          "retry_after_s"
+        ],
+        "title": "EditProxiesPreparingOut",
+        "description": "The 409 body while the browser proxies are being encoded.\n\nDeliberately structured rather than the generic error envelope: the client\nneeds the job id and how long to wait before retrying the session request."
+      },
+      "EditResourceOut": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "url",
+          "kind",
+          "id"
+        ],
+        "title": "EditResourceOut",
+        "description": "One active show resource under a virtual name."
+      },
       "EditRevisionOut": {
         "properties": {
           "id": {
@@ -3808,6 +4365,51 @@
           "created_at"
         ],
         "title": "EditRevisionOut"
+      },
+      "EditSessionOut": {
+        "properties": {
+          "token": {
+            "type": "string",
+            "title": "Token"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          },
+          "base_revision": {
+            "type": "integer",
+            "title": "Base Revision"
+          },
+          "project": {
+            "$ref": "#/components/schemas/EditProjectLinkOut"
+          },
+          "media": {
+            "items": {
+              "$ref": "#/components/schemas/EditMediaOut"
+            },
+            "type": "array",
+            "title": "Media"
+          },
+          "resources": {
+            "items": {
+              "$ref": "#/components/schemas/EditResourceOut"
+            },
+            "type": "array",
+            "title": "Resources"
+          }
+        },
+        "type": "object",
+        "required": [
+          "token",
+          "expires_at",
+          "base_revision",
+          "project",
+          "media",
+          "resources"
+        ],
+        "title": "EditSessionOut",
+        "description": "A capability session for the browser editor.\n\n``token`` is the capability itself (send it as ``X-Dossier-Edit-Token`` or\nthe ``token`` query parameter); it is not authentication and must not be\nlogged. Every URL is episode-relative and names only virtual media."
       },
       "EnrollRequest": {
         "properties": {

@@ -17,6 +17,7 @@ from app.db.session import SessionFactory
 from app.queue.client import JobQueue
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.edit_projects import EditProjectService
+from app.services.edit_sessions import EditSessionService
 from app.services.episodes import EpisodeService
 from app.services.identity import IdentityService
 from app.services.jobs import JobService
@@ -63,6 +64,10 @@ def get_episode_service(uow: UoWDep) -> EpisodeService:
 
 def get_edit_project_service(uow: UoWDep) -> EditProjectService:
     return EditProjectService(uow)
+
+
+def get_edit_session_service(uow: UoWDep) -> EditSessionService:
+    return EditSessionService(uow)
 
 
 def get_person_service(uow: UoWDep) -> PersonService:
@@ -132,4 +137,7 @@ PensieveExportServiceDep = Annotated[
 ResourceServiceDep = Annotated[ResourceService, Depends(get_resource_service)]
 EditProjectServiceDep = Annotated[
     EditProjectService, Depends(get_edit_project_service)
+]
+EditSessionServiceDep = Annotated[
+    EditSessionService, Depends(get_edit_session_service)
 ]

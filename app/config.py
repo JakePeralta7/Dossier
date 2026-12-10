@@ -110,6 +110,11 @@ class Settings(BaseSettings):
     proxy_crf: int = Field(default=23, ge=0, le=51)
     proxy_audio_bitrate_k: int = Field(default=128, ge=1)
     proxy_timeout_s: float = Field(default=1800.0, gt=0)
+    # Browser editor capability sessions. The secret is optional: unset means a
+    # random process-local secret (sessions die on restart, fine for localhost
+    # v1). The token is a capability, not authentication, and is never logged.
+    editor_token_secret: str | None = None
+    editor_token_ttl_s: int = Field(default=43_200, ge=1)
 
     @property
     def queue_name_set(self) -> frozenset[str]:

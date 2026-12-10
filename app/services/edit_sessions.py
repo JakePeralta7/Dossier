@@ -1,0 +1,425 @@
+"""Editor capability sessions: one active session per episode per process.
+
+The browser editor never learns a host path. A session names the canonical
+project, one virtual media name per source and one per active show resource;
+the token from :mod:`app.edit.token` is the capability for exactly that
+episode. Sessions live in process memory (v1 has no table): a restart, an
+expired token or a newer session invalidates them.
+
+The service is transport-free. It resolves rows and files, applies the same
+sidecar gate the proxy task uses before declaring media ready, and returns
+plain handles; the router serves them through the shared ranged file response.
+"""
+
+from __future__ import annotations
+
+import mimetypes
+import re
+import secrets
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import UUID
+
+from app.config import settings
+from app.core.exceptions import (
+    InvalidMediaError,
+    InvalidOperationError,
+    NotFoundError,
+    UnauthorizedError,
+)
+from app.edit.proxy import proxy_pair_matches
+from app.edit.token import mint, verify
+from app.media.probe import MediaError, ProbeResult, probe_async
+from app.models.episode import Episode
+from app.repositories.episode import SourceRepository
+from app.repositories.unit_of_work import UnitOfWork
+from app.services.base import BaseService
+from app.services.edit_projects import EditProjectService
+from app.services.paths import proxy_file, require_workspace, source_file
+from app.services.resources import ResourceService
+
+Probe = Callable[[Path | str], Awaitable[ProbeResult]]
+
+# Virtual names are one URL path segment of plain ASCII. The stem excludes dots
+# (so ``..`` can never appear) and the suffix is a validated extension.
+_UNSAFE = re.compile(r"[^A-Za-z0-9_-]+")
+_SUFFIX = re.compile(r"\.[a-z0-9]{1,8}")
+_MAX_STEM = 48
+
+
+@dataclass(frozen=True, slots=True)
+class SessionMedia:
+    """One source's virtual name and the files it may be served from."""
+
+    name: str
+    kind: str
+    # The H.264/AAC browser proxy; None when it vanished since the session.
+    proxy: Path | None
+    master: Path
+    master_type: str
+
+
+@dataclass(frozen=True, slots=True)
+class SessionResource:
+    """One active show resource under a virtual name."""
+
+    name: str
+    kind: str
+    resource_id: UUID
+    path: Path
+    media_type: str
+
+
+@dataclass(frozen=True, slots=True)
+class EditSession:
+    """One episode's active editor session, held in process memory only."""
+
+    episode_id: UUID
+    session_id: str
+    token: str
+    expires_at: datetime
+    base_revision: int
+    media: Mapping[str, SessionMedia]
+    resources: Mapping[str, SessionResource]
+
+    @property
+    def project_etag(self) -> str:
+        return f'"rev-{self.base_revision}"'
+
+
+@dataclass(frozen=True, slots=True)
+class ServedFile:
+    """A resolved allowlisted blob for the file routes."""
+
+    path: Path
+    media_type: str
+
+
+@dataclass(frozen=True, slots=True)
+class SessionPreparation:
+    """Either a ready session or the sources whose proxy is not usable yet."""
+
+    session: EditSession | None
+    missing_source_ids: tuple[UUID, ...] = ()
+
+
+class EditSessionStore:
+    """The active session per episode for this process (v1 has no table).
+
+    Every method is synchronous and awaits nothing, so one asyncio loop cannot
+    interleave a read with a replacement. A multi-worker deployment would have
+    one store per worker; a session is valid only where it was created, which
+    the token check enforces by comparing against the stored value.
+    """
+
+    def __init__(self) -> None:
+        self._sessions: dict[UUID, EditSession] = {}
+
+    def replace(self, session: EditSession) -> None:
+        """Make ``session`` the only active one for its episode."""
+
+        self._prune()
+        self._sessions[session.episode_id] = session
+
+    def get(self, episode_id: UUID) -> EditSession | None:
+        """The active unexpired session, dropping an expired one."""
+
+        session = self._sessions.get(episode_id)
+        if session is None:
+            return None
+        if session.expires_at <= datetime.now(UTC):
+            self._sessions.pop(episode_id, None)
+            return None
+        return session
+
+    def clear(self) -> None:
+        """Drop every session (tests and process shutdown)."""
+
+        self._sessions.clear()
+
+    def _prune(self) -> None:
+        now = datetime.now(UTC)
+        for episode_id in [
+            key for key, value in self._sessions.items() if value.expires_at <= now
+        ]:
+            self._sessions.pop(episode_id, None)
+
+
+SESSIONS = EditSessionStore()
+
+
+class EditSessionService(BaseService):
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        *,
+        datasets_dir: Path | None = None,
+        resources_dir: Path | None = None,
+        probe: Probe = probe_async,
+        store: EditSessionStore | None = None,
+    ) -> None:
+        super().__init__(uow)
+        self._datasets_dir = Path(
+            settings.datasets_dir if datasets_dir is None else datasets_dir
+        )
+        self._resources_dir = Path(
+            settings.resources_dir if resources_dir is None else resources_dir
+        )
+        self._probe = probe
+        self._store = SESSIONS if store is None else store
+
+    # ----------------------------------------------------------------- prepare
+
+    async def prepare(self, episode_id: UUID) -> SessionPreparation:
+        """Create or replace the episode's session, or name the missing proxies.
+
+        The project head must exist: there is nothing to edit otherwise, so an
+        unknown episode or an episode without a stored revision is a 404. Every
+        source must have a proxy that passes the same sidecar gate the proxy
+        task uses; when one does not, no session is created and the caller
+        enqueues ``filmcraft_proxy`` and answers 409.
+        """
+
+        projects = EditProjectService(self._uow, datasets_dir=self._datasets_dir)
+        head = await projects.head(episode_id)
+        if head is None or head.revision is None:
+            raise NotFoundError("edit project", episode_id)
+        episode = await self._uow.repository(Episode).require(episode_id)
+        show_id = episode.show_id
+        sources = await self._uow.repo(SourceRepository).list_for_episode(episode_id)
+        root = require_workspace(self._datasets_dir, episode, sources)
+
+        # Copy everything plain before releasing the read transaction: the
+        # proxy gate below probes files and must not pin a pooled connection.
+        source_refs: list[_SourceRef] = []
+        for source in sources:
+            try:
+                path: Path | None = source_file(self._datasets_dir, source)
+            except (InvalidMediaError, InvalidOperationError):
+                path = None
+            source_refs.append(
+                _SourceRef(
+                    id=source.id,
+                    kind=source.kind,
+                    key=source.key,
+                    path=path,
+                    master_type=(
+                        "application/octet-stream"
+                        if path is None
+                        else _content_type(path)
+                    ),
+                )
+            )
+        resources = await self._resource_files(show_id)
+        base_revision = head.head_revision
+        await self._uow.end_read_transaction()
+
+        missing = [
+            ref.id
+            for ref in source_refs
+            if not await self._proxy_usable(ref, root)
+        ]
+        if missing:
+            return SessionPreparation(
+                session=None, missing_source_ids=tuple(missing)
+            )
+
+        minted = mint(episode_id)
+        media: dict[str, SessionMedia] = {}
+        for index, ref in enumerate(source_refs):
+            master = ref.path
+            if master is None:  # pragma: no cover - the gate above returned 409
+                raise InvalidOperationError("the source file is not readable")
+            proxy = proxy_file(root, ref.id, ".mp4")
+            name = _media_name(minted.nonce, index, ref.key, master)
+            media[name] = SessionMedia(
+                name=name,
+                kind=ref.kind,
+                proxy=proxy if proxy.is_file() else None,
+                master=master,
+                master_type=ref.master_type,
+            )
+        named_resources: dict[str, SessionResource] = {}
+        for index, (resource_id, kind, filename, path, media_type) in enumerate(
+            resources
+        ):
+            name = _resource_name(minted.nonce, index, filename)
+            named_resources[name] = SessionResource(
+                name=name,
+                kind=kind,
+                resource_id=resource_id,
+                path=path,
+                media_type=media_type,
+            )
+        session = EditSession(
+            episode_id=episode_id,
+            session_id=minted.nonce,
+            token=minted.value,
+            expires_at=minted.expires_at,
+            base_revision=base_revision,
+            media=media,
+            resources=named_resources,
+        )
+        self._store.replace(session)
+        return SessionPreparation(session=session)
+
+    # ------------------------------------------------------------------ serve
+
+    def authorize(self, episode_id: UUID, token: str | None) -> EditSession:
+        """The active session for this token, or a uniform 401.
+
+        The token must validate on its own (MAC, episode, expiry) *and* be the
+        one the store holds for the episode: a newer session, a restart and an
+        expiry all fail closed. The failure never distinguishes those cases,
+        and never mentions a file.
+        """
+
+        if token is None:
+            raise _unauthorized()
+        # Checks the MAC (constant-time), the episode binding and the expiry
+        # even if the store still holds an entry.
+        verify(token, episode_id=episode_id)
+        session = self._store.get(episode_id)
+        if session is None:
+            raise _unauthorized()
+        # Compare as bytes: compare_digest is constant-time and never raises on
+        # a non-ASCII client value the way the str form would.
+        if not secrets.compare_digest(
+            session.token.encode("utf-8"), token.encode("utf-8")
+        ):
+            raise _unauthorized()
+        return session
+
+    async def media(
+        self, episode_id: UUID, name: str, *, token: str | None
+    ) -> ServedFile:
+        """One allowlisted media blob: the proxy when present, else the master."""
+
+        session = self.authorize(episode_id, token)
+        entry = session.media.get(name)
+        if entry is None:
+            raise NotFoundError("edit media", name)
+        if entry.proxy is not None and entry.proxy.is_file():
+            return ServedFile(path=entry.proxy, media_type="video/mp4")
+        if not entry.master.is_file():
+            raise NotFoundError("edit media", name)
+        return ServedFile(path=entry.master, media_type=entry.master_type)
+
+    async def resource(
+        self, episode_id: UUID, name: str, *, token: str | None
+    ) -> ServedFile:
+        """One allowlisted active resource blob."""
+
+        session = self.authorize(episode_id, token)
+        entry = session.resources.get(name)
+        if entry is None or not entry.path.is_file():
+            raise NotFoundError("edit resource", name)
+        return ServedFile(path=entry.path, media_type=entry.media_type)
+
+    # ----------------------------------------------------------------- helpers
+
+    async def _proxy_usable(self, ref: _SourceRef, root: Path) -> bool:
+        """The Task 15 gate for one source's proxy pair, without a DB row."""
+
+        if ref.path is None:
+            return False
+        try:
+            source_probe = await self._probe(ref.path)
+        except MediaError:
+            return False
+        return await proxy_pair_matches(
+            self._probe,
+            source_probe=source_probe,
+            target=proxy_file(root, ref.id, ".mp4"),
+            sidecar=proxy_file(root, ref.id, ".json"),
+            source_id=ref.id,
+            max_width=settings.proxy_max_width,
+        )
+
+    async def _resource_files(
+        self, show_id: UUID
+    ) -> list[tuple[UUID, str, str, Path, str]]:
+        """Every active resource with a readable blob, as plain values."""
+
+        service = ResourceService(self._uow, resources_dir=self._resources_dir)
+        listed = await service.list(
+            show_id, limit=settings.resources_max_per_show
+        )
+        files: list[tuple[UUID, str, str, Path, str]] = []
+        for row in listed.items:
+            try:
+                handle = await service.resolve_file(show_id, row.id)
+            except (InvalidOperationError, NotFoundError):
+                # A row whose blob is gone or unresolvable simply has no
+                # session URL; the file route would 404 for it anyway.
+                continue
+            files.append((row.id, row.kind, row.filename, handle.path, handle.mime))
+        return files
+
+
+@dataclass(frozen=True, slots=True)
+class _SourceRef:
+    """The plain source fields a probe needs after the read transaction."""
+
+    id: UUID
+    kind: str
+    key: str
+    path: Path | None
+    master_type: str
+
+
+def _media_name(session_id: str, index: int, key: str, master: Path) -> str:
+    """``ds-<session>-<n>-<safe>``: stable for the session, no host path."""
+
+    return (
+        f"ds-{session_id}-{index + 1}-"
+        f"{_safe_stem(key, fallback='media')}{_safe_suffix(master)}"
+    )
+
+
+def _resource_name(session_id: str, index: int, filename: str) -> str:
+    """One virtual resource name derived from the display filename only."""
+
+    path = Path(filename)
+    return (
+        f"ds-{session_id}-{index + 1}-"
+        f"{_safe_stem(path.stem, fallback='resource')}{_safe_suffix(path)}"
+    )
+
+
+def _safe_stem(text: str, *, fallback: str) -> str:
+    """A dot-free ASCII stem: no separator, ``..``, drive or control char."""
+
+    cleaned = _UNSAFE.sub("-", text).strip("-_")[:_MAX_STEM].strip("-_")
+    return cleaned or fallback
+
+
+def _safe_suffix(path: Path) -> str:
+    """The lowercase extension when it is short and plain, else nothing."""
+
+    suffix = path.suffix.lower()
+    return suffix if _SUFFIX.fullmatch(suffix) else ""
+
+
+def _content_type(path: Path) -> str:
+    """The master's media type, guessed from its extension only."""
+
+    return mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+
+
+def _unauthorized() -> UnauthorizedError:
+    return UnauthorizedError("the edit token is missing, invalid or expired")
+
+
+__all__ = [
+    "SESSIONS",
+    "EditSession",
+    "EditSessionService",
+    "EditSessionStore",
+    "ServedFile",
+    "SessionMedia",
+    "SessionPreparation",
+    "SessionResource",
+]

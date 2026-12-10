@@ -376,6 +376,7 @@ def test_error_responses_are_documented() -> None:
         ("/api/shows/{show_id}", "get"): {404, 422},
         ("/api/episodes/{episode_id}/media/{source_id}", "get"): {404, 416, 422},
         ("/api/episodes/{episode_id}/analyze", "post"): {404, 422, 503},
+        ("/api/episodes/{episode_id}/edit/session", "post"): {404, 422},
     }
     for (path, method), statuses in expected.items():
         responses = schema["paths"][path][method]["responses"]
@@ -384,6 +385,15 @@ def test_error_responses_are_documented() -> None:
             assert content["schema"]["$ref"] == "#/components/schemas/ErrorOut"
 
     assert "ErrorOut" in schema["components"]["schemas"]
+
+    # One deliberate exception: the editor session 409 is a structured
+    # "proxies are being prepared" body (job id + retry-after semantics) that
+    # the client needs to act on, not the generic envelope.
+    structured = {
+        ("/api/episodes/{episode_id}/edit/session", "post", "409"): (
+            "#/components/schemas/EditProxiesPreparingOut"
+        ),
+    }
 
     # No route documents FastAPI's default validation shape any more. /ready
     # keeps its own ReadyOut 503 contract.
@@ -395,6 +405,12 @@ def test_error_responses_are_documented() -> None:
                 if status.startswith("2") or (path == "/ready" and status == "503"):
                     continue
                 for media, content in (response.get("content") or {}).items():
-                    assert content.get("schema", {}).get("$ref") == (
-                        "#/components/schemas/ErrorOut"
-                    ), (method, path, status, media)
+                    expected_ref = structured.get(
+                        (path, method, status), "#/components/schemas/ErrorOut"
+                    )
+                    assert content.get("schema", {}).get("$ref") == expected_ref, (
+                        method,
+                        path,
+                        status,
+                        media,
+                    )
