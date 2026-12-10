@@ -22,6 +22,7 @@ import pytest
 from app.config import settings
 from app.core.exceptions import InvalidOperationError
 from app.edit.build import (
+    DEFAULT_TIMEOUT_S,
     BuiltProject,
     MediaImport,
     RoughCutBuilder,
@@ -69,6 +70,7 @@ class FakeRunner:
         project: Mapping[str, Any] | None = None,
         fail_on: tuple[int, int] | None = None,
         save: bool = True,
+        save_scripts: set[int] | None = None,
         version: str = "0.21.1",
     ) -> None:
         self.project: dict[str, Any] = dict(
@@ -79,6 +81,8 @@ class FakeRunner:
         # (script index, 1-based line number) that raises like a failing CLI line.
         self.fail_on = fail_on
         self.save = save
+        # When set, only these script indexes write their file.saveAs target.
+        self.save_scripts = save_scripts
         self.version_text = version
         self.scripts: list[list[dict[str, Any]]] = []
         self.saved: list[Path] = []
@@ -114,7 +118,11 @@ class FakeRunner:
                 result = {"sequence": 90}
             elif command["id"] == "timeline.place":
                 result = {"clips": [90 + number]}
-            elif command["id"] == "file.saveAs" and self.save:
+            elif (
+                command["id"] == "file.saveAs"
+                and self.save
+                and (self.save_scripts is None or index in self.save_scripts)
+            ):
                 path = Path(command["params"]["path"])
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(json.dumps(self.project), encoding="utf-8")
@@ -163,6 +171,11 @@ async def run_builder(
 # --------------------------------------------------------------- builder
 
 
+def test_the_cli_timeout_budget_fits_the_task_timeout() -> None:
+    # Two invocations (import, assemble) must fit in filmcraft_build's 15 min.
+    assert DEFAULT_TIMEOUT_S * 2 < 15 * 60
+
+
 async def test_builder_emits_the_exact_command_sequence(tmp_path: Path) -> None:
     runner = FakeRunner()
     staging = tmp_path / "stage.fcproj"
@@ -183,7 +196,8 @@ async def test_builder_emits_the_exact_command_sequence(tmp_path: Path) -> None:
         [str(tmp_path / "cam-2.mp4")],
         [str(tmp_path / "program.mp4")],
     ]
-    assert first[-1]["params"] == {"path": str(staging)}
+    import_path = staging.with_name(f"{staging.stem}.import{staging.suffix}")
+    assert first[-1]["params"] == {"path": str(import_path)}
 
     assert [command["id"] for command in second] == [
         "file.open",
@@ -194,7 +208,7 @@ async def test_builder_emits_the_exact_command_sequence(tmp_path: Path) -> None:
         "timeline.place",
         "file.saveAs",
     ]
-    assert second[0]["params"] == {"path": str(staging)}
+    assert second[0]["params"] == {"path": str(import_path)}
     assert second[1]["params"] == {
         "name": "Rough cut",
         "width": 640,
@@ -303,6 +317,26 @@ class EmptyItemsRunner(FakeRunner):
 async def test_an_import_without_an_item_id_is_an_error(tmp_path: Path) -> None:
     with pytest.raises(FilmCraftError, match="returned no item id"):
         await run_builder(EmptyItemsRunner(), tmp_path / "stage.fcproj")
+
+
+class BadItemRunner(FakeRunner):
+    async def run_script(
+        self,
+        commands: Iterable[Mapping[str, Any]],
+        *,
+        timeout_s: float,
+        log_path: Path | None = None,
+    ) -> list[dict[str, Any]]:
+        results = await super().run_script(
+            commands, timeout_s=timeout_s, log_path=log_path
+        )
+        results[1]["result"] = {"errors": [], "items": ["not-an-id"]}
+        return results
+
+
+async def test_a_non_integer_item_id_is_a_filmcraft_error(tmp_path: Path) -> None:
+    with pytest.raises(FilmCraftError, match="non-integer item id"):
+        await run_builder(BadItemRunner(), tmp_path / "stage.fcproj")
 
 
 async def test_a_failing_cli_line_propagates(tmp_path: Path) -> None:
@@ -611,6 +645,75 @@ async def test_a_second_build_advances_the_head(
 
     assert (first.revision, second.revision) == (1, 2)
     assert first.sha256 == second.sha256  # same inputs, same cut
+
+
+async def test_a_stale_import_save_is_never_published(
+    service: EditBuildService,
+    uow: UnitOfWork,
+    episode: Episode,
+    seeded: dict[str, Any],
+    datasets_dir: Path,
+    runner: FakeRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_probe(monkeypatch)
+    # The import pass saves; the assembly pass exits 0 without writing.
+    runner.save_scripts = {0}
+
+    with pytest.raises(InvalidOperationError, match="did not save"):
+        await service.build(episode.id)
+
+    projects = EditProjectService(uow, datasets_dir=datasets_dir)
+    assert await projects.head(episode.id) is None
+    assert list((edit_dir(datasets_dir / WORKSPACE) / ".staging").glob("*.fcproj")) == []
+
+
+async def test_a_mic_key_that_collides_with_an_angle_is_namespaced(
+    service: EditBuildService,
+    uow: UnitOfWork,
+    episode: Episode,
+    datasets_dir: Path,
+    runner: FakeRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_probe(monkeypatch, audio=False)
+    dana = await add_person(uow, episode.show_id, "Dana")
+    await add_source(
+        uow, episode, datasets_dir, key="cam-1", path="angles/cam-1.mp4"
+    )
+    await add_source(
+        uow,
+        episode,
+        datasets_dir,
+        kind="mic",
+        key="cam-1",
+        path="audio/mic-1.wav",
+    )
+    await add_seat(uow, dana.id, "cam-1")
+    await add_turn(uow, episode, "S0", 0.0, 1.0)
+    await add_match(uow, episode, "S0", dana.id)
+    await uow.commit()
+
+    await service.build(episode.id)
+
+    second = runner.scripts[1]
+    video = next(
+        command["params"]
+        for command in second
+        if command["id"] == "timeline.place" and command["params"]["track"] == "V1"
+    )
+    audio = next(
+        command["params"]
+        for command in second
+        if command["id"] == "timeline.place" and command["params"]["track"] == "A1"
+    )
+    # The angle keeps its key; the colliding microphone gets a namespaced item.
+    assert video["item"] == 1
+    assert audio["item"] == 2
+    manifest = json.loads(
+        manifest_file(datasets_dir / WORKSPACE, 1).read_text(encoding="utf-8")
+    )
+    assert manifest["audio_angle"] == "audio:cam-1"
 
 
 async def test_service_falls_back_to_the_first_mic_for_audio(

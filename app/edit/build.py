@@ -1,15 +1,16 @@
 """Plan -> FilmCraft command passes -> a validated v19 ``.fcproj``.
 
 The CLI allocates item ids at run time, so one static script cannot import a
-file and then place it. The build therefore runs two passes over one staging
-file: the import pass creates the project and imports every used source
-(saving the project), and the assembly pass reopens it, creates the sequence,
-places the cuts and saves the final project. Item ids are read from the
-``file.import`` results between the passes.
+file and then place it. The build therefore runs two passes: the import pass
+creates the project and imports every used source into an intermediate save,
+and the assembly pass reopens that file, creates the sequence, places the cuts
+and saves the final project. Item ids are read from the ``file.import`` results
+between the passes. Keeping the two saves apart means a stale import-only
+project can never be published when the assembly pass exits without writing.
 
-The command hash covers the deterministic passes only. The staging path is
+The command hash covers the deterministic passes only. The save/open paths are
 local plumbing that changes on every build, so the ``file.saveAs``/``file.open``
-commands that carry it are appended to the executed scripts after hashing.
+commands that carry them are appended to the executed scripts after hashing.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -31,9 +33,11 @@ from app.edit.plan import RoughCutPlan
 # facts); a saved project with another schema is never published.
 PROJECT_SCHEMA_VERSION = 19
 
-# One invocation stays well under the filmcraft_build task's 15-minute budget;
-# the runner kills the CLI's whole process tree when this expires.
-DEFAULT_TIMEOUT_S = 10 * 60.0
+# The build makes two CLI invocations inside the filmcraft_build task's
+# 15-minute budget: 2 x 7 min = 14 min, leaving a minute for the probe, the
+# plan and the revision store. The runner kills the CLI's whole process tree
+# when one invocation expires.
+DEFAULT_TIMEOUT_S = 7 * 60.0
 
 
 class ScriptRunner(Protocol):
@@ -112,35 +116,48 @@ class RoughCutBuilder:
         if not plan.cuts:
             raise FilmCraftError("the rough-cut plan has no cuts")
         version = await self._runner.version()
+        # The import pass saves to its own file: the final staging path is only
+        # ever written by the assembly pass, so an assembly run that exits 0
+        # without saving can never publish the import-only project.
+        import_path = self._import_path()
 
-        import_pass = self._import_pass(imports, project_name)
-        results = await self._run(
-            Pass(
-                name="import",
-                commands=(
-                    *import_pass.commands,
-                    self._save_command(),
-                ),
-                input_digest=import_pass.input_digest,
+        try:
+            import_pass = self._import_pass(imports, project_name)
+            results = await self._run(
+                Pass(
+                    name="import",
+                    commands=(
+                        *import_pass.commands,
+                        self._save_command(import_path),
+                    ),
+                    input_digest=import_pass.input_digest,
+                )
             )
-        )
-        item_ids = self._item_ids(imports, results[1 : len(imports) + 1])
+            item_ids = self._item_ids(imports, results[1 : len(imports) + 1])
 
-        assembly_pass = self._assembly_pass(plan, item_ids, audio_key=audio_key, sequence=sequence)
-        command_digest = command_hash((import_pass, assembly_pass))
-        await self._run(
-            Pass(
-                name="assemble",
-                commands=(
-                    Command(id="file.open", params={"path": str(self._staging)}),
-                    *assembly_pass.commands,
-                    self._save_command(),
-                ),
-                input_digest=assembly_pass.input_digest,
+            assembly_pass = self._assembly_pass(
+                plan, item_ids, audio_key=audio_key, sequence=sequence
             )
-        )
+            command_digest = command_hash((import_pass, assembly_pass))
+            await self._run(
+                Pass(
+                    name="assemble",
+                    commands=(
+                        Command(
+                            id="file.open", params={"path": str(import_path)}
+                        ),
+                        *assembly_pass.commands,
+                        self._save_command(self._staging),
+                    ),
+                    input_digest=assembly_pass.input_digest,
+                )
+            )
 
-        content = await anyio.to_thread.run_sync(self._read_staged)
+            content = await anyio.to_thread.run_sync(self._read_staged)
+        finally:
+            await anyio.to_thread.run_sync(
+                partial(import_path.unlink, missing_ok=True)
+            )
         return BuiltProject(
             content=content,
             command_hash=command_digest,
@@ -150,8 +167,15 @@ class RoughCutBuilder:
 
     # ------------------------------------------------------------------ passes
 
-    def _save_command(self) -> Command:
-        return Command(id="file.saveAs", params={"path": str(self._staging)})
+    def _import_path(self) -> Path:
+        """The import pass's intermediate save, next to the final staging file."""
+
+        return self._staging.with_name(
+            f"{self._staging.stem}.import{self._staging.suffix}"
+        )
+
+    def _save_command(self, path: Path) -> Command:
+        return Command(id="file.saveAs", params={"path": str(path)})
 
     def _import_pass(self, imports: Sequence[MediaImport], project_name: str) -> Pass:
         commands = [Command(id="file.newProject", params={"name": project_name})]
@@ -264,7 +288,14 @@ class RoughCutBuilder:
             items = payload.get("items")
             if not isinstance(items, list) or not items:
                 raise FilmCraftError(f"importing {media.path} returned no item id")
-            ids[media.key] = int(items[0])
+            raw = items[0]
+            try:
+                ids[media.key] = int(raw)
+            except (TypeError, ValueError) as exc:
+                raise FilmCraftError(
+                    f"importing {media.path} returned a non-integer item id "
+                    f"{raw!r}"
+                ) from exc
         return ids
 
     def _read_staged(self) -> bytes:
