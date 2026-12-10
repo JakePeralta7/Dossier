@@ -32,7 +32,7 @@ from app.services.edit_sessions import (
     EditSessionService,
     EditSessionStore,
 )
-from app.storage import datasets_store_or_none
+from app.storage import datasets_store
 from app.storage.base import ObjectStore
 
 
@@ -62,7 +62,7 @@ class EditTranslationService(BaseService):
         self._store = SESSIONS if store is None else store
         # Threaded to both children (Phase 3): an injected datasets store
         # reaches the project reads/stores instead of settings resolution.
-        resolved = datasets_store_or_none(settings, injected=object_store)
+        resolved = datasets_store(settings, injected=object_store)
         self._sessions = EditSessionService(
             uow,
             datasets_dir=self._datasets_dir,

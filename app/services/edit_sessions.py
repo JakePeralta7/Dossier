@@ -31,18 +31,16 @@ import anyio
 
 from app.config import settings
 from app.core.exceptions import (
-    InvalidMediaError,
     InvalidOperationError,
     NotFoundError,
-    StorageError,
     StorageNotFoundError,
     TranslationError,
     UnauthorizedError,
 )
-from app.edit.proxy import proxy_pair_matches, proxy_pair_matches_store
+from app.edit.proxy import proxy_pair_matches_store
 from app.edit.token import mint, verify
 from app.edit.translation import MediaBinding, bind_media
-from app.media.probe import AudioInfo, MediaError, ProbeResult, VideoInfo, probe_async
+from app.media.probe import AudioInfo, ProbeResult, VideoInfo, probe_async
 from app.models.episode import Episode
 from app.repositories.episode import SourceRepository
 from app.repositories.unit_of_work import UnitOfWork
@@ -50,17 +48,22 @@ from app.services.base import BaseService
 from app.services.edit_projects import EditProjectService
 from app.services.paths import (
     is_generation_id,
-    proxy_file,
     proxy_marker_key,
     proxy_media_key,
-    require_workspace,
     resolve_workspace_prefix,
     scratch_workspace_path,
-    source_file,
 )
 from app.services.resources import ResourceService
 from app.services.workcache import managed_source_key
-from app.storage import datasets_store_or_none, exports_store_or_none
+from app.storage import (
+    datasets_store as make_datasets_store,
+)
+from app.storage import (
+    exports_store as make_exports_store,
+)
+from app.storage import (
+    resources_store as make_resources_store,
+)
 from app.storage.base import ObjectStore
 
 Probe = Callable[[Path | str], Awaitable[ProbeResult]]
@@ -237,9 +240,9 @@ class EditSessionService(BaseService):
         # Per-root object stores threaded to children (the Phase 3 fix for
         # the Task 3 Minor): injected fakes reach EditProjectService and
         # ResourceService instead of settings-default resolution.
-        self._datasets_store = datasets_store_or_none(settings, injected=datasets_store)
-        self._exports_store = exports_store_or_none(settings, injected=exports_store)
-        self._resources_store = resources_store
+        self._datasets_store = make_datasets_store(settings, injected=datasets_store)
+        self._exports_store = make_exports_store(settings, injected=exports_store)
+        self._resources_store = make_resources_store(settings, injected=resources_store)
 
     # ----------------------------------------------------------------- prepare
 
@@ -270,64 +273,34 @@ class EditSessionService(BaseService):
         episode = await self._uow.repository(Episode).require(episode_id)
         show_id = episode.show_id
         sources = await self._uow.repo(SourceRepository).list_for_episode(episode_id)
-        # The local workspace root is only needed to name local proxy files:
-        # object-store datasets resolve it as scratch, exports-store proxies
-        # need no local root at all (masters stay on the media-root FS).
-        root: Path | None
-        if self._datasets_store is not None:
-            prefix = await resolve_workspace_prefix(
-                self._datasets_store, episode, sources
-            )
-            root = scratch_workspace_path(self._datasets_dir, prefix)
-        elif self._exports_store is not None:
-            root = None
-        else:
-            root = require_workspace(self._datasets_dir, episode, sources)
+        # The scratch workspace root mirrors the bucket prefix locally; it is
+        # never the storage of record.
+        prefix = await resolve_workspace_prefix(
+            self._datasets_store, episode, sources
+        )
+        root = scratch_workspace_path(self._datasets_dir, prefix)
 
         # Copy everything plain before releasing the read transaction: the
         # proxy gate below probes files and must not pin a pooled connection.
         source_refs: list[_SourceRef] = []
         for source in sources:
-            try:
-                path: Path | None = source_file(self._datasets_dir, source)
-            except (InvalidMediaError, InvalidOperationError):
-                path = None
-            # Tier 2: a master with a bucket object is bucket-backed
-            # (the API streams it; it never materializes; converted
-            # reference masters included). Its canonical spelling is the
-            # working-set cache path a bucket-era build embeds, with the
-            # local datasets path as the other-era alias.
-            bucket_key: str | None = None
+            # Bucket-backed: the master streams from the bucket (the API
+            # never materializes); canonical spellings are the working-set
+            # cache path plus the scratch datasets alias.
+            bucket_key = managed_source_key(source.path)
             canonical: list[str] = []
-            cache_path = self._cache_canonical(source.path)
-            if self._datasets_store is not None:
-                key = managed_source_key(source.path)
-                if key is not None:
-                    try:
-                        bucket_head = await self._datasets_store.head(key)
-                    except StorageError:
-                        bucket_head = None
-                    if bucket_head is not None:
-                        bucket_key = key
             if bucket_key is not None:
-                path = None
-                canonical.append(cache_path)
+                canonical.append(self._cache_canonical(source.path))
                 canonical.append(
                     str(self._datasets_dir.joinpath(*PurePosixPath(source.path).parts))
                 )
-            elif path is not None:
-                canonical.append(str(path))
-                if self._datasets_store is not None:
-                    canonical.append(cache_path)
             source_refs.append(
                 _SourceRef(
                     id=source.id,
                     kind=source.kind,
                     key=source.key,
-                    path=path,
-                    master_type=_content_type(
-                        path if path is not None else Path(source.path)
-                    ),
+                    path=None,
+                    master_type=_content_type(Path(source.path)),
                     stored_path=source.path,
                     bucket_key=bucket_key,
                     canonical_paths=tuple(dict.fromkeys(canonical)),
@@ -354,9 +327,6 @@ class EditSessionService(BaseService):
                 # pragma: no cover - the gate above returned 409
                 raise InvalidOperationError("the source file is not readable")
             proxy: Path | None = None
-            if root is not None and self._exports_store is None:
-                candidate = proxy_file(root, ref.id, ".mp4")
-                proxy = candidate if candidate.is_file() else None
             name = _media_name(
                 minted.nonce,
                 index + 1,
@@ -490,12 +460,9 @@ class EditSessionService(BaseService):
         entry = session.media.get(name)
         if entry is None:
             raise NotFoundError("edit media", name)
-        if self._exports_store is not None:
-            served = await self._proxy_from_store(episode_id, entry)
-            if served is not None:
-                return served
-        elif entry.proxy is not None and entry.proxy.is_file():
-            return ServedFile(path=entry.proxy, media_type="video/mp4")
+        served = await self._proxy_from_store(episode_id, entry)
+        if served is not None:
+            return served
         if entry.master_key is not None and entry.master_store is not None:
             # Tier 2 master fallback: stream the bucket master (no cache in
             # the API), resolved fresh at authorize time like the proxies.
@@ -513,9 +480,7 @@ class EditSessionService(BaseService):
                 size_bytes=head.size_bytes,
                 last_modified=head.last_modified,
             )
-        if entry.master is None or not entry.master.is_file():
-            raise NotFoundError("edit media", name)
-        return ServedFile(path=entry.master, media_type=entry.master_type)
+        raise NotFoundError("edit media", name)
 
     async def _export_proxy_marker(
         self, episode_id: UUID, source_id: UUID
@@ -523,7 +488,6 @@ class EditSessionService(BaseService):
         """The bucket proxy sidecar document, or None when absent/malformed."""
 
         store = self._exports_store
-        assert store is not None  # narrowed by callers
         try:
             streamed = await store.get_stream(
                 proxy_marker_key(episode_id, source_id)
@@ -549,7 +513,6 @@ class EditSessionService(BaseService):
         """The bucket proxy generation behind the marker, or None (master)."""
 
         store = self._exports_store
-        assert store is not None  # narrowed by media()
         marker = await self._export_proxy_marker(episode_id, entry.source_id)
         if marker is None:
             return None
@@ -597,9 +560,7 @@ class EditSessionService(BaseService):
                 size_bytes=head.size_bytes,
                 last_modified=head.last_modified,
             )
-        if not entry.path.is_file():
-            raise NotFoundError("edit resource", name)
-        return ServedFile(path=entry.path, media_type=entry.media_type)
+        raise NotFoundError("edit resource", name)
 
     # ----------------------------------------------------------------- helpers
 
@@ -622,39 +583,9 @@ class EditSessionService(BaseService):
     ) -> bool:
         """The Task 15 gate for one source's proxy pair, without a DB row."""
 
-        if ref.path is None:
-            # Tier 2: a bucket-backed master is never probed in the API (no
-            # cache mount); the gate reconstructs the source facts from the
-            # proxy sidecar and freshly probes the proxy bytes instead.
-            if ref.bucket_key is not None:
-                return await self._proxy_usable_bucket(episode_id, ref, root)
+        if ref.bucket_key is None:
             return False
-        try:
-            source_probe = await self._probe(ref.path)
-        except MediaError:
-            return False
-        store = self._exports_store
-        if store is not None:
-            return await proxy_pair_matches_store(
-                self._probe,
-                store=store,
-                marker_key=proxy_marker_key(episode_id, ref.id),
-                media_key_for_generation=lambda generation: proxy_media_key(
-                    episode_id, ref.id, generation
-                ),
-                source_probe=source_probe,
-                source_id=ref.id,
-                max_width=settings.proxy_max_width,
-            )
-        assert root is not None  # local mode resolved the workspace above
-        return await proxy_pair_matches(
-            self._probe,
-            source_probe=source_probe,
-            target=proxy_file(root, ref.id, ".mp4"),
-            sidecar=proxy_file(root, ref.id, ".json"),
-            source_id=ref.id,
-            max_width=settings.proxy_max_width,
-        )
+        return await self._proxy_usable_bucket(episode_id, ref, root)
 
     async def _proxy_usable_bucket(
         self, episode_id: UUID, ref: _SourceRef, root: Path | None
@@ -668,43 +599,20 @@ class EditSessionService(BaseService):
         so. Any missing/malformed piece is simply "not usable" (409 path).
         """
 
-        if self._exports_store is not None:
-            marker = await self._export_proxy_marker(episode_id, ref.id)
-            if marker is None:
-                return False
-            source_probe = _probe_from_facts(marker.get("source"))
-            if source_probe is None:
-                return False
-            return await proxy_pair_matches_store(
-                self._probe,
-                store=self._exports_store,
-                marker_key=proxy_marker_key(episode_id, ref.id),
-                media_key_for_generation=lambda generation: proxy_media_key(
-                    episode_id, ref.id, generation
-                ),
-                source_probe=source_probe,
-                source_id=ref.id,
-                max_width=settings.proxy_max_width,
-            )
-        if root is None:
+        marker = await self._export_proxy_marker(episode_id, ref.id)
+        if marker is None:
             return False
-        sidecar = proxy_file(root, ref.id, ".json")
-        try:
-            document = await anyio.to_thread.run_sync(
-                partial(_read_json_file, sidecar)
-            )
-        except (OSError, ValueError):
-            return False
-        if not isinstance(document, dict):
-            return False
-        source_probe = _probe_from_facts(document.get("source"))
+        source_probe = _probe_from_facts(marker.get("source"))
         if source_probe is None:
             return False
-        return await proxy_pair_matches(
+        return await proxy_pair_matches_store(
             self._probe,
+            store=self._exports_store,
+            marker_key=proxy_marker_key(episode_id, ref.id),
+            media_key_for_generation=lambda generation: proxy_media_key(
+                episode_id, ref.id, generation
+            ),
             source_probe=source_probe,
-            target=proxy_file(root, ref.id, ".mp4"),
-            sidecar=sidecar,
             source_id=ref.id,
             max_width=settings.proxy_max_width,
         )
@@ -765,14 +673,11 @@ class EditSessionService(BaseService):
                 # session URL; the file route would 404 for it anyway.
                 continue
             aliases: tuple[str, ...] = ()
-            if handle.path is not None:
-                canonical = handle.path
-                served_path: Path | None = handle.path
-            elif handle.key is not None:
+            served_path: Path | None = None
+            if handle.key is not None:
                 canonical = self._resources_dir.joinpath(
                     *PurePosixPath(handle.key).parts
                 )
-                served_path = None
                 # A Tier 2 build embeds the working-set cache spelling.
                 aliases = (
                     str(

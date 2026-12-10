@@ -38,13 +38,10 @@ from app.repositories.person import FaceprintRepository, VoiceprintRepository
 from app.repositories.track import FaceTrackRepository, SpeakerTurnRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
-from app.services.paths import resolve_workspace_prefix, workspace_root
+from app.services.paths import resolve_workspace_prefix
 from app.services.thresholds import resolve_match_thresholds
-from app.services.voiceprints import (
-    load_voiceprint_entries,
-    load_voiceprint_entries_from_store,
-)
-from app.storage import datasets_store_or_none
+from app.services.voiceprints import load_voiceprint_entries_from_store
+from app.storage import datasets_store
 from app.storage.base import ObjectStore
 
 Evidence = Literal["voice", "face"]
@@ -123,7 +120,7 @@ class IdentityService(BaseService):
         self._datasets_dir = Path(
             settings.datasets_dir if datasets_dir is None else datasets_dir
         )
-        self._store = datasets_store_or_none(settings, injected=store)
+        self._store = datasets_store(settings, injected=store)
 
     async def suggest(self, episode_id: UUID) -> IdentitySuggestions:
         """Rank show people for the episode's clusters and face tracks.
@@ -148,22 +145,14 @@ class IdentityService(BaseService):
         sources = await self._uow.repo(SourceRepository).list_for_episode(
             episode_id
         )
-        if self._store is not None:
-            # No resolvable workspace reads the same as a missing artifact: a
-            # skip reason, never an error (mirrors the local root-is-None path).
-            try:
-                prefix = await resolve_workspace_prefix(
-                    self._store, episode, sources
-                )
-            except InvalidOperationError:
-                entries = None
-            else:
-                entries = await load_voiceprint_entries_from_store(
-                    self._store, prefix
-                )
+        # No resolvable workspace reads the same as a missing artifact: a
+        # skip reason, never an error.
+        try:
+            prefix = await resolve_workspace_prefix(self._store, episode, sources)
+        except InvalidOperationError:
+            entries = None
         else:
-            root = workspace_root(self._datasets_dir, episode, sources)
-            entries = None if root is None else await load_voiceprint_entries(root)
+            entries = await load_voiceprint_entries_from_store(self._store, prefix)
         if entries is None:
             skipped.append(SKIP_NO_VOICEPRINTS)
             entries = []

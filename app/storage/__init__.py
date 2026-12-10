@@ -1,7 +1,6 @@
 """Provider-agnostic object storage behind one async protocol.
 
-Live re-read seam (Task 4 boundary): the ``s3`` branch of
-:func:`create_object_store` resolves its endpoint/bucket/region/addressing
+Live re-read seam (Task 4 boundary): every factory resolves its endpoint/bucket/region/addressing
 style and key-file paths through :func:`resolve_s3_config` on *every*
 construction, so a wizard write to ``<config_dir>/settings.json`` is picked
 up without a process restart. Precedence per field is init kwargs (on the
@@ -35,7 +34,6 @@ from app.storage.base import (
     validate_object_key,
 )
 from app.storage.cache import CacheRequest, WorkingSetCache
-from app.storage.local import LocalObjectStore
 from app.storage.s3 import S3ObjectStore
 
 if TYPE_CHECKING:
@@ -169,150 +167,102 @@ def create_s3_object_store(
     )
 
 
-def create_object_store(
-    backend: str, *, local_root: Path, config: Settings
-) -> ObjectStore:
-    """The adapter for one storage root under its per-root backend switch."""
+def _s3_store(config: Settings) -> ObjectStore:
+    """The one bucket adapter for ``config`` via the live resolver (S3-only)."""
 
-    if backend == "local":
-        return LocalObjectStore(local_root)
-    if backend == "s3":
-        resolved = resolve_s3_config(config)
-        return create_s3_object_store(
-            endpoint_url=resolved.endpoint_url,
-            bucket=resolved.bucket,
-            region=resolved.region,
-            addressing_style=resolved.addressing_style,
-            access_key_file=resolved.access_key_file,
-            secret_key_file=resolved.secret_key_file,
-        )
-    raise StorageError("unknown object storage backend")
+    resolved = resolve_s3_config(config)
+    return create_s3_object_store(
+        endpoint_url=resolved.endpoint_url,
+        bucket=resolved.bucket,
+        region=resolved.region,
+        addressing_style=resolved.addressing_style,
+        access_key_file=resolved.access_key_file,
+        secret_key_file=resolved.secret_key_file,
+    )
 
 
 def object_store_for_resources(config: Settings) -> ObjectStore:
-    """The resources root's adapter under ``storage_backend_resources``."""
+    """The resources root's S3 adapter (the shared bucket)."""
 
-    return create_object_store(
-        config.storage_backend_resources,
-        local_root=config.resources_dir,
-        config=config,
-    )
+    return _s3_store(config)
 
 
-def resources_store_or_none(
+def resources_store(
     config: Settings, *, injected: ObjectStore | None = None
-) -> ObjectStore | None:
-    """The resources twin of :func:`datasets_store_or_none` (None = local)."""
+) -> ObjectStore:
+    """The resources store a service writes through: injected wins, else S3."""
 
     if injected is not None:
         return injected
-    if config.storage_backend_resources == "s3":
-        return object_store_for_resources(config)
-    return None
+    return object_store_for_resources(config)
 
 
 def object_store_for_datasets(config: Settings) -> ObjectStore:
-    """The datasets root's adapter under ``storage_backend_datasets``."""
+    """The datasets root's S3 adapter (the shared bucket)."""
 
-    return create_object_store(
-        config.storage_backend_datasets,
-        local_root=config.datasets_dir,
-        config=config,
-    )
+    return _s3_store(config)
 
 
-def datasets_store_or_none(
+def datasets_store(
     config: Settings, *, injected: ObjectStore | None = None
-) -> ObjectStore | None:
-    """The object store a datasets service writes through, or None for local.
+) -> ObjectStore:
+    """The datasets store: an injected store wins, else the live S3 adapter.
 
-    An injected store (tests, and callers that already built one) wins;
-    otherwise ``storage_backend_datasets=s3`` builds the real adapter. ``None``
-    is the local-filesystem mode: callers keep their established path-based
-    publish semantics byte-identical.
+    Unconfigured (setup incomplete) raises a secret-free ``StorageError``
+    at use time; importing/booting in setup mode stays clean.
     """
 
     if injected is not None:
         return injected
-    if config.storage_backend_datasets == "s3":
-        return object_store_for_datasets(config)
-    return None
+    return object_store_for_datasets(config)
 
 
 def object_store_for_exports(config: Settings) -> ObjectStore:
-    """The exports root's adapter under ``storage_backend_exports``."""
+    """The exports root's S3 adapter (the shared bucket)."""
 
-    return create_object_store(
-        config.storage_backend_exports,
-        local_root=config.exports_dir,
-        config=config,
-    )
+    return _s3_store(config)
 
 
-def exports_store_or_none(
+def exports_store(
     config: Settings, *, injected: ObjectStore | None = None
-) -> ObjectStore | None:
-    """The object store a deliverables service writes through, or None for local.
-
-    The exports twin of :func:`datasets_store_or_none`: an injected store
-    wins, otherwise ``storage_backend_exports=s3`` builds the real adapter,
-    and ``None`` keeps the established local-filesystem publish semantics.
-    """
+) -> ObjectStore:
+    """The exports store: an injected store wins, else the live S3 adapter."""
 
     if injected is not None:
         return injected
-    if config.storage_backend_exports == "s3":
-        return object_store_for_exports(config)
-    return None
+    return object_store_for_exports(config)
 
 
 def object_store_for_models(config: Settings) -> ObjectStore:
-    """The models root's adapter under ``storage_backend_models``."""
+    """The models root's S3 adapter (the shared bucket)."""
 
-    return create_object_store(
-        config.storage_backend_models,
-        local_root=config.models_dir,
-        config=config,
-    )
+    return _s3_store(config)
 
 
-def models_store_or_none(
+def models_store(
     config: Settings, *, injected: ObjectStore | None = None
-) -> ObjectStore | None:
-    """The per-artifact twin of :func:`datasets_store_or_none` (None = local).
-
-    An injected store (tests, and callers that already built one) wins;
-    otherwise ``storage_backend_models=s3`` builds the real adapter, and
-    ``None`` keeps the established local ``models_dir`` files.
-    """
+) -> ObjectStore:
+    """The models store: an injected store wins, else the live S3 adapter."""
 
     if injected is not None:
         return injected
-    if config.storage_backend_models == "s3":
-        return object_store_for_models(config)
-    return None
+    return object_store_for_models(config)
 
 
 def object_store_for_runs(config: Settings) -> ObjectStore:
-    """The runs root's adapter under ``storage_backend_runs``."""
+    """The runs root's S3 adapter (the shared bucket)."""
 
-    return create_object_store(
-        config.storage_backend_runs,
-        local_root=config.runs_dir,
-        config=config,
-    )
+    return _s3_store(config)
 
 
-def runs_store_or_none(
+def runs_store(
     config: Settings, *, injected: ObjectStore | None = None
-) -> ObjectStore | None:
-    """The runs twin of :func:`models_store_or_none` (None = local)."""
+) -> ObjectStore:
+    """The runs store: an injected store wins, else the live S3 adapter."""
 
     if injected is not None:
         return injected
-    if config.storage_backend_runs == "s3":
-        return object_store_for_runs(config)
-    return None
+    return object_store_for_runs(config)
 
 
 async def put_stream_file(store: ObjectStore, key: str, path: Path) -> PutResult:
@@ -332,7 +282,6 @@ async def put_stream_file(store: ObjectStore, key: str, path: Path) -> PutResult
 
 __all__ = [
     "CacheRequest",
-    "LocalObjectStore",
     "MultipartUploadEntry",
     "ObjectEntry",
     "ObjectHead",
@@ -343,11 +292,10 @@ __all__ = [
     "StorageCapabilities",
     "StreamedObject",
     "WorkingSetCache",
-    "create_object_store",
     "create_s3_object_store",
-    "datasets_store_or_none",
-    "exports_store_or_none",
-    "models_store_or_none",
+    "datasets_store",
+    "exports_store",
+    "models_store",
     "object_store_for_datasets",
     "object_store_for_exports",
     "object_store_for_models",
@@ -356,7 +304,7 @@ __all__ = [
     "put_stream_file",
     "read_credential_file",
     "resolve_s3_config",
-    "resources_store_or_none",
-    "runs_store_or_none",
+    "resources_store",
+    "runs_store",
     "validate_object_key",
 ]

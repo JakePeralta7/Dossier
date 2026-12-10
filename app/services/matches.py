@@ -49,12 +49,11 @@ from app.repositories.track import (
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.labels import LabelExportResult, LabelService, Progress
-from app.services.paths import require_workspace, resolve_workspace_prefix
+from app.services.paths import resolve_workspace_prefix
 from app.services.voiceprints import (
-    load_voiceprint_entries,
     load_voiceprint_entries_from_store,
 )
-from app.storage import datasets_store_or_none
+from app.storage import datasets_store
 from app.storage.base import ObjectStore
 
 logger = logging.getLogger("dossier.matches")
@@ -105,7 +104,7 @@ class MatchService(BaseService):
         self._datasets_dir = Path(
             settings.datasets_dir if datasets_dir is None else datasets_dir
         )
-        self._store = datasets_store_or_none(settings, injected=store)
+        self._store = datasets_store(settings, injected=store)
 
     # ------------------------------------------------------------------ reads
 
@@ -801,12 +800,8 @@ class MatchService(BaseService):
         sources = await self._uow.repo(SourceRepository).list_for_episode(
             episode_id
         )
-        if self._store is not None:
-            prefix = await resolve_workspace_prefix(self._store, episode, sources)
-            entries = await load_voiceprint_entries_from_store(self._store, prefix)
-        else:
-            root = require_workspace(self._datasets_dir, episode, sources)
-            entries = await load_voiceprint_entries(root)
+        prefix = await resolve_workspace_prefix(self._store, episode, sources)
+        entries = await load_voiceprint_entries_from_store(self._store, prefix)
         if entries is None:
             raise InvalidOperationError(
                 "analysis/voiceprints.json is missing; run embed_voices first"

@@ -21,7 +21,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
@@ -29,7 +29,7 @@ import anyio
 
 from app.core.exceptions import StorageError, StorageNotFoundError
 from app.media.probe import MediaError, ProbeResult, probe
-from app.media.storage import CHUNK_SIZE, UploadItem, relative_to, resolve_under
+from app.media.storage import CHUNK_SIZE, UploadItem, resolve_under
 
 if TYPE_CHECKING:
     from typing import BinaryIO
@@ -181,8 +181,8 @@ class ValidatedResource:
 class PromotedResource:
     """A blob in its content-addressed home (an existing duplicate is reused).
 
-    ``path`` is the local file in local mode and None when the blob was
-    promoted to an object store; ``storage_path`` is the POSIX key either way.
+    ``storage_path`` is the bucket key; ``path`` is kept for compatibility
+    and is always ``None`` in S3-only mode (blobs never land on local disk).
     """
 
     path: Path | None
@@ -248,12 +248,6 @@ def storage_relative_path(
     """The POSIX-relative blob path stored on the row."""
 
     return f"{show_id}/{kind}/{sha256}/{filename}"
-
-
-def resolve_resource_path(resources_dir: Path, relative: str) -> Path:
-    """Resolve a stored relative path, rejecting traversal and absolutes."""
-
-    return resolve_under(resources_dir, relative)
 
 
 async def stage_resource(
@@ -427,44 +421,23 @@ def _font_number(path: Path) -> int:
 
 
 async def promote_resource(
-    resources_dir: Path,
     staged: StagedResource,
     *,
     show_id: UUID,
     kind: str,
-    store: ObjectStore | None = None,
+    store: ObjectStore,
 ) -> PromotedResource:
-    """Move the staged blob into its content-addressed home, reusing a duplicate.
+    """PUT the staged blob to its content-addressed key, reusing a duplicate.
 
-    Local mode keeps today's ``os.replace`` promotion byte-identical. With a
-    store, the staged file (still local: probe/hash validation needs a
-    seekable file) is PUT to the content-addressed key; the reuse rule is
-    replicated deterministically by HEAD-ing the canonical filename first,
-    then listing the SHA prefix for an existing file under another name.
+    The staged file (still local: probe/hash validation needs a seekable
+    file) is PUT to the bucket; the reuse rule is replicated deterministically
+    by HEAD-ing the canonical filename first, then listing the SHA prefix
+    for an existing file under another name.
     """
 
-    if store is not None:
-        return await _promote_resource_to_store(
-            store, staged, show_id=show_id, kind=kind
-        )
-    return await anyio.to_thread.run_sync(
-        partial(
-            _promote_resource,
-            Path(resources_dir),
-            staged,
-            show_id=show_id,
-            kind=kind,
-        )
+    return await _promote_resource_to_store(
+        store, staged, show_id=show_id, kind=kind
     )
-
-
-def _store_local_path(store: ObjectStore, key: str) -> Path | None:
-    """The local path for a store key when the store is filesystem-backed."""
-
-    root = getattr(store, "root", None)
-    if isinstance(root, Path):
-        return root.joinpath(*PurePosixPath(key).parts)
-    return None
 
 
 async def _promote_resource_to_store(
@@ -478,7 +451,7 @@ async def _promote_resource_to_store(
     canonical_key = f"{prefix}{staged.filename}"
     if await store.head(canonical_key) is not None:
         return PromotedResource(
-            path=_store_local_path(store, canonical_key),
+            path=None,
             storage_path=canonical_key,
         )
     entries = [entry async for entry in store.list_objects(prefix)]
@@ -487,7 +460,7 @@ async def _promote_resource_to_store(
     )
     if existing:
         return PromotedResource(
-            path=_store_local_path(store, existing[0]),
+            path=None,
             storage_path=existing[0],
         )
     with staged.path.open("rb") as handle:
@@ -501,39 +474,8 @@ async def _promote_resource_to_store(
     ):
         raise StorageError("promoted resource verification failed")
     return PromotedResource(
-        path=_store_local_path(store, canonical_key),
+        path=None,
         storage_path=canonical_key,
-    )
-
-
-def _promote_resource(
-    resources_dir: Path,
-    staged: StagedResource,
-    *,
-    show_id: UUID,
-    kind: str,
-) -> PromotedResource:
-    root = resources_dir.resolve()
-    blob_relative = f"{show_id}/{kind}/{staged.sha256}"
-    blob_dir = resolve_under(root, blob_relative)
-
-    if blob_dir.is_dir():
-        existing = sorted(path for path in blob_dir.iterdir() if path.is_file())
-        if existing:
-            # Identical bytes already live here: discard the staging copy.
-            return PromotedResource(
-                path=existing[0],
-                storage_path=relative_to(root, existing[0]),
-            )
-
-    blob_dir.mkdir(parents=True, exist_ok=True)
-    target = blob_dir / staged.filename
-    os.replace(staged.path, target)
-    return PromotedResource(
-        path=target,
-        storage_path=storage_relative_path(
-            show_id, kind, staged.sha256, staged.filename
-        ),
     )
 
 
@@ -548,48 +490,21 @@ def _discard_staging(staged: StagedResource) -> None:
 
 
 async def discard_blob(
-    promoted: PromotedResource, *, store: ObjectStore | None = None
+    promoted: PromotedResource, *, store: ObjectStore
 ) -> None:
-    """Delete a promoted blob that no row references, and its empty sha dir.
+    """Delete a promoted blob that no row references (the store deletes the key).
 
-    The store just deletes the key; the never-delete-a-referenced-blob rule
-    stays with the caller in the service layer.
+    The never-delete-a-referenced-blob rule stays with the caller in the
+    service layer.
     """
 
-    if store is not None:
-        await store.delete(promoted.storage_path)
-        return
-    await anyio.to_thread.run_sync(partial(_discard_blob, promoted))
-
-
-def _discard_blob(promoted: PromotedResource) -> None:
-    path = promoted.path
-    if path is None:
-        return
-    try:
-        path.unlink(missing_ok=True)
-    except OSError:
-        return
-    # Only an empty directory is removed: a blob another row references keeps
-    # its directory (and file).
-    with suppress(OSError):
-        path.parent.rmdir()
+    await store.delete(promoted.storage_path)
 
 
 def thumbnail_path(resources_dir: Path, sha256: str) -> Path:
     """The cached preview for one blob hash, resolved under the resources root."""
 
     return resolve_under(Path(resources_dir), f"{THUMBNAIL_DIR}/{sha256}.jpg")
-
-
-async def write_resource_thumbnail(
-    resources_dir: Path, source: Path, sha256: str
-) -> Path:
-    """Return the JPEG preview of ``source``, producing and caching it if absent."""
-
-    return await anyio.to_thread.run_sync(
-        partial(_write_resource_thumbnail, Path(resources_dir), Path(source), sha256)
-    )
 
 
 def _write_resource_thumbnail(
@@ -741,7 +656,6 @@ __all__ = [
     "discard_staging",
     "display_filename",
     "promote_resource",
-    "resolve_resource_path",
     "resource_extension",
     "safe_resource_filename",
     "stage_resource",
@@ -749,6 +663,5 @@ __all__ = [
     "thumbnail_path",
     "thumbnail_storage_key",
     "validate_resource",
-    "write_resource_thumbnail",
     "write_store_resource_thumbnail",
 ]

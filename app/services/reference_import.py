@@ -49,7 +49,7 @@ from app.repositories.episode import EpisodeRepository, SourceRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.workcache import managed_source_key
-from app.storage import datasets_store_or_none, put_stream_file
+from app.storage import datasets_store, put_stream_file
 from app.storage.base import CHUNK_SIZE, ObjectStore
 
 _FOLDERS = {"angle": "angles", "mic": "audio", "mixed": "audio"}
@@ -120,7 +120,7 @@ class ReferenceImportService(BaseService):
         self._datasets_dir = Path(
             settings.datasets_dir if datasets_dir is None else datasets_dir
         )
-        self._store = datasets_store_or_none(settings, injected=store)
+        self._store = datasets_store(settings, injected=store)
 
     async def convert_all(self, *, dry_run: bool = False) -> ReferenceImportResult:
         """Convert every episode that still has reference sources."""
@@ -146,11 +146,6 @@ class ReferenceImportService(BaseService):
     ) -> ReferenceImportResult:
         """Convert one episode's reference masters (per file, fail-closed)."""
 
-        if self._store is None:
-            raise InvalidOperationError(
-                "reference import requires an object store; "
-                "configure storage_backend_datasets=s3"
-            )
         episode = await self._uow.repository(Episode).get(episode_id)
         if episode is None:
             raise NotFoundError("episode", episode_id)
@@ -202,7 +197,6 @@ class ReferenceImportService(BaseService):
         dry_run: bool,
     ) -> None:
         store = self._store
-        assert store is not None  # narrowed by convert_episode
         first = group[0]
         label = first.path
         result.files_scanned += 1

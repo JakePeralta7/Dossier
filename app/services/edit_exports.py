@@ -10,9 +10,9 @@ sidecar gate) and published with ``os.replace``; a failure or cancellation
 removes the staging and publishes nothing. Errors are domain errors carrying
 file names and counts only, never a host path.
 
-Object-store mode (``storage_backend_exports=s3``, Phase 3) keeps the render
+Object-store mode (Phase 3) keeps the render
 and encode on local scratch - FilmCraft and ffmpeg need seekable files -
-then publishes marker-last behind ``storage_backend_exports``:
+then publishes marker-last:
 
 * media bytes are PUT to a unique generation key
   (``exports/<episode>/<revision>/generations/<gen>/<name>``);
@@ -74,7 +74,7 @@ from app.edit.export import (
     validate_export,
 )
 from app.edit.inputs import utc_now
-from app.edit.proxy import proxy_pair_matches, proxy_pair_matches_store
+from app.edit.proxy import proxy_pair_matches_store
 from app.edit.qc import QcError, StillRunner
 from app.edit.render import RenderedStill, default_times, render_frames, requested_times
 from app.edit.runner import FilmCraftRunner
@@ -87,7 +87,6 @@ from app.repositories.resource import ResourceRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.edit_projects import EditProjectService
-from app.services.exporting import fsync_directory, fsync_file, publish_directory
 from app.services.paths import (
     edit_dir,
     export_marker_key,
@@ -100,16 +99,19 @@ from app.services.paths import (
     qc_dir,
     qc_file_key,
     qc_manifest_key,
-    require_workspace,
     resolve_workspace_prefix,
     scratch_workspace_path,
 )
 from app.services.workcache import pin_sources, working_set_cache
 from app.storage import (
-    datasets_store_or_none,
-    exports_store_or_none,
+    datasets_store,
     put_stream_file,
-    resources_store_or_none,
+)
+from app.storage import (
+    exports_store as make_exports_store,
+)
+from app.storage import (
+    resources_store as make_resources_store,
 )
 from app.storage.base import ObjectStore
 from app.storage.cache import CacheRequest, WorkingSetCache
@@ -268,15 +270,15 @@ class EditExportService(BaseService):
         # The datasets twin (revision reads, QC stills) forwarded to every
         # EditProjectService child, and the deliverables twin (exports,
         # proxies) this service publishes through. None keeps local mode.
-        self._store = datasets_store_or_none(settings, injected=store)
-        self._exports_store = exports_store_or_none(settings, injected=exports_store)
-        self._resources_store = resources_store_or_none(
+        self._store = datasets_store(settings, injected=store)
+        self._exports_store = make_exports_store(settings, injected=exports_store)
+        self._resources_store = make_resources_store(
             settings, injected=resources_store
         )
         # Stored revisions embed cache paths for bucket masters/resources;
         # render/export re-materialize that pin set before opening them.
         self._cache = working_set_cache(
-            self._store or self._resources_store, cache
+            self._store, cache
         )
 
     # ------------------------------------------------------------------ render
@@ -344,20 +346,16 @@ class EditExportService(BaseService):
                 raise InvalidOperationError("the FilmCraft render failed") from exc
             await _report(progress, 0.90, "publishing the stills")
             directory = target.relative_to(stored.root).as_posix()
-            generation: str | None = None
-            if self._store is not None and stored.prefix is not None:
-                generation = await publish_qc_stills_to_store(
-                    self._store,
-                    stored.prefix,
-                    revision,
-                    label,
-                    temporary,
-                    stills=rendered.stills,
-                )
-            else:
-                await anyio.to_thread.run_sync(
-                    partial(publish_directory, temporary, target)
-                )
+            if stored.prefix is None:
+                raise InvalidOperationError("the episode has no workspace prefix")
+            generation = await publish_qc_stills_to_store(
+                self._store,
+                stored.prefix,
+                revision,
+                label,
+                temporary,
+                stills=rendered.stills,
+            )
             await _report(progress, 1.0, "stills published")
             return RenderOutcome(
                 revision=revision,
@@ -398,7 +396,6 @@ class EditExportService(BaseService):
 
         directory = self._exports_dir / str(episode_id) / str(revision)
         target = directory / chosen
-        sidecar = directory / f"{chosen}.json"
         staging = edit_dir(stored.root) / ".staging" / f"{uuid4().hex}.fcproj"
         # Keep the media extension: FilmCraft chooses its muxer from the suffix.
         temporary = directory / f".{target.stem}.tmp-{uuid4().hex}{target.suffix}"
@@ -407,37 +404,25 @@ class EditExportService(BaseService):
         )
         pinned, created_exact = await self._pin_revision_media(stored)
         try:
-            if self._exports_store is not None:
-                # Fast-fail on an existing marker, then stage on local
-                # scratch: the temp media file lives beside the staged
-                # project, never under the exports root (see module doc).
-                if (
-                    await self._exports_store.head(
-                        export_marker_key(episode_id, revision, chosen)
-                    )
-                    is not None
-                ):
-                    raise ConflictError(
-                        f"an export named {chosen!r} already exists for this revision"
-                    )
-                await anyio.to_thread.run_sync(
-                    partial(_stage_project, staging, stored.content)
+            # Fast-fail on an existing marker, then stage on local scratch:
+            # the temp media file lives beside the staged project, never
+            # under the exports root (see module doc).
+            if (
+                await self._exports_store.head(
+                    export_marker_key(episode_id, revision, chosen)
                 )
-                temporary = (
-                    staging.parent
-                    / f".{target.stem}.tmp-{uuid4().hex}{target.suffix}"
+                is not None
+            ):
+                raise ConflictError(
+                    f"an export named {chosen!r} already exists for this revision"
                 )
-            else:
-                await anyio.to_thread.run_sync(
-                    partial(
-                        _prepare_export,
-                        staging,
-                        stored.content,
-                        directory,
-                        target,
-                        sidecar,
-                    )
-                )
+            await anyio.to_thread.run_sync(
+                partial(_stage_project, staging, stored.content)
+            )
+            temporary = (
+                staging.parent
+                / f".{target.stem}.tmp-{uuid4().hex}{target.suffix}"
+            )
             runner = self._runner or FilmCraftRunner(settings.filmcraft_cli_path)
             await _report(progress, 0.10, "exporting the sequence")
             try:
@@ -479,25 +464,14 @@ class EditExportService(BaseService):
                 facts=stored.facts,
             )
             await _report(progress, 0.95, "publishing the export")
-            if self._exports_store is not None:
-                await self._publish_export_to_store(
-                    episode_id,
-                    revision,
-                    chosen,
-                    temporary,
-                    sha256,
-                    manifest,
-                )
-            else:
-                await anyio.to_thread.run_sync(
-                    partial(
-                        _publish_export,
-                        temporary,
-                        target,
-                        sidecar,
-                        _manifest_bytes(manifest),
-                    )
-                )
+            await self._publish_export_to_store(
+                episode_id,
+                revision,
+                chosen,
+                temporary,
+                sha256,
+                manifest,
+            )
             await _report(progress, 1.0, "export published")
             return ExportOutcome(
                 revision=revision,
@@ -527,7 +501,6 @@ class EditExportService(BaseService):
         """Marker-last publish on the object store (see the module docstring)."""
 
         store = self._exports_store
-        assert store is not None  # narrowed by export()
         generation = uuid4().hex
         media_key = export_media_key(episode_id, revision, name, generation)
         marker_key = export_marker_key(episode_id, revision, name)
@@ -582,11 +555,8 @@ class EditExportService(BaseService):
 
         episode = await self._uow.repository(Episode).require(episode_id)
         sources = await self._uow.repo(SourceRepository).list_for_episode(episode_id)
-        if self._store is not None:
-            prefix = await resolve_workspace_prefix(self._store, episode, sources)
-            root = scratch_workspace_path(self._datasets_dir, prefix)
-        else:
-            root = require_workspace(self._datasets_dir, episode, sources)
+        prefix = await resolve_workspace_prefix(self._store, episode, sources)
+        root = scratch_workspace_path(self._datasets_dir, prefix)
         wanted = _select_sources(sources, source_ids)
         refs = [_SourceRef.of(source) for source in wanted]
         # Full episode list for sibling digests: a subset proxy request for
@@ -623,7 +593,6 @@ class EditExportService(BaseService):
         source_paths, pinned = await pin_sources(
             self._store,
             self._cache,
-            self._datasets_dir,
             [source],
             digest_sources=digest_sources,
         )
@@ -676,19 +645,7 @@ class EditExportService(BaseService):
                     max_width=settings.proxy_max_width,
                     created_at=utc_now(),
                 )
-                if self._exports_store is not None:
-                    await self._publish_proxy_to_store(episode_id, source.id, temporary, document)
-                else:
-                    await anyio.to_thread.run_sync(
-                        partial(
-                            _publish_export,
-                            temporary,
-                            target,
-                            sidecar,
-                            proxy_edit.sidecar_bytes(document),
-                            replace=True,
-                        )
-                    )
+                await self._publish_proxy_to_store(episode_id, source.id, temporary, document)
             except proxy_edit.ProxyError as exc:
                 raise InvalidOperationError(
                     f"the proxy failed its gate: {exc}"
@@ -719,12 +676,8 @@ class EditExportService(BaseService):
             )
             for row in resource_rows
         )
-        prefix: str | None = None
-        if self._store is not None:
-            prefix = await resolve_workspace_prefix(self._store, episode, sources)
-            root = scratch_workspace_path(self._datasets_dir, prefix)
-        else:
-            root = require_workspace(self._datasets_dir, episode, sources)
+        prefix = await resolve_workspace_prefix(self._store, episode, sources)
+        root = scratch_workspace_path(self._datasets_dir, prefix)
         projects = EditProjectService(
             self._uow,
             datasets_dir=self._datasets_dir,
@@ -783,7 +736,7 @@ class EditExportService(BaseService):
         created: list[Path] = []
         try:
             materialized: list[Path] = []
-            if requests and self._cache is not None:
+            if requests:
                 materialized = await self._cache.pin_and_materialize(requests)
                 pinned = list(dict.fromkeys(materialized))
             requested = [d for d in derived if d.request is not None]
@@ -834,7 +787,7 @@ class EditExportService(BaseService):
             for ref in stored.resource_refs
             if ref.sha256
         }
-        cache_norm = _posix(self._cache.root) if self._cache is not None else None
+        cache_norm = _posix(self._cache.root)
         datasets_norm = _posix(self._datasets_dir)
         resources_norm = _posix(self._resources_dir)
         derived: list[_DerivedMedia] = []
@@ -846,55 +799,49 @@ class EditExportService(BaseService):
             rel_datasets = _rel_under(norm, datasets_norm)
             rel_resources = _rel_under(norm, resources_norm)
             if rel_cache is not None and rel_cache.startswith("datasets/"):
-                if self._store is not None:
-                    request = CacheRequest(
-                        self._store,
-                        rel_cache,
-                        expect_sha256=sha_by_source.get(rel_cache[len("datasets/") :])
-                        or None,
-                    )
+                request = CacheRequest(
+                    self._store,
+                    rel_cache,
+                    expect_sha256=sha_by_source.get(rel_cache[len("datasets/") :])
+                    or None,
+                )
             elif rel_cache is not None and rel_cache.startswith("resources/"):
                 storage_key = rel_cache[len("resources/") :]
-                if self._resources_store is not None:
-                    request = CacheRequest(
-                        self._resources_store,
-                        storage_key,
-                        expect_sha256=sha_by_storage.get(storage_key) or None,
-                        cache_relpath=rel_cache,
-                    )
+                request = CacheRequest(
+                    self._resources_store,
+                    storage_key,
+                    expect_sha256=sha_by_storage.get(storage_key) or None,
+                    cache_relpath=rel_cache,
+                )
             elif rel_datasets:
-                if self._store is not None:
-                    request = CacheRequest(
-                        self._store,
-                        f"datasets/{rel_datasets}",
-                        expect_sha256=sha_by_source.get(rel_datasets) or None,
-                    )
+                request = CacheRequest(
+                    self._store,
+                    f"datasets/{rel_datasets}",
+                    expect_sha256=sha_by_source.get(rel_datasets) or None,
+                )
                 exact_path = Path(raw)
             elif rel_resources:
-                if self._resources_store is not None:
-                    request = CacheRequest(
-                        self._resources_store,
-                        rel_resources,
-                        expect_sha256=sha_by_storage.get(rel_resources) or None,
-                        cache_relpath=f"resources/{rel_resources}",
-                    )
+                request = CacheRequest(
+                    self._resources_store,
+                    rel_resources,
+                    expect_sha256=sha_by_storage.get(rel_resources) or None,
+                    cache_relpath=f"resources/{rel_resources}",
+                )
             elif _is_absolute_embedded(norm) and "/datasets/" in norm:
                 tail = norm.split("/datasets/", 1)[1]
-                if self._store is not None:
-                    request = CacheRequest(
-                        self._store,
-                        f"datasets/{tail}",
-                        expect_sha256=sha_by_source.get(tail) or None,
-                    )
+                request = CacheRequest(
+                    self._store,
+                    f"datasets/{tail}",
+                    expect_sha256=sha_by_source.get(tail) or None,
+                )
             elif _is_absolute_embedded(norm) and "/resources/" in norm:
                 tail = norm.split("/resources/", 1)[1]
-                if self._resources_store is not None:
-                    request = CacheRequest(
-                        self._resources_store,
-                        tail,
-                        expect_sha256=sha_by_storage.get(tail) or None,
-                        cache_relpath=f"resources/{tail}",
-                    )
+                request = CacheRequest(
+                    self._resources_store,
+                    tail,
+                    expect_sha256=sha_by_storage.get(tail) or None,
+                    cache_relpath=f"resources/{tail}",
+                )
             derived.append(
                 _DerivedMedia(embedded=raw, request=request, exact_path=exact_path)
             )
@@ -905,12 +852,12 @@ class EditExportService(BaseService):
     ) -> None:
         """Unpin shielded, remove exact-path copies, then evict (job-end)."""
 
-        if pinned and self._cache is not None:
+        if pinned:
             self._cache.unpin(pinned)
         if created_exact:
             with anyio.CancelScope(shield=True), suppress(Exception):
                 await anyio.to_thread.run_sync(partial(_remove, *created_exact))
-        if pinned and self._cache is not None:
+        if pinned:
             with anyio.CancelScope(shield=True), suppress(Exception):
                 await anyio.to_thread.run_sync(self._cache.evict)
 
@@ -924,7 +871,6 @@ class EditExportService(BaseService):
         """Generation media first, sidecar marker last (replace semantics)."""
 
         store = self._exports_store
-        assert store is not None  # narrowed by _one_proxy
         generation = uuid4().hex
         await put_stream_file(
             store, proxy_media_key(episode_id, source_id, generation), temporary
@@ -946,24 +892,14 @@ class EditExportService(BaseService):
     ) -> bool:
         """Whether an existing proxy and sidecar still pass the gate."""
 
-        store = self._exports_store
-        if store is not None:
-            return await proxy_pair_matches_store(
-                self._probe,
-                store=store,
-                marker_key=proxy_marker_key(episode_id, source_id),
-                media_key_for_generation=lambda generation: proxy_media_key(
-                    episode_id, source_id, generation
-                ),
-                source_probe=source_probe,
-                source_id=source_id,
-                max_width=settings.proxy_max_width,
-            )
-        return await proxy_pair_matches(
+        return await proxy_pair_matches_store(
             self._probe,
+            store=self._exports_store,
+            marker_key=proxy_marker_key(episode_id, source_id),
+            media_key_for_generation=lambda generation: proxy_media_key(
+                episode_id, source_id, generation
+            ),
             source_probe=source_probe,
-            target=target,
-            sidecar=sidecar,
             source_id=source_id,
             max_width=settings.proxy_max_width,
         )
@@ -1139,65 +1075,6 @@ def _copy_atomic(source: Path, target: Path) -> bool:
 def _stage_project(staging: Path, content: bytes) -> None:
     staging.parent.mkdir(parents=True, exist_ok=True)
     staging.write_bytes(content)
-
-
-def _prepare_export(
-    staging: Path,
-    content: bytes,
-    directory: Path,
-    target: Path,
-    sidecar: Path,
-) -> None:
-    """Write the project copy and refuse a name that is already taken."""
-
-    directory.mkdir(parents=True, exist_ok=True)
-    if target.exists() or sidecar.exists():
-        raise ConflictError(
-            f"an export named {target.name!r} already exists for this revision"
-        )
-    _stage_project(staging, content)
-
-
-def _publish_export(
-    temporary: Path,
-    target: Path,
-    sidecar: Path,
-    manifest: bytes,
-    *,
-    replace: bool = False,
-) -> None:
-    """Fsync and move media then sidecar into place; no partial pair remains.
-
-    A proxy replacement may rename over the previous file (the swap is the
-    replacement). An export never replaces: the target and its sidecar are
-    re-checked here, after the long render, so a concurrent writer is a
-    conflict rather than a silent overwrite.
-    """
-
-    if not replace and (target.exists() or sidecar.exists()):
-        raise ConflictError(
-            f"an export named {target.name!r} already exists for this revision"
-        )
-    sidecar_temporary = sidecar.with_name(f".{sidecar.name}.tmp-{uuid4().hex}")
-    try:
-        with sidecar_temporary.open("wb") as handle:
-            handle.write(manifest)
-            handle.flush()
-            os.fsync(handle.fileno())
-        fsync_file(temporary)
-        os.replace(temporary, target)
-        try:
-            os.replace(sidecar_temporary, sidecar)
-        except BaseException:
-            # Never leave media without the manifest that describes it.
-            target.unlink(missing_ok=True)
-            if replace:
-                sidecar.unlink(missing_ok=True)
-            raise
-        fsync_directory(target.parent)
-    except BaseException:
-        sidecar_temporary.unlink(missing_ok=True)
-        raise
 
 
 async def publish_qc_stills_to_store(

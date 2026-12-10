@@ -11,8 +11,7 @@ on a machine with network access:
 With ``--upload-to-s3`` every present, verified artifact (including a
 locally exported manual one such as ``asd.onnx``) is also PUT to the
 bucket's ``models/`` prefix at the same relative path, so workers in
-``storage_backend_models=s3`` mode materialize from the bucket instead of
-a shared volume. Uploads verify the streamed SHA-256 against the local
+workers materialize from the bucket instead of a shared volume. Uploads verify the streamed SHA-256 against the local
 file before counting as uploaded; reporting stays counts plus relative
 paths, never credential material.
 
@@ -55,7 +54,7 @@ from app.config import (
     settings,
 )
 from app.core.exceptions import StorageError
-from app.storage import ObjectStore, create_s3_object_store
+from app.storage import ObjectStore, create_s3_object_store, resolve_s3_config
 
 _DEFAULT_TIMEOUT_S = 300.0
 _USER_AGENT = "dossier-fetch-models/0.1"
@@ -469,12 +468,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.upload_to_s3:
         try:
+            resolved = resolve_s3_config(settings)
             store = create_s3_object_store(
-                endpoint_url=settings.s3_endpoint_url,
-                bucket=settings.s3_bucket,
-                region=settings.s3_region,
-                access_key_file=settings.s3_access_key_file,
-                secret_key_file=settings.s3_secret_key_file,
+                endpoint_url=resolved.endpoint_url,
+                bucket=resolved.bucket,
+                region=resolved.region,
+                addressing_style=resolved.addressing_style,
+                access_key_file=resolved.access_key_file,
+                secret_key_file=resolved.secret_key_file,
             )
         except StorageError as exc:
             print(f"upload failed: {exc.message}", file=sys.stderr)

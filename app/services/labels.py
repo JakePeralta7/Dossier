@@ -10,7 +10,7 @@ reader never sees a mixed old/new set. The manifest records each file's SHA-256
 and size, the clearance snapshot (cluster, person, face track, voiceprint yes/no)
 and the roster digest; it never carries embeddings or consent evidence.
 
-Object-store mode (Phase 2, ``storage_backend_datasets=s3``) cannot rename a
+Object-store mode (Phase 2) cannot rename a
 tree, so it publishes a generation instead: the four data files under
 ``labels/<generation>/``, then ``labels/manifest-<generation>.json`` (the same
 manifest payload, per-file digests included, plus the generation id), then the
@@ -82,13 +82,11 @@ from app.services.base import BaseService
 from app.services.exporting import canonical_digest, file_digest, publish_directory
 from app.services.paths import (
     labels_current_key,
-    labels_dir,
     labels_file_key,
     labels_manifest_key,
-    require_workspace,
     resolve_workspace_prefix,
 )
-from app.storage import datasets_store_or_none
+from app.storage import datasets_store
 from app.storage.base import ObjectStore
 
 logger = logging.getLogger("dossier.labels")
@@ -125,7 +123,7 @@ class LabelService(BaseService):
         self._datasets_dir = Path(
             settings.datasets_dir if datasets_dir is None else datasets_dir
         )
-        self._store = datasets_store_or_none(settings, injected=store)
+        self._store = datasets_store(settings, injected=store)
 
     async def export(
         self, episode_id: UUID, progress: Progress | None = None
@@ -193,20 +191,10 @@ class LabelService(BaseService):
         }
 
         await report(0.6, "writing label files")
-        directory: Path | None
-        generation: str | None = None
-        if self._store is not None:
-            prefix = await resolve_workspace_prefix(self._store, episode, sources)
-            generation = uuid4().hex
-            await self._publish_to_store(prefix, generation, bodies, manifest)
-            directory = None
-        else:
-            directory = labels_dir(
-                require_workspace(self._datasets_dir, episode, sources)
-            )
-            await anyio.to_thread.run_sync(
-                partial(_write_files, directory, bodies, manifest)
-            )
+        prefix = await resolve_workspace_prefix(self._store, episode, sources)
+        generation = uuid4().hex
+        await self._publish_to_store(prefix, generation, bodies, manifest)
+        directory: Path | None = None
         await report(1.0, "labels exported")
         logger.info(
             "exported %d turns, %d people and %d faces for episode %s",
@@ -234,7 +222,6 @@ class LabelService(BaseService):
         """Publish one generation: files, manifest, pointer last (see module)."""
 
         store = self._store
-        assert store is not None  # narrowed by export()
         encoded = {name: bodies[name].encode("utf-8") for name in LABEL_FILES}
         for name in LABEL_FILES:
             data = encoded[name]

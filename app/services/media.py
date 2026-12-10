@@ -1,23 +1,14 @@
 """Authorise and resolve a stored source for playback.
 
 The router never builds a filesystem path itself: it asks this service for a
-handle, and the service proves that the source belongs to the episode and that
-its stored path still resolves inside ``settings.datasets_dir``.
-
-On the object store (``storage_backend_datasets=s3``, Phase 3) the embedded
-speaker FLAC cache lives in the bucket (Phase 2): a source with a stream
-index prefers its bucket cache object - gated by its ``<file>.flac.json``
-sidecar (HEAD size must agree, mirroring the tracks service's bucket-validity
-pre-check; downloaded bytes are digest-verified on the decode paths).
-
-Tier 2 (Phase 4) moves managed masters into the bucket too: a source
-with a bucket master streams that object - FLAC cache object still
-preferred for stream-indexed sources, the bucket master as the fallback,
-and a pre-cutover local file only when the bucket has no master.
-Reference masters converted into the bucket carry ``root == ""`` and
-stream like any managed master; unconverted reference sources keep
-their media-root filesystem path end to end (their derived bucket key
-misses). The API never materializes masters; it streams throughout.
+handle, and the service proves that the source belongs to the episode. S3 is
+the only store of record: a source with a stream index prefers its bucket
+FLAC cache object - gated by its ``<file>.flac.json`` sidecar (HEAD size
+must agree, mirroring the tracks service's validity pre-check; downloaded
+bytes are digest-verified on the decode paths) - and otherwise streams its
+bucket master at the managed key derived from its stored path. A missing
+bucket object (including an unconverted reference master) fails visibly;
+the API never materializes masters and never reads SMB media roots.
 """
 
 from __future__ import annotations
@@ -36,21 +27,18 @@ import anyio
 
 from app.config import settings
 from app.core.exceptions import InvalidOperationError, NotFoundError, StorageNotFoundError
-from app.media.roots import resolve_source_path
 from app.models.episode import Episode
 from app.models.source import Source
 from app.repositories.episode import SourceRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.paths import (
-    audio_cache_file,
     audio_cache_key,
     audio_cache_sidecar_key,
-    require_workspace,
     resolve_workspace_prefix,
 )
 from app.services.workcache import managed_source_key
-from app.storage import datasets_store_or_none
+from app.storage import datasets_store
 from app.storage.base import ObjectStore
 
 
@@ -84,9 +72,7 @@ class MediaService(BaseService):
         self._datasets_dir = Path(
             settings.datasets_dir if datasets_dir is None else datasets_dir
         )
-        # None keeps today's local cache/master resolution byte-identical; an
-        # injected store (or the s3 datasets switch) prefers the bucket FLAC.
-        self._store = datasets_store_or_none(settings, injected=store)
+        self._store = datasets_store(settings, injected=store)
 
     async def resolve(self, episode_id: UUID, source_id: UUID) -> MediaHandle:
         episode = await self._uow.repository(Episode).get(episode_id)
@@ -102,61 +88,16 @@ class MediaService(BaseService):
             handle = await self._bucket_cache_handle(episode, source)
             if handle is not None:
                 return handle
-            if self._store is None:
-                try:
-                    sources = await self._uow.repo(
-                        SourceRepository
-                    ).list_for_episode(episode_id)
-                    root = require_workspace(self._datasets_dir, episode, sources)
-                    cache = audio_cache_file(root, source.id)
-                    if cache.is_file():
-                        return MediaHandle(
-                            source=source,
-                            path=cache,
-                            size=cache.stat().st_size,
-                            content_type=_content_type(cache.name),
-                        )
-                except InvalidOperationError:
-                    pass
 
-        # Tier 2: a master streams from the bucket when it lives there
-        # (converted reference masters included); unconverted reference
-        # roots and pre-cutover local files keep the filesystem
-        # resolution below.
         handle = await self._bucket_master_handle(source)
-        if handle is not None:
-            return handle
-
-        try:
-            path = resolve_source_path(
-                self._datasets_dir, source.root, source.path
-            )
-        except (ValueError, InvalidOperationError) as exc:
-            raise InvalidOperationError(
-                f"source path is outside its media root: {source.path}"
-            ) from exc
-        if not path.is_file():
+        if handle is None:
             raise NotFoundError("source", source_id)
-
-        return MediaHandle(
-            source=source,
-            path=path,
-            size=path.stat().st_size,
-            content_type=_content_type(path.name),
-        )
+        return handle
 
     async def _bucket_master_handle(self, source: Source) -> MediaHandle | None:
-        """The bucket master handle for a source, else None.
-
-        ``None`` (local mode, or no bucket object - the usual outcome for
-        an unconverted reference source) leaves the familiar filesystem
-        resolution in charge - including the legacy local copy of a
-        pre-cutover managed master.
-        """
+        """The bucket master handle for a source, else None when absent."""
 
         store = self._store
-        if store is None:
-            return None
         key = managed_source_key(source.path)
         if key is None:
             return None
@@ -182,8 +123,6 @@ class MediaService(BaseService):
         """The bucket FLAC handle when its sidecar pair is valid, else None."""
 
         store = self._store
-        if store is None:
-            return None
         sources = await self._uow.repo(SourceRepository).list_for_episode(episode.id)
         try:
             prefix = await resolve_workspace_prefix(store, episode, sources)

@@ -10,7 +10,7 @@ It is transport-free: the ``filmcraft_build`` queue task calls :meth:`build`,
 and the API only reads the revisions it publishes. A failed build or a failed
 QC gate publishes nothing and removes its staged project and stills.
 
-On the object store (``storage_backend_datasets=s3``) the SRT is resolved
+On the object store the SRT is resolved
 through the episode's transcript pointer columns to its generation object,
 SHA-verified, and remapped exactly as from the local file; the remapped copy
 is still staged on local scratch for the CLI and its digest lands in the
@@ -25,7 +25,6 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
-import os
 import shutil
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Sequence
@@ -86,11 +85,8 @@ from app.services.paths import (
     captions_key,
     edit_dir,
     job_dir,
-    qc_dir,
-    require_workspace,
     resolve_workspace_prefix,
     scratch_workspace_path,
-    source_file,
 )
 from app.services.selection import (
     select_angles,
@@ -104,7 +100,8 @@ from app.services.workcache import (
     pinned_source_path,
     working_set_cache,
 )
-from app.storage import datasets_store_or_none, resources_store_or_none
+from app.storage import datasets_store
+from app.storage import resources_store as make_resources_store
 from app.storage.base import ObjectStore
 from app.storage.cache import WorkingSetCache
 
@@ -189,13 +186,13 @@ class EditBuildService(BaseService):
         )
         self._runner = runner
         self._timeout_s = timeout_s
-        self._store = datasets_store_or_none(settings, injected=store)
-        self._resources_store = resources_store_or_none(
+        self._store = datasets_store(settings, injected=store)
+        self._resources_store = make_resources_store(
             settings, injected=resources_store
         )
         # Masters and finish resources materialize pinned in the cache for
         # the CLI passes; present when either root is bucket-backed.
-        self._cache = working_set_cache(self._store or self._resources_store, cache)
+        self._cache = working_set_cache(self._store, cache)
 
     async def build(
         self,
@@ -217,17 +214,11 @@ class EditBuildService(BaseService):
         )
 
         # Copy the transcript pointer out before the read transaction ends:
-        # in s3 mode the finish pass resolves the SRT through it, never a path.
-        prefix: str | None = None
-        transcript_generation = 0
-        captions_sha256 = ""
-        if self._store is not None:
-            prefix = await resolve_workspace_prefix(self._store, episode, sources)
-            transcript_generation = int(episode.transcript_generation or 0)
-            captions_sha256 = episode.captions_sha256 or ""
-            root = scratch_workspace_path(self._datasets_dir, prefix)
-        else:
-            root = require_workspace(self._datasets_dir, episode, sources)
+        # the finish pass resolves the SRT through it, never a path.
+        prefix = await resolve_workspace_prefix(self._store, episode, sources)
+        transcript_generation = int(episode.transcript_generation or 0)
+        captions_sha256 = episode.captions_sha256 or ""
+        root = scratch_workspace_path(self._datasets_dir, prefix)
         title = episode.title
         duration_hint = episode.duration_s
 
@@ -276,20 +267,17 @@ class EditBuildService(BaseService):
         # until the CLI passes and QC are done, then released shielded.
         pinned: list[Path] = []
         try:
-            resource_paths: dict[UUID, Path] | None = None
-            if self._resources_store is not None:
-                # Narrowed derivation: pin only what selection can pick -
-                # the first active row per single-use kind (by the same
-                # (name, id) ordering select_resources uses) plus every
-                # active SFX row. Unselected duplicates never pin.
-                candidates = _resource_candidates(resource_records)
-                resource_paths, pinned_resources = await pin_resources(
-                    self._resources_store,
-                    self._cache,
-                    self._resources_dir,
-                    candidates,
-                )
-                pinned.extend(pinned_resources)
+            # Pin only what selection can pick - the first active row per
+            # single-use kind (by the same (name, id) ordering
+            # select_resources uses) plus every active SFX row. Unselected
+            # duplicates never pin.
+            candidates = _resource_candidates(resource_records)
+            resource_paths, pinned_resources = await pin_resources(
+                self._resources_store,
+                self._cache,
+                candidates,
+            )
+            pinned.extend(pinned_resources)
             selection = await anyio.to_thread.run_sync(
                 partial(
                     select_resources,
@@ -310,7 +298,7 @@ class EditBuildService(BaseService):
 
             await _report(progress, 0.15, "probing the program source")
             async with pinned_source_path(
-                self._store, self._cache, self._datasets_dir, [program], program.id
+                self._store, self._cache, [program], program.id
             ) as program_file:
                 try:
                     probe = await probe_async(program_file)
@@ -359,7 +347,6 @@ class EditBuildService(BaseService):
             import_paths, pinned_imports = await pin_sources(
                 self._store,
                 self._cache,
-                self._datasets_dir,
                 [entry for _key, entry in import_refs],
                 digest_sources=source_refs,
             )
@@ -475,12 +462,7 @@ class EditBuildService(BaseService):
                     )
             if published is None:  # pragma: no cover - the store above raises instead
                 raise InvalidOperationError("the revision was not stored")
-            if self._store is not None and prefix is not None:
-                await self._publish_qc_to_store(qc_tmp, prefix, published.revision)
-            else:
-                await anyio.to_thread.run_sync(
-                    partial(_publish_qc, qc_tmp, qc_dir(root, published.revision))
-                )
+            await self._publish_qc_to_store(qc_tmp, prefix, published.revision)
 
             await _report(progress, 1.0, "rough cut stored")
             return BuildOutcome(
@@ -490,7 +472,7 @@ class EditBuildService(BaseService):
                 skipped_count=plan.skipped,
             )
         finally:
-            if pinned and self._cache is not None:
+            if pinned:
                 self._cache.unpin(pinned)
                 with anyio.CancelScope(shield=True), suppress(Exception):
                     await anyio.to_thread.run_sync(self._cache.evict)
@@ -506,7 +488,6 @@ class EditBuildService(BaseService):
         """
 
         store = self._store
-        assert store is not None  # narrowed by build()
         try:
             await publish_qc_stills_to_store(store, prefix, revision, None, source)
         except Exception as exc:  # noqa: BLE001 - diagnostic stills, never fatal
@@ -610,22 +591,11 @@ class EditBuildService(BaseService):
         # the generation object the episode pointer names (SHA-verified). The
         # remap/stage below is identical either way, so the manifest's captions
         # section keeps its exact shape.
-        source_text: str | None = None
-        if self._store is not None and workspace_prefix is not None:
-            source_text = await self._captions_text_from_store(
-                workspace_prefix, transcript_generation, captions_sha256
-            )
-        else:
-            srt_path = captions.captions_source(root)
-            if srt_path is not None:
-                try:
-                    source_text = await anyio.to_thread.run_sync(
-                        partial(srt_path.read_text, encoding="utf-8")
-                    )
-                except (OSError, UnicodeDecodeError) as exc:
-                    raise InvalidOperationError(
-                        "the captions transcript is not a readable SRT file"
-                    ) from exc
+        if workspace_prefix is None:
+            raise InvalidOperationError("the episode has no workspace prefix")
+        source_text = await self._captions_text_from_store(
+            workspace_prefix, transcript_generation, captions_sha256
+        )
         caption_request = None
         caption_manifest: dict[str, Any] = {"applied": False}
         if source_text is not None:
@@ -700,7 +670,6 @@ class EditBuildService(BaseService):
         if generation <= 0:
             return None
         store = self._store
-        assert store is not None  # narrowed by _finish
         key = captions_key(workspace_prefix, generation)
         try:
             streamed = await store.get_stream(key)
@@ -768,40 +737,6 @@ class EditBuildService(BaseService):
             imports.append((key, entry))
         return tuple(imports), audio_key
 
-    def _imports(
-        self,
-        plan: RoughCutPlan,
-        *,
-        angles: Sequence[_SourceRef],
-        program: _SourceRef,
-        microphones: Sequence[_SourceRef],
-        probe_audio: bool,
-        source_paths: dict[UUID, Path] | None = None,
-    ) -> tuple[tuple[MediaImport, ...], str]:
-        """The media files to import once, at resolved local paths."""
-
-        refs, audio_key = self._import_refs(
-            plan,
-            angles=angles,
-            program=program,
-            microphones=microphones,
-            probe_audio=probe_audio,
-        )
-        imports = tuple(
-            MediaImport(
-                key=key,
-                path=entry.path,
-                media_path=(
-                    source_paths[entry.id]
-                    if source_paths is not None
-                    else source_file(self._datasets_dir, entry)
-                ),
-            )
-            for key, entry in refs
-        )
-        return imports, audio_key
-
-
 def _resource_candidates(
     records: Sequence[ResourceRecord],
 ) -> list[ResourceRecord]:
@@ -865,29 +800,6 @@ def _qc_record(result: QcResult) -> dict[str, Any]:
             for still in result.stills
         ],
     }
-
-
-def _publish_qc(source: Path, target: Path) -> None:
-    """Move validated stills next to the revision they gated.
-
-    The revision is already stored, so a filesystem hiccup must not fail the
-    build: the stills are diagnostic and the manifest already records that the
-    gate passed.
-    """
-
-    try:
-        if target.exists():
-            shutil.rmtree(target)
-        os.replace(source, target)
-    except OSError as exc:
-        # No exc_info: a traceback would carry the QC source/target host paths
-        # into the worker log. The redacted message says what failed; the
-        # stills themselves are diagnostic only.
-        logger.warning(
-            "cannot publish QC stills next to a stored revision: %s",
-            redact_paths(str(exc), source, target),
-        )
-        shutil.rmtree(source, ignore_errors=True)
 
 
 async def _report(progress: Progress | None, value: float, message: str) -> None:

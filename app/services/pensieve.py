@@ -27,7 +27,7 @@ import Pensieve and must not start depending on it.
 The whole tree is written into a sibling temporary directory and then moved
 into place, so a failed export never leaves a half-written handoff.
 
-Object-store mode (``storage_backend_exports=s3``, Phase 3) keeps that
+Object-store mode (Phase 3) keeps that
 local build (the SQLite seed needs a seekable file) and then PUTs the tree
 to a unique generation prefix, ``manifest.json`` (the existing object
 digests) last inside the generation, and a ``current`` pointer object
@@ -83,11 +83,12 @@ from app.services.base import BaseService
 from app.services.exporting import (
     canonical_digest,
     file_digest,
-    publish_directory,
 )
 from app.services.paths import model_key, pensieve_current_key, pensieve_file_key
 from app.services.thresholds import resolve_match_thresholds
-from app.storage import exports_store_or_none, models_store_or_none, put_stream_file
+from app.storage import exports_store as make_exports_store
+from app.storage import models_store as make_models_store
+from app.storage import put_stream_file
 from app.storage.base import CHUNK_SIZE, ObjectStore
 from app.storage.models import shared_model_cache
 
@@ -246,13 +247,13 @@ class PensieveExportService(BaseService):
         self._exports_dir = Path(
             settings.exports_dir if exports_dir is None else exports_dir
         )
-        self._exports_store = exports_store_or_none(
+        self._exports_store = make_exports_store(
             settings, injected=exports_store
         )
         self._models_dir = Path(
             settings.models_dir if models_dir is None else models_dir
         )
-        self._models_store = models_store_or_none(settings, injected=models_store)
+        self._models_store = make_models_store(settings, injected=models_store)
         # Bucket weights downloaded to scratch for one export (deleted after).
         self._temp_model_files: list[Path] = []
 
@@ -348,16 +349,12 @@ class PensieveExportService(BaseService):
                 )
             )
             await report(0.85, "publishing export")
-            if self._exports_store is not None:
-                generation = uuid4().hex
-                await self._publish_to_store(temporary, target.name, generation)
-                await anyio.to_thread.run_sync(
-                    partial(shutil.rmtree, temporary, ignore_errors=True)
-                )
-                directory = None
-            else:
-                await anyio.to_thread.run_sync(partial(_publish, temporary, target))
-                directory = target
+            generation = uuid4().hex
+            await self._publish_to_store(temporary, target.name, generation)
+            await anyio.to_thread.run_sync(
+                partial(shutil.rmtree, temporary, ignore_errors=True)
+            )
+            directory = None
         except BaseException:
             await anyio.to_thread.run_sync(
                 partial(shutil.rmtree, temporary, True)
@@ -409,7 +406,6 @@ class PensieveExportService(BaseService):
         """PUT the built tree to one generation; manifest, then pointer, last."""
 
         store = self._exports_store
-        assert store is not None  # narrowed by export()
         files = await anyio.to_thread.run_sync(
             partial(
                 sorted,
@@ -511,18 +507,11 @@ class PensieveExportService(BaseService):
         """Resolve one ``model.path`` row to a readable local file.
 
         Resolution order: absolute rows are legacy host files and resolve
-        locally only, in every mode. Relative rows in ``s3`` models mode
-        go through the download cache **first** - the bucket copy is
-        authoritative and SHA-verified against ``metrics["sha256"]``
-        when recorded - so a stale local download-cache file can never
-        shadow a newer trained artifact. Only when the bucket has no
-        usable copy does a local file under the injected ``models_dir``
-        serve, and then only if its digest matches the row's recorded
-        SHA-256 (when one is recorded); the last resort is a scratch
+        locally only. Relative rows go through the download cache - the
+        bucket copy is authoritative and SHA-verified against
+        ``metrics["sha256"]`` when recorded; the fallback is a scratch
         download (deleted after export) for processes whose
-        ``models_dir`` is not writable (the API mounts no models volume).
-        In local mode relative rows resolve under ``models_dir`` as
-        before, with the same digest check when recorded.
+        ``models_dir`` is not writable.
         """
 
         raw = model.path
@@ -532,45 +521,21 @@ class PensieveExportService(BaseService):
         expect_sha256 = expect if isinstance(expect, str) and expect else None
         if Path(raw).is_absolute():
             return _model_file(raw, self._models_dir)
-        if self._models_store is not None:
-            relative = raw.removeprefix("models/")
-            try:
-                key = model_key(relative)
-            except StorageError:
-                key = None
-            if key is not None:
-                try:
-                    cache = shared_model_cache(
-                        self._models_dir, settings.storage_cache_max_bytes
-                    )
-                    return await cache.materialize_file(
-                        self._models_store, relative, expect_sha256=expect_sha256
-                    )
-                except (StorageError, OSError):
-                    pass  # verified-local / scratch fallbacks below
-                local = _model_file(raw, self._models_dir)
-                if local is not None and await self._local_matches(
-                    local, expect_sha256
-                ):
-                    return local
-                return await self._download_model_temp(
-                    key, expect_sha256=expect_sha256
-                )
-        local = _model_file(raw, self._models_dir)
-        if local is not None and await self._local_matches(local, expect_sha256):
-            return local
-        return None
-
-    async def _local_matches(self, path: Path, expect_sha256: str | None) -> bool:
-        """A local candidate is usable when it matches the recorded digest."""
-
-        if expect_sha256 is None:
-            return True
+        relative = raw.removeprefix("models/")
         try:
-            digest = await anyio.to_thread.run_sync(partial(file_digest, path))
-        except OSError:
-            return False
-        return digest["sha256"] == expect_sha256
+            key = model_key(relative)
+        except StorageError:
+            return None
+        try:
+            cache = shared_model_cache(
+                self._models_dir, settings.storage_cache_max_bytes
+            )
+            return await cache.materialize_file(
+                self._models_store, relative, expect_sha256=expect_sha256
+            )
+        except (StorageError, OSError):
+            pass  # scratch-download fallback below
+        return await self._download_model_temp(key, expect_sha256=expect_sha256)
 
     async def _download_model_temp(
         self, key: str, *, expect_sha256: str | None
@@ -578,7 +543,6 @@ class PensieveExportService(BaseService):
         """Download one bucket weight to scratch (deleted after the export)."""
 
         store = self._models_store
-        assert store is not None  # narrowed by _resolve_model_file
         try:
             streamed = await store.get_stream(key)
         except StorageError:
@@ -1017,17 +981,6 @@ def _verify_seed(connection: sqlite3.Connection) -> None:
             f"the Pensieve seed has user_version {user_version}, "
             f"expected {PENSIEVE_SHOW_SCHEMA_VERSION}"
         )
-
-
-def _publish(temporary: Path, target: Path) -> None:
-    """Fsync and swap the finished tree in, then sweep stale leftovers.
-
-    The swap itself lives in :func:`app.services.exporting.publish_directory`;
-    cleanup is best effort and never fails the export.
-    """
-
-    publish_directory(temporary, target)
-    _cleanup_stale(target.parent, target.name)
 
 
 def _cleanup_stale(root: Path, name: str) -> None:

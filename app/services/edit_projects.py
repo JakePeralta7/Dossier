@@ -14,7 +14,7 @@ the winner's bytes. A failure after publication (for example a failed commit)
 leaves an orphan file for a future GC: this service never deletes a published
 file, because a committed revision may reference it.
 
-On the object store (``storage_backend_datasets=s3``) the same ordering holds
+On the object store the same ordering holds
 with staging objects instead of sibling temps: the revision (and manifest, when
 present) are PUT to unique staging keys outside any transaction - the S3
 adapter sends large bodies as multipart - then a short row-lock transaction
@@ -30,7 +30,6 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import os
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -51,7 +50,6 @@ from app.core.exceptions import (
     PayloadTooLargeError,
     StorageNotFoundError,
 )
-from app.media.storage import resolve_under
 from app.models.edit_project import EditProject, EditProjectRevision
 from app.models.episode import Episode
 from app.repositories.edit_project import (
@@ -61,19 +59,16 @@ from app.repositories.edit_project import (
 from app.repositories.episode import SourceRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService, PageResult
-from app.services.exporting import fsync_directory
 from app.services.paths import (
     export_marker_key,
     export_media_key,
     is_generation_id,
-    manifest_file,
     manifest_key,
-    require_workspace,
     resolve_workspace_prefix,
-    revision_file,
     revision_key,
 )
-from app.storage import datasets_store_or_none, exports_store_or_none
+from app.storage import datasets_store
+from app.storage import exports_store as make_exports_store
 from app.storage.base import ObjectStore
 
 PROJECT_SCHEMA_VERSION = 19
@@ -130,10 +125,10 @@ class EditProjectService(BaseService):
         )
         # None keeps the local sibling-temp publish byte-identical; an injected
         # store (or the s3 backend switch) routes revisions through it.
-        self._store = datasets_store_or_none(settings, injected=store)
+        self._store = datasets_store(settings, injected=store)
         # The deliverables twin: exports resolution (below) reads the marker
-        # through this store when ``storage_backend_exports=s3``.
-        self._exports_store = exports_store_or_none(settings, injected=exports_store)
+        # through this store.
+        self._exports_store = make_exports_store(settings, injected=exports_store)
 
     # ------------------------------------------------------------------ reads
 
@@ -221,24 +216,12 @@ class EditProjectService(BaseService):
 
         await self.revision(episode_id, revision)
         _require_export_name(name)
-        if self._exports_store is not None:
-            return await self._resolve_export_from_store(episode_id, revision, name)
-        directory = self._exports_dir / str(episode_id) / str(revision)
-        try:
-            path = resolve_under(directory, name)
-            sidecar = resolve_under(directory, f"{name}.json")
-        except ValueError as exc:
-            raise NotFoundError("export", name) from exc
-        if not path.is_file() or not sidecar.is_file():
-            raise NotFoundError("export", name)
-        size = await anyio.to_thread.run_sync(partial(Path.stat, path))
-        return ExportDownload(path=path, size_bytes=size.st_size)
+        return await self._resolve_export_from_store(episode_id, revision, name)
 
     async def _resolve_export_from_store(
         self, episode_id: UUID, revision: int, name: str
     ) -> ExportDownload:
         store = self._exports_store
-        assert store is not None  # narrowed by resolve_export
         try:
             streamed = await store.get_stream(export_marker_key(episode_id, revision, name))
         except StorageNotFoundError as exc:
@@ -284,19 +267,8 @@ class EditProjectService(BaseService):
     ) -> bytes:
         """Read, resolve and hash-check one revision's stored bytes."""
 
-        if self._store is not None:
-            prefix = await self._workspace_prefix(episode_id)
-            return await self._read_row_from_store(prefix, row)
-        root = await self._workspace(episode_id)
-        try:
-            path = resolve_under(root, row.path)
-        except ValueError as exc:
-            raise NotFoundError("edit revision", row.revision) from exc
-        # One worker call covers the (up to 64 MiB) read and its SHA-256: the
-        # hash must not run on the event loop after the read returns.
-        return await anyio.to_thread.run_sync(
-            partial(_read_verified, path, row.sha256, row.revision)
-        )
+        prefix = await self._workspace_prefix(episode_id)
+        return await self._read_row_from_store(prefix, row)
 
     async def _read_row_from_store(self, prefix: str, row: EditProjectRevision) -> bytes:
         """Read one revision's object and hash-check it against its row.
@@ -308,7 +280,6 @@ class EditProjectService(BaseService):
         """
 
         store = self._store
-        assert store is not None  # narrowed by _read_row
         key = _stored_revision_key(prefix, row.path, row.revision)
         try:
             streamed = await store.get_stream(key)
@@ -327,7 +298,6 @@ class EditProjectService(BaseService):
         """The episode's workspace key prefix on the object store."""
 
         store = self._store
-        assert store is not None  # only called in s3 mode
         episode = await self._uow.repository(Episode).require(episode_id)
         sources = await self._uow.repo(SourceRepository).list_for_episode(episode_id)
         return await resolve_workspace_prefix(store, episode, sources)
@@ -357,92 +327,15 @@ class EditProjectService(BaseService):
         _validate_expected_head(expected_head)
         manifest_bytes = _manifest_bytes(manifest)
 
-        if self._store is not None:
-            return await self._store_on_object_store(
-                episode_id,
-                content=content,
-                source=source,
-                base_revision=base_revision,
-                schema_version=schema_version,
-                expected_head=expected_head,
-                manifest_bytes=manifest_bytes,
-            )
-
-        root = await self._workspace(episode_id)
-        projects = self._uow.repo(EditProjectRepository)
-        project = await projects.by_episode(episode_id)
-        head = 0 if project is None else project.head_revision
-        _require_expected_head(expected_head, head)
-        target = revision_file(root, head + 1)
-        manifest_target = (
-            manifest_file(root, head + 1) if manifest_bytes is not None else None
+        return await self._store_on_object_store(
+            episode_id,
+            content=content,
+            source=source,
+            base_revision=base_revision,
+            schema_version=schema_version,
+            expected_head=expected_head,
+            manifest_bytes=manifest_bytes,
         )
-
-        temporary = await anyio.to_thread.run_sync(
-            partial(_write_temporary, target, content)
-        )
-        manifest_temporary: Path | None = None
-        published = False
-        manifest_published = False
-        try:
-            if manifest_target is not None and manifest_bytes is not None:
-                manifest_temporary = await anyio.to_thread.run_sync(
-                    partial(_write_temporary, manifest_target, manifest_bytes)
-                )
-            async with self._uow.transaction():
-                # The scalar lock is read fresh from the database, never from
-                # the identity map: the pre-read above must not let a
-                # concurrent save pass this re-check with a stale head.
-                locked_head = await projects.lock_head(episode_id)
-                current = 0 if locked_head is None else locked_head
-                _require_expected_head(expected_head, current)
-                if current != head:
-                    # The temporary file was written for head + 1; never publish
-                    # it over a revision chosen for a different head.
-                    raise ConflictError(
-                        f"the edit project head moved to {current}; "
-                        f"expected {head}"
-                    )
-                if locked_head is None:
-                    project_row = await projects.add(
-                        EditProject(episode_id=episode_id, head_revision=0)
-                    )
-                else:
-                    project_row = await projects.require_by_episode(episode_id)
-                revision = current + 1
-                await anyio.to_thread.run_sync(partial(_publish, temporary, target))
-                published = True
-                if manifest_target is not None and manifest_temporary is not None:
-                    await anyio.to_thread.run_sync(
-                        partial(_publish, manifest_temporary, manifest_target)
-                    )
-                    manifest_published = True
-                row = await self._uow.repo(EditProjectRevisionRepository).add(
-                    EditProjectRevision(
-                        project_id=project_row.id,
-                        revision=revision,
-                        source=source,
-                        base_revision=base_revision,
-                        schema_version=schema_version,
-                        sha256=hashlib.sha256(content).hexdigest(),
-                        size_bytes=len(content),
-                        path=target.relative_to(root).as_posix(),
-                    )
-                )
-                project_row.head_revision = revision
-                await self._uow.session.flush()
-                return row
-        except IntegrityError as exc:
-            raise ConflictError(
-                "a concurrent save already took this revision"
-            ) from exc
-        finally:
-            if not published:
-                await anyio.to_thread.run_sync(partial(_discard, temporary))
-            if manifest_temporary is not None and not manifest_published:
-                await anyio.to_thread.run_sync(
-                    partial(_discard, manifest_temporary)
-                )
 
     async def _store_on_object_store(
         self,
@@ -464,7 +357,6 @@ class EditProjectService(BaseService):
         """
 
         store = self._store
-        assert store is not None  # narrowed by store()
         prefix = await self._workspace_prefix(episode_id)
         projects = self._uow.repo(EditProjectRepository)
         project = await projects.by_episode(episode_id)
@@ -541,13 +433,6 @@ class EditProjectService(BaseService):
 
     # ------------------------------------------------------------------ helpers
 
-    async def _workspace(self, episode_id: UUID) -> Path:
-        episode = await self._uow.repository(Episode).require(episode_id)
-        sources = await self._uow.repo(SourceRepository).list_for_episode(
-            episode_id
-        )
-        return require_workspace(self._datasets_dir, episode, sources)
-
 
 # ---------------------------------------------------------------------- helpers
 
@@ -603,20 +488,6 @@ def _require_export_name(name: str) -> None:
     )
     if unsafe:
         raise NotFoundError("export", name)
-
-
-def _read_verified(path: Path, sha256: str, revision: int) -> bytes:
-    """Read and hash one revision in a worker thread; raises domain errors.
-
-    Runs inside ``anyio.to_thread.run_sync`` so both the file read and the
-    SHA-256 of up to 64 MiB stay off the event loop.
-    """
-
-    try:
-        content = path.read_bytes()
-    except OSError as exc:
-        raise NotFoundError("edit revision", revision) from exc
-    return _verify_bytes(content, sha256, revision)
 
 
 def _verify_bytes(content: bytes, sha256: str, revision: int) -> bytes:
@@ -726,33 +597,6 @@ def _manifest_bytes(manifest: Mapping[str, Any] | None) -> bytes | None:
     return (rendered + "\n").encode("utf-8")
 
 
-def _write_temporary(target: Path, data: bytes) -> Path:
-    """Write and fsync ``data`` next to ``target``; returns the temp path."""
-
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.parent / f".{target.name}.tmp-{uuid4().hex}"
-    try:
-        with temporary.open("wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
-    return temporary
-
-
-def _publish(temporary: Path, target: Path) -> None:
-    """Atomically move a finished file into place and persist the rename."""
-
-    os.replace(temporary, target)
-    fsync_directory(target.parent)
-
-
-def _discard(path: Path) -> None:
-    path.unlink(missing_ok=True)
-
-
 __all__ = [
     "PROJECT_SCHEMA_VERSION",
     "EditProjectHead",
@@ -760,3 +604,5 @@ __all__ = [
     "ExportDownload",
     "ProjectSource",
 ]
+
+

@@ -847,17 +847,6 @@ class Settings(BaseSettings):
     # its own data root, not a subdirectory of models_dir, so it is not part of
     # the model-path rebase.
     resources_dir: Path = Path("/data/resources")
-    # Per-root object-store backend switches. Phase 1 added resources; Phase 2
-    # added datasets (episode workspaces); Phase 3 added exports (rendered
-    # exports, browser proxies and the Pensieve handoff); Phase 5 adds models
-    # (worker download-cache artifacts under the ``models/`` prefix) and runs
-    # (training run trees under ``runs/``). Every root defaults to ``local`` -
-    # the zero-config dev path - and flips independently.
-    storage_backend_resources: Literal["local", "s3"] = "local"
-    storage_backend_datasets: Literal["local", "s3"] = "local"
-    storage_backend_exports: Literal["local", "s3"] = "local"
-    storage_backend_models: Literal["local", "s3"] = "local"
-    storage_backend_runs: Literal["local", "s3"] = "local"
     # Tier 2 working-set cache (Phase 4): managed masters live in the bucket
     # and subprocess consumers (FilmCraft, ffmpeg, ffprobe, OpenCV) read them
     # from this bounded local cache instead. The cache dir mirrors bucket

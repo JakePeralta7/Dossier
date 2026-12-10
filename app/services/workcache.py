@@ -1,18 +1,14 @@
 """Resolve stored sources to local files through the working-set cache.
 
-This is the subprocess seam of Phase 4: services that hand media to
-FilmCraft, ffmpeg, ffprobe or OpenCV ask here for a real local path. In
-local mode (no object store) the answer is exactly :func:`source_file`'s
-path. In object-store mode a source whose bucket object exists at its
-managed key is materialized into the working-set cache and pinned for the
-job's duration; a source with no bucket object falls back to its local
-file - the pre-cutover layout the Phase 2/3 suites (and a deployment
-mid-copy) still have. Converted reference masters carry ``root == ""``
-with their workspace-relative path, so they pin exactly like managed
-masters; an unconverted reference source derives its key from its
-root-relative path, which the conversion writes under the episode
-workspace prefix instead - so its lookup misses and it keeps resolving
-on its read-only media-root filesystem.
+This is the subprocess seam: services that hand media to FilmCraft, ffmpeg,
+ffprobe or OpenCV ask here for a real local path. S3 is the only store of
+record, so a source's bucket object at its managed key is materialized
+into the working-set cache and pinned for the job's duration; a missing
+bucket object fails visibly (``StorageNotFoundError`` from the cache fill)
+instead of falling back to any local file. Converted reference masters
+carry ``root == ""`` with their workspace-relative path, so they pin
+exactly like managed masters. SMB media roots are import-only (see
+``app/services/reference_import.py``) and are never read here.
 
 Validity is the cache's HEAD + SHA rule (see :mod:`app.storage.cache`): the
 expected digest is the row's recorded SHA-256 (shared by every row naming
@@ -38,8 +34,8 @@ from uuid import UUID
 import anyio
 
 from app.config import settings
-from app.core.exceptions import StorageError
-from app.services.paths import DATASETS_KEY_PREFIX, source_file
+from app.core.exceptions import StorageError, StorageNotFoundError
+from app.services.paths import DATASETS_KEY_PREFIX
 from app.storage.base import ObjectStore, validate_object_key
 from app.storage.cache import CacheRequest, WorkingSetCache
 
@@ -82,22 +78,16 @@ _cache_registry_lock = threading.Lock()
 
 
 def working_set_cache(
-    store: ObjectStore | None,
+    store: ObjectStore,
     injected: WorkingSetCache | None = None,
     *,
     cache_dir: Path | None = None,
     max_bytes: int | None = None,
-) -> WorkingSetCache | None:
-    """The cache for ``store``: injected wins, else the process singleton.
-
-    ``None`` when there is no object store (local mode never touches the
-    cache) - callers then keep their established filesystem paths.
-    """
+) -> WorkingSetCache:
+    """The cache for ``store``: injected wins, else the process singleton."""
 
     if injected is not None:
         return injected
-    if store is None:
-        return None
     root = settings.storage_cache_dir if cache_dir is None else cache_dir
     cap = settings.storage_cache_max_bytes if max_bytes is None else max_bytes
     key = (str(Path(root).resolve()), cap)
@@ -133,8 +123,8 @@ async def _classify(
     store: ObjectStore,
     sources: Sequence[CacheSourceLike],
     digest_sources: Sequence[CacheSourceLike] | None = None,
-) -> tuple[list[CacheRequest], dict[str, str]]:
-    """Bucket requests for managed objects that exist; paths that are local.
+) -> list[CacheRequest]:
+    """Bucket requests for every distinct stored path (all must exist).
 
     ``digest_sources`` (default: ``sources``) supplies sibling row digests
     for files whose own row carries none (embedded-stream rows): pinning a
@@ -144,46 +134,40 @@ async def _classify(
 
     digests = _sha_by_path(sources if digest_sources is None else digest_sources)
     requests: list[CacheRequest] = []
-    bucket_paths: dict[str, str] = {}  # stored path -> bucket key
-    local_paths: set[str] = set()
+    seen: set[str] = set()
     for source in sources:
-        if source.path in bucket_paths or source.path in local_paths:
+        if source.path in seen:
             continue
+        seen.add(source.path)
         key = managed_source_key(source.path)
-        if key is not None and await store.head(key) is not None:
-            bucket_paths[source.path] = key
-            requests.append(
-                CacheRequest(
-                    store,
-                    key,
-                    expect_sha256=digests.get(source.path) or None,
-                )
+        if key is None or await store.head(key) is None:
+            raise StorageNotFoundError("object was not found in object storage")
+        requests.append(
+            CacheRequest(
+                store,
+                key,
+                expect_sha256=digests.get(source.path) or None,
             )
-        else:
-            local_paths.add(source.path)
-    return requests, {**bucket_paths, **{path: path for path in local_paths}}
+        )
+    return requests
 
 
 async def pin_sources(
-    store: ObjectStore | None,
-    cache: WorkingSetCache | None,
-    datasets_dir: Path,
+    store: ObjectStore,
+    cache: WorkingSetCache,
     sources: Sequence[CacheSourceLike],
     *,
     digest_sources: Sequence[CacheSourceLike] | None = None,
 ) -> tuple[dict[UUID, Path], list[Path]]:
-    """Resolve every source, pinning the bucket-backed ones in the cache.
+    """Resolve every source, pinning its bucket object in the cache.
 
     Returns ``(paths by source id, pinned cache paths)``; the caller owns
     one ``cache.unpin(pinned)`` (plus eviction) when the paths are done.
-    Local-mode and legacy-local resolutions pin nothing. ``digest_sources``
-    supplies sibling digests when ``sources`` is a pin subset (see
-    :func:`_classify`).
+    ``digest_sources`` supplies sibling digests when ``sources`` is a pin
+    subset (see :func:`_classify`).
     """
 
-    if store is None or cache is None:
-        return {source.id: source_file(datasets_dir, source) for source in sources}, []
-    requests, kinds = await _classify(store, sources, digest_sources)
+    requests = await _classify(store, sources, digest_sources)
     resolved: dict[UUID, Path] = {}
     pinned: list[Path] = []
     if requests:
@@ -197,20 +181,14 @@ async def pin_sources(
     else:
         by_stored = {}
     for source in sources:
-        if source.path in by_stored:
-            resolved[source.id] = by_stored[source.path]
-        elif kinds.get(source.path) == source.path and source.path not in by_stored:
-            resolved[source.id] = source_file(datasets_dir, source)
-        else:  # pragma: no cover - _classify accounted for every path
-            resolved[source.id] = source_file(datasets_dir, source)
+        resolved[source.id] = by_stored[source.path]
     return resolved, pinned
 
 
 @asynccontextmanager
 async def pinned_source_paths(
-    store: ObjectStore | None,
-    cache: WorkingSetCache | None,
-    datasets_dir: Path,
+    store: ObjectStore,
+    cache: WorkingSetCache,
     sources: Sequence[CacheSourceLike],
     *,
     digest_sources: Sequence[CacheSourceLike] | None = None,
@@ -218,12 +196,12 @@ async def pinned_source_paths(
     """``pin_sources`` scoped to a ``with`` block, unpinned shielded."""
 
     paths, pinned = await pin_sources(
-        store, cache, datasets_dir, sources, digest_sources=digest_sources
+        store, cache, sources, digest_sources=digest_sources
     )
     try:
         yield paths
     finally:
-        if pinned and cache is not None:
+        if pinned:
             cache.unpin(pinned)
             with anyio.CancelScope(shield=True):
                 await anyio.to_thread.run_sync(cache.evict)
@@ -231,9 +209,8 @@ async def pinned_source_paths(
 
 @asynccontextmanager
 async def pinned_source_path(
-    store: ObjectStore | None,
-    cache: WorkingSetCache | None,
-    datasets_dir: Path,
+    store: ObjectStore,
+    cache: WorkingSetCache,
     sources: Sequence[CacheSourceLike],
     source_id: UUID,
     *,
@@ -242,27 +219,23 @@ async def pinned_source_path(
     """One source's pinned local path (``sources`` supplies sibling digests)."""
 
     async with pinned_source_paths(
-        store, cache, datasets_dir, sources, digest_sources=digest_sources
+        store, cache, sources, digest_sources=digest_sources
     ) as paths:
         yield paths[source_id]
 
 
 async def pin_resources(
-    store: ObjectStore | None,
-    cache: WorkingSetCache | None,
-    resources_dir: Path,
+    store: ObjectStore,
+    cache: WorkingSetCache,
     records: Sequence[CacheResourceLike],
 ) -> tuple[dict[UUID, Path], list[Path]]:
-    """Resolve resource blobs like :func:`pin_sources` (bucket or local).
+    """Resolve resource blobs like :func:`pin_sources` (bucket only).
 
     Bucket blobs land at ``resources/<storage_path>`` below the cache root;
-    a record with no bucket object keeps its local resources-dir path when
-    that file exists, and is omitted otherwise (selection then warns, or
-    flags a missing end card, exactly as for an absent local blob).
+    a record with no bucket object is omitted (selection then warns, or
+    flags a missing end card, exactly as for an absent blob).
     """
 
-    if store is None or cache is None:
-        return {}, []
     requests: list[CacheRequest] = []
     by_id_key: dict[UUID, str] = {}
     resolved: dict[UUID, Path] = {}
@@ -283,10 +256,6 @@ async def pin_resources(
                     cache_relpath=f"resources/{record.storage_path}",
                 )
             )
-        else:
-            local = resources_dir.joinpath(*record.storage_path.split("/"))
-            if local.is_file():
-                resolved[record.id] = local
     if requests:
         materialized = await cache.pin_and_materialize(requests)
         pinned: list[Path] = []
@@ -309,18 +278,17 @@ async def pin_resources(
 
 @asynccontextmanager
 async def pinned_resources(
-    store: ObjectStore | None,
-    cache: WorkingSetCache | None,
-    resources_dir: Path,
+    store: ObjectStore,
+    cache: WorkingSetCache,
     records: Sequence[CacheResourceLike],
 ) -> AsyncIterator[dict[UUID, Path]]:
     """``pin_resources`` scoped to a ``with`` block, unpinned shielded."""
 
-    paths, pinned = await pin_resources(store, cache, resources_dir, records)
+    paths, pinned = await pin_resources(store, cache, records)
     try:
         yield paths
     finally:
-        if pinned and cache is not None:
+        if pinned:
             cache.unpin(pinned)
             with anyio.CancelScope(shield=True), suppress(Exception):
                 await anyio.to_thread.run_sync(cache.evict)

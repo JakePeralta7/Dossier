@@ -42,7 +42,7 @@ import anyio
 
 from app.config import Settings
 from app.core.exceptions import StorageError
-from app.storage import ObjectStore, create_s3_object_store
+from app.storage import ObjectStore, create_s3_object_store, resolve_s3_config
 from app.storage.base import CHUNK_SIZE
 
 _ACCESS_VAR = "DOSSIER_S3_ACCESS_KEY_FILE"
@@ -75,13 +75,14 @@ class CopyResult:
 
 
 def copy_config_from_settings(current: Settings) -> CopyConfig:
+    resolved = resolve_s3_config(current)
     return CopyConfig(
         resources_dir=Path(current.resources_dir),
-        endpoint_url=current.s3_endpoint_url.strip(),
-        bucket=current.s3_bucket.strip(),
-        region=current.s3_region.strip() or "us-east-1",
-        access_key_file=current.s3_access_key_file,
-        secret_key_file=current.s3_secret_key_file,
+        endpoint_url=resolved.endpoint_url,
+        bucket=resolved.bucket,
+        region=resolved.region,
+        access_key_file=resolved.access_key_file,
+        secret_key_file=resolved.secret_key_file,
     )
 
 

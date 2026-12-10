@@ -1,133 +1,32 @@
 """Safe episode-relative paths shared by analysis services and playback.
 
-``source.path`` is relative to its ``source.root`` (the dataset for managed
-episodes, or a configured read-only media root for reference episodes). The
-writable episode workspace is recorded on ``episode.workspace``; legacy rows
-fall back to the nearest ancestor that contains an ``episode.toml``. Every
-analysis artifact (``analysis/``, thumbnails) lives in the workspace. Nothing
-here touches the database or the API, so both a service and a router helper can
-use it without breaking the layer contract.
-
-Phase 2 adds the object-store twin of this vocabulary: episode workspaces live
-under the ``datasets/<episode.workspace>/`` key prefix, and the suffixes mirror
-the local layout verbatim (``analysis/edit/revisions/000001.fcproj`` and so on),
-so a stored relative path means the same thing in both modes. The legacy
-ancestor fallback becomes a HEAD on ``episode.toml`` at each ancestor prefix
-(see :func:`resolve_workspace_prefix`); ``episode.toml`` itself stays a written
-object in s3 mode (ingest PUTs it beside the local file it writes today) so
-training discovery keeps working unchanged. The Path helpers below remain the
-local mode and the Tier 2 working-set cache vocabulary.
+``source.path`` is relative to its workspace; the writable episode workspace
+is recorded on ``episode.workspace``. Every analysis artifact (``analysis/``,
+thumbnails) lives under the workspace prefix in the bucket. The Path helpers
+below name *scratch* locations (ffmpeg temporaries, materialized working
+copies) mirroring bucket keys - never storage of record. The object-store
+twin of this vocabulary: episode workspaces live under the
+``datasets/<episode.workspace>/`` key prefix, and the suffixes mirror the
+scratch layout verbatim (``analysis/edit/revisions/000001.fcproj`` and so on),
+so a stored relative path means the same thing in both. The legacy ancestor
+fallback is a HEAD on ``episode.toml`` at each ancestor prefix (see
+:func:`resolve_workspace_prefix`).
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
-from app.core.exceptions import (
-    InvalidMediaError,
-    InvalidOperationError,
-    StorageError,
-)
+from app.core.exceptions import InvalidOperationError, StorageError
 from app.media.bundle import SPEC_NAME
-from app.media.roots import resolve_source_path
-from app.media.storage import resolve_under
 from app.models.episode import Episode
 from app.models.source import Source
 from app.storage.base import validate_object_key
 
 if TYPE_CHECKING:
     from app.storage.base import ObjectStore
-
-
-class SourcePathLike(Protocol):
-    """Anything carrying a media root name and a root-relative path."""
-
-    @property
-    def root(self) -> str: ...
-
-    @property
-    def path(self) -> str: ...
-
-
-def find_episode_root(
-    datasets_dir: Path, sources: Sequence[Source]
-) -> Path | None:
-    """Return the first source's nearest ancestor with an ``episode.toml``."""
-
-    base = datasets_dir.resolve()
-    for source in sources:
-        try:
-            path = resolve_under(base, source.path)
-        except ValueError:
-            continue
-        for parent in (path.parent, *path.parents):
-            if not parent.is_relative_to(base):
-                break
-            if (parent / SPEC_NAME).is_file():
-                return parent
-    return None
-
-
-def workspace_root(
-    datasets_dir: Path, episode: Episode, sources: Sequence[Source]
-) -> Path | None:
-    """Return the writable episode directory.
-
-    New episodes record it on the row, so a reference episode whose media lives
-    on a read-only NAS mount still writes analysis and labels locally. Legacy
-    rows without a workspace fall back to the manifest walk.
-    """
-
-    if episode.workspace:
-        try:
-            return resolve_under(datasets_dir, episode.workspace)
-        except ValueError as exc:
-            raise InvalidOperationError(
-                f"episode workspace is outside the dataset: {episode.workspace}"
-            ) from exc
-    return find_episode_root(datasets_dir, sources)
-
-
-def require_workspace(
-    datasets_dir: Path, episode: Episode, sources: Sequence[Source]
-) -> Path:
-    """Like :func:`workspace_root` but raises a domain error when absent."""
-
-    root = workspace_root(datasets_dir, episode, sources)
-    if root is None:
-        raise InvalidOperationError(
-            "the episode has no workspace; re-ingest it to create one"
-        )
-    return root
-
-
-def require_episode_root(
-    datasets_dir: Path, sources: Sequence[Source]
-) -> Path:
-    """Like :func:`find_episode_root` but raises a domain error when absent."""
-
-    root = find_episode_root(datasets_dir, sources)
-    if root is None:
-        raise InvalidOperationError(
-            "the episode has no stored bundle root; re-ingest it with a manifest"
-        )
-    return root
-
-
-def source_file(datasets_dir: Path, source: SourcePathLike) -> Path:
-    """Resolve one stored source, rejecting traversal and missing files."""
-
-    try:
-        path = resolve_source_path(datasets_dir, source.root, source.path)
-    except (ValueError, InvalidOperationError) as exc:
-        raise InvalidOperationError(
-            f"source path is outside its media root: {source.path}"
-        ) from exc
-    if not path.is_file():
-        raise InvalidMediaError(f"source file is missing: {source.path}")
-    return path
 
 
 def audio_cache_file(root: Path, source_id: object) -> Path:
@@ -543,7 +442,6 @@ __all__ = [
     "episode_toml_key",
     "export_marker_key",
     "export_media_key",
-    "find_episode_root",
     "is_generation_id",
     "job_dir",
     "labels_current_key",
@@ -565,17 +463,13 @@ __all__ = [
     "qc_dir",
     "qc_file_key",
     "qc_manifest_key",
-    "require_episode_root",
-    "require_workspace",
     "resolve_workspace_prefix",
     "revision_file",
     "revision_key",
     "run_key",
     "scratch_workspace_path",
-    "source_file",
     "thumbnail_file",
     "transcript_key",
     "workspace_prefix_for",
     "workspace_relative",
-    "workspace_root",
 ]
