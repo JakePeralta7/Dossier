@@ -107,11 +107,11 @@ def _enabled_logger(name: str) -> Iterator[None]:
 class FakeObjectStore:
     """In-memory protocol implementation with configurable capabilities."""
 
-    def __init__(self, *, conditional_put: bool = True) -> None:
+    def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
         self.last_modified: dict[str, datetime] = {}
         self._caps = StorageCapabilities(
-            conditional_put=conditional_put,
+            conditional_put=True,
             multipart=True,
             server_side_copy=True,
             range_get=True,
@@ -557,10 +557,10 @@ async def test_export_second_publish_conflicts_and_winner_intact(
     assert store.objects == before
 
 
-async def test_concurrent_export_arbiter_exactly_one_winner(
+async def test_concurrent_export_conditional_put_exactly_one_winner(
     engine: AsyncEngine, datasets_dir: Path, exports_dir: Path
 ) -> None:
-    fake = FakeObjectStore(conditional_put=False)
+    fake = FakeObjectStore()
     factory = async_sessionmaker(engine, expire_on_commit=False)
     async with factory() as session:
         show = Show(name=f"Race {uuid4().hex[:8]}")
@@ -691,7 +691,7 @@ async def test_export_cancellation_after_marker_leaves_nothing_downloadable(
         await projects.resolve_export(episode.id, revision, "movie.mp4")
 
 
-async def test_export_arbiter_conflict_never_deletes_winners_marker(
+async def test_export_conditional_conflict_never_deletes_winners_marker(
     uow: UnitOfWork,
     episode: Episode,
     datasets_dir: Path,

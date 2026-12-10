@@ -30,11 +30,16 @@ CHUNK_SIZE = 1024 * 1024
 class StorageCapabilities:
     """Which operations this backend has verified it can perform.
 
-    The S3 adapter sets ``conditional_put=False`` until a real-endpoint run
-    verifies ``If-None-Match`` rejection (the Phase 0 capability record in
-    ``docs/storage.md`` verifies it against a local moto mock only): the
-    operation raises :class:`~app.core.exceptions.StorageUnsupportedError`
-    instead of silently degrading to an unconditional write.
+    The S3 adapter sets ``conditional_put=True``: the Phase 0 capability
+    record in ``docs/storage.md`` (RustFS local verification, refreshed for
+    the S3-only plan) verifies ``If-None-Match`` rejection on both the
+    single PUT and multipart Complete. A 412 rejection maps to
+    ``StorageAlreadyExistsError``; a 409 Conflict (the concurrent-delete
+    race) maps to a plain fail-closed ``StorageError`` - callers retry the
+    whole write, never a multipart Complete. A backend that cannot verify
+    conditional PUT keeps ``False``: the operation then raises
+    :class:`~app.core.exceptions.StorageUnsupportedError` instead of
+    silently degrading to an unconditional write.
     """
 
     conditional_put: bool = False

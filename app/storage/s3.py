@@ -7,11 +7,15 @@ any provider minimum) and only streams at or above the 64 MiB threshold go
 multipart; a failed or cancelled multipart is aborted from shielded
 cleanup so a half-uploaded object never becomes visible.
 
-Capability flags follow the Phase 0 record in ``docs/storage.md``: the real
-endpoint is UNVERIFIED, so conditional PUT (verified on a local moto mock
-only) stays unsupported and raises ``StorageUnsupportedError`` rather than
-degrading. Provider errors surface as domain errors with fixed messages -
-never the provider's message, which may echo credential material.
+Capability flags follow the Phase 0 record in ``docs/storage.md`` as
+refreshed by the RustFS local verification: conditional PUT is verified
+there (single PUT and multipart Complete both reject with 412), so the S3
+adapter reports ``conditional_put=True``. A 412 maps to
+``StorageAlreadyExistsError``; a 409 Conflict (the concurrent-delete race
+in the AWS semantics) maps to a plain fail-closed ``StorageError`` - the
+caller retries the whole write, never a multipart Complete. Provider
+errors surface as domain errors with fixed messages - never the
+provider's message, which may echo credential material.
 """
 
 from __future__ import annotations
@@ -50,7 +54,7 @@ DEFAULT_MULTIPART_THRESHOLD = 64 * 1024 * 1024
 DEFAULT_PART_SIZE = 8 * 1024 * 1024
 
 _CAPABILITIES = StorageCapabilities(
-    conditional_put=False,
+    conditional_put=True,
     multipart=True,
     server_side_copy=True,
     range_get=True,
@@ -59,6 +63,10 @@ _CAPABILITIES = StorageCapabilities(
 
 _NOT_FOUND_CODES = frozenset({"NoSuchKey", "NotFound", "404", "NoSuchUpload"})
 _ALREADY_EXISTS_CODES = frozenset({"PreconditionFailed"})
+# 409 on a conditional write (e.g. a concurrent delete raced the PUT or the
+# multipart Complete): fail closed as a plain StorageError, never as
+# already-exists - the caller retries the whole write.
+_CONFLICT_CODES = frozenset({"Conflict", "409"})
 _RANGE_CODES = frozenset({"InvalidRange"})
 _UNSUPPORTED_CODES = frozenset({"NotImplemented", "501"})
 _CONTENT_RANGE_RE = re.compile(r"^bytes (\d+)-(\d+)/(\d+|\*)$")
@@ -194,6 +202,8 @@ class S3ObjectStore:
                 )
             if code in _NOT_FOUND_CODES:
                 return StorageNotFoundError("object was not found in object storage")
+            if code in _CONFLICT_CODES:
+                return StorageError("object storage operation failed")
             if code in _ALREADY_EXISTS_CODES:
                 return StorageAlreadyExistsError(
                     "object already exists in object storage"
@@ -209,6 +219,8 @@ class S3ObjectStore:
             )
         if status == 404:
             return StorageNotFoundError("object was not found in object storage")
+        if status == 409:
+            return StorageError("object storage operation failed")
         if status == 412:
             return StorageAlreadyExistsError("object already exists in object storage")
         if status == 416:
@@ -350,14 +362,7 @@ class S3ObjectStore:
         self, key: str, stream: BinaryIO, *, size_hint: int | None = None
     ) -> PutResult:
         validate_object_key(key)
-        known = size_hint
-        if known is None:
-            known = await anyio.to_thread.run_sync(partial(stream_remaining, stream))
-        if known is not None:
-            if known < self._multipart_threshold:
-                return await self._put_single(key, stream)
-            return await self._put_multipart(key, stream)
-        return await self._put_unknown_size(key, stream)
+        return await self._put_routed(key, stream, size_hint, conditional=False)
 
     async def put_conditional(
         self, key: str, stream: BinaryIO, *, size_hint: int | None = None
@@ -367,16 +372,31 @@ class S3ObjectStore:
             raise StorageUnsupportedError(
                 "object storage operation is not supported by this backend"
             )
-        data, sha256, size = await self._spool(stream)
-        await self._call(
-            self._client.put_object,
-            Bucket=self._bucket,
-            Key=key,
-            Body=data,
-            IfNoneMatch="*",
-        )
-        await self._verify_head(key, size)
-        return PutResult(key=key, sha256=sha256, size_bytes=size)
+        return await self._put_routed(key, stream, size_hint, conditional=True)
+
+    async def _put_routed(
+        self,
+        key: str,
+        stream: BinaryIO,
+        size_hint: int | None,
+        *,
+        conditional: bool,
+    ) -> PutResult:
+        """Size-route one write; ``conditional`` threads ``IfNoneMatch="*"``
+        onto the single PUT and the multipart Complete alike."""
+
+        known = size_hint
+        if known is None:
+            known = await anyio.to_thread.run_sync(partial(stream_remaining, stream))
+        if known is not None:
+            if known < self._multipart_threshold:
+                return await self._put_single(key, stream, conditional=conditional)
+            return await self._put_multipart(key, stream, conditional=conditional)
+        return await self._put_unknown_size(key, stream, conditional=conditional)
+
+    @staticmethod
+    def _conditional_kwargs(conditional: bool) -> dict[str, str]:
+        return {"IfNoneMatch": "*"} if conditional else {}
 
     async def _spool(self, stream: BinaryIO) -> tuple[bytes, str, int]:
         """Read a single-part body (below the multipart threshold) hashing it."""
@@ -395,10 +415,16 @@ class S3ObjectStore:
             size += len(chunk)
         return b"".join(chunks), digest.hexdigest(), size
 
-    async def _put_single(self, key: str, stream: BinaryIO) -> PutResult:
+    async def _put_single(
+        self, key: str, stream: BinaryIO, *, conditional: bool = False
+    ) -> PutResult:
         data, sha256, size = await self._spool(stream)
         await self._call(
-            self._client.put_object, Bucket=self._bucket, Key=key, Body=data
+            self._client.put_object,
+            Bucket=self._bucket,
+            Key=key,
+            Body=data,
+            **self._conditional_kwargs(conditional),
         )
         await self._verify_head(key, size)
         return PutResult(key=key, sha256=sha256, size_bytes=size)
@@ -408,7 +434,9 @@ class S3ObjectStore:
         if head is None or head.size_bytes != expected_size:
             raise StorageError("object storage operation failed")
 
-    async def _put_unknown_size(self, key: str, stream: BinaryIO) -> PutResult:
+    async def _put_unknown_size(
+        self, key: str, stream: BinaryIO, *, conditional: bool = False
+    ) -> PutResult:
         """Buffer up to the threshold to decide single vs multipart."""
 
         digest = hashlib.sha256()
@@ -421,7 +449,11 @@ class S3ObjectStore:
             if not chunk:
                 data = b"".join(buffered)
                 await self._call(
-                    self._client.put_object, Bucket=self._bucket, Key=key, Body=data
+                    self._client.put_object,
+                    Bucket=self._bucket,
+                    Key=key,
+                    Body=data,
+                    **self._conditional_kwargs(conditional),
                 )
                 await self._verify_head(key, total)
                 return PutResult(key=key, sha256=digest.hexdigest(), size_bytes=total)
@@ -429,7 +461,12 @@ class S3ObjectStore:
             total += len(chunk)
             buffered.append(chunk)
         return await self._put_multipart(
-            key, stream, initial_parts=buffered, initial_digest=digest, initial_size=total
+            key,
+            stream,
+            initial_parts=buffered,
+            initial_digest=digest,
+            initial_size=total,
+            conditional=conditional,
         )
 
     async def _put_multipart(
@@ -440,6 +477,7 @@ class S3ObjectStore:
         initial_parts: Iterable[bytes] = (),
         initial_digest: Any = None,
         initial_size: int = 0,
+        conditional: bool = False,
     ) -> PutResult:
         digest = initial_digest if initial_digest is not None else hashlib.sha256()
         size = initial_size
@@ -473,7 +511,11 @@ class S3ObjectStore:
                 await self._abort_quietly(key, upload_id)
                 upload_id = None
                 await self._call(
-                    self._client.put_object, Bucket=self._bucket, Key=key, Body=b""
+                    self._client.put_object,
+                    Bucket=self._bucket,
+                    Key=key,
+                    Body=b"",
+                    **self._conditional_kwargs(conditional),
                 )
                 await self._verify_head(key, 0)
                 return PutResult(key=key, sha256=digest.hexdigest(), size_bytes=0)
@@ -483,6 +525,7 @@ class S3ObjectStore:
                 Key=key,
                 UploadId=upload_id,
                 MultipartUpload={"Parts": parts},
+                **self._conditional_kwargs(conditional),
             )
             upload_id = None
         except BaseException:

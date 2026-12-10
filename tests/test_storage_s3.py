@@ -63,6 +63,8 @@ class StubS3Client:
         self.objects: dict[str, bytes] = {}
         self.uploads: dict[str, dict[str, Any]] = {}
         self.calls: list[str] = []
+        self.put_if_none_match: list[tuple[str, str | None]] = []
+        self.complete_if_none_match: list[tuple[str, str | None]] = []
         self.part_sizes: list[int] = []
         self.abort_calls: list[tuple[str, str]] = []
         self.errors: dict[str, BaseException] = {}
@@ -85,9 +87,14 @@ class StubS3Client:
         if error is not None:
             raise error
 
-    def put_object(self, *, Bucket: str, Key: str, Body: Any = b"", **_: Any) -> dict[str, Any]:
+    def put_object(self, *, Bucket: str, Key: str, Body: Any = b"", IfNoneMatch: str | None = None, **_: Any) -> dict[str, Any]:
         self.calls.append("put_object")
+        self.put_if_none_match.append((Key, IfNoneMatch))
         self._maybe_error("put_object")
+        if IfNoneMatch == "*" and Key in self.objects:
+            raise StubClientError(
+                "PreconditionFailed", 412, f"exists for key signed with {_SECRET}"
+            )
         self.objects[Key] = _data(Body)
         return {"ETag": '"opaque-etag"'}
 
@@ -179,9 +186,16 @@ class StubS3Client:
             upload["parts"][PartNumber] = data
         return {"ETag": f'"part-{PartNumber}"'}
 
-    def complete_multipart_upload(self, *, Bucket: str, Key: str, UploadId: str, MultipartUpload: dict[str, Any], **_: Any) -> dict[str, Any]:
+    def complete_multipart_upload(self, *, Bucket: str, Key: str, UploadId: str, MultipartUpload: dict[str, Any], IfNoneMatch: str | None = None, **_: Any) -> dict[str, Any]:
         self.calls.append("complete_multipart_upload")
+        self.complete_if_none_match.append((Key, IfNoneMatch))
         self._maybe_error("complete_multipart_upload")
+        if IfNoneMatch == "*" and Key in self.objects:
+            # Rejected conditional complete: the upload stays alive for the
+            # adapter's shielded abort, and the original object is preserved.
+            raise StubClientError(
+                "PreconditionFailed", 412, f"exists for key signed with {_SECRET}"
+            )
         upload = self.uploads.pop(UploadId)
         ordered = sorted(MultipartUpload.get("Parts", []), key=lambda part: part["PartNumber"])
         self.objects[Key] = b"".join(upload["parts"][part["PartNumber"]] for part in ordered)
@@ -245,7 +259,7 @@ def store(stub: StubS3Client) -> S3ObjectStore:
 def test_default_multipart_thresholds() -> None:
     default = S3ObjectStore(StubS3Client(), "bucket")
     assert default.multipart_threshold == 64 * 1024 * 1024
-    assert default.capabilities.conditional_put is False
+    assert default.capabilities.conditional_put is True
 
 
 async def test_small_put_is_single_and_hashes_while_streaming(
@@ -332,16 +346,145 @@ async def test_multipart_cancel_aborts_in_shielded_cleanup(
     assert stub.objects == {}
 
 
-async def test_conditional_put_is_unsupported_and_never_calls_the_client(
+async def test_conditional_put_sends_if_none_match_and_412_preserves_original(
     store: S3ObjectStore, stub: StubS3Client
 ) -> None:
-    assert store.capabilities.conditional_put is False
+    assert store.capabilities.conditional_put is True
 
-    with pytest.raises(StorageUnsupportedError):
+    result = await store.put_conditional("a.bin", io.BytesIO(b"first"))
+
+    assert result.sha256 == hashlib.sha256(b"first").hexdigest()
+    assert result.size_bytes == 5
+    assert stub.objects == {"a.bin": b"first"}
+    assert stub.put_if_none_match == [("a.bin", "*")]
+
+    with pytest.raises(StorageAlreadyExistsError) as caught:
+        await store.put_conditional("a.bin", io.BytesIO(b"second"))
+
+    assert _SECRET not in str(caught.value)
+    assert caught.value.__cause__ is None
+    assert stub.objects == {"a.bin": b"first"}  # winner bytes preserved
+    assert stub.put_if_none_match == [("a.bin", "*"), ("a.bin", "*")]
+
+
+async def test_unconditional_put_sends_no_if_none_match(
+    store: S3ObjectStore, stub: StubS3Client
+) -> None:
+    await store.put_stream("a.bin", io.BytesIO(b"data"))
+
+    assert stub.put_if_none_match == [("a.bin", None)]
+
+
+async def test_conditional_put_large_uses_multipart_complete_with_if_none_match(
+    store: S3ObjectStore, stub: StubS3Client
+) -> None:
+    body = b"0123456789abcdef" * 100  # 1600 bytes: above the 1024 threshold
+
+    result = await store.put_conditional("big.bin", io.BytesIO(body))
+
+    assert result.sha256 == hashlib.sha256(body).hexdigest()
+    assert stub.objects["big.bin"] == body
+    assert stub.calls.count("create_multipart_upload") == 1
+    assert stub.complete_if_none_match == [("big.bin", "*")]
+    assert stub.put_if_none_match == []  # parts + Complete, never a single PUT
+    assert stub.abort_calls == []
+
+
+async def test_conditional_multipart_412_aborts_and_preserves_winner(
+    store: S3ObjectStore, stub: StubS3Client
+) -> None:
+    stub.objects["big.bin"] = b"winner"
+    body = b"0123456789abcdef" * 100
+
+    with pytest.raises(StorageAlreadyExistsError) as caught:
+        await store.put_conditional("big.bin", io.BytesIO(body))
+
+    assert _SECRET not in str(caught.value)
+    assert caught.value.__cause__ is None
+    assert stub.objects == {"big.bin": b"winner"}
+    assert stub.complete_if_none_match == [("big.bin", "*")]
+    # The rejected Complete leaves the upload to the shielded abort.
+    assert stub.abort_calls == [("big.bin", "upload-1")]
+    assert stub.uploads == {}
+
+
+async def test_conditional_put_unknown_size_routes_single_and_multipart(
+    store: S3ObjectStore, stub: StubS3Client
+) -> None:
+    small = await store.put_conditional("small.bin", NonSeekableReader(b"tiny"))  # type: ignore[arg-type]
+    assert small.size_bytes == 4
+    assert stub.objects["small.bin"] == b"tiny"
+    assert stub.put_if_none_match == [("small.bin", "*")]
+
+    with pytest.raises(StorageAlreadyExistsError):
+        await store.put_conditional("small.bin", NonSeekableReader(b"other"))  # type: ignore[arg-type]
+    assert stub.objects["small.bin"] == b"tiny"
+
+    body = b"x" * 1500
+    large = await store.put_conditional("large.bin", NonSeekableReader(body))  # type: ignore[arg-type]
+    assert large.sha256 == hashlib.sha256(body).hexdigest()
+    assert stub.objects["large.bin"] == body
+    assert stub.complete_if_none_match == [("large.bin", "*")]
+
+
+async def test_conditional_put_empty_stream_over_large_hint_still_conditional(
+    store: S3ObjectStore, stub: StubS3Client
+) -> None:
+    """A misleading size hint routes multipart, then falls back to one PUT."""
+
+    result = await store.put_conditional(
+        "empty.bin", io.BytesIO(b""), size_hint=10_000
+    )
+
+    assert result.size_bytes == 0
+    assert stub.objects == {"empty.bin": b""}
+    assert stub.put_if_none_match == [("empty.bin", "*")]
+    assert stub.abort_calls == [("empty.bin", "upload-1")]
+
+    with pytest.raises(StorageAlreadyExistsError):
+        await store.put_conditional("empty.bin", io.BytesIO(b""), size_hint=10_000)
+    assert stub.objects == {"empty.bin": b""}
+
+
+async def test_conditional_put_409_is_plain_fail_closed_storage_error(
+    store: S3ObjectStore, stub: StubS3Client
+) -> None:
+    """409 (concurrent-delete race) is never already-exists: retry whole write."""
+
+    stub.errors["put_object"] = StubClientError(
+        "Conflict", 409, f"conflict for key signed with {_SECRET}"
+    )
+
+    with pytest.raises(StorageError) as caught:
         await store.put_conditional("a.bin", io.BytesIO(b"data"))
 
-    assert stub.calls == []
+    assert type(caught.value) is StorageError
+    assert not isinstance(caught.value, StorageAlreadyExistsError)
+    assert _SECRET not in str(caught.value)
+    assert caught.value.__cause__ is None
     assert stub.objects == {}
+
+
+async def test_conditional_multipart_complete_409_is_plain_storage_error_and_aborts(
+    store: S3ObjectStore, stub: StubS3Client
+) -> None:
+    body = b"0123456789abcdef" * 100
+    stub.errors["complete_multipart_upload"] = StubClientError(
+        "Conflict", 409, f"conflict for key signed with {_SECRET}"
+    )
+
+    with pytest.raises(StorageError) as caught:
+        await store.put_conditional("big.bin", io.BytesIO(body))
+
+    assert type(caught.value) is StorageError
+    assert not isinstance(caught.value, StorageAlreadyExistsError)
+    assert _SECRET not in str(caught.value)
+    assert caught.value.__cause__ is None
+    assert stub.objects == {}
+    # No silent Complete retry: the upload is aborted shielded instead.
+    assert stub.calls.count("complete_multipart_upload") == 1
+    assert stub.abort_calls == [("big.bin", "upload-1")]
+    assert stub.uploads == {}
 
 
 async def test_provider_rejection_maps_to_domain_error_without_secrets(
@@ -693,6 +836,7 @@ async def test_real_s3_object_store_round_trip() -> None:
     config = load_config()
     store = S3ObjectStore(create_client(config), config.bucket)
     key = f"object-store-test-{uuid.uuid4().hex}/round-trip.bin"
+    conditional_key = f"object-store-test-{uuid.uuid4().hex}/conditional.bin"
     body = b"dossier object store gated test"
     try:
         result = await store.put_stream(key, io.BytesIO(body), size_hint=len(body))
@@ -711,5 +855,22 @@ async def test_real_s3_object_store_round_trip() -> None:
             ranged.stream.close()
         keys = [entry.key async for entry in store.list_objects(key.rsplit("/", 1)[0] + "/")]
         assert keys == [key]
+        # Conditional create against the real endpoint: first PUT wins, the
+        # second is already-exists with the winner's bytes preserved.
+        assert store.capabilities.conditional_put is True
+        created = await store.put_conditional(
+            conditional_key, io.BytesIO(b"winner"), size_hint=6
+        )
+        assert created.sha256 == hashlib.sha256(b"winner").hexdigest()
+        with pytest.raises(StorageAlreadyExistsError):
+            await store.put_conditional(
+                conditional_key, io.BytesIO(b"loser"), size_hint=5
+            )
+        streamed = await store.get_stream(conditional_key)
+        try:
+            assert streamed.stream.read() == b"winner"
+        finally:
+            streamed.stream.close()
     finally:
         await store.delete(key)
+        await store.delete(conditional_key)

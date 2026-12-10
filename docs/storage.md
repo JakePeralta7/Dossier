@@ -305,6 +305,8 @@ stays available only where a backend reports the capability). Do not
 flip the flag until a run against the operator endpoint records PASS for
 `conditional_create_if_none_match`. Nothing else in Phase 5 depends on
 the unverified behaviors beyond what the record already constrains.
+(Superseded for the flag itself by the Phase 1 conditional PUT flip
+below, on the RustFS evidence.)
 
 **RustFS local verification (2026-12-10): PASS on a real S3-compatible server.**
 Against a disposable RustFS instance (`rustfs/rustfs:latest`, loopback
@@ -401,6 +403,27 @@ to even send), and the operator's configured endpoint remains
 and does not transfer to another provider. No production code changed in
 this task (`conditional_put` stays as shipped until Task 2).
 
+**Phase 1 conditional PUT flip (2026-12-10, S3-only plan Task 2):** the
+adapter now reports `conditional_put=True` on the strength of the RustFS
+record above (single PUT and conditional multipart Complete both verified:
+412 `PreconditionFailed` with the original preserved). `put_conditional`
+threads `IfNoneMatch="*"` through the existing size routing - the
+single-part PUT, the unknown-size spool, and the multipart
+`CompleteMultipartUpload` (with the usual shielded abort of a rejected
+upload and HEAD-verify after Complete) - instead of a single-part-only
+contract. A 412 maps to `StorageAlreadyExistsError`; a 409 Conflict (the
+concurrent-delete race; not reproduced on RustFS) maps to a plain
+fail-closed `StorageError`: conditional-write callers retry the whole
+write and never silently retry a multipart Complete. The export publish
+no longer branches on the capability: the invented episode-lock arbiter
+is deleted and the sidecar marker is always published with a conditional
+PUT (conflict → `ConflictError`, the loser's generation media is deleted
+shielded, and the winner's marker is never touched). The evidence above
+remains per-endpoint - the operator's configured endpoint is still
+UNVERIFIED, so re-run the spike before relying on this against another
+provider; the 409 mapping above is the fail-closed contract until an
+endpoint records otherwise.
+
 ### Object store (Phase 1): `app/storage/` + resources
 
 `app/storage/` is the adapter every later phase consumes:
@@ -415,13 +438,16 @@ failed, and HEAD-verified after Complete), `put_conditional`, paginated
 (HEAD-verified). Provider ETags are opaque and never compared to the
 SHA-256 values rows store.
 
-Capability flags encode the record above. The operator's production endpoint
-is still UNVERIFIED (the RustFS verification above covers a local RustFS
-instance only), so the S3 adapter reports `conditional_put=False`: a conditional
-PUT raises `StorageUnsupportedError` instead of silently overwriting, and a
-provider rejection at runtime surfaces as a domain `StorageError` with a
-fixed, secret-free message. Enabling conditional PUT is a one-flag change
-after a real-endpoint spike run proves `If-None-Match` rejection.
+Capability flags encode the record above. The S3 adapter reports
+`conditional_put=True` (the Task 2 flip, on the RustFS verification in
+the Phase 0 refresh above; the operator's production endpoint is still
+UNVERIFIED, so re-run the spike for any other provider before relying on
+it): `put_conditional` sends `IfNoneMatch="*"` on the single PUT and on
+multipart Complete alike through the normal size routing, a 412 maps to
+`StorageAlreadyExistsError`, and a 409 Conflict maps to a plain
+fail-closed `StorageError` (the caller retries the whole write). A
+provider rejection at runtime always surfaces as a domain error with a
+fixed, secret-free message.
 
 The single shared key is delivered as file secrets, mirroring
 `postgres_password`: `secrets/s3_access_key` and `secrets/s3_secret_key`
@@ -491,8 +517,9 @@ backend on `s3`, and `gc_exports` skips workspace revision/proxy temp sweeps
 with a warning. Phase 5 replaced those interim skips with the listing-based
 GC below; an `s3` backend whose store cannot be built still fails closed
 with a warning and zero deletes. The endpoint
-capability caveats above apply unchanged: conditional PUT stays fail-closed
-until a real-endpoint spike verifies it, and no code path here depends on it.
+capability caveats above apply unchanged; conditional PUT is enabled since
+the Task 2 flip (412 → already-exists, 409 → fail-closed `StorageError`),
+and no code path in this phase depends on it.
 
 ### Object store (Phase 3): deliverables (`exports`)
 
@@ -510,12 +537,11 @@ Publish protocols (each documented in its module):
   (`exports/<episode>/<revision>/generations/<gen>/<name>`), then PUT the
   sidecar at the final key **last** as the publish marker, carrying the
   generation id. Readers resolve marker -> generation only. The
-  no-overwrite rule uses the verified conditional PUT when a backend
-  reports it; otherwise (today's default, since the endpoint is
-  UNVERIFIED) an arbiter stages the media outside any transaction, takes
-  the episode's edit-project row lock in a short transaction, HEADs the
-  marker inside the transaction (present = conflict), PUTs the marker,
-  and commits. Losers delete their generation object and conflict cleanly.
+  no-overwrite rule is the conditional PUT (`IfNoneMatch="*"` on the
+  marker PUT; since the Task 2 flip every backend reports it, and the
+  earlier episode-lock arbiter is deleted - no transaction is taken).
+  Losers delete their generation object shielded, conflict cleanly, and
+  never touch the winner's marker.
 - **Proxies** use the same shape with replace semantics: generation media
   plus a sidecar PUT last; the marker flip is the replacement, and the
   previous generation stays readable for in-flight session readers. The

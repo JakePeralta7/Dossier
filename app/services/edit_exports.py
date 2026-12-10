@@ -20,20 +20,16 @@ then publishes marker-last behind ``storage_backend_exports``:
   generation id, and is the publish marker: readers resolve only through
   it, so media without a sidecar is invisible (404) in both modes.
 
-Export no-overwrite arbitration (the invented arbiter, used while the real
-endpoint's conditional PUT is UNVERIFIED - ``put_conditional`` raises
-``StorageUnsupportedError`` on S3): the media is staged to its generation
-key outside any transaction, then a short transaction takes the episode's
-edit-project row lock (``lock_head``), HEADs the final marker key inside
-the transaction (present = conflict, the loser deletes its generation
-object shielded and never touches the marker), PUTs the marker, and
-commits. When a backend *does* verify conditional PUT
-(``capabilities.conditional_put``), the marker PUT is conditional instead
-and no transaction is needed. Any other failure - a generic storage
-error, a commit failure after the marker PUT, or cancellation once the
-marker has landed - shielded-deletes the generation media and, only
-when the stored marker bytes are the ones this call attempted, the
-marker too, so a failed export never remains downloadable.
+Export no-overwrite arbitration is the backend's conditional PUT
+(``put_conditional``, verified on RustFS - see the Phase 0 record in
+``docs/storage.md``): the media is staged to its generation key, then the
+marker is PUT conditionally at the final key - a rejection is a conflict,
+the loser deletes its generation object shielded and never touches the
+marker, and no transaction is taken. Any other failure - a generic
+storage error or cancellation once the marker has landed - shielded-
+deletes the generation media and, only when the stored marker bytes are
+the ones this call attempted, the marker too, so a failed export never
+remains downloadable.
 Proxies use the same generation+marker
 shape with replace semantics: the unconditional marker PUT flips the
 generation a reader resolves, and the previous generation object is left
@@ -86,7 +82,6 @@ from app.media.probe import MediaError, ProbeResult, probe_async
 from app.media.storage import safe_relative_path, sha256_file_async, slugify
 from app.models.episode import Episode
 from app.models.source import Source
-from app.repositories.edit_project import EditProjectRepository
 from app.repositories.episode import SourceRepository
 from app.repositories.resource import ResourceRepository
 from app.repositories.unit_of_work import UnitOfWork
@@ -551,27 +546,13 @@ class EditExportService(BaseService):
             stored = await put_stream_file(store, media_key, temporary)
             if stored.sha256 != sha256:
                 raise StorageError("object storage operation failed")
-            if store.capabilities.conditional_put:
-                try:
-                    marker_attempted = True
-                    await store.put_conditional(
-                        marker_key, io.BytesIO(marker), size_hint=len(marker)
-                    )
-                except StorageAlreadyExistsError:
-                    raise conflict from None
-            else:
-                async with self._uow.transaction():
-                    locked = await self._uow.repo(
-                        EditProjectRepository
-                    ).lock_head(episode_id)
-                    if locked is None:
-                        raise conflict
-                    if await store.head(marker_key) is not None:
-                        raise conflict
-                    marker_attempted = True
-                    await store.put_stream(
-                        marker_key, io.BytesIO(marker), size_hint=len(marker)
-                    )
+            try:
+                marker_attempted = True
+                await store.put_conditional(
+                    marker_key, io.BytesIO(marker), size_hint=len(marker)
+                )
+            except StorageAlreadyExistsError:
+                raise conflict from None
         except ConflictError:
             await _delete_quietly(store, media_key)
             raise
