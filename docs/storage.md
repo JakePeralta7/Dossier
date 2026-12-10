@@ -555,16 +555,24 @@ unchanged and never looked up in the bucket). Paths pinned outside
 **Runs + train.** Training stages locally, then PUTs the run tree to
 `runs/<kind>/<run>/…` and exported artifacts to `models/<filename>`
 (metrics and the model row carry those bucket keys and the usual
-SHA-256 lineage); a failed upload deletes the partial run prefix
-(shielded cleanup) before the error propagates, and staging scratch is
+SHA-256 lineage). Model files upload siblings-first with the artifact
+itself **last** (it is the publish authority): a mid-set failure quietly
+deletes every uploaded model key plus the run prefix (shielded cleanup;
+prefix deletes verify per-object errors and re-list to empty) before the
+error propagates, so no mixed generation ever serves. Staging scratch is
 removed after the job. The ruling for training *input* discovery:
 **listing-based discovery + per-episode materialization**, not a
 whole-tree mirror and not a pure listing rewrite. The loaders
 (OpenCV seek sampling, ffmpeg decode) need seekable local files, so
-masters must be downloaded anyway; but only discovered episodes are
-materialized (eval_run takes just `episode.toml` + the RTTM labels), into
-bounded scratch evicted after the job. Discovery lists `datasets/` keys
-exhaustively, so episode keys match the local glob exactly. Training
+masters must be downloaded anyway; but only discovered episodes (prefixes
+holding an `episode.toml`) are materialized - stray objects never enter
+the train container - and eval_run takes just `episode.toml` + the RTTM
+labels. Materialization is preflight-bounded: summed listing sizes must
+fit `DOSSIER_TRAINING_SCRATCH_MAX_BYTES` (default 64 GiB) or the job
+fails before downloading anything. In `s3` mode the bucket is
+authoritative: an explicit local `datasets_dir` never shadows it.
+Discovery lists `datasets/` keys exhaustively, so episode keys match the
+local glob exactly. Training
 cannot import `app/`, so `training/dossier_training/storage.py` is its
 own minimal sync client (boto3 added to the training environment; same
 file-secret delivery, same env switches) - the separation is intact in
@@ -582,15 +590,28 @@ values (legacy rows HEAD-walk `episode.toml`); age is `LastModified`
 (server clock - never order sub-second events on it) with the usual
 windows (resources 7d / exports 30d / temps 1d); every candidate is
 re-HEADed immediately before DELETE and kept unless size, `LastModified`
-and version still match the listing snapshot. Export pairs delete
+and version (ETag) are **all present on both sides and equal** - any
+missing fact is a mismatch (keep). The local adapter supplies no ETag,
+so listing-mode deletes over it never fire; local mode keeps its
+filesystem sweeps, which never re-HEAD. The re-HEAD proves only that the
+*object* is unchanged since the snapshot. Two residual windows remain
+(collect, refresh, delete is not atomic): an upload that promotes and
+commits after references are collected - narrowed by the grace window
+plus a full DB/manifest reference refresh immediately before deleting,
+but not eliminated (keep a non-zero grace while uploads are in flight);
+and a datasets-orphan prefix gained after the refresh. The export
+orphan race *is* closed: the corresponding marker is re-read
+immediately before orphan-media deletion and any doubt keeps the media.
+Export pairs delete
 **marker-first** (the sidecar is the publish authority, so removing it
 makes the unit invisible at that instant), then the generation media; a
 crash in between leaves orphan media, reaped by the orphan sweep below.
 Generation media with no live marker was never published (marker PUTs
 last) and is swept by the temp grace; live proxies are derived data but
 still marker-referenced, so retention never deletes them. Incomplete
-multipart uploads per prefix are aborted once older than the temp grace
-(counted in the warnings). `gc_resources` also sweeps `datasets/`
+multipart uploads are aborted once older than the temp grace (counted
+in the warnings); the bucket-wide resources listing filters out the
+other roots' prefixes and each `(key, upload_id)` aborts exactly once. `gc_resources` also sweeps `datasets/`
 orphans: objects under a workspace prefix no live `episode.workspace`
 matches (deleted episodes, failed-ingest residue), resource-grace aged,
 with shallow keys (`datasets/<seg>/<file>` and up only) left alone
