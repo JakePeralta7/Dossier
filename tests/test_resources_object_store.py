@@ -241,18 +241,18 @@ async def test_fake_store_promote_resolve_and_dedupe_across_filenames(
     assert handle.mime == "font/ttf"
 
 
-async def test_local_mode_resolve_handle_carries_a_path(
-    uow: UnitOfWork, show: Show, resources_dir: Path, font_path: Path
+async def test_resolve_handle_carries_bucket_key_and_store(
+    uow: UnitOfWork, show: Show, resources_dir: Path, fake_store: FakeObjectStore, font_path: Path
 ) -> None:
-    service = ResourceService(uow, resources_dir=resources_dir)
+    service = ResourceService(uow, resources_dir=resources_dir, store=fake_store)
 
     with upload(font_path, "Headline.ttf") as item:
         row = await service.create(show.id, kind="font", name="One", upload=item)
 
     handle = await service.resolve_file(show.id, row.id)
-    assert handle.path is not None and handle.path.is_file()
+    assert handle.path is None
     assert handle.key == row.storage_path
-    assert handle.store is None
+    assert handle.store is fake_store
 
 
 async def test_failed_insert_keeps_blob_another_row_references(
@@ -369,7 +369,6 @@ async def test_gc_resources_s3_mode_fails_closed_with_warning(
         resources_dir=resources_dir,
         datasets_dir=tmp_path / "datasets",
         grace_days=0,
-        resources_backend="s3",
     )
     with caplog.at_level(logging.WARNING, logger="dossier.gc"):
         result = await service.sweep()
@@ -378,18 +377,17 @@ async def test_gc_resources_s3_mode_fails_closed_with_warning(
     assert result.seen == 0
     assert blob.is_file()
     assert any(
-        "s3" in warning and "nothing was deleted" in warning
+        "object store is unavailable" in warning and "nothing was deleted" in warning
         for warning in result.warnings
     )
     assert str(tmp_path) not in " ".join(result.warnings)
     assert "gc_resources" in caplog.text
-    assert "s3" in caplog.text
+    assert "object store is unavailable" in caplog.text
 
 
-async def test_gc_resources_reads_backend_from_settings(
-    uow: UnitOfWork, resources_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_gc_resources_fails_closed_when_store_unavailable(
+    uow: UnitOfWork, resources_dir: Path, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(settings, "storage_backend_resources", "s3")
     blob = resources_dir / "some-show/font/abc/asset.ttf"
     blob.parent.mkdir(parents=True)
     blob.write_bytes(b"blob")

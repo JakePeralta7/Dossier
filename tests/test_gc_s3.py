@@ -219,8 +219,7 @@ def resource_service(uow: UnitOfWork, store: FakeGcStore) -> ResourceGcService:
     return ResourceGcService(
         uow,
         grace_days=7,
-        resources_backend="s3",
-        datasets_backend="s3",
+
         resources_store=store,
         datasets_store=store,
     )
@@ -522,8 +521,7 @@ def export_service(uow: UnitOfWork, store: FakeGcStore, **overrides: object) -> 
         uow,
         retention_days=int(overrides.get("retention_days", 30)),  # type: ignore[arg-type]
         temp_grace_days=1,
-        exports_backend="s3",
-        datasets_backend="s3",
+
         exports_store=store,
         datasets_store=store,
     )

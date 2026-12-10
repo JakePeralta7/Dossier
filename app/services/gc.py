@@ -524,6 +524,7 @@ class ExportGcService(BaseService):
         )
 
 
+@dataclass(slots=True)
 class _Sweep:
     """Mutable counters for one blocking sweep."""
 
@@ -535,6 +536,7 @@ class _Sweep:
     warnings: list[str] = field(default_factory=list)
 
 
+@dataclass(slots=True)
 class _ExportSweep:
     """Mutable counters and path-free warnings for one export sweep."""
 
