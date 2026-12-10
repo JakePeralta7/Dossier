@@ -307,6 +307,38 @@ async def test_a_segment_outside_any_turn_omits_the_speaker(
     assert "speaker" not in payload["segments"][0]
 
 
+async def test_a_microphone_source_is_not_bounded_by_the_program_duration(
+    uow: UnitOfWork, datasets_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The program probe describes the program file, not the chosen microphone."""
+
+    seeded = await seed_episode(uow, datasets_dir, mic=True)
+    episode: Episode = seeded["episode"]  # type: ignore[assignment]
+    # The program angle has no audio stream, so the microphone is selected,
+    # but its probe still reports the 2.4 s program duration.
+    install_probe(monkeypatch, audio=False, duration=2.4)
+    install_extract(monkeypatch)
+
+    await TranscribeService(
+        uow,
+        datasets_dir=datasets_dir,
+        transcriber_factory=factory_for(
+            FakeTranscriber(
+                duration_s=0.0,
+                segments=(TranscriptSegment(0.0, 9.0, "microphone speech"),),
+            )
+        ),
+    ).transcribe(episode.id)
+
+    payload = json.loads(
+        (analysis_of(datasets_dir) / "transcript.json").read_text(encoding="utf-8")
+    )
+    assert payload["duration_s"] == pytest.approx(9.0)
+    assert parse_srt(
+        (analysis_of(datasets_dir) / "captions.srt").read_text(encoding="utf-8")
+    )[-1].end_s > 2.4
+
+
 async def test_a_second_run_republishes_identical_outputs(
     uow: UnitOfWork, datasets_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

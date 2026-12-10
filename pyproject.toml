@@ -43,8 +43,11 @@ worker = [
 ]
 # Local ASR for the `transcribe` task. The worker image installs it; the API
 # and FilmCraft images do not, so `app/asr` imports it lazily.
+# av is capped: faster-whisper 1.2.1 calls av.open(metadata_errors="ignore"),
+# which av 19 removed (av 18 still accepts it and has a cp314 wheel).
 asr = [
   "faster-whisper>=1.1,<2",
+  "av>=11,<19",
 ]
 
 [tool.setuptools.packages.find]

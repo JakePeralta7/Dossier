@@ -44,7 +44,12 @@ from app.asr.faster_whisper import SNAPSHOT_FILES, FasterWhisperTranscriber
 from app.asr.sherpa import MAX_CHUNK_S, SherpaWhisperTranscriber, speech_chunks
 from app.config import Settings
 from app.core.exceptions import InvalidOperationError
-from app.media.audio import extract_wav, read_pcm16_wav
+from app.media.audio import (
+    extract_audio_stream,
+    extract_audio_streams,
+    extract_wav,
+    read_pcm16_wav,
+)
 from tests.media_fixtures import make_video, require_ffmpeg
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -831,25 +836,37 @@ def test_extract_wav_failure_leaves_no_file(tmp_path: Path) -> None:
     assert not target.exists()
 
 
-def test_extract_wav_cleans_up_after_a_timeout(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("method", ["wav", "flac", "flacs"])
+def test_a_timed_out_extraction_leaves_no_partial_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: str
 ) -> None:
     from app.media import audio as audio_module
     from app.media.probe import MediaError
 
     source = tmp_path / "in.mp4"
     source.write_bytes(b"media")
-    target = tmp_path / "out.wav"
 
     def timing_out(argv: list[str], *, timeout_s: float, action: str) -> Any:
-        target.write_bytes(b"partial")
+        # Every caller passes its output path last; write a partial file there.
+        Path(argv[-1]).write_bytes(b"partial")
         raise MediaError(f"ffmpeg timed out {action}")
 
     monkeypatch.setattr(audio_module, "_run_ffmpeg", timing_out)
+    target = tmp_path / "out.wav" if method == "wav" else tmp_path / "cache" / "out.flac"
 
     with pytest.raises(MediaError, match="timed out"):
-        extract_wav(source, target)
+        if method == "wav":
+            extract_wav(source, target)
+        elif method == "flac":
+            extract_audio_stream(source, target, stream_index=0)
+        else:
+            extract_audio_streams(source, {0: target})
+
     assert not target.exists()
+    leftovers = [
+        path for path in tmp_path.rglob("*") if path.is_file() and path != source
+    ]
+    assert leftovers == []
 
 
 def test_read_pcm16_wav_rejects_non_pcm(tmp_path: Path) -> None:

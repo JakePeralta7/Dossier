@@ -172,9 +172,13 @@ def extract_audio_stream(
         "flac",
         str(temporary),
     ]
-    completed = _run_ffmpeg(
-        argv, timeout_s=timeout_s, action=f"extracting {media_path.name}"
-    )
+    try:
+        completed = _run_ffmpeg(
+            argv, timeout_s=timeout_s, action=f"extracting {media_path.name}"
+        )
+    except MediaError:
+        temporary.unlink(missing_ok=True)
+        raise
 
     if completed.returncode != 0:
         temporary.unlink(missing_ok=True)
@@ -231,9 +235,14 @@ def extract_audio_streams(
             str(temp),
         ]
 
-    completed = _run_ffmpeg(
-        argv, timeout_s=timeout_s, action=f"extracting {media_path.name}"
-    )
+    try:
+        completed = _run_ffmpeg(
+            argv, timeout_s=timeout_s, action=f"extracting {media_path.name}"
+        )
+    except MediaError:
+        for temp in temporary.values():
+            temp.unlink(missing_ok=True)
+        raise
 
     if completed.returncode != 0:
         for temp in temporary.values():
