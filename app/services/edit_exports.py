@@ -45,7 +45,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
 from uuid import UUID, uuid4
 
@@ -104,11 +104,7 @@ from app.services.paths import (
     resolve_workspace_prefix,
     scratch_workspace_path,
 )
-from app.services.workcache import (
-    pin_resources,
-    pin_sources,
-    working_set_cache,
-)
+from app.services.workcache import pin_sources, working_set_cache
 from app.storage import (
     datasets_store_or_none,
     exports_store_or_none,
@@ -116,7 +112,7 @@ from app.storage import (
     resources_store_or_none,
 )
 from app.storage.base import ObjectStore
-from app.storage.cache import WorkingSetCache
+from app.storage.cache import CacheRequest, WorkingSetCache
 
 Progress = Callable[[float, str], Awaitable[None]]
 
@@ -230,6 +226,16 @@ class _Revision:
     resource_refs: tuple[_ResourceRef, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class _DerivedMedia:
+    """One embedded project path and its derived bucket pin, if any."""
+
+    embedded: str
+    request: CacheRequest | None = None
+    # Local-era datasets path to materialize exactly (job-scoped copy).
+    exact_path: Path | None = None
+
+
 class EditExportService(BaseService):
     def __init__(
         self,
@@ -314,7 +320,7 @@ class EditExportService(BaseService):
         log_path = (
             job_dir(stored.root, job_id) / "filmcraft.log" if job_id else None
         )
-        pinned = await self._pin_revision_media(stored)
+        pinned, created_exact = await self._pin_revision_media(stored)
         try:
             await anyio.to_thread.run_sync(
                 partial(_stage_project, staging, stored.content)
@@ -361,7 +367,7 @@ class EditExportService(BaseService):
             )
         finally:
             await _cleanup(staging, temporary)
-            await self._release_pins(pinned)
+            await self._release_pins(pinned, created_exact)
 
     # ------------------------------------------------------------------ export
 
@@ -399,7 +405,7 @@ class EditExportService(BaseService):
         log_path = (
             job_dir(stored.root, job_id) / "filmcraft.log" if job_id else None
         )
-        pinned = await self._pin_revision_media(stored)
+        pinned, created_exact = await self._pin_revision_media(stored)
         try:
             if self._exports_store is not None:
                 # Fast-fail on an existing marker, then stage on local
@@ -507,7 +513,7 @@ class EditExportService(BaseService):
             )
         finally:
             await _cleanup(staging, temporary)
-            await self._release_pins(pinned)
+            await self._release_pins(pinned, created_exact)
 
     async def _publish_export_to_store(
         self,
@@ -597,15 +603,26 @@ class EditExportService(BaseService):
                 0.05 + 0.9 * index / max(1, len(refs)),
                 f"proxy {index + 1}/{len(refs)}",
             )
-            items.append(await self._one_proxy(episode_id, ref, root, log_path))
+            items.append(
+                await self._one_proxy(episode_id, ref, root, log_path, refs)
+            )
         await _report(progress, 1.0, "proxies ready")
         return ProxyOutcome(items=tuple(items))
 
     async def _one_proxy(
-        self, episode_id: UUID, source: _SourceRef, root: Path, log_path: Path | None
+        self,
+        episode_id: UUID,
+        source: _SourceRef,
+        root: Path,
+        log_path: Path | None,
+        digest_sources: Sequence[_SourceRef] | None = None,
     ) -> ProxyItem:
         source_paths, pinned = await pin_sources(
-            self._store, self._cache, self._datasets_dir, [source]
+            self._store,
+            self._cache,
+            self._datasets_dir,
+            [source],
+            digest_sources=digest_sources,
         )
         source_path = source_paths[source.id]
         try:
@@ -734,44 +751,163 @@ class EditExportService(BaseService):
             resource_refs=resource_refs,
         )
 
-    async def _pin_revision_media(self, stored: _Revision) -> list[Path]:
-        """Preflight + pin every media file a stored revision may open.
+    async def _pin_revision_media(
+        self, stored: _Revision
+    ) -> tuple[list[Path], list[Path]]:
+        """Derive, preflight and pin the exact media set a revision opens.
 
-        The pin set is the episode's sources plus the show's resources - a
-        superset of the imported set, bounded by the whole-episode cache -
-        materialized at the exact cache paths the revision embeds. Failure
-        here (over capacity, missing object) aborts before any CLI launch.
+        Derivation rule: the effective ``File.path`` of every media item in
+        the stored project (``saved_media_paths`` override wins, exactly as
+        the editor translation resolves it). Cache-era paths (under the
+        cache root) and local-era paths (under the datasets/resources
+        roots, or a ``/datasets/``/``/resources/`` segment of another
+        absolute container path) map to bucket keys, digest-checked
+        against the DB rows. Items materialize pinned at cache paths; a
+        local-era datasets path missing on disk additionally gets a
+        job-scoped exact-path copy on the datasets volume (removed on
+        release) so the verbatim staged project resolves cross-era.
+        Finally every embedded *absolute* path is verified to exist -
+        missing media fails here with a domain error naming counts and
+        file names only, before any CLI launch. Relative embedded paths
+        (fixtures) are not verified; reference-root paths verify by
+        existence and need no pin. Returns ``(pinned, created_exact)``.
         """
 
+        embedded = _embedded_media_paths(stored.content)
+        derived = self._derive_embedded(stored, embedded)
+        requests = [d.request for d in derived if d.request is not None]
         pinned: list[Path] = []
+        created: list[Path] = []
         try:
-            if self._store is not None:
-                _paths, pins = await pin_sources(
-                    self._store,
-                    self._cache,
-                    self._datasets_dir,
-                    list(stored.source_refs),
+            materialized: list[Path] = []
+            if requests and self._cache is not None:
+                materialized = await self._cache.pin_and_materialize(requests)
+                pinned = list(dict.fromkeys(materialized))
+            requested = [d for d in derived if d.request is not None]
+            for derived_media, cache_path in zip(
+                requested, materialized, strict=True
+            ):
+                exact = derived_media.exact_path
+                if exact is not None and not exact.is_file():
+                    copied = await anyio.to_thread.run_sync(
+                        partial(_copy_atomic, cache_path, exact)
+                    )
+                    if copied:
+                        created.append(exact)
+            missing = await anyio.to_thread.run_sync(
+                partial(_missing_embedded, embedded)
+            )
+            if missing:
+                names = ", ".join(
+                    sorted(
+                        {
+                            PurePosixPath(item.replace("\\", "/")).name
+                            for item in missing
+                        }
+                    )[:3]
                 )
-                pinned.extend(pins)
-            if self._resources_store is not None:
-                _paths, pins = await pin_resources(
-                    self._resources_store,
-                    self._cache,
-                    self._resources_dir,
-                    list(stored.resource_refs),
+                raise InvalidOperationError(
+                    f"the stored revision references {len(missing)} media "
+                    f"file(s) that are not available on this worker "
+                    f"(missing: {names}); re-ingest or rebuild the revision "
+                    "in the current storage layout"
                 )
-                pinned.extend(pins)
         except BaseException:
-            if pinned and self._cache is not None:
-                self._cache.unpin(pinned)
+            await self._release_pins(pinned, created)
             raise
-        return pinned
+        return pinned, created
 
-    async def _release_pins(self, pinned: list[Path]) -> None:
-        """Unpin a revision pin set shielded, then evict (job-end sweep)."""
+    def _derive_embedded(
+        self, stored: _Revision, embedded: Sequence[str]
+    ) -> list[_DerivedMedia]:
+        """Map embedded paths to bucket pin requests (see derivation rule)."""
+
+        sha_by_source: dict[str, str] = {}
+        for ref in stored.source_refs:
+            if ref.sha256 and ref.path not in sha_by_source:
+                sha_by_source[ref.path] = ref.sha256
+        sha_by_storage = {
+            ref.storage_path: ref.sha256
+            for ref in stored.resource_refs
+            if ref.sha256
+        }
+        cache_norm = _posix(self._cache.root) if self._cache is not None else None
+        datasets_norm = _posix(self._datasets_dir)
+        resources_norm = _posix(self._resources_dir)
+        derived: list[_DerivedMedia] = []
+        for raw in embedded:
+            norm = _posix(raw)
+            request: CacheRequest | None = None
+            exact_path: Path | None = None
+            rel_cache = _rel_under(norm, cache_norm) if cache_norm else None
+            rel_datasets = _rel_under(norm, datasets_norm)
+            rel_resources = _rel_under(norm, resources_norm)
+            if rel_cache is not None and rel_cache.startswith("datasets/"):
+                if self._store is not None:
+                    request = CacheRequest(
+                        self._store,
+                        rel_cache,
+                        expect_sha256=sha_by_source.get(rel_cache[len("datasets/") :])
+                        or None,
+                    )
+            elif rel_cache is not None and rel_cache.startswith("resources/"):
+                storage_key = rel_cache[len("resources/") :]
+                if self._resources_store is not None:
+                    request = CacheRequest(
+                        self._resources_store,
+                        storage_key,
+                        expect_sha256=sha_by_storage.get(storage_key) or None,
+                        cache_relpath=rel_cache,
+                    )
+            elif rel_datasets:
+                if self._store is not None:
+                    request = CacheRequest(
+                        self._store,
+                        f"datasets/{rel_datasets}",
+                        expect_sha256=sha_by_source.get(rel_datasets) or None,
+                    )
+                exact_path = Path(raw)
+            elif rel_resources:
+                if self._resources_store is not None:
+                    request = CacheRequest(
+                        self._resources_store,
+                        rel_resources,
+                        expect_sha256=sha_by_storage.get(rel_resources) or None,
+                        cache_relpath=f"resources/{rel_resources}",
+                    )
+            elif _is_absolute_embedded(norm) and "/datasets/" in norm:
+                tail = norm.split("/datasets/", 1)[1]
+                if self._store is not None:
+                    request = CacheRequest(
+                        self._store,
+                        f"datasets/{tail}",
+                        expect_sha256=sha_by_source.get(tail) or None,
+                    )
+            elif _is_absolute_embedded(norm) and "/resources/" in norm:
+                tail = norm.split("/resources/", 1)[1]
+                if self._resources_store is not None:
+                    request = CacheRequest(
+                        self._resources_store,
+                        tail,
+                        expect_sha256=sha_by_storage.get(tail) or None,
+                        cache_relpath=f"resources/{tail}",
+                    )
+            derived.append(
+                _DerivedMedia(embedded=raw, request=request, exact_path=exact_path)
+            )
+        return derived
+
+    async def _release_pins(
+        self, pinned: list[Path], created_exact: Sequence[Path] = ()
+    ) -> None:
+        """Unpin shielded, remove exact-path copies, then evict (job-end)."""
 
         if pinned and self._cache is not None:
             self._cache.unpin(pinned)
+        if created_exact:
+            with anyio.CancelScope(shield=True), suppress(Exception):
+                await anyio.to_thread.run_sync(partial(_remove, *created_exact))
+        if pinned and self._cache is not None:
             with anyio.CancelScope(shield=True), suppress(Exception):
                 await anyio.to_thread.run_sync(self._cache.evict)
 
@@ -899,6 +1035,102 @@ def _select_sources(
 
 
 # ---------------------------------------------------------------------- files
+
+
+def _embedded_media_paths(content: bytes) -> list[str]:
+    """Effective media ``File.path`` per media item in a stored project.
+
+    Mirrors the editor translation's resolution: a ``saved_media_paths``
+    ``media`` override wins over the item's canonical ``File.path``.
+    Malformed shapes yield no paths (the revision read already validated
+    the sequence; derivation is pins + verification, not translation).
+    """
+
+    try:
+        document = json.loads(content)
+    except ValueError:
+        return []
+    if not isinstance(document, dict):
+        return []
+    project = document.get("project")
+    if not isinstance(project, dict):
+        return []
+    items = project.get("items")
+    if not isinstance(items, dict):
+        return []
+    saved = project.get("saved_media_paths")
+    paths: list[str] = []
+    for key, item in items.items():
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("kind")
+        media_kind = kind.get("Media") if isinstance(kind, dict) else None
+        media = media_kind.get("media") if isinstance(media_kind, dict) else None
+        if not isinstance(media, dict):
+            continue
+        effective: str | None = None
+        if isinstance(saved, dict):
+            entry = saved.get(str(key))
+            if isinstance(entry, dict):
+                override = entry.get("media")
+                if isinstance(override, str) and override:
+                    effective = override
+        if effective is None:
+            file_value = media.get("File")
+            if isinstance(file_value, dict):
+                candidate = file_value.get("path")
+                if isinstance(candidate, str) and candidate:
+                    effective = candidate
+        if effective is not None and effective not in paths:
+            paths.append(effective)
+    return paths
+
+
+def _posix(value: Path | str) -> str:
+    return str(value).replace("\\", "/")
+
+
+def _rel_under(value_norm: str, root_norm: str) -> str | None:
+    root = root_norm.rstrip("/")
+    if value_norm == root:
+        return ""
+    prefix = f"{root}/"
+    if value_norm.startswith(prefix):
+        return value_norm[len(prefix) :]
+    return None
+
+
+def _is_absolute_embedded(norm: str) -> bool:
+    return norm.startswith("/") or (
+        len(norm) >= 3 and norm[1] == ":" and norm[2] == "/"
+    )
+
+
+def _missing_embedded(paths: Sequence[str]) -> list[str]:
+    """Embedded absolute paths with no file on this worker (sync helper)."""
+
+    return [
+        path
+        for path in paths
+        if _is_absolute_embedded(_posix(path)) and not Path(path).is_file()
+    ]
+
+
+def _copy_atomic(source: Path, target: Path) -> bool:
+    """Copy ``source`` to ``target`` via a fsynced sibling temp; best effort."""
+
+    temporary = target.with_name(f".{target.name}.tmp-{uuid4().hex}")
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with source.open("rb") as readable, temporary.open("wb") as writable:
+            shutil.copyfileobj(readable, writable, length=1024 * 1024)
+            writable.flush()
+            os.fsync(writable.fileno())
+        os.replace(temporary, target)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        return False
+    return True
 
 
 def _stage_project(staging: Path, content: bytes) -> None:

@@ -14,7 +14,7 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 from uuid import uuid4
 
 import anyio
@@ -585,54 +585,55 @@ async def test_build_failure_unpins(
     assert cache.pinned_paths() == frozenset()
 
 
-def _sequence_project_bytes() -> bytes:
+def _sequence_project_bytes(media_path: str | None = None) -> bytes:
     rate = rate_fraction(30.0)
-    return json.dumps(
-        {
-            "format": "filmcraft.project",
-            "schema_version": 19,
-            "project": {
-                "items": {
-                    "4": {
-                        "kind": {
-                            "Sequence": {
-                                "settings": {
-                                    "width": 640,
-                                    "height": 360,
-                                    "frame_rate": {
-                                        "num": rate.numerator,
-                                        "den": rate.denominator,
-                                    },
-                                    "sample_rate": 48_000,
-                                },
-                                "video_tracks": [
-                                    {
-                                        "items": [
-                                            {
-                                                "start": seconds_to_ticks(0.0),
-                                                "duration": seconds_to_ticks(3.0),
-                                            }
-                                        ]
-                                    }
-                                ],
-                                "audio_tracks": [
-                                    {
-                                        "items": [
-                                            {
-                                                "start": 0,
-                                                "duration": seconds_to_ticks(3.0),
-                                            }
-                                        ]
-                                    }
-                                ],
-                                "caption_tracks": [],
-                            }
-                        }
-                    }
-                }
-            },
+    items: dict[str, Any] = {}
+    if media_path is not None:
+        items['1'] = {
+            'kind': {'Media': {'media': {'File': {'path': media_path}}}}
         }
-    ).encode()
+    items['4'] = {
+        'kind': {
+            'Sequence': {
+                'settings': {
+                    'width': 640,
+                    'height': 360,
+                    'frame_rate': {
+                        'num': rate.numerator,
+                        'den': rate.denominator,
+                    },
+                    'sample_rate': 48_000,
+                },
+                'video_tracks': [
+                    {
+                        'items': [
+                            {
+                                'start': seconds_to_ticks(0.0),
+                                'duration': seconds_to_ticks(3.0),
+                            }
+                        ]
+                    }
+                ],
+                'audio_tracks': [
+                    {
+                        'items': [
+                            {
+                                'start': 0,
+                                'duration': seconds_to_ticks(3.0),
+                            }
+                        ]
+                    }
+                ],
+                'caption_tracks': [],
+            }
+        }
+    }
+    document = {
+        'format': 'filmcraft.project',
+        'schema_version': 19,
+        'project': {'items': items},
+    }
+    return json.dumps(document).encode()
 
 
 async def test_export_repins_revision_media_before_cli(
@@ -647,7 +648,9 @@ async def test_export_repins_revision_media_before_cli(
     )
     await projects.store(
         episode.id,
-        content=_sequence_project_bytes(),
+        content=_sequence_project_bytes(
+            str(cache.path_for(f"datasets/{WORKSPACE}/angles/program.mp4"))
+        ),
         source="worker",
         base_revision=None,
         schema_version=19,
@@ -938,3 +941,307 @@ async def test_session_prepare_bucket_master_and_stream_fallback(
     fallback = await service.media(episode.id, entry.name, token=session.token)
     assert fallback.key == master_key
     assert fallback.size_bytes == len(master_data)
+
+
+# ------------------------------------------------------------ review fixes (C1/I1-I4)
+
+
+async def _fake_export_probe(path: Path | str) -> ProbeResult:
+    return ProbeResult(
+        path=Path(path),
+        format_name="mp4",
+        duration_s=3.0,
+        size_bytes=11,
+        video=VideoInfo(
+            index=0, codec="h264", width=640, height=360, fps=30.0, pix_fmt="yuv420p"
+        ),
+        audio=AudioInfo(index=1, codec="aac", sample_rate=48_000, channels=2),
+    )
+
+
+async def _store_export_revision(
+    uow: UnitOfWork, tmp_path: Path, bucket: CountingStore, episode: Episode, content: bytes
+) -> None:
+    projects = EditProjectService(
+        uow, datasets_dir=tmp_path / "datasets", store=bucket
+    )
+    await projects.store(
+        episode.id,
+        content=content,
+        source="worker",
+        base_revision=None,
+        schema_version=19,
+        expected_head=None,
+        manifest={},
+    )
+    await uow.commit()
+
+
+def _export_service(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    bucket: CountingStore,
+    cache: WorkingSetCache,
+    runner: FakeRunner,
+) -> EditExportService:
+    return EditExportService(
+        uow,
+        datasets_dir=tmp_path / "datasets",
+        exports_dir=tmp_path / "exports",
+        resources_dir=tmp_path / "resources",
+        runner=runner,
+        probe=_fake_export_probe,
+        store=bucket,
+        exports_store=bucket,
+        resources_store=bucket,
+        cache=cache,
+    )
+
+
+async def test_default_cache_is_process_singleton(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    bucket: CountingStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C1: fresh per-job services share pins/preflight via one instance."""
+
+    monkeypatch.setattr(settings, "storage_cache_dir", tmp_path / "shared-cache")
+    monkeypatch.setattr(settings, "storage_cache_max_bytes", 150)
+    first = TrackService(uow, datasets_dir=tmp_path / "datasets", store=bucket)
+    second = TrackService(uow, datasets_dir=tmp_path / "datasets", store=bucket)
+    assert first._cache is second._cache  # noqa: SLF001
+    assert first._cache is not None
+
+    await put_bytes(bucket, "datasets/a.mp4", b"a" * 100)
+    await put_bytes(bucket, "datasets/b.mp4", b"b" * 100)
+    pinned = await first._cache.pin_and_materialize(
+        [CacheRequest(bucket, "datasets/a.mp4")]
+    )
+    # The second job's preflight sees the first job's pins (100 + 100 > 150).
+    with pytest.raises(InvalidOperationError, match="working-set cache limit"):
+        await second._cache.ensure_capacity([CacheRequest(bucket, "datasets/b.mp4")])
+    # Eviction through either service cannot remove the other's pinned file.
+    second._cache.evict(max_bytes=0)
+    assert pinned[0].is_file()
+    first._cache.unpin(pinned)
+
+
+async def test_cross_container_lease_protects_and_expires(
+    tmp_path: Path, bucket: CountingStore
+) -> None:
+    """I1: B's fresh lease survives A's eviction; a stale lease does not."""
+
+    root = tmp_path / "shared-volume"
+    container_a = WorkingSetCache(
+        root, max_bytes=1024 * 1024, lease_ttl_s=30.0, lease_heartbeat_s=10.0
+    )
+    container_b = WorkingSetCache(
+        root, max_bytes=1024 * 1024, lease_ttl_s=30.0, lease_heartbeat_s=10.0
+    )
+    await put_bytes(bucket, "datasets/x.mp4", b"leased-data")
+    pinned = await container_b.pin_and_materialize(
+        [CacheRequest(bucket, "datasets/x.mp4")]
+    )
+
+    container_a.evict(max_bytes=0)
+    assert pinned[0].is_file()
+
+    # Simulate B dying mid-run: its lease goes stale past the TTL.
+    leases = list((root / ".leases").glob("*.lease"))
+    assert leases
+    stale = time.time() - 3600
+    for lease in leases:
+        os.utime(lease, (stale, stale))
+    container_a.evict(max_bytes=0)
+    assert not pinned[0].exists()
+    container_b.unpin(pinned)
+
+
+async def test_tracks_corrupt_cache_rejected_by_sha(
+    uow: UnitOfWork, tmp_path: Path, bucket: CountingStore, cache: WorkingSetCache
+) -> None:
+    """I3: tracks _SourceRef digests reject a same-size corrupt cache file."""
+
+    show = await uow.repository(Show).add(ShowFactory.build())
+    episode = await uow.repository(Episode).add(
+        EpisodeFactory.build(show_id=show.id, workspace=WORKSPACE)
+    )
+    data = b"master-bytes-for-tracks"
+    stored_path = f"{WORKSPACE}/angles/prog.mp4"
+    await put_bytes(bucket, f"datasets/{stored_path}", data)
+    angle = await uow.repo(SourceRepository).add(
+        Source(
+            episode_id=episode.id,
+            kind="angle",
+            key="prog",
+            path=stored_path,
+            sha256=sha(data),
+        )
+    )
+    stream = await uow.repo(SourceRepository).add(
+        Source(
+            episode_id=episode.id,
+            kind="mic",
+            key="speaker0",
+            path=stored_path,
+            stream_index=1,
+        )
+    )
+    await uow.commit()
+    service = TrackService(
+        uow, datasets_dir=tmp_path / "datasets", store=bucket, cache=cache
+    )
+    angle_ref = _SourceRef.of(angle)
+    stream_ref = _SourceRef.of(stream)
+    assert angle_ref.sha256 == sha(data)
+
+    filled = await service._master_for_extraction(angle_ref)  # noqa: SLF001
+    corrupted = bytearray(filled.read_bytes())
+    corrupted[0] ^= 0xFF
+    filled.write_bytes(bytes(corrupted))
+
+    repaired = await service._master_for_extraction(angle_ref)  # noqa: SLF001
+    assert repaired.read_bytes() == data
+
+    # Sibling-digest path: pinning only the stream row still verifies SHA
+    # via digest_sources (the angle sibling carries the file digest).
+    corrupted2 = bytearray(repaired.read_bytes())
+    corrupted2[0] ^= 0xFF
+    repaired.write_bytes(bytes(corrupted2))
+    from app.services.workcache import pinned_source_path
+
+    async with pinned_source_path(
+        bucket, cache, tmp_path / "datasets", [stream_ref], stream.id,
+        digest_sources=[angle_ref, stream_ref],
+    ) as pinned_path:
+        assert pinned_path.read_bytes() == data
+
+
+async def test_export_pins_only_embedded_subset(
+    uow: UnitOfWork, tmp_path: Path, bucket: CountingStore
+) -> None:
+    """I4: a subset revision fits a cap the whole-episode superset exceeds."""
+
+    episode, _brand = await _build_episode(uow, bucket=bucket)
+    # Inflate the unused angle far beyond the cap.
+    await put_bytes(bucket, f"datasets/{WORKSPACE}/angles/cam-1.mp4", b"c" * 5000)
+    small = WorkingSetCache(tmp_path / "small-cache", max_bytes=200)
+    program_cache_path = str(
+        small.path_for(f"datasets/{WORKSPACE}/angles/program.mp4")
+    )
+    await _store_export_revision(
+        uow,
+        tmp_path,
+        bucket,
+        episode,
+        _sequence_project_bytes(program_cache_path),
+    )
+    runner = FakeRunner(export_bytes=b"fake-export")
+    service = _export_service(uow, tmp_path, bucket, small, runner)
+
+    outcome = await service.export(episode.id, 1, name="cut.mp4")
+
+    assert outcome.name == "cut.mp4"
+    assert runner.scripts
+    assert small.pinned_paths() == frozenset()
+
+
+async def test_export_cross_era_local_path_materializes_exact_copy(
+    uow: UnitOfWork, tmp_path: Path, bucket: CountingStore, cache: WorkingSetCache
+) -> None:
+    """I2: a local-era embedded path resolves via a job-scoped exact copy."""
+
+    episode, _brand = await _build_episode(uow, bucket=bucket)
+    datasets_dir = tmp_path / "datasets"
+    local_era = datasets_dir / f"{WORKSPACE}/angles/program.mp4"
+    assert not local_era.exists()
+    await _store_export_revision(
+        uow,
+        tmp_path,
+        bucket,
+        episode,
+        _sequence_project_bytes(str(local_era)),
+    )
+    runner = FakeRunner(export_bytes=b"fake-export")
+    service = _export_service(uow, tmp_path, bucket, cache, runner)
+
+    outcome = await service.export(episode.id, 1, name="cut.mp4")
+
+    assert outcome.name == "cut.mp4"
+    assert runner.scripts
+    # The exact-path copy was job-scoped: removed on release.
+    assert not local_era.exists()
+    assert cache.pinned_paths() == frozenset()
+
+
+async def test_export_missing_embedded_media_fails_before_cli(
+    uow: UnitOfWork, tmp_path: Path, bucket: CountingStore, cache: WorkingSetCache
+) -> None:
+    """I2 (minimum): unresolvable embedded path fails pre-CLI, counts only."""
+
+    episode, _brand = await _build_episode(uow, bucket=bucket)
+    await _store_export_revision(
+        uow,
+        tmp_path,
+        bucket,
+        episode,
+        _sequence_project_bytes(
+            "/other-cache-root/datasets/episodes/ep-one/angles/program.mp4"
+        ),
+    )
+    runner = FakeRunner(export_bytes=b"fake-export")
+    service = _export_service(uow, tmp_path, bucket, cache, runner)
+
+    with pytest.raises(InvalidOperationError, match="not available on this worker"):
+        await service.export(episode.id, 1, name="cut.mp4")
+    assert runner.scripts == []
+    assert cache.pinned_paths() == frozenset()
+
+
+async def test_build_pins_only_selected_resources(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    bucket: CountingStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """I4 (build): an unselected duplicate brand never pins or preflights."""
+
+    _install_probe(monkeypatch)
+    episode, _brand_key = await _build_episode(uow, bucket=bucket, with_brand=True)
+    huge = b"z" * 5000
+    zeta_key = f"{episode.show_id}/brand/{sha(huge)}/zeta.png"
+    await put_bytes(bucket, zeta_key, huge)
+    await uow.repo(ResourceRepository).add(
+        ShowResource(
+            show_id=episode.show_id,
+            kind="brand",
+            name="Zeta Brand",
+            filename="zeta.png",
+            mime="image/png",
+            size_bytes=len(huge),
+            sha256=sha(huge),
+            storage_path=zeta_key,
+            details={},
+        )
+    )
+    await uow.commit()
+    small = WorkingSetCache(tmp_path / "small-cache", max_bytes=200)
+    runner = FakeRunner()
+    service = EditBuildService(
+        uow,
+        datasets_dir=tmp_path / "datasets",
+        resources_dir=tmp_path / "resources",
+        runner=runner,
+        store=bucket,
+        resources_store=bucket,
+        cache=small,
+    )
+
+    outcome = await service.build(episode.id)
+
+    assert outcome.revision == 1
+    assert not small.path_for(
+        zeta_key, cache_relpath=f"resources/{zeta_key}"
+    ).exists()
+    assert small.pinned_paths() == frozenset()

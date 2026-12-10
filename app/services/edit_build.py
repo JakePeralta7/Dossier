@@ -278,11 +278,11 @@ class EditBuildService(BaseService):
         try:
             resource_paths: dict[UUID, Path] | None = None
             if self._resources_store is not None:
-                candidates = [
-                    record
-                    for record in resource_records
-                    if record.kind in RESOURCE_KINDS and not record.archived
-                ]
+                # Narrowed derivation: pin only what selection can pick -
+                # the first active row per single-use kind (by the same
+                # (name, id) ordering select_resources uses) plus every
+                # active SFX row. Unselected duplicates never pin.
+                candidates = _resource_candidates(resource_records)
                 resource_paths, pinned_resources = await pin_resources(
                     self._resources_store,
                     self._cache,
@@ -799,6 +799,27 @@ class EditBuildService(BaseService):
             for key, entry in refs
         )
         return imports, audio_key
+
+
+def _resource_candidates(
+    records: Sequence[ResourceRecord],
+) -> list[ResourceRecord]:
+    """The rows selection may pick, in selection order (see build())."""
+
+    active: dict[str, list[ResourceRecord]] = {
+        kind: [] for kind in RESOURCE_KINDS
+    }
+    for record in records:
+        if not record.archived and record.kind in active:
+            active[record.kind].append(record)
+    candidates: list[ResourceRecord] = []
+    for kind, rows in active.items():
+        rows.sort(key=lambda record: (record.name.casefold(), str(record.id)))
+        if kind == "sfx":
+            candidates.extend(rows)
+        elif rows:
+            candidates.append(rows[0])
+    return candidates
 
 
 def _read_all(stream: BinaryIO) -> bytes:
