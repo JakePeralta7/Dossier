@@ -185,6 +185,67 @@ def _upload_tree(
     return uploaded
 
 
+def _scratch_max_bytes() -> int:
+    """The materialization bound (``DOSSIER_TRAINING_SCRATCH_MAX_BYTES``)."""
+
+    raw = os.environ.get("DOSSIER_TRAINING_SCRATCH_MAX_BYTES", "").strip()
+    if not raw:
+        return 64 * 1024 * 1024 * 1024
+    try:
+        value = int(raw)
+    except ValueError:
+        raise WorkerError(
+            "DOSSIER_TRAINING_SCRATCH_MAX_BYTES must be an integer byte count"
+        ) from None
+    if value <= 0:
+        raise WorkerError("DOSSIER_TRAINING_SCRATCH_MAX_BYTES must be positive")
+    return value
+
+
+def _materialize_episodes(store: TrainingObjectStore, scratch: Path) -> int:
+    """Download every discovered episode's tree into scratch (bounded).
+
+    Discovery is the exhaustive ``datasets/`` listing; an episode is a
+    prefix holding an ``episode.toml``. Only objects under discovered
+    episode prefixes download - stray/orphan objects never enter the
+    train container. The summed listing sizes are preflighted against
+    ``DOSSIER_TRAINING_SCRATCH_MAX_BYTES`` *before* any download, so an
+    over-bound corpus fails fast instead of filling the scratch volume.
+    Returns the number of objects downloaded.
+    """
+
+    entries = store.list_objects(f"{DATASETS_PREFIX}/")
+    prefixes = sorted(
+        {
+            key[: -len(f"/{SPEC_NAME}")]
+            for key, _size in entries
+            if key.endswith(f"/{SPEC_NAME}")
+        }
+    )
+    selected = [
+        (key, size)
+        for key, size in entries
+        if any(key.startswith(f"{prefix}/") for prefix in prefixes)
+    ]
+    total = sum(size for _key, size in selected)
+    bound = _scratch_max_bytes()
+    if total > bound:
+        raise WorkerError(
+            f"materializing {len(prefixes)} episode(s) needs {total} bytes, "
+            f"which exceeds the DOSSIER_TRAINING_SCRATCH_MAX_BYTES bound "
+            f"({bound}); raise it or train on a subset"
+        )
+    downloaded = 0
+    for key, _size in selected:
+        relative = key.removeprefix(f"{DATASETS_PREFIX}/")
+        parts = relative.split("/")
+        if not parts or any(part in {"", ".", ".."} for part in parts):
+            raise WorkerError("dataset materialization failed: invalid object key")
+        store.download(key, scratch.joinpath(*parts))
+        downloaded += 1
+    return downloaded
+
+
 def _resolve_training_datasets(
     store: TrainingObjectStore | None,
     backends: dict[str, bool],
@@ -193,32 +254,67 @@ def _resolve_training_datasets(
 ) -> Path:
     """The local datasets root a training run reads (materializing on s3).
 
-    An explicit local directory that exists wins untouched. Otherwise, when
-    the datasets backend is s3, the whole ``datasets/`` prefix is listed
-    exhaustively and materialized into scratch (mirroring the local tree,
-    so episode keys and ``episode.toml``-relative media paths resolve
-    exactly as on disk); the scratch tree is registered for cleanup.
+    In ``s3`` mode the bucket is authoritative: an explicit local
+    ``datasets_dir`` never shadows it (it is still type-validated, then
+    ignored), and discovered episodes are materialized per-episode into
+    bounded scratch mirroring the local tree - episode keys and
+    ``episode.toml``-relative media paths resolve exactly as on disk.
+    In local mode the historical resolution is unchanged.
     """
 
+    candidate: Path | None = None
     if explicit is not None:
         candidate = _resolve_dir(
             explicit, "datasets_dir", datasets_root(), datasets_root()
         )
-        if candidate.is_dir():
-            return candidate
-        if not (store is not None and backends.get("datasets")):
-            return candidate
-    elif not (store is not None and backends.get("datasets")):
-        return datasets_root()
+    if not (store is not None and backends.get("datasets")):
+        return candidate if candidate is not None else datasets_root()
 
-    assert store is not None  # narrowed by the backend checks above
+    assert store is not None  # narrowed by the backend check above
     scratch = _make_scratch()
     cleanups.append(scratch)
     try:
-        materialize_prefix(store, DATASETS_PREFIX, scratch)
+        _materialize_episodes(store, scratch)
     except TrainingStorageError as exc:
         raise WorkerError(f"dataset materialization failed: {exc}") from exc
     return scratch
+
+
+def _delete_key_quietly(store: TrainingObjectStore, key: str) -> None:
+    """Best-effort single-object cleanup; never masks the real failure."""
+
+    try:
+        store.delete(key)
+    except Exception:  # noqa: BLE001 - cleanup must not replace the error
+        logger.warning("could not clean up partial bucket object %s", key)
+
+
+def _upload_models_or_cleanup(
+    store: TrainingObjectStore,
+    uploads: Sequence[tuple[Path, str]],
+    run_prefix: str | None,
+) -> None:
+    """PUT model files in order, artifact last; clean up on any failure.
+
+    Callers list siblings before the artifact itself (the publish
+    authority the model row points at), so the live key only flips once
+    every sibling is in place - a mid-set failure can never leave a
+    mixed generation serving. On failure every key uploaded so far and
+    the run prefix (when the run tree was already PUT) are quietly
+    deleted before the ``WorkerError`` propagates.
+    """
+
+    uploaded_keys: list[str] = []
+    try:
+        for path, key in uploads:
+            store.upload(Path(path), key)
+            uploaded_keys.append(key)
+    except TrainingStorageError as exc:
+        for key in uploaded_keys:
+            _delete_key_quietly(store, key)
+        if run_prefix is not None:
+            _delete_prefix_quietly(store, run_prefix)
+        raise WorkerError(f"model upload failed: {exc}") from exc
 
 
 def build_hypothesis(
@@ -520,12 +616,9 @@ def _resolve_eval_root(
     if override is not None:
         if not isinstance(override, str) or not override:
             raise WorkerError("params.dataset_dir must be a non-empty string")
-        candidate = Path(override)
-        if not candidate.is_absolute():
-            candidate = datasets_root() / candidate
-        if candidate.is_dir():
-            return candidate.resolve(), None
-        # Bucket-relative workspace override (with or without the prefix).
+        # In s3 mode a local directory never shadows the bucket: the
+        # override is a bucket-relative workspace (with or without the
+        # prefix), exactly like the episode-derived path below.
         cleaned = override.strip().strip("/")
         if cleaned.startswith(f"{DATASETS_PREFIX}/"):
             cleaned = cleaned[len(DATASETS_PREFIX) + 1 :]
@@ -893,6 +986,7 @@ def train_asd_and_store(
             }
         )
         artifact_row_path = str(exported.artifact)
+        run_prefix: str | None = None
         if runs_s3:
             assert resolved_store is not None
             run_prefix = (
@@ -910,18 +1004,22 @@ def train_asd_and_store(
         if models_s3:
             assert resolved_store is not None
             artifact_key = f"{MODELS_PREFIX}/{Path(exported.artifact).name}"
-            try:
-                resolved_store.upload(Path(exported.artifact), artifact_key)
-                for field_name, sibling in (
-                    ("torchscript", exported.torchscript),
-                    ("onnx", exported.onnx),
-                ):
-                    if sibling is not None and Path(sibling).is_file():
-                        sibling_key = f"{MODELS_PREFIX}/{Path(sibling).name}"
-                        resolved_store.upload(Path(sibling), sibling_key)
-                        metrics[field_name] = sibling_key
-            except TrainingStorageError as exc:
-                raise WorkerError(f"model upload failed: {exc}") from exc
+            # Siblings first, artifact (the publish authority) last: the
+            # live key flips only once the whole set is in place, and a
+            # failure cleans up every uploaded key plus the run prefix.
+            uploads: list[tuple[Path, str]] = []
+            sibling_keys: dict[str, str] = {}
+            for field_name, sibling in (
+                ("torchscript", exported.torchscript),
+                ("onnx", exported.onnx),
+            ):
+                if sibling is not None and Path(sibling).is_file():
+                    sibling_key = f"{MODELS_PREFIX}/{Path(sibling).name}"
+                    uploads.append((Path(sibling), sibling_key))
+                    sibling_keys[field_name] = sibling_key
+            uploads.append((Path(exported.artifact), artifact_key))
+            _upload_models_or_cleanup(resolved_store, uploads, run_prefix)
+            metrics.update(sibling_keys)
             metrics["artifact"] = artifact_key
             artifact_row_path = Path(exported.artifact).name
         metrics.update(
@@ -1148,6 +1246,7 @@ def train_voice_and_store(
             }
         )
         row_path = str(export.onnx)
+        run_prefix: str | None = None
         if runs_s3:
             assert resolved_store is not None
             run_prefix = (
@@ -1164,19 +1263,21 @@ def train_voice_and_store(
             metrics["run_key"] = run_prefix
         if models_s3:
             assert resolved_store is not None
-            try:
-                onnx_key = f"{MODELS_PREFIX}/{Path(export.onnx).name}"
-                resolved_store.upload(Path(export.onnx), onnx_key)
-                for field_name, sibling in (
-                    ("thresholds_path", thresholds),
-                    ("calibration", calibration_path),
-                ):
-                    if sibling is not None and Path(sibling).is_file():
-                        sibling_key = f"{MODELS_PREFIX}/{Path(sibling).name}"
-                        resolved_store.upload(Path(sibling), sibling_key)
-                        metrics[field_name] = sibling_key
-            except TrainingStorageError as exc:
-                raise WorkerError(f"model upload failed: {exc}") from exc
+            onnx_key = f"{MODELS_PREFIX}/{Path(export.onnx).name}"
+            # Siblings first, artifact last (see _upload_models_or_cleanup).
+            uploads: list[tuple[Path, str]] = []
+            sibling_keys: dict[str, str] = {}
+            for field_name, sibling in (
+                ("thresholds_path", thresholds),
+                ("calibration", calibration_path),
+            ):
+                if sibling is not None and Path(sibling).is_file():
+                    sibling_key = f"{MODELS_PREFIX}/{Path(sibling).name}"
+                    uploads.append((Path(sibling), sibling_key))
+                    sibling_keys[field_name] = sibling_key
+            uploads.append((Path(export.onnx), onnx_key))
+            _upload_models_or_cleanup(resolved_store, uploads, run_prefix)
+            metrics.update(sibling_keys)
             metrics["onnx"] = onnx_key
             row_path = Path(export.onnx).name
         metrics.update(

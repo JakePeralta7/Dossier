@@ -233,26 +233,86 @@ class TrainingObjectStore:
             raise _failure()
         return digest.hexdigest(), size
 
+    def list_objects(self, prefix: str = "") -> list[tuple[str, int]]:
+        """Every ``(key, size)`` under ``prefix``, exhausted page by page.
+
+        Sizes are required (the scratch preflight sums them): a listing
+        item without an integer ``Size`` fails closed instead of silently
+        counting as zero bytes.
+        """
+
+        entries: list[tuple[str, int]] = []
+        token: str | None = None
+        while True:
+            kwargs: dict[str, Any] = {"Bucket": self._bucket, "Prefix": prefix}
+            if token:
+                kwargs["ContinuationToken"] = token
+            try:
+                page = self._client.list_objects_v2(**kwargs)
+            except Exception:
+                raise _failure() from None
+            if not isinstance(page, dict):
+                raise _failure()
+            for item in page.get("Contents") or []:
+                if not isinstance(item, dict) or item.get("Key") is None:
+                    raise _failure()
+                size = item.get("Size")
+                if not isinstance(size, int):
+                    raise _failure()
+                entries.append((str(item["Key"]), size))
+            if not page.get("IsTruncated"):
+                return entries
+            next_token = page.get("NextContinuationToken")
+            if not next_token:
+                raise _failure()
+            token = str(next_token)
+
+    def delete(self, key: str) -> None:
+        """Delete one object; a missing key is not an error."""
+
+        try:
+            self._client.delete_object(Bucket=self._bucket, Key=key)
+        except Exception as exc:
+            if _error_code(exc) in {"NoSuchKey", "NotFound", "404"}:
+                return
+            raise _failure() from None
+
     def delete_prefix(self, prefix: str) -> int:
-        """Delete every object under ``prefix``; returns the count removed."""
+        """Delete every object under ``prefix``; returns the count removed.
+
+        ``DeleteObjects`` is partial: per-object ``Errors`` are retried
+        individually, and the prefix is re-listed afterwards - anything
+        left (or any unrecoverable error) fails the cleanup loudly
+        instead of reporting a half-cleaned prefix as done.
+        """
 
         keys = self.list_keys(prefix)
         deleted = 0
         for start in range(0, len(keys), 1000):
             chunk = keys[start : start + 1000]
+            failed: set[str] = set()
             try:
-                self._client.delete_objects(
+                response = self._client.delete_objects(
                     Bucket=self._bucket,
                     Delete={"Objects": [{"Key": key} for key in chunk]},
                 )
-                deleted += len(chunk)
+                if isinstance(response, dict):
+                    for error in response.get("Errors") or []:
+                        if isinstance(error, dict) and error.get("Key"):
+                            failed.add(str(error["Key"]))
             except Exception:
-                for key in chunk:
-                    try:
-                        self._client.delete_object(Bucket=self._bucket, Key=key)
-                        deleted += 1
-                    except Exception:
-                        raise _failure() from None
+                failed = set(chunk)
+            for key in chunk:
+                if key not in failed:
+                    deleted += 1
+                    continue
+                try:
+                    self._client.delete_object(Bucket=self._bucket, Key=key)
+                    deleted += 1
+                except Exception:
+                    raise _failure() from None
+        if self.list_keys(prefix):
+            raise _failure()
         return deleted
 
 

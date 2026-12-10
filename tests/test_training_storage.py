@@ -38,6 +38,7 @@ class FakeS3Client:
         self.objects: dict[str, bytes] = {}
         self.page_size = page_size
         self.fail_upload_keys: set[str] = set()
+        self.delete_error_keys: set[str] = set()
 
     def head_object(self, *, Bucket: str, Key: str) -> dict[str, Any]:
         if Key not in self.objects:
@@ -62,7 +63,9 @@ class FakeS3Client:
         page = keys[start : start + self.page_size]
         truncated = start + self.page_size < len(keys)
         result: dict[str, Any] = {
-            "Contents": [{"Key": key} for key in page],
+            "Contents": [
+                {"Key": key, "Size": len(self.objects[key])} for key in page
+            ],
             "IsTruncated": truncated,
         }
         if truncated:
@@ -70,9 +73,14 @@ class FakeS3Client:
         return result
 
     def delete_objects(self, *, Bucket: str, Delete: dict[str, Any]) -> dict[str, Any]:
+        errors = []
         for entry in Delete["Objects"]:
-            self.objects.pop(str(entry["Key"]), None)
-        return {}
+            key = str(entry["Key"])
+            if key in self.delete_error_keys:
+                errors.append({"Key": key, "Code": "AccessDenied"})
+            else:
+                self.objects.pop(key, None)
+        return {"Errors": errors} if errors else {}
 
     def delete_object(self, *, Bucket: str, Key: str) -> dict[str, Any]:
         self.objects.pop(Key, None)
@@ -176,6 +184,102 @@ def test_resolve_training_datasets_materializes_and_cleans_up(
         for scratch in cleanups:
             train_worker._remove_scratch(scratch)
     assert not root.exists()
+
+
+def test_delete_prefix_retries_per_object_errors(
+    store: TrainingObjectStore, client: FakeS3Client
+) -> None:
+    client.objects["runs/asd/r1/best.pt"] = b"best"
+    client.objects["runs/asd/r1/metrics.json"] = b"{}"
+    client.delete_error_keys = {"runs/asd/r1/best.pt"}  # bulk fails, single succeeds
+
+    deleted = store.delete_prefix("runs/asd/r1/")
+
+    assert deleted == 2
+    assert client.objects == {}
+
+
+def test_models_upload_cleanup_on_sibling_failure(
+    store: TrainingObjectStore, client: FakeS3Client, tmp_path: Path
+) -> None:
+    """Siblings first, artifact last; failure deletes keys + run prefix."""
+    sibling = tmp_path / "thresholds.toml"
+    sibling.write_bytes(b"thresholds")
+    artifact = tmp_path / "voice.onnx"
+    artifact.write_bytes(b"onnx")
+    client.objects["runs/voice/r1/best.ckpt"] = b"ckpt"
+    client.fail_upload_keys = {"models/voice.onnx"}  # artifact (last) fails
+
+    with pytest.raises(train_worker.WorkerError, match="model upload failed"):
+        train_worker._upload_models_or_cleanup(
+            store,
+            [(sibling, "models/thresholds.toml"), (artifact, "models/voice.onnx")],
+            "runs/voice/r1",
+        )
+
+    assert client.objects == {}  # sibling and run prefix both cleaned
+
+
+def test_materialize_episodes_skips_stray_objects_and_enforces_bound(
+    store: TrainingObjectStore,
+    client: FakeS3Client,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DOSSIER_TRAINING_SCRATCH_DIR", str(tmp_path / "scratch-base"))
+    seed_episode(client)
+    client.objects["datasets/stray/junk.bin"] = b"junk"  # no episode.toml above it
+    cleanups: list[Path] = []
+
+    root = train_worker._resolve_training_datasets(
+        store, {"datasets": True, "models": False, "runs": False}, None, cleanups
+    )
+    try:
+        assert (root / "shows/s/ep1/episode.toml").is_file()
+        assert not (root / "stray" / "junk.bin").exists()
+    finally:
+        for scratch in cleanups:
+            train_worker._remove_scratch(scratch)
+
+    # Preflight bound: fail fast before downloading anything.
+    monkeypatch.setenv("DOSSIER_TRAINING_SCRATCH_MAX_BYTES", "4")
+    cleanups2: list[Path] = []
+    with pytest.raises(train_worker.WorkerError, match="exceeds"):
+        train_worker._resolve_training_datasets(
+            store, {"datasets": True, "models": False, "runs": False}, None, cleanups2
+        )
+    for scratch in cleanups2:
+        assert not list(scratch.rglob("*"))
+        train_worker._remove_scratch(scratch)
+
+
+def test_s3_mode_local_datasets_dir_does_not_shadow_bucket(
+    store: TrainingObjectStore,
+    client: FakeS3Client,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DOSSIER_TRAINING_SCRATCH_DIR", str(tmp_path / "scratch-base"))
+    seed_episode(client)
+    local_root = tmp_path / "local-datasets"
+    local_episode = local_root / "shows/s/ep1"
+    local_episode.mkdir(parents=True)
+    (local_episode / "episode.toml").write_text("LOCAL-ONLY", encoding="utf-8")
+    (local_episode / "local-marker.txt").write_text("marker", encoding="utf-8")
+    cleanups: list[Path] = []
+
+    root = train_worker._resolve_training_datasets(
+        store,
+        {"datasets": True, "models": False, "runs": False},
+        str(local_root),
+        cleanups,
+    )
+    try:
+        assert (root / "shows/s/ep1/episode.toml").read_text() == EPISODE_TOML
+        assert not (root / "shows/s/ep1/local-marker.txt").exists()
+    finally:
+        for scratch in cleanups:
+            train_worker._remove_scratch(scratch)
 
 
 def test_episode_workspace_prefix_legacy_head_walk(
