@@ -82,18 +82,36 @@ def test_the_filter_redacts_uvicorn_access_arguments() -> None:
     )
 
 
-def test_the_filter_redacts_dict_arguments_and_a_preformatted_message() -> None:
+def test_the_filter_redacts_dict_arguments() -> None:
+    # The mapping value itself carries the query so the dict branch, not the
+    # message rewrite, is what has to redact it.
     record = logging.LogRecord(
         ACCESS_LOGGER,
         logging.INFO,
         __file__,
         0,
-        "/edit/media?token=%(token)s",
-        ({"token": TOKEN},),
+        "%(url)s",
+        ({"url": "/edit/media?token=" + TOKEN},),
+        None,
+    )
+    assert TokenRedactionFilter().filter(record) is True
+    assert record.args == {"url": "/edit/media?token=" + REDACTED}
+    assert TOKEN not in record.getMessage()
+
+
+def test_the_filter_redacts_a_preformatted_message() -> None:
+    record = logging.LogRecord(
+        ACCESS_LOGGER,
+        logging.INFO,
+        __file__,
+        0,
+        "/edit/media?token=" + TOKEN,
+        None,
         None,
     )
     assert TokenRedactionFilter().filter(record) is True
     assert TOKEN not in record.getMessage()
+    assert f"token={REDACTED}" in record.getMessage()
 
 
 def test_installing_is_idempotent_and_reaches_the_access_logger() -> None:
