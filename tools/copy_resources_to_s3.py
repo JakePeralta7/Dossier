@@ -118,11 +118,19 @@ def config_problems(config: CopyConfig) -> list[str]:
     return problems
 
 
+class ScanError(OSError):
+    """The source tree could not be fully scanned (fixed, path-free text)."""
+
+
 def resource_files(root: Path) -> list[tuple[str, Path]]:
     """Every regular file under ``root`` as (relative POSIX key, path).
 
     The ``.staging`` scratch tree is skipped; symlinks and junctions are
-    never followed, mirroring the local store's listing rules.
+    never followed, mirroring the local store's listing rules. A subtree
+    that cannot be listed (or an entry that cannot be classified, other
+    than one that vanished mid-scan) raises :class:`ScanError` - the
+    scan is an all-or-nothing gate, so an unreadable tree exits non-zero
+    instead of silently copying a partial tree as if complete.
     """
 
     base = Path(root)
@@ -133,7 +141,7 @@ def resource_files(root: Path) -> list[tuple[str, Path]]:
         try:
             entries = list(os.scandir(current))
         except OSError:
-            continue
+            raise ScanError("source tree could not be read") from None
         for entry in entries:
             path = Path(entry.path)
             try:
@@ -151,8 +159,10 @@ def resource_files(root: Path) -> list[tuple[str, Path]]:
                     if relative.startswith(".staging/"):
                         continue
                     found.append((relative, path))
+            except FileNotFoundError:
+                continue  # vanished mid-scan: a benign race, not a skip
             except OSError:
-                continue
+                raise ScanError("source tree could not be read") from None
     return sorted(found)
 
 
@@ -307,6 +317,10 @@ def main(argv: list[str] | None = None, *, config: Settings | None = None) -> in
         return 2
     try:
         return asyncio.run(_run(copy_config))
+    except ScanError:
+        # Fixed text: the scan failed, nothing was copied, never exit 0.
+        print("copy failed: source tree could not be read", file=sys.stderr)
+        return 1
     except StorageError as exc:
         # Fixed, secret-free domain message only.
         print(f"copy failed: {exc.message}", file=sys.stderr)

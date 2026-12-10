@@ -39,9 +39,9 @@ from app.core.exceptions import StorageError
 from app.storage import ObjectStore, create_s3_object_store
 
 try:  # package import under pytest; sibling import as a plain script
-    from tools.copy_resources_to_s3 import CopyResult, copy_resources
+    from tools.copy_resources_to_s3 import CopyResult, ScanError, copy_resources
 except ModuleNotFoundError:  # pragma: no cover - script invocation
-    from copy_resources_to_s3 import CopyResult, copy_resources
+    from copy_resources_to_s3 import CopyResult, ScanError, copy_resources
 
 _ACCESS_VAR = "DOSSIER_S3_ACCESS_KEY_FILE"
 _SECRET_VAR = "DOSSIER_S3_SECRET_KEY_FILE"
@@ -116,6 +116,9 @@ def tree_files(root: Path, *, skip_staging: bool = False) -> list[tuple[str, Pat
 
     Symlinks and junctions are never followed. With ``skip_staging`` the
     top-level ``.staging`` scratch tree is skipped (the resources rule).
+    An unlistable subtree (or unclassifiable entry, other than one that
+    vanished mid-scan) raises ``ScanError``: the scan gates the copy, so
+    a partial tree can never exit 0 looking complete.
     """
 
     base = Path(root)
@@ -126,7 +129,7 @@ def tree_files(root: Path, *, skip_staging: bool = False) -> list[tuple[str, Pat
         try:
             entries = list(os.scandir(current))
         except OSError:
-            continue
+            raise ScanError("source tree could not be read") from None
         for entry in entries:
             path = Path(entry.path)
             try:
@@ -143,8 +146,10 @@ def tree_files(root: Path, *, skip_staging: bool = False) -> list[tuple[str, Pat
                     if skip_staging and relative.startswith(".staging/"):
                         continue
                     found.append((relative, path))
+            except FileNotFoundError:
+                continue  # vanished mid-scan: a benign race, not a skip
             except OSError:
-                continue
+                raise ScanError("source tree could not be read") from None
     return sorted(found)
 
 
@@ -235,6 +240,10 @@ def main(argv: list[str] | None = None, *, config: Settings | None = None) -> in
         return 2
     try:
         return asyncio.run(_run(cutover))
+    except ScanError:
+        # Fixed text: the scan failed, nothing was copied, never exit 0.
+        print("copy failed: source tree could not be read", file=sys.stderr)
+        return 1
     except StorageError as exc:
         print(f"copy failed: {exc.message}", file=sys.stderr)
         return 1

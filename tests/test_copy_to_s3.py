@@ -8,7 +8,7 @@ import io
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 import pytest
 
@@ -193,6 +193,57 @@ async def test_generalized_datasets_copy_is_idempotent(tmp_path: Path) -> None:
     assert first.copied == 2 and first.failed == 0
     assert second.copied == 0 and second.skipped_verified == 2
     assert store.objects["datasets/shows/s/ep/episode.toml"] == b"toml"
+
+
+def test_unreadable_subtree_scan_fails_loudly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A subtree that cannot be listed fails the scan - never exit 0."""
+    import os
+
+    from tools.copy_resources_to_s3 import ScanError, resource_files
+    from tools.copy_to_s3 import tree_files
+
+    root = tmp_path / "datasets"
+    (root / "locked").mkdir(parents=True)
+    (root / "ok.txt").write_bytes(b"ok")
+    real_scandir = os.scandir
+
+    def flaky(path: str | Path = ".") -> Any:
+        if str(path).endswith("locked"):
+            raise PermissionError("denied")
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", flaky)
+    with pytest.raises(ScanError):
+        tree_files(root)
+    with pytest.raises(ScanError):
+        resource_files(root)
+
+
+def test_unreadable_subtree_main_exits_nonzero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    import tools.copy_to_s3 as cutover
+
+    root = tmp_path / "datasets"
+    (root / "locked").mkdir(parents=True)
+    (root / "ok.txt").write_bytes(b"ok")
+    config = _valid_settings(tmp_path, datasets_dir=root)
+    monkeypatch.setattr(
+        cutover, "create_s3_object_store", lambda **_kw: FakeCutoverStore()
+    )
+    real_scandir = os.scandir
+
+    def flaky(path: str | Path = ".") -> Any:
+        if str(path).endswith("locked"):
+            raise PermissionError("denied")
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", flaky)
+    assert cutover.main(["--root", "datasets"], config=config) == 1
 
 
 async def test_generalized_copy_into_local_adapter(tmp_path: Path) -> None:
