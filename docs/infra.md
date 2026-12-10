@@ -24,13 +24,17 @@ on the internal Compose network. `migrate` runs before `api`; both workers also 
 `docker/train.Dockerfile` exposes `dev` and `runtime` stages; `runtime` is the default, so the
 profile-gated `train` service builds without a target override.
 
-Named volumes: `pgdata`, `valkeydata`, `datasets`, `models`, `runs`, `uploads`, `exports`. Workers mount
+Named volumes: `pgdata`, `valkeydata`, `datasets`, `models`, `runs`, `uploads`, `exports`, `resources`,
+`workcache`. Workers mount
 `datasets`, `models`, `uploads` and `exports` read-write. Training additionally mounts `runs`. `uploads` is the
 API/worker staging area (`DOSSIER_UPLOAD_DIR=/data/uploads`); it is separate from masters so large
 multipart bodies never land on the image filesystem. The `filmcraft` worker mounts `datasets` and
 `exports` read-write and `resources` read-only (plus configured media roots read-only); it never
 mounts `models`, `uploads` or `runs`. `filmcraft-web` mounts no volume at all: it is static files
-and a proxy, and everything it serves comes from the image or the API.
+and a proxy, and everything it serves comes from the image or the API. The `workcache` volume
+(Tier 2 working-set cache, derived/ephemeral - safe to wipe, never backed up) mounts read-write at
+`/data/workcache` in `worker`, `worker-gpu` and `filmcraft` only: managed bucket masters materialize
+there for subprocess jobs. The API mounts no cache; it streams bucket objects.
 
 `compose.storage.yaml` can bind every mutable volume under `DOSSIER_DATA_HOST`
 (default `D:/Dossier`) when C: is small. Read-only SMB/S3 media roots are added
@@ -138,6 +142,12 @@ Key runtime settings:
   `DOSSIER_S3_ACCESS_KEY_FILE`/`DOSSIER_S3_SECRET_KEY_FILE` secrets. `gc_resources`
   deletes nothing while this is `s3` (fail closed, with a warning) until the
   listing-based GC phase. See the Phase 1 section in [storage.md](storage.md)
+- `DOSSIER_STORAGE_CACHE_DIR`, `DOSSIER_STORAGE_CACHE_MAX_BYTES` — the Tier 2
+  working-set cache (Phase 4: managed masters in the datasets bucket,
+  materialized locally for subprocess jobs). Defaults `/data/workcache` and
+  32 GiB (two maximal 16 GiB uploads). The `workcache` volume mounts at the
+  cache dir in the workers only, never the API. See
+  [storage.md](storage.md#object-store-phase-4-managed-masters--working-set-cache)
 - `DOSSIER_UPLOAD_DIR` — multipart staging; Compose sets `/data/uploads` on `api` and the workers
 - `DOSSIER_FILMCRAFT_CLI_PATH`, `DOSSIER_FILMCRAFT_EXPECTED_VERSION`, `DOSSIER_FILMCRAFT_DATA_DIR` —
   the FilmCraft CLI binary, the version asserted at `edit` worker startup, and its writable data
@@ -285,6 +295,7 @@ docker run --rm --user root -v dossier_models:/data/models --entrypoint chown do
 docker run --rm --user root -v dossier_exports:/data/exports --entrypoint chown dossier-api -R 10001:10001 /data/exports
 docker run --rm --user root -v dossier_runs:/data/runs --entrypoint chown dossier-api -R 10001:10001 /data/runs
 docker run --rm --user root -v dossier_resources:/data/resources --entrypoint chown dossier-api -R 10001:10001 /data/resources
+docker run --rm --user root -v dossier_workcache:/data/workcache --entrypoint chown dossier-api -R 10001:10001 /data/workcache
 ```
 
 The dev targets are writable (`compose.dev.yaml` sets `read_only: false`) and run as the same `dossier`

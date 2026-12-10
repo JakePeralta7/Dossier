@@ -47,8 +47,8 @@ DOSSIER_DATA_HOST=D:/Dossier \
 docker compose -f compose.yaml -f compose.dev.yaml -f compose.storage.yaml up -d --build
 ```
 
-It moves Postgres, Valkey, datasets, uploads, models, runs, exports and
-resources. Create the directories first if your Docker version does not. This is
+It moves Postgres, Valkey, datasets, uploads, models, runs, exports,
+resources and the derived workcache. Create the directories first if your Docker version does not. This is
 the quickest fix when the Docker WSL disk is filling C:.
 
 ## Uploads
@@ -433,6 +433,57 @@ through the marker with `no-store`. No presigned URLs anywhere; the
 editor token never reaches a bucket URL. `gc_exports` with
 `storage_backend_exports=s3` skips retention and temp deletion entirely
 with a path-free warning (result + log) until the listing-based GC phase.
+
+### Object store (Phase 4): managed masters + working-set cache
+
+With `DOSSIER_STORAGE_BACKEND_DATASETS=s3`, **managed** episode media also
+lives in the bucket. Ingest still stages, discovers, probes and hashes on
+the local staged tree exactly as before; the materialize step then PUTs
+each file (hash captured during the PUT stream) to
+`datasets/shows/<show>/<episode>-<episode_uuid>/angles|audio/<file>`,
+mirroring today's managed layout, and the existing pending -> ingesting ->
+PUT -> persist order stands, so a failure mid-PUT leaves no DB-visible
+episode (the partial prefix is listed and deleted, the episode marked
+failed). The workspace suffix is the episode row's UUID: the pending row
+exists before any PUT, so the prefix is unique per episode by construction
+- same-slug concurrent ingests get different rows and can never interleave
+into one prefix (the local mkdir-loop arbitration is unchanged in local
+mode). `episode.toml` is PUT as an object and mirrored locally for
+training-discovery parity, as in Phase 2. Reference-episode masters never
+enter the bucket; they stay on their read-only media roots.
+
+Subprocess consumers cannot read bucket objects, so jobs materialize their
+pin set into the bounded working-set cache (`app/storage/cache.py`,
+`DOSSIER_STORAGE_CACHE_DIR` default `/data/workcache`,
+`DOSSIER_STORAGE_CACHE_MAX_BYTES` default 32 GiB = two maximal 16 GiB
+uploads: one whole large episode plus residency headroom). The cache root
+mirrors bucket keys (`<cache>/datasets/...`, `<cache>/resources/...`), so
+the paths a FilmCraft build passes to `file.import` are exactly the paths
+a later export/render/QC re-materializes before opening the stored
+revision. Fills download to a sibling temp, fsync, verify, then
+`os.replace`. **Validity is HEAD (size + etag/last-modified) plus SHA-256
+where the row has one - never existence-only**; a corrupt or replaced
+entry is refetched or rejected. Managed masters are immutable
+post-ingest by construction, and reference masters never enter the cache,
+so no stale-master path exists for either regime.
+
+Jobs pin their working set for their duration (in-process refcounts;
+`worker` runs up to 4 jobs, `filmcraft` one): preflight sums HEAD sizes
+(against the byte cap, other in-process pins, and free disk) and fails
+before any CLI launch if the set cannot fit - never mid-render with
+ENOSPC. Eviction is LRU over unpinned files at job start/end and on
+capacity pressure, counts-only logging. The `workcache` volume mounts
+RW at `/data/workcache` in `worker`, `worker-gpu` and `filmcraft` only;
+the API mounts no cache and streams: episode playback prefers the bucket
+speaker-FLAC object, falls back to the bucket master, and reference
+sources keep their filesystem path; editor-session master fallback
+streams the bucket master the same way (its proxy gate reconstructs
+source facts from the proxy sidecar instead of probing a master the API
+cannot materialize). The cache is derived/ephemeral: deleting the
+`workcache` volume is a non-event (the next job re-materializes), and it
+is never backed up. Pins do not cross processes sharing the volume
+(worker vs filmcraft containers) - a documented v1 limit. Local mode is
+byte-identical to the pre-Phase-4 behavior.
 
 ## Multi-track recordings
 
