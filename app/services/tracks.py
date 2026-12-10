@@ -9,6 +9,7 @@ the API image has no OpenCV and must stay able to import ``app.main``.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import logging
@@ -1376,13 +1377,15 @@ class TrackService(BaseService):
         """Object-store twin of the bulk FLAC pre-extraction.
 
         A stream whose bucket object matches its sidecar (HEAD size) and whose
-        local scratch copy matches the sidecar digest is left alone; a valid
-        bucket object with a stale/missing scratch copy is re-materialized by
-        download; anything else is extracted (grouped per container, one
-        ffmpeg pass) and PUT with its sidecar.
+        local scratch copy matches the sidecar digest is left alone; a bucket
+        object passing the HEAD pre-check with a stale/missing scratch copy is
+        re-materialized by digest-verified download; anything else - including
+        a same-size corrupt bucket object whose downloaded bytes fail the
+        sidecar digest - is extracted (grouped per container, one ffmpeg pass)
+        and PUT with its sidecar, repairing the bucket pair.
         """
 
-        downloads: list[tuple[UUID, Path]] = []
+        downloads: list[tuple[_SourceRef, str]] = []
         pending: dict[Path, dict[int, Path]] = defaultdict(dict)
         pending_source: dict[Path, UUID] = {}
         for source in sources:
@@ -1395,13 +1398,21 @@ class TrackService(BaseService):
             if sidecar is not None:
                 if await self._local_flac_matches(local, sidecar["sha256"]):
                     continue
-                downloads.append((source.id, local))
+                downloads.append((source, sidecar["sha256"]))
                 continue
             path = source_file(self._datasets_dir, source)
             pending[path][source.stream_index] = local
             pending_source[local] = source.id
-        for source_id, local in downloads:
-            await self._download_flac(workspace_prefix, source_id, local)
+        for source_ref, expected_sha256 in downloads:
+            local = audio_cache_file(root, source_ref.id)
+            if await self._download_flac(
+                workspace_prefix, source_ref.id, local, expected_sha256
+            ):
+                continue
+            stream_index = source_ref.stream_index
+            assert stream_index is not None  # narrowed in the classification loop
+            pending[source_file(self._datasets_dir, source_ref)][stream_index] = local
+            pending_source[local] = source_ref.id
         for path, destinations in pending.items():
             await anyio.to_thread.run_sync(
                 partial(extract_audio_streams, path, destinations)
@@ -1448,11 +1459,14 @@ class TrackService(BaseService):
         """Validate (or create) one speaker FLAC and return its local copy.
 
         Validity is never existence-only: the bucket object's HEAD size must
-        match the ``<file>.flac.json`` sidecar, and the local working copy's
-        SHA-256 must match the sidecar digest. A valid bucket object re-
-        materializes by download; a stale or torn pair re-extracts with ffmpeg
-        to a local temp and PUTs object then sidecar (a racing pair can only
-        mismatch, which the next validation rejects and repairs).
+        match the ``<file>.flac.json`` sidecar, the local working copy's
+        SHA-256 must match the sidecar digest, and bytes downloaded from the
+        bucket are hashed and digest-checked before use (HEAD size alone
+        cannot catch a same-size corrupt object). Only a fully verified copy
+        is returned; anything stale, torn or corrupt re-extracts with ffmpeg
+        to a local temp and PUTs object then sidecar, repairing the bucket
+        pair (a racing pair can only mismatch, which the next validation
+        rejects and repairs).
         """
 
         stream_index = source.stream_index
@@ -1462,8 +1476,11 @@ class TrackService(BaseService):
         if sidecar is not None:
             if await self._local_flac_matches(local, sidecar["sha256"]):
                 return local
-            await self._download_flac(workspace_prefix, source.id, local)
-            return local
+            if await self._download_flac(
+                workspace_prefix, source.id, local, sidecar["sha256"]
+            ):
+                return local
+            # Same-size corrupt bucket object: fall through to re-extract.
         media_path = source_file(self._datasets_dir, source)
         await anyio.to_thread.run_sync(
             partial(
@@ -1479,7 +1496,12 @@ class TrackService(BaseService):
     async def _flac_sidecar_if_bucket_valid(
         self, workspace_prefix: str, source_id: UUID
     ) -> dict[str, Any] | None:
-        """The sidecar when HEAD(size) agrees with it, else None (stale cache)."""
+        """The sidecar when HEAD(size) agrees with it, else None (stale cache).
+
+        This is only the cheap pre-check: callers must still digest-verify the
+        bytes they actually use (local working copy or fresh download) against
+        the sidecar before decoding.
+        """
 
         store = self._store
         assert store is not None  # only called in s3 mode
@@ -1525,20 +1547,40 @@ class TrackService(BaseService):
         )
 
     async def _download_flac(
-        self, workspace_prefix: str, source_id: UUID, local: Path
-    ) -> None:
-        """Materialize a valid bucket FLAC to its local working copy."""
+        self,
+        workspace_prefix: str,
+        source_id: UUID,
+        local: Path,
+        expected_sha256: str,
+    ) -> bool:
+        """Materialize a bucket FLAC to its local working copy, digest-checked.
+
+        The downloaded bytes are SHA-256-hashed while streaming and compared to
+        the sidecar digest: HEAD size alone cannot catch a same-size corrupt
+        object. On mismatch the downloaded copy is removed and False is
+        returned, so the caller falls through to re-extraction (which also
+        repairs the bucket object via :meth:`_put_flac`) instead of handing
+        bad audio to a decoder - or re-downloading the same corrupt object on
+        every later call.
+        """
 
         store = self._store
         assert store is not None  # only called in s3 mode
         streamed = await store.get_stream(audio_cache_key(workspace_prefix, source_id))
         try:
-            await anyio.to_thread.run_sync(
+            downloaded_sha = await anyio.to_thread.run_sync(
                 partial(_copy_stream_to_file, streamed.stream, local)
             )
         finally:
             with anyio.CancelScope(shield=True), suppress(Exception):
                 await anyio.to_thread.run_sync(streamed.stream.close)
+        if downloaded_sha != expected_sha256:
+            with anyio.CancelScope(shield=True), suppress(Exception):
+                await anyio.to_thread.run_sync(
+                    partial(Path.unlink, local, missing_ok=True)
+                )
+            return False
+        return True
 
     @staticmethod
     def _angle_targets(
@@ -2162,19 +2204,27 @@ def _file_size(path: Path) -> int:
     return path.stat().st_size
 
 
-def _copy_stream_to_file(stream: BinaryIO, target: Path) -> None:
-    """Copy a store stream to ``target`` via a sibling temp + replace."""
+def _copy_stream_to_file(stream: BinaryIO, target: Path) -> str:
+    """Copy a store stream to ``target`` via a sibling temp + replace.
+
+    Returns the SHA-256 of the copied bytes, computed while streaming, so the
+    caller can verify the bucket object against its sidecar digest before the
+    local copy is ever handed to a decoder.
+    """
 
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(f".{target.stem}.tmp-{uuid4().hex}{target.suffix}")
+    digest = hashlib.sha256()
     try:
         with temporary.open("wb") as handle:
             while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
                 handle.write(chunk)
         temporary.replace(target)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
+    return digest.hexdigest()
 
 
 def _write_text(target: Path, body: str) -> Path:

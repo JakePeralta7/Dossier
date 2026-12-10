@@ -39,6 +39,7 @@ from app.core.exceptions import (
 )
 from app.edit.captions import BUNDLED_FONT_FALLBACK
 from app.main import app
+from app.media.audio import decode_audio_async
 from app.media.probe import AudioInfo, ProbeResult, VideoInfo
 from app.models.episode import Episode
 from app.models.face_track import FaceTrack
@@ -932,6 +933,86 @@ async def test_flac_stale_cache_rejection_reextracts(
     sidecar = json.loads(store.objects[sidecar_key])
     assert sidecar["sha256"] == hashlib.sha256(store.objects[flac_key]).hexdigest()
     assert sidecar["size_bytes"] == len(store.objects[flac_key])
+    assert hashlib.sha256(local.read_bytes()).hexdigest() == sidecar["sha256"]
+
+
+async def test_flac_same_size_bucket_corruption_is_detected_and_repaired(
+    uow: UnitOfWork, datasets_dir: Path, store: FakeObjectStore
+) -> None:
+    """Regression: HEAD-size-valid but byte-corrupt bucket FLACs must repair.
+
+    Flipping bytes without changing size defeats the HEAD pre-check, so the
+    download path must digest-verify against the sidecar and fall through to
+    re-extraction instead of handing corrupt audio to decode (and then
+    re-downloading the same bad object on every later call).
+    """
+    require_ffmpeg()
+    show = await uow.repository(Show).add(ShowFactory.build())
+    episode = await uow.repository(Episode).add(
+        EpisodeFactory.build(show_id=show.id, workspace=WORKSPACE)
+    )
+    make_video(datasets_dir / "angles" / "prog.mp4", audio=True, duration=1.0)
+    source = await uow.repo(SourceRepository).add(
+        Source(
+            episode_id=episode.id,
+            kind="angle",
+            key="prog",
+            path="angles/prog.mp4",
+            stream_index=1,
+        )
+    )
+    await uow.commit()
+    uow.session.expunge(source)
+    service = TrackService(uow, datasets_dir=datasets_dir, store=store)
+    root = datasets_dir / WORKSPACE
+    ref = _SourceRef.of(source)
+    flac_key = audio_cache_key(PREFIX, source.id)
+    sidecar_key = audio_cache_sidecar_key(PREFIX, source.id)
+
+    local, _ = await service._audio_input(root, ref, workspace_prefix=PREFIX)  # noqa: SLF001
+    assert hashlib.sha256(local.read_bytes()).hexdigest() == hashlib.sha256(
+        store.objects[flac_key]
+    ).hexdigest()
+
+    def corrupt_same_size() -> bytes:
+        data = bytearray(store.objects[flac_key])
+        for index in range(min(len(data), 64)):
+            data[index] ^= 0xFF
+        assert bytes(data) != store.objects[flac_key]
+        store.objects[flac_key] = bytes(data)
+        return bytes(data)
+
+    async def assert_repaired(corrupted: bytes) -> None:
+        sidecar = json.loads(store.objects[sidecar_key])
+        repaired = store.objects[flac_key]
+        assert repaired != corrupted
+        assert len(repaired) == len(corrupted)
+        assert sidecar["sha256"] == hashlib.sha256(repaired).hexdigest()
+        assert sidecar["size_bytes"] == len(repaired)
+        assert hashlib.sha256(local.read_bytes()).hexdigest() == sidecar["sha256"]
+        samples = await decode_audio_async(local)
+        assert samples.size > 0
+
+    # Single-stream path: no local copy, so the corrupt object would be
+    # downloaded - the digest check must reject it and repair instead.
+    corrupted = corrupt_same_size()
+    local.unlink()
+    repaired_local, _ = await service._audio_input(  # noqa: SLF001
+        root, ref, workspace_prefix=PREFIX
+    )
+    assert repaired_local == local
+    await assert_repaired(corrupted)
+
+    # Bulk path: same corruption, repaired through _ensure_audio_caches.
+    corrupted = corrupt_same_size()
+    local.unlink()
+    await service._ensure_audio_caches(root, [ref], workspace_prefix=PREFIX)  # noqa: SLF001
+    await assert_repaired(corrupted)
+
+    # And later calls keep returning the repaired copy (no re-download loop).
+    again, _ = await service._audio_input(root, ref, workspace_prefix=PREFIX)  # noqa: SLF001
+    assert again == local
+    sidecar = json.loads(store.objects[sidecar_key])
     assert hashlib.sha256(local.read_bytes()).hexdigest() == sidecar["sha256"]
 
 
