@@ -32,6 +32,43 @@ def test_password_file_completes_the_dsn(tmp_path: Path) -> None:
     )
 
 
+def test_password_file_preserves_embedded_password_per_url(tmp_path: Path) -> None:
+    """Injection is per-URL and only where the URL carries no password."""
+
+    secret = tmp_path / "postgres_password"
+    secret.write_text("file-password\n", encoding="utf-8")
+
+    settings = Settings(
+        database_password_file=secret,
+        database_url="postgresql+psycopg://dossier:embedded-db-pw@postgres:5432/dossier",
+        migration_database_url="postgresql+psycopg://migrator@postgres:5432/dossier",
+    )
+
+    # The embedded database password is preserved verbatim...
+    assert settings.database_url == (
+        "postgresql+psycopg://dossier:embedded-db-pw@postgres:5432/dossier"
+    )
+    # ...while the passwordless migration URL receives the file password.
+    assert settings.migration_database_url == (
+        "postgresql+psycopg://migrator:file-password@postgres:5432/dossier"
+    )
+
+    reverse = Settings(
+        database_password_file=secret,
+        database_url="postgresql+psycopg://dossier@postgres:5432/dossier",
+        migration_database_url=(
+            "postgresql+psycopg://migrator:embedded-migration-pw@postgres:5432/dossier"
+        ),
+    )
+
+    assert reverse.database_url == (
+        "postgresql+psycopg://dossier:file-password@postgres:5432/dossier"
+    )
+    assert reverse.migration_database_url == (
+        "postgresql+psycopg://migrator:embedded-migration-pw@postgres:5432/dossier"
+    )
+
+
 def test_password_file_is_url_encoded(tmp_path: Path) -> None:
     secret = tmp_path / "postgres_password"
     secret.write_text("p@ss:word/with spaces\n", encoding="utf-8")

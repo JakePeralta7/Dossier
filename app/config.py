@@ -831,20 +831,30 @@ class Settings(BaseSettings):
             raise ValueError(
                 f"DOSSIER_DATABASE_PASSWORD_FILE ({self.database_password_file}) is empty"
             )
-        url = make_url(self.database_url).set(password=password)
-        self.database_url = url.render_as_string(hide_password=False)
+
+        def complete(url_text: str) -> str:
+            # Per URL: inject the file password only where the URL carries
+            # none. An embedded distinct password (e.g. a separate DDL
+            # role's own credential) is preserved, never overwritten.
+            parsed = make_url(url_text)
+            if parsed.password is not None:
+                return url_text
+            return parsed.set(password=password).render_as_string(
+                hide_password=False
+            )
+
+        self.database_url = complete(self.database_url)
         if self.migration_database_url is not None:
             # Migrations prefer the migration URL (app.checks._sync_url and
             # migrations/env.py fall back to database_url only when it is
             # unset), so the file password must complete whichever URL the
-            # migration actually uses. In dev the migrate service reuses the
-            # one postgres secret for both; a prod override pointing
-            # DOSSIER_MIGRATION_DATABASE_URL at a separate DDL role sets
-            # DOSSIER_DATABASE_PASSWORD_FILE to that role's secret instead.
-            migration_url = make_url(self.migration_database_url).set(password=password)
-            self.migration_database_url = migration_url.render_as_string(
-                hide_password=False
-            )
+            # migration actually uses - unless that URL already embeds its
+            # own password, which complete() preserves. In dev the migrate
+            # service reuses the one postgres secret for both; a prod
+            # override pointing DOSSIER_MIGRATION_DATABASE_URL at a separate
+            # DDL role sets DOSSIER_DATABASE_PASSWORD_FILE to that role's
+            # secret instead (or embeds the role password in the URL).
+            self.migration_database_url = complete(self.migration_database_url)
         return self
 
     @model_validator(mode="after")
