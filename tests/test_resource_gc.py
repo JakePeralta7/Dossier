@@ -461,6 +461,46 @@ async def test_unreadable_manifest_never_deletes(
     assert str(datasets_dir) not in repr(result)
 
 
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        {"name": "no sha256 field"},
+        {"sha256": 42},
+        {"sha256": ""},
+        "not-a-record",
+    ],
+)
+async def test_malformed_manifest_record_blocks_all_deletions(
+    service: ResourceGcService,
+    episode: Episode,
+    resources_dir: Path,
+    datasets_dir: Path,
+    malformed: object,
+) -> None:
+    """One bad record makes the manifest's references unknown: delete nothing."""
+
+    old = write_blob(resources_dir, uuid4(), "f" * 64)
+    age(old)
+    manifest_file(datasets_dir / episode.workspace, 1).write_text(
+        json.dumps(
+            {
+                "resources": [
+                    {"id": str(uuid4()), "kind": "font", "name": "Fine", "sha256": "e" * 64},
+                    malformed,
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = await service.sweep()
+
+    assert old.is_file()
+    assert result.deleted == 0
+    assert any("manifest" in warning for warning in result.warnings)
+    assert str(datasets_dir) not in repr(result)
+
+
 async def test_preview_removed_only_when_its_sha_is_unreferenced(
     service: ResourceGcService,
     uow: UnitOfWork,

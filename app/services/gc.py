@@ -352,7 +352,8 @@ def _manifest_references(workspaces: Iterable[Path]) -> tuple[set[str], int]:
 
     Returns the hashes and the number of references that could not be
     determined: a workspace that is missing or unlistable, a symlinked (or
-    escaping) manifests directory, or a manifest that cannot be read. A
+    escaping) manifests directory, a manifest that cannot be read, or a
+    malformed resource record (not an object, or no string ``sha256``). A
     workspace that exists but never stored a manifest contributes no failure.
     """
 
@@ -410,11 +411,17 @@ def _manifest_references(workspaces: Iterable[Path]) -> tuple[set[str], int]:
                 failures += 1
                 continue
             for record in records:
+                # A malformed record means this manifest's references are not
+                # fully known, so it counts as a manifest failure: the sweep
+                # must never delete on a partial reference set.
                 if not isinstance(record, dict):
+                    failures += 1
                     continue
                 sha = record.get("sha256")
-                if isinstance(sha, str) and sha:
-                    shas.add(sha)
+                if not (isinstance(sha, str) and sha):
+                    failures += 1
+                    continue
+                shas.add(sha)
     return shas, failures
 
 
