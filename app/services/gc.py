@@ -72,8 +72,10 @@ from app.services.paths import (
     EXPORTS_KEY_PREFIX,
     NON_RESOURCE_KEY_PREFIXES,
     edit_dir,
+    export_marker_key,
     export_media_key,
     is_generation_id,
+    proxy_marker_key,
     proxy_media_key,
     resolve_workspace_prefix,
     workspace_root,
@@ -223,6 +225,40 @@ class ResourceGcService(BaseService):
                 )
         return resources_store, datasets_store, None
 
+    async def _refresh_references(
+        self, datasets_store: ObjectStore | None
+    ) -> tuple[frozenset[str], frozenset[str], set[str], frozenset[str]] | None:
+        """Re-collect DB/manifest references just before any delete.
+
+        Returns ``(row_shas, row_paths, prefixes, manifest_shas)`` unioned
+        by the caller, or ``None`` when any part cannot be determined -
+        the caller then aborts with zero deletes. This narrows (but
+        cannot close) the race where an upload promotes and commits
+        after the sweep's first reference collection; the grace window
+        remains the primary guard, as documented.
+        """
+
+        rows = await self._uow.repo(ResourceRepository).list_all()
+        row_shas = frozenset(row.sha256 for row in rows)
+        row_paths = frozenset(row.storage_path for row in rows)
+        prefixes, unresolved, fs_workspaces = await _workspace_refs(
+            self._uow, self._datasets_dir, datasets_store
+        )
+        await self._uow.end_read_transaction()
+        if unresolved:
+            return None
+        if datasets_store is not None:
+            manifest_shas, failures = await _manifest_references_store(
+                datasets_store, prefixes
+            )
+        else:
+            manifest_shas, failures = await anyio.to_thread.run_sync(
+                partial(_manifest_references, fs_workspaces)
+            )
+        if failures:
+            return None
+        return row_shas, row_paths, prefixes, frozenset(manifest_shas)
+
     async def sweep(
         self, *, progress: Progress | None = None
     ) -> ResourceGcResult:
@@ -333,6 +369,20 @@ class ResourceGcService(BaseService):
                 logger.warning("gc_resources: %s", warning)
                 await _report(progress, 1.0, "resource sweep aborted")
                 return ResourceGcResult(warnings=(warning,))
+            # Refresh references immediately before deleting: a promote
+            # that committed while we listed must not lose its blob.
+            refreshed = await self._refresh_references(datasets_store)
+            if refreshed is None:
+                warning = (
+                    "references could not be refreshed; nothing was deleted"
+                )
+                logger.warning("gc_resources: %s", warning)
+                await _report(progress, 1.0, "resource sweep aborted")
+                return ResourceGcResult(warnings=(warning,))
+            fresh_shas, fresh_paths, fresh_prefixes, fresh_manifest = refreshed
+            all_shas = all_shas | fresh_shas | fresh_manifest
+            referenced_paths = referenced_paths | fresh_paths
+            prefixes = prefixes | fresh_prefixes
             await _report(progress, 0.40, "sweeping listed resources")
             await _sweep_listed_resources(
                 resources_store,
@@ -342,6 +392,8 @@ class ResourceGcService(BaseService):
                 cutoff=now - grace,
                 outcome=outcome,
             )
+            seen_uploads: set[tuple[str, str]] = set()
+            aborted_total = 0
             if datasets_store is not None:
                 await _sweep_datasets_orphans(
                     datasets_store,
@@ -350,24 +402,23 @@ class ResourceGcService(BaseService):
                     cutoff=now - grace,
                     outcome=outcome,
                 )
-                aborted = await _abort_stale_multipart(
+                aborted_total += await _abort_stale_multipart(
                     datasets_store,
                     multipart[1],
                     cutoff=now - timedelta(days=1),
+                    seen=seen_uploads,
                 )
-                if aborted:
-                    outcome.warnings.append(
-                        f"aborted {aborted} incomplete multipart upload(s) "
-                        "older than the temp grace window"
-                    )
-            aborted = await _abort_stale_multipart(
+            # The "" listing is bucket-wide: keep only resources-root keys
+            # (datasets uploads were handled above, deduped by identity).
+            aborted_total += await _abort_stale_multipart(
                 resources_store,
-                multipart[0],
+                [u for u in multipart[0] if _is_resources_root_key(u.key)],
                 cutoff=now - timedelta(days=1),
+                seen=seen_uploads,
             )
-            if aborted:
+            if aborted_total:
                 outcome.warnings.append(
-                    f"aborted {aborted} incomplete multipart upload(s) "
+                    f"aborted {aborted_total} incomplete multipart upload(s) "
                     "older than the temp grace window"
                 )
         else:
@@ -389,6 +440,19 @@ class ResourceGcService(BaseService):
                 logger.warning("gc_resources: %s", warning)
                 await _report(progress, 1.0, "resource sweep aborted")
                 return ResourceGcResult(warnings=(warning,))
+            refreshed = await self._refresh_references(datasets_store)
+            if refreshed is None:
+                warning = (
+                    "references could not be refreshed; nothing was deleted"
+                )
+                logger.warning("gc_resources: %s", warning)
+                await _report(progress, 1.0, "resource sweep aborted")
+                return ResourceGcResult(warnings=(warning,))
+            fresh_shas, fresh_paths, fresh_prefixes, fresh_manifest = refreshed
+            referenced_shas = referenced_shas | fresh_shas
+            referenced_paths = referenced_paths | fresh_paths
+            manifest_union = frozenset(manifest_shas) | fresh_manifest
+            prefixes = prefixes | fresh_prefixes
             await _report(progress, 0.40, "sweeping the resources volume")
             fs_outcome = await anyio.to_thread.run_sync(
                 partial(
@@ -400,7 +464,7 @@ class ResourceGcService(BaseService):
                     referenced_paths=referenced_paths,
                     grace_seconds=self._grace_days * 24 * 60 * 60,
                     now=started,
-                    manifest_shas=frozenset(manifest_shas),
+                    manifest_shas=manifest_union,
                 )
             )
             outcome.seen += fs_outcome.seen
@@ -538,17 +602,22 @@ class ExportGcService(BaseService):
 
         # Exports local. Datasets may still be on s3: its temp sweep then
         # runs over an exhaustive listing collected before the filesystem
-        # sweep deletes anything (an unresolvable store keeps the interim
-        # skip-with-warning, and the local exports sweep still runs).
-        datasets_store, _datasets_unavailable = self._resolve_datasets_store()
+        # sweep deletes anything. When the datasets backend is s3 but its
+        # store cannot be built or its listing fails, the whole sweep
+        # aborts with zero deletes (mirroring the resources abort) - a
+        # partial sweep must never delete exports on an unseen bucket.
+        datasets_store, datasets_unavailable = self._resolve_datasets_store()
         datasets_entries: list[ObjectEntry] | None = None
         datasets_multipart: list[MultipartUploadEntry] = []
-        datasets_warning: str | None = None
-        if self._datasets_backend == "s3" and datasets_store is None:
-            datasets_warning = (
-                "datasets backend is s3; workspace temp files were not swept"
-            )
-        elif datasets_store is not None:
+        if self._datasets_backend == "s3":
+            if datasets_unavailable or datasets_store is None:
+                warning = (
+                    "datasets backend is s3 but the object store is "
+                    "unavailable; nothing was deleted"
+                )
+                logger.warning("gc_exports: %s", warning)
+                await _report(progress, 1.0, "export sweep aborted")
+                return ExportGcResult(warnings=(warning,))
             try:
                 datasets_entries = await _list_all(
                     datasets_store, f"{DATASETS_KEY_PREFIX}/"
@@ -557,11 +626,10 @@ class ExportGcService(BaseService):
                     datasets_store, f"{DATASETS_KEY_PREFIX}/"
                 )
             except StorageError:
-                datasets_entries = None
-                datasets_warning = (
-                    "datasets listing could not be completed; workspace "
-                    "temp files were not swept"
-                )
+                warning = "a listing could not be completed; nothing was deleted"
+                logger.warning("gc_exports: %s", warning)
+                await _report(progress, 1.0, "export sweep aborted")
+                return ExportGcResult(warnings=(warning,))
 
         if self._datasets_backend == "s3":
             workspaces: list[Path] = []
@@ -592,8 +660,6 @@ class ExportGcService(BaseService):
             dirs_pruned=outcome.dirs_pruned,
             warnings=list(outcome.warnings),
         )
-        if datasets_warning is not None:
-            result.warnings.append(datasets_warning)
         if datasets_store is not None and datasets_entries is not None:
             temp_cutoff = now - timedelta(days=self._temp_grace_days)
             await _sweep_datasets_temps(
@@ -628,6 +694,16 @@ class ExportGcService(BaseService):
         """Listing mode for an ``s3`` exports backend (Phase 5)."""
 
         datasets_store, datasets_unavailable = self._resolve_datasets_store()
+        if datasets_unavailable:
+            # Zero-delete abort, mirroring the resources sweep: never
+            # delete exports while the datasets bucket is unseen.
+            warning = (
+                "datasets backend is s3 but the object store is "
+                "unavailable; nothing was deleted"
+            )
+            logger.warning("gc_exports: %s", warning)
+            await _report(progress, 1.0, "export sweep aborted")
+            return ExportGcResult(warnings=(warning,))
         await _report(progress, 0.10, "listing the exports prefix")
         try:
             entries = await _list_all(exports_store, f"{EXPORTS_KEY_PREFIX}/")
@@ -650,10 +726,6 @@ class ExportGcService(BaseService):
             return ExportGcResult(warnings=(warning,))
 
         outcome = _ExportSweep()
-        if datasets_unavailable:
-            outcome.warnings.append(
-                "datasets backend is s3; workspace temp files were not swept"
-            )
         await _report(progress, 0.40, "reading export markers")
         markers, media, failures = await _read_export_markers(exports_store, entries)
         if failures:
@@ -1379,29 +1451,38 @@ def _is_aged(entry: ObjectEntry, cutoff: datetime) -> bool:
 
 
 def _head_matches(entry: ObjectEntry, head: ObjectHead | None) -> bool:
-    """The listing snapshot still describes the object (size/age/version)."""
+    """Strict snapshot equality: size, ``LastModified`` and version/ETag.
+
+    All three facts must be *present* on both sides and equal - a fact
+    missing on either side is a mismatch (keep), never a match. The S3
+    adapter supplies all three; the local adapter supplies no ETag, so a
+    listing-mode sweep over a local store never deletes (local mode uses
+    the filesystem sweeps above, which never re-HEAD and are untouched).
+    """
 
     if head is None:
         return False
-    if entry.size_bytes is not None and head.size_bytes != entry.size_bytes:
+    if entry.size_bytes is None or entry.last_modified is None or entry.etag is None:
         return False
-    if (
-        entry.last_modified is not None
-        and head.last_modified is not None
-        and head.last_modified != entry.last_modified
-    ):
+    if head.last_modified is None or head.etag is None:
         return False
-    return not (
-        entry.etag is not None and head.etag is not None and head.etag != entry.etag
+    return (
+        head.size_bytes == entry.size_bytes
+        and head.last_modified == entry.last_modified
+        and head.etag == entry.etag
     )
 
 
 async def _delete_if_unchanged(store: ObjectStore, entry: ObjectEntry) -> int:
     """Re-HEAD then delete; returns bytes freed (0 when kept or gone).
 
-    A re-HEAD mismatch keeps the object silently (it changed since the
-    listing - possibly a promote that committed meanwhile). A store error
-    propagates so the caller stops deleting further candidates.
+    The re-HEAD proves only that the *object* is byte-for-byte the one
+    the listing snapshot described. It cannot prove that no promote
+    committed a new referencing row/manifest since the references were
+    collected - that residual window is narrowed by the grace period
+    and the just-before-delete reference refresh in the callers, and is
+    documented in ``docs/storage.md``. A store error propagates so the
+    caller stops deleting further candidates.
     """
 
     head = await store.head(entry.key)
@@ -1619,12 +1700,29 @@ async def _listed_delete(
 
 
 async def _abort_stale_multipart(
-    store: ObjectStore, uploads: Sequence[MultipartUploadEntry], *, cutoff: datetime
+    store: ObjectStore,
+    uploads: Sequence[MultipartUploadEntry],
+    *,
+    cutoff: datetime,
+    seen: set[tuple[str, str]] | None = None,
 ) -> int:
-    """Abort incomplete uploads initiated before ``cutoff``; returns count."""
+    """Abort incomplete uploads initiated before ``cutoff``; returns count.
+
+    ``seen`` dedupes ``(key, upload_id)`` across listings: the resources
+    sweep lists the bucket-wide ``""`` prefix *and* the ``datasets/``
+    prefix on the same bucket, so one upload can appear in both - it is
+    aborted (and counted) exactly once. The adapter treats an
+    already-aborted upload as success (``NoSuchUpload`` → not-found →
+    desired end state), which is idempotent and safe to count here.
+    """
 
     aborted = 0
     for upload in uploads:
+        identity = (upload.key, upload.upload_id)
+        if seen is not None:
+            if identity in seen:
+                continue
+            seen.add(identity)
         initiated = upload.initiated
         if initiated is None or initiated >= cutoff:
             continue
@@ -1634,6 +1732,18 @@ async def _abort_stale_multipart(
             continue
         aborted += 1
     return aborted
+
+
+def _is_resources_root_key(key: str) -> bool:
+    """A bucket-wide listing key belonging to the resources root.
+
+    Resources keys carry no prefix (show UUIDs, ``.thumbs``/``.staging``),
+    so the other roots' top-level segments are excluded explicitly -
+    otherwise a bucket-wide multipart listing would abort uploads under
+    ``exports/``/``models/``/``runs/`` that this sweep does not own.
+    """
+
+    return key.split("/", 1)[0] not in NON_RESOURCE_KEY_PREFIXES
 
 
 _EXPORT_MARKER_RE = re.compile(r"^exports/([^/]+)/(\d+)/([^/]+)\.json$")
@@ -1750,6 +1860,11 @@ async def _sweep_listed_exports(
         if key in live_media or key in deleted_keys:
             continue
         if _is_aged(entry, temp_cutoff):
+            # A publish that completed after the listing snapshot PUT its
+            # marker last: re-check the corresponding marker immediately
+            # before deleting its media (fail-safe: any doubt keeps it).
+            if await _marker_now_references(store, key):
+                continue
             if await _listed_delete_export(store, entry, outcome):
                 deleted_keys.add(key)
             elif outcome.warnings:
@@ -1766,6 +1881,42 @@ async def _sweep_listed_exports(
                 deleted_keys.add(entry.key)
             elif outcome.warnings:
                 return
+
+
+async def _marker_now_references(store: ObjectStore, media_key: str) -> bool:
+    """Whether a publish marker appeared for this media after the snapshot.
+
+    The marker that would reference ``media_key`` is HEADed (and read when
+    present) immediately before an orphan-media delete. A present marker
+    naming this generation - or any unreadable/malformed marker - keeps
+    the media (fail-safe); a marker naming a different generation leaves
+    this media a genuine orphan. No marker: the snapshot truth stands.
+    """
+
+    export_match = _EXPORT_MEDIA_RE.match(media_key)
+    proxy_match = _PROXY_MEDIA_RE.match(media_key) if export_match is None else None
+    if export_match is not None:
+        episode_id, revision, generation, name = export_match.groups()
+        marker_key = export_marker_key(episode_id, int(revision), name)
+    elif proxy_match is not None:
+        episode_id, source_id, generation = proxy_match.groups()
+        marker_key = proxy_marker_key(episode_id, source_id)
+    else:  # pragma: no cover - media keys come from the regexes above
+        return False
+    try:
+        if await store.head(marker_key) is None:
+            return False
+        document = json.loads(
+            (await _read_object_bytes(store, marker_key)).decode("utf-8")
+        )
+    except (StorageError, ValueError, UnicodeDecodeError):
+        return True
+    if not isinstance(document, dict):
+        return True
+    found = document.get("generation")
+    if not is_generation_id(found):
+        return True
+    return found == generation
 
 
 async def _listed_delete_export(

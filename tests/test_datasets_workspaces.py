@@ -1137,7 +1137,7 @@ async def test_ingest_also_puts_episode_toml_object(
     assert store.objects[episode_toml_key(prefix)] == local_toml
 
 
-async def test_gc_exports_skips_workspace_temps_in_s3_datasets_mode(
+async def test_gc_exports_aborts_all_when_datasets_store_unavailable(
     uow: UnitOfWork,
     datasets_dir: Path,
     tmp_path: Path,
@@ -1176,12 +1176,15 @@ async def test_gc_exports_skips_workspace_temps_in_s3_datasets_mode(
         datasets_backend="s3",
     )
     with caplog.at_level(logging.WARNING, logger="dossier.gc"):
-        await service.sweep()
+        result = await service.sweep()
 
-    # Workspace temps are skipped with a warning; the exports root still ran.
+    # Datasets on s3 with no resolvable store: the whole sweep aborts with
+    # zero deletes (exports root included), mirroring gc_resources.
     assert stale.is_file()
-    assert not hidden.exists()
-    assert "workspace temp files were not swept" in caplog.text
+    assert hidden.is_file()
+    assert result.deleted == 0
+    assert any("nothing was deleted" in w for w in result.warnings)
+    assert "nothing was deleted" in caplog.text
 
 
 async def test_gc_resources_aborts_all_in_s3_datasets_mode(

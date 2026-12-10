@@ -66,6 +66,9 @@ class FakeGcStore:
         self.fail_list_prefixes: set[str] = set()
         self.fail_list_after: dict[str, int] = {}
         self.fail_get_keys: set[str] = set()
+        self.omit_etag_keys: set[str] = set()
+        self.not_listed: set[str] = set()
+        self.on_first_list: object = None
         self.uploads: list[MultipartUploadEntry] = []
         self.aborted: list[tuple[str, str]] = []
         self.delete_order: list[str] = []
@@ -125,10 +128,13 @@ class FakeGcStore:
     ) -> AsyncIterator[ObjectEntry]:
         if prefix in self.fail_list_prefixes:
             raise StorageError("object storage operation failed")
+        if prefix == "" and self.on_first_list is not None:
+            hook, self.on_first_list = self.on_first_list, None
+            hook()  # type: ignore[operator]
         fail_after = self.fail_list_after.get(prefix)
         emitted = 0
         for key in sorted(self.objects):
-            if not key.startswith(prefix):
+            if not key.startswith(prefix) or key in self.not_listed:
                 continue
             if fail_after is not None and emitted >= fail_after:
                 raise StorageError("object storage operation failed")
@@ -137,7 +143,7 @@ class FakeGcStore:
                 key=key,
                 size_bytes=len(self.objects[key]),
                 last_modified=self.last_modified.get(key),
-                etag=f'"etag-{key}"',
+                etag=None if key in self.omit_etag_keys else f'"etag-{key}"',
             )
 
     async def list_multipart_uploads(
@@ -322,6 +328,22 @@ async def test_s3_resources_malformed_manifest_record_deletes_nothing(
     assert key in store.objects
 
 
+async def test_s3_resources_missing_etag_in_listing_keeps_candidate(
+    uow: UnitOfWork, episode: Episode, store: FakeGcStore
+) -> None:
+    """Strict re-HEAD: a fact missing on either side is a mismatch (keep)."""
+
+    key = f"{uuid4()}/font/{'9' * 64}/old.ttf"
+    store.put(key, b"old-bytes", age_days=30)
+    put_manifest(store, [])
+    store.omit_etag_keys = {key}  # listing has no ETag; HEAD does
+
+    result = await resource_service(uow, store).sweep()
+
+    assert result.deleted == 0
+    assert key in store.objects
+
+
 async def test_s3_resources_rehead_mismatch_keeps_candidate(
     uow: UnitOfWork, episode: Episode, store: FakeGcStore
 ) -> None:
@@ -402,6 +424,83 @@ async def test_s3_resources_aborts_stale_multipart_uploads(
     assert any("aborted 1 incomplete multipart" in w for w in result.warnings)
 
 
+async def test_s3_resources_multipart_scoped_and_deduped(
+    uow: UnitOfWork, episode: Episode, store: FakeGcStore
+) -> None:
+    """Bucket-wide listing must not abort other roots' uploads, nor twice."""
+    res_key = f"{uuid4()}/font/big.bin"
+    ds_key = "datasets/shows/s/ep/angles/big.mp4"
+    store.uploads = [
+        MultipartUploadEntry(key=res_key, upload_id="res-old", initiated=aged(3)),
+        MultipartUploadEntry(key=ds_key, upload_id="ds-old", initiated=aged(3)),
+        MultipartUploadEntry(
+            key="exports/whatever/big.mp4", upload_id="exp-old", initiated=aged(3)
+        ),
+        MultipartUploadEntry(
+            key="models/voice.onnx", upload_id="models-old", initiated=aged(3)
+        ),
+        MultipartUploadEntry(
+            key="runs/asd/r/big.pt", upload_id="runs-old", initiated=aged(3)
+        ),
+    ]
+    put_manifest(store, [])
+
+    result = await resource_service(uow, store).sweep()
+
+    assert sorted(store.aborted) == sorted([(res_key, "res-old"), (ds_key, "ds-old")])
+    assert any("aborted 2 incomplete multipart" in w for w in result.warnings)
+
+
+async def test_s3_resources_promote_committed_mid_sweep_is_kept(
+    uow: UnitOfWork, episode: Episode, store: FakeGcStore
+) -> None:
+    """A row committed during listing is seen by the pre-delete refresh."""
+    import os
+
+    import psycopg
+
+    from app.core.ids import new_uuid7
+
+    url = os.environ.get(
+        "DOSSIER_TEST_DATABASE_URL",
+        "postgresql+psycopg://dossier:devpassword@127.0.0.1:55432/dossier_test",
+    )
+    dsn = url.replace("postgresql+psycopg://", "postgresql://")
+    sha = "a5" * 32
+    raced_show_id = new_uuid7()
+    key = f"{raced_show_id}/font/{sha}/asset.ttf"
+    with psycopg.connect(dsn) as conn, conn.cursor() as cursor:
+        cursor.execute(
+            "INSERT INTO show (id, name) VALUES (%s, %s)",
+            (raced_show_id, f"Raced {raced_show_id.hex[:8]}"),
+        )
+        conn.commit()
+    store.put(key, b"promoted-bytes", age_days=30)
+    put_manifest(store, [])
+
+    def _commit_row() -> None:
+        with psycopg.connect(dsn) as conn, conn.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO show_resource "
+                "(show_id, kind, name, filename, mime, size_bytes, sha256, "
+                "storage_path, metadata, archived_at) VALUES "
+                "(%s,'font','Raced','asset.ttf','font/ttf',14,%s,%s,'{}'::jsonb,NULL)",
+                (raced_show_id, sha, key),
+            )
+            conn.commit()
+
+    store.on_first_list = _commit_row
+    try:
+        result = await resource_service(uow, store).sweep()
+        assert result.deleted == 0
+        assert key in store.objects
+    finally:
+        with psycopg.connect(dsn) as conn, conn.cursor() as cursor:
+            cursor.execute("DELETE FROM show_resource WHERE sha256 = %s", (sha,))
+            cursor.execute("DELETE FROM show WHERE id = %s", (raced_show_id,))
+            conn.commit()
+
+
 async def test_s3_resources_result_is_counts_only(
     uow: UnitOfWork, episode: Episode, store: FakeGcStore, tmp_path: Path
 ) -> None:
@@ -465,6 +564,44 @@ async def test_s3_exports_fresh_unit_and_zero_retention_kept(
     zero = await export_service(uow, store, retention_days=0).sweep()
     assert zero.seen == 1 and zero.deleted == 0
     assert marker in store.objects and media in store.objects
+
+
+async def test_s3_exports_orphan_kept_when_marker_published_mid_sweep(
+    uow: UnitOfWork, store: FakeGcStore
+) -> None:
+    """A marker PUT after the listing snapshot protects its media."""
+    episode_id = uuid4()
+    generation = uuid4().hex
+    media = export_media_key(episode_id, 2, "raced.mp4", generation)
+    marker = export_marker_key(episode_id, 2, "raced.mp4")
+    store.put(media, b"media", age_days=2)
+    store.put(marker, json.dumps({"generation": generation}).encode(), age_days=0)
+    store.not_listed = {marker}  # published after the snapshot listing
+
+    result = await export_service(uow, store).sweep()
+
+    assert media in store.objects
+    assert result.deleted == 0
+
+
+async def test_s3_exports_orphan_swept_when_marker_names_other_generation(
+    uow: UnitOfWork, store: FakeGcStore
+) -> None:
+    episode_id = uuid4()
+    media = export_media_key(episode_id, 2, "old-gen.mp4", uuid4().hex)
+    marker = export_marker_key(episode_id, 2, "old-gen.mp4")
+    store.put(media, b"media", age_days=2)
+    store.put(
+        marker,
+        json.dumps({"generation": uuid4().hex}).encode(),
+        age_days=0,
+    )
+    store.not_listed = {marker}
+
+    result = await export_service(uow, store).sweep()
+
+    assert media not in store.objects
+    assert result.deleted == 1
 
 
 async def test_s3_exports_orphan_media_sweep_by_temp_age(
