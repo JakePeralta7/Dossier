@@ -10,9 +10,9 @@ page before returning, and errors are fixed messages that never carry
 credential material or provider text.
 
 Configuration comes from the same environment the app uses:
-``DOSSIER_STORAGE_BACKEND_{DATASETS,MODELS,RUNS}=s3`` selects the roots,
 ``DOSSIER_S3_ENDPOINT_URL``/``DOSSIER_S3_BUCKET``/``DOSSIER_S3_REGION``
-select the bucket, and the single shared key arrives through the
+select the bucket (S3 is the only backend), and the single shared key
+arrives through the
 ``DOSSIER_S3_ACCESS_KEY_FILE``/``DOSSIER_S3_SECRET_KEY_FILE`` file secrets
 the train service already mounts.
 
@@ -62,16 +62,6 @@ def _error_code(exc: BaseException) -> str | None:
         if isinstance(error, dict) and error.get("Code") is not None:
             return str(error["Code"])
     return None
-
-
-def s3_backends_from_env() -> dict[str, bool]:
-    """Which training roots select the bucket in this process."""
-
-    return {
-        "datasets": os.environ.get("DOSSIER_STORAGE_BACKEND_DATASETS", "").strip() == "s3",
-        "models": os.environ.get("DOSSIER_STORAGE_BACKEND_MODELS", "").strip() == "s3",
-        "runs": os.environ.get("DOSSIER_STORAGE_BACKEND_RUNS", "").strip() == "s3",
-    }
 
 
 PERSISTED_SETTINGS_SCHEMA_VERSION = 1
@@ -463,11 +453,9 @@ class TrainingObjectStore:
         return deleted
 
 
-def create_store_from_env() -> TrainingObjectStore | None:
-    """The bucket client when any training root selects ``s3``, else None."""
+def create_store_from_env() -> TrainingObjectStore:
+    """The bucket client (S3 is the only backend; unconfigured raises)."""
 
-    if not any(s3_backends_from_env().values()):
-        return None
     return TrainingObjectStore.from_env()
 
 
@@ -645,5 +633,4 @@ __all__ = [
     "read_persisted_s3_values",
     "resolve_label_generations",
     "resolve_s3_settings",
-    "s3_backends_from_env",
 ]

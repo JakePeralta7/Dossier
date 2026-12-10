@@ -64,7 +64,7 @@ chmod 600 secrets/postgres_password
 
 The secret file is the single source of the Postgres password; `.env` no longer carries a plaintext `POSTGRES_PASSWORD`. It must be unreadable by other users (`chmod 600`). Changing the file later does **not** change an already-initialized database's password: use `ALTER ROLE dossier PASSWORD '...'` (and restart the app services) for that.
 
-Object-store (s3) deployments also create the two key files before the first start: `secrets/s3_access_key` and `secrets/s3_secret_key`, mode 600, gitignored like the Postgres password. They are mounted only by the opt-in `compose.s3-storage.yaml`; local-only starts need no dummy S3 files. See [Secrets](#secrets).
+S3 is the only storage backend, but no host S3 secret files are needed before the first start: the setup wizard writes the key pair onto the config volume. See [Secrets](#secrets).
 
 Then:
 
@@ -134,18 +134,13 @@ Key runtime settings:
 - `DOSSIER_RESOURCES_GC_GRACE_DAYS`, `DOSSIER_EXPORTS_RETENTION_DAYS` — the resource
   GC grace window (default 7 days) and export retention (default 30 days; `0` keeps every
   export) for the `gc_resources`/`gc_exports` maintenance jobs
-- `DOSSIER_STORAGE_BACKEND_RESOURCES` — `local` (default) or `s3` for the show-resources
-  root (Phase 1). `DOSSIER_STORAGE_BACKEND_DATASETS` — `local` (default) or `s3` for
-  episode workspaces and managed masters (Phases 2/4). `DOSSIER_STORAGE_BACKEND_EXPORTS` —
-  `local` (default) or `s3` for rendered exports, browser proxies and the Pensieve
-  handoff (Phase 3). `DOSSIER_STORAGE_BACKEND_MODELS` / `DOSSIER_STORAGE_BACKEND_RUNS` —
-  `local` (default) or `s3` for the models download cache and training runs (Phase 5).
-  With any of them `s3`, `DOSSIER_S3_ENDPOINT_URL`, `DOSSIER_S3_BUCKET` and
-  `DOSSIER_S3_REGION` (default `us-east-1`) select the external bucket and the key pair
-  comes from the `DOSSIER_S3_ACCESS_KEY_FILE`/`DOSSIER_S3_SECRET_KEY_FILE` secrets,
-  mounted by the opt-in `compose.s3-storage.yaml`. The GC sweeps are listing-based in
-  `s3` mode and fail closed (zero deletes, path-free warning) on any listing or
-  reference failure. See the Phase 5 section in [storage.md](storage.md)
+- Object storage is S3-only (no per-root backend switches): every root lives in
+  the one external bucket. `DOSSIER_S3_ENDPOINT_URL`, `DOSSIER_S3_BUCKET` and
+  `DOSSIER_S3_REGION` (default `us-east-1`) select it (normally via the persisted
+  wizard settings on the config volume; env vars override), and the key pair comes
+  from the `DOSSIER_S3_ACCESS_KEY_FILE`/`DOSSIER_S3_SECRET_KEY_FILE` files. The GC
+  sweeps are listing-based and fail closed (zero deletes, path-free warning) on any
+  listing or reference failure. See [storage.md](storage.md)
 - `DOSSIER_STORAGE_CACHE_DIR`, `DOSSIER_STORAGE_CACHE_MAX_BYTES` — the Tier 2
   working-set cache (Phase 4: managed masters in the datasets bucket,
   materialized locally for subprocess jobs). Defaults `/data/workcache` and
@@ -194,22 +189,17 @@ The Postgres password is a Compose file secret, not an environment value:
   entrypoint that writes a mode-600 pgpass file and exports `PGPASSFILE` because
   training code talks to psycopg directly instead of `app.config`.
 - `migrate` receives only `.env.migrate` (the DDL credential); it never sees `.env`.
-- The single shared object-store key pair is also a pair of Compose file secrets:
-  `secrets/s3_access_key` and `secrets/s3_secret_key` (gitignored, mode 600). The base
-  `compose.yaml` mounts **no** S3 secret, so local-only starts need no dummy files; the
-  opt-in `compose.s3-storage.yaml` mounts them at `/run/secrets/s3_access_key` and
-  `/run/secrets/s3_secret_key` into `api`, `worker`, `worker-gpu`, `filmcraft` and
-  `train` only (and flips every backend switch to `s3`). They are the same pair
-  everywhere - there is no per-service key in v1, so every one of those services can
-  read, write and delete the whole bucket (accepted risk, see [storage.md](storage.md)).
-  `postgres` and `migrate` never see them, and `filmcraft-web` mounts no secret at all:
-  it stays credential-free and reaches media only through the API proxy.
-  `app/config.py` reads the pair from the files through
-  `DOSSIER_S3_ACCESS_KEY_FILE` / `DOSSIER_S3_SECRET_KEY_FILE`; the values are never
-  environment variables and never logged. The host paths are overridable with
-  `S3_ACCESS_KEY_FILE` / `S3_SECRET_KEY_FILE` at interpolation time, like
-  `POSTGRES_PASSWORD_FILE`. Both files must exist before `docker compose up`
-  *with* `compose.s3-storage.yaml` included.
+- The single shared object-store key pair lives on the config volume as
+  wizard-written files (`/config/secrets/s3_access_key`, `/config/secrets/s3_secret_key`,
+  mode 600): `api` writes them read-write, `worker`/`worker-gpu`/`filmcraft`/`train`
+  mount the config volume read-only, and `filmcraft-web` mounts no secret at all - it
+  stays credential-free and reaches media only through the API proxy. There is no
+  per-service key in v1, so every backend service can read, write and delete the whole
+  bucket (accepted risk, see [storage.md](storage.md)). `postgres` and `migrate` never
+  see them. `app/config.py` reads the pair from the files through
+  `DOSSIER_S3_ACCESS_KEY_FILE` / `DOSSIER_S3_SECRET_KEY_FILE` (the persisted settings);
+  the values are never environment variables and never logged. Host runs may instead
+  point those variables at local key files.
 - SMB/S3 *media-root mount* credentials live in `docker/rclone/rclone.conf`
   (gitignored; see [storage.md](storage.md)). That rclone sidecar pair is unrelated
   to the object-store key above.

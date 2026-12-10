@@ -49,7 +49,6 @@ from .storage import (
     materialize_prefix,
     materialized_relative,
     resolve_label_generations,
-    s3_backends_from_env,
 )
 
 logger = logging.getLogger("dossier.train")
@@ -120,27 +119,22 @@ def runs_root() -> Path:
 
 # --------------------------------------------------------- object-store mode
 #
-# With a storage backend on s3 the bucket is authoritative and the local
-# trees become scratch: datasets are discovered by listing ``datasets/``
-# keys and materialized per episode (the loaders need seekable files, so a
-# pure listing rewrite cannot feed OpenCV/ffmpeg - see docs/storage.md for
-# the ruling), runs and exported models are staged locally, PUT to
-# ``runs/``/``models/`` keys, and the staging trees are removed. Local
-# mode below is byte-identical to the historical behavior.
+# The bucket is authoritative and the local trees become scratch: datasets
+# are discovered by listing ``datasets/`` keys and materialized per episode
+# (the loaders need seekable files, so a pure listing rewrite cannot feed
+# OpenCV/ffmpeg - see docs/storage.md for the ruling), runs and exported
+# models are staged locally, PUT to ``runs/``/``models/`` keys, and the
+# staging trees are removed.
 
 
 def _training_store(
     store: TrainingObjectStore | None = None,
-    backends: dict[str, bool] | None = None,
-) -> tuple[TrainingObjectStore | None, dict[str, bool]]:
-    """Resolve ``(store, backends)``; an injected store wins (tests)."""
+) -> TrainingObjectStore:
+    """Resolve the bucket store; an injected store wins (tests)."""
 
-    resolved = backends if backends is not None else s3_backends_from_env()
     if store is not None:
-        return store, resolved
-    if not any(resolved.values()):
-        return None, resolved
-    return create_store_from_env(), resolved
+        return store
+    return create_store_from_env()
 
 
 def _scratch_base() -> Path:
@@ -233,8 +227,6 @@ def _finalize_metric_paths(
 
 
 def _metric_path_replacements(
-    store: TrainingObjectStore | None,
-    backends: Mapping[str, bool],
     *,
     datasets: Path,
     runs: Path,
@@ -242,14 +234,11 @@ def _metric_path_replacements(
 ) -> list[tuple[Path, str]]:
     """Scratch roots a finished run must rewrite to bucket keys in metrics."""
 
-    replacements: list[tuple[Path, str]] = []
-    if store is not None and backends.get("datasets", False):
-        replacements.append((Path(datasets), DATASETS_PREFIX))
-    if store is not None and backends.get("runs", False):
-        replacements.append((Path(runs), RUNS_PREFIX))
-    if store is not None and backends.get("models", False):
-        replacements.append((Path(models), MODELS_PREFIX))
-    return replacements
+    return [
+        (Path(datasets), DATASETS_PREFIX),
+        (Path(runs), RUNS_PREFIX),
+        (Path(models), MODELS_PREFIX),
+    ]
 
 
 def _scratch_max_bytes() -> int:
@@ -329,30 +318,21 @@ def _materialize_episodes(store: TrainingObjectStore, scratch: Path) -> int:
 
 
 def _resolve_training_datasets(
-    store: TrainingObjectStore | None,
-    backends: dict[str, bool],
+    store: TrainingObjectStore,
     explicit: Any,
     cleanups: list[Path],
 ) -> Path:
-    """The local datasets root a training run reads (materializing on s3).
+    """The local datasets root a training run reads (materialized from the bucket).
 
-    In ``s3`` mode the bucket is authoritative: an explicit local
-    ``datasets_dir`` never shadows it (it is still type-validated, then
-    ignored), and discovered episodes are materialized per-episode into
-    bounded scratch mirroring the local tree - episode keys and
-    ``episode.toml``-relative media paths resolve exactly as on disk.
-    In local mode the historical resolution is unchanged.
+    The bucket is authoritative: an explicit local ``datasets_dir`` never
+    shadows it (it is still type-validated, then ignored), and discovered
+    episodes are materialized per-episode into bounded scratch mirroring
+    the local tree - episode keys and ``episode.toml``-relative media paths
+    resolve exactly as on disk.
     """
 
-    candidate: Path | None = None
     if explicit is not None:
-        candidate = _resolve_dir(
-            explicit, "datasets_dir", datasets_root(), datasets_root()
-        )
-    if not (store is not None and backends.get("datasets")):
-        return candidate if candidate is not None else datasets_root()
-
-    assert store is not None  # narrowed by the backend check above
+        _resolve_dir(explicit, "datasets_dir", datasets_root(), datasets_root())
     scratch = _make_scratch()
     cleanups.append(scratch)
     try:
@@ -585,35 +565,6 @@ def _require_model(conn: psycopg.Connection[Any], model_id: UUID) -> None:
             raise WorkerError(f"model {model_id} was not found")
 
 
-def _dataset_dir(
-    conn: psycopg.Connection[Any],
-    episode_id: UUID | None,
-    params: Mapping[str, Any],
-) -> Path:
-    override = params.get("dataset_dir")
-    if override is not None:
-        if not isinstance(override, str) or not override:
-            raise WorkerError("params.dataset_dir must be a non-empty string")
-        candidate = Path(override)
-        if not candidate.is_absolute():
-            candidate = datasets_root() / candidate
-        root = candidate.resolve()
-        if not root.is_dir():
-            raise WorkerError(f"dataset_dir {root} does not exist")
-        return root
-    if episode_id is None:
-        raise WorkerError(
-            "eval_run needs an episode_id or params.dataset_dir to find labels"
-        )
-    derived = derive_dataset_dir(datasets_root(), _source_paths(conn, episode_id))
-    if derived is None:
-        raise WorkerError(
-            f"episode {episode_id} has no dataset directory with {SPEC_NAME}; "
-            "re-ingest it or pass params.dataset_dir"
-        )
-    return derived
-
-
 def _eval_params(params: Mapping[str, Any]) -> dict[str, Any]:
     frame_s = _number(params.get("frame_s", 0.01), "frame_s", positive=True)
     collar_s = _number(params.get("collar_s", 0.25), "collar_s")
@@ -681,8 +632,7 @@ def _resolve_eval_root(
     conn: psycopg.Connection[Any],
     episode_id: UUID | None,
     params: Mapping[str, Any],
-    store: TrainingObjectStore | None,
-    backends: dict[str, bool],
+    store: TrainingObjectStore,
 ) -> tuple[Path, Path | None]:
     """The local episode root eval reads, plus scratch to clean up (or None).
 
@@ -691,27 +641,23 @@ def _resolve_eval_root(
     """
 
     override = params.get("dataset_dir")
-    if override is not None and not (
-        store is not None and backends.get("datasets")
-    ):
-        return _dataset_dir(conn, episode_id, params), None
     if override is not None:
         if not isinstance(override, str) or not override:
             raise WorkerError("params.dataset_dir must be a non-empty string")
-        # In s3 mode a local directory never shadows the bucket: the
-        # override is a bucket-relative workspace (with or without the
-        # prefix), exactly like the episode-derived path below.
+        # A local directory never shadows the bucket: the override is a
+        # bucket-relative workspace (with or without the prefix), exactly
+        # like the episode-derived path below.
         cleaned = override.strip().strip("/")
         if cleaned.startswith(f"{DATASETS_PREFIX}/"):
             cleaned = cleaned[len(DATASETS_PREFIX) + 1 :]
         prefix = f"{DATASETS_PREFIX}/{cleaned}" if cleaned else DATASETS_PREFIX
-    elif store is not None and backends.get("datasets") and episode_id is not None:
-        assert store is not None
+    elif episode_id is not None:
         prefix = _episode_workspace_prefix(conn, episode_id, store)
     else:
-        return _dataset_dir(conn, episode_id, params), None
+        raise WorkerError(
+            "eval_run needs an episode_id or params.dataset_dir to find labels"
+        )
 
-    assert store is not None
     scratch = _make_scratch()
     try:
         # Generation-shaped label keys (``labels/<gen>/turns.rttm``) match
@@ -737,15 +683,12 @@ def evaluate(
     params: Mapping[str, Any],
     *,
     store: TrainingObjectStore | None = None,
-    backends: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
     """Load labels and hypothesis rows, evaluate, and return the metrics."""
 
     _require_model(conn, model_id)
-    resolved_store, resolved_backends = _training_store(store, backends)
-    root, scratch = _resolve_eval_root(
-        conn, episode_id, params, resolved_store, resolved_backends
-    )
+    resolved_store = _training_store(store)
+    root, scratch = _resolve_eval_root(conn, episode_id, params, resolved_store)
     try:
         return _evaluate_at(conn, model_id, episode_id, params, root)
     finally:
@@ -796,7 +739,6 @@ def evaluate_and_store(
     params: Mapping[str, Any],
     *,
     store: TrainingObjectStore | None = None,
-    backends: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
     """Evaluate on one connection and merge the report into ``model.metrics``.
 
@@ -805,7 +747,7 @@ def evaluate_and_store(
     """
 
     with _connect() as conn:
-        metrics = evaluate(conn, model_id, episode_id, params, store=store, backends=backends)
+        metrics = evaluate(conn, model_id, episode_id, params, store=store)
         with conn.cursor() as cursor:
             cursor.execute(
                 "UPDATE model SET metrics = COALESCE(metrics, '{}'::jsonb) || %s "
@@ -985,7 +927,6 @@ def train_asd_and_store(
     params: Mapping[str, Any],
     *,
     store: TrainingObjectStore | None = None,
-    backends: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
     """Fine-tune, export the artifact, and update the model row.
 
@@ -1009,26 +950,22 @@ def train_asd_and_store(
         )
 
     clean = _train_params(params)
-    resolved_store, resolved_backends = _training_store(store, backends)
-    runs_s3 = resolved_store is not None and resolved_backends.get("runs", False)
-    models_s3 = resolved_store is not None and resolved_backends.get("models", False)
+    resolved_store = _training_store(store)
     cleanups: list[Path] = []
     try:
         datasets = _resolve_training_datasets(
-            resolved_store, resolved_backends, clean["datasets_dir"], cleanups
+            resolved_store, clean["datasets_dir"], cleanups
         )
         runs = _resolve_dir(clean["runs_dir"], "runs_dir", runs_root(), runs_root())
         models = _resolve_dir(
             clean["models_dir"], "models_dir", models_root(), models_root()
         )
-        if runs_s3:
-            runs_stage = _make_scratch()
-            cleanups.append(runs_stage)
-            runs = runs_stage / "runs"
-        if models_s3:
-            models_stage = _make_scratch()
-            cleanups.append(models_stage)
-            models = models_stage / "models"
+        runs_stage = _make_scratch()
+        cleanups.append(runs_stage)
+        runs = runs_stage / "runs"
+        models_stage = _make_scratch()
+        cleanups.append(models_stage)
+        models = models_stage / "models"
         if not datasets.is_dir():
             raise WorkerError(f"dataset root does not exist: {datasets}")
         if clean["weights"] is not None and not clean["weights"].is_file():
@@ -1072,41 +1009,35 @@ def train_asd_and_store(
         )
         artifact_row_path = str(exported.artifact)
         run_prefix: str | None = None
-        if runs_s3:
-            assert resolved_store is not None
-            run_prefix = (
-                f"{RUNS_PREFIX}/{result.run_dir.relative_to(runs).as_posix()}"
-            )
-            try:
-                uploaded = _upload_tree(resolved_store, result.run_dir, run_prefix)
-            except TrainingStorageError as exc:
-                _delete_prefix_quietly(resolved_store, run_prefix)
-                raise WorkerError(f"run upload failed: {exc}") from exc
-            checkpoint_key = uploaded.get(Path(result.checkpoint).name)
-            if checkpoint_key is not None:
-                metrics["checkpoint"] = checkpoint_key[0]
-            metrics["run_key"] = run_prefix
-        if models_s3:
-            assert resolved_store is not None
-            artifact_key = f"{MODELS_PREFIX}/{Path(exported.artifact).name}"
-            # Siblings first, artifact (the publish authority) last: the
-            # live key flips only once the whole set is in place, and a
-            # failure cleans up every uploaded key plus the run prefix.
-            uploads: list[tuple[Path, str]] = []
-            sibling_keys: dict[str, str] = {}
-            for field_name, sibling in (
-                ("torchscript", exported.torchscript),
-                ("onnx", exported.onnx),
-            ):
-                if sibling is not None and Path(sibling).is_file():
-                    sibling_key = f"{MODELS_PREFIX}/{Path(sibling).name}"
-                    uploads.append((Path(sibling), sibling_key))
-                    sibling_keys[field_name] = sibling_key
-            uploads.append((Path(exported.artifact), artifact_key))
-            _upload_models_or_cleanup(resolved_store, uploads, run_prefix)
-            metrics.update(sibling_keys)
-            metrics["artifact"] = artifact_key
-            artifact_row_path = Path(exported.artifact).name
+        run_prefix = f"{RUNS_PREFIX}/{result.run_dir.relative_to(runs).as_posix()}"
+        try:
+            uploaded = _upload_tree(resolved_store, result.run_dir, run_prefix)
+        except TrainingStorageError as exc:
+            _delete_prefix_quietly(resolved_store, run_prefix)
+            raise WorkerError(f"run upload failed: {exc}") from exc
+        checkpoint_key = uploaded.get(Path(result.checkpoint).name)
+        if checkpoint_key is not None:
+            metrics["checkpoint"] = checkpoint_key[0]
+        metrics["run_key"] = run_prefix
+        artifact_key = f"{MODELS_PREFIX}/{Path(exported.artifact).name}"
+        # Siblings first, artifact (the publish authority) last: the
+        # live key flips only once the whole set is in place, and a
+        # failure cleans up every uploaded key plus the run prefix.
+        uploads: list[tuple[Path, str]] = []
+        sibling_keys: dict[str, str] = {}
+        for field_name, sibling in (
+            ("torchscript", exported.torchscript),
+            ("onnx", exported.onnx),
+        ):
+            if sibling is not None and Path(sibling).is_file():
+                sibling_key = f"{MODELS_PREFIX}/{Path(sibling).name}"
+                uploads.append((Path(sibling), sibling_key))
+                sibling_keys[field_name] = sibling_key
+        uploads.append((Path(exported.artifact), artifact_key))
+        _upload_models_or_cleanup(resolved_store, uploads, run_prefix)
+        metrics.update(sibling_keys)
+        metrics["artifact"] = artifact_key
+        artifact_row_path = Path(exported.artifact).name
         metrics.update(
             artifact_lineage(
                 exported.artifact,
@@ -1120,13 +1051,7 @@ def train_asd_and_store(
             metrics["warnings"] = list(exported.warnings)
         metrics = _finalize_metric_paths(
             metrics,
-            _metric_path_replacements(
-                resolved_store,
-                resolved_backends,
-                datasets=datasets,
-                runs=runs,
-                models=models,
-            ),
+            _metric_path_replacements(datasets=datasets, runs=runs, models=models),
         )
         _store_model_row(model_id, path=artifact_row_path, metrics=metrics)
         return metrics
@@ -1211,7 +1136,6 @@ def train_voice_and_store(
     params: Mapping[str, Any],
     *,
     store: TrainingObjectStore | None = None,
-    backends: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
     """Fine-tune, export ``voice.onnx``, calibrate thresholds and update the row.
 
@@ -1235,26 +1159,22 @@ def train_voice_and_store(
         )
 
     clean = _voice_train_params(params)
-    resolved_store, resolved_backends = _training_store(store, backends)
-    runs_s3 = resolved_store is not None and resolved_backends.get("runs", False)
-    models_s3 = resolved_store is not None and resolved_backends.get("models", False)
+    resolved_store = _training_store(store)
     cleanups: list[Path] = []
     try:
         datasets = _resolve_training_datasets(
-            resolved_store, resolved_backends, clean["datasets_dir"], cleanups
+            resolved_store, clean["datasets_dir"], cleanups
         )
         runs = _resolve_dir(clean["runs_dir"], "runs_dir", runs_root(), runs_root())
         models = _resolve_dir(
             clean["models_dir"], "models_dir", models_root(), models_root()
         )
-        if runs_s3:
-            runs_stage = _make_scratch()
-            cleanups.append(runs_stage)
-            runs = runs_stage / "runs"
-        if models_s3:
-            models_stage = _make_scratch()
-            cleanups.append(models_stage)
-            models = models_stage / "models"
+        runs_stage = _make_scratch()
+        cleanups.append(runs_stage)
+        runs = runs_stage / "runs"
+        models_stage = _make_scratch()
+        cleanups.append(models_stage)
+        models = models_stage / "models"
         if not datasets.is_dir():
             raise WorkerError(f"dataset root does not exist: {datasets}")
         if clean["weights"] is not None and not clean["weights"].exists():
@@ -1342,39 +1262,33 @@ def train_voice_and_store(
         )
         row_path = str(export.onnx)
         run_prefix: str | None = None
-        if runs_s3:
-            assert resolved_store is not None
-            run_prefix = (
-                f"{RUNS_PREFIX}/{result.run_dir.relative_to(runs).as_posix()}"
-            )
-            try:
-                uploaded = _upload_tree(resolved_store, result.run_dir, run_prefix)
-            except TrainingStorageError as exc:
-                _delete_prefix_quietly(resolved_store, run_prefix)
-                raise WorkerError(f"run upload failed: {exc}") from exc
-            checkpoint_key = uploaded.get(Path(result.checkpoint).name)
-            if checkpoint_key is not None:
-                metrics["checkpoint"] = checkpoint_key[0]
-            metrics["run_key"] = run_prefix
-        if models_s3:
-            assert resolved_store is not None
-            onnx_key = f"{MODELS_PREFIX}/{Path(export.onnx).name}"
-            # Siblings first, artifact last (see _upload_models_or_cleanup).
-            uploads: list[tuple[Path, str]] = []
-            sibling_keys: dict[str, str] = {}
-            for field_name, sibling in (
-                ("thresholds_path", thresholds),
-                ("calibration", calibration_path),
-            ):
-                if sibling is not None and Path(sibling).is_file():
-                    sibling_key = f"{MODELS_PREFIX}/{Path(sibling).name}"
-                    uploads.append((Path(sibling), sibling_key))
-                    sibling_keys[field_name] = sibling_key
-            uploads.append((Path(export.onnx), onnx_key))
-            _upload_models_or_cleanup(resolved_store, uploads, run_prefix)
-            metrics.update(sibling_keys)
-            metrics["onnx"] = onnx_key
-            row_path = Path(export.onnx).name
+        run_prefix = f"{RUNS_PREFIX}/{result.run_dir.relative_to(runs).as_posix()}"
+        try:
+            uploaded = _upload_tree(resolved_store, result.run_dir, run_prefix)
+        except TrainingStorageError as exc:
+            _delete_prefix_quietly(resolved_store, run_prefix)
+            raise WorkerError(f"run upload failed: {exc}") from exc
+        checkpoint_key = uploaded.get(Path(result.checkpoint).name)
+        if checkpoint_key is not None:
+            metrics["checkpoint"] = checkpoint_key[0]
+        metrics["run_key"] = run_prefix
+        onnx_key = f"{MODELS_PREFIX}/{Path(export.onnx).name}"
+        # Siblings first, artifact last (see _upload_models_or_cleanup).
+        uploads: list[tuple[Path, str]] = []
+        sibling_keys: dict[str, str] = {}
+        for field_name, sibling in (
+            ("thresholds_path", thresholds),
+            ("calibration", calibration_path),
+        ):
+            if sibling is not None and Path(sibling).is_file():
+                sibling_key = f"{MODELS_PREFIX}/{Path(sibling).name}"
+                uploads.append((Path(sibling), sibling_key))
+                sibling_keys[field_name] = sibling_key
+        uploads.append((Path(export.onnx), onnx_key))
+        _upload_models_or_cleanup(resolved_store, uploads, run_prefix)
+        metrics.update(sibling_keys)
+        metrics["onnx"] = onnx_key
+        row_path = Path(export.onnx).name
         metrics.update(
             artifact_lineage(
                 export.onnx,
@@ -1391,13 +1305,7 @@ def train_voice_and_store(
             metrics["warnings"] = list(export.warnings)
         metrics = _finalize_metric_paths(
             metrics,
-            _metric_path_replacements(
-                resolved_store,
-                resolved_backends,
-                datasets=datasets,
-                runs=runs,
-                models=models,
-            ),
+            _metric_path_replacements(datasets=datasets, runs=runs, models=models),
         )
         _store_model_row(
             model_id,

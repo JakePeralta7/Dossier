@@ -128,22 +128,16 @@ x-app-env: &app-env
   DOSSIER_EDITOR_TOKEN_SECRET: "${DOSSIER_EDITOR_TOKEN_SECRET:-}"
   DOSSIER_EDITOR_TOKEN_TTL_S: "${DOSSIER_EDITOR_TOKEN_TTL_S:-43200}"
 
-  # Object storage (Phases 1-5: resources, datasets, exports, models, runs).
-  # The backend switches default to local. Endpoint/bucket/region/addressing
-  # style and the key-file paths are persisted-file settings (settings.json
-  # on the config volume; DOSSIER_S3_* env vars override when a local Compose
-  # override sets them). The single shared key pair itself still arrives as
-  # the s3_* file secrets, which the opt-in compose.s3-storage.yaml mounts -
-  # the base file mounts no S3 secret, so a local-only `up` needs no dummy
-  # secret files. Include that override for any root whose backend is s3.
-  DOSSIER_STORAGE_BACKEND_RESOURCES: "${DOSSIER_STORAGE_BACKEND_RESOURCES:-local}"
-  DOSSIER_STORAGE_BACKEND_DATASETS: "${DOSSIER_STORAGE_BACKEND_DATASETS:-local}"
-  DOSSIER_STORAGE_BACKEND_EXPORTS: "${DOSSIER_STORAGE_BACKEND_EXPORTS:-local}"
-  DOSSIER_STORAGE_BACKEND_MODELS: "${DOSSIER_STORAGE_BACKEND_MODELS:-local}"
-  DOSSIER_STORAGE_BACKEND_RUNS: "${DOSSIER_STORAGE_BACKEND_RUNS:-local}"
-  # Phase 4 working-set cache (managed masters): the `workcache` volume is
-  # mounted here in worker/worker-gpu/filmcraft only - never the API, which
-  # streams bucket objects. Sized by the host; derived data, safe to wipe.
+  # Object storage is S3-only: endpoint/bucket/region/addressing style and
+  # the key-file paths are persisted-file settings (settings.json on the
+  # config volume, written by the setup wizard; DOSSIER_S3_* env vars
+  # override when a local Compose override sets them). There is no local
+  # storage backend and no host S3 secret mount.
+  # Working-set cache (managed masters): the `workcache` volume is mounted
+  # at /data in worker/worker-gpu/filmcraft/train (see services below) and
+  # holds only ephemeral/derived scratch: the working-set cache itself,
+  # per-job materialized trees, upload staging mirrors and the model
+  # download cache. Sized by the host; derived data, safe to wipe.
   DOSSIER_STORAGE_CACHE_DIR: "${DOSSIER_STORAGE_CACHE_DIR:-/data/workcache}"
   DOSSIER_STORAGE_CACHE_MAX_BYTES: "${DOSSIER_STORAGE_CACHE_MAX_BYTES:-34359738368}"
 
@@ -170,20 +164,15 @@ x-app-env: &app-env
 x-db-secrets: &db-secrets
   - postgres_password
 
-# App services always mount the database password. The single shared S3 key
-# pair is added by the opt-in compose.s3-storage.yaml override (Phase 5), so
-# local-only deployments never need the S3 secret files to exist. `postgres`
-# keeps *db-secrets only, and `filmcraft-web` mounts no secret at all.
+# App services always mount the database password only. S3 credentials live
+# on the config volume as wizard-written secret files (never host mounts).
+# `postgres` keeps *db-secrets only, and `filmcraft-web` mounts no secret.
 x-app-secrets: &app-secrets
   - postgres_password
 
 secrets:
   postgres_password:
     file: ${POSTGRES_PASSWORD_FILE:-./secrets/postgres_password}
-  s3_access_key:
-    file: ${S3_ACCESS_KEY_FILE:-./secrets/s3_access_key}
-  s3_secret_key:
-    file: ${S3_SECRET_KEY_FILE:-./secrets/s3_secret_key}
 
 services:
   postgres:
@@ -279,11 +268,10 @@ services:
       valkey: { condition: service_healthy }
     ports: ["${API_BIND_HOST:-127.0.0.1}:8000:8000"]
     volumes:
-      # M2 ingests synchronously in the API, and the M3a `ingest_episode` task
-      # writes the same volume from the worker.
-      - datasets:/data/datasets
       - uploads:/data/uploads
-      - resources:/data/resources
+      # Ephemeral scratch only (upload staging mirrors, thumbnail renders):
+      # the bucket is the storage of record, never this volume.
+      - workcache:/data
       # Persisted operator settings (settings.json): the API is the only
       # writer (the setup wizard); workers/train mount it read-only.
       - config:/config
@@ -320,12 +308,10 @@ services:
       postgres: { condition: service_healthy }
       valkey: { condition: service_healthy }
     volumes:
-      - datasets:/data/datasets
-      - models:/data/models
       - uploads:/data/uploads
-      - exports:/data/exports
-      - resources:/data/resources
-      - workcache:/data/workcache
+      # Ephemeral/derived scratch + working-set cache + model download
+      # cache under /data (the bucket is the storage of record).
+      - workcache:/data
       - config:/config:ro
     restart: unless-stopped
 
@@ -352,13 +338,10 @@ services:
       postgres: { condition: service_healthy }
       valkey: { condition: service_healthy }
     volumes:
-      - datasets:/data/datasets
-      - models:/data/models
       - uploads:/data/uploads
-      - exports:/data/exports
-      - resources:/data/resources
-      # Same TrackService materializes masters on the GPU queues too.
-      - workcache:/data/workcache
+      # Ephemeral/derived scratch + working-set cache + model download
+      # cache under /data; TrackService materializes masters here too.
+      - workcache:/data
       - config:/config:ro
     restart: unless-stopped
 
@@ -393,14 +376,10 @@ services:
       postgres: { condition: service_healthy }
       valkey: { condition: service_healthy }
     volumes:
-      # Workspace, proxies and QC output; exports are the finished renders.
-      - datasets:/data/datasets
-      - exports:/data/exports
-      # Show resources (fonts, end cards, brand, SFX) are inputs only.
-      - resources:/data/resources:ro
-      # Tier 2 working-set cache: bucket masters/resources materialize here
-      # at the exact paths stored revisions embed.
-      - workcache:/data/workcache
+      # Ephemeral/derived scratch + working-set cache under /data: bucket
+      # masters/resources materialize here at the exact paths stored
+      # revisions embed; renders publish to the bucket, never this volume.
+      - workcache:/data
       - config:/config:ro
     restart: unless-stopped
 
@@ -435,7 +414,6 @@ services:
     environment:
       <<: *app-env
       DOSSIER_QUEUE_NAME: train
-      DOSSIER_DATASETS_DIR: /data/datasets
     secrets: *app-secrets
     <<: [*hardening, *gpu]
     logging: *logging
@@ -444,25 +422,20 @@ services:
       postgres: { condition: service_healthy }
       valkey: { condition: service_healthy }
     volumes:
-      - datasets:/data/datasets
-      - models:/data/models
-      - runs:/data/runs
+      # Ephemeral/derived scratch under /data (materialized datasets, run
+      # staging, model staging); the bucket is the storage of record.
+      - workcache:/data
       - config:/config:ro
     restart: unless-stopped
 
 volumes:
   pgdata: {}
   valkeydata: {}
-  datasets: {}
-  models: {}
-  runs: {}
   uploads: {}
-  exports: {}
-  # Show resources (fonts, end cards, brand, SFX). The future FilmCraft editor
-  # mounts it read-only.
-  resources: {}
-  # Tier 2 working-set cache (derived/ephemeral - safe to wipe, never backed
-  # up). Mounted at /data/workcache in worker/worker-gpu/filmcraft only.
+  # Ephemeral/derived local disk (working-set cache, per-job materialized
+  # trees, upload staging mirrors, model download cache) - safe to wipe,
+  # never backed up. Mounted at /data in api/worker/worker-gpu/filmcraft/
+  # train; the bucket is the storage of record for every data root.
   workcache: {}
   # Persisted operator settings: settings.json at /config (see
   # app/config.py). Read-write in api only; read-only in worker/

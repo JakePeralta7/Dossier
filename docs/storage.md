@@ -39,8 +39,7 @@ In the New episode dialog: choose the root, open the episode folder, then press
 speaker tracks, and starts `analyze_episode`. When the job finishes, **Review
 lineup** shows one row per speaker; create people, assign faces, merge splits and
 confirm. Re-ingesting a ready reference episode is allowed and picks up changed
-files on the mount. In object-store mode (`DOSSIER_STORAGE_BACKEND_DATASETS=s3`)
-the masters are instead PUT into the bucket from the root during ingest and
+files on the mount. The masters are instead PUT into the bucket from the root during ingest and
 the episode registers managed; the root is then only the import source it
 came from.
 
@@ -119,21 +118,18 @@ while hashing (the per-file cap is enforced during the copy), validated, then
 promoted. Identical bytes in the same show and kind reuse one blob and discard
 the staging copy.
 
-Promotion goes through the `app/storage/` object-store adapter behind
-`DOSSIER_STORAGE_BACKEND_RESOURCES` (default `local`):
+Promotion goes through the `app/storage/` object-store adapter (S3 is the
+only backend; there are no per-root backend switches):
 
-- `local` is byte-identical to the historical behavior: the staged file is
-  promoted onto the resources volume with `os.replace`.
-- `s3` PUTs (multipart above 64 MiB) to the same content-addressed key;
-  HEAD-ing the canonical filename, then listing the SHA prefix, replicates
-  the existing-file-wins reuse rule. Staging and validation stay on the local
-  volume because ffprobe/fontTools need a seekable file. Thumbnails are
-  published to the `.thumbs/<sha256>.jpg` key (decoded from a temporary local
-  download by the same bounded ffmpeg run), and file/thumbnail reads stream
-  through the API with the unchanged `ETag: "<sha256>"`, 304 and single-range
-  / JSON-416 contract - there are no presigned URLs. Rollback is flipping the
-  setting back to `local` (copying objects back first if the bucket holds
-  blobs the volume does not). See "Object store (Phase 1)" below.
+- The staged file is PUT (multipart above 64 MiB) to its content-addressed
+  key; HEAD-ing the canonical filename, then listing the SHA prefix,
+  replicates the existing-file-wins reuse rule. Staging and validation stay
+  on local scratch because ffprobe/fontTools need a seekable file.
+  Thumbnails are published to the `.thumbs/<sha256>.jpg` key (decoded from a
+  temporary local download by the same bounded ffmpeg run), and
+  file/thumbnail reads stream through the API with the unchanged
+  `ETag: "<sha256>"`, 304 and single-range / JSON-416 contract - there are
+  no presigned URLs. See "Object store (Phase 1)" below.
 
 Accepted content is validated from the file itself, not from the browser's
 `Content-Type`:
@@ -168,10 +164,9 @@ report counts only, never a host path, and are safe to re-run:
   `.staging/` and prunes empty directories. Symlinks and paths escaping the
   root are never touched. A workspace that is missing or unlistable, a
   symlinked manifests directory or a manifest that cannot be read blocks
-  deletion for that run (a warning is reported) instead of guessing. With
-  `DOSSIER_STORAGE_BACKEND_RESOURCES=s3` (Phase 5) the sweep is
-  listing-based with the same fail-closed contract - see "Object store
-  (Phase 5)" below; local mode is unchanged.
+  deletion for that run (a warning is reported) instead of guessing. The
+  sweep is listing-based with the same fail-closed contract - see "Object
+  store (Phase 5)" below.
 - `gc_exports` removes published export units (the media and its mandatory
   `.json` sidecar, both or neither) older than `DOSSIER_EXPORTS_RETENTION_DAYS`
   (default 30; `0` keeps every export) and stale temporary files (`.tmp-*`,
@@ -291,7 +286,7 @@ Failure and setup semantics:
   mode. `Settings.setup_complete` is true only when a current-schema file
   carries a non-empty `setup_completed_at`; `Settings.s3_configured` is
   endpoint + bucket + both key files named. Absent/incomplete S3 config
-  never raises at import (any `storage_backend_*=s3`, including
+  never raises at import (including
   `tools/export_openapi.py`); the storage factories fail closed at use
   time instead. An *explicitly set but unreadable/empty* key file is broken
   config and still raises at settings construction.
@@ -615,22 +610,19 @@ whose endpoint, bucket or credential files are missing or unreadable.
 **Accepted risk, stated plainly:** one pair serves every backend service,
 so any of them can read, write and delete the whole bucket; there is no
 per-service least privilege in v1. Revisit only if the localhost/VPN
-posture changes. Since Phase 5 the base `compose.yaml` mounts **no** S3
-secret; the opt-in `compose.s3-storage.yaml` adds the mounts (and flips
-every backend switch to `s3`), so a local-only `docker compose up` needs
-no dummy secret files - create both files only when including that
-override.
+posture changes. The base `compose.yaml` mounts **no** host S3 secret:
+the wizard writes the pair onto the config volume, so a first
+`docker compose up` needs no dummy secret files.
 
 Cutover is manual and one-way: `uv run python tools/copy_resources_to_s3.py`
 copies the local resources tree to the same keys, verifying each object's
 SHA-256 by re-reading it, and is idempotent on re-runs. It never runs in
-tests. Flip `DOSSIER_STORAGE_BACKEND_RESOURCES` only after a clean copy;
-rollback is flipping it back.
+tests.
 
 ### Object store (Phase 2): episode workspaces (`datasets`)
 
-`DOSSIER_STORAGE_BACKEND_DATASETS` (default `local`) moves the writable episode
-workspace onto the same bucket behind the same single key and config rules,
+The writable episode workspace lives
+on the bucket behind the same single key and config rules,
 under a `datasets/` prefix: keys are `datasets/<episode.workspace>/` plus the
 exact local suffixes (`analysis/edit/revisions/000001.fcproj`,
 `analysis/voiceprints.json`, `labels/...`), so workspace-relative paths stored
@@ -678,13 +670,12 @@ and no code path in this phase depends on it.
 
 ### Object store (Phase 3): deliverables (`exports`)
 
-`DOSSIER_STORAGE_BACKEND_EXPORTS` (default `local`) moves rendered exports,
-browser proxies and the Pensieve handoff onto the same bucket behind the
-same single key, under an `exports/` prefix. FilmCraft/ffmpeg still render
-to local scratch (they need seekable files); only the publish and the
-reads move. Local mode is byte-identical except one deliberate contract
-tightening: an export download now requires its `.json` sidecar marker in
-both modes - media without a sidecar is a uniform 404 (no existence leak).
+Rendered exports, browser proxies and the Pensieve handoff live on the
+same bucket behind the same single key, under an `exports/` prefix.
+FilmCraft/ffmpeg still render to local scratch (they need seekable files);
+only the publish and the reads move. An export download requires its
+`.json` sidecar marker - media without a sidecar is a uniform 404 (no
+existence leak).
 
 Publish protocols (each documented in its module):
 
@@ -743,12 +734,11 @@ the Phase 2 omission - sessions bind the canonical resources-dir path
 while the bytes come from the store), and export downloads resolve
 through the marker with `no-store`. No presigned URLs anywhere; the
 editor token never reaches a bucket URL. `gc_exports` with
-`storage_backend_exports=s3` is listing-based since Phase 5 (below);
-until then it skipped entirely with a path-free warning.
+The exports GC sweep is listing-based since Phase 5 (below).
 
 ### Object store (Phase 4): managed masters + working-set cache
 
-With `DOSSIER_STORAGE_BACKEND_DATASETS=s3`, **managed** episode media also
+**Managed** episode media also
 lives in the bucket. Ingest still stages, discovers, probes and hashes on
 the local staged tree exactly as before; the materialize step then PUTs
 each file (hash captured during the PUT stream) to
@@ -841,12 +831,9 @@ the setting.
 
 ### Object store (Phase 5): models, runs/train, listing GC, cutover
 
-`DOSSIER_STORAGE_BACKEND_MODELS` and `DOSSIER_STORAGE_BACKEND_RUNS`
-(default `local`) complete the five roots; every root still defaults to
-`local` and flips independently. With all five on `s3` plus a fake store
-the full lifecycle (ingest → analyze → transcribe → build → export → GC)
-runs in tests; local mode is byte-identical to the pre-migration
-behavior throughout.
+The models and runs roots complete the five roots, all on the one bucket.
+With a fake store the full lifecycle (ingest → analyze → transcribe →
+build → export → GC) runs in tests.
 
 **Models.** Artifacts live under the `models/` prefix mirroring their
 `models_dir`-relative paths (ONNX files, sherpa trees, whole
@@ -969,18 +956,17 @@ source root exits 2 (an empty scan never looks like success), and a
 mid-stream read failure fails only that object (`stream read
 failed`), never the whole copy.
 
-**Compose / volume retirement.** `compose.s3-storage.yaml` is the opt-in
-s3 shape (all backends `s3` + the key mounts); the base file mounts no
-S3 secret, so local-only `up` needs no dummy files. In `s3` mode the
-named volumes stay mounted but hold no authoritative data: `models`
-becomes the download cache, `runs` the training staging root,
-`datasets`/`exports`/`resources` carry only local staging and scratch
-(the API/workers that stream bucket objects do not need them, but
-leaving them mounted is harmless and keeps the local shape one flag
-away). Reference-episode masters are import-only on their read-only
-media roots and enter the bucket on conversion (at creation in
-object-store mode, or via `tools/import_reference_masters.py` after
-the fact); only unconverted references still read from the root.
+**Compose / volume retirement.** The base compose file is the only shape:
+S3 is the only backend and the wizard-written config volume carries the
+key pair, so `up` needs no dummy secret files and there is no opt-in
+backend overlay. The former datasets/models/runs/exports/resources
+volumes are deleted; the remaining `workcache` volume (mounted at `/data`)
+holds only ephemeral scratch and caches (`models` download cache, `runs`
+training staging, datasets/exports/resources staging). Reference-episode
+masters are import-only on their read-only media roots and enter the
+bucket on conversion (at creation, or via
+`tools/import_reference_masters.py` after the fact); unconverted
+reference rows fail visibly instead of reading from the root.
 
 ## Multi-track recordings
 

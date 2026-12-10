@@ -21,42 +21,12 @@ volumes:
       type: none
       o: bind
       device: ${DOSSIER_DATA_HOST:-D:/Dossier}/valkey
-  datasets:
-    driver: local
-    driver_opts:
-      type: none
-      o: bind
-      device: ${DOSSIER_DATA_HOST:-D:/Dossier}/datasets
   uploads:
     driver: local
     driver_opts:
       type: none
       o: bind
       device: ${DOSSIER_DATA_HOST:-D:/Dossier}/uploads
-  models:
-    driver: local
-    driver_opts:
-      type: none
-      o: bind
-      device: ${DOSSIER_DATA_HOST:-D:/Dossier}/models
-  runs:
-    driver: local
-    driver_opts:
-      type: none
-      o: bind
-      device: ${DOSSIER_DATA_HOST:-D:/Dossier}/runs
-  exports:
-    driver: local
-    driver_opts:
-      type: none
-      o: bind
-      device: ${DOSSIER_DATA_HOST:-D:/Dossier}/exports
-  resources:
-    driver: local
-    driver_opts:
-      type: none
-      o: bind
-      device: ${DOSSIER_DATA_HOST:-D:/Dossier}/resources
   workcache:
     driver: local
     driver_opts:
