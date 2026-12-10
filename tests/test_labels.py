@@ -26,7 +26,7 @@ from app.annotate.labels import (
     render_people,
 )
 from app.annotate.rttm import RttmParseError, RttmTurn, format_rttm, parse_rttm
-from app.api.deps import get_job_queue, get_uow
+from app.api.deps import get_job_queue, get_match_service, get_uow
 from app.config import settings
 from app.core.consent import consent_state
 from app.core.exceptions import (
@@ -56,6 +56,7 @@ from app.services.labels import LABEL_FILES, LabelService
 from app.services.matches import MatchService
 from app.services.people import PersonService
 from app.services.shows import ShowService
+from tests.fakes import FakeObjectStore
 
 MODEL = "fake-voice"
 
@@ -65,7 +66,7 @@ MODEL = "fake-voice"
 
 async def _setup(
     uow: UnitOfWork, tmp_path: Path, *, mics: int = 1
-) -> tuple[Any, Any, list[Source], Path, Path]:
+) -> tuple[Any, Any, list[Source], Path, Path, FakeObjectStore]:
     """A show, one episode, a stored bundle root and one or more sources."""
 
     datasets = tmp_path / "datasets"
@@ -103,7 +104,13 @@ async def _setup(
                 )
             )
         )
-    return show, episode, sources, datasets, root
+    store = FakeObjectStore()
+    for path in sorted(datasets.rglob("*")):
+        if path.is_file():
+            store.objects[f"datasets/{path.relative_to(datasets).as_posix()}"] = (
+                path.read_bytes()
+            )
+    return show, episode, sources, datasets, root, store
 
 
 async def _person(
@@ -156,15 +163,37 @@ async def _track(
     )
 
 
+def _workspace_of(root: Path) -> str:
+    parts = root.parts
+    index = len(parts) - 1 - parts[::-1].index("datasets")
+    return "/".join(parts[index + 1 :])
+
+
 def _write_voiceprints(
+    store: FakeObjectStore,
     root: Path,
     entries: list[dict[str, Any]],
 ) -> None:
-    directory = root / "analysis"
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / "voiceprints.json").write_text(
-        json.dumps(entries), encoding="utf-8"
-    )
+    workspace = _workspace_of(root)
+    store.objects[f"datasets/{workspace}/analysis/voiceprints.json"] = json.dumps(
+        entries
+    ).encode("utf-8")
+
+
+def _label_bytes(store: FakeObjectStore, root: Path, name: str) -> bytes:
+    """The current labels generation's ``name`` object bytes."""
+
+    workspace = _workspace_of(root)
+    generation = store.objects[f"datasets/{workspace}/labels/current"].decode()
+    if name == "manifest.json":
+        key = f"datasets/{workspace}/labels/manifest-{generation}.json"
+    else:
+        key = f"datasets/{workspace}/labels/{generation}/{name}"
+    return store.objects[key]
+
+
+def _label_text(store: FakeObjectStore, root: Path, name: str) -> str:
+    return _label_bytes(store, root, name).decode("utf-8")
 
 
 def _voiceprint_entry(
@@ -187,10 +216,10 @@ def _voiceprint_entry(
 
 async def _cleared_episode(
     uow: UnitOfWork, tmp_path: Path
-) -> tuple[Episode, Path, Path]:
+) -> tuple[Episode, Path, Path, FakeObjectStore]:
     """A fully cleared episode, with its datasets directory and bundle root."""
 
-    show, episode, sources, datasets, root = await _setup(uow, tmp_path)
+    show, episode, sources, datasets, root, store = await _setup(uow, tmp_path)
     await _turn(uow, episode.id, "mic:mic0", 0.0, 1.0)
     dana = await _person(uow, show.id, "Dana", consent={"granted": True})
     track = await _track(uow, episode.id, sources[0].id)
@@ -203,14 +232,14 @@ async def _cleared_episode(
             episode_id=episode.id,
         )
     )
-    await MatchService(uow, datasets_dir=datasets).upsert(
+    await MatchService(uow, datasets_dir=datasets, store=store).upsert(
         episode.id,
         "mic:mic0",
         person_id=dana.id,
         face_track_id=track.id,
         confirmed=True,
     )
-    return episode, datasets, root
+    return episode, datasets, root, store
 
 
 # --------------------------------------------------------------------------- parsers
@@ -304,11 +333,11 @@ def test_label_modules_import_without_worker_extras() -> None:
 
 
 async def test_upsert_confirm_unconfirm_and_clear(uow: UnitOfWork, tmp_path: Path) -> None:
-    show, episode, sources, _, _ = await _setup(uow, tmp_path)
+    show, episode, sources, _, _, store = await _setup(uow, tmp_path)
     await _turn(uow, episode.id, "mic:mic0", 0.0, 1.0)
     dana = await _person(uow, show.id, "Dana")
     noa = await _person(uow, show.id, "Noa")
-    service = MatchService(uow, datasets_dir=tmp_path / "datasets")
+    service = MatchService(uow, datasets_dir=tmp_path / "datasets", store=store)
 
     confirmed = await service.upsert(
         episode.id, "mic:mic0", person_id=dana.id, confirmed=True
@@ -338,12 +367,12 @@ async def test_upsert_confirm_unconfirm_and_clear(uow: UnitOfWork, tmp_path: Pat
 
 
 async def test_upsert_rejects_invalid_entities(uow: UnitOfWork, tmp_path: Path) -> None:
-    show, episode, sources, _, _ = await _setup(uow, tmp_path)
+    show, episode, sources, _, _, store = await _setup(uow, tmp_path)
     await _turn(uow, episode.id, "mic:mic0", 0.0, 1.0)
     dana = await _person(uow, show.id, "Dana")
     other_show = await ShowService(uow).create(f"Other {new_uuid7().hex[:8]}")
     outsider = await _person(uow, other_show.id, "Outsider")
-    service = MatchService(uow, datasets_dir=tmp_path / "datasets")
+    service = MatchService(uow, datasets_dir=tmp_path / "datasets", store=store)
 
     # A failed write rolls its transaction back and expires loaded objects, so
     # keep the ids the rest of the test needs.
@@ -401,12 +430,12 @@ async def test_upsert_rejects_invalid_entities(uow: UnitOfWork, tmp_path: Path) 
 
 
 async def test_overview_merges_turns_and_matches(uow: UnitOfWork, tmp_path: Path) -> None:
-    show, episode, _, _, _ = await _setup(uow, tmp_path)
+    show, episode, _, _, _, store = await _setup(uow, tmp_path)
     await _turn(uow, episode.id, "S0", 0.0, 1.5)
     await _turn(uow, episode.id, "S0", 2.0, 2.5)
     await _turn(uow, episode.id, "S1", 3.0, 4.0)
     dana = await _person(uow, show.id, "Dana")
-    service = MatchService(uow, datasets_dir=tmp_path / "datasets")
+    service = MatchService(uow, datasets_dir=tmp_path / "datasets", store=store)
     await service.upsert(episode.id, "S0", person_id=dana.id, confirmed=True)
     # A suggestion whose turns were removed still appears: the match is the
     # source of truth for the cluster list, not only the current turns.
@@ -431,7 +460,7 @@ async def test_overview_voiceprint_is_show_scoped(
 ) -> None:
     """A sample from any episode counts; a person without one stays false."""
 
-    show, episode, _, _, _ = await _setup(uow, tmp_path)
+    show, episode, _, _, _, store = await _setup(uow, tmp_path)
     await _turn(uow, episode.id, "S0", 0.0, 1.0)
     await _turn(uow, episode.id, "S1", 1.0, 2.0)
     dana = await _person(uow, show.id, "Dana")
@@ -448,7 +477,7 @@ async def test_overview_voiceprint_is_show_scoped(
             episode_id=other_episode.id,
         )
     )
-    service = MatchService(uow, datasets_dir=tmp_path / "datasets")
+    service = MatchService(uow, datasets_dir=tmp_path / "datasets", store=store)
     await service.upsert(episode.id, "S0", person_id=dana.id, confirmed=False)
     await service.upsert(episode.id, "S1", person_id=noa.id, confirmed=False)
 
@@ -460,11 +489,11 @@ async def test_overview_voiceprint_is_show_scoped(
 async def test_require_cleared_names_every_unresolved_cluster(
     uow: UnitOfWork, tmp_path: Path
 ) -> None:
-    show, episode, _, datasets, _ = await _setup(uow, tmp_path)
+    show, episode, _, datasets, _, store = await _setup(uow, tmp_path)
     await _turn(uow, episode.id, "mic:moran", 0.0, 1.0)
     await _turn(uow, episode.id, "mic:noa", 1.0, 2.0)
     dana = await _person(uow, show.id, "Dana")
-    service = MatchService(uow, datasets_dir=datasets)
+    service = MatchService(uow, datasets_dir=datasets, store=store)
     await service.upsert(episode.id, "mic:noa", person_id=dana.id, confirmed=True)
 
     assert await service.unresolved(episode.id) == [
@@ -490,14 +519,14 @@ async def test_require_cleared_names_every_unresolved_cluster(
 async def test_export_contains_only_confirmed_rows_and_round_trips(
     uow: UnitOfWork, tmp_path: Path
 ) -> None:
-    show, episode, sources, datasets, root = await _setup(uow, tmp_path)
+    show, episode, sources, datasets, root, store = await _setup(uow, tmp_path)
     await _turn(uow, episode.id, "mic:mic0", 0.0, 1.0)
     await _turn(uow, episode.id, "mic:mic0", 3.0, 4.25)
     await _turn(uow, episode.id, "mic:mic1", 1.0, 2.0)
     dana = await _person(uow, show.id, "Dana", consent={"granted": True})
     noa = await _person(uow, show.id, "Noa")
     track = await _track(uow, episode.id, sources[0].id)
-    service = MatchService(uow, datasets_dir=datasets)
+    service = MatchService(uow, datasets_dir=datasets, store=store)
     await service.upsert(
         episode.id,
         "mic:mic0",
@@ -508,14 +537,13 @@ async def test_export_contains_only_confirmed_rows_and_round_trips(
     # A suggestion for another cluster must never reach the export.
     await service.upsert(episode.id, "mic:mic1", person_id=noa.id, confirmed=False)
 
-    labels = LabelService(uow, datasets_dir=datasets)
+    labels = LabelService(uow, datasets_dir=datasets, store=store)
     result = await labels.export(episode.id)
 
-    directory = root / "labels"
-    rttm_text = (directory / "turns.rttm").read_text(encoding="utf-8")
-    uem_text = (directory / "turns.uem").read_text(encoding="utf-8")
-    people_text = (directory / "people.json").read_text(encoding="utf-8")
-    faces_text = (directory / "faces.json").read_text(encoding="utf-8")
+    rttm_text = _label_text(store, root, "turns.rttm")
+    uem_text = _label_text(store, root, "turns.uem")
+    people_text = _label_text(store, root, "people.json")
+    faces_text = _label_text(store, root, "faces.json")
 
     turns = parse_rttm(rttm_text)
     assert result.turn_count == 2
@@ -542,31 +570,29 @@ async def test_export_contains_only_confirmed_rows_and_round_trips(
     # a fresh timestamp.
     again = await labels.export(episode.id)
     assert again.turn_count == 2
-    assert (directory / "turns.rttm").read_text(encoding="utf-8") == rttm_text
-    assert (directory / "turns.uem").read_text(encoding="utf-8") == uem_text
-    assert (directory / "people.json").read_text(encoding="utf-8") == people_text
-    assert (directory / "faces.json").read_text(encoding="utf-8") == faces_text
+    assert _label_text(store, root, "turns.rttm") == rttm_text
+    assert _label_text(store, root, "turns.uem") == uem_text
+    assert _label_text(store, root, "people.json") == people_text
+    assert _label_text(store, root, "faces.json") == faces_text
 
 
 async def test_export_of_an_unconfirmed_only_episode_is_empty(
     uow: UnitOfWork, tmp_path: Path
 ) -> None:
-    show, episode, _, datasets, root = await _setup(uow, tmp_path)
+    show, episode, _, datasets, root, store = await _setup(uow, tmp_path)
     await _turn(uow, episode.id, "mic:mic0", 0.0, 1.0)
     dana = await _person(uow, show.id, "Dana")
-    service = MatchService(uow, datasets_dir=datasets)
+    service = MatchService(uow, datasets_dir=datasets, store=store)
     await service.upsert(episode.id, "mic:mic0", person_id=dana.id, confirmed=False)
 
     # MatchService would refuse the export; only confirmed rows may reach the
     # files, which LabelService is responsible for.
-    result = await LabelService(uow, datasets_dir=datasets).export(episode.id)
+    result = await LabelService(uow, datasets_dir=datasets, store=store).export(episode.id)
     assert result.turn_count == 0
     assert result.person_count == 0
     assert result.face_count == 0
-    assert (root / "labels" / "turns.rttm").read_text(encoding="utf-8") == ""
-    assert parse_people(
-        (root / "labels" / "people.json").read_text(encoding="utf-8")
-    ) == []
+    assert _label_text(store, root, "turns.rttm") == ""
+    assert parse_people(_label_text(store, root, "people.json")) == []
 
 
 async def test_export_blocks_on_consent_and_names_every_offender(
@@ -574,7 +600,7 @@ async def test_export_blocks_on_consent_and_names_every_offender(
 ) -> None:
     """A withdrawn or unscoped person stops the export before any file write."""
 
-    show, episode, _, datasets, root = await _setup(uow, tmp_path)
+    show, episode, _, datasets, root, store = await _setup(uow, tmp_path)
     withdrawn = await _person(
         uow, show.id, "Withdrawn", consent={"status": "withdrawn"}
     )
@@ -582,7 +608,7 @@ async def test_export_blocks_on_consent_and_names_every_offender(
         uow, show.id, "Unscoped", consent={"granted": True, "scopes": ["pensieve"]}
     )
     active = await _person(uow, show.id, "Active", consent={"granted": True})
-    service = MatchService(uow, datasets_dir=datasets)
+    service = MatchService(uow, datasets_dir=datasets, store=store)
     for index, person in enumerate((withdrawn, unscoped, active)):
         cluster = f"mic:mic{index}"
         await _turn(uow, episode.id, cluster, float(index), float(index) + 1.0)
@@ -591,7 +617,7 @@ async def test_export_blocks_on_consent_and_names_every_offender(
         )
 
     with pytest.raises(ConflictError) as raised:
-        await LabelService(uow, datasets_dir=datasets).export(episode.id)
+        await LabelService(uow, datasets_dir=datasets, store=store).export(episode.id)
 
     message = str(raised.value)
     assert "Withdrawn" in message and str(withdrawn.id) in message
@@ -599,7 +625,7 @@ async def test_export_blocks_on_consent_and_names_every_offender(
     assert "Unscoped" in message and str(unscoped.id) in message
     assert "does not cover" in message
     assert "Active" not in message
-    assert not (root / "labels").exists()
+    assert f"datasets/{_workspace_of(root)}/labels/current" not in store.objects
 
 
 async def test_export_labels_rechecks_clearance_at_execution(
@@ -607,19 +633,23 @@ async def test_export_labels_rechecks_clearance_at_execution(
 ) -> None:
     """An unconfirm between enqueue and execution blocks the export."""
 
-    episode, datasets, root = await _cleared_episode(uow, tmp_path)
-    service = MatchService(uow, datasets_dir=datasets)
+    episode, datasets, root, store = await _cleared_episode(uow, tmp_path)
+    service = MatchService(uow, datasets_dir=datasets, store=store)
     await service.export_labels(episode.id)
 
-    directory = root / "labels"
-    before = {path.name: path.stat().st_mtime_ns for path in directory.iterdir()}
-    assert set(before) == {
-        "turns.rttm",
-        "turns.uem",
-        "people.json",
-        "faces.json",
-        "manifest.json",
+    workspace = _workspace_of(root)
+    before = {
+        key: store.last_modified.get(key)
+        for key in store.objects
+        if key.startswith(f"datasets/{workspace}/labels/")
     }
+    generation = store.objects[f"datasets/{workspace}/labels/current"].decode()
+    assert {
+        key.rsplit("/", 1)[-1]
+        for key in before
+        if key.startswith(f"datasets/{workspace}/labels/{generation}/")
+    } == {"turns.rttm", "turns.uem", "people.json", "faces.json"}
+    assert f"datasets/{workspace}/labels/manifest-{generation}.json" in before
 
     await service.unconfirm(episode.id, "mic:mic0")
 
@@ -628,14 +658,18 @@ async def test_export_labels_rechecks_clearance_at_execution(
     assert "mic:mic0" in str(raised.value)
     assert "unconfirmed" in str(raised.value)
 
-    after = {path.name: path.stat().st_mtime_ns for path in directory.iterdir()}
+    after = {
+        key: store.last_modified.get(key)
+        for key in store.objects
+        if key.startswith(f"datasets/{workspace}/labels/")
+    }
     assert after == before
 
 
 async def test_export_manifest_matches_files_clearance_and_roster(
     uow: UnitOfWork, tmp_path: Path
 ) -> None:
-    show, episode, sources, datasets, root = await _setup(uow, tmp_path)
+    show, episode, sources, datasets, root, store = await _setup(uow, tmp_path)
     await _turn(uow, episode.id, "mic:mic0", 0.0, 1.0)
     await _turn(uow, episode.id, "mic:mic1", 2.0, 3.5)
     dana = await _person(
@@ -659,7 +693,7 @@ async def test_export_manifest_matches_files_clearance_and_roster(
             episode_id=other_episode.id,
         )
     )
-    service = MatchService(uow, datasets_dir=datasets)
+    service = MatchService(uow, datasets_dir=datasets, store=store)
     await service.upsert(
         episode.id,
         "mic:mic0",
@@ -669,12 +703,9 @@ async def test_export_manifest_matches_files_clearance_and_roster(
     )
     await service.upsert(episode.id, "mic:mic1", person_id=noa.id, confirmed=True)
 
-    await LabelService(uow, datasets_dir=datasets).export(episode.id)
+    await LabelService(uow, datasets_dir=datasets, store=store).export(episode.id)
 
-    directory = root / "labels"
-    manifest = json.loads(
-        (directory / "manifest.json").read_text(encoding="utf-8")
-    )
+    manifest = json.loads(_label_text(store, root, "manifest.json"))
     assert manifest["schema"] == 1
     assert manifest["episode_id"] == str(episode.id)
     assert manifest["dossier_version"] == __version__
@@ -682,7 +713,7 @@ async def test_export_manifest_matches_files_clearance_and_roster(
 
     assert set(manifest["files"]) == set(LABEL_FILES)
     for name, entry in manifest["files"].items():
-        body = (directory / name).read_bytes()
+        body = _label_bytes(store, root, name)
         assert entry == {
             "sha256": hashlib.sha256(body).hexdigest(),
             "bytes": len(body),
@@ -731,42 +762,39 @@ async def test_export_manifest_matches_files_clearance_and_roster(
 async def test_export_writes_uem_with_episode_duration_or_last_turn(
     uow: UnitOfWork, tmp_path: Path
 ) -> None:
-    show, episode, _, datasets, root = await _setup(uow, tmp_path)
+    show, episode, _, datasets, root, store = await _setup(uow, tmp_path)
     await _turn(uow, episode.id, "mic:mic0", 1.0, 4.25)
-    service = LabelService(uow, datasets_dir=datasets)
-    uem = root / "labels" / "turns.uem"
+    service = LabelService(uow, datasets_dir=datasets, store=store)
 
     await service.export(episode.id)
-    assert uem.read_text(encoding="utf-8") == f"{episode.id} 1 0.000 4.250\n"
+    assert _label_text(store, root, "turns.uem") == f"{episode.id} 1 0.000 4.250\n"
 
     episode.duration_s = 12.3456
     await uow.session.flush()
     await service.export(episode.id)
-    assert uem.read_text(encoding="utf-8") == f"{episode.id} 1 0.000 12.346\n"
+    assert _label_text(store, root, "turns.uem") == f"{episode.id} 1 0.000 12.346\n"
 
     episode.duration_s = None
     await uow.session.execute(delete(SpeakerTurn))
     await uow.session.flush()
     await service.export(episode.id)
-    assert uem.read_text(encoding="utf-8") == f"{episode.id} 1 0.000 0.000\n"
+    assert _label_text(store, root, "turns.uem") == f"{episode.id} 1 0.000 0.000\n"
 
 
 async def test_export_rttm_skips_zero_length_turns_and_uses_three_decimals(
     uow: UnitOfWork, tmp_path: Path
 ) -> None:
-    show, episode, _, datasets, root = await _setup(uow, tmp_path)
+    show, episode, _, datasets, root, store = await _setup(uow, tmp_path)
     await _turn(uow, episode.id, "mic:mic0", 0.0, 2.0)
     await _turn(uow, episode.id, "mic:mic0", 2.0, 2.0)
     dana = await _person(uow, show.id, "Dana", consent={"granted": True})
-    await MatchService(uow, datasets_dir=datasets).upsert(
+    await MatchService(uow, datasets_dir=datasets, store=store).upsert(
         episode.id, "mic:mic0", person_id=dana.id, confirmed=True
     )
 
-    await LabelService(uow, datasets_dir=datasets).export(episode.id)
+    await LabelService(uow, datasets_dir=datasets, store=store).export(episode.id)
 
-    lines = (root / "labels" / "turns.rttm").read_text(
-        encoding="utf-8"
-    ).splitlines()
+    lines = _label_text(store, root, "turns.rttm").splitlines()
     assert len(lines) == 1
     fields = lines[0].split()
     assert fields[3] == "0.000"
@@ -781,50 +809,47 @@ async def test_export_rttm_skips_zero_length_turns_and_uses_three_decimals(
 async def test_export_failure_mid_write_keeps_the_previous_set(
     uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    episode, datasets, root = await _cleared_episode(uow, tmp_path)
-    service = LabelService(uow, datasets_dir=datasets)
+    episode, datasets, root, store = await _cleared_episode(uow, tmp_path)
+    service = LabelService(uow, datasets_dir=datasets, store=store)
     await service.export(episode.id)
-    directory = root / "labels"
-    before = {path.name: path.read_bytes() for path in directory.iterdir()}
+    workspace = _workspace_of(root)
+    generation_before = store.objects[f"datasets/{workspace}/labels/current"]
+    before = {
+        name: _label_bytes(store, root, name) for name in (*LABEL_FILES, "manifest.json")
+    }
 
-    from app.services import labels as labels_module
+    original_put = store.put_stream
 
-    original = labels_module._write_if_changed
-
-    def failing(target: Path, body: str) -> None:
-        if target.name == "faces.json":
+    async def failing_put(key, stream, *, size_hint=None):  # type: ignore[no-untyped-def]
+        if key.endswith("/faces.json"):
             raise RuntimeError("simulated disk failure")
-        original(target, body)
+        return await original_put(key, stream, size_hint=size_hint)
 
-    monkeypatch.setattr(labels_module, "_write_if_changed", failing)
+    monkeypatch.setattr(store, "put_stream", failing_put)
 
     with pytest.raises(RuntimeError, match="simulated disk failure"):
         await service.export(episode.id)
 
-    after = {path.name: path.read_bytes() for path in directory.iterdir()}
+    # The failed generation never became current: the previous set is intact.
+    assert store.objects[f"datasets/{workspace}/labels/current"] == generation_before
+    after = {
+        name: _label_bytes(store, root, name) for name in (*LABEL_FILES, "manifest.json")
+    }
     assert after == before
-    assert not [
-        path
-        for path in directory.parent.iterdir()
-        if path.name.startswith(".labels.tmp-")
-    ]
 
 
 async def test_reexport_preserves_data_file_mtimes(
     uow: UnitOfWork, tmp_path: Path
 ) -> None:
-    episode, datasets, root = await _cleared_episode(uow, tmp_path)
-    service = LabelService(uow, datasets_dir=datasets)
+    episode, datasets, root, store = await _cleared_episode(uow, tmp_path)
+    service = LabelService(uow, datasets_dir=datasets, store=store)
     await service.export(episode.id)
-    directory = root / "labels"
 
-    before = {
-        name: (directory / name).stat().st_mtime_ns for name in LABEL_FILES
-    }
+    before = {name: _label_bytes(store, root, name) for name in LABEL_FILES}
     await service.export(episode.id)
-    after = {name: (directory / name).stat().st_mtime_ns for name in LABEL_FILES}
+    after = {name: _label_bytes(store, root, name) for name in LABEL_FILES}
     assert after == before
-    assert (directory / "manifest.json").is_file()
+    assert _label_bytes(store, root, "manifest.json")
 
 
 async def test_export_task_refuses_after_unconfirm(
@@ -836,11 +861,15 @@ async def test_export_task_refuses_after_unconfirm(
 
     from app.queue.tasks import export_labels
 
-    episode, datasets, root = await _cleared_episode(uow, tmp_path)
-    await MatchService(uow, datasets_dir=datasets).unconfirm(
+    episode, datasets, root, store = await _cleared_episode(uow, tmp_path)
+    await MatchService(uow, datasets_dir=datasets, store=store).unconfirm(
         episode.id, "mic:mic0"
     )
     monkeypatch.setattr(settings, "datasets_dir", datasets)
+    monkeypatch.setattr(
+        "app.queue.tasks.MatchService",
+        lambda uow_: MatchService(uow_, datasets_dir=datasets, store=store),
+    )
 
     @asynccontextmanager
     async def fake_open_uow() -> AsyncIterator[UnitOfWork]:
@@ -856,7 +885,7 @@ async def test_export_task_refuses_after_unconfirm(
         await export_labels({"job_id": None}, str(episode.id))
 
     assert "mic:mic0" in str(raised.value)
-    assert not (root / "labels").exists()
+    assert f"datasets/{_workspace_of(root)}/labels/current" not in store.objects
 
 
 async def test_export_task_calls_the_service(
@@ -866,8 +895,12 @@ async def test_export_task_calls_the_service(
 
     from app.queue.tasks import export_labels
 
-    episode, datasets, root = await _cleared_episode(uow, tmp_path)
+    episode, datasets, root, store = await _cleared_episode(uow, tmp_path)
     monkeypatch.setattr(settings, "datasets_dir", datasets)
+    monkeypatch.setattr(
+        "app.queue.tasks.MatchService",
+        lambda uow_: MatchService(uow_, datasets_dir=datasets, store=store),
+    )
 
     @asynccontextmanager
     async def fake_open_uow() -> AsyncIterator[UnitOfWork]:
@@ -883,7 +916,7 @@ async def test_export_task_calls_the_service(
 
     assert payload["turn_count"] == 1
     assert payload["person_count"] == 1
-    assert (root / "labels" / "turns.rttm").is_file()
+    assert _label_bytes(store, root, "turns.rttm")
 
 
 # --------------------------------------------------------------------------- enrollment
@@ -893,7 +926,7 @@ async def test_enroll_normalises_and_replaces_prior_episode_row(
     uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "voice_backend", MODEL)
-    show, episode, _, datasets, root = await _setup(uow, tmp_path)
+    show, episode, _, datasets, root, store = await _setup(uow, tmp_path)
     await _turn(uow, episode.id, "mic:mic0", 0.0, 1.0)
     dana = await _person(uow, show.id, "Dana")
     other_episode = await uow.repository(Episode).add(
@@ -919,9 +952,9 @@ async def test_enroll_normalises_and_replaces_prior_episode_row(
         )
     )
     vector = [3.0, 4.0] + [0.0] * 190
-    _write_voiceprints(root, [_voiceprint_entry("mic:mic0", vector=vector)])
+    _write_voiceprints(store, root, [_voiceprint_entry("mic:mic0", vector=vector)])
 
-    row = await MatchService(uow, datasets_dir=datasets).enroll(
+    row = await MatchService(uow, datasets_dir=datasets, store=store).enroll(
         dana.id, episode.id, "mic:mic0"
     )
 
@@ -942,27 +975,27 @@ async def test_enroll_fails_loudly_without_a_usable_voiceprint(
     uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "voice_backend", MODEL)
-    show, episode, _, datasets, root = await _setup(uow, tmp_path)
+    show, episode, _, datasets, root, store = await _setup(uow, tmp_path)
     await _turn(uow, episode.id, "mic:mic0", 0.0, 1.0)
     dana = await _person(uow, show.id, "Dana")
-    service = MatchService(uow, datasets_dir=datasets)
+    service = MatchService(uow, datasets_dir=datasets, store=store)
 
     with pytest.raises(InvalidOperationError, match="embed_voices"):
         await service.enroll(dana.id, episode.id, "mic:mic0")
 
-    _write_voiceprints(root, [_voiceprint_entry("mic:mic0", dim=128)])
+    _write_voiceprints(store, root, [_voiceprint_entry("mic:mic0", dim=128)])
     with pytest.raises(InvalidOperationError, match="dimension"):
         await service.enroll(dana.id, episode.id, "mic:mic0")
 
-    _write_voiceprints(root, [_voiceprint_entry("mic:mic0", model="other")])
+    _write_voiceprints(store, root, [_voiceprint_entry("mic:mic0", model="other")])
     with pytest.raises(InvalidOperationError, match="configured voice backend"):
         await service.enroll(dana.id, episode.id, "mic:mic0")
 
-    _write_voiceprints(root, [_voiceprint_entry("mic:mic0", vector=[0.0] * 192)])
+    _write_voiceprints(store, root, [_voiceprint_entry("mic:mic0", vector=[0.0] * 192)])
     with pytest.raises(InvalidOperationError, match="zero vector"):
         await service.enroll(dana.id, episode.id, "mic:mic0")
 
-    _write_voiceprints(root, [_voiceprint_entry("some-other-cluster")])
+    _write_voiceprints(store, root, [_voiceprint_entry("some-other-cluster")])
     with pytest.raises(InvalidOperationError, match="no voiceprint for cluster"):
         await service.enroll(dana.id, episode.id, "mic:mic0")
 
@@ -1020,12 +1053,15 @@ async def test_match_api_status_codes_and_export_enqueue(
 ) -> None:
     http, queue = client
     monkeypatch.setattr(settings, "voice_backend", MODEL)
-    show, episode, sources, datasets, root = await _setup(uow, tmp_path)
+    show, episode, sources, datasets, root, store = await _setup(uow, tmp_path)
     monkeypatch.setattr(settings, "datasets_dir", datasets)
+    app.dependency_overrides[get_match_service] = lambda: MatchService(
+        uow, datasets_dir=datasets, store=store
+    )
     await _turn(uow, episode.id, "mic:mic0", 0.0, 1.0)
     dana = await _person(uow, show.id, "Dana")
     track = await _track(uow, episode.id, sources[0].id)
-    _write_voiceprints(root, [_voiceprint_entry("mic:mic0")])
+    _write_voiceprints(store, root, [_voiceprint_entry("mic:mic0")])
 
     # A rejected write rolls its transaction back and expires loaded objects,
     # so keep the ids used after the first 422.
@@ -1106,7 +1142,10 @@ async def test_export_route_is_gated_on_clearance(
     tmp_path: Path,
 ) -> None:
     http, queue = client
-    show, episode, sources, _, _ = await _setup(uow, tmp_path)
+    show, episode, sources, _, _, store = await _setup(uow, tmp_path)
+    app.dependency_overrides[get_match_service] = lambda: MatchService(
+        uow, datasets_dir=tmp_path / "datasets", store=store
+    )
     await _turn(uow, episode.id, "mic:moran", 0.0, 1.0)
     dana = await _person(uow, show.id, "Dana")
     track = await _track(uow, episode.id, sources[0].id)
@@ -1119,7 +1158,7 @@ async def test_export_route_is_gated_on_clearance(
     # The guard runs before the durable job row is created.
     assert await uow.session.scalar(select(func.count()).select_from(Job)) == 0
 
-    service = MatchService(uow, datasets_dir=tmp_path / "datasets")
+    service = MatchService(uow, datasets_dir=tmp_path / "datasets", store=store)
     await service.upsert(
         episode.id,
         "mic:moran",
@@ -1154,7 +1193,10 @@ async def test_export_route_allows_an_episode_without_clusters(
     """Zero turns means nothing is unresolved; the task exports empty files."""
 
     http, queue = client
-    _, episode, _, _, _ = await _setup(uow, tmp_path)
+    _, episode, _, _, _, store = await _setup(uow, tmp_path)
+    app.dependency_overrides[get_match_service] = lambda: MatchService(
+        uow, datasets_dir=tmp_path / "datasets", store=store
+    )
     exported = await http.post(f"/api/episodes/{episode.id}/export")
     assert exported.status_code == 202
     assert exported.json()["kind"] == "export_labels"
@@ -1182,10 +1224,10 @@ async def test_match_rows_are_visible_in_the_database(
 ) -> None:
     """The service writes a real ``person_match`` row (not only a DTO)."""
 
-    show, episode, _, datasets, _ = await _setup(uow, tmp_path)
+    show, episode, _, datasets, _, store = await _setup(uow, tmp_path)
     await _turn(uow, episode.id, "mic:mic0", 0.0, 1.0)
     dana = await _person(uow, show.id, "Dana")
-    await MatchService(uow, datasets_dir=datasets).upsert(
+    await MatchService(uow, datasets_dir=datasets, store=store).upsert(
         episode.id, "mic:mic0", person_id=dana.id, confirmed=True
     )
     count = await uow.session.scalar(
