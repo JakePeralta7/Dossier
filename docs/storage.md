@@ -467,22 +467,46 @@ entry is refetched or rejected. Managed masters are immutable
 post-ingest by construction, and reference masters never enter the cache,
 so no stale-master path exists for either regime.
 
-Jobs pin their working set for their duration (in-process refcounts;
-`worker` runs up to 4 jobs, `filmcraft` one): preflight sums HEAD sizes
-(against the byte cap, other in-process pins, and free disk) and fails
-before any CLI launch if the set cannot fit - never mid-render with
-ENOSPC. Eviction is LRU over unpinned files at job start/end and on
-capacity pressure, counts-only logging. The `workcache` volume mounts
-RW at `/data/workcache` in `worker`, `worker-gpu` and `filmcraft` only;
-the API mounts no cache and streams: episode playback prefers the bucket
-speaker-FLAC object, falls back to the bucket master, and reference
-sources keep their filesystem path; editor-session master fallback
-streams the bucket master the same way (its proxy gate reconstructs
-source facts from the proxy sidecar instead of probing a master the API
-cannot materialize). The cache is derived/ephemeral: deleting the
-`workcache` volume is a non-event (the next job re-materializes), and it
-is never backed up. Pins do not cross processes sharing the volume
-(worker vs filmcraft containers) - a documented v1 limit. Local mode is
+Jobs pin their working set for their duration: services share one
+process-wide cache instance per `(root, cap)`, so concurrent jobs in a
+worker (`max_jobs=4`; `filmcraft` runs one) sum in-process pin refcounts
+against each other. Because the workers share one volume across
+containers, every pin also writes a lease file under
+`<cache>/.leases/` (path-digest named) whose mtime a heartbeat refreshes
+while held (defaults: 300 s TTL, 60 s heartbeat); `evict()` in any
+container honors every fresh lease and reaps stale ones, so container A
+cannot unlink a file container B is mid-run on, and a dead holder's
+files become evictable at most one TTL after its last heartbeat.
+Preflight sums HEAD sizes (against the byte cap, other in-process pins,
+and free disk) and fails before any CLI launch if the set cannot fit -
+never mid-render with ENOSPC. Eviction is LRU over unpinned,
+unleased files at job start/end and on capacity pressure, counts-only
+logging. **Volume sizing:** each container enforces the cap
+independently, so size the `workcache` volume for the *sum* of the
+per-container caps of the services mounting it (worker + worker-gpu +
+filmcraft: 96 GiB at the 32 GiB default) or lower the per-service
+`DOSSIER_STORAGE_CACHE_MAX_BYTES` accordingly.
+
+Export/render pin sets are **derived from the stored revision**, not the
+whole episode: the effective `File.path` of every media item (the
+`saved_media_paths` override wins, as in editor translation) maps to its
+bucket key and digest-checked row. Revisions importing a subset pin
+only that subset. After pinning, every embedded absolute path is
+verified to exist on this worker; a local-era datasets path missing on
+disk gets a job-scoped exact-path copy (removed on release) so the
+verbatim staged project resolves cross-era, and anything still missing
+fails pre-CLI with a domain error naming counts and file names only.
+Build resource pinning is likewise narrowed to what selection can pick
+(first active row per single-use kind, every active SFX row). The
+`workcache` volume mounts RW at `/data/workcache` in `worker`,
+`worker-gpu` and `filmcraft` only; the API mounts no cache and streams:
+episode playback prefers the bucket speaker-FLAC object, falls back to
+the bucket master, and reference sources keep their filesystem path;
+editor-session master fallback streams the bucket master the same way
+(its proxy gate reconstructs source facts from the proxy sidecar
+instead of probing a master the API cannot materialize). The cache is
+derived/ephemeral: deleting the `workcache` volume is a non-event (the
+next job re-materializes), and it is never backed up. Local mode is
 byte-identical to the pre-Phase-4 behavior.
 
 ## Multi-track recordings

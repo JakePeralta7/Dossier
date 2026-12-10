@@ -34,7 +34,9 @@ mounts `models`, `uploads` or `runs`. `filmcraft-web` mounts no volume at all: i
 and a proxy, and everything it serves comes from the image or the API. The `workcache` volume
 (Tier 2 working-set cache, derived/ephemeral - safe to wipe, never backed up) mounts read-write at
 `/data/workcache` in `worker`, `worker-gpu` and `filmcraft` only: managed bucket masters materialize
-there for subprocess jobs. The API mounts no cache; it streams bucket objects.
+there for subprocess jobs. Size it for the sum of the per-container caps (each container enforces
+`DOSSIER_STORAGE_CACHE_MAX_BYTES` independently; 96 GiB at the 32 GiB default across the three
+workers), or lower the cap per service. The API mounts no cache; it streams bucket objects.
 
 `compose.storage.yaml` can bind every mutable volume under `DOSSIER_DATA_HOST`
 (default `D:/Dossier`) when C: is small. Read-only SMB/S3 media roots are added
