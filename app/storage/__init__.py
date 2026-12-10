@@ -19,6 +19,7 @@ from app.storage.base import (
     StreamedObject,
     validate_object_key,
 )
+from app.storage.cache import CacheRequest, WorkingSetCache
 from app.storage.local import LocalObjectStore
 from app.storage.s3 import S3ObjectStore
 
@@ -85,6 +86,18 @@ def object_store_for_resources(config: Settings) -> ObjectStore:
         local_root=config.resources_dir,
         config=config,
     )
+
+
+def resources_store_or_none(
+    config: Settings, *, injected: ObjectStore | None = None
+) -> ObjectStore | None:
+    """The resources twin of :func:`datasets_store_or_none` (None = local)."""
+
+    if injected is not None:
+        return injected
+    if config.storage_backend_resources == "s3":
+        return object_store_for_resources(config)
+    return None
 
 
 def object_store_for_datasets(config: Settings) -> ObjectStore:
@@ -158,6 +171,7 @@ async def put_stream_file(store: ObjectStore, key: str, path: Path) -> PutResult
 
 
 __all__ = [
+    "CacheRequest",
     "LocalObjectStore",
     "ObjectEntry",
     "ObjectHead",
@@ -166,6 +180,7 @@ __all__ = [
     "S3ObjectStore",
     "StorageCapabilities",
     "StreamedObject",
+    "WorkingSetCache",
     "create_object_store",
     "create_s3_object_store",
     "datasets_store_or_none",
@@ -175,5 +190,6 @@ __all__ = [
     "object_store_for_resources",
     "put_stream_file",
     "read_credential_file",
+    "resources_store_or_none",
     "validate_object_key",
 ]

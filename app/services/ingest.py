@@ -12,6 +12,11 @@ The order is deliberate:
 3. commit a pending row, then move it to ``ingesting``,
 4. copy/move files and write ``episode.toml`` (no transaction),
 5. commit sources, duration, hash and ``status = ready``.
+
+On the object store (``storage_backend_datasets=s3``, Phase 4) step 4 PUTs
+each file to the bucket instead of copying it (hash captured during the PUT
+stream); the persist order is unchanged and ``episode.toml`` is PUT as an
+object beside its local mirror. Local mode is byte-identical.
 """
 
 from __future__ import annotations
@@ -19,6 +24,7 @@ from __future__ import annotations
 import io
 import logging
 import shutil
+import tempfile
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
@@ -70,10 +76,18 @@ from app.services.base import BaseService
 from app.services.paths import (
     episode_toml_key,
     find_episode_root,
+    resolve_workspace_prefix,
     workspace_prefix_for,
+    workspace_relative,
 )
-from app.storage import datasets_store_or_none
+from app.services.workcache import (
+    managed_source_key,
+    pinned_source_paths,
+    working_set_cache,
+)
+from app.storage import datasets_store_or_none, put_stream_file
 from app.storage.base import ObjectStore
+from app.storage.cache import CacheRequest, WorkingSetCache
 
 logger = logging.getLogger("dossier.ingest")
 
@@ -100,6 +114,7 @@ class IngestService(BaseService):
         datasets_dir: Path | None = None,
         upload_dir: Path | None = None,
         store: ObjectStore | None = None,
+        cache: WorkingSetCache | None = None,
     ) -> None:
         super().__init__(uow)
         self._datasets_dir = Path(
@@ -108,10 +123,13 @@ class IngestService(BaseService):
         self._upload_dir = Path(
             settings.upload_dir if upload_dir is None else upload_dir
         )
-        # Phase 2: managed ingest still copies masters locally (Tier 2 moves
-        # them), but episode.toml is also PUT as an object so workspace
-        # resolution and training discovery see the same bundle in both modes.
+        # Phase 4: with a datasets store, managed masters are PUT to the
+        # bucket (never copied locally) and episode.toml is PUT as an object
+        # beside a local mirror copy, so workspace resolution and training
+        # discovery see the same bundle in both modes. Without a store the
+        # established local copy path below is byte-identical.
         self._store = datasets_store_or_none(settings, injected=store)
+        self._cache = working_set_cache(self._store, cache)
 
     # ------------------------------------------------------------------ entry points
 
@@ -263,6 +281,35 @@ class IngestService(BaseService):
             return await self._run_into_new_directory(episode, bundle, move=False)
 
         sources = await self._uow.repo(SourceRepository).list_for_episode(episode_id)
+        if self._store is not None and self._cache is not None:
+            # Bucket-backed managed masters: materialize the bundle (spec
+            # included) into the cache and re-discover there. A pre-cutover
+            # episode with no bucket objects keeps the local walk below.
+            prefix = await resolve_workspace_prefix(self._store, episode, sources)
+            bucketed = False
+            for stored_path in {source.path for source in sources}:
+                key = managed_source_key(stored_path)
+                if key is not None and await self._store.head(key) is not None:
+                    bucketed = True
+                    break
+            if bucketed:
+                cache = self._cache
+                async with (
+                    pinned_source_paths(
+                        self._store, cache, self._datasets_dir, sources
+                    ),
+                    cache.pinned(
+                        [CacheRequest(self._store, episode_toml_key(prefix))]
+                    ),
+                ):
+                    bundle_root = cache.path_for(prefix)
+                    bundle = await self._discover(bundle_root)
+                    return await self._reingest_in_place(
+                        episode,
+                        bundle,
+                        bundle_root,
+                        base_relative=workspace_relative(prefix),
+                    )
         episode_root = self._episode_root(sources)
         if episode_root is None:
             raise InvalidOperationError(
@@ -323,6 +370,15 @@ class IngestService(BaseService):
             await self._mark_failed(episode_key)
             return await self._detail(other.id)
 
+        if self._store is not None:
+            return await self._run_into_store(
+                episode_key,
+                bundle,
+                show=show,
+                episode_title=episode_title,
+                source_hash=source_hash,
+            )
+
         await self._set_status(episode_key, EpisodeStatus.INGESTING)
         episode_dir: Path | None = None
         try:
@@ -342,15 +398,6 @@ class IngestService(BaseService):
             base_relative = await anyio.to_thread.run_sync(
                 relative_to, self._datasets_dir, episode_dir
             )
-            if self._store is not None:
-                toml_bytes = await anyio.to_thread.run_sync(
-                    partial((episode_dir / "episode.toml").read_bytes)
-                )
-                await self._store.put_stream(
-                    episode_toml_key(workspace_prefix_for(base_relative)),
-                    io.BytesIO(toml_bytes),
-                    size_hint=len(toml_bytes),
-                )
             await self._persist(
                 episode_key,
                 stored,
@@ -381,6 +428,102 @@ class IngestService(BaseService):
             await self._cleanup(episode_key, episode_dir)
             raise
 
+        return await self._detail(episode_key)
+
+    async def _run_into_store(
+        self,
+        episode_key: UUID,
+        bundle: Bundle,
+        *,
+        show: Show,
+        episode_title: str,
+        source_hash: str,
+    ) -> Episode:
+        """PUT a managed bundle's masters to the bucket, then persist (Phase 4).
+
+        Staging/discovery/probe/hash already happened on the local staged
+        tree; only the materialize step changes: one streaming PUT per file
+        to ``datasets/<workspace>/…`` mirroring today's managed layout, with
+        each file's SHA-256 captured during the PUT stream (no post-copy
+        re-read). The DB persist order is unchanged - objects land first,
+        rows second - so a failure mid-PUT leaves no DB-visible episode.
+        ``episode.toml`` is PUT as an object and mirrored locally for
+        training discovery parity, exactly as Phase 2 left it.
+        """
+
+        store = self._store
+        assert store is not None  # narrowed by _run_into_new_directory
+        workspace = _store_workspace(show.name, episode_title, episode_key)
+        prefix = workspace_prefix_for(workspace)
+        local_dir = self._datasets_dir.joinpath(*workspace.split("/"))
+        await self._set_status(episode_key, EpisodeStatus.INGESTING)
+        try:
+            stored: list[_StoredSource] = []
+            digests: dict[str, str] = {}
+            stored_paths: dict[Path, str] = {}
+            used: set[str] = set()
+            for source in bundle.sources:
+                relative = stored_paths.get(source.path)
+                if relative is None:
+                    folder = _EPISODE_FOLDERS[source.kind]
+                    filename = _unique_filename(
+                        source.key, source.path.suffix, folder, used
+                    )
+                    relative = f"{folder}/{filename}"
+                    result = await put_stream_file(
+                        store, f"{prefix}/{relative}", source.path
+                    )
+                    digests[relative] = result.sha256
+                    stored_paths[source.path] = relative
+                sha = "" if source.stream_index is not None else digests[relative]
+                stored.append(
+                    _StoredSource(source=source, relative=relative, sha256=sha)
+                )
+
+            toml_bytes = await anyio.to_thread.run_sync(
+                partial(
+                    _render_manifest_bytes,
+                    bundle,
+                    stored,
+                    title=episode_title,
+                    language=bundle.language or show.language,
+                )
+            )
+            await store.put_stream(
+                episode_toml_key(prefix),
+                io.BytesIO(toml_bytes),
+                size_hint=len(toml_bytes),
+            )
+            await anyio.to_thread.run_sync(
+                partial(_write_bytes_file, local_dir / "episode.toml", toml_bytes)
+            )
+            await self._persist(
+                episode_key,
+                stored,
+                workspace,
+                bundle,
+                source_hash,
+                workspace=workspace,
+            )
+        except IntegrityError:
+            await self._cleanup_store(episode_key, prefix, local_dir)
+            other = await self._uow.repo(EpisodeRepository).get_by_source_hash(
+                show.id, source_hash
+            )
+            if other is not None:
+                return await self._detail(other.id)
+            raise InvalidOperationError(
+                "this source is already attached to another episode"
+            ) from None
+        except DomainError:
+            await self._cleanup_store(episode_key, prefix, local_dir)
+            raise
+        except (OSError, BundleError, MediaError, ValueError) as exc:
+            await self._cleanup_store(episode_key, prefix, local_dir)
+            raise InvalidMediaError(str(exc)) from exc
+        except BaseException:
+            await self._cleanup_store(episode_key, prefix, local_dir)
+            raise
         return await self._detail(episode_key)
 
     async def _run_reference(
@@ -451,7 +594,12 @@ class IngestService(BaseService):
         return await self._detail(episode_key)
 
     async def _reingest_in_place(
-        self, episode: Episode, bundle: Bundle, root: Path
+        self,
+        episode: Episode,
+        bundle: Bundle,
+        root: Path,
+        *,
+        base_relative: str | None = None,
     ) -> Episode:
         source_hash = await self._program_hash(bundle)
         existing = await self._uow.repo(EpisodeRepository).get_by_source_hash(
@@ -466,9 +614,10 @@ class IngestService(BaseService):
             stored = await anyio.to_thread.run_sync(
                 partial(_hash_in_place, bundle, root)
             )
-            base_relative = await anyio.to_thread.run_sync(
-                relative_to, self._datasets_dir, root
-            )
+            if base_relative is None:
+                base_relative = await anyio.to_thread.run_sync(
+                    relative_to, self._datasets_dir, root
+                )
             await self._set_status(episode.id, EpisodeStatus.INGESTING)
             async with self._uow.transaction():
                 current = await self._uow.repository(Episode).require(episode.id)
@@ -614,6 +763,35 @@ class IngestService(BaseService):
             logger.warning("could not roll back the failed ingest session", exc_info=True)
         await self._mark_failed(episode_id)
 
+    async def _cleanup_store(
+        self, episode_id: UUID, prefix: str, local_dir: Path
+    ) -> None:
+        """List-and-delete a failed PUT prefix, remove the local mirror.
+
+        Exhausts the prefix listing before deleting (a listing failure
+        deletes nothing further and never masks the original error); the
+        episode is then marked failed exactly like the local path. Orphaned
+        objects from a crash between PUT and this cleanup are reaped by the
+        datasets-prefix GC phase.
+        """
+
+        store = self._store
+        if store is not None:
+            with anyio.CancelScope(shield=True), suppress(Exception):
+                keys: list[str] = []
+                async for entry in store.list_objects(f"{prefix}/"):
+                    if not entry.is_prefix:
+                        keys.append(entry.key)
+                for key in keys:
+                    await store.delete(key)
+        with anyio.CancelScope(shield=True), suppress(Exception):
+            await anyio.to_thread.run_sync(shutil.rmtree, local_dir, True)
+        try:
+            await self._uow.rollback_if_idle()
+        except Exception:  # noqa: BLE001 - cleanup must still try to mark failed
+            logger.warning("could not roll back the failed ingest session", exc_info=True)
+        await self._mark_failed(episode_id)
+
     async def _detail(self, episode_id: UUID) -> Episode:
         episode = await self._uow.repo(EpisodeRepository).with_sources(episode_id)
         if episode is None:
@@ -746,6 +924,41 @@ def _safe_relative(value: str | Path) -> Path:
             f"media path must be relative to its root: {value!r}"
         )
     return candidate
+
+
+def _store_workspace(show_name: str, episode_title: str, episode_id: UUID) -> str:
+    """The bucket workspace for one managed episode: slug + episode UUID.
+
+    Slug-collision arbitration without a mkdir loop: the pending episode row
+    already exists before any PUT, so its UUID makes the prefix unique per
+    episode - same-slug concurrent ingests (different rows) can never
+    interleave into one prefix. Re-ingesting the same failed row reuses its
+    prefix, so its PUTs are idempotent overwrites of the same keys.
+    """
+
+    show_slug = slugify(show_name, fallback="show")
+    episode_slug = slugify(episode_title, fallback="episode")
+    return f"shows/{show_slug}/{episode_slug}-{episode_id.hex}"
+
+
+def _render_manifest_bytes(
+    bundle: Bundle,
+    stored: Sequence[_StoredSource],
+    *,
+    title: str,
+    language: str,
+) -> bytes:
+    """The ``episode.toml`` bytes for a store-mode ingest (via a temp dir)."""
+
+    with tempfile.TemporaryDirectory(prefix="dossier-manifest-") as temporary:
+        directory = Path(temporary)
+        _write_manifest(bundle, directory, stored, title=title, language=language)
+        return (directory / "episode.toml").read_bytes()
+
+
+def _write_bytes_file(path: Path, content: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
 
 
 def _write_manifest(

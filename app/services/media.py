@@ -8,9 +8,14 @@ On the object store (``storage_backend_datasets=s3``, Phase 3) the embedded
 speaker FLAC cache lives in the bucket (Phase 2): a source with a stream
 index prefers its bucket cache object - gated by its ``<file>.flac.json``
 sidecar (HEAD size must agree, mirroring the tracks service's bucket-validity
-pre-check; downloaded bytes are digest-verified on the decode paths) - and
-falls back to the master on the media-root filesystem when the cache pair is
-missing or stale. Masters themselves stay on disk until Tier 2.
+pre-check; downloaded bytes are digest-verified on the decode paths).
+
+Tier 2 (Phase 4) moves managed masters into the bucket too: a managed
+source (``root == ""``) with a bucket master streams that object - FLAC
+cache object still preferred for stream-indexed sources, the bucket master
+as the fallback, and a pre-cutover local file only when the bucket has no
+master. Reference sources keep their media-root filesystem path end to end.
+The API never materializes masters; it streams throughout.
 """
 
 from __future__ import annotations
@@ -42,6 +47,7 @@ from app.services.paths import (
     require_workspace,
     resolve_workspace_prefix,
 )
+from app.services.workcache import managed_source_key
 from app.storage import datasets_store_or_none
 from app.storage.base import ObjectStore
 
@@ -111,6 +117,13 @@ class MediaService(BaseService):
                 except InvalidOperationError:
                     pass
 
+        # Tier 2: a managed master streams from the bucket when it lives
+        # there; reference roots and pre-cutover local files keep the
+        # filesystem resolution below.
+        handle = await self._bucket_master_handle(source)
+        if handle is not None:
+            return handle
+
         try:
             path = resolve_source_path(
                 self._datasets_dir, source.root, source.path
@@ -127,6 +140,36 @@ class MediaService(BaseService):
             path=path,
             size=path.stat().st_size,
             content_type=_content_type(path.name),
+        )
+
+    async def _bucket_master_handle(self, source: Source) -> MediaHandle | None:
+        """The bucket master handle for a managed source, else None.
+
+        ``None`` (reference root, local mode, or no bucket object) leaves the
+        familiar filesystem resolution in charge - including the legacy
+        local copy of a pre-cutover managed master.
+        """
+
+        store = self._store
+        if store is None or source.root:
+            return None
+        key = managed_source_key(source.path)
+        if key is None:
+            return None
+        try:
+            head = await store.head(key)
+        except StorageNotFoundError:
+            head = None
+        if head is None:
+            return None
+        return MediaHandle(
+            source=source,
+            path=None,
+            size=head.size_bytes,
+            content_type=_content_type(source.path),
+            key=key,
+            store=store,
+            last_modified=head.last_modified,
         )
 
     async def _bucket_cache_handle(

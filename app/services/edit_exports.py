@@ -83,6 +83,7 @@ from app.models.episode import Episode
 from app.models.source import Source
 from app.repositories.edit_project import EditProjectRepository
 from app.repositories.episode import SourceRepository
+from app.repositories.resource import ResourceRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.edit_projects import EditProjectService
@@ -102,10 +103,20 @@ from app.services.paths import (
     require_workspace,
     resolve_workspace_prefix,
     scratch_workspace_path,
-    source_file,
 )
-from app.storage import datasets_store_or_none, exports_store_or_none, put_stream_file
+from app.services.workcache import (
+    pin_resources,
+    pin_sources,
+    working_set_cache,
+)
+from app.storage import (
+    datasets_store_or_none,
+    exports_store_or_none,
+    put_stream_file,
+    resources_store_or_none,
+)
 from app.storage.base import ObjectStore
+from app.storage.cache import WorkingSetCache
 
 Progress = Callable[[float, str], Awaitable[None]]
 
@@ -178,10 +189,27 @@ class _SourceRef:
     key: str
     path: str
     root: str
+    sha256: str = ""
 
     @classmethod
     def of(cls, source: Source) -> _SourceRef:
-        return cls(id=source.id, key=source.key, path=source.path, root=source.root)
+        return cls(
+            id=source.id,
+            key=source.key,
+            path=source.path,
+            root=source.root,
+            sha256=source.sha256 or "",
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _ResourceRef:
+    """The plain resource fields a revision's media pin set needs."""
+
+    id: UUID
+    storage_path: str
+    sha256: str
+    archived: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,6 +224,10 @@ class _Revision:
     # The datasets workspace prefix in object-store mode (QC stills publish
     # under it); None in local mode.
     prefix: str | None = None
+    # Phase 4 pin set: every episode source and show resource the stored
+    # revision may reference, resolved before the CLI opens it.
+    source_refs: tuple[_SourceRef, ...] = ()
+    resource_refs: tuple[_ResourceRef, ...] = ()
 
 
 class EditExportService(BaseService):
@@ -205,11 +237,14 @@ class EditExportService(BaseService):
         *,
         datasets_dir: Path | None = None,
         exports_dir: Path | None = None,
+        resources_dir: Path | None = None,
         runner: FilmCraftTaskRunner | None = None,
         ffmpeg_runner: proxy_edit.ProcessRunner | None = None,
         probe: Probe = probe_async,
         store: ObjectStore | None = None,
         exports_store: ObjectStore | None = None,
+        resources_store: ObjectStore | None = None,
+        cache: WorkingSetCache | None = None,
     ) -> None:
         super().__init__(uow)
         self._datasets_dir = Path(
@@ -217,6 +252,9 @@ class EditExportService(BaseService):
         )
         self._exports_dir = Path(
             settings.exports_dir if exports_dir is None else exports_dir
+        )
+        self._resources_dir = Path(
+            settings.resources_dir if resources_dir is None else resources_dir
         )
         self._runner = runner
         self._ffmpeg_runner = ffmpeg_runner
@@ -226,6 +264,14 @@ class EditExportService(BaseService):
         # proxies) this service publishes through. None keeps local mode.
         self._store = datasets_store_or_none(settings, injected=store)
         self._exports_store = exports_store_or_none(settings, injected=exports_store)
+        self._resources_store = resources_store_or_none(
+            settings, injected=resources_store
+        )
+        # Stored revisions embed cache paths for bucket masters/resources;
+        # render/export re-materialize that pin set before opening them.
+        self._cache = working_set_cache(
+            self._store or self._resources_store, cache
+        )
 
     # ------------------------------------------------------------------ render
 
@@ -268,6 +314,7 @@ class EditExportService(BaseService):
         log_path = (
             job_dir(stored.root, job_id) / "filmcraft.log" if job_id else None
         )
+        pinned = await self._pin_revision_media(stored)
         try:
             await anyio.to_thread.run_sync(
                 partial(_stage_project, staging, stored.content)
@@ -314,6 +361,7 @@ class EditExportService(BaseService):
             )
         finally:
             await _cleanup(staging, temporary)
+            await self._release_pins(pinned)
 
     # ------------------------------------------------------------------ export
 
@@ -351,6 +399,7 @@ class EditExportService(BaseService):
         log_path = (
             job_dir(stored.root, job_id) / "filmcraft.log" if job_id else None
         )
+        pinned = await self._pin_revision_media(stored)
         try:
             if self._exports_store is not None:
                 # Fast-fail on an existing marker, then stage on local
@@ -458,6 +507,7 @@ class EditExportService(BaseService):
             )
         finally:
             await _cleanup(staging, temporary)
+            await self._release_pins(pinned)
 
     async def _publish_export_to_store(
         self,
@@ -554,74 +604,80 @@ class EditExportService(BaseService):
     async def _one_proxy(
         self, episode_id: UUID, source: _SourceRef, root: Path, log_path: Path | None
     ) -> ProxyItem:
-        source_path = source_file(self._datasets_dir, source)
+        source_paths, pinned = await pin_sources(
+            self._store, self._cache, self._datasets_dir, [source]
+        )
+        source_path = source_paths[source.id]
         try:
-            source_probe = await self._probe(source_path)
-        except MediaError as exc:
-            raise InvalidMediaError(
-                f"the source {source.key!r} cannot be read as media"
-            ) from exc
-        target = proxy_file(root, source.id, ".mp4")
-        sidecar = proxy_file(root, source.id, ".json")
-
-        if await self._reusable(
-            episode_id, source_probe, target, sidecar, source.id
-        ):
-            return ProxyItem(source_id=source.id, reused=True)
-
-        temporary = proxy_file(root, source.id, f".tmp-{uuid4().hex}.mp4")
-        try:
-            runner = self._ffmpeg_runner or FilmCraftRunner(Path("ffmpeg"))
             try:
-                await proxy_edit.encode_proxy(
-                    runner,
-                    source=source_path,
-                    target=temporary,
-                    probe=source_probe,
-                    max_width=settings.proxy_max_width,
-                    crf=settings.proxy_crf,
-                    audio_bitrate_k=settings.proxy_audio_bitrate_k,
-                    timeout_s=settings.proxy_timeout_s,
-                    log_path=log_path,
-                )
-            except FilmCraftError as exc:
-                raise InvalidOperationError("the ffmpeg proxy run failed") from exc
-            try:
-                proxy_probe = await self._probe(temporary)
+                source_probe = await self._probe(source_path)
             except MediaError as exc:
                 raise InvalidMediaError(
-                    "the generated proxy cannot be read as media"
+                    f"the source {source.key!r} cannot be read as media"
                 ) from exc
-            proxy_edit.check_proxy(
-                source_probe, proxy_probe, max_width=settings.proxy_max_width
-            )
-            document = proxy_edit.sidecar_document(
-                source_id=source.id,
-                source=source_probe,
-                proxy=proxy_probe,
-                max_width=settings.proxy_max_width,
-                created_at=utc_now(),
-            )
-            if self._exports_store is not None:
-                await self._publish_proxy_to_store(episode_id, source.id, temporary, document)
-            else:
-                await anyio.to_thread.run_sync(
-                    partial(
-                        _publish_export,
-                        temporary,
-                        target,
-                        sidecar,
-                        proxy_edit.sidecar_bytes(document),
-                        replace=True,
+            target = proxy_file(root, source.id, ".mp4")
+            sidecar = proxy_file(root, source.id, ".json")
+
+            if await self._reusable(
+                episode_id, source_probe, target, sidecar, source.id
+            ):
+                return ProxyItem(source_id=source.id, reused=True)
+
+            temporary = proxy_file(root, source.id, f".tmp-{uuid4().hex}.mp4")
+            try:
+                runner = self._ffmpeg_runner or FilmCraftRunner(Path("ffmpeg"))
+                try:
+                    await proxy_edit.encode_proxy(
+                        runner,
+                        source=source_path,
+                        target=temporary,
+                        probe=source_probe,
+                        max_width=settings.proxy_max_width,
+                        crf=settings.proxy_crf,
+                        audio_bitrate_k=settings.proxy_audio_bitrate_k,
+                        timeout_s=settings.proxy_timeout_s,
+                        log_path=log_path,
                     )
+                except FilmCraftError as exc:
+                    raise InvalidOperationError("the ffmpeg proxy run failed") from exc
+                try:
+                    proxy_probe = await self._probe(temporary)
+                except MediaError as exc:
+                    raise InvalidMediaError(
+                        "the generated proxy cannot be read as media"
+                    ) from exc
+                proxy_edit.check_proxy(
+                    source_probe, proxy_probe, max_width=settings.proxy_max_width
                 )
-        except proxy_edit.ProxyError as exc:
-            raise InvalidOperationError(
-                f"the proxy failed its gate: {exc}"
-            ) from exc
+                document = proxy_edit.sidecar_document(
+                    source_id=source.id,
+                    source=source_probe,
+                    proxy=proxy_probe,
+                    max_width=settings.proxy_max_width,
+                    created_at=utc_now(),
+                )
+                if self._exports_store is not None:
+                    await self._publish_proxy_to_store(episode_id, source.id, temporary, document)
+                else:
+                    await anyio.to_thread.run_sync(
+                        partial(
+                            _publish_export,
+                            temporary,
+                            target,
+                            sidecar,
+                            proxy_edit.sidecar_bytes(document),
+                            replace=True,
+                        )
+                    )
+            except proxy_edit.ProxyError as exc:
+                raise InvalidOperationError(
+                    f"the proxy failed its gate: {exc}"
+                ) from exc
+            finally:
+                await _cleanup(temporary)
+            return ProxyItem(source_id=source.id, reused=False)
         finally:
-            await _cleanup(temporary)
-        return ProxyItem(source_id=source.id, reused=False)
+            await self._release_pins(pinned)
 
     # ------------------------------------------------------------------ helpers
 
@@ -630,6 +686,19 @@ class EditExportService(BaseService):
 
         episode = await self._uow.repository(Episode).require(episode_id)
         sources = await self._uow.repo(SourceRepository).list_for_episode(episode_id)
+        source_refs = tuple(_SourceRef.of(source) for source in sources)
+        resource_rows = await self._uow.repo(ResourceRepository).list_for_show(
+            episode.show_id, limit=settings.resources_max_per_show
+        )
+        resource_refs = tuple(
+            _ResourceRef(
+                id=row.id,
+                storage_path=row.storage_path,
+                sha256=row.sha256 or "",
+                archived=row.archived_at is not None,
+            )
+            for row in resource_rows
+        )
         prefix: str | None = None
         if self._store is not None:
             prefix = await resolve_workspace_prefix(self._store, episode, sources)
@@ -655,8 +724,56 @@ class EditExportService(BaseService):
                 f"the stored revision is not exportable: {exc}"
             ) from exc
         return _Revision(
-            root=root, title=title, content=content, facts=facts, sha256=sha256, prefix=prefix
+            root=root,
+            title=title,
+            content=content,
+            facts=facts,
+            sha256=sha256,
+            prefix=prefix,
+            source_refs=source_refs,
+            resource_refs=resource_refs,
         )
+
+    async def _pin_revision_media(self, stored: _Revision) -> list[Path]:
+        """Preflight + pin every media file a stored revision may open.
+
+        The pin set is the episode's sources plus the show's resources - a
+        superset of the imported set, bounded by the whole-episode cache -
+        materialized at the exact cache paths the revision embeds. Failure
+        here (over capacity, missing object) aborts before any CLI launch.
+        """
+
+        pinned: list[Path] = []
+        try:
+            if self._store is not None:
+                _paths, pins = await pin_sources(
+                    self._store,
+                    self._cache,
+                    self._datasets_dir,
+                    list(stored.source_refs),
+                )
+                pinned.extend(pins)
+            if self._resources_store is not None:
+                _paths, pins = await pin_resources(
+                    self._resources_store,
+                    self._cache,
+                    self._resources_dir,
+                    list(stored.resource_refs),
+                )
+                pinned.extend(pins)
+        except BaseException:
+            if pinned and self._cache is not None:
+                self._cache.unpin(pinned)
+            raise
+        return pinned
+
+    async def _release_pins(self, pinned: list[Path]) -> None:
+        """Unpin a revision pin set shielded, then evict (job-end sweep)."""
+
+        if pinned and self._cache is not None:
+            self._cache.unpin(pinned)
+            with anyio.CancelScope(shield=True), suppress(Exception):
+                await anyio.to_thread.run_sync(self._cache.evict)
 
     async def _publish_proxy_to_store(
         self,

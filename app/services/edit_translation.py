@@ -158,7 +158,12 @@ class EditTranslationService(BaseService):
         """Spellings of the storage roots the forward scan must never return."""
 
         roots: set[str] = set()
-        for path in (self._datasets_dir, self._resources_dir, self._exports_dir):
+        for path in (
+            self._datasets_dir,
+            self._resources_dir,
+            self._exports_dir,
+            settings.storage_cache_dir,
+        ):
             roots.add(str(path))
             roots.add(path.as_posix())
         return tuple(sorted(roots))

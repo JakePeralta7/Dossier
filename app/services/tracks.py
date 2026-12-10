@@ -93,8 +93,15 @@ from app.services.paths import (
     source_file,
     thumbnail_file,
 )
+from app.services.workcache import (
+    managed_source_key,
+    pinned_source_path,
+    pinned_source_paths,
+    working_set_cache,
+)
 from app.storage import datasets_store_or_none
 from app.storage.base import ObjectStore
+from app.storage.cache import WorkingSetCache
 
 logger = logging.getLogger("dossier.tracks")
 
@@ -282,6 +289,7 @@ class TrackService(BaseService):
         *,
         datasets_dir: Path | None = None,
         store: ObjectStore | None = None,
+        cache: WorkingSetCache | None = None,
     ) -> None:
         super().__init__(uow)
         self._datasets_dir = Path(
@@ -290,9 +298,11 @@ class TrackService(BaseService):
         # None is local mode: analysis JSON, thumbnails and the FLAC cache stay
         # on the workspace filesystem with today's semantics. An injected
         # store (or the s3 backend switch) routes them through the object
-        # store; ffmpeg decode still reads a local scratch copy (see the FLAC
-        # helpers below).
+        # store; managed masters materialize into the working-set cache for
+        # OpenCV/ffmpeg, and the FLAC decode still reads a validated local
+        # working copy (see the FLAC helpers below).
         self._store = datasets_store_or_none(settings, injected=store)
+        self._cache = working_set_cache(self._store, cache)
 
     # ------------------------------------------------------------------ pipeline
 
@@ -488,31 +498,34 @@ class TrackService(BaseService):
 
         detector = self._make_detector()
         drafts: list[_TrackDraft] = []
-        paths: dict[UUID, Path] = {}
         await report(0.05, "sampling angle frames")
-        for index, source in enumerate(target_refs):
-            path = source_file(self._datasets_dir, source)
-            paths[source.id] = path
-            frames = await sample_frames_async(
-                path,
-                sample_every_s=every_s,
-                max_frames=max_frames,
-                source_id=source.id,
-            )
-            if not frames:
-                logger.warning("no frames sampled from %s", source.path)
-                continue
-            detections = await detector.detect(frames)
-            drafts.extend(
-                self._cluster_source(source, frames, detections, every_s=every_s)
-            )
-            await report(
-                0.05 + 0.7 * (index + 1) / len(target_refs),
-                f"detected {source.key}",
-            )
+        # OpenCV sampling and thumbnail ffmpeg hold the angles pinned in the
+        # working-set cache (bucket masters) for the whole detection phase.
+        async with pinned_source_paths(
+            self._store, self._cache, self._datasets_dir, target_refs
+        ) as paths:
+            for index, source in enumerate(target_refs):
+                path = paths[source.id]
+                frames = await sample_frames_async(
+                    path,
+                    sample_every_s=every_s,
+                    max_frames=max_frames,
+                    source_id=source.id,
+                )
+                if not frames:
+                    logger.warning("no frames sampled from %s", source.path)
+                    continue
+                detections = await detector.detect(frames)
+                drafts.extend(
+                    self._cluster_source(source, frames, detections, every_s=every_s)
+                )
+                await report(
+                    0.05 + 0.7 * (index + 1) / len(target_refs),
+                    f"detected {source.key}",
+                )
 
-        await report(0.8, "writing thumbnails")
-        await self._write_thumbnails(root, drafts, paths, workspace_prefix=prefix)
+            await report(0.8, "writing thumbnails")
+            await self._write_thumbnails(root, drafts, paths, workspace_prefix=prefix)
         await report(0.95, "storing tracks")
 
         rows: list[FaceTrack] = []
@@ -713,15 +726,18 @@ class TrackService(BaseService):
             await self._uow.end_read_transaction()
             await self._ensure_audio_caches(root, mics, workspace_prefix=prefix)
             for index, source in enumerate(mics):
-                path, stream_index = await self._audio_input(
-                    root, source, workspace_prefix=prefix
-                )
-                try:
-                    samples = await anyio.to_thread.run_sync(
-                        partial(decode_audio, stream_index=stream_index), path
+                async with pinned_source_path(
+                    self._store, self._cache, self._datasets_dir, [source], source.id
+                ) as master:
+                    path, stream_index = await self._audio_input(
+                        root, source, workspace_prefix=prefix, master_path=master
                     )
-                except (OSError, ValueError) as exc:
-                    raise InvalidMediaError(str(exc)) from exc
+                    try:
+                        samples = await anyio.to_thread.run_sync(
+                            partial(decode_audio, stream_index=stream_index), path
+                        )
+                    except (OSError, ValueError) as exc:
+                        raise InvalidMediaError(str(exc)) from exc
                 for start_s, end_s in speech_intervals(samples):
                     turns.append(
                         SpeakerTurnData(
@@ -739,14 +755,16 @@ class TrackService(BaseService):
         else:
             source = self._diarization_source(source_refs)
             await self._uow.end_read_transaction()
-            path = source_file(self._datasets_dir, source)
             diarizer = self._make_diarizer()
             await report(0.2, f"diarizing {source.key}")
             # The mic count is the known speaker count for a shared mix; with
             # no mics the diarizer clusters on its own.
-            turns = list(
-                await diarizer.turns(path, speakers=len(mics) if mics else None)
-            )
+            async with pinned_source_path(
+                self._store, self._cache, self._datasets_dir, [source], source.id
+            ) as path:
+                turns = list(
+                    await diarizer.turns(path, speakers=len(mics) if mics else None)
+                )
             await report(0.9, "diarization finished")
 
         rows: list[SpeakerTurn] = []
@@ -823,12 +841,19 @@ class TrackService(BaseService):
             try:
                 samples = decoded.get(source.id)
                 if samples is None:
-                    path, stream_index = await self._audio_input(
-                        root, source, workspace_prefix=prefix
-                    )
-                    loaded = await anyio.to_thread.run_sync(
-                        partial(decode_audio, stream_index=stream_index), path
-                    )
+                    async with pinned_source_path(
+                        self._store,
+                        self._cache,
+                        self._datasets_dir,
+                        [source],
+                        source.id,
+                    ) as master:
+                        path, stream_index = await self._audio_input(
+                            root, source, workspace_prefix=prefix, master_path=master
+                        )
+                        loaded = await anyio.to_thread.run_sync(
+                            partial(decode_audio, stream_index=stream_index), path
+                        )
                     samples = np.asarray(loaded, dtype=np.float32)
                     decoded[source.id] = samples
             except (OSError, ValueError) as exc:
@@ -922,76 +947,77 @@ class TrackService(BaseService):
 
         # One crop provider per angle: the source frame rate is probed once and
         # reused for every track of that angle. All providers feed the single
-        # scorer this call builds.
-        paths: dict[UUID, Path] = {}
-        providers: dict[UUID, Callable[[FaceTrackData], Sequence[np.ndarray]]] = {}
-        for source in angles:
-            if not by_source.get(source.id):
-                continue
-            path = source_file(self._datasets_dir, source)
-            paths[source.id] = path
-            info = await probe_async(path)
-            source_fps = info.video.fps if info.video is not None else 0.0
-            providers[source.id] = make_track_crop_provider(
-                path, fps=ASD_FPS, source_fps=source_fps
-            )
-        scorer = self._make_asd_scorer(providers) if providers else None
-
+        # scorer this call builds. The scored angles stay pinned in the
+        # working-set cache while ffprobe/crops/decode read them.
+        scored_angles = [source for source in angles if by_source.get(source.id)]
         entries: list[dict[str, Any]] = []
         frame_entries: list[dict[str, Any]] = []
         frames_by_track: dict[UUID, list[float]] = {}
-        for index, source in enumerate(angles):
-            source_tracks = by_source.get(source.id, [])
-            if not source_tracks or scorer is None:
-                continue
-            path = paths[source.id]
-            # Decode the angle's audio once; every track of the angle slices it.
-            samples = await decode_audio_async(
-                path, sample_rate=DEFAULT_SAMPLE_RATE
-            )
-            for track in source_tracks:
-                data = FaceTrackData(
-                    source_id=track.source_id,
-                    start_s=track.start_s,
-                    end_s=track.end_s,
-                    cx=track.cx,
-                    cy=track.cy,
-                    w=track.w,
-                    h=track.h,
-                    quality=track.quality,
+        async with pinned_source_paths(
+            self._store, self._cache, self._datasets_dir, scored_angles
+        ) as paths:
+            providers: dict[UUID, Callable[[FaceTrackData], Sequence[np.ndarray]]] = {}
+            for source in scored_angles:
+                path = paths[source.id]
+                info = await probe_async(path)
+                source_fps = info.video.fps if info.video is not None else 0.0
+                providers[source.id] = make_track_crop_provider(
+                    path, fps=ASD_FPS, source_fps=source_fps
                 )
-                frame_scores = [
-                    float(score)
-                    for score in await scorer.frame_scores(
-                        data, path, samples=samples
+            scorer = self._make_asd_scorer(providers) if providers else None
+
+            for index, source in enumerate(angles):
+                source_tracks = by_source.get(source.id, [])
+                if not source_tracks or scorer is None:
+                    continue
+                path = paths[source.id]
+                # Decode the angle's audio once; every track slices it.
+                samples = await decode_audio_async(
+                    path, sample_rate=DEFAULT_SAMPLE_RATE
+                )
+                for track in source_tracks:
+                    data = FaceTrackData(
+                        source_id=track.source_id,
+                        start_s=track.start_s,
+                        end_s=track.end_s,
+                        cx=track.cx,
+                        cy=track.cy,
+                        w=track.w,
+                        h=track.h,
+                        quality=track.quality,
                     )
-                ]
-                frames_by_track[track.id] = frame_scores
-                frame_entries.append(
-                    {
-                        "source_id": str(track.source_id),
-                        "track_id": str(track.id),
-                        "frame_scores": frame_scores,
-                    }
-                )
-                if frame_scores:
-                    entries.append(
+                    frame_scores = [
+                        float(score)
+                        for score in await scorer.frame_scores(
+                            data, path, samples=samples
+                        )
+                    ]
+                    frames_by_track[track.id] = frame_scores
+                    frame_entries.append(
                         {
+                            "source_id": str(track.source_id),
                             "track_id": str(track.id),
-                            "score": float(np.mean(frame_scores)),
+                            "frame_scores": frame_scores,
                         }
                     )
-                else:
-                    logger.warning(
-                        "active speaker backend returned no frame scores for "
-                        "track %s",
-                        track.id,
-                    )
-                    entries.append({"track_id": str(track.id), "score": 0.0})
-            await report(
-                0.1 + 0.8 * (index + 1) / len(angles),
-                f"scored {source.key}",
-            )
+                    if frame_scores:
+                        entries.append(
+                            {
+                                "track_id": str(track.id),
+                                "score": float(np.mean(frame_scores)),
+                            }
+                        )
+                    else:
+                        logger.warning(
+                            "active speaker backend returned no frame scores for "
+                            "track %s",
+                            track.id,
+                        )
+                        entries.append({"track_id": str(track.id), "score": 0.0})
+                await report(
+                    0.1 + 0.8 * (index + 1) / len(angles),
+                    f"scored {source.key}",
+                )
 
         payload: dict[str, Any]
         if frame_entries:
@@ -1138,9 +1164,7 @@ class TrackService(BaseService):
         episode = await self._episode(episode_id)
         sources = await self._sources(episode.id)
         tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(episode.id)
-        source_paths = {
-            source.id: source_file(self._datasets_dir, source) for source in sources
-        }
+        source_refs = [_SourceRef.of(source) for source in sources]
         track_refs = [_TrackRef.of(track) for track in tracks]
         await self._uow.end_read_transaction()
         embedder = self._make_face_embedder()
@@ -1154,69 +1178,72 @@ class TrackService(BaseService):
         total = max(1, len(track_refs))
 
         updates: list[tuple[UUID, list[float]]] = []
-        for index, track in enumerate(track_refs):
-            path = source_paths.get(track.source_id)
-            if path is None:
-                logger.warning("no source media for face track %s", track.id)
-                continue
-            timestamps = _sample_timestamps(track.start_s, track.end_s)
-            crops: list[np.ndarray] = []
-            detected = 0
-            for timestamp_s in timestamps:
-                image = await anyio.to_thread.run_sync(
-                    partial(_read_frame, path, timestamp_s)
-                )
-                if image is None:
+        async with pinned_source_paths(
+            self._store, self._cache, self._datasets_dir, source_refs
+        ) as source_paths:
+            for index, track in enumerate(track_refs):
+                path = source_paths.get(track.source_id)
+                if path is None:
+                    logger.warning("no source media for face track %s", track.id)
                     continue
-                frame = Frame(
-                    image=image,
-                    timestamp_s=timestamp_s,
-                    source_id=track.source_id,
-                )
-                detections = await detector.detect([frame])
-                if not detections:
-                    continue
-                detected += 1
-                best = _best_detection(detections, track, image)
-                if best is None or best.score < settings.face_score_floor:
-                    continue
-                crop = await anyio.to_thread.run_sync(
-                    partial(_face_crop, image, best)
-                )
-                variance = await anyio.to_thread.run_sync(
-                    partial(laplacian_variance, crop)
-                )
-                if variance < settings.face_blur_min_variance:
-                    continue
-                crops.append(crop)
-
-            if not crops:
-                # Counts only: never log vectors or other biometric values.
-                logger.info(
-                    "skipping face track %s: sampled=%d detected=%d accepted=0",
-                    track.id,
-                    len(timestamps),
-                    detected,
-                )
-            else:
-                vectors = [
-                    np.asarray(vector, dtype=np.float32)
-                    for vector in await embedder.embed(crops)
-                ]
-                if any(vector.size != dimension for vector in vectors):
-                    raise InvalidOperationError(
-                        "the face embedder returned vectors that do not match "
-                        f"dimension {dimension}"
+                timestamps = _sample_timestamps(track.start_s, track.end_s)
+                crops: list[np.ndarray] = []
+                detected = 0
+                for timestamp_s in timestamps:
+                    image = await anyio.to_thread.run_sync(
+                        partial(_read_frame, path, timestamp_s)
                     )
-                mean = np.mean(
-                    [vector / _norm(vector) for vector in vectors], axis=0
-                ).astype(np.float32)
-                mean /= _norm(mean)
-                updates.append((track.id, mean.tolist()))
-            await report(
-                0.05 + 0.9 * (index + 1) / total,
-                f"embedded {track.id}" if crops else f"skipped {track.id}",
-            )
+                    if image is None:
+                        continue
+                    frame = Frame(
+                        image=image,
+                        timestamp_s=timestamp_s,
+                        source_id=track.source_id,
+                    )
+                    detections = await detector.detect([frame])
+                    if not detections:
+                        continue
+                    detected += 1
+                    best = _best_detection(detections, track, image)
+                    if best is None or best.score < settings.face_score_floor:
+                        continue
+                    crop = await anyio.to_thread.run_sync(
+                        partial(_face_crop, image, best)
+                    )
+                    variance = await anyio.to_thread.run_sync(
+                        partial(laplacian_variance, crop)
+                    )
+                    if variance < settings.face_blur_min_variance:
+                        continue
+                    crops.append(crop)
+
+                if not crops:
+                    # Counts only: never log vectors or other biometric values.
+                    logger.info(
+                        "skipping face track %s: sampled=%d detected=%d accepted=0",
+                        track.id,
+                        len(timestamps),
+                        detected,
+                    )
+                else:
+                    vectors = [
+                        np.asarray(vector, dtype=np.float32)
+                        for vector in await embedder.embed(crops)
+                    ]
+                    if any(vector.size != dimension for vector in vectors):
+                        raise InvalidOperationError(
+                            "the face embedder returned vectors that do not match "
+                            f"dimension {dimension}"
+                        )
+                    mean = np.mean(
+                        [vector / _norm(vector) for vector in vectors], axis=0
+                    ).astype(np.float32)
+                    mean /= _norm(mean)
+                    updates.append((track.id, mean.tolist()))
+                await report(
+                    0.05 + 0.9 * (index + 1) / total,
+                    f"embedded {track.id}" if crops else f"skipped {track.id}",
+                )
 
         # A track with no accepted sample is skipped, leaving its stored value
         # untouched. Embeddings are only applied in the write phase.
@@ -1386,8 +1413,7 @@ class TrackService(BaseService):
         """
 
         downloads: list[tuple[_SourceRef, str]] = []
-        pending: dict[Path, dict[int, Path]] = defaultdict(dict)
-        pending_source: dict[Path, UUID] = {}
+        extract_refs: list[tuple[_SourceRef, Path]] = []
         for source in sources:
             if source.stream_index is None:
                 continue
@@ -1400,28 +1426,47 @@ class TrackService(BaseService):
                     continue
                 downloads.append((source, sidecar["sha256"]))
                 continue
-            path = source_file(self._datasets_dir, source)
-            pending[path][source.stream_index] = local
-            pending_source[local] = source.id
+            extract_refs.append((source, local))
         for source_ref, expected_sha256 in downloads:
             local = audio_cache_file(root, source_ref.id)
             if await self._download_flac(
                 workspace_prefix, source_ref.id, local, expected_sha256
             ):
                 continue
-            stream_index = source_ref.stream_index
-            assert stream_index is not None  # narrowed in the classification loop
-            pending[source_file(self._datasets_dir, source_ref)][stream_index] = local
-            pending_source[local] = source_ref.id
-        for path, destinations in pending.items():
-            await anyio.to_thread.run_sync(
-                partial(extract_audio_streams, path, destinations)
-            )
-            for local in destinations.values():
-                await self._put_flac(workspace_prefix, pending_source[local], local)
+            extract_refs.append((source_ref, local))
+        if not extract_refs:
+            return
+        # Masters materialize pinned (bucket) or resolve locally (reference /
+        # pre-cutover) for the extraction passes, grouped per container.
+        async with pinned_source_paths(
+            self._store,
+            self._cache,
+            self._datasets_dir,
+            [source for source, _local in extract_refs],
+        ) as resolved:
+            pending: dict[Path, dict[int, Path]] = defaultdict(dict)
+            pending_source: dict[Path, UUID] = {}
+            for source, local in extract_refs:
+                stream_index = source.stream_index
+                assert stream_index is not None  # narrowed above
+                pending[resolved[source.id]][stream_index] = local
+                pending_source[local] = source.id
+            for path, destinations in pending.items():
+                await anyio.to_thread.run_sync(
+                    partial(extract_audio_streams, path, destinations)
+                )
+                for local in destinations.values():
+                    await self._put_flac(
+                        workspace_prefix, pending_source[local], local
+                    )
 
     async def _audio_input(
-        self, root: Path, source: _SourceRef, *, workspace_prefix: str | None = None
+        self,
+        root: Path,
+        source: _SourceRef,
+        *,
+        workspace_prefix: str | None = None,
+        master_path: Path | None = None,
     ) -> tuple[Path, int | None]:
         """Return the file and stream to decode for one source.
 
@@ -1429,16 +1474,25 @@ class TrackService(BaseService):
         subsequent VAD and embedding runs read the small local FLAC instead of
         reopening an 11 GB network file for every speaker. In s3 mode the cache
         object lives in the bucket once (see :meth:`_materialize_flac`); the
-        returned path is its validated local working copy.
+        returned path is its validated local working copy. ``master_path`` is
+        the caller's pinned working-set resolution of the master (the pin
+        must cover the decode); without it the master is resolved here for
+        extraction only, and the returned FLAC scratch copy stays valid.
         """
 
-        path = source_file(self._datasets_dir, source)
+        path = (
+            master_path
+            if master_path is not None
+            else await self._master_for_extraction(source)
+        )
         if source.stream_index is None:
             return path, None
         if not settings.audio_cache:
             return path, source.stream_index
         if self._store is not None and workspace_prefix is not None:
-            local = await self._materialize_flac(workspace_prefix, source, root)
+            local = await self._materialize_flac(
+                workspace_prefix, source, root, master_path=path
+            )
             return local, None
         cache = audio_cache_file(root, source.id)
         exists = await anyio.to_thread.run_sync(cache.is_file)
@@ -1453,8 +1507,34 @@ class TrackService(BaseService):
             )
         return cache, None
 
+    async def _master_for_extraction(self, source: _SourceRef) -> Path:
+        """The master's local file for a one-shot extraction (unpinned).
+
+        Bucket-backed managed masters materialize into the working-set cache
+        (HEAD + row-digest validated); reference and pre-cutover masters
+        resolve on the filesystem. Decode callers pass their own pinned
+        ``master_path`` instead - this is only the extraction fallback.
+        """
+
+        store = self._store
+        cache = self._cache
+        if store is not None and cache is not None and not source.root:
+            key = managed_source_key(source.path)
+            if key is not None and await store.head(key) is not None:
+                return await cache.materialize(
+                    store,
+                    key,
+                    expect_sha256=str(getattr(source, "sha256", "") or "") or None,
+                )
+        return source_file(self._datasets_dir, source)
+
     async def _materialize_flac(
-        self, workspace_prefix: str, source: _SourceRef, root: Path
+        self,
+        workspace_prefix: str,
+        source: _SourceRef,
+        root: Path,
+        *,
+        master_path: Path | None = None,
     ) -> Path:
         """Validate (or create) one speaker FLAC and return its local copy.
 
@@ -1481,7 +1561,11 @@ class TrackService(BaseService):
             ):
                 return local
             # Same-size corrupt bucket object: fall through to re-extract.
-        media_path = source_file(self._datasets_dir, source)
+        media_path = (
+            master_path
+            if master_path is not None
+            else await self._master_for_extraction(source)
+        )
         await anyio.to_thread.run_sync(
             partial(
                 extract_audio_stream,

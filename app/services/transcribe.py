@@ -75,12 +75,13 @@ from app.services.paths import (
     require_workspace,
     resolve_workspace_prefix,
     scratch_workspace_path,
-    source_file,
     transcript_key,
 )
 from app.services.selection import select_audio_source, select_microphones, select_program
+from app.services.workcache import pinned_source_path, working_set_cache
 from app.storage import datasets_store_or_none
 from app.storage.base import ObjectStore
+from app.storage.cache import WorkingSetCache
 
 Progress = Callable[[float, str], Awaitable[None]]
 
@@ -114,6 +115,7 @@ class _SourceRef:
     root: str
     role: str
     stream_index: int | None
+    sha256: str = ""
 
     @classmethod
     def of(cls, source: Any) -> _SourceRef:
@@ -125,6 +127,7 @@ class _SourceRef:
             root=source.root,
             role=source.role,
             stream_index=source.stream_index,
+            sha256=str(getattr(source, "sha256", "") or ""),
         )
 
 
@@ -222,11 +225,13 @@ class TranscribeService(BaseService):
         datasets_dir: Path | None = None,
         transcriber_factory: TranscriberFactory | None = None,
         store: ObjectStore | None = None,
+        cache: WorkingSetCache | None = None,
     ) -> None:
         super().__init__(uow)
         self._datasets_dir = Path(settings.datasets_dir if datasets_dir is None else datasets_dir)
         self._factory = transcriber_factory or _default_factory
         self._store = datasets_store_or_none(settings, injected=store)
+        self._cache = working_set_cache(self._store, cache)
 
     async def transcribe(
         self,
@@ -251,13 +256,17 @@ class TranscribeService(BaseService):
         microphones = select_microphones(source_refs)
 
         await _report(progress, 0.15, "probing the program source")
-        program_file = source_file(self._datasets_dir, program)
-        try:
-            probe = await probe_async(program_file)
-        except MediaError:
-            raise InvalidMediaError(
-                f"cannot read the program source {program.path} as media"
-            ) from None
+        # ffprobe reads the pinned cache copy (bucket master) or the local
+        # file (reference/pre-cutover) - never a streamed bucket object.
+        async with pinned_source_path(
+            self._store, self._cache, self._datasets_dir, [program], program.id
+        ) as program_file:
+            try:
+                probe = await probe_async(program_file)
+            except MediaError:
+                raise InvalidMediaError(
+                    f"cannot read the program source {program.path} as media"
+                ) from None
         audio = select_audio_source(
             program=program,
             microphones=microphones,
@@ -271,7 +280,6 @@ class TranscribeService(BaseService):
         # The probe described the program file; a microphone's own length comes
         # from the backend's transcript instead.
         duration_hint = probe.duration_s if audio.id == program.id else 0.0
-        source_path = source_file(self._datasets_dir, audio)
 
         language = resolve_language(show_language, settings.asr_language)
         artifacts = AsrArtifacts(
@@ -301,21 +309,24 @@ class TranscribeService(BaseService):
                 )
 
             await _report(progress, 0.30, "extracting the program audio")
-            try:
-                await anyio.to_thread.run_sync(
-                    partial(
-                        extract_wav,
-                        source_path,
-                        temp_audio,
-                        stream_index=stream_index,
-                        sample_rate=DEFAULT_SAMPLE_RATE,
+            async with pinned_source_path(
+                self._store, self._cache, self._datasets_dir, [audio], audio.id
+            ) as source_path:
+                try:
+                    await anyio.to_thread.run_sync(
+                        partial(
+                            extract_wav,
+                            source_path,
+                            temp_audio,
+                            stream_index=stream_index,
+                            sample_rate=DEFAULT_SAMPLE_RATE,
+                        )
                     )
-                )
-            except MediaError as exc:
-                raise InvalidMediaError(
-                    f"cannot extract audio from {audio.path}: "
-                    f"{redact_paths(str(exc), source_path)}"
-                ) from None
+                except MediaError as exc:
+                    raise InvalidMediaError(
+                        f"cannot extract audio from {audio.path}: "
+                        f"{redact_paths(str(exc), source_path)}"
+                    ) from None
 
             await _report(progress, 0.50, "transcribing the audio")
             transcriber = await anyio.to_thread.run_sync(

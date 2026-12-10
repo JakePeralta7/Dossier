@@ -61,6 +61,7 @@ from app.edit.errors import FilmCraftError
 from app.edit.plan import RoughCutPlan, TurnSpan, build_plan, cut_framing
 from app.edit.qc import QC_TIMEOUT_S, QcError, QcResult, qc_times, render_stills
 from app.edit.resources import (
+    RESOURCE_KINDS,
     ResourceRecord,
     ResourceSelection,
     SelectedResource,
@@ -97,8 +98,15 @@ from app.services.selection import (
     select_microphones,
     select_program,
 )
-from app.storage import datasets_store_or_none
+from app.services.workcache import (
+    pin_resources,
+    pin_sources,
+    pinned_source_path,
+    working_set_cache,
+)
+from app.storage import datasets_store_or_none, resources_store_or_none
 from app.storage.base import ObjectStore
+from app.storage.cache import WorkingSetCache
 
 Progress = Callable[[float, str], Awaitable[None]]
 
@@ -171,6 +179,8 @@ class EditBuildService(BaseService):
         runner: ScriptRunner | None = None,
         timeout_s: float = DEFAULT_TIMEOUT_S,
         store: ObjectStore | None = None,
+        resources_store: ObjectStore | None = None,
+        cache: WorkingSetCache | None = None,
     ) -> None:
         super().__init__(uow)
         self._datasets_dir = Path(settings.datasets_dir if datasets_dir is None else datasets_dir)
@@ -180,6 +190,12 @@ class EditBuildService(BaseService):
         self._runner = runner
         self._timeout_s = timeout_s
         self._store = datasets_store_or_none(settings, injected=store)
+        self._resources_store = resources_store_or_none(
+            settings, injected=resources_store
+        )
+        # Masters and finish resources materialize pinned in the cache for
+        # the CLI passes; present when either root is bucket-backed.
+        self._cache = working_set_cache(self._store or self._resources_store, cache)
 
     async def build(
         self,
@@ -255,187 +271,228 @@ class EditBuildService(BaseService):
         await self._uow.end_read_transaction()
 
         await _report(progress, 0.10, "selecting show resources")
-        selection = await anyio.to_thread.run_sync(
-            partial(
-                select_resources,
-                resource_records,
-                resources_dir=self._resources_dir,
-            )
-        )
-        if selection.missing_end_card:
-            raise InvalidOperationError(
-                "the active end card resource has no readable file"
-            )
-        warnings = list(selection.warnings)
-
-        program = select_program(source_refs)
-        angles = select_angles(source_refs)
-        microphones = select_microphones(source_refs)
-
-        await _report(progress, 0.15, "probing the program source")
-        program_file = source_file(self._datasets_dir, program)
+        # Phase 4: bucket-backed finish resources materialize pinned before
+        # selection (selection then reads cache paths); the pins are held
+        # until the CLI passes and QC are done, then released shielded.
+        pinned: list[Path] = []
         try:
-            probe = await probe_async(program_file)
-        except MediaError as exc:
-            raise InvalidMediaError(
-                f"cannot read the program source {program.path} as media"
-            ) from exc
-        video = probe.video
-        if video is None or video.width <= 0 or video.height <= 0:
-            raise InvalidMediaError(f"the program source {program.path} has no readable video")
-        fps = video.fps if video.fps > 0 else _FALLBACK_FPS
-        sample_rate = (
-            probe.audio.sample_rate
-            if probe.audio is not None and probe.audio.sample_rate > 0
-            else _FALLBACK_SAMPLE_RATE
-        )
-        duration = probe.duration_s if probe.duration_s > 0 else (duration_hint or 0.0)
-        if duration <= 0:
-            raise InvalidMediaError(f"the program source {program.path} has no readable duration")
-
-        await _report(progress, 0.25, "planning the rough cut")
-        try:
-            plan = build_plan(
-                turns=spans,
-                matches=confirmed,
-                seats=seat_map,
-                angles=[source.key for source in angles],
-                program=program.key,
-                duration_s=duration,
-                fps=fps,
+            resource_paths: dict[UUID, Path] | None = None
+            if self._resources_store is not None:
+                candidates = [
+                    record
+                    for record in resource_records
+                    if record.kind in RESOURCE_KINDS and not record.archived
+                ]
+                resource_paths, pinned_resources = await pin_resources(
+                    self._resources_store,
+                    self._cache,
+                    self._resources_dir,
+                    candidates,
+                )
+                pinned.extend(pinned_resources)
+            selection = await anyio.to_thread.run_sync(
+                partial(
+                    select_resources,
+                    resource_records,
+                    resources_dir=self._resources_dir,
+                    resolved_paths=resource_paths,
+                )
             )
-        except FrameRateError as exc:
-            raise InvalidOperationError(f"cannot plan the rough cut at {fps} fps: {exc}") from exc
-        if not plan.cuts:
-            raise InvalidOperationError("no speaker turn produced a usable rough-cut clip")
+            if selection.missing_end_card:
+                raise InvalidOperationError(
+                    "the active end card resource has no readable file"
+                )
+            warnings = list(selection.warnings)
 
-        imports, audio_key = self._imports(
-            plan,
-            angles=angles,
-            program=program,
-            microphones=microphones,
-            probe_audio=probe.audio is not None,
-        )
-        program_duration = ticks_to_seconds(plan.duration)
+            program = select_program(source_refs)
+            angles = select_angles(source_refs)
+            microphones = select_microphones(source_refs)
 
-        await _report(progress, 0.30, "finishing the rough cut")
-        finish, extra_imports, caption_manifest = await self._finish(
-            plan,
-            selection,
-            root=root,
-            seat_centers=seat_centers,
-            program_duration=program_duration,
-            warnings=warnings,
-            workspace_prefix=prefix,
-            transcript_generation=transcript_generation,
-            captions_sha256=captions_sha256,
-        )
-        imports = (*imports, *extra_imports)
+            await _report(progress, 0.15, "probing the program source")
+            async with pinned_source_path(
+                self._store, self._cache, self._datasets_dir, [program], program.id
+            ) as program_file:
+                try:
+                    probe = await probe_async(program_file)
+                except MediaError as exc:
+                    raise InvalidMediaError(
+                        f"cannot read the program source {program.path} as media"
+                    ) from exc
+            video = probe.video
+            if video is None or video.width <= 0 or video.height <= 0:
+                raise InvalidMediaError(f"the program source {program.path} has no readable video")
+            fps = video.fps if video.fps > 0 else _FALLBACK_FPS
+            sample_rate = (
+                probe.audio.sample_rate
+                if probe.audio is not None and probe.audio.sample_rate > 0
+                else _FALLBACK_SAMPLE_RATE
+            )
+            duration = probe.duration_s if probe.duration_s > 0 else (duration_hint or 0.0)
+            if duration <= 0:
+                raise InvalidMediaError(f"the program source {program.path} has no readable duration")
 
-        runner = self._runner or FilmCraftRunner(settings.filmcraft_cli_path)
-        staging = edit_dir(root) / ".staging" / f"{uuid4().hex}.fcproj"
-        log_path = job_dir(root, job_id) / "filmcraft.log" if job_id is not None else None
-        builder = RoughCutBuilder(
-            runner,
-            staging=staging,
-            timeout_s=self._timeout_s,
-            log_path=log_path,
-        )
-        sequence = SequenceSettings(
-            name=_sequence_name(title),
-            width=video.width,
-            height=video.height,
-            fps=fps,
-            sample_rate=sample_rate,
-        )
-        project_name = title.strip() or "Rough cut"
+            await _report(progress, 0.25, "planning the rough cut")
+            try:
+                plan = build_plan(
+                    turns=spans,
+                    matches=confirmed,
+                    seats=seat_map,
+                    angles=[source.key for source in angles],
+                    program=program.key,
+                    duration_s=duration,
+                    fps=fps,
+                )
+            except FrameRateError as exc:
+                raise InvalidOperationError(f"cannot plan the rough cut at {fps} fps: {exc}") from exc
+            if not plan.cuts:
+                raise InvalidOperationError("no speaker turn produced a usable rough-cut clip")
 
-        await anyio.to_thread.run_sync(partial(staging.parent.mkdir, parents=True, exist_ok=True))
-        projects = EditProjectService(
-            self._uow, datasets_dir=self._datasets_dir, store=self._store
-        )
-        qc_tmp = edit_dir(root) / "qc" / f".tmp-{uuid4().hex}"
-        published: EditProjectRevision | None = None
-        try:
-            await _report(progress, 0.35, "running the FilmCraft build passes")
-            built = await builder.build(
+            # Preflight + pin the exact import set at cache paths before any
+            # CLI launch; unpinned shielded in the finally below.
+            import_refs, audio_key = self._import_refs(
                 plan,
-                imports=imports,
-                audio_key=audio_key,
-                sequence=sequence,
-                project_name=project_name,
-                finish=finish,
+                angles=angles,
+                program=program,
+                microphones=microphones,
+                probe_audio=probe.audio is not None,
             )
-            await _report(progress, 0.80, "rendering QC stills")
-            times = qc_times(
-                program_duration_s=program_duration,
-                last_cut_start_s=plan.cuts[-1].start_seconds,
-                end_card_start_s=(
-                    program_duration if selection.end_card is not None else None
-                ),
+            import_paths, pinned_imports = await pin_sources(
+                self._store,
+                self._cache,
+                self._datasets_dir,
+                [entry for _key, entry in import_refs],
             )
-            qc_result = await render_stills(
+            pinned.extend(pinned_imports)
+            imports = tuple(
+                MediaImport(key=key, path=entry.path, media_path=import_paths[entry.id])
+                for key, entry in import_refs
+            )
+            program_duration = ticks_to_seconds(plan.duration)
+
+            await _report(progress, 0.30, "finishing the rough cut")
+            finish, extra_imports, caption_manifest = await self._finish(
+                plan,
+                selection,
+                root=root,
+                seat_centers=seat_centers,
+                program_duration=program_duration,
+                warnings=warnings,
+                workspace_prefix=prefix,
+                transcript_generation=transcript_generation,
+                captions_sha256=captions_sha256,
+            )
+            imports = (*imports, *extra_imports)
+
+            runner = self._runner or FilmCraftRunner(settings.filmcraft_cli_path)
+            staging = edit_dir(root) / ".staging" / f"{uuid4().hex}.fcproj"
+            log_path = job_dir(root, job_id) / "filmcraft.log" if job_id is not None else None
+            builder = RoughCutBuilder(
                 runner,
-                project=staging,
-                times=times,
-                directory=qc_tmp,
-                timeout_s=QC_TIMEOUT_S,
+                staging=staging,
+                timeout_s=self._timeout_s,
                 log_path=log_path,
             )
-            await _report(progress, 0.90, "storing the rough-cut revision")
-            head = await projects.head(episode_id)
-            published = await projects.store(
-                episode_id,
-                content=built.content,
-                source="worker",
-                base_revision=None,
-                schema_version=PROJECT_SCHEMA_VERSION,
-                expected_head=None if head is None else head.head_revision,
-                manifest=inputs.build_manifest(
-                    episode_id=str(episode_id),
-                    sources=[source.manifest_record() for source in source_refs],
-                    resources=selection.manifest_records(),
-                    captions=caption_manifest,
-                    qc=_qc_record(qc_result),
-                    warnings=warnings,
-                    turns_hash=plan.turns_hash,
-                    plan_hash=plan.digest(),
-                    command_hash=built.command_hash,
-                    filmcraft_version=built.filmcraft_version,
-                    program_angle=program.key,
-                    audio_angle=audio_key,
-                    cut_count=plan.cut_count,
-                    skipped_count=plan.skipped,
-                ),
+            sequence = SequenceSettings(
+                name=_sequence_name(title),
+                width=video.width,
+                height=video.height,
+                fps=fps,
+                sample_rate=sample_rate,
             )
-        except QcError as exc:
-            raise InvalidOperationError(f"the QC still gate failed: {exc}") from exc
-        except FilmCraftError as exc:
-            raise InvalidOperationError(
-                f"the FilmCraft build failed: {redact_paths(str(exc), staging)}"
-            ) from exc
-        finally:
-            await anyio.to_thread.run_sync(partial(staging.unlink, missing_ok=True))
-            if published is None:
-                await anyio.to_thread.run_sync(
-                    partial(shutil.rmtree, qc_tmp, ignore_errors=True)
-                )
-        if published is None:  # pragma: no cover - the store above raises instead
-            raise InvalidOperationError("the revision was not stored")
-        if self._store is not None and prefix is not None:
-            await self._publish_qc_to_store(qc_tmp, prefix, published.revision)
-        else:
-            await anyio.to_thread.run_sync(
-                partial(_publish_qc, qc_tmp, qc_dir(root, published.revision))
-            )
+            project_name = title.strip() or "Rough cut"
 
-        await _report(progress, 1.0, "rough cut stored")
-        return BuildOutcome(
-            revision=published.revision,
-            sha256=published.sha256,
-            cut_count=plan.cut_count,
-            skipped_count=plan.skipped,
-        )
+            await anyio.to_thread.run_sync(partial(staging.parent.mkdir, parents=True, exist_ok=True))
+            projects = EditProjectService(
+                self._uow, datasets_dir=self._datasets_dir, store=self._store
+            )
+            qc_tmp = edit_dir(root) / "qc" / f".tmp-{uuid4().hex}"
+            published: EditProjectRevision | None = None
+            try:
+                await _report(progress, 0.35, "running the FilmCraft build passes")
+                built = await builder.build(
+                    plan,
+                    imports=imports,
+                    audio_key=audio_key,
+                    sequence=sequence,
+                    project_name=project_name,
+                    finish=finish,
+                )
+                await _report(progress, 0.80, "rendering QC stills")
+                times = qc_times(
+                    program_duration_s=program_duration,
+                    last_cut_start_s=plan.cuts[-1].start_seconds,
+                    end_card_start_s=(
+                        program_duration if selection.end_card is not None else None
+                    ),
+                )
+                qc_result = await render_stills(
+                    runner,
+                    project=staging,
+                    times=times,
+                    directory=qc_tmp,
+                    timeout_s=QC_TIMEOUT_S,
+                    log_path=log_path,
+                )
+                await _report(progress, 0.90, "storing the rough-cut revision")
+                head = await projects.head(episode_id)
+                published = await projects.store(
+                    episode_id,
+                    content=built.content,
+                    source="worker",
+                    base_revision=None,
+                    schema_version=PROJECT_SCHEMA_VERSION,
+                    expected_head=None if head is None else head.head_revision,
+                    manifest=inputs.build_manifest(
+                        episode_id=str(episode_id),
+                        sources=[source.manifest_record() for source in source_refs],
+                        resources=selection.manifest_records(),
+                        captions=caption_manifest,
+                        qc=_qc_record(qc_result),
+                        warnings=warnings,
+                        turns_hash=plan.turns_hash,
+                        plan_hash=plan.digest(),
+                        command_hash=built.command_hash,
+                        filmcraft_version=built.filmcraft_version,
+                        program_angle=program.key,
+                        audio_angle=audio_key,
+                        cut_count=plan.cut_count,
+                        skipped_count=plan.skipped,
+                    ),
+                )
+            except QcError as exc:
+                raise InvalidOperationError(f"the QC still gate failed: {exc}") from exc
+            except FilmCraftError as exc:
+                raise InvalidOperationError(
+                    f"the FilmCraft build failed: "
+                    f"{redact_paths(str(exc), staging, *pinned)}"
+                ) from exc
+            finally:
+                await anyio.to_thread.run_sync(partial(staging.unlink, missing_ok=True))
+                if published is None:
+                    await anyio.to_thread.run_sync(
+                        partial(shutil.rmtree, qc_tmp, ignore_errors=True)
+                    )
+            if published is None:  # pragma: no cover - the store above raises instead
+                raise InvalidOperationError("the revision was not stored")
+            if self._store is not None and prefix is not None:
+                await self._publish_qc_to_store(qc_tmp, prefix, published.revision)
+            else:
+                await anyio.to_thread.run_sync(
+                    partial(_publish_qc, qc_tmp, qc_dir(root, published.revision))
+                )
+
+            await _report(progress, 1.0, "rough cut stored")
+            return BuildOutcome(
+                revision=published.revision,
+                sha256=published.sha256,
+                cut_count=plan.cut_count,
+                skipped_count=plan.skipped,
+            )
+        finally:
+            if pinned and self._cache is not None:
+                self._cache.unpin(pinned)
+                with anyio.CancelScope(shield=True), suppress(Exception):
+                    await anyio.to_thread.run_sync(self._cache.evict)
 
     async def _publish_qc_to_store(
         self, source: Path, prefix: str, revision: int
@@ -666,7 +723,7 @@ class EditBuildService(BaseService):
                 "the captions transcript is not a readable SRT file"
             ) from exc
 
-    def _imports(
+    def _import_refs(
         self,
         plan: RoughCutPlan,
         *,
@@ -674,8 +731,8 @@ class EditBuildService(BaseService):
         program: _SourceRef,
         microphones: Sequence[_SourceRef],
         probe_audio: bool,
-    ) -> tuple[tuple[MediaImport, ...], str]:
-        """The media files to import once and the key that supplies the audio.
+    ) -> tuple[tuple[tuple[str, _SourceRef], ...], str]:
+        """The import set as ``(key, source)`` pairs plus the audio key.
 
         Program audio is used for every cut; when the program angle has no
         audio stream the first microphone stands in. Keys are source keys, so
@@ -700,21 +757,48 @@ class EditBuildService(BaseService):
                 audio_key = f"audio:{audio_key}"
             chosen.setdefault(audio_key, audio)
 
-        imports: list[MediaImport] = []
+        imports: list[tuple[str, _SourceRef]] = []
         for key in [*plan.angles, audio_key]:
-            if not key or any(media.key == key for media in imports):
+            if not key or any(existing == key for existing, _entry in imports):
                 continue
             entry = chosen.get(key)
             if entry is None:
                 raise InvalidOperationError(f"no source is available for the chosen angle {key!r}")
-            imports.append(
-                MediaImport(
-                    key=key,
-                    path=entry.path,
-                    media_path=source_file(self._datasets_dir, entry),
-                )
-            )
+            imports.append((key, entry))
         return tuple(imports), audio_key
+
+    def _imports(
+        self,
+        plan: RoughCutPlan,
+        *,
+        angles: Sequence[_SourceRef],
+        program: _SourceRef,
+        microphones: Sequence[_SourceRef],
+        probe_audio: bool,
+        source_paths: dict[UUID, Path] | None = None,
+    ) -> tuple[tuple[MediaImport, ...], str]:
+        """The media files to import once, at resolved local paths."""
+
+        refs, audio_key = self._import_refs(
+            plan,
+            angles=angles,
+            program=program,
+            microphones=microphones,
+            probe_audio=probe_audio,
+        )
+        imports = tuple(
+            MediaImport(
+                key=key,
+                path=entry.path,
+                media_path=(
+                    source_paths[entry.id]
+                    if source_paths is not None
+                    else source_file(self._datasets_dir, entry)
+                ),
+            )
+            for key, entry in refs
+        )
+        return imports, audio_key
 
 
 def _read_all(stream: BinaryIO) -> bytes:

@@ -84,7 +84,10 @@ class ResourceSelection:
 
 
 def select_resources(
-    records: Sequence[ResourceRecord], *, resources_dir: Path
+    records: Sequence[ResourceRecord],
+    *,
+    resources_dir: Path,
+    resolved_paths: Mapping[UUID, Path] | None = None,
 ) -> ResourceSelection:
     """Pick the active catalog rows the finish passes use.
 
@@ -93,6 +96,11 @@ def select_resources(
     wins and the ambiguity is recorded as a warning. A row whose blob cannot be
     resolved is skipped with a warning, except an end card, which sets
     :attr:`ResourceSelection.missing_end_card`.
+
+    ``resolved_paths`` (Phase 4) supplies caller-resolved blob locations -
+    working-set cache paths for bucket resources - keyed by row id; a row
+    absent from the mapping is unresolved. ``None`` keeps the local
+    resources-dir resolution exactly as before.
     """
 
     warnings: list[str] = []
@@ -113,7 +121,7 @@ def select_resources(
             continue
         if kind == SFX_KIND:
             for row in rows:
-                selected = _resolve(row, resources_dir, warnings)
+                selected = _resolve(row, resources_dir, resolved_paths, warnings)
                 if selected is not None:
                     sfx.append(selected)
             continue
@@ -121,7 +129,7 @@ def select_resources(
             warnings.append(
                 f"multiple active {kind} resources; using {rows[0].name!r}"
             )
-        selected = _resolve(rows[0], resources_dir, warnings)
+        selected = _resolve(rows[0], resources_dir, resolved_paths, warnings)
         if selected is not None:
             chosen[kind] = selected
         elif kind == "end_card":
@@ -140,10 +148,21 @@ def select_resources(
 
 
 def _resolve(
-    record: ResourceRecord, resources_dir: Path, warnings: list[str]
+    record: ResourceRecord,
+    resources_dir: Path,
+    resolved_paths: Mapping[UUID, Path] | None,
+    warnings: list[str],
 ) -> SelectedResource | None:
     """The blob behind one row, or a warning when it cannot be read."""
 
+    if resolved_paths is not None:
+        path = resolved_paths.get(record.id)
+        if path is None or not path.is_file():
+            warnings.append(
+                f"the {record.kind} resource {record.name!r} has no readable file"
+            )
+            return None
+        return SelectedResource(record=record, path=path)
     try:
         path = resolve_under(resources_dir, record.storage_path)
     except ValueError:

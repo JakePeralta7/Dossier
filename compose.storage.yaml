@@ -57,3 +57,9 @@ volumes:
       type: none
       o: bind
       device: ${DOSSIER_DATA_HOST:-D:/Dossier}/resources
+  workcache:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${DOSSIER_DATA_HOST:-D:/Dossier}/workcache

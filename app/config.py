@@ -386,6 +386,18 @@ class Settings(BaseSettings):
     storage_backend_resources: Literal["local", "s3"] = "local"
     storage_backend_datasets: Literal["local", "s3"] = "local"
     storage_backend_exports: Literal["local", "s3"] = "local"
+    # Tier 2 working-set cache (Phase 4): managed masters live in the bucket
+    # and subprocess consumers (FilmCraft, ffmpeg, ffprobe, OpenCV) read them
+    # from this bounded local cache instead. The cache dir mirrors bucket
+    # keys (`<cache>/datasets/...`, `<cache>/resources/...`), so the paths a
+    # build passes to the CLI are exactly the paths a later export
+    # re-materializes. Compose mounts the `workcache` volume here into the
+    # worker/filmcraft services only (never the API, which streams).
+    # The byte cap holds a whole large episode's pin set: one upload is
+    # bounded by `upload_max_bytes` (16 GiB by default), so twice that -
+    # one maximal episode plus LRU residency headroom - is the default.
+    storage_cache_dir: Path = Path("/data/workcache")
+    storage_cache_max_bytes: int = Field(default=32 * 1024**3, ge=1)
     # External provider-agnostic S3 endpoint for an ``s3`` backend. The key
     # pair arrives as file secrets (the postgres-password precedent): values
     # are read from the files, never from environment values, never logged.
