@@ -104,13 +104,21 @@ def resolve_s3_config(config: Settings) -> ResolvedS3Config:
     ``ValueError`` naming the file instead of silently resolving stale data.
     """
 
-    from app.config import live_persisted_settings
+    from app.config import DEFAULT_CONFIG_DIR, live_persisted_settings
 
     explicit: frozenset[str] = getattr(config, "_explicit_init_fields", frozenset())
-    config_dir_value = getattr(config, "config_dir", None) or os.environ.get(
-        "DOSSIER_CONFIG_DIR"
-    )
-    parsed = live_persisted_settings(config_dir_value) if config_dir_value else None
+    # Blank/dot config dirs are absent (never Path(".")): fall back to a
+    # non-blank env value, then the code default.
+    raw_dir = getattr(config, "config_dir", None)
+    dir_text = str(raw_dir).strip() if raw_dir is not None else ""
+    if dir_text and dir_text != ".":
+        config_dir_value: Path = Path(dir_text)
+    else:
+        env_dir = (os.environ.get("DOSSIER_CONFIG_DIR") or "").strip()
+        config_dir_value = (
+            Path(env_dir) if env_dir and env_dir != "." else DEFAULT_CONFIG_DIR
+        )
+    parsed = live_persisted_settings(config_dir_value)
     persisted: dict[str, Any] = parsed.values if parsed is not None else {}
 
     def pick(field: str, default: Any) -> Any:
@@ -118,7 +126,10 @@ def resolve_s3_config(config: Settings) -> ResolvedS3Config:
             return getattr(config, field, default)
         env_var = _S3_ENV_VARS[field]
         if env_var in os.environ:
-            return os.environ[env_var]
+            env_value = os.environ[env_var]
+            if isinstance(env_value, str) and env_value.strip():
+                return env_value
+            # Present-but-blank env is absent: fall through to persisted.
         if field in persisted:
             return persisted[field]
         return getattr(config, field, default)

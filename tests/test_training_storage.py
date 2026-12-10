@@ -552,6 +552,44 @@ def test_training_reader_env_beats_persisted_file(tmp_path: Path, monkeypatch: p
     assert "database_url" not in resolved
 
 
+def test_training_reader_blank_env_falls_through_to_persisted_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_s3_env(monkeypatch)
+    (tmp_path / "settings.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "s3_bucket": "file-bucket",
+                "s3_region": "eu-file-1",
+                "s3_addressing_style": "virtual",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("DOSSIER_S3_REGION", "")
+    monkeypatch.setenv("DOSSIER_S3_ADDRESSING_STYLE", "  ")
+
+    resolved = resolve_s3_settings()
+
+    assert resolved["region"] == "eu-file-1"  # persisted, not us-east-1
+    assert resolved["addressing_style"] == "virtual"  # persisted, not path
+    assert resolved["bucket"] == "file-bucket"
+
+
+def test_training_blank_config_dir_env_is_the_default_never_cwd(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dossier_training.storage import _persisted_config_dir  # noqa: SLF001
+
+    _clear_s3_env(monkeypatch)
+    monkeypatch.setenv("DOSSIER_CONFIG_DIR", "")
+
+    assert _persisted_config_dir() == Path("/config")  # noqa: SLF001
+    assert _persisted_config_dir() != Path(".")  # noqa: SLF001
+
+
 def test_training_reader_malformed_file_fails_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

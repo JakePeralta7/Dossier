@@ -947,6 +947,37 @@ def test_s3_factory_init_kwargs_win_over_the_persisted_file(
     assert captured["endpoint_url"] == "https://init.example.test:9000"
 
 
+def test_resolve_s3_config_blank_env_falls_through_to_persisted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Blank region/addressing/config-dir env never shadows the file."""
+
+    _clear_s3_env(monkeypatch)
+    from app.storage import resolve_s3_config
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    access, secret = _write_persisted_s3(config_dir)
+    document = json.loads((config_dir / "settings.json").read_text(encoding="utf-8"))
+    document["s3_region"] = "eu-file-1"
+    document["s3_addressing_style"] = "virtual"
+    (config_dir / "settings.json").write_text(
+        json.dumps(document), encoding="utf-8"
+    )
+    assert access.is_file() and secret.is_file()
+    parsed = Settings(_env_file=None, config_dir=config_dir)
+
+    monkeypatch.setenv("DOSSIER_S3_REGION", "")
+    monkeypatch.setenv("DOSSIER_S3_ADDRESSING_STYLE", "  ")
+    monkeypatch.setenv("DOSSIER_CONFIG_DIR", "")
+
+    resolved = resolve_s3_config(parsed)
+
+    assert resolved.region == "eu-file-1"  # persisted, not us-east-1
+    assert resolved.addressing_style == "virtual"  # persisted, not path
+    assert resolved.bucket == "persisted-bucket"
+
+
 @pytest.mark.parametrize(
     ("addressing_style", "expected_s3"),
     [

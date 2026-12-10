@@ -60,6 +60,7 @@ from pydantic import (
 from pydantic.fields import FieldInfo
 from pydantic_settings import (
     BaseSettings,
+    EnvSettingsSource,
     NoDecode,
     PydanticBaseSettingsSource,
     SettingsConfigDict,
@@ -364,11 +365,55 @@ class PersistedSettingsSource(PydanticBaseSettingsSource):
         return dict(self.parsed.values) if self.parsed is not None else {}
 
 
-def _resolve_config_dir(init_kwargs: Mapping[str, Any]) -> Path:
-    """Where the persisted file lives for this construction: init > env > default."""
+#: Env vars whose present-but-blank value means "absent" (fall through to
+#: the persisted file, then defaults) instead of shadowing them with an
+#: empty string that validates as a bogus region/style or as ``Path(".")``.
+_BLANK_AS_ABSENT_ENV_FIELDS: frozenset[str] = frozenset(
+    {"config_dir", "s3_region", "s3_addressing_style"}
+)
 
-    value = init_kwargs.get("config_dir") or os.environ.get("DOSSIER_CONFIG_DIR")
-    return Path(value) if value else DEFAULT_CONFIG_DIR
+
+class _BlankAsAbsentEnvSource(EnvSettingsSource):
+    """Env source dropping blank values for :data:`_BLANK_AS_ABSENT_ENV_FIELDS`.
+
+    Dropping (rather than defaulting) is what makes blank env *absent* in
+    the precedence chain: the persisted layer below supplies the value,
+    and code defaults apply only when the persisted file lacks the field.
+    """
+
+    def get_field_value(  # type: ignore[override]
+        self, field: FieldInfo, field_name: str
+    ) -> tuple[Any, str, bool]:
+        value, key, is_complex = super().get_field_value(field, field_name)
+        if (
+            field_name in _BLANK_AS_ABSENT_ENV_FIELDS
+            and isinstance(value, str)
+            and not value.strip()
+        ):
+            return None, key, is_complex
+        return value, key, is_complex
+
+    def __call__(self) -> dict[str, Any]:
+        data = super().__call__()
+        for field_name in _BLANK_AS_ABSENT_ENV_FIELDS:
+            value = data.get(field_name)
+            if isinstance(value, str) and not value.strip():
+                data.pop(field_name, None)
+        return data
+
+
+def _resolve_config_dir(init_kwargs: Mapping[str, Any]) -> Path:
+    """Where the persisted file lives for this construction: init > env > default.
+
+    A present-but-blank (or ``"."``) value in either layer is absent:
+    ``Path("")`` would otherwise silently relocate the persisted file to
+    the process working directory.
+    """
+
+    for raw in (init_kwargs.get("config_dir"), os.environ.get("DOSSIER_CONFIG_DIR")):
+        if raw is not None and str(raw).strip() not in {"", "."}:
+            return Path(str(raw).strip())
+    return DEFAULT_CONFIG_DIR
 
 
 class Settings(BaseSettings):
@@ -398,7 +443,12 @@ class Settings(BaseSettings):
             settings_cls,
             _resolve_config_dir(getattr(init_settings, "init_kwargs", {}) or {}),
         )
-        return init_settings, env_settings, persisted, file_secret_settings
+        # env_settings carries the model-config wiring; rebuild it as the
+        # blank-as-absent subclass so blank DOSSIER_S3_REGION /
+        # DOSSIER_S3_ADDRESSING_STYLE / DOSSIER_CONFIG_DIR values fall
+        # through to the persisted layer instead of shadowing it.
+        blank_aware_env = _BlankAsAbsentEnvSource(settings_cls)
+        return init_settings, blank_aware_env, persisted, file_secret_settings
 
     _explicit_init_fields: frozenset[str] = PrivateAttr(default=frozenset())
 
@@ -467,6 +517,33 @@ class Settings(BaseSettings):
             return []
         if isinstance(value, str):
             return [part.strip() for part in value.split(",") if part.strip()]
+        return value
+
+    @field_validator("config_dir", mode="before")
+    @classmethod
+    def _blank_config_dir_is_the_default(cls, value: Any) -> Any:
+        """Blank/``"."`` config dirs are absent, never ``Path(".")``.
+
+        Env blanks are already dropped by :class:`_BlankAsAbsentEnvSource`;
+        this covers an explicit blank init kwarg.
+        """
+
+        if value is not None and str(value).strip() in {"", "."}:
+            return DEFAULT_CONFIG_DIR
+        return value
+
+    @field_validator("s3_region", mode="before")
+    @classmethod
+    def _blank_s3_region_is_the_default(cls, value: Any) -> Any:
+        if isinstance(value, str) and not value.strip():
+            return "us-east-1"
+        return value
+
+    @field_validator("s3_addressing_style", mode="before")
+    @classmethod
+    def _blank_s3_addressing_style_is_the_default(cls, value: Any) -> Any:
+        if isinstance(value, str) and not value.strip():
+            return "path"
         return value
 
     @property

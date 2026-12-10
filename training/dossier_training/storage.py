@@ -81,7 +81,11 @@ _PERSISTED_S3_FIELDS = {
 
 
 def _persisted_config_dir() -> Path:
-    return Path(os.environ.get("DOSSIER_CONFIG_DIR", "").strip() or _DEFAULT_CONFIG_DIR)
+    # Blank/dot values are absent, never Path(".").
+    env_dir = os.environ.get("DOSSIER_CONFIG_DIR", "").strip()
+    if env_dir and env_dir != ".":
+        return Path(env_dir)
+    return Path(_DEFAULT_CONFIG_DIR)
 
 
 def read_persisted_s3_values(
@@ -139,7 +143,10 @@ def resolve_s3_settings(
     def pick(field: str, default: Any) -> Any:
         env_var = _PERSISTED_S3_FIELDS[field]
         if env_var in os.environ:
-            return os.environ[env_var]
+            env_value = os.environ[env_var]
+            if isinstance(env_value, str) and env_value.strip():
+                return env_value
+            # Present-but-blank env is absent: fall through to persisted.
         return persisted.get(field, default)
 
     def path_or_none(value: Any) -> Path | None:

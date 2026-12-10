@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from app.config import (
+    DEFAULT_CONFIG_DIR,
     PERSISTED_SETTINGS_FILENAME,
     PersistedSettingsProvider,
     Settings,
@@ -312,6 +313,45 @@ def test_config_dir_env_locates_the_persisted_file(tmp_path: Path, monkeypatch: 
 
     assert settings.config_dir == tmp_path
     assert settings.s3_bucket == "file-bucket"
+
+
+def test_blank_env_falls_through_to_the_persisted_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Present-but-blank env is absent for region/addressing/config_dir."""
+
+    _clear_operator_env(monkeypatch)
+    _write_persisted(
+        tmp_path,
+        {
+            "schema_version": 1,
+            "s3_bucket": "file-bucket",
+            "s3_region": "eu-test-1",
+            "s3_addressing_style": "virtual",
+        },
+    )
+    monkeypatch.setenv("DOSSIER_S3_REGION", "  ")
+    monkeypatch.setenv("DOSSIER_S3_ADDRESSING_STYLE", "")
+    monkeypatch.setenv("DOSSIER_CONFIG_DIR", "")
+
+    settings = Settings(config_dir=tmp_path)
+
+    assert settings.s3_region == "eu-test-1"  # persisted, not the default
+    assert settings.s3_addressing_style == "virtual"
+    assert settings.s3_bucket == "file-bucket"
+    assert settings.config_dir == tmp_path  # init wins; blank env ignored
+
+
+def test_blank_config_dir_env_is_the_default_never_cwd(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_operator_env(monkeypatch)
+    monkeypatch.setenv("DOSSIER_CONFIG_DIR", "")
+
+    settings = Settings()
+
+    assert settings.config_dir == DEFAULT_CONFIG_DIR
+    assert settings.config_dir != Path(".")
 
 
 def test_bootstrap_fields_are_excluded_from_the_persisted_layer(
