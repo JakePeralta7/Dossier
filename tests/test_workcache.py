@@ -1,9 +1,7 @@
 """Phase 4: managed masters on the object store + working-set cache.
 
-The bucket is a ``LocalObjectStore`` rooted in a temp directory (the real
-protocol adapter, no endpoint assumed). Local mode stays covered unchanged
-by the existing suites; here services get the store injected, which selects
-the same code paths as ``storage_backend_datasets=s3``.
+The bucket is the shared in-memory ``FakeObjectStore`` (counting GETs/PUTs);
+services get it injected, which is the only production code path.
 """
 
 from __future__ import annotations
@@ -56,7 +54,7 @@ from app.services.shows import ShowService
 from app.services.tracks import TrackService, _SourceRef
 from app.storage.base import PutResult, StreamedObject
 from app.storage.cache import CacheRequest, WorkingSetCache
-from app.storage.local import LocalObjectStore
+from tests.fakes import CountingStore as _SharedCountingStore
 from tests.factories import EpisodeFactory, ShowFactory
 from tests.filmcraft_fakes import FakeRunner
 from tests.media_fixtures import make_bundle, make_video, require_ffmpeg
@@ -64,31 +62,16 @@ from tests.media_fixtures import make_bundle, make_video, require_ffmpeg
 WORKSPACE = "episodes/ep-one"
 
 
-class CountingStore(LocalObjectStore):
-    """LocalObjectStore counting GETs, optionally failing PUTs mid-sequence."""
+class CountingStore(_SharedCountingStore):
+    """Fake bucket counting GETs, optionally failing PUTs mid-sequence."""
 
-    def __init__(self, root: Path, *, fail_put_at: int | None = None) -> None:
-        super().__init__(root)
-        self.get_count = 0
-        self.put_count = 0
-        self.fail_put_at = fail_put_at
-
-    async def get_stream(self, key: str) -> StreamedObject:
-        self.get_count += 1
-        return await super().get_stream(key)
-
-    async def put_stream(
-        self, key: str, stream: BinaryIO, *, size_hint: int | None = None
-    ) -> PutResult:
-        self.put_count += 1
-        if self.fail_put_at is not None and self.put_count == self.fail_put_at:
-            raise StorageError("object storage operation failed")
-        return await super().put_stream(key, stream, size_hint=size_hint)
+    def __init__(self, *_args: object, fail_put_at: int | None = None) -> None:
+        super().__init__(fail_put_at=fail_put_at)
 
 
 @pytest.fixture
 def bucket(tmp_path: Path) -> CountingStore:
-    return CountingStore(tmp_path / "bucket")
+    return CountingStore()
 
 
 @pytest.fixture
@@ -96,7 +79,7 @@ def cache(tmp_path: Path) -> WorkingSetCache:
     return WorkingSetCache(tmp_path / "cache", max_bytes=10 * 1024 * 1024)
 
 
-async def put_bytes(store: LocalObjectStore, key: str, data: bytes) -> str:
+async def put_bytes(store: CountingStore, key: str, data: bytes) -> str:
     result = await store.put_stream(key, io.BytesIO(data), size_hint=len(data))
     return result.sha256
 
@@ -105,7 +88,7 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-async def list_keys(store: LocalObjectStore, prefix: str) -> list[str]:
+async def list_keys(store: CountingStore, prefix: str) -> list[str]:
     return sorted(
         [entry.key async for entry in store.list_objects(prefix) if not entry.is_prefix]
     )
@@ -170,9 +153,9 @@ async def test_bucket_object_replaced_invalidates_cache(
     path = await cache.materialize(bucket, "datasets/x/cam.mp4")
     # Replace the bucket object and force a distinct LastModified.
     await put_bytes(bucket, "datasets/x/cam.mp4", b"version-two!")
-    bucket_file = bucket.path_for_key("datasets/x/cam.mp4")
-    future = time.time() + 10
-    os.utime(bucket_file, (future, future))
+    from datetime import UTC, datetime, timedelta
+
+    bucket.last_modified["datasets/x/cam.mp4"] = datetime.now(UTC) + timedelta(seconds=10)
 
     refreshed = await cache.materialize(bucket, "datasets/x/cam.mp4")
     assert refreshed == path
@@ -198,7 +181,7 @@ async def test_download_size_mismatch_is_rejected(
         async def get_stream(self, key: str) -> StreamedObject:
             return StreamedObject(stream=io.BytesIO(b"short"), size_bytes=5)
 
-    store = ShortStore(tmp_path / "short-bucket")
+    store = ShortStore()
     await put_bytes(store, "datasets/x/cam.mp4", b"much-longer-master")
     with pytest.raises(StorageError):
         await cache.materialize(store, "datasets/x/cam.mp4")
@@ -247,7 +230,7 @@ async def test_lru_evicts_unpinned_oldest_first(
 
 
 async def test_preflight_fails_before_fill_when_over_capacity(tmp_path: Path) -> None:
-    store = CountingStore(tmp_path / "bucket")
+    store = CountingStore()
     await put_bytes(store, "datasets/big.mp4", b"x" * 64)
     tiny = WorkingSetCache(tmp_path / "tiny", max_bytes=16)
 
@@ -392,7 +375,7 @@ async def test_mid_put_failure_leaves_no_visible_episode(
 ) -> None:
     require_ffmpeg()
     datasets_dir = tmp_path / "datasets"
-    failing = CountingStore(tmp_path / "bucket", fail_put_at=2)
+    failing = CountingStore(fail_put_at=2)
     source_bundle = make_bundle(datasets_dir / "incoming" / "bundle", spec=True)
     show = await ShowService(uow).create("Failure Show")
     service = IngestService(
@@ -552,6 +535,7 @@ async def test_build_preflight_failure_aborts_before_cli(
         resources_dir=tmp_path / "resources",
         runner=runner,
         store=bucket,
+        resources_store=bucket,
         cache=tiny,
     )
 
@@ -577,6 +561,7 @@ async def test_build_failure_unpins(
         resources_dir=tmp_path / "resources",
         runner=runner,
         store=bucket,
+        resources_store=bucket,
         cache=cache,
     )
 
@@ -799,6 +784,10 @@ async def test_media_streams_bucket_master_and_prefers_flac(
 async def test_media_reference_source_stays_on_filesystem(
     uow: UnitOfWork, tmp_path: Path, bucket: CountingStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Unconverted reference rows fail visibly (no SMB in-place reads)."""
+
+    from app.core.exceptions import NotFoundError
+
     root = tmp_path / "media-root"
     (root / "show").mkdir(parents=True)
     (root / "show" / "clip.mp4").write_bytes(b"reference")
@@ -823,9 +812,8 @@ async def test_media_reference_source_stays_on_filesystem(
     await uow.commit()
     service = MediaService(uow, datasets_dir=tmp_path / "datasets", store=bucket)
 
-    handle = await service.resolve(episode.id, source.id)
-    assert handle.path == (root / "show" / "clip.mp4")
-    assert handle.key is None
+    with pytest.raises(NotFoundError):
+        await service.resolve(episode.id, source.id)
 
 
 def _canonical_project(media_path: str) -> bytes:
@@ -925,6 +913,7 @@ async def test_session_prepare_bucket_master_and_stream_fallback(
         resources_dir=tmp_path / "resources",
         datasets_store=bucket,
         exports_store=bucket,
+        resources_store=bucket,
     )
     preparation = await service.prepare(episode.id)
     assert preparation.session is not None, preparation.missing_source_ids
@@ -1112,7 +1101,7 @@ async def test_tracks_corrupt_cache_rejected_by_sha(
     from app.services.workcache import pinned_source_path
 
     async with pinned_source_path(
-        bucket, cache, tmp_path / "datasets", [stream_ref], stream.id,
+        bucket, cache, [stream_ref], stream.id,
         digest_sources=[angle_ref, stream_ref],
     ) as pinned_path:
         assert pinned_path.read_bytes() == data
@@ -1320,6 +1309,8 @@ async def test_proxy_subset_verifies_via_sibling_digest(
         exports_dir=tmp_path / "exports",
         resources_dir=tmp_path / "resources",
         store=bucket,
+        exports_store=bucket,
+        resources_store=bucket,
         cache=cache,
     )
     outcome = await service.proxy(episode.id, source_ids=[stream.id])

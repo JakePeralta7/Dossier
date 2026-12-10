@@ -1,4 +1,7 @@
-"""Edit project revisions: immutable bytes, head CAS, reads and pagination."""
+"""Edit project revisions: immutable bytes, head CAS, reads and pagination.
+
+Revision bytes live in the injected fake bucket under ``datasets/<workspace>/``.
+"""
 
 from __future__ import annotations
 
@@ -39,6 +42,7 @@ from app.services.paths import (
     revision_file,
 )
 from tests.factories import EpisodeFactory, ShowFactory
+from tests.fakes import FakeObjectStore
 
 WORKSPACE = "episodes/ep-one"
 
@@ -55,6 +59,14 @@ def project_bytes(**overrides: object) -> bytes:
 
 def workspace(datasets_dir: Path) -> Path:
     return datasets_dir / WORKSPACE
+
+
+def object_bytes(store: FakeObjectStore, relative: str) -> bytes:
+    return store.objects[f"datasets/{WORKSPACE}/{relative}"]
+
+
+def object_key(relative: str) -> str:
+    return f"datasets/{WORKSPACE}/{relative}"
 
 
 async def store(
@@ -88,8 +100,15 @@ def datasets_dir(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def service(uow: UnitOfWork, datasets_dir: Path) -> EditProjectService:
-    return EditProjectService(uow, datasets_dir=datasets_dir)
+def fake_store() -> FakeObjectStore:
+    return FakeObjectStore()
+
+
+@pytest.fixture
+def service(
+    uow: UnitOfWork, datasets_dir: Path, fake_store: FakeObjectStore
+) -> EditProjectService:
+    return EditProjectService(uow, datasets_dir=datasets_dir, store=fake_store)
 
 
 @pytest.fixture
@@ -155,7 +174,7 @@ def test_proxy_file_rejects_a_traversal_suffix(tmp_path: Path) -> None:
 
 
 async def test_first_store_creates_the_project_and_revision_one(
-    service: EditProjectService, episode: Episode, datasets_dir: Path
+    service: EditProjectService, episode: Episode, fake_store: FakeObjectStore
 ) -> None:
     content = project_bytes(marker="first")
     manifest = {
@@ -177,16 +196,15 @@ async def test_first_store_creates_the_project_and_revision_one(
     assert row.path == "analysis/edit/revisions/000001.fcproj"
     assert row.created_at is not None
 
-    root = workspace(datasets_dir)
-    assert (root / "analysis/edit/revisions/000001.fcproj").read_bytes() == content
+    assert object_bytes(fake_store, "analysis/edit/revisions/000001.fcproj") == content
     stored_manifest = json.loads(
-        (root / "analysis/edit/manifests/000001.json").read_text(encoding="utf-8")
+        object_bytes(fake_store, "analysis/edit/manifests/000001.json")
     )
     assert stored_manifest == manifest
 
 
 async def test_second_store_creates_revision_two(
-    service: EditProjectService, episode: Episode, datasets_dir: Path
+    service: EditProjectService, episode: Episode, fake_store: FakeObjectStore
 ) -> None:
     first = await store(service, episode.id)
     second_content = project_bytes(marker="web save")
@@ -204,8 +222,7 @@ async def test_second_store_creates_revision_two(
     assert second.base_revision == 1
     assert second.path == "analysis/edit/revisions/000002.fcproj"
     assert second.sha256 == hashlib.sha256(second_content).hexdigest()
-    root = workspace(datasets_dir)
-    assert (root / "analysis/edit/revisions/000002.fcproj").read_bytes() == (
+    assert object_bytes(fake_store, "analysis/edit/revisions/000002.fcproj") == (
         second_content
     )
     assert first.id != second.id
@@ -232,7 +249,7 @@ async def test_head_reports_the_current_revision(
 
 
 async def test_stale_expected_head_conflicts_without_writing(
-    service: EditProjectService, episode: Episode, datasets_dir: Path
+    service: EditProjectService, episode: Episode, fake_store: FakeObjectStore
 ) -> None:
     await store(service, episode.id)
     await store(service, episode.id, source="web", base_revision=1, expected_head=1)
@@ -245,8 +262,7 @@ async def test_stale_expected_head_conflicts_without_writing(
     with pytest.raises(ConflictError):
         await store(service, episode.id, source="web")
 
-    root = workspace(datasets_dir)
-    assert not (root / "analysis/edit/revisions/000003.fcproj").exists()
+    assert object_key("analysis/edit/revisions/000003.fcproj") not in fake_store.objects
     page = await service.revisions(episode.id)
     assert [row.revision for row in page.items] == [2, 1]
     head = await service.head(episode.id)
@@ -254,7 +270,7 @@ async def test_stale_expected_head_conflicts_without_writing(
 
 
 async def test_concurrent_stores_take_exactly_one_revision(
-    engine: AsyncEngine, committed_episode: UUID, datasets_dir: Path
+    engine: AsyncEngine, committed_episode: UUID, datasets_dir: Path, fake_store: FakeObjectStore
 ) -> None:
     factory = async_sessionmaker(engine, expire_on_commit=False)
 
@@ -262,7 +278,7 @@ async def test_concurrent_stores_take_exactly_one_revision(
         content = project_bytes(marker=uuid4().hex)
         async with factory() as session, UnitOfWork(session) as uow:
             row = await EditProjectService(
-                uow, datasets_dir=datasets_dir
+                uow, datasets_dir=datasets_dir, store=fake_store
             ).store(
                 committed_episode,
                 content=content,
@@ -292,19 +308,18 @@ async def test_concurrent_stores_take_exactly_one_revision(
         assert stored.sha256 == hashlib.sha256(content).hexdigest()
 
     # The published bytes are the winner's, never the loser's overwrite.
-    root = workspace(datasets_dir)
-    assert (root / "analysis/edit/revisions/000001.fcproj").read_bytes() == content
+    assert object_bytes(fake_store, "analysis/edit/revisions/000001.fcproj") == content
     assert row.revision == 1
 
 
 async def test_concurrent_second_saves_cannot_share_revision_two(
-    engine: AsyncEngine, committed_episode: UUID, datasets_dir: Path
+    engine: AsyncEngine, committed_episode: UUID, datasets_dir: Path, fake_store: FakeObjectStore
 ) -> None:
     """The stale-head case: both saves start from an existing revision 1."""
 
     factory = async_sessionmaker(engine, expire_on_commit=False)
     async with factory() as session, UnitOfWork(session) as uow:
-        first = await EditProjectService(uow, datasets_dir=datasets_dir).store(
+        first = await EditProjectService(uow, datasets_dir=datasets_dir, store=fake_store).store(
             committed_episode,
             content=project_bytes(marker="base"),
             source="worker",
@@ -318,7 +333,7 @@ async def test_concurrent_second_saves_cannot_share_revision_two(
         content = project_bytes(marker=uuid4().hex)
         async with factory() as session, UnitOfWork(session) as uow:
             row = await EditProjectService(
-                uow, datasets_dir=datasets_dir
+                uow, datasets_dir=datasets_dir, store=fake_store
             ).store(
                 committed_episode,
                 content=content,
@@ -339,8 +354,7 @@ async def test_concurrent_second_saves_cannot_share_revision_two(
 
     row, content = winners[0]
     assert row.revision == 2
-    root = workspace(datasets_dir)
-    stored = (root / "analysis/edit/revisions/000002.fcproj").read_bytes()
+    stored = object_bytes(fake_store, "analysis/edit/revisions/000002.fcproj")
     # The loser must never publish over the winner: bytes and row agree.
     assert stored == content
     assert row.sha256 == hashlib.sha256(stored).hexdigest()
@@ -452,11 +466,12 @@ async def test_read_rejects_a_tampered_path(
 
 
 async def test_read_rejects_bytes_that_do_not_match_the_recorded_hash(
-    service: EditProjectService, episode: Episode, datasets_dir: Path
+    service: EditProjectService, episode: Episode, fake_store: FakeObjectStore
 ) -> None:
     row = await store(service, episode.id)
-    path = workspace(datasets_dir) / "analysis/edit/revisions/000001.fcproj"
-    path.write_bytes(project_bytes(marker="corrupted"))
+    fake_store.objects[object_key("analysis/edit/revisions/000001.fcproj")] = (
+        project_bytes(marker="corrupted")
+    )
 
     with pytest.raises(InvalidOperationError):
         await service.read(episode.id, row.revision)
@@ -543,7 +558,7 @@ async def test_deleting_an_episode_cascades_the_project_and_revisions(
 
 
 async def test_store_only_writes_under_the_edit_directory(
-    service: EditProjectService, episode: Episode, datasets_dir: Path
+    service: EditProjectService, episode: Episode, fake_store: FakeObjectStore
 ) -> None:
     await store(service, episode.id, manifest={"command_hash": "abc"})
     await store(
@@ -555,20 +570,20 @@ async def test_store_only_writes_under_the_edit_directory(
         manifest={"command_hash": "def"},
     )
 
-    root = workspace(datasets_dir)
-    written = [path for path in root.rglob("*") if path.is_file()]
+    written = sorted(fake_store.objects)
     assert written
-    edit = edit_dir(root)
-    assert all(path.is_relative_to(edit) for path in written)
-    assert (edit / "manifests/000001.json").is_file()
-    assert (edit / "manifests/000002.json").is_file()
+    assert all(
+        key.startswith(f"datasets/{WORKSPACE}/analysis/edit/") for key in written
+    )
+    assert object_key("analysis/edit/manifests/000001.json") in fake_store.objects
+    assert object_key("analysis/edit/manifests/000002.json") in fake_store.objects
 
 
 async def test_a_failed_db_write_leaves_an_orphan_file_only(
     service: EditProjectService,
     episode: Episode,
     uow: UnitOfWork,
-    datasets_dir: Path,
+    fake_store: FakeObjectStore,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await store(service, episode.id)
@@ -585,8 +600,7 @@ async def test_a_failed_db_write_leaves_an_orphan_file_only(
 
     # The bytes were published before the insert failed: they are kept for a
     # future GC and no row or head update survived the rollback.
-    root = workspace(datasets_dir)
-    assert (root / "analysis/edit/revisions/000002.fcproj").is_file()
+    assert object_key("analysis/edit/revisions/000002.fcproj") in fake_store.objects
     page = await service.revisions(episode.id)
     assert [row.revision for row in page.items] == [1]
     head = await service.head(episode.id)

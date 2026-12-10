@@ -1,4 +1,7 @@
-"""Show resources: validated storage, catalog lifecycle and settings."""
+"""Show resources: validated storage, catalog lifecycle and settings.
+
+Blobs live in the injected fake bucket; ``resources_dir`` is scratch only.
+"""
 
 from __future__ import annotations
 
@@ -20,7 +23,6 @@ from app.core.exceptions import (
     UnsupportedMediaTypeError,
 )
 from app.core.ids import new_uuid7
-from app.media.resources import resolve_resource_path
 from app.media.storage import UploadItem
 from app.models.show import Show
 from app.models.show_resource import ShowResource
@@ -28,6 +30,7 @@ from app.repositories.resource import ResourceRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.resources import ResourceService
 from tests.factories import ShowFactory
+from tests.fakes import FakeObjectStore
 from tests.media_fixtures import make_audio, make_font, make_image, make_video
 
 
@@ -63,14 +66,8 @@ def make_font_collection(path: Path) -> Path:
     return path
 
 
-def blob_files(root: Path) -> list[Path]:
-    if not root.exists():
-        return []
-    return sorted(
-        path
-        for path in root.rglob("*")
-        if path.is_file() and ".staging" not in path.relative_to(root).parts
-    )
+def blob_files(store: FakeObjectStore) -> list[str]:
+    return sorted(key for key in store.objects if ".staging" not in key)
 
 
 def staging_entries(root: Path) -> list[Path]:
@@ -84,8 +81,13 @@ def resources_dir(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def service(uow: UnitOfWork, resources_dir: Path) -> ResourceService:
-    return ResourceService(uow, resources_dir=resources_dir)
+def fake_store() -> FakeObjectStore:
+    return FakeObjectStore()
+
+
+@pytest.fixture
+def service(uow: UnitOfWork, resources_dir: Path, fake_store: FakeObjectStore) -> ResourceService:
+    return ResourceService(uow, resources_dir=resources_dir, store=fake_store)
 
 
 @pytest.fixture
@@ -127,7 +129,7 @@ async def test_deleting_a_show_cascades_resources(
 
 
 async def test_font_upload_stores_validated_metadata(
-    service: ResourceService, show: Show, resources_dir: Path, font_path: Path
+    service: ResourceService, show: Show, fake_store: FakeObjectStore, font_path: Path
 ) -> None:
     with upload(font_path, "Headline Bold.ttf") as item:
         row = await service.create(
@@ -148,7 +150,7 @@ async def test_font_upload_stores_validated_metadata(
     assert row.size_bytes == font_path.stat().st_size
     assert row.filename == "Headline Bold.ttf"
     assert row.storage_path == f"{show.id}/font/{row.sha256}/Headline-Bold.ttf"
-    assert resolve_resource_path(resources_dir, row.storage_path).is_file()
+    assert row.storage_path in fake_store.objects
 
 
 async def test_sfx_upload_probes_duration_and_sample_rate(
@@ -209,7 +211,7 @@ async def test_end_card_video_upload_probes_stream(
 async def test_hostile_filenames_stay_inside_resources(
     service: ResourceService,
     show: Show,
-    resources_dir: Path,
+    fake_store: FakeObjectStore,
     font_path: Path,
     hostile: str,
 ) -> None:
@@ -218,23 +220,23 @@ async def test_hostile_filenames_stay_inside_resources(
             show.id, kind="font", name=f"Hostile {hostile!r}", upload=item
         )
 
-    stored = resolve_resource_path(resources_dir, row.storage_path)
-    assert stored.is_relative_to(resources_dir.resolve())
-    assert stored.is_file()
+    # The hostile name never escapes the content-addressed bucket key.
+    assert ".." not in Path(row.storage_path).parts
+    assert row.storage_path in fake_store.objects
     assert "/" not in row.filename and "\\" not in row.filename
     assert row.filename not in {"", ".", ".."}
     assert len(Path(row.storage_path).parts) == 4
 
 
 async def test_unicode_filename_stays_readable_and_contained(
-    service: ResourceService, show: Show, resources_dir: Path, font_path: Path
+    service: ResourceService, show: Show, fake_store: FakeObjectStore, font_path: Path
 ) -> None:
     with upload(font_path, "שלום עולם.ttf") as item:
         row = await service.create(show.id, kind="font", name="עברית", upload=item)
 
     assert row.filename == "שלום עולם.ttf"
     assert row.storage_path.endswith("שלום-עולם.ttf")
-    assert resolve_resource_path(resources_dir, row.storage_path).is_file()
+    assert row.storage_path in fake_store.objects
 
 
 @pytest.mark.parametrize(
@@ -364,6 +366,7 @@ async def test_oversized_upload_is_413_and_leaves_nothing(
     show: Show,
     uow: UnitOfWork,
     resources_dir: Path,
+    fake_store: FakeObjectStore,
     font_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -374,7 +377,7 @@ async def test_oversized_upload_is_413_and_leaves_nothing(
 
     assert await uow.repo(ResourceRepository).count_for_show(show.id) == 0
     assert staging_entries(resources_dir) == []
-    assert blob_files(resources_dir) == []
+    assert blob_files(fake_store) == []
 
 
 async def test_per_show_quota_is_409(
@@ -424,7 +427,7 @@ async def test_partial_unique_active_name_rejects_a_duplicate(
 
 
 async def test_identical_bytes_share_one_blob(
-    service: ResourceService, show: Show, resources_dir: Path, font_path: Path
+    service: ResourceService, show: Show, fake_store: FakeObjectStore, font_path: Path
 ) -> None:
     with upload(font_path, "Headline.ttf") as item:
         first = await service.create(show.id, kind="font", name="One", upload=item)
@@ -435,13 +438,14 @@ async def test_identical_bytes_share_one_blob(
 
     assert first_sha == second.sha256
     assert first_path == second.storage_path
-    assert len(blob_files(resources_dir)) == 1
+    assert len(blob_files(fake_store)) == 1
 
 
 async def test_replace_archives_old_and_both_still_resolve(
     service: ResourceService,
     show: Show,
     uow: UnitOfWork,
+    fake_store: FakeObjectStore,
     tmp_path: Path,
 ) -> None:
     old_font = make_font(tmp_path / "uploads" / "old.ttf", family="Old Family")
@@ -472,8 +476,8 @@ async def test_replace_archives_old_and_both_still_resolve(
     new_file = await service.resolve_file(show.id, new.id)
     assert old_file.archived is True
     assert new_file.archived is False
-    assert old_file.path.is_file()
-    assert new_file.path.is_file()
+    assert old_file.key in fake_store.objects
+    assert new_file.key in fake_store.objects
     assert old_file.sha256 != new_file.sha256
 
 
@@ -615,6 +619,7 @@ async def test_failed_insert_leaves_no_row_and_keeps_the_orphan_blob(
     show: Show,
     uow: UnitOfWork,
     resources_dir: Path,
+    fake_store: FakeObjectStore,
     font_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -630,13 +635,14 @@ async def test_failed_insert_leaves_no_row_and_keeps_the_orphan_blob(
     # The promoted blob is deliberately left for the future gc_resources
     # sweep: a concurrent request may have deduped onto it before this insert
     # failed, so deleting it here could destroy a live row's file.
-    assert blob_files(resources_dir)
+    assert blob_files(fake_store)
     assert staging_entries(resources_dir) == []
 
 
 async def test_failed_insert_keeps_a_blob_another_row_references(
     service: ResourceService,
     show: Show,
+    fake_store: FakeObjectStore,
     font_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -654,7 +660,7 @@ async def test_failed_insert_keeps_a_blob_another_row_references(
 
     # The deduped blob is untouched: another row still resolves it.
     resolved = await service.resolve_file(show_id, first_id)
-    assert resolved.path.is_file()
+    assert resolved.key in fake_store.objects
 
 
 async def test_staging_runs_without_a_pinned_database_transaction(
@@ -697,19 +703,20 @@ async def test_thumbnail_runs_without_a_pinned_database_transaction(
     show_id, resource_id, expected_sha = show.id, row.id, row.sha256
 
     seen: list[bool] = []
-    original = resources_module.write_resource_thumbnail
+    original = resources_module.write_store_resource_thumbnail
 
     async def recording(*args, **kwargs):  # type: ignore[no-untyped-def]
         seen.append(uow.session.in_transaction())
         return await original(*args, **kwargs)
 
-    monkeypatch.setattr(resources_module, "write_resource_thumbnail", recording)
+    monkeypatch.setattr(resources_module, "write_store_resource_thumbnail", recording)
     thumb = await service.thumbnail(show_id, resource_id)
 
     # resolve_file's read transaction is released before ffmpeg runs, so the
     # connection is not pinned for the duration of the preview.
     assert seen == [False]
-    assert thumb.path.is_file()
+    assert thumb.path is None
+    assert thumb.key is not None and thumb.key.endswith(".jpg")
     assert thumb.sha256 == expected_sha
 
 

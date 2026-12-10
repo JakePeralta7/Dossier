@@ -1,10 +1,9 @@
 """Phase 2: reference-master bucketing (conversion service + tool).
 
-The bucket is a ``LocalObjectStore`` rooted in a temp directory (the real
-protocol adapter, counting PUTs); the media root is a temp directory too.
-Converted masters must land at the managed key under the episode
-workspace, flip their rows, and become workcache/media eligible, while
-unconverted reference rows keep resolving in place on the media root.
+The bucket is the shared in-memory fake (counting PUTs); the media root
+is a temp directory. Converted masters must land at the managed key under
+the episode workspace, flip their rows, and become workcache/media
+eligible, while unconverted reference rows fail visibly (no SMB reads).
 """
 
 from __future__ import annotations
@@ -32,9 +31,9 @@ from app.services.reference_import import ReferenceImportService
 from app.services.shows import ShowService
 from app.services.tracks import TrackService, _SourceRef
 from app.services.workcache import pin_sources
-from app.storage.base import PutResult
+from app.storage.base import ObjectStore, PutResult
 from app.storage.cache import WorkingSetCache
-from app.storage.local import LocalObjectStore
+from tests.fakes import CountingStore as _SharedCountingStore
 from tests.factories import EpisodeFactory, ShowFactory
 from tests.media_fixtures import make_multitrack_video, require_ffmpeg
 
@@ -49,23 +48,13 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-class CountingStore(LocalObjectStore):
-    """LocalObjectStore counting PUTs (idempotency assertions)."""
-
-    def __init__(self, root: Path) -> None:
-        super().__init__(root)
-        self.put_count = 0
-
-    async def put_stream(
-        self, key: str, stream: BinaryIO, *, size_hint: int | None = None
-    ) -> PutResult:
-        self.put_count += 1
-        return await super().put_stream(key, stream, size_hint=size_hint)
+class CountingStore(_SharedCountingStore):
+    """Fake bucket counting PUTs (idempotency assertions)."""
 
 
 @pytest.fixture
 def bucket(tmp_path: Path) -> CountingStore:
-    return CountingStore(tmp_path / "bucket")
+    return CountingStore()
 
 
 @pytest.fixture
@@ -73,11 +62,11 @@ def cache(tmp_path: Path) -> WorkingSetCache:
     return WorkingSetCache(tmp_path / "cache", max_bytes=10 * 1024 * 1024)
 
 
-async def put_bytes(store: LocalObjectStore, key: str, data: bytes) -> None:
+async def put_bytes(store: ObjectStore, key: str, data: bytes) -> None:
     await store.put_stream(key, io.BytesIO(data), size_hint=len(data))
 
 
-async def read_bytes(store: LocalObjectStore, key: str) -> bytes:
+async def read_bytes(store: ObjectStore, key: str) -> bytes:
     streamed = await store.get_stream(key)
     try:
         return await anyio.to_thread.run_sync(partial(streamed.stream.read))
@@ -344,23 +333,21 @@ async def test_converted_source_is_workcache_media_and_tracks_eligible(
     )
     datasets_dir = tmp_path / "datasets"
 
-    # Unconverted: pinning, playback and extraction all use the media root.
-    paths, pinned = await pin_sources(
-        bucket, cache, datasets_dir, [sources["angle"]]
-    )
-    assert paths[sources["angle"].id] == media / "E10" / "cam1.mp4"
-    assert pinned == []
+    # Unconverted: pinning and playback fail visibly (bucket is authoritative).
+    from app.core.exceptions import NotFoundError, StorageNotFoundError
+
+    with pytest.raises(StorageNotFoundError):
+        await pin_sources(bucket, cache, [sources["angle"]])
     media_service = MediaService(uow, datasets_dir=datasets_dir, store=bucket)
-    handle = await media_service.resolve(episode.id, sources["angle"].id)
-    assert handle.path == media / "E10" / "cam1.mp4"
-    assert handle.key is None
+    with pytest.raises(NotFoundError):
+        await media_service.resolve(episode.id, sources["angle"].id)
 
     await _service(uow, tmp_path, bucket).convert_episode(episode.id)
     rows = await _rows(uow, episode.id)
     angle = rows["cam-1"]
 
     # Converted: the same seams now treat it as a managed bucket master.
-    paths, pinned = await pin_sources(bucket, cache, datasets_dir, [angle])
+    paths, pinned = await pin_sources(bucket, cache, [angle])
     assert pinned == [paths[angle.id]]
     assert paths[angle.id].is_file()
     assert paths[angle.id].read_bytes() == ANGLE_BYTES

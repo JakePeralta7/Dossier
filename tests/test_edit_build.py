@@ -56,7 +56,7 @@ from app.repositories.resource import ResourceRepository
 from app.repositories.track import PersonMatchRepository, SpeakerTurnRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services import edit_build as edit_build_module
-from app.services.edit_build import EditBuildService, _publish_qc
+from app.services.edit_build import EditBuildService
 from app.services.edit_projects import EditProjectService
 from app.services.paths import edit_dir, manifest_file
 from tests.factories import EpisodeFactory, ShowFactory
@@ -992,23 +992,6 @@ async def test_captions_with_no_cue_in_the_cuts_are_omitted(
     manifest = json.loads(manifest_file(datasets_dir / WORKSPACE, 1).read_text(encoding="utf-8"))
     assert manifest["captions"] == {"applied": False}
     assert any("no cues within the rough cut" in warning for warning in manifest["warnings"])
-
-
-def test_publish_qc_failure_logs_no_host_path_or_traceback(
-    tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    source = tmp_path / "qc" / ".tmp-abc"
-    target = tmp_path / "qc" / "000001"
-
-    monkeypatch.setattr(logging.getLogger("dossier.edit"), "disabled", False)
-    with caplog.at_level(logging.WARNING, logger="dossier.edit"):
-        _publish_qc(source, target)
-
-    assert "cannot publish QC stills" in caplog.text
-    assert str(tmp_path) not in caplog.text
-    assert "Traceback" not in caplog.text
 
 
 async def test_a_filmcraft_failure_message_carries_no_host_path(

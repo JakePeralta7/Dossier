@@ -24,7 +24,7 @@ from app.storage.base import (
     StorageCapabilities,
     StreamedObject,
 )
-from app.storage.local import LocalObjectStore
+from tests.fakes import FakeObjectStore
 
 _CAPS = StorageCapabilities(
     conditional_put=True, multipart=True, server_side_copy=True, range_get=True, listing=True
@@ -251,7 +251,7 @@ def test_unreadable_subtree_main_exits_nonzero(
 
 
 async def test_generalized_copy_into_local_adapter(tmp_path: Path) -> None:
-    """The destination side may be the local adapter (round-trip check)."""
+    """Round-trip into a fake bucket store (destination is always S3-shaped)."""
 
     from tools.copy_resources_to_s3 import copy_resources
     from tools.copy_to_s3 import CutoverConfig, files_for_root
@@ -260,14 +260,13 @@ async def test_generalized_copy_into_local_adapter(tmp_path: Path) -> None:
     (src / "faster-whisper-large-v3-turbo-ct2").mkdir(parents=True)
     (src / "faster-whisper-large-v3-turbo-ct2" / "model.bin").write_bytes(b"weights")
     (src / "asd.onnx").write_bytes(b"asd")
-    dest_root = tmp_path / "bucket"
-    store = LocalObjectStore(dest_root)
+    store = FakeObjectStore()
 
     config = CutoverConfig(root="models", src_dir=src)
     result = await copy_resources(store, files_for_root(config))
 
     assert result.copied == 2 and result.failed == 0
-    assert (dest_root / "models" / "asd.onnx").read_bytes() == b"asd"
+    assert store.objects["models/asd.onnx"] == b"asd"
     again = await copy_resources(store, files_for_root(config))
     assert again.skipped_verified == 2
 
@@ -298,6 +297,7 @@ def _legacy_export_tree(tmp_path: Path, episode_id: UUID) -> tuple[Path, bytes, 
 async def _resolve_through_s3_reader(store: FakeCutoverStore, episode_id: UUID) -> Any:
     service = EditProjectService(
         None,  # type: ignore[arg-type] - the store reader never touches the uow
+        store=store,  # type: ignore[arg-type]
         exports_store=store,  # type: ignore[arg-type]
     )
     return await service._resolve_export_from_store(episode_id, 1, "movie.mp4")  # noqa: SLF001
