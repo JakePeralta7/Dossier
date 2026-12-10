@@ -325,6 +325,32 @@ async def test_stale_temp_inside_a_referenced_sha_dir_is_swept(
     assert result.deleted == 1
 
 
+async def test_visible_blob_name_with_a_temp_marker_is_not_a_temp(
+    service: ResourceGcService,
+    show: Show,
+    episode: Episode,
+    resources_dir: Path,
+    datasets_dir: Path,
+) -> None:
+    """Only hidden names are temporaries; a user blob may contain ``.tmp-<hex>``."""
+
+    sha = "d" * 64
+    path = write_blob(
+        resources_dir, show.id, sha, name=f"clip.tmp-{'e' * 32}.ttf"
+    )
+    manifest = manifest_file(datasets_dir / episode.workspace, 1)
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(
+        json.dumps({"resources": [{"sha256": sha}]}), encoding="utf-8"
+    )
+    age(path)
+
+    result = await service.sweep()
+
+    assert path.is_file()
+    assert result.deleted == 0
+
+
 async def test_unreferenced_old_blob_deleted_and_recent_kept(
     service: ResourceGcService, resources_dir: Path
 ) -> None:

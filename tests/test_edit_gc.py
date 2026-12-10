@@ -215,8 +215,8 @@ async def test_stale_temporaries_are_swept_and_fresh_kept(
 
     stale_revision = revisions / f".000001.fcproj.tmp-{'a' * 32}"
     fresh_revision = revisions / f".000002.fcproj.tmp-{'b' * 32}"
-    stale_proxy = proxies / f"{uuid4()}.tmp-{'c' * 32}.mp4"
-    fresh_proxy = proxies / f"{uuid4()}.tmp-{'d' * 32}.mp4"
+    stale_proxy = proxies / f".{uuid4()}.mp4.tmp-{'c' * 32}"
+    fresh_proxy = proxies / f".{uuid4()}.mp4.tmp-{'d' * 32}"
     stale_staging = staging / "leftover" / "project.fcproj"
     stale_export = exports_dir / f".tmp-{'e' * 32}"
     fresh_export = exports_dir / f".tmp-{'f' * 32}"

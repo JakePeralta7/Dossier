@@ -571,11 +571,17 @@ def _sweep_temps(root: Path, *, cutoff: float) -> tuple[int, int, int]:
 
 
 def _is_temp_name(name: str) -> bool:
-    return (
-        name.startswith(".tmp-")
-        or name.startswith(".staging")
-        or _TEMP_MARKER.search(name) is not None
-    )
+    """A hidden temporary name: ``.tmp-*``, ``.staging*`` or ``.<name>.tmp-<uuid>``.
+
+    The ``.tmp-<uuid>`` marker only counts on a hidden (leading dot) name: a
+    visible name is a real blob or export the user chose, and
+    ``safe_resource_filename`` keeps dots and word characters, so
+    ``clip.tmp-<32 hex>.ttf`` is a legitimate blob, not a leftover.
+    """
+
+    if name.startswith((".tmp-", ".staging")):
+        return True
+    return name.startswith(".") and _TEMP_MARKER.search(name) is not None
 
 
 def _remove_unit(media: Path, sidecar: Path) -> int | None:
