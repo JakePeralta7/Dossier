@@ -306,6 +306,32 @@ flip the flag until a run against the operator endpoint records PASS for
 `conditional_create_if_none_match`. Nothing else in Phase 5 depends on
 the unverified behaviors beyond what the record already constrains.
 
+**RustFS local verification (2026-12-10): PASS on a real S3-compatible server.**
+Against a disposable RustFS instance (`rustfs/rustfs:latest`, loopback
+`http://127.0.0.1:9000`, bucket `dossier-test`, throwaway credentials): the
+full spike ran **13 PASS / 0 FAIL / 1 UNVERIFIED** (versioning off in the
+test bucket) and the gated suite passed (18 passed, 1 skipped). Verified on
+RustFS specifically: conditional create (`If-None-Match` → 412
+`PreconditionFailed`, original preserved), multipart minimum part size
+(sub-5 MiB non-final part → 400 `EntityTooSmall`; the adapter's 8 MiB
+default part size is safely above the minimum), parts invisible until
+Complete and listed in progress, immediate listing visibility, >1000-key
+pagination exhaustive (1005 keys), single-observation concurrent
+PUT/DELETE consistency, `LastModified` tz-aware UTC (~1-2 s granularity,
+millisecond fraction in listings), valid/suffix ranges and beyond-EOF
+`InvalidRange` 416, server-side copy incl. overwrite-copy, idempotent
+DELETE of a missing key, and confirmed-empty cleanup. The production
+`S3ObjectStore` adapter was also exercised directly against RustFS
+(small PUT/HEAD/range slice, 11 MiB multipart PUT at 5 MiB parts,
+listing, cleanup), and its conditional-put path was proven with the
+capability enabled in-process: first PUT succeeds, second raises
+`StorageAlreadyExistsError`, original object preserved. The shipped
+adapter keeps `conditional_put=False` (the export lock arbiter remains
+the default path) because this record is per-endpoint: flip the flag in
+`app/storage/s3.py` only for deployments whose endpoint has a PASS
+`conditional_create_if_none_match` row here, and re-run the spike for
+any other provider before relying on it.
+
 ### Object store (Phase 1): `app/storage/` + resources
 
 `app/storage/` is the adapter every later phase consumes:
@@ -320,8 +346,9 @@ failed, and HEAD-verified after Complete), `put_conditional`, paginated
 (HEAD-verified). Provider ETags are opaque and never compared to the
 SHA-256 values rows store.
 
-Capability flags encode the record above. The real endpoint is still
-UNVERIFIED, so the S3 adapter reports `conditional_put=False`: a conditional
+Capability flags encode the record above. The operator's production endpoint
+is still UNVERIFIED (the RustFS verification above covers a local RustFS
+instance only), so the S3 adapter reports `conditional_put=False`: a conditional
 PUT raises `StorageUnsupportedError` instead of silently overwriting, and a
 provider rejection at runtime surfaces as a domain `StorageError` with a
 fixed, secret-free message. Enabling conditional PUT is a one-flag change
