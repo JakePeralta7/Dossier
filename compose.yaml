@@ -103,7 +103,7 @@ x-app-env: &app-env
   DOSSIER_AUDIO_CACHE: "${DOSSIER_AUDIO_CACHE:-true}"
 
   # Queue, locks, upload bounds. DOSSIER_QUEUE_NAME is set per service.
-  DOSSIER_QUEUE_NAMES: "${DOSSIER_QUEUE_NAMES:-cpu,gpu:0,gpu:1,train}"
+  DOSSIER_QUEUE_NAMES: "${DOSSIER_QUEUE_NAMES:-cpu,gpu:0,gpu:1,train,edit}"
   DOSSIER_JOB_CANCEL_TIMEOUT_S: "${DOSSIER_JOB_CANCEL_TIMEOUT_S:-2}"
   DOSSIER_JOBS_WS_POLL_S: "${DOSSIER_JOBS_WS_POLL_S:-1}"
   DOSSIER_JOBS_WS_LIMIT: "${DOSSIER_JOBS_WS_LIMIT:-50}"
@@ -112,6 +112,12 @@ x-app-env: &app-env
   DOSSIER_WORKER_MAX_JOBS: "${DOSSIER_WORKER_MAX_JOBS:-4}"
   DOSSIER_UPLOAD_MAX_FILES: "${DOSSIER_UPLOAD_MAX_FILES:-100}"
   DOSSIER_UPLOAD_MAX_BYTES: "${DOSSIER_UPLOAD_MAX_BYTES:-17179869184}"
+
+  # FilmCraft CLI (the `edit` worker only). The binary is baked into the
+  # FilmCraft image; its version is asserted at worker startup.
+  DOSSIER_FILMCRAFT_CLI_PATH: "${DOSSIER_FILMCRAFT_CLI_PATH:-/usr/local/bin/filmcraft-cli}"
+  DOSSIER_FILMCRAFT_EXPECTED_VERSION: "${DOSSIER_FILMCRAFT_EXPECTED_VERSION:-0.21.1}"
+  DOSSIER_FILMCRAFT_DATA_DIR: "${DOSSIER_FILMCRAFT_DATA_DIR:-/tmp/filmcraft}"
 
 x-db-secrets: &db-secrets
   - postgres_password
@@ -280,6 +286,41 @@ services:
       - uploads:/data/uploads
       - exports:/data/exports
       - resources:/data/resources
+    restart: unless-stopped
+
+  filmcraft:
+    # The dedicated `edit` worker: one FilmCraft CLI at a time, no GPU and no
+    # model or upload volumes. Media roots are added read-only by
+    # compose.smb.yaml / compose.s3.yaml when they are configured.
+    build:
+      context: .
+      dockerfile: docker/filmcraft.Dockerfile
+    command: ["uv", "run", "arq", "app.queue.settings.WorkerSettings"]
+    environment:
+      <<: *app-env
+      DOSSIER_QUEUE_NAME: edit
+      DOSSIER_WORKER_MAX_JOBS: "1"
+    secrets: *db-secrets
+    <<: *hardening
+    logging: *logging
+    mem_limit: 8g
+    cpus: 4
+    # The CLI may be mid-export; arq waits for the running job and the runner
+    # kills the process group when Docker cancels the task.
+    stop_grace_period: 1m
+    read_only: true
+    tmpfs: ["/tmp"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      api: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+    volumes:
+      # Workspace, proxies and QC output; exports are the finished renders.
+      - datasets:/data/datasets
+      - exports:/data/exports
+      # Show resources (fonts, end cards, brand, SFX) are inputs only.
+      - resources:/data/resources:ro
     restart: unless-stopped
 
   train:

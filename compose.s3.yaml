@@ -68,6 +68,13 @@ services:
       - s3media:/media/s3:rslave
     depends_on:
       media-s3: { condition: service_started }
+  filmcraft:
+    environment:
+      DOSSIER_MEDIA_ROOTS: '${DOSSIER_MEDIA_ROOTS:-[{"name":"archive","kind":"s3","path":"/media/s3"}]}'
+    volumes:
+      - s3media:/media/s3:rslave
+    depends_on:
+      media-s3: { condition: service_started }
   train:
     environment:
       DOSSIER_MEDIA_ROOTS: '${DOSSIER_MEDIA_ROOTS:-[{"name":"archive","kind":"s3","path":"/media/s3"}]}'

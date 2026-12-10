@@ -145,3 +145,15 @@ def test_validate_backends_accepts_a_blank_face_embed_backend(
     assert [
         error for error in checks.validate_backends() if error.startswith("face-embed")
     ] == []
+
+
+def test_filmcraft_settings_defaults() -> None:
+    settings = Settings(_env_file=None)
+
+    assert settings.filmcraft_cli_path == Path("/usr/local/bin/filmcraft-cli")
+    assert settings.filmcraft_expected_version == "0.21.1"
+    assert settings.filmcraft_data_dir == Path("/tmp/filmcraft")
+
+
+def test_edit_is_a_configured_queue() -> None:
+    assert "edit" in Settings(_env_file=None).queue_name_set

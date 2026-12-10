@@ -10,6 +10,7 @@ Compose is the only runtime. Dev and prod are both built images; the API serves 
 | `api` | `docker/api.Dockerfile`, `runtime` | FastAPI + SPA on `:8000` |
 | `worker` | `docker/worker.Dockerfile`, `runtime` | CPU jobs: probe, faces, ingest, export |
 | `worker-gpu` | `docker/worker.Dockerfile`, `runtime` | diarization, ASD, embeddings |
+| `filmcraft` | `docker/filmcraft.Dockerfile`, `runtime` | FilmCraft CLI jobs on the `edit` queue |
 | `train` | `docker/train.Dockerfile`, `runtime` | profile-gated fine-tuning |
 | `postgres` | `pgvector/pgvector:0.8.7-pg19` | source of truth + vector search |
 | `valkey` | `valkey/valkey:8-alpine` | queue, progress, locks, cache |
@@ -24,7 +25,9 @@ profile-gated `train` service builds without a target override.
 Named volumes: `pgdata`, `valkeydata`, `datasets`, `models`, `runs`, `uploads`, `exports`. Workers mount
 `datasets`, `models`, `uploads` and `exports` read-write. Training additionally mounts `runs`. `uploads` is the
 API/worker staging area (`DOSSIER_UPLOAD_DIR=/data/uploads`); it is separate from masters so large
-multipart bodies never land on the image filesystem.
+multipart bodies never land on the image filesystem. The `filmcraft` worker mounts `datasets` and
+`exports` read-write and `resources` read-only (plus configured media roots read-only); it never
+mounts `models`, `uploads` or `runs`.
 
 `compose.storage.yaml` can bind every mutable volume under `DOSSIER_DATA_HOST`
 (default `D:/Dossier`) when C: is small. Read-only SMB/S3 media roots are added
@@ -112,12 +115,15 @@ Key runtime settings:
 - `DOSSIER_DATABASE_PASSWORD_FILE` — path to the Postgres password secret;
   `app/config.py` injects it into the DSN at startup
 - `DOSSIER_VALKEY_URL` — `redis://valkey:6379/0`
-- `DOSSIER_QUEUE_NAME` — arq queue for this worker (`cpu`, `gpu:0`, `train`); Compose sets it per service
+- `DOSSIER_QUEUE_NAME` — arq queue for this worker (`cpu`, `gpu:0`, `edit`, `train`); Compose sets it per service
 - `DOSSIER_FACE_BACKEND`, `DOSSIER_DIARIZER_BACKEND`, `DOSSIER_ASD_BACKEND`,
   `DOSSIER_VOICE_BACKEND`, `DOSSIER_VAD_BACKEND` — registry keys resolved at startup
 - `DOSSIER_MATCH_FLOOR`, `DOSSIER_MATCH_MARGIN`, `DOSSIER_ASD_*` — matching/ASD gates
 - `DOSSIER_DATASETS_DIR`, `DOSSIER_MODELS_DIR`, `DOSSIER_RUNS_DIR`, `DOSSIER_EXPORTS_DIR` — data roots
 - `DOSSIER_UPLOAD_DIR` — multipart staging; Compose sets `/data/uploads` on `api` and the workers
+- `DOSSIER_FILMCRAFT_CLI_PATH`, `DOSSIER_FILMCRAFT_EXPECTED_VERSION`, `DOSSIER_FILMCRAFT_DATA_DIR` —
+  the FilmCraft CLI binary, the version asserted at `edit` worker startup, and its writable data
+  directory (defaults `/usr/local/bin/filmcraft-cli`, `0.21.1`, `/tmp/filmcraft`)
 
 Model paths default under `DOSSIER_MODELS_DIR`, but `x-app-env` passes them
 explicitly. An explicit path wins over `app/config.py`'s `models_dir` rebase, so
@@ -211,7 +217,7 @@ pure liveness check.
 
 ## Hardening and limits
 
-The `api`, `worker` and `train` runtime images run as `dossier` (uid 10001). `/data/*` mount
+The `api`, `worker`, `filmcraft` and `train` runtime images run as `dossier` (uid 10001). `/data/*` mount
 points exist in the image, so a fresh named volume inherits that ownership. Volumes created
 earlier (root-owned) need a one-time fix before switching. `docker compose ... config --images`
 lists the real image names (e.g. `dossier-api`, `dossier-worker`; all app images run as 10001).
@@ -227,8 +233,8 @@ docker run --rm --user root -v dossier_runs:/data/runs --entrypoint chown dossie
 
 The dev targets stay root and writable (`compose.dev.yaml` sets `read_only: false`): they install
 and run through `uv` with caches and tests writing into `/app`. The runtime services use
-`init: true`, `cap_drop: [ALL]`, `no-new-privileges`, and for `api`/`worker`/`migrate` a read-only
-root filesystem with a `/tmp` tmpfs. `postgres` keeps its default capabilities because its
+`init: true`, `cap_drop: [ALL]`, `no-new-privileges`, and for `api`/`worker`/`filmcraft`/`migrate` a
+read-only root filesystem with a `/tmp` tmpfs. `postgres` keeps its default capabilities because its
 entrypoint chowns the data directory; `media-s3`/`media-smb` keep `SYS_ADMIN` for FUSE; `train`
 and `worker-gpu` keep a writable filesystem for model/training caches. The FUSE sidecars have no
 healthcheck (`rclone mount` has no cheap self-check and a NAS blip would flap them) and do not set
@@ -241,24 +247,26 @@ Documented limits (CPU services only):
 |---|---|---|
 | `api` | 2g | 2 |
 | `worker` | 6g | 4 |
+| `filmcraft` | 8g | 4 |
 | `postgres` | 2g | 2 |
 | `valkey` | 512m | 1 |
 
 `worker-gpu` and `train` are deliberately unlimited: starving inference or training is worse
-than a noisy neighbour. `stop_grace_period` is `1m` for `worker` and `5m` for `worker-gpu`/`train`.
-arq waits for the running job, so a job longer than the grace period is killed by Docker and its
-row stays `running` until `reconcile_jobs` repairs it. Logs rotate at 10 MB with 3 files per
-service (`json-file`).
+than a noisy neighbour. `stop_grace_period` is `1m` for `worker` and `filmcraft` and `5m` for
+`worker-gpu`/`train`. arq waits for the running job, so a job longer than the grace period is
+killed by Docker and its row stays `running` until `reconcile_jobs` repairs it. Logs rotate at
+10 MB with 3 files per service (`json-file`).
 
 ## Worker queues
 
 Each worker imports `app.queue.settings.WorkerSettings`. arq 0.28 has no `--queue` flag, so the
 queue comes from `DOSSIER_QUEUE_NAME` in the service environment (`cpu` for `worker`, `gpu:0` for
-`worker-gpu`). `functions` is derived from `TASK_REGISTRY`: probe/ingest/face detection and
-exports on CPU; diarization, voice/face embedding, ASD and the `analyze_episode` pipeline on
-`gpu:0`; eval and fine-tuning on the profile-gated `train` queue. Creating an episode enqueues
-`analyze_episode` automatically; the individual kinds remain available for targeted re-runs. Enqueue paths must use arq 0.28's `_queue_name` keyword, not the older
-`_queue` (which would be treated as a task argument).
+`worker-gpu`, `edit` for `filmcraft`). `functions` is derived from `TASK_REGISTRY`:
+probe/ingest/face detection and exports on CPU; diarization, voice/face embedding, ASD and the
+`analyze_episode` pipeline on `gpu:0`; eval and fine-tuning on the profile-gated `train` queue.
+Creating an episode enqueues `analyze_episode` automatically; the individual kinds remain
+available for targeted re-runs. Enqueue paths must use arq 0.28's `_queue_name` keyword, not the
+older `_queue` (which would be treated as a task argument).
 
 The API enqueues through `POST /api/jobs` with `{kind, episode_id?, params}`, returns 202, and is
 idempotent per `(episode_id, kind, params)`; the index treats NULL episodes as equal, and snapshot
@@ -284,6 +292,22 @@ unaffected):
 $env:DOSSIER_QUEUE_NAME='cpu'
 uv run python -c "import asyncio; asyncio.set_event_loop(asyncio.SelectorEventLoop()); from arq.worker import run_worker; from app.queue.settings import WorkerSettings; run_worker(WorkerSettings, burst=True)"
 ```
+
+### FilmCraft (`edit` queue)
+
+`filmcraft` builds `docker/filmcraft.Dockerfile`: the pinned `python:3.14-slim` base, ffmpeg,
+fontconfig, `fonts-noto-core` (OFL, includes Hebrew) and the official FilmCraft 0.21.1 Linux
+release. The archive is downloaded at build time and verified against its published sha256; the
+binary is never committed. The image runs as uid 10001 with a read-only root filesystem and one
+job at a time (`DOSSIER_WORKER_MAX_JOBS=1`); `HOME`, the `XDG_*` caches, the fontconfig search
+path and `DOSSIER_FILMCRAFT_DATA_DIR` all live on the `/tmp` tmpfs.
+
+On startup the `edit` worker asserts `filmcraft-cli --version` equals
+`DOSSIER_FILMCRAFT_EXPECTED_VERSION` (`0.21.1`); every other queue skips the check and never
+spawns the CLI. `app/edit/runner.py` invokes the CLI as an argv list (never a shell), drains
+stdout/stderr in reader threads, and on timeout or cancellation terminates the whole process
+group (`SIGTERM` then `SIGKILL`; `terminate` then `taskkill /T /F` on Windows) before surfacing
+`FilmCraftTimeout` or re-raising the cancellation.
 
 ## GPU (Windows / Docker Desktop)
 
@@ -352,6 +376,7 @@ docker compose -f compose.yaml -f compose.dev.yaml -f compose.smb.yaml config  #
 docker compose -f compose.yaml -f compose.dev.yaml build
 docker run --rm dossier-api id -u      # must not print 0
 docker run --rm dossier-worker id -u   # must not print 0
+docker run --rm dossier-filmcraft id -u  # must not print 0
 ```
 
 The API dev image contains `tests/` and `.importlinter`, so every check also runs inside the

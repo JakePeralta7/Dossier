@@ -121,9 +121,9 @@ back through an open `transaction()`/savepoint.
 
 ## Queue and jobs
 
-Valkey + arq. Queues are `cpu`, `gpu:0`, `gpu:1` and `train` (`DOSSIER_QUEUE_NAMES`); each
+Valkey + arq. Queues are `cpu`, `gpu:0`, `gpu:1`, `train` and `edit` (`DOSSIER_QUEUE_NAMES`); each
 worker consumes the one named by `DOSSIER_QUEUE_NAME` (`cpu` for `worker`, `gpu:0` for
-`worker-gpu`). arq 0.28 takes `_queue_name` on `enqueue_job`, not the older `_queue`, so every
+`worker-gpu`, `edit` for `filmcraft`). arq 0.28 takes `_queue_name` on `enqueue_job`, not the older `_queue`, so every
 enqueue/cancel path passes `_queue_name=spec.queue`; passing the old name would silently become a
 task argument.
 

@@ -30,6 +30,7 @@ from app.checks import (
 )
 from app.config import settings
 from app.db.session import engine
+from app.edit.runner import FilmCraftRunner
 from app.queue import tasks as _tasks  # noqa: F401  (populate TASK_REGISTRY)
 from app.queue.registry import TASK_REGISTRY, TaskSpec
 from app.services.jobs import JobService
@@ -148,6 +149,14 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         raise RuntimeError(
             f"DOSSIER_QUEUE_NAME {settings.queue_name!r} is not one of "
             f"{sorted(settings.queue_name_set)}"
+        )
+
+    # Only the edit worker may spawn the FilmCraft CLI: a missing or wrong
+    # binary must fail startup, not the first render. Every other queue stays
+    # independent of the 100 MB CLI and its image.
+    if settings.queue_name == "edit":
+        await FilmCraftRunner(settings.filmcraft_cli_path).ensure_version(
+            settings.filmcraft_expected_version
         )
 
     if settings.env == "dev":

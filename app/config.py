@@ -72,7 +72,7 @@ class Settings(BaseSettings):
     # set the API is allowed to enqueue to (task specs and startup checks).
     valkey_url: str = "redis://localhost:6379/0"
     queue_name: str = "cpu"
-    queue_names: str = "cpu,gpu:0,gpu:1,train"
+    queue_names: str = "cpu,gpu:0,gpu:1,train,edit"
     worker_max_jobs: int = 4
     job_cancel_timeout_s: float = 2.0
     jobs_ws_poll_s: float = Field(default=1.0, ge=0.1)
@@ -82,6 +82,13 @@ class Settings(BaseSettings):
     # crashed worker frees the device within one TTL instead of a day.
     lock_ttl_ms: int = Field(default=300_000, gt=0)
     lock_heartbeat_s: float = Field(default=100.0, gt=0.0)
+
+    # FilmCraft CLI (the dedicated `edit` worker). The binary is baked into the
+    # FilmCraft image and its version is asserted at worker startup; the data
+    # directory lives on the tmpfs because the container is read-only.
+    filmcraft_cli_path: Path = Path("/usr/local/bin/filmcraft-cli")
+    filmcraft_expected_version: str = "0.21.1"
+    filmcraft_data_dir: Path = Path("/tmp/filmcraft")
 
     @property
     def queue_name_set(self) -> frozenset[str]:

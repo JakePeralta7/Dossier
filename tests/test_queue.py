@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -66,6 +67,67 @@ def test_worker_functions_match_registry() -> None:
     }
     assert WorkerSettings.queue_name == settings.queue_name
     assert validate_tasks() == []
+
+
+async def test_startup_checks_filmcraft_version_only_on_edit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.queue import settings as worker
+
+    calls: list[tuple[str, object]] = []
+
+    class FakeRunner:
+        def __init__(self, binary: object) -> None:
+            calls.append(("init", binary))
+
+        async def ensure_version(self, expected: str) -> None:
+            calls.append(("ensure_version", expected))
+
+    monkeypatch.setattr(worker, "FilmCraftRunner", FakeRunner)
+    monkeypatch.setattr(worker, "run_checks", lambda: 0)
+    monkeypatch.setattr(worker, "freeze_registries", lambda: None)
+
+    monkeypatch.setattr(worker, "settings", Settings(_env_file=None, queue_name="cpu"))
+    await worker.on_startup({})
+    assert calls == []
+
+    monkeypatch.setattr(
+        worker,
+        "settings",
+        Settings(
+            _env_file=None,
+            queue_name="edit",
+            filmcraft_cli_path="/opt/filmcraft-cli",
+            filmcraft_expected_version="9.9.9",
+        ),
+    )
+    await worker.on_startup({})
+    assert calls == [
+        ("init", Path("/opt/filmcraft-cli")),
+        ("ensure_version", "9.9.9"),
+    ]
+
+
+async def test_startup_fails_when_filmcraft_version_is_wrong(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.edit.errors import FilmCraftVersionError
+    from app.queue import settings as worker
+
+    class WrongRunner:
+        def __init__(self, binary: object) -> None:
+            pass
+
+        async def ensure_version(self, expected: str) -> None:
+            raise FilmCraftVersionError(f"expected {expected}")
+
+    monkeypatch.setattr(worker, "FilmCraftRunner", WrongRunner)
+    monkeypatch.setattr(worker, "run_checks", lambda: 0)
+    monkeypatch.setattr(worker, "freeze_registries", lambda: None)
+    monkeypatch.setattr(worker, "settings", Settings(_env_file=None, queue_name="edit"))
+
+    with pytest.raises(FilmCraftVersionError):
+        await worker.on_startup({})
 
 
 def test_input_hash_is_stable_and_order_independent() -> None:

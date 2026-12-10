@@ -81,6 +81,13 @@ services:
       - podcasts-media:/media/podcasts:ro,rslave
     depends_on:
       media-smb: { condition: service_started }
+  filmcraft:
+    environment:
+      DOSSIER_MEDIA_ROOTS: '${DOSSIER_MEDIA_ROOTS:-[{"name":"podcasts","kind":"smb","path":"/media/podcasts"}]}'
+    volumes:
+      - podcasts-media:/media/podcasts:ro,rslave
+    depends_on:
+      media-smb: { condition: service_started }
   train:
     environment:
       DOSSIER_MEDIA_ROOTS: '${DOSSIER_MEDIA_ROOTS:-[{"name":"podcasts","kind":"smb","path":"/media/podcasts"}]}'
