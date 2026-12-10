@@ -1199,6 +1199,135 @@ async def test_export_missing_embedded_media_fails_before_cli(
     assert cache.pinned_paths() == frozenset()
 
 
+async def test_bulk_flac_extraction_rejects_corrupt_cache_by_sibling_sha(
+    uow: UnitOfWork, tmp_path: Path, bucket: CountingStore, cache: WorkingSetCache
+) -> None:
+    """I3 residual: bulk extraction (diarize mics subset) verifies SHA via
+    the angle sibling that owns the multitrack file's digest."""
+
+    require_ffmpeg()
+    datasets_dir = tmp_path / "datasets"
+    show = await uow.repository(Show).add(ShowFactory.build())
+    episode = await uow.repository(Episode).add(
+        EpisodeFactory.build(show_id=show.id, workspace=WORKSPACE)
+    )
+    master_file = make_video(tmp_path / "master.mp4", audio=True, duration=1.0)
+    data = master_file.read_bytes()
+    stored_path = f"{WORKSPACE}/angles/prog.mp4"
+    master_key = f"datasets/{stored_path}"
+    await put_bytes(bucket, master_key, data)
+    angle = await uow.repo(SourceRepository).add(
+        Source(
+            episode_id=episode.id,
+            kind="angle",
+            key="prog",
+            path=stored_path,
+            sha256=sha(data),
+        )
+    )
+    stream = await uow.repo(SourceRepository).add(
+        Source(
+            episode_id=episode.id,
+            kind="mic",
+            key="speaker0",
+            path=stored_path,
+            stream_index=1,
+        )
+    )
+    await uow.commit()
+    uow.session.expunge(angle)
+    uow.session.expunge(stream)
+    service = TrackService(
+        uow, datasets_dir=datasets_dir, store=bucket, cache=cache
+    )
+    angle_ref = _SourceRef.of(angle)
+    stream_ref = _SourceRef.of(stream)
+    assert stream_ref.sha256 == ""
+
+    # Pre-fill then same-size-corrupt the cached master.
+    cached = await cache.materialize(bucket, master_key)
+    corrupted = bytearray(cached.read_bytes())
+    corrupted[0] ^= 0xFF
+    cached.write_bytes(bytes(corrupted))
+
+    prefix = workspace_prefix_for(WORKSPACE)
+    root = datasets_dir / WORKSPACE
+    await service._ensure_audio_caches(  # noqa: SLF001
+        root,
+        [stream_ref],
+        workspace_prefix=prefix,
+        digest_sources=[angle_ref, stream_ref],
+    )
+
+    # The corrupt cache entry was rejected and refetched before extraction.
+    assert cached.read_bytes() == data
+    flac_key = audio_cache_key(prefix, stream.id)
+    assert await bucket.head(flac_key) is not None
+    local_flac = root / "analysis" / "audio" / f"{stream.id}.flac"
+    sidecar = json.loads(
+        (await bucket.get_stream(audio_cache_sidecar_key(prefix, stream.id))).stream.read()
+    )
+    assert sidecar["sha256"] == sha(local_flac.read_bytes())
+    from app.media.audio import decode_audio_async
+
+    assert (await decode_audio_async(local_flac)).size > 0
+
+
+async def test_proxy_subset_verifies_via_sibling_digest(
+    uow: UnitOfWork, tmp_path: Path, bucket: CountingStore, cache: WorkingSetCache
+) -> None:
+    """I3 residual: a subset proxy request for a stream row still verifies
+    the master SHA owned by its angle sibling."""
+
+    require_ffmpeg()
+    show = await uow.repository(Show).add(ShowFactory.build())
+    episode = await uow.repository(Episode).add(
+        EpisodeFactory.build(show_id=show.id, workspace=WORKSPACE, title="Episode One")
+    )
+    master_file = make_video(tmp_path / "master.mp4", audio=True, duration=1.0)
+    data = master_file.read_bytes()
+    stored_path = f"{WORKSPACE}/angles/prog.mp4"
+    master_key = f"datasets/{stored_path}"
+    await put_bytes(bucket, master_key, data)
+    await uow.repo(SourceRepository).add(
+        Source(
+            episode_id=episode.id,
+            kind="angle",
+            key="prog",
+            path=stored_path,
+            sha256=sha(data),
+        )
+    )
+    stream = await uow.repo(SourceRepository).add(
+        Source(
+            episode_id=episode.id,
+            kind="mic",
+            key="speaker0",
+            path=stored_path,
+            stream_index=1,
+        )
+    )
+    await uow.commit()
+
+    cached = await cache.materialize(bucket, master_key)
+    corrupted = bytearray(cached.read_bytes())
+    corrupted[0] ^= 0xFF
+    cached.write_bytes(bytes(corrupted))
+
+    service = EditExportService(
+        uow,
+        datasets_dir=tmp_path / "datasets",
+        exports_dir=tmp_path / "exports",
+        resources_dir=tmp_path / "resources",
+        store=bucket,
+        cache=cache,
+    )
+    outcome = await service.proxy(episode.id, source_ids=[stream.id])
+
+    assert outcome.generated == 1
+    assert cached.read_bytes() == data
+
+
 async def test_build_pins_only_selected_resources(
     uow: UnitOfWork,
     tmp_path: Path,

@@ -729,7 +729,9 @@ class TrackService(BaseService):
         if len(mics) >= 2:
             root, prefix = await self._workspace_ref(episode, sources)
             await self._uow.end_read_transaction()
-            await self._ensure_audio_caches(root, mics, workspace_prefix=prefix)
+            await self._ensure_audio_caches(
+                root, mics, workspace_prefix=prefix, digest_sources=source_refs
+            )
             for index, source in enumerate(mics):
                 async with pinned_source_path(
                     self._store,
@@ -834,7 +836,9 @@ class TrackService(BaseService):
             await report(1.0, "no speaker turns to embed")
             return entries
 
-        await self._ensure_audio_caches(root, source_refs, workspace_prefix=prefix)
+        await self._ensure_audio_caches(
+            root, source_refs, workspace_prefix=prefix, digest_sources=source_refs
+        )
         embedder = self._make_voice_embedder()
         dimension = int(getattr(embedder, "dimension", 0) or 0)
         errors = embedder_dimension_errors("voice", dimension)
@@ -1391,13 +1395,22 @@ class TrackService(BaseService):
         sources: Sequence[_SourceRef],
         *,
         workspace_prefix: str | None = None,
+        digest_sources: Sequence[_SourceRef] | None = None,
     ) -> None:
-        """Extract every missing embedded speaker stream in one pass per file."""
+        """Extract every missing embedded speaker stream in one pass per file.
+
+        ``digest_sources`` is the full episode source list when ``sources``
+        is a subset (e.g. the mics): embedded-stream rows carry no file
+        digest, so bucket-master SHA verification needs the sibling angle
+        row that owns the multitrack file's digest.
+        """
 
         if not settings.audio_cache:
             return
         if self._store is not None and workspace_prefix is not None:
-            await self._ensure_audio_caches_s3(root, sources, workspace_prefix)
+            await self._ensure_audio_caches_s3(
+                root, sources, workspace_prefix, digest_sources=digest_sources
+            )
             return
         pending: dict[Path, dict[int, Path]] = defaultdict(dict)
         for source in sources:
@@ -1415,7 +1428,12 @@ class TrackService(BaseService):
             )
 
     async def _ensure_audio_caches_s3(
-        self, root: Path, sources: Sequence[_SourceRef], workspace_prefix: str
+        self,
+        root: Path,
+        sources: Sequence[_SourceRef],
+        workspace_prefix: str,
+        *,
+        digest_sources: Sequence[_SourceRef] | None = None,
     ) -> None:
         """Object-store twin of the bulk FLAC pre-extraction.
 
@@ -1459,7 +1477,7 @@ class TrackService(BaseService):
             self._cache,
             self._datasets_dir,
             [source for source, _local in extract_refs],
-            digest_sources=sources,
+            digest_sources=sources if digest_sources is None else digest_sources,
         ) as resolved:
             pending: dict[Path, dict[int, Path]] = defaultdict(dict)
             pending_source: dict[Path, UUID] = {}

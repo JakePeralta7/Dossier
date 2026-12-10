@@ -590,6 +590,10 @@ class EditExportService(BaseService):
             root = require_workspace(self._datasets_dir, episode, sources)
         wanted = _select_sources(sources, source_ids)
         refs = [_SourceRef.of(source) for source in wanted]
+        # Full episode list for sibling digests: a subset proxy request for
+        # an embedded-stream row must still verify the file SHA-256 owned
+        # by its angle/mixed sibling row.
+        all_refs = [_SourceRef.of(source) for source in sources]
         await self._uow.end_read_transaction()
 
         log_path = job_dir(root, job_id) / "ffmpeg.log" if job_id else None
@@ -604,7 +608,7 @@ class EditExportService(BaseService):
                 f"proxy {index + 1}/{len(refs)}",
             )
             items.append(
-                await self._one_proxy(episode_id, ref, root, log_path, refs)
+                await self._one_proxy(episode_id, ref, root, log_path, all_refs)
             )
         await _report(progress, 1.0, "proxies ready")
         return ProxyOutcome(items=tuple(items))
