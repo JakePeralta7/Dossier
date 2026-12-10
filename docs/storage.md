@@ -104,11 +104,14 @@ report counts only, never a host path, and are safe to re-run:
   `show_resource` row and every sha256 recorded in a stored edit-revision
   manifest (a manifest has no show, so a hash keeps the blob under every
   show). It deletes only unreferenced regular files older than
-  `DOSSIER_RESOURCES_GC_GRACE_DAYS` (default 7; `0` sweeps immediately),
+  `DOSSIER_RESOURCES_GC_GRACE_DAYS` (default 7; `0` means "sweep immediately",
+  not "keep", so keep a non-zero grace while uploads may be in flight - an
+  upload promoted just before the sweep and not yet committed can race it),
   removes unreferenced `.thumbs/` previews, sweeps stale upload staging under
   `.staging/` and prunes empty directories. Symlinks and paths escaping the
-  root are never touched. A manifest that cannot be read blocks deletion for
-  that run (a warning is reported) instead of guessing.
+  root are never touched. A workspace that is missing or unlistable, a
+  symlinked manifests directory or a manifest that cannot be read blocks
+  deletion for that run (a warning is reported) instead of guessing.
 - `gc_exports` removes published export units (the media and its mandatory
   `.json` sidecar, both or neither) older than `DOSSIER_EXPORTS_RETENTION_DAYS`
   (default 30; `0` keeps every export) and stale temporary files (`.tmp-*`,

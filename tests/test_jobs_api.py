@@ -319,6 +319,29 @@ async def test_reconcile_jobs_can_be_invoked_again(
     assert len(queue.enqueued) == 2
 
 
+@pytest.mark.parametrize("kind", ["gc_resources", "gc_exports"])
+async def test_gc_kinds_can_be_invoked_again(
+    client: AsyncClient,
+    queue: FakeJobQueue,
+    uow: UnitOfWork,
+    kind: str,
+) -> None:
+    """Both maintenance sweeps re-enqueue after succeeding."""
+
+    first = await client.post("/api/jobs", json={"kind": kind})
+    assert first.status_code == 202
+    job_id = UUID(first.json()["id"])
+    service = JobService(uow)
+    assert await service.mark_running(job_id)
+    assert await service.mark_succeeded(job_id)
+
+    second = await client.post("/api/jobs", json={"kind": kind})
+    assert second.status_code == 202
+    assert second.json()["id"] == first.json()["id"]
+    assert second.json()["status"] == "queued"
+    assert len(queue.enqueued) == 2
+
+
 async def test_succeeded_kinds_are_not_rerun_by_the_generic_route(
     client: AsyncClient, queue: FakeJobQueue, uow: UnitOfWork
 ) -> None:

@@ -16,14 +16,18 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from pydantic import ValidationError
 
+from app.config import Settings
+from app.media.bundle import SPEC_NAME
 from app.models.episode import Episode
 from app.models.show import Show
 from app.models.show_resource import ShowResource
+from app.models.source import Source
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.gc import STAGING_DIR, ResourceGcResult, ResourceGcService
-from app.services.paths import manifest_file
-from tests.factories import EpisodeFactory, ShowFactory
+from app.services.paths import edit_dir, manifest_file
+from tests.factories import EpisodeFactory, ShowFactory, SourceFactory
 
 DAY = 24 * 60 * 60
 OLD = 30 * DAY  # well past the 7-day grace window
@@ -186,6 +190,139 @@ async def test_manifest_only_reference_keeps_every_show_copy(
     assert other.is_file()
     assert result.referenced == 2
     assert result.deleted == 0
+
+
+async def test_storage_path_reference_keeps_the_blob(
+    service: ResourceGcService,
+    uow: UnitOfWork,
+    show: Show,
+    resources_dir: Path,
+) -> None:
+    """The exact stored path counts even when the row's sha differs from it."""
+
+    directory_sha = "6" * 64
+    row_sha = "7" * 64
+    path = write_blob(resources_dir, show.id, directory_sha)
+    await add_row(
+        uow,
+        show,
+        sha=row_sha,
+        storage_path=f"{show.id}/font/{directory_sha}/asset.ttf",
+    )
+    age(path)
+
+    result = await service.sweep()
+
+    assert path.is_file()
+    assert result.referenced == 1
+    assert result.deleted == 0
+
+
+async def test_legacy_workspace_manifest_is_found_from_sources(
+    service: ResourceGcService,
+    uow: UnitOfWork,
+    show: Show,
+    resources_dir: Path,
+    datasets_dir: Path,
+) -> None:
+    """A row without ``workspace`` resolves its bundle like the rest of the app."""
+
+    workspace = datasets_dir / "shows/legacy-show/legacy-episode"
+    (workspace / "angles").mkdir(parents=True)
+    (workspace / SPEC_NAME).write_text("", encoding="utf-8")
+    episode = await uow.repository(Episode).add(
+        EpisodeFactory.build(show_id=show.id, workspace="")
+    )
+    await uow.repository(Source).add(
+        SourceFactory.build(
+            episode_id=episode.id,
+            path="shows/legacy-show/legacy-episode/angles/a.mp4",
+            root="",
+        )
+    )
+    await uow.commit()
+
+    sha = "8" * 64
+    path = write_blob(resources_dir, show.id, sha)
+    manifest = manifest_file(workspace, 1)
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(
+        json.dumps({"resources": [{"sha256": sha}]}), encoding="utf-8"
+    )
+    age(path)
+
+    result = await service.sweep()
+
+    assert path.is_file()
+    assert result.deleted == 0
+    assert not result.warnings
+
+
+async def test_missing_workspace_aborts_deletion(
+    service: ResourceGcService,
+    uow: UnitOfWork,
+    show: Show,
+    resources_dir: Path,
+) -> None:
+    await uow.repository(Episode).add(
+        EpisodeFactory.build(show_id=show.id, workspace="shows/gone/episode")
+    )
+    await uow.commit()
+    path = write_blob(resources_dir, uuid4(), "9" * 64)
+    age(path)
+
+    result = await service.sweep()
+
+    assert path.is_file()
+    assert result.deleted == 0
+    assert result.warnings
+
+
+async def test_symlinked_manifests_directory_aborts_deletion(
+    service: ResourceGcService,
+    uow: UnitOfWork,
+    show: Show,
+    episode: Episode,
+    resources_dir: Path,
+    datasets_dir: Path,
+    tmp_path: Path,
+) -> None:
+    manifests = edit_dir(datasets_dir / episode.workspace) / "manifests"
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    if manifests.exists():
+        manifests.rmdir()
+    make_directory_link(elsewhere, manifests)
+    path = write_blob(resources_dir, show.id, "a" * 64)
+    age(path)
+
+    result = await service.sweep()
+
+    assert path.is_file()
+    assert result.deleted == 0
+    assert any("manifest" in warning for warning in result.warnings)
+
+
+async def test_stale_temp_inside_a_referenced_sha_dir_is_swept(
+    service: ResourceGcService,
+    uow: UnitOfWork,
+    show: Show,
+    resources_dir: Path,
+) -> None:
+    sha = "b" * 64
+    blob = write_blob(resources_dir, show.id, sha)
+    temporary = blob.parent / f".partial.tmp-{'c' * 32}"
+    temporary.write_bytes(b"junk")
+    await add_row(
+        uow, show, sha=sha, storage_path=f"{show.id}/font/{sha}/asset.ttf"
+    )
+    age(temporary)
+
+    result = await service.sweep()
+
+    assert blob.is_file()
+    assert not temporary.exists()
+    assert result.deleted == 1
 
 
 async def test_unreferenced_old_blob_deleted_and_recent_kept(
@@ -364,6 +501,15 @@ async def test_second_run_deletes_nothing(
     assert first.deleted == 1
     assert second.deleted == 0
     assert second.bytes_freed == 0
+
+
+def test_resources_grace_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert Settings(_env_file=None).resources_gc_grace_days == 7
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, resources_gc_grace_days=-1)
+
+    monkeypatch.setenv("DOSSIER_RESOURCES_GC_GRACE_DAYS", "0")
+    assert Settings(_env_file=None).resources_gc_grace_days == 0
 
 
 def test_result_fields_are_counts_only() -> None:

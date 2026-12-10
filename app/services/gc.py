@@ -15,16 +15,23 @@ re-run:
 
 Both never follow a symlink, never touch anything that resolves outside their
 root, report counts only (never a host path) and prune empty directories
-bottom-up. A resource manifest that cannot be read leaves its references
-unknown, so that sweep deletes nothing and reports a warning instead.
+bottom-up. A workspace that cannot be resolved or listed, a symlinked
+manifests directory or a manifest that cannot be read leaves references
+unknown, so the resource sweep deletes nothing and reports a warning instead.
+
+``resources_gc_grace_days=0`` means "sweep immediately", not "keep" (unlike
+``exports_retention_days=0``, which keeps every export). The sweep never
+deletes anything newer than the instant it started, but an upload promoted
+just before that instant and not yet committed can still race the sweep; keep
+a non-zero grace while uploads may be in flight.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
-import shutil
 import time
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextlib import suppress
@@ -36,13 +43,16 @@ from uuid import uuid4
 import anyio
 
 from app.config import settings
+from app.core.exceptions import InvalidOperationError
 from app.media.resources import THUMBNAIL_DIR
 from app.media.storage import resolve_under
 from app.repositories.episode import EpisodeRepository
 from app.repositories.resource import ResourceRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
-from app.services.paths import edit_dir
+from app.services.paths import edit_dir, workspace_root
+
+logger = logging.getLogger("dossier.gc")
 
 Progress = Callable[[float, str], Awaitable[None]]
 
@@ -135,11 +145,16 @@ class ResourceGcService(BaseService):
     ) -> ResourceGcResult:
         """Collect every reference, then sweep the volume in a worker thread."""
 
+        # The sweep start is the age floor for grace 0: anything written after
+        # this instant (an in-flight upload) is never deleted.
+        started = time.time()
         await _report(progress, 0.02, "collecting resource references")
         resources = await self._uow.repo(ResourceRepository).list_all()
         referenced_shas = frozenset(row.sha256 for row in resources)
         referenced_paths = frozenset(row.storage_path for row in resources)
-        workspaces = await self._uow.repo(EpisodeRepository).list_workspaces()
+        workspaces, unresolved = await _resolve_workspaces(
+            self._uow, self._datasets_dir
+        )
         await self._uow.end_read_transaction()
 
         await _report(progress, 0.10, "sweeping the resources volume")
@@ -147,11 +162,12 @@ class ResourceGcService(BaseService):
             partial(
                 _sweep_resources,
                 self._resources_dir,
-                datasets_dir=self._datasets_dir,
                 workspaces=workspaces,
+                unresolved_workspaces=unresolved,
                 referenced_shas=referenced_shas,
                 referenced_paths=referenced_paths,
                 grace_seconds=self._grace_days * 24 * 60 * 60,
+                now=started,
             )
         )
         await _report(progress, 1.0, "resource sweep complete")
@@ -196,8 +212,11 @@ class ExportGcService(BaseService):
     ) -> ExportGcResult:
         """Sweep exports and edit temp files in a worker thread."""
 
+        started = time.time()
         await _report(progress, 0.02, "collecting export sweep roots")
-        workspaces = await self._uow.repo(EpisodeRepository).list_workspaces()
+        workspaces, unresolved = await _resolve_workspaces(
+            self._uow, self._datasets_dir
+        )
         await self._uow.end_read_transaction()
 
         await _report(progress, 0.10, "sweeping exports")
@@ -205,12 +224,15 @@ class ExportGcService(BaseService):
             partial(
                 _sweep_exports,
                 self._exports_dir,
-                datasets_dir=self._datasets_dir,
                 workspaces=workspaces,
+                unresolved_workspaces=unresolved,
                 retention_seconds=self._retention_days * 24 * 60 * 60,
                 temp_grace_seconds=self._temp_grace_days * 24 * 60 * 60,
+                now=started,
             )
         )
+        for warning in outcome.warnings:
+            logger.warning("gc_exports: %s", warning)
         await _report(progress, 1.0, "export sweep complete")
         return ExportGcResult(
             seen=outcome.seen,
@@ -238,8 +260,8 @@ class _Sweep:
 def _sweep_resources(
     resources_dir: Path,
     *,
-    datasets_dir: Path,
-    workspaces: Sequence[str],
+    workspaces: Sequence[Path],
+    unresolved_workspaces: int,
     referenced_shas: frozenset[str],
     referenced_paths: frozenset[str],
     grace_seconds: float,
@@ -255,9 +277,14 @@ def _sweep_resources(
     if not root.is_dir():
         return outcome
 
-    manifest_shas, manifest_failures = _manifest_references(
-        Path(datasets_dir), workspaces
-    )
+    if unresolved_workspaces:
+        outcome.warnings.append(
+            f"{unresolved_workspaces} episode workspace(s) could not be "
+            "resolved; nothing was deleted"
+        )
+        return outcome
+
+    manifest_shas, manifest_failures = _manifest_references(workspaces)
     if manifest_failures:
         # A revision whose references are unknown could own any blob, so a
         # failed read always wins over deletion. The operator sees a warning.
@@ -287,8 +314,18 @@ def _sweep_resources(
         if relative_path.parts and relative_path.parts[0] == STAGING_DIR:
             continue
         outcome.seen += 1
+        # An exact row reference is the most specific answer: never sweep it.
+        if path in keep_files:
+            outcome.referenced += 1
+            continue
+        # A temp name is swept on age alone, even inside a referenced sha
+        # directory (a crashed upload or export left it there).
+        if _is_temp_name(path.name):
+            if _mtime(path) < cutoff:
+                _remove_file(path, outcome)
+            continue
         sha = _blob_sha(path, root)
-        if sha in shas or path in keep_files:
+        if sha in shas:
             outcome.referenced += 1
             continue
         if _mtime(path) >= cutoff:
@@ -310,34 +347,37 @@ def _blob_sha(path: Path, root: Path) -> str:
     return path.parent.name
 
 
-def _manifest_references(
-    datasets_dir: Path, workspaces: Iterable[str]
-) -> tuple[set[str], int]:
+def _manifest_references(workspaces: Iterable[Path]) -> tuple[set[str], int]:
     """Every ``resources[].sha256`` in every readable revision manifest.
 
-    Returns the hashes and the number of manifests (or workspaces) that could
-    not be read. A missing manifests directory is not a failure: most
-    workspaces never stored one.
+    Returns the hashes and the number of references that could not be
+    determined: a workspace that is missing or unlistable, a symlinked (or
+    escaping) manifests directory, or a manifest that cannot be read. A
+    workspace that exists but never stored a manifest contributes no failure.
     """
 
     shas: set[str] = set()
     failures = 0
-    try:
-        base = datasets_dir.resolve()
-    except OSError:
-        return shas, 1
-
     for workspace in workspaces:
-        if not workspace:
-            continue
         try:
-            root = resolve_under(base, workspace)
-        except ValueError:
+            if not workspace.is_dir():
+                failures += 1
+                continue
+        except OSError:
             failures += 1
             continue
-        manifests = edit_dir(root) / "manifests"
+        manifests = edit_dir(workspace) / "manifests"
         try:
-            if manifests.is_symlink() or not manifests.is_dir():
+            if manifests.is_symlink():
+                failures += 1
+                continue
+            if not manifests.exists():
+                continue
+            if not manifests.is_dir():
+                failures += 1
+                continue
+            if not manifests.resolve().is_relative_to(workspace.resolve()):
+                failures += 1
                 continue
             entries = list(manifests.iterdir())
         except OSError:
@@ -345,9 +385,13 @@ def _manifest_references(
             continue
         for path in entries:
             try:
-                if path.is_symlink() or not path.is_file():
+                if path.is_symlink():
+                    failures += 1
+                    continue
+                if not path.is_file():
                     continue
             except OSError:
+                failures += 1
                 continue
             if path.suffix.lower() != ".json":
                 continue
@@ -391,7 +435,7 @@ def _sweep_whole_entries(root: Path, *, cutoff: float) -> tuple[int, int]:
     """
 
     try:
-        if root.is_symlink() or not root.is_dir():
+        if _is_link(root) or not root.is_dir():
             return 0, 0
         entries = list(root.iterdir())
     except OSError:
@@ -401,13 +445,9 @@ def _sweep_whole_entries(root: Path, *, cutoff: float) -> tuple[int, int]:
         try:
             if _is_link(entry) or not _tree_is_stale(entry, cutoff):
                 continue
-            file_count, entry_size = _tree_totals(entry)
-            if entry.is_dir():
-                shutil.rmtree(entry, ignore_errors=True)
-            else:
-                entry.unlink()
         except OSError:
             continue
+        file_count, entry_size = _remove_tree(entry, cutoff=cutoff)
         files += file_count
         size += entry_size
     return files, size
@@ -416,23 +456,39 @@ def _sweep_whole_entries(root: Path, *, cutoff: float) -> tuple[int, int]:
 # -------------------------------------------------------------------- export
 
 
+@dataclass(slots=True)
+class _ExportSweep:
+    """Mutable counters and path-free warnings for one export sweep."""
+
+    seen: int = 0
+    deleted: int = 0
+    bytes_freed: int = 0
+    dirs_pruned: int = 0
+    warnings: list[str] = field(default_factory=list)
+
+
 def _sweep_exports(
     exports_dir: Path,
     *,
-    datasets_dir: Path,
-    workspaces: Sequence[str],
+    workspaces: Sequence[Path],
+    unresolved_workspaces: int,
     retention_seconds: float,
     temp_grace_seconds: float,
     now: float | None = None,
-) -> ExportGcResult:
+) -> _ExportSweep:
     """Delete old export units and stale temporaries; count the outcome."""
 
     clock = time.time() if now is None else now
-    seen = deleted = bytes_freed = dirs_pruned = 0
+    outcome = _ExportSweep()
+    if unresolved_workspaces:
+        outcome.warnings.append(
+            f"{unresolved_workspaces} episode workspace(s) could not be "
+            "resolved; their temp files were not swept"
+        )
     try:
         root = Path(exports_dir).resolve()
     except OSError:
-        return ExportGcResult()
+        return outcome
 
     if root.is_dir():
         directories, files = _walk_tree(root)
@@ -444,18 +500,18 @@ def _sweep_exports(
             sidecar = media.with_name(f"{media.name}.json")
             if sidecar not in present:
                 continue
-            seen += 1
+            outcome.seen += 1
             if retention_seconds <= 0 or _mtime(media) >= retention_cutoff:
                 continue
             freed = _remove_unit(media, sidecar)
             if freed is None:
                 continue
-            deleted += 2
-            bytes_freed += freed
-        dirs_pruned += _prune_empty(directories, root=root)
+            outcome.deleted += 2
+            outcome.bytes_freed += freed
+        outcome.dirs_pruned += _prune_empty(directories, root=root)
 
     temp_cutoff = clock - temp_grace_seconds
-    edits = _edit_dirs(Path(datasets_dir), workspaces)
+    edits = [edit_dir(workspace) for workspace in workspaces]
     for temp_root in [
         root,
         *(
@@ -465,45 +521,22 @@ def _sweep_exports(
         ),
     ]:
         removed, freed, pruned = _sweep_temps(temp_root, cutoff=temp_cutoff)
-        deleted += removed
-        bytes_freed += freed
-        dirs_pruned += pruned
+        outcome.deleted += removed
+        outcome.bytes_freed += freed
+        outcome.dirs_pruned += pruned
     for edit in edits:
         removed, freed = _sweep_whole_entries(edit / STAGING_DIR, cutoff=temp_cutoff)
-        deleted += removed
-        bytes_freed += freed
+        outcome.deleted += removed
+        outcome.bytes_freed += freed
 
-    return ExportGcResult(
-        seen=seen,
-        deleted=deleted,
-        bytes_freed=bytes_freed,
-        dirs_pruned=dirs_pruned,
-    )
-
-
-def _edit_dirs(datasets_dir: Path, workspaces: Iterable[str]) -> list[Path]:
-    """Every episode's resolved edit directory (malformed workspaces skipped)."""
-
-    directories: list[Path] = []
-    try:
-        base = datasets_dir.resolve()
-    except OSError:
-        return directories
-    for workspace in workspaces:
-        if not workspace:
-            continue
-        try:
-            directories.append(edit_dir(resolve_under(base, workspace)))
-        except ValueError:
-            continue
-    return directories
+    return outcome
 
 
 def _sweep_temps(root: Path, *, cutoff: float) -> tuple[int, int, int]:
     """Remove stale temp files/dirs below ``root``; returns (files, bytes, dirs)."""
 
     try:
-        if root.is_symlink() or not root.is_dir():
+        if _is_link(root) or not root.is_dir():
             return 0, 0, 0
     except OSError:
         return 0, 0, 0
@@ -530,8 +563,7 @@ def _sweep_temps(root: Path, *, cutoff: float) -> tuple[int, int, int]:
             or not _tree_is_stale(directory, cutoff)
         ):
             continue
-        file_count, size = _tree_totals(directory)
-        shutil.rmtree(directory, ignore_errors=True)
+        file_count, size = _remove_tree(directory, cutoff=cutoff)
         deleted += file_count
         bytes_freed += size
 
@@ -571,10 +603,11 @@ def _remove_unit(media: Path, sidecar: Path) -> int | None:
     freed = 0
     for temporary in (media_temporary, sidecar_temporary):
         try:
-            freed += temporary.stat(follow_symlinks=False).st_size
+            size = temporary.stat(follow_symlinks=False).st_size
             temporary.unlink()
         except OSError:
             continue
+        freed += size
     return freed
 
 
@@ -652,25 +685,67 @@ def _tree_is_stale(path: Path, cutoff: float) -> bool:
     return True
 
 
-def _tree_totals(path: Path) -> tuple[int, int]:
-    """Regular-file count and byte total of a tree (symlinks skipped)."""
+def _remove_tree(entry: Path, *, cutoff: float) -> tuple[int, int]:
+    """Remove one entry; count only the files actually removed.
 
-    files = 0
-    size = 0
-    stack = [path]
-    while stack:
-        current = stack.pop()
-        try:
-            if _is_link(current):
-                continue
-            if current.is_dir(follow_symlinks=False):
-                stack.extend(current.iterdir())
-            elif current.is_file(follow_symlinks=False):
-                files += 1
-                size += current.stat(follow_symlinks=False).st_size
-        except OSError:
+    Files newer than ``cutoff`` are left in place (a writer may still be
+    appending), and directories are removed only once empty, so a concurrent
+    upload is never deleted from a stale listing.
+    """
+
+    if _is_link(entry):
+        return 0, 0
+    try:
+        is_directory = entry.is_dir(follow_symlinks=False)
+    except OSError:
+        return 0, 0
+    if not is_directory:
+        if _mtime(entry) >= cutoff:
+            return 0, 0
+        freed = _remove_file(entry, None)
+        return (1, freed) if freed is not None else (0, 0)
+
+    directories, files = _walk_tree(entry)
+    count = size = 0
+    for path in files:
+        if _mtime(path) >= cutoff:
             continue
-    return files, size
+        freed = _remove_file(path, None)
+        if freed is None:
+            continue
+        count += 1
+        size += freed
+    for directory in sorted(
+        [*directories, entry], key=lambda path: len(path.parts), reverse=True
+    ):
+        with suppress(OSError):
+            directory.rmdir()
+    return count, size
+
+
+async def _resolve_workspaces(
+    uow: UnitOfWork, datasets_dir: Path
+) -> tuple[list[Path], int]:
+    """Every episode workspace, with the legacy source-based fallback.
+
+    Returns the resolved roots (deduplicated) and the number of episodes whose
+    workspace could not be determined: a legacy row whose bundle cannot be
+    found, or a stored workspace that escapes ``datasets_dir``.
+    """
+
+    episodes = await uow.repo(EpisodeRepository).list_all_with_sources()
+    roots: dict[Path, None] = {}
+    unresolved = 0
+    for episode in episodes:
+        try:
+            root = workspace_root(datasets_dir, episode, episode.sources)
+        except InvalidOperationError:
+            root = None
+        if root is None:
+            unresolved += 1
+            continue
+        roots[root] = None
+    return list(roots), unresolved
 
 
 def _remove_file(path: Path, outcome: _Sweep | None) -> int | None:

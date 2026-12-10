@@ -45,19 +45,21 @@ class EpisodeRepository(BaseRepository[Episode]):
         )
         return int((await self._session.scalar(stmt)) or 0)
 
-    async def list_workspaces(self) -> list[str]:
-        """Every non-empty workspace path, relative to ``datasets_dir``.
+    async def list_all_with_sources(self) -> list[Episode]:
+        """Every episode with its sources eager-loaded.
 
-        The GC sweeps read this to find revision manifests and edit temp files;
-        an episode without a workspace contributes nothing.
+        The GC sweeps resolve each workspace with the same fallback the rest
+        of the app uses (a legacy row without ``workspace`` is found from its
+        sources' bundle), so they need every episode and its sources without
+        lazy IO.
         """
 
         stmt = (
-            select(Episode.workspace)
-            .where(Episode.workspace != "")
-            .order_by(Episode.workspace)
+            self._select()
+            .options(selectinload(Episode.sources))
+            .order_by(Episode.created_at, Episode.id)
         )
-        return [str(value) for value in (await self._session.scalars(stmt)).all()]
+        return list((await self._session.scalars(stmt)).unique().all())
 
     async def get_by_source_hash(
         self, show_id: UUID, source_hash: str

@@ -240,6 +240,63 @@ async def test_stale_temporaries_are_swept_and_fresh_kept(
     assert result.deleted == 4
 
 
+async def test_unresolved_workspace_is_reported_but_exports_still_swept(
+    uow: UnitOfWork,
+    exports_dir: Path,
+    datasets_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    show = await uow.repository(Show).add(ShowFactory.build())
+    await uow.repository(Episode).add(
+        EpisodeFactory.build(show_id=show.id, workspace="")
+    )
+    await uow.commit()
+    media, sidecar = make_export(exports_dir, age_seconds=OLD)
+    service = ExportGcService(
+        uow,
+        exports_dir=exports_dir,
+        datasets_dir=datasets_dir,
+        retention_days=30,
+    )
+
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        "app.services.gc.logger.warning",
+        lambda message, *args: warnings.append(message % args),
+    )
+
+    result = await service.sweep()
+
+    assert not media.exists()
+    assert sidecar is not None and not sidecar.exists()
+    assert result.deleted == 2
+    assert any("workspace" in message for message in warnings)
+
+
+def test_remove_unit_restores_the_media_when_the_sidecar_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services.gc import _remove_unit
+
+    media = tmp_path / "clip.mp4"
+    media.write_bytes(b"media-bytes")
+    sidecar = tmp_path / "clip.mp4.json"
+    sidecar.write_text("{}", encoding="utf-8")
+    original = Path.rename
+
+    def failing(self: Path, target: Path) -> Path:
+        if self == sidecar and ".tmp-" in target.name:
+            raise OSError("the sidecar is locked")
+        return original(self, target)
+
+    monkeypatch.setattr(Path, "rename", failing)
+
+    assert _remove_unit(media, sidecar) is None
+    assert media.read_bytes() == b"media-bytes"
+    assert sidecar.is_file()
+    assert not [path for path in tmp_path.iterdir() if ".tmp-" in path.name]
+
+
 # --- directories, idempotency and shape -------------------------------------
 
 
