@@ -816,6 +816,45 @@ async def test_media_reference_source_stays_on_filesystem(
         await service.resolve(episode.id, source.id)
 
 
+async def test_media_unconverted_reference_refuses_colliding_bucket_master(
+    uow: UnitOfWork, tmp_path: Path, bucket: CountingStore
+) -> None:
+    """A HEAD hit at the derived key must not serve an unconverted row.
+
+    Mirrors the tracks/edit digest-pin refusal: an unverified bucket
+    object is never this reference row's master, even when its bytes
+    would not match the row digest.
+    """
+
+    from app.core.exceptions import NotFoundError
+
+    show = await uow.repository(Show).add(ShowFactory.build())
+    episode = await uow.repository(Episode).add(
+        EpisodeFactory.build(
+            show_id=show.id, workspace=WORKSPACE, storage="reference"
+        )
+    )
+    source = await uow.repo(SourceRepository).add(
+        Source(
+            episode_id=episode.id,
+            kind="angle",
+            key="cam",
+            path="show/clip.mp4",
+            root="podcasts",
+            sha256=sha(b"reference-bytes"),
+        )
+    )
+    await uow.commit()
+    # Collision: an unrelated object already sits at datasets/<stored path>.
+    await put_bytes(bucket, "datasets/show/clip.mp4", b"colliding-bytes")
+
+    service = MediaService(uow, datasets_dir=tmp_path / "datasets", store=bucket)
+
+    with pytest.raises(NotFoundError):
+        await service.resolve(episode.id, source.id)
+    assert await bucket.head("datasets/show/clip.mp4") is not None
+
+
 def _canonical_project(media_path: str) -> bytes:
     return json.dumps(
         {
