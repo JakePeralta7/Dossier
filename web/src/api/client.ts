@@ -14,6 +14,9 @@ import type {
   PersonMatch,
   Ready,
   Resource,
+  S3AddressingStyle,
+  S3ConnectionTest,
+  SetupStatus,
   Show,
   ShowDetail,
   SpeakerTurn,
@@ -114,6 +117,26 @@ export interface UpdateResourceInput {
   metadata?: Record<string, unknown>;
 }
 
+export interface SetupS3Input {
+  s3_endpoint_url: string;
+  s3_bucket: string;
+  s3_region: string;
+  s3_addressing_style: S3AddressingStyle;
+  /** Blank keeps the stored volume secret; a value replaces it. */
+  s3_access_key: string;
+  s3_secret_key: string;
+  /** Complete only: skip the live probe and save anyway. */
+  force?: boolean;
+}
+
+function setupRequest<T>(path: string, token: string, body: unknown): Promise<T> {
+  return request<T>(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Setup-Token': token },
+    body: JSON.stringify(body),
+  });
+}
+
 /** Job kinds that the episode timeline can enqueue from the UI. */
 export type AnalysisJobKind =
   | 'analyze_episode'
@@ -125,6 +148,15 @@ export type AnalysisJobKind =
 export const api = {
   health: () => request<Health>('/health'),
   ready: () => request<Ready>('/ready'),
+
+  // First-run setup wizard. Status needs no token; the POSTs send the
+  // X-Setup-Token header. Secret values are write-only over the API.
+  setupStatus: () => request<SetupStatus>('/setup/status'),
+  s3Settings: () => request<SetupStatus>('/api/settings/s3'),
+  testS3Setup: (input: SetupS3Input, token: string) =>
+    setupRequest<S3ConnectionTest>('/setup/test-s3', token, input),
+  completeSetup: (input: SetupS3Input, token: string) =>
+    setupRequest<SetupStatus & { ok: boolean }>('/setup/complete', token, input),
 
   listShows: (limit = 100, offset = 0) =>
     request<Page<Show>>(`/api/shows?limit=${limit}&offset=${offset}`),

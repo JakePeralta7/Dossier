@@ -1,4 +1,6 @@
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
+import { api } from './api/client';
 import { AppShell } from './components/AppShell';
 import { DashboardPage } from './pages/DashboardPage';
 import { EpisodePage } from './pages/EpisodePage';
@@ -10,19 +12,53 @@ import { SettingsPage } from './pages/SettingsPage';
 import { ShowPage } from './pages/ShowPage';
 import { ShowsPage } from './pages/ShowsPage';
 
+/**
+ * First-run redirect guard: while setup is incomplete, the only useful
+ * page is the wizard, which lives at /settings - send every other route
+ * there. A 404 from /setup/status means setup already completed (the
+ * route locks out), and any other failure leaves routing untouched so a
+ * transient status error never traps the operator on a blank page.
+ */
+function SetupGuard() {
+  const location = useLocation();
+  const [incomplete, setIncomplete] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .setupStatus()
+      .then((status) => {
+        if (alive && !status.setup_complete) setIncomplete(true);
+      })
+      .catch(() => {
+        // Completed (404 lockout) or status unavailable: do not redirect.
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  if (incomplete && location.pathname !== '/settings') {
+    return <Navigate to="/settings" replace />;
+  }
+  return <Outlet />;
+}
+
 export function AppRoutes() {
   return (
     <Routes>
-      <Route element={<AppShell />}>
-        <Route index element={<DashboardPage />} />
-        <Route path="shows" element={<ShowsPage />} />
-        <Route path="shows/:id" element={<ShowPage />} />
-        <Route path="shows/:id/people" element={<PeoplePage />} />
-        <Route path="episodes/:id" element={<EpisodePage />} />
-        <Route path="episodes/:id/mapping" element={<MappingPage />} />
-        <Route path="jobs" element={<JobsPage />} />
-        <Route path="models" element={<ModelsPage />} />
-        <Route path="settings" element={<SettingsPage />} />
+      <Route element={<SetupGuard />}>
+        <Route element={<AppShell />}>
+          <Route index element={<DashboardPage />} />
+          <Route path="shows" element={<ShowsPage />} />
+          <Route path="shows/:id" element={<ShowPage />} />
+          <Route path="shows/:id/people" element={<PeoplePage />} />
+          <Route path="episodes/:id" element={<EpisodePage />} />
+          <Route path="episodes/:id/mapping" element={<MappingPage />} />
+          <Route path="jobs" element={<JobsPage />} />
+          <Route path="models" element={<ModelsPage />} />
+          <Route path="settings" element={<SettingsPage />} />
+        </Route>
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
