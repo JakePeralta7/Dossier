@@ -219,6 +219,24 @@ async def test_media_multi_range_returns_the_full_body(
     assert partially_unsatisfiable.content == body
 
 
+async def test_media_oversized_range_digits_return_the_full_body(
+    client: AsyncClient, datasets: Path
+) -> None:
+    """A 5000-digit Range must not reach int() (Python's digit cap -> 500)."""
+
+    url, body = await _media_target(client, datasets)
+    huge = "9" * 5000
+
+    for header in (f"bytes={huge}-", f"bytes=0-{huge}", f"bytes=-{huge}"):
+        response = await client.get(url, headers={"Range": header})
+        assert response.status_code == 200, header[:20]
+        assert response.content == body
+
+    # An 18-digit offset is still a real (unsatisfiable) range, not dropped.
+    bounded = await client.get(url, headers={"Range": f"bytes={'9' * 18}-"})
+    assert bounded.status_code == 416
+
+
 async def test_media_rejects_wrong_episode_and_missing_source(
     client: AsyncClient, datasets: Path
 ) -> None:

@@ -146,8 +146,16 @@ def _range_is_plausible(value: str) -> bool:
     return _ascii_digits(last) and int(last) > 0
 
 
+# Bound the digit count before int(): Python refuses int() on a string over
+# ~4300 digits with a ValueError, so a crafted 5000-digit Range must be
+# treated as implausible (dropped, 200 full body) instead of raising a 500.
+# Eighteen digits mirrors the bound app.api.edits applies to revision numbers
+# and still far exceeds any real byte offset.
+_MAX_RANGE_DIGITS = 18
+
+
 def _ascii_digits(value: str) -> bool:
-    return value.isascii() and value.isdigit()
+    return value.isascii() and value.isdigit() and len(value) <= _MAX_RANGE_DIGITS
 
 
 def etag_matches(header: str | None, etag: str) -> bool:
