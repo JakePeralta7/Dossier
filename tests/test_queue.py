@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -679,6 +680,45 @@ async def test_wrapper_marks_failed_with_exception_text(
     assert job.status == "failed"
     assert "RuntimeError" in job.message
     assert "detector exploded" in job.message
+
+
+async def test_wrapper_failure_message_and_retry_warning_carry_no_host_path(
+    patched_uow: UnitOfWork,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A backend error embedding a model path is redacted at the queue edge."""
+
+    service = JobService(patched_uow)
+    job = await service.create("noop")
+    leak = tmp_path / "datasets" / "models" / "sface.onnx"
+
+    async def always(_ctx: dict[str, Any]) -> None:
+        raise RuntimeError(f"cannot load model artifact {leak}")
+
+    wrapper = wrap_task(
+        "always", TaskSpec(func=always, queue="cpu", timeout_s=10, max_tries=2)
+    )
+    # Alembic's fileConfig (run by the migration fixture) disables loggers
+    # that existed before it; re-enable this one just for the test.
+    monkeypatch.setattr(logging.getLogger("dossier.worker"), "disabled", False)
+    with caplog.at_level(logging.WARNING, logger="dossier.worker"):
+        with pytest.raises(RuntimeError, match="cannot load model artifact"):
+            await wrapper({"job_id": str(job.id), "job_try": 1})
+        # The retry warning is logged, the row stays running.
+        assert str(tmp_path) not in caplog.text
+        assert "<path>" in caplog.text
+        await patched_uow.session.refresh(job)
+        assert job.status == "running"
+
+        with pytest.raises(RuntimeError, match="cannot load model artifact"):
+            await wrapper({"job_id": str(job.id), "job_try": 2})
+
+    await patched_uow.session.refresh(job)
+    assert job.status == "failed"
+    assert str(tmp_path) not in job.message
+    assert "RuntimeError: cannot load model artifact <path>" in job.message
 
 
 async def test_wrapper_retry_leaves_row_running_then_succeeds(

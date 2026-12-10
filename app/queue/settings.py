@@ -29,6 +29,7 @@ from app.checks import (
     run as run_checks,
 )
 from app.config import settings
+from app.core.redact import redact_paths
 from app.db.session import engine
 from app.edit.runner import FilmCraftRunner
 from app.queue import tasks as _tasks  # noqa: F401  (populate TASK_REGISTRY)
@@ -98,10 +99,14 @@ def wrap_task(kind: str, spec: TaskSpec) -> WorkerCoroutine:
             raise
         except Exception as exc:
             attempt = int(ctx.get("job_try", 1))
+            # The job row and the retry log line are operator/API-visible, so
+            # they never carry a host path an exception message may embed
+            # (a model path, a FilmCraft staging path in a stderr tail).
+            # Centralizing the redaction here covers every task kind; the
+            # sanctioned detail stays in the workspace diagnostics files.
+            detail = f"{type(exc).__name__}: {redact_paths(str(exc))}"
             if job_id is not None and attempt >= spec.max_tries:
-                await _transition(
-                    job_id, "failed", f"{type(exc).__name__}: {exc}"
-                )
+                await _transition(job_id, "failed", detail)
             elif job_id is not None:
                 logger.warning(
                     "task %s attempt %d/%d failed (job %s); retry pending: %s",
@@ -109,7 +114,7 @@ def wrap_task(kind: str, spec: TaskSpec) -> WorkerCoroutine:
                     attempt,
                     spec.max_tries,
                     job_id,
-                    exc,
+                    detail,
                 )
             raise
         else:

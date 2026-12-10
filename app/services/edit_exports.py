@@ -32,6 +32,7 @@ from app.core.exceptions import (
     InvalidOperationError,
     NotFoundError,
 )
+from app.core.redact import redact_paths
 from app.edit import proxy as proxy_edit
 from app.edit.errors import FilmCraftError
 from app.edit.export import (
@@ -303,7 +304,7 @@ class EditExportService(BaseService):
                 )
             except ExportError as exc:
                 raise InvalidOperationError(
-                    f"the FilmCraft export failed: {exc}"
+                    f"the FilmCraft export failed: {redact_paths(str(exc))}"
                 ) from exc
             except FilmCraftError as exc:
                 raise InvalidOperationError("the FilmCraft export failed") from exc
@@ -318,7 +319,7 @@ class EditExportService(BaseService):
                 )
             except ExportError as exc:
                 raise InvalidOperationError(
-                    f"the export failed validation: {exc}"
+                    f"the export failed validation: {redact_paths(str(exc))}"
                 ) from exc
             sha256 = await sha256_file_async(temporary)
             manifest = _export_manifest(

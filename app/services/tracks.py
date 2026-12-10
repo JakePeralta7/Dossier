@@ -41,6 +41,7 @@ from app.core.protocols import (
     Frame,
     SpeakerTurnData,
 )
+from app.core.redact import redact_paths
 from app.detect.faces import filter_detections
 from app.detect.registry import ASD_BACKENDS, DIARIZERS, FACE_DETECTORS
 from app.embed.registry import FACE_EMBEDDERS, VOICE_EMBEDDERS
@@ -299,7 +300,9 @@ class TrackService(BaseService):
                     episode_key, progress=_segment(report, 0.25, 0.40)
                 )
             except Exception as exc:  # noqa: BLE001 - analysis continues without identity
-                face_embed_error = f"{type(exc).__name__}: {exc}"
+                # Backend load errors embed the model path; the recorded
+                # error and the log line carry the redacted form only.
+                face_embed_error = f"{type(exc).__name__}: {redact_paths(str(exc))}"
                 logger.warning(
                     "face embedding failed; continuing without face identity: %s",
                     face_embed_error,
@@ -321,7 +324,7 @@ class TrackService(BaseService):
                     episode_key, progress=_segment(report, 0.95, 0.99)
                 )
             except Exception as exc:  # noqa: BLE001 - analysis continues without ASD
-                asd_error = f"{type(exc).__name__}: {exc}"
+                asd_error = f"{type(exc).__name__}: {redact_paths(str(exc))}"
                 logger.warning(
                     "active-speaker scoring failed; continuing without ASD: %s",
                     asd_error,
@@ -331,7 +334,7 @@ class TrackService(BaseService):
                     episode=episode,
                     sources=sources,
                     error_type=type(exc).__name__,
-                    message=str(exc),
+                    message=redact_paths(str(exc)),
                 )
             else:
                 asd_count = len(scored)

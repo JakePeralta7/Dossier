@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import wave
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
@@ -1107,6 +1108,34 @@ async def test_analyze_records_face_embedding_failure_and_continues(
     assert calls["voices"] == [episode.id]
 
 
+async def test_analyze_face_embedding_error_carries_no_host_path(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    episode = await _analyze_episode(uow)
+    model = tmp_path / "sface.onnx"
+    model.write_bytes(b"fake model")
+    monkeypatch.setattr(settings, "face_embed_backend", "sface")
+    monkeypatch.setattr(settings, "face_embed_model_path", model)
+    leak = tmp_path / "datasets" / "models" / "sface.onnx"
+    _patch_analysis_pipeline(
+        monkeypatch,
+        tracks=[object()],
+        embed=RuntimeError(f"SFace model file is missing: {leak}"),
+    )
+
+    monkeypatch.setattr(logging.getLogger("dossier.tracks"), "disabled", False)
+    with caplog.at_level(logging.WARNING, logger="dossier.tracks"):
+        result = await TrackService(uow).analyze(episode.id)
+
+    assert result["face_embed_count"] == 0
+    assert result["face_embed_error"] == "RuntimeError: SFace model file is missing: <path>"
+    assert str(tmp_path) not in caplog.text
+    assert "<path>" in caplog.text
+
+
 async def test_analyze_skips_face_embedding_when_it_is_disabled(
     uow: UnitOfWork,
     tmp_path: Path,
@@ -1202,6 +1231,41 @@ async def test_analyze_records_asd_failure_and_clears_stale_scores(
     stored = await uow.repo(SpeakerTurnRepository).require(turn.id)
     assert stored.asd_score is None
     assert stored.face_track_id is None
+
+
+async def test_analyze_asd_error_carries_no_host_path(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    require_ffmpeg()
+    episode, datasets = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    await _stored_turn(uow, episode, asd_score=0.7)
+    await uow.commit()
+    leak = datasets / "models" / "asd.onnx"
+    _patch_analysis_pipeline(
+        monkeypatch,
+        tracks=[object()],
+        turns=[object()],
+        asd=RuntimeError(f"cannot load ASD model {leak}"),
+    )
+
+    monkeypatch.setattr(logging.getLogger("dossier.tracks"), "disabled", False)
+    with caplog.at_level(logging.WARNING, logger="dossier.tracks"):
+        result = await TrackService(uow, datasets_dir=datasets).analyze(episode.id)
+
+    assert result["asd_error"] == "RuntimeError: cannot load ASD model <path>"
+    assert str(tmp_path) not in caplog.text
+    assert "<path>" in caplog.text
+    angle = next(source for source in episode.sources if source.kind == "angle")
+    payload = _asd_payload(datasets, angle)
+    assert payload == {
+        "error": {"type": "RuntimeError", "message": "cannot load ASD model <path>"},
+        "scores": [],
+        "tracks": [],
+    }
+    assert str(tmp_path) not in json.dumps(payload)
 
 
 async def test_analyze_keeps_asd_error_when_cleanup_fails(
