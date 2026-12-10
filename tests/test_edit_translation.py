@@ -192,15 +192,41 @@ def test_bind_media_rejects_media_without_a_session_name() -> None:
     assert str(MIC) not in str(raised.value)
 
 
-def test_bind_media_rejects_two_items_for_one_name() -> None:
+def test_bind_media_keeps_the_first_name_for_one_path() -> None:
+    catalog = {
+        str(CAM): (CAM_NAME, "angle"),
+        # A second spelling that normalizes to the same host path.
+        str(CAM) + "/.": ("ds-ffffffffffffffff-1-cam0.mp4", "angle"),
+        str(MIC): (MIC_NAME, "audio"),
+    }
+
+    manifest = bind_media(canonical_bytes(), catalog)
+
+    assert manifest[CAM_NAME].canonical_path == str(CAM)
+    assert "ds-ffffffffffffffff-1-cam0.mp4" not in manifest
+
+
+def test_bind_media_allows_two_items_for_one_name() -> None:
     document = canonical_project()
     items = document["project"]["items"]
     items["7"] = json.loads(json.dumps(items["1"]))
     items["7"]["id"] = 7
     document["project"]["saved_media_paths"]["7"] = {"media": str(CAM)}
+    base = dumps(document)
 
-    with pytest.raises(TranslationError):
-        bind_media(dumps(document), CATALOG)
+    manifest = bind_media(base, CATALOG)
+
+    assert set(manifest) == {CAM_NAME, MIC_NAME}
+    translated = json.loads(forward_project(base, manifest))
+    assert media_of(translated, "1")["File"]["path"] == FILES_PREFIX + CAM_NAME
+    assert media_of(translated, "7")["File"]["path"] == FILES_PREFIX + CAM_NAME
+
+    restored = json.loads(reverse_project(dumps(translated), manifest, base))
+    original = json.loads(base)
+    for item in ("1", "7"):
+        assert restored["project"]["items"][item]["kind"]["Media"]["media"] == (
+            original["project"]["items"][item]["kind"]["Media"]["media"]
+        )
 
 
 # --------------------------------------------------------------------- forward

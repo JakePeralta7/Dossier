@@ -1071,15 +1071,8 @@ async def test_a_resource_backed_media_item_translates(
     probe.results[:] = [probe_result(), probe_result(width=640, height=360)]
     master = (datasets_dir / "media" / f"{source.key}.mp4").resolve()
     font = make_font(tmp_path / "uploads" / "Headline.ttf")
-    created = await client.post(
-        f"/api/shows/{episode.show_id}/resources",
-        data={"kind": "font", "name": "Headline"},
-        files={"file": ("Headline.ttf", font.read_bytes())},
-    )
-    assert created.status_code == 201, created.text
-    resource_row = await uow.repository(ShowResource).require(
-        UUID(created.json()["id"])
-    )
+    created = await upload_font(client, episode.show_id, font)
+    resource_row = await uow.repository(ShowResource).require(UUID(created["id"]))
     resource_path = resolve_under(resources_dir, resource_row.storage_path)
     await store_project_bytes(
         client,
@@ -1112,6 +1105,68 @@ async def test_a_resource_backed_media_item_translates(
 
     canonical = (await client.get(project_url(episode.id))).json()
     restored = canonical["project"]["items"]["2"]["kind"]["Media"]["media"]
+    assert restored["File"]["path"] == str(resource_path)
+    assert restored["proxy"] == {"File": {"path": str(resource_path) + ".proxy"}}
+    assert restored["identity"] == {"size": 1, "fingerprint": "fp"}
+
+
+async def test_two_resources_sharing_one_blob_still_prepare_a_session(
+    client: AsyncClient,
+    uow: UnitOfWork,
+    episode: Episode,
+    datasets_dir: Path,
+    resources_dir: Path,
+    tmp_path: Path,
+) -> None:
+    """Identical uploads under two names reuse one blob; that is not fatal."""
+
+    font = make_font(tmp_path / "uploads" / "Headline.ttf")
+    first = await upload_font(client, episode.show_id, font, name="Headline")
+    second = await upload_font(
+        client, episode.show_id, font, name="Headline Copy"
+    )
+    rows = [
+        await uow.repository(ShowResource).require(UUID(entry["id"]))
+        for entry in (first, second)
+    ]
+    assert rows[0].storage_path == rows[1].storage_path
+    resource_path = resolve_under(resources_dir, rows[0].storage_path)
+    await store_project_bytes(
+        client,
+        episode.id,
+        canonical_browser_project(
+            [resource_path], workspace=datasets_dir / WORKSPACE
+        ),
+    )
+
+    session = await create_session(client, episode.id)
+
+    # The first name in the session's resource order owns the path; the other
+    # is still listed for the media route but has no translation binding.
+    chosen = session["resources"][0]["name"]
+    assert len(session["resources"]) == 2
+    active = SESSIONS.get(episode.id)
+    assert active is not None
+    assert set(active.bindings) == {chosen}
+
+    fetched = await client.get(
+        project_url(episode.id),
+        params={"browser": 1, "token": session["token"]},
+    )
+    assert fetched.status_code == 200, fetched.text
+    document = fetched.json()
+    media = document["project"]["items"]["1"]["kind"]["Media"]["media"]
+    assert media["File"]["path"] == f"/files/{chosen}"
+
+    saved = await client.put(
+        project_url(episode.id),
+        params={"browser": 1, "token": session["token"]},
+        headers={"If-Match": '"rev-1"'},
+        content=json.dumps(document).encode("utf-8"),
+    )
+    assert saved.status_code == 200, saved.text
+    canonical = (await client.get(project_url(episode.id))).json()
+    restored = canonical["project"]["items"]["1"]["kind"]["Media"]["media"]
     assert restored["File"]["path"] == str(resource_path)
     assert restored["proxy"] == {"File": {"path": str(resource_path) + ".proxy"}}
     assert restored["identity"] == {"size": 1, "fingerprint": "fp"}

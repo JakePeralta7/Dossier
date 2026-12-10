@@ -275,7 +275,8 @@ class EditSessionService(BaseService):
             raise TranslationError("editor media and resource names are not unique")
         # The manifest is fixed for the session: one name per canonical media
         # item, built from the base bytes read above. Both source masters and
-        # resource blobs are translatable media.
+        # resource blobs are translatable media; when two entries share one
+        # path the first (sources, then resources in list order) wins.
         catalog: dict[str, tuple[str, str]] = {}
         for path, entry in (
             *((entry.master, (name, entry.kind)) for name, entry in media.items()),
@@ -284,11 +285,7 @@ class EditSessionService(BaseService):
                 for name, entry in named_resources.items()
             ),
         ):
-            key = str(path)
-            previous = catalog.get(key)
-            if previous is not None and previous[0] != entry[0]:
-                raise TranslationError("two editor names share one canonical path")
-            catalog[key] = entry
+            catalog.setdefault(str(path), entry)
         bindings = bind_media(base_content, catalog)
         session = EditSession(
             episode_id=episode_id,

@@ -91,11 +91,10 @@ def bind_media(
     saved = project.get("saved_media_paths")
     by_path: dict[str, tuple[str, str]] = {}
     for path, catalog_entry in catalog.items():
-        normalized = _normalize(path)
-        previous = by_path.get(normalized)
-        if previous is not None and previous[0] != catalog_entry[0]:
-            raise TranslationError("two editor media names share one canonical path")
-        by_path[normalized] = catalog_entry
+        # One name per canonical path, first in the session's source-then-
+        # resource order. Two resources may share one content-addressed blob;
+        # the unchosen name simply has no translation binding.
+        by_path.setdefault(_normalize(path), catalog_entry)
     bindings: dict[str, MediaBinding] = {}
     for key, item in _items(items, canonical=True):
         media = _media_payload(item)
@@ -110,9 +109,9 @@ def bind_media(
             )
         name, kind = entry
         if name in bindings:
-            raise TranslationError(
-                "the canonical project uses one media file more than once"
-            )
+            # The same media imported twice: one binding is enough, because
+            # the reverse pass restores each item from its own base item.
+            continue
         bindings[name] = MediaBinding(
             name=name,
             item_id=str(key),
@@ -214,7 +213,6 @@ def reverse_project(
     base_items = base_project.get("items")
     base_items = base_items if isinstance(base_items, dict) else {}
     base_saved = base_project.get("saved_media_paths")
-    seen: set[str] = set()
     for key, item in _items(project.get("items"), canonical=False):
         media = _media_payload(item)
         if media is None:
@@ -222,9 +220,6 @@ def reverse_project(
         if isinstance(item, dict) and "id" in item and str(item["id"]) != str(key):
             raise _invalid("a media item id does not match its project key")
         name = _virtual_name(_browser_file_path(media))
-        if name in seen:
-            raise _invalid("the project names one media file more than once")
-        seen.add(name)
         binding = bindings.get(name)
         if binding is None:
             raise _invalid("the project names media outside the editor session")
@@ -415,11 +410,8 @@ def _bindings_by_path(
 ) -> dict[str, MediaBinding]:
     by_path: dict[str, MediaBinding] = {}
     for binding in bindings.values():
-        normalized = _normalize(binding.canonical_path)
-        previous = by_path.get(normalized)
-        if previous is not None and previous.name != binding.name:
-            raise TranslationError("two editor media names share one canonical path")
-        by_path[normalized] = binding
+        # Same policy as the manifest: one name per canonical path, first wins.
+        by_path.setdefault(_normalize(binding.canonical_path), binding)
     return by_path
 
 
