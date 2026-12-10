@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import re
 import signal
@@ -46,6 +47,9 @@ _READ_CHUNK = 65536
 _VERSION_RE = re.compile(
     r"^filmcraft-cli\s+v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)$"
 )
+
+logger = logging.getLogger("dossier.edit")
+
 _IS_WINDOWS = sys.platform == "win32"
 # POSIX-only names fetched dynamically: the Windows stubs omit them, and a
 # platform-gated ``# type: ignore`` would be unused (and thus an error) when
@@ -141,16 +145,28 @@ def _describe(args: Sequence[str]) -> str:
 
 
 def _append_log(path: Path | None, stdout: str, stderr: str) -> None:
-    """Append both streams to ``path`` (parents created, newlines normalized)."""
+    """Append both streams to ``path`` (parents created, newlines normalized).
+
+    A log write is diagnostic: an unwritable path must not mask the CLI's
+    result, nor the timeout/cancellation that is already propagating.
+    """
 
     if path is None:
         return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    text = _normalize_newlines(stdout) + _normalize_newlines(stderr)
+    # A newline between the streams: stdout without a trailing newline must not
+    # glue itself to the first stderr line ("out" + "err" -> "out\nerr").
+    out_text = _normalize_newlines(stdout)
+    if out_text and not out_text.endswith("\n"):
+        out_text += "\n"
+    text = out_text + _normalize_newlines(stderr)
     if text and not text.endswith("\n"):
         text += "\n"
-    with path.open("a", encoding="utf-8", newline="\n") as handle:
-        handle.write(text)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+    except OSError:
+        logger.warning("cannot append FilmCraft output to %s", path, exc_info=True)
 
 
 class FilmCraftRunner:
@@ -193,35 +209,38 @@ class FilmCraftRunner:
             ) from exc
 
     def _kill(self, process: subprocess.Popen[bytes]) -> None:
-        """Stop the child and its group: SIGTERM/terminate, then SIGKILL/taskkill."""
+        """Stop the whole tree, even when the direct child already exited.
 
-        if process.poll() is not None:
-            return
+        The CLI may have spawned helpers (ffmpeg); the group/tree outlives the
+        leader. Windows ``taskkill /T`` walks the live parent/child tree, so it
+        must run before anything orphans the grandchildren; POSIX signals the
+        process group, whose id stays valid while any member lives.
+        """
+
         if _IS_WINDOWS:
-            process.terminate()
-        elif _KILLPG is not None:
-            try:
-                _KILLPG(process.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                return
-            except OSError:
-                process.terminate()
-        else:  # pragma: no cover - every POSIX platform has killpg
-            process.terminate()
-        try:
-            process.wait(timeout=_KILL_GRACE_S)
-            return
-        except subprocess.TimeoutExpired:
-            pass
-        if _IS_WINDOWS:
+            # A nonzero taskkill (already gone, access denied) is not fatal:
+            # the bounded waits below decide what is left.
             subprocess.run(
                 ["taskkill", "/PID", str(process.pid), "/T", "/F"],
                 capture_output=True,
                 check=False,
             )
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=_KILL_GRACE_S)
+            if process.poll() is None:  # pragma: no cover - taskkill failed
+                with contextlib.suppress(OSError):
+                    process.terminate()
         else:
-            with contextlib.suppress(ProcessLookupError):
-                if _KILLPG is not None:
+            if _KILLPG is not None:
+                with contextlib.suppress(ProcessLookupError):
+                    _KILLPG(process.pid, signal.SIGTERM)
+            else:  # pragma: no cover - every POSIX platform has killpg
+                process.terminate()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=_KILL_GRACE_S)
+            # Unconditional: the leader may be gone while a grandchild lives.
+            if _KILLPG is not None:
+                with contextlib.suppress(ProcessLookupError):
                     _KILLPG(process.pid, _SIGKILL)
         with contextlib.suppress(subprocess.TimeoutExpired):
             process.wait(timeout=_KILL_GRACE_S)

@@ -3,7 +3,7 @@
 FROM python:3.14-slim@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58 AS base
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates curl ffmpeg fontconfig fonts-noto-core \
+        ffmpeg fontconfig fonts-noto-core \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=ghcr.io/astral-sh/uv:0.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af /uv /usr/local/bin/uv
 WORKDIR /app
@@ -11,18 +11,28 @@ COPY pyproject.toml uv.lock README.md ./
 
 # Official Linux release of the headless CLI. The 100+ MB archive is downloaded
 # at build time (never vendored in git), verified against the published digest,
-# and only the CLI plus its licence/notice files are kept.
+# and only the CLI plus its licence/notice files are kept. curl and
+# ca-certificates live in this stage only; the runtime never downloads.
 FROM base AS cli
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
 ARG FILMCRAFT_VERSION=0.21.1
 ARG FILMCRAFT_SHA256=899e882e0b09ecbb7f3903b3babc61e774fb9c517074e3f0c47afb1b91b9a172
 RUN curl -fsSL --retry 3 -o /tmp/filmcraft.tar.gz \
         "https://github.com/storytold/filmcraft/releases/download/v${FILMCRAFT_VERSION}/filmcraft-${FILMCRAFT_VERSION}-linux-x86_64.tar.gz" \
     && echo "${FILMCRAFT_SHA256}  /tmp/filmcraft.tar.gz" | sha256sum -c - \
     && tar -xzf /tmp/filmcraft.tar.gz -C /tmp \
+        "filmcraft-${FILMCRAFT_VERSION}-linux-x86_64/bin/filmcraft-cli" \
+        "filmcraft-${FILMCRAFT_VERSION}-linux-x86_64/share/doc/filmcraft" \
     && install -m 0755 "/tmp/filmcraft-${FILMCRAFT_VERSION}-linux-x86_64/bin/filmcraft-cli" /usr/local/bin/filmcraft-cli \
     && mkdir -p /usr/local/share/filmcraft \
     && cp -a "/tmp/filmcraft-${FILMCRAFT_VERSION}-linux-x86_64/share/doc/filmcraft/." /usr/local/share/filmcraft/ \
     && test -x /usr/local/bin/filmcraft-cli \
+    && test -f /usr/local/share/filmcraft/NOTICE \
+    && test -f /usr/local/share/filmcraft/LICENSE-MIT \
+    && test -f /usr/local/share/filmcraft/LICENSE-APACHE \
+    && ls /usr/local/share/filmcraft/OFL-* \
     && rm -rf /tmp/filmcraft.tar.gz "/tmp/filmcraft-${FILMCRAFT_VERSION}-linux-x86_64"
 
 FROM base AS runtime
