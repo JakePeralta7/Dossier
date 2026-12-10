@@ -23,10 +23,20 @@ Invariants, stated plainly:
 - **The cache is derived and ephemeral.** Deleting the whole volume is a
   non-event: the next job re-materializes from the bucket. Nothing here is
   backed up and no cache path is ever persisted to a database row.
-- **Pins are process-local refcounts.** Concurrent jobs in one worker
-  process sum their pins and preflight capacity against each other; the
-  ``filmcraft`` worker is single-job but uses the same code. Pins do not
-  cross processes/containers sharing the volume - a documented v1 limit.
+- **Pins are in-process refcounts backed by volume-visible leases.**
+  Concurrent jobs in one worker process sum their pins and preflight
+  capacity against each other (services share one process-wide cache
+  instance); the ``filmcraft`` worker is single-job but uses the same code.
+  Because worker/worker-gpu/filmcraft share one volume across containers,
+  every pin also writes a lease file under ``<cache>/.leases/`` whose mtime
+  a heartbeat refreshes while the pin is held. ``evict()`` in *any* process
+  honors every fresh lease (mtime within the TTL), so one container cannot
+  unlink a file another container is mid-run on; leases from dead
+  processes expire after the TTL and are reaped by the next eviction.
+  Lease TTL/heartbeat are instance settings (defaults 300 s / 60 s): a
+  holder heartbeats well inside its TTL, and a crashed holder's files
+  become evictable at most one TTL later. Volume sizing must therefore
+  cover the *sum* of per-container caps (see docs/storage.md).
 
 Layout: the cache root mirrors bucket keys, so a datasets master lands at
 ``<cache>/datasets/shows/<show>/<episode>/angles/cam.mp4`` and a resource
@@ -47,6 +57,7 @@ import logging
 import os
 import shutil
 import threading
+import time
 from collections.abc import AsyncIterator, Iterable, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
@@ -69,6 +80,13 @@ logger = logging.getLogger("dossier.workcache")
 
 _META_SUFFIX = ".dossier-cache.json"
 _TMP_MARKER = ".tmp-"
+_LEASE_DIRNAME = ".leases"
+_LEASE_SUFFIX = ".lease"
+# Defaults: a 5-minute lease refreshed every minute leaves a wide margin
+# for fsync/scheduling jitter while bounding how long a dead holder's
+# files stay unevictable.
+_DEFAULT_LEASE_TTL_S = 300.0
+_DEFAULT_LEASE_HEARTBEAT_S = 60.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,22 +131,45 @@ def _meta_path(target: Path) -> Path:
 
 
 def _is_cache_artifact(path: Path) -> bool:
-    """Sidecars and in-flight temps are not cache entries eviction counts."""
+    """Sidecars, leases and in-flight temps are not evictable entries."""
 
-    return path.name.endswith(_META_SUFFIX) or _TMP_MARKER in path.name
+    return (
+        path.name.endswith(_META_SUFFIX)
+        or path.name.endswith(_LEASE_SUFFIX)
+        or _TMP_MARKER in path.name
+        or _LEASE_DIRNAME in path.parts
+    )
+
+
+def _lease_digest(resolved: Path) -> str:
+    return hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()
 
 
 class WorkingSetCache:
     """A bounded, pin-aware local mirror of bucket objects for subprocesses."""
 
-    def __init__(self, root: Path, *, max_bytes: int) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        max_bytes: int,
+        lease_ttl_s: float = _DEFAULT_LEASE_TTL_S,
+        lease_heartbeat_s: float = _DEFAULT_LEASE_HEARTBEAT_S,
+        instance_id: str | None = None,
+    ) -> None:
         if max_bytes < 1:
             raise ValueError("storage_cache_max_bytes must be positive")
+        if lease_ttl_s <= 0 or not (0 < lease_heartbeat_s < lease_ttl_s):
+            raise ValueError("lease heartbeat must be positive and below the TTL")
         self._root = Path(root).resolve()
         self._max_bytes = max_bytes
+        self._lease_ttl_s = lease_ttl_s
+        self._lease_heartbeat_s = lease_heartbeat_s
+        self._instance_id = instance_id or uuid4().hex
         self._pins: dict[Path, int] = {}
         self._pin_bytes: dict[Path, int] = {}
         self._lock = threading.Lock()
+        self._lease_thread: threading.Thread | None = None
 
     @property
     def root(self) -> Path:
@@ -148,25 +189,45 @@ class WorkingSetCache:
     # ------------------------------------------------------------------ pins
 
     def pin(self, paths: Iterable[Path]) -> None:
-        """Add one in-process reference to each path (thread-safe)."""
+        """Add one reference to each path: in-process refcount + lease file.
 
+        The lease (under ``<cache>/.leases/``, keyed by path digest and this
+        instance's id) is what *other* containers' evictions honor; a
+        heartbeat thread refreshes its mtime while the pin is held.
+        Thread-safe; lease IO failures never break pinning locally.
+        """
+
+        newly: list[Path] = []
         with self._lock:
             for path in paths:
                 resolved = Path(path).resolve()
-                self._pins[resolved] = self._pins.get(resolved, 0) + 1
+                count = self._pins.get(resolved, 0)
+                if count == 0:
+                    newly.append(resolved)
+                self._pins[resolved] = count + 1
+        for resolved in newly:
+            self._write_lease(resolved)
+        if newly:
+            self._ensure_lease_thread()
 
     def unpin(self, paths: Iterable[Path]) -> None:
-        """Drop one reference per path; unknown paths are ignored."""
+        """Drop one reference per path, removing leases at zero."""
 
+        released: list[Path] = []
         with self._lock:
             for path in paths:
                 resolved = Path(path).resolve()
                 count = self._pins.get(resolved, 0)
                 if count <= 1:
+                    if count == 1:
+                        released.append(resolved)
                     self._pins.pop(resolved, None)
                     self._pin_bytes.pop(resolved, None)
                 else:
                     self._pins[resolved] = count - 1
+        for resolved in released:
+            with suppress(OSError):
+                self._lease_path(resolved).unlink(missing_ok=True)
 
     def pinned_paths(self) -> frozenset[Path]:
         with self._lock:
@@ -175,6 +236,88 @@ class WorkingSetCache:
     def is_pinned(self, path: Path) -> bool:
         with self._lock:
             return Path(path).resolve() in self._pins
+
+    # ------------------------------------------------------------ pin leases
+
+    @property
+    def _lease_dir(self) -> Path:
+        return self._root / _LEASE_DIRNAME
+
+    def _lease_path(self, resolved: Path) -> Path:
+        name = f"{_lease_digest(resolved)}-{self._instance_id}{_LEASE_SUFFIX}"
+        return self._lease_dir / name
+
+    def _write_lease(self, resolved: Path) -> None:
+        """Create/refresh this instance's lease for one pinned path."""
+
+        try:
+            self._lease_dir.mkdir(parents=True, exist_ok=True)
+            lease = self._lease_path(resolved)
+            temporary = lease.with_name(f".{lease.name}.tmp-{uuid4().hex}")
+            body = (
+                json.dumps(
+                    {
+                        "owner": self._instance_id,
+                        "path": str(resolved),
+                        "updated": time.time(),
+                    },
+                    sort_keys=True,
+                )
+                + "\n"
+            ).encode("utf-8")
+            with temporary.open("wb") as handle:
+                handle.write(body)
+                _fsync_file(handle)
+            os.replace(temporary, lease)
+        except OSError:
+            logger.warning("could not write a working-set pin lease")
+
+    def _ensure_lease_thread(self) -> None:
+        with self._lock:
+            if self._lease_thread is not None and self._lease_thread.is_alive():
+                return
+            thread = threading.Thread(
+                target=self._lease_heartbeat_loop,
+                name="workcache-lease-heartbeat",
+                daemon=True,
+            )
+            self._lease_thread = thread
+        thread.start()
+
+    def _lease_heartbeat_loop(self) -> None:
+        while True:
+            time.sleep(self._lease_heartbeat_s)
+            with self._lock:
+                owned = list(self._pins)
+            if not owned:
+                return
+            for resolved in owned:
+                self._write_lease(resolved)
+
+    def _leased_digests(self) -> set[str]:
+        """Path digests protected by any fresh lease on the volume.
+
+        Stale lease files (holder died without unpinning) are reaped here
+        so they stop protecting their files after one TTL.
+        """
+
+        protected: set[str] = set()
+        now = time.time()
+        try:
+            leases = list(self._lease_dir.iterdir()) if self._lease_dir.is_dir() else []
+        except OSError:
+            return protected
+        for lease in leases:
+            try:
+                if not lease.is_file() or not lease.name.endswith(_LEASE_SUFFIX):
+                    continue
+                if now - lease.stat().st_mtime > self._lease_ttl_s:
+                    lease.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                continue
+            protected.add(lease.name.split("-", 1)[0])
+        return protected
 
     # -------------------------------------------------------------- capacity
 
@@ -349,14 +492,17 @@ class WorkingSetCache:
         """Delete oldest unpinned entries until within ``max_bytes`` (sync).
 
         LRU order is last-used time (atime/mtime, both refreshed on every
-        validated hit). Pinned files and their sidecars are never touched;
-        empty directories are pruned. Returns the number removed. Blocking;
-        call through ``anyio.to_thread`` from async code.
+        validated hit). Files pinned in this process *and* files protected
+        by a fresh volume lease from any container are never touched (nor
+        are sidecars); stale leases are reaped. Empty directories are
+        pruned. Returns the number removed. Blocking; call through
+        ``anyio.to_thread`` from async code.
         """
 
         limit = self._max_bytes if max_bytes is None else max_bytes
         with self._lock:
             pinned = set(self._pins)
+        leased = self._leased_digests()
         entries: list[tuple[float, Path, int]] = []
         total = 0
         if self._root.is_dir():
@@ -376,7 +522,8 @@ class WorkingSetCache:
             for _last_used, path, size in entries:
                 if total <= limit:
                     break
-                if path.resolve() in pinned:
+                resolved = path.resolve()
+                if resolved in pinned or _lease_digest(resolved) in leased:
                     continue
                 try:
                     path.unlink(missing_ok=True)

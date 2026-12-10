@@ -208,6 +208,10 @@ class _SourceRef:
     path: str
     stream_index: int | None
     sample_rate: int | None
+    # Row digest for working-set SHA verification ("" on stream rows; the
+    # sibling angle/mixed row for the same file supplies it - see
+    # digest_sources at the pin call sites).
+    sha256: str = ""
 
     @classmethod
     def of(cls, source: Source) -> _SourceRef:
@@ -220,6 +224,7 @@ class _SourceRef:
             path=source.path,
             stream_index=source.stream_index,
             sample_rate=source.sample_rate,
+            sha256=source.sha256 or "",
         )
 
 
@@ -727,7 +732,12 @@ class TrackService(BaseService):
             await self._ensure_audio_caches(root, mics, workspace_prefix=prefix)
             for index, source in enumerate(mics):
                 async with pinned_source_path(
-                    self._store, self._cache, self._datasets_dir, [source], source.id
+                    self._store,
+                    self._cache,
+                    self._datasets_dir,
+                    [source],
+                    source.id,
+                    digest_sources=source_refs,
                 ) as master:
                     path, stream_index = await self._audio_input(
                         root, source, workspace_prefix=prefix, master_path=master
@@ -760,7 +770,12 @@ class TrackService(BaseService):
             # The mic count is the known speaker count for a shared mix; with
             # no mics the diarizer clusters on its own.
             async with pinned_source_path(
-                self._store, self._cache, self._datasets_dir, [source], source.id
+                self._store,
+                self._cache,
+                self._datasets_dir,
+                [source],
+                source.id,
+                digest_sources=source_refs,
             ) as path:
                 turns = list(
                     await diarizer.turns(path, speakers=len(mics) if mics else None)
@@ -847,6 +862,7 @@ class TrackService(BaseService):
                         self._datasets_dir,
                         [source],
                         source.id,
+                        digest_sources=source_refs,
                     ) as master:
                         path, stream_index = await self._audio_input(
                             root, source, workspace_prefix=prefix, master_path=master
@@ -1443,6 +1459,7 @@ class TrackService(BaseService):
             self._cache,
             self._datasets_dir,
             [source for source, _local in extract_refs],
+            digest_sources=sources,
         ) as resolved:
             pending: dict[Path, dict[int, Path]] = defaultdict(dict)
             pending_source: dict[Path, UUID] = {}

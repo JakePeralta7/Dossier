@@ -15,10 +15,16 @@ expected digest is the row's recorded SHA-256 (shared by every row naming
 the same file), so a corrupt or replaced cache entry is refetched, never
 trusted by existence. Pins are released in shielded ``finally`` blocks by
 the context managers here, including on cancellation.
+
+Production services share one process-wide cache instance per
+``(root, cap)`` (:func:`working_set_cache` singleton): queue handlers build
+a fresh service per job, so per-job instances would defeat in-process pin
+summing and preflight accounting between concurrent jobs.
 """
 
 from __future__ import annotations
 
+import threading
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
@@ -63,6 +69,14 @@ class CacheResourceLike(Protocol):
     def archived(self) -> bool: ...
 
 
+# Process-wide singleton keyed by (resolved root, byte cap): queue handlers
+# construct a fresh service per job, so pins/preflight accounting must live
+# on one shared instance per (root, cap) or concurrent jobs in this process
+# cannot see each other's pins. Injected instances (tests) bypass it.
+_cache_registry: dict[tuple[str, int], WorkingSetCache] = {}
+_cache_registry_lock = threading.Lock()
+
+
 def working_set_cache(
     store: ObjectStore | None,
     injected: WorkingSetCache | None = None,
@@ -70,7 +84,7 @@ def working_set_cache(
     cache_dir: Path | None = None,
     max_bytes: int | None = None,
 ) -> WorkingSetCache | None:
-    """The cache for ``store``: injected wins, else settings, else None.
+    """The cache for ``store``: injected wins, else the process singleton.
 
     ``None`` when there is no object store (local mode never touches the
     cache) - callers then keep their established filesystem paths.
@@ -80,12 +94,15 @@ def working_set_cache(
         return injected
     if store is None:
         return None
-    return WorkingSetCache(
-        settings.storage_cache_dir if cache_dir is None else cache_dir,
-        max_bytes=(
-            settings.storage_cache_max_bytes if max_bytes is None else max_bytes
-        ),
-    )
+    root = settings.storage_cache_dir if cache_dir is None else cache_dir
+    cap = settings.storage_cache_max_bytes if max_bytes is None else max_bytes
+    key = (str(Path(root).resolve()), cap)
+    with _cache_registry_lock:
+        existing = _cache_registry.get(key)
+        if existing is None:
+            existing = WorkingSetCache(Path(root), max_bytes=cap)
+            _cache_registry[key] = existing
+        return existing
 
 
 def managed_source_key(source_path: str) -> str | None:
@@ -109,11 +126,19 @@ def _sha_by_path(sources: Sequence[CacheSourceLike]) -> dict[str, str]:
 
 
 async def _classify(
-    store: ObjectStore, sources: Sequence[CacheSourceLike]
+    store: ObjectStore,
+    sources: Sequence[CacheSourceLike],
+    digest_sources: Sequence[CacheSourceLike] | None = None,
 ) -> tuple[list[CacheRequest], dict[str, str]]:
-    """Bucket requests for managed objects that exist; paths that are local."""
+    """Bucket requests for managed objects that exist; paths that are local.
 
-    digests = _sha_by_path(sources)
+    ``digest_sources`` (default: ``sources``) supplies sibling row digests
+    for files whose own row carries none (embedded-stream rows): pinning a
+    stream source alone must still verify the file SHA-256 recorded on its
+    angle/mixed sibling row.
+    """
+
+    digests = _sha_by_path(sources if digest_sources is None else digest_sources)
     requests: list[CacheRequest] = []
     bucket_paths: dict[str, str] = {}  # stored path -> bucket key
     local_paths: set[str] = set()
@@ -140,17 +165,21 @@ async def pin_sources(
     cache: WorkingSetCache | None,
     datasets_dir: Path,
     sources: Sequence[CacheSourceLike],
+    *,
+    digest_sources: Sequence[CacheSourceLike] | None = None,
 ) -> tuple[dict[UUID, Path], list[Path]]:
     """Resolve every source, pinning the bucket-backed ones in the cache.
 
     Returns ``(paths by source id, pinned cache paths)``; the caller owns
     one ``cache.unpin(pinned)`` (plus eviction) when the paths are done.
-    Local-mode and legacy-local resolutions pin nothing.
+    Local-mode and legacy-local resolutions pin nothing. ``digest_sources``
+    supplies sibling digests when ``sources`` is a pin subset (see
+    :func:`_classify`).
     """
 
     if store is None or cache is None:
         return {source.id: source_file(datasets_dir, source) for source in sources}, []
-    requests, kinds = await _classify(store, sources)
+    requests, kinds = await _classify(store, sources, digest_sources)
     resolved: dict[UUID, Path] = {}
     pinned: list[Path] = []
     if requests:
@@ -179,10 +208,14 @@ async def pinned_source_paths(
     cache: WorkingSetCache | None,
     datasets_dir: Path,
     sources: Sequence[CacheSourceLike],
+    *,
+    digest_sources: Sequence[CacheSourceLike] | None = None,
 ) -> AsyncIterator[dict[UUID, Path]]:
     """``pin_sources`` scoped to a ``with`` block, unpinned shielded."""
 
-    paths, pinned = await pin_sources(store, cache, datasets_dir, sources)
+    paths, pinned = await pin_sources(
+        store, cache, datasets_dir, sources, digest_sources=digest_sources
+    )
     try:
         yield paths
     finally:
@@ -199,10 +232,14 @@ async def pinned_source_path(
     datasets_dir: Path,
     sources: Sequence[CacheSourceLike],
     source_id: UUID,
+    *,
+    digest_sources: Sequence[CacheSourceLike] | None = None,
 ) -> AsyncIterator[Path]:
     """One source's pinned local path (``sources`` supplies sibling digests)."""
 
-    async with pinned_source_paths(store, cache, datasets_dir, sources) as paths:
+    async with pinned_source_paths(
+        store, cache, datasets_dir, sources, digest_sources=digest_sources
+    ) as paths:
         yield paths[source_id]
 
 

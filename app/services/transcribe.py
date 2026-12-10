@@ -259,7 +259,12 @@ class TranscribeService(BaseService):
         # ffprobe reads the pinned cache copy (bucket master) or the local
         # file (reference/pre-cutover) - never a streamed bucket object.
         async with pinned_source_path(
-            self._store, self._cache, self._datasets_dir, [program], program.id
+            self._store,
+            self._cache,
+            self._datasets_dir,
+            [program],
+            program.id,
+            digest_sources=source_refs,
         ) as program_file:
             try:
                 probe = await probe_async(program_file)
@@ -310,7 +315,12 @@ class TranscribeService(BaseService):
 
             await _report(progress, 0.30, "extracting the program audio")
             async with pinned_source_path(
-                self._store, self._cache, self._datasets_dir, [audio], audio.id
+                self._store,
+                self._cache,
+                self._datasets_dir,
+                [audio],
+                audio.id,
+                digest_sources=source_refs,
             ) as source_path:
                 try:
                     await anyio.to_thread.run_sync(
