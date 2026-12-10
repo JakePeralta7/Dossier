@@ -1,0 +1,634 @@
+"""The transcribe service: outputs, language/model selection, atomicity, locking.
+
+Every test runs against real Postgres rows and real files but a fake probe,
+ffmpeg extraction and ASR backend: no model is loaded and nothing is
+downloaded. The concurrency test uses two real connections, like the
+identity-lock test, to prove that a second run can never interleave its
+outputs with the first.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
+
+from app.annotate.srt import parse_srt
+from app.asr.base import AsrArtifacts, AsrBackendError, Transcriber, Transcript, TranscriptSegment
+from app.config import settings
+from app.core.exceptions import ConflictError, InvalidOperationError
+from app.edit.captions import captions_source
+from app.media.probe import AudioInfo, ProbeResult, VideoInfo
+from app.models.episode import Episode
+from app.models.show import Show
+from app.models.source import Source
+from app.models.speaker_turn import SpeakerTurn
+from app.repositories.episode import EpisodeRepository, SourceRepository
+from app.repositories.track import SpeakerTurnRepository
+from app.repositories.unit_of_work import UnitOfWork
+from app.services import transcribe as transcribe_module
+from app.services.transcribe import (
+    TranscribeService,
+    _TurnRef,
+    resolve_language,
+    resolve_whisper_path,
+    speaker_for,
+)
+from tests.factories import EpisodeFactory, ShowFactory
+
+WORKSPACE = "episodes/ep-one"
+
+
+@pytest.fixture
+def datasets_dir(tmp_path: Path) -> Path:
+    return tmp_path / "datasets"
+
+
+# ------------------------------------------------------------------ fakes
+
+
+@dataclass
+class FakeTranscriber:
+    """A ``Transcriber`` that records its inputs and returns canned segments."""
+
+    name: str = "faster-whisper"
+    model: str = "fake-whisper"
+    language: str | None = "he"
+    duration_s: float = 2.4
+    segments: tuple[TranscriptSegment, ...] = ()
+    error: BaseException | None = None
+    seen: tuple[Path, str | None] | None = field(default=None, init=False)
+
+    def transcribe(self, audio: Path, *, language: str | None) -> Transcript:
+        self.seen = (Path(audio), language)
+        if self.error is not None:
+            raise self.error
+        return Transcript(
+            language=language or self.language,
+            duration_s=self.duration_s,
+            segments=self.segments,
+        )
+
+
+def factory_for(
+    transcriber: Transcriber,
+    seen: list[tuple[str, AsrArtifacts, str]] | None = None,
+):
+    def factory(backend: str, artifacts: AsrArtifacts, device: str) -> Transcriber:
+        if seen is not None:
+            seen.append((backend, artifacts, device))
+        return transcriber
+
+    return factory
+
+
+def install_probe(
+    monkeypatch: pytest.MonkeyPatch, *, audio: bool = True, duration: float = 2.4
+) -> None:
+    result = ProbeResult(
+        path=Path("program.mp4"),
+        format_name="mp4",
+        duration_s=duration,
+        size_bytes=1,
+        video=VideoInfo(index=0, codec="h264", width=640, height=360, fps=25.0),
+        audio=(
+            AudioInfo(index=1, codec="aac", sample_rate=48_000, channels=2)
+            if audio
+            else None
+        ),
+    )
+
+    async def fake_probe(path: Path | str) -> ProbeResult:
+        return result
+
+    monkeypatch.setattr(transcribe_module, "probe_async", fake_probe)
+
+
+def install_extract(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Path, Path, dict]]:
+    calls: list[tuple[Path, Path, dict]] = []
+
+    def fake_extract(path: Path | str, destination: Path | str, **kwargs) -> Path:
+        target = Path(destination)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"RIFF stub")
+        calls.append((Path(path), target, kwargs))
+        return target
+
+    monkeypatch.setattr(transcribe_module, "extract_wav", fake_extract)
+    return calls
+
+
+# ------------------------------------------------------------------ seeding
+
+
+def media_file(datasets_dir: Path, relative: str) -> Path:
+    path = datasets_dir / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"fake media")
+    return path
+
+
+async def add_source(
+    uow: UnitOfWork,
+    episode: Episode,
+    datasets_dir: Path,
+    *,
+    kind: str = "angle",
+    key: str,
+    path: str,
+    role: str = "",
+    stream_index: int | None = None,
+) -> Source:
+    media_file(datasets_dir, path)
+    return await uow.repo(SourceRepository).add(
+        Source(
+            episode_id=episode.id,
+            kind=kind,
+            key=key,
+            path=path,
+            role=role,
+            stream_index=stream_index,
+        )
+    )
+
+
+async def add_turn(
+    uow: UnitOfWork, episode: Episode, cluster: str, start: float, end: float
+) -> SpeakerTurn:
+    return await uow.repo(SpeakerTurnRepository).add(
+        SpeakerTurn(episode_id=episode.id, cluster=cluster, start_s=start, end_s=end)
+    )
+
+
+async def seed_episode(
+    uow: UnitOfWork,
+    datasets_dir: Path,
+    *,
+    language: str = "he",
+    mic: bool = False,
+) -> dict[str, object]:
+    show = await uow.repository(Show).add(ShowFactory.build(language=language))
+    episode = await uow.repository(Episode).add(
+        EpisodeFactory.build(
+            show_id=show.id,
+            workspace=WORKSPACE,
+            title="Episode One",
+            duration_s=2.4,
+        )
+    )
+    program = await add_source(
+        uow,
+        episode,
+        datasets_dir,
+        key="program",
+        path="angles/program.mp4",
+        role="program",
+    )
+    microphone = None
+    if mic:
+        microphone = await add_source(
+            uow,
+            episode,
+            datasets_dir,
+            kind="mic",
+            key="mic-1",
+            path="audio/mic-1.wav",
+        )
+    await uow.commit()
+    uow.session.expunge(show)
+    uow.session.expunge(episode)
+    return {"show": show, "episode": episode, "program": program, "mic": microphone}
+
+
+def analysis_of(datasets_dir: Path) -> Path:
+    return datasets_dir / WORKSPACE / "analysis"
+
+
+# ------------------------------------------------------------------ end to end
+
+
+async def test_transcribe_writes_a_valid_transcript_and_srt(
+    uow: UnitOfWork, datasets_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seeded = await seed_episode(uow, datasets_dir)
+    episode: Episode = seeded["episode"]  # type: ignore[assignment]
+    install_probe(monkeypatch)
+    install_extract(monkeypatch)
+    await add_turn(uow, episode, "S0", 0.0, 1.2)
+    await add_turn(uow, episode, "S1", 1.2, 2.4)
+    await uow.commit()
+    transcriber = FakeTranscriber(
+        segments=(
+            TranscriptSegment(0.0, 1.0, " Hello there. "),
+            TranscriptSegment(1.1, 2.3, "Second line."),
+        )
+    )
+    seen: list[tuple[str, AsrArtifacts, str]] = []
+
+    outcome = await TranscribeService(
+        uow,
+        datasets_dir=datasets_dir,
+        transcriber_factory=factory_for(transcriber, seen),
+    ).transcribe(episode.id)
+
+    root = datasets_dir / WORKSPACE
+    transcript_path = analysis_of(datasets_dir) / "transcript.json"
+    srt_path = analysis_of(datasets_dir) / "captions.srt"
+    payload = json.loads(transcript_path.read_text(encoding="utf-8"))
+    assert payload["version"] == 1
+    assert payload["backend"] == "faster-whisper"
+    assert payload["model"] == "fake-whisper"
+    assert payload["language"] == "he"
+    assert payload["duration_s"] == pytest.approx(2.4)
+    assert [segment["text"] for segment in payload["segments"]] == [
+        "Hello there.",
+        "Second line.",
+    ]
+    assert [segment["speaker"] for segment in payload["segments"]] == ["S0", "S1"]
+    assert payload["segments"][0]["start_s"] == 0.0
+    # No host path, no biometrics, no cluster internals beyond the speaker name.
+    rendered = json.dumps(payload, ensure_ascii=False)
+    assert str(datasets_dir) not in rendered
+    assert "embedding" not in rendered
+    assert "cluster" not in rendered
+
+    cues = parse_srt(srt_path.read_text(encoding="utf-8"))
+    assert [cue.text for cue in cues] == ["Hello there.", "Second line."]
+    assert all(cue.start_s < cue.end_s for cue in cues)
+
+    assert (outcome.language, outcome.segment_count, outcome.srt_cue_count) == (
+        "he",
+        2,
+        2,
+    )
+    assert outcome.backend == "faster-whisper"
+    # The Hebrew show selected the Hebrew snapshot and language.
+    assert seen == [("faster-whisper", seen[0][1], "cpu")]
+    assert seen[0][1].whisper == Path(settings.asr_hebrew_model_path)
+    assert transcriber.seen is not None and transcriber.seen[1] == "he"
+    # The extraction target was a temporary file inside the workspace, gone now.
+    assert not (transcriber.seen[0]).exists()
+    assert sorted(entry.name for entry in analysis_of(datasets_dir).iterdir()) == [
+        "captions.srt",
+        "transcript.json",
+    ]
+    # The build's caption import now has something to consume.
+    assert captions_source(root) == srt_path
+
+
+async def test_a_segment_outside_any_turn_omits_the_speaker(
+    uow: UnitOfWork, datasets_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seeded = await seed_episode(uow, datasets_dir)
+    episode: Episode = seeded["episode"]  # type: ignore[assignment]
+    install_probe(monkeypatch)
+    install_extract(monkeypatch)
+    await add_turn(uow, episode, "S0", 5.0, 6.0)
+    await uow.commit()
+
+    await TranscribeService(
+        uow,
+        datasets_dir=datasets_dir,
+        transcriber_factory=factory_for(
+            FakeTranscriber(segments=(TranscriptSegment(0.0, 1.0, "no turn here"),))
+        ),
+    ).transcribe(episode.id)
+
+    payload = json.loads(
+        (analysis_of(datasets_dir) / "transcript.json").read_text(encoding="utf-8")
+    )
+    assert "speaker" not in payload["segments"][0]
+
+
+async def test_a_second_run_republishes_identical_outputs(
+    uow: UnitOfWork, datasets_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seeded = await seed_episode(uow, datasets_dir)
+    episode: Episode = seeded["episode"]  # type: ignore[assignment]
+    install_probe(monkeypatch)
+    install_extract(monkeypatch)
+    service = TranscribeService(
+        uow,
+        datasets_dir=datasets_dir,
+        transcriber_factory=factory_for(
+            FakeTranscriber(segments=(TranscriptSegment(0.0, 1.0, "same text"),))
+        ),
+    )
+
+    first = await service.transcribe(episode.id)
+    transcript = (analysis_of(datasets_dir) / "transcript.json").read_bytes()
+    srt = (analysis_of(datasets_dir) / "captions.srt").read_bytes()
+    second = await service.transcribe(episode.id)
+
+    assert first == second
+    assert (analysis_of(datasets_dir) / "transcript.json").read_bytes() == transcript
+    assert (analysis_of(datasets_dir) / "captions.srt").read_bytes() == srt
+
+
+async def test_the_episode_lock_is_taken_for_read_and_publish(
+    uow: UnitOfWork, datasets_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seeded = await seed_episode(uow, datasets_dir)
+    episode: Episode = seeded["episode"]  # type: ignore[assignment]
+    install_probe(monkeypatch)
+    install_extract(monkeypatch)
+    original = EpisodeRepository.lock
+    locked: list[UUID] = []
+
+    async def counting(self: EpisodeRepository, episode_id: UUID) -> Episode:
+        locked.append(episode_id)
+        return await original(self, episode_id)
+
+    monkeypatch.setattr(EpisodeRepository, "lock", counting)
+
+    await TranscribeService(
+        uow,
+        datasets_dir=datasets_dir,
+        transcriber_factory=factory_for(FakeTranscriber()),
+    ).transcribe(episode.id)
+
+    assert locked == [episode.id, episode.id]
+
+
+# ------------------------------------------------------------------ failures
+
+
+async def test_a_backend_failure_leaves_no_outputs_or_temp_audio(
+    uow: UnitOfWork, datasets_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seeded = await seed_episode(uow, datasets_dir)
+    episode: Episode = seeded["episode"]  # type: ignore[assignment]
+    install_probe(monkeypatch)
+    install_extract(monkeypatch)
+
+    with pytest.raises(AsrBackendError, match="could not load") as excinfo:
+        await TranscribeService(
+            uow,
+            datasets_dir=datasets_dir,
+            transcriber_factory=factory_for(
+                FakeTranscriber(error=AsrBackendError("could not load the fake model"))
+            ),
+        ).transcribe(episode.id)
+
+    assert str(datasets_dir) not in str(excinfo.value)
+    assert list(analysis_of(datasets_dir).iterdir()) == []
+
+
+async def test_a_cancelled_run_leaves_no_outputs_or_temp_audio(
+    uow: UnitOfWork, datasets_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seeded = await seed_episode(uow, datasets_dir)
+    episode: Episode = seeded["episode"]  # type: ignore[assignment]
+    install_probe(monkeypatch)
+    install_extract(monkeypatch)
+    entered = threading.Event()
+    release = threading.Event()
+
+    class BlockingTranscriber(FakeTranscriber):
+        def transcribe(self, audio: Path, *, language: str | None) -> Transcript:
+            entered.set()
+            release.wait(30)
+            return Transcript(language="he", duration_s=1.0, segments=())
+
+    task = asyncio.create_task(
+        TranscribeService(
+            uow,
+            datasets_dir=datasets_dir,
+            transcriber_factory=factory_for(BlockingTranscriber()),
+        ).transcribe(episode.id)
+    )
+    try:
+        while not entered.is_set():
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        release.set()
+
+    assert list(analysis_of(datasets_dir).iterdir()) == []
+
+
+async def test_an_episode_without_audio_is_a_domain_error(
+    uow: UnitOfWork, datasets_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seeded = await seed_episode(uow, datasets_dir)
+    episode: Episode = seeded["episode"]  # type: ignore[assignment]
+    install_probe(monkeypatch, audio=False)
+
+    with pytest.raises(InvalidOperationError, match="no audio source"):
+        await TranscribeService(
+            uow,
+            datasets_dir=datasets_dir,
+            transcriber_factory=factory_for(FakeTranscriber()),
+        ).transcribe(episode.id)
+
+
+# ------------------------------------------------------------------ concurrency
+
+
+async def test_concurrent_runs_never_corrupt_the_outputs(
+    engine: AsyncEngine,
+    datasets_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two real connections: the second run's publish makes the first fail."""
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    show_id: UUID | None = None
+    async with maker() as setup:
+        show = Show(name=f"ASR {uuid4().hex[:8]}", language="he")
+        setup.add(show)
+        await setup.flush()
+        episode = Episode(show_id=show.id, title="Concurrent", workspace=WORKSPACE)
+        setup.add(episode)
+        await setup.flush()
+        setup.add(
+            Source(
+                episode_id=episode.id,
+                kind="angle",
+                key="program",
+                path="angles/program.mp4",
+                role="program",
+            )
+        )
+        await setup.commit()
+        show_id, episode_id = show.id, episode.id
+    media_file(datasets_dir, "angles/program.mp4")
+    install_probe(monkeypatch)
+    install_extract(monkeypatch)
+    started = threading.Event()
+    release = threading.Event()
+
+    class SlowTranscriber(FakeTranscriber):
+        def transcribe(self, audio: Path, *, language: str | None) -> Transcript:
+            started.set()
+            release.wait(30)
+            return Transcript(
+                language="he",
+                duration_s=2.0,
+                segments=(TranscriptSegment(0.0, 1.0, "from the slow run"),),
+            )
+
+    try:
+        async with maker() as session_a:
+            uow_a = UnitOfWork(session_a)
+            slow = asyncio.create_task(
+                TranscribeService(
+                    uow_a,
+                    datasets_dir=datasets_dir,
+                    transcriber_factory=factory_for(SlowTranscriber()),
+                ).transcribe(episode_id)
+            )
+            try:
+                assert await asyncio.to_thread(started.wait, 10)
+                async with maker() as session_b:
+                    uow_b = UnitOfWork(session_b)
+                    fast = await TranscribeService(
+                        uow_b,
+                        datasets_dir=datasets_dir,
+                        transcriber_factory=factory_for(
+                            FakeTranscriber(
+                                segments=(TranscriptSegment(0.0, 1.0, "from the fast run"),)
+                            )
+                        ),
+                    ).transcribe(episode_id)
+            finally:
+                release.set()
+            with pytest.raises(ConflictError, match="another transcription"):
+                await asyncio.wait_for(slow, timeout=30)
+        assert fast.segment_count == 1
+        srt = (datasets_dir / WORKSPACE / "analysis/captions.srt").read_text(
+            encoding="utf-8"
+        )
+        assert "from the fast run" in srt
+        assert "from the slow run" not in srt
+    finally:
+        async with maker() as cleanup:
+            stored = await cleanup.get(Show, show_id)
+            if stored is not None:
+                await cleanup.delete(stored)
+                await cleanup.commit()
+
+
+async def test_a_failed_srt_swap_restores_the_previous_transcript(
+    uow: UnitOfWork, datasets_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seeded = await seed_episode(uow, datasets_dir)
+    episode: Episode = seeded["episode"]  # type: ignore[assignment]
+    install_probe(monkeypatch)
+    install_extract(monkeypatch)
+    service = TranscribeService(
+        uow,
+        datasets_dir=datasets_dir,
+        transcriber_factory=factory_for(
+            FakeTranscriber(segments=(TranscriptSegment(0.0, 1.0, "first"),))
+        ),
+    )
+    await service.transcribe(episode.id)
+    transcript = analysis_of(datasets_dir) / "transcript.json"
+    published = transcript.read_bytes()
+    # A directory where the SRT belongs makes the second rename fail after the
+    # transcript was already replaced.
+    srt = analysis_of(datasets_dir) / "captions.srt"
+    srt.unlink()
+    srt.mkdir()
+    (srt / "keep.txt").write_text("x", encoding="utf-8")
+
+    with pytest.raises(OSError):
+        await service.transcribe(episode.id)
+
+    assert transcript.read_bytes() == published
+    assert srt.is_dir()
+
+
+# ------------------------------------------------------------------ language/model
+
+
+@pytest.mark.parametrize(
+    ("show_language", "configured", "expected"),
+    [
+        ("he", None, "he"),
+        ("he", "fr", "he"),
+        ("he-IL", None, "he"),
+        ("iw", None, "he"),
+        ("en", None, None),
+        ("en", "fr", "fr"),
+    ],
+)
+def test_resolve_language(
+    show_language: str, configured: str | None, expected: str | None
+) -> None:
+    assert resolve_language(show_language, configured) == expected
+
+
+def test_resolve_whisper_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "asr_model_path", Path("/models/default"))
+    monkeypatch.setattr(settings, "asr_hebrew_model_path", Path("/models/hebrew"))
+
+    assert resolve_whisper_path("he") == Path("/models/hebrew")
+    assert resolve_whisper_path("en") == Path("/models/default")
+
+
+@pytest.mark.parametrize("configured", [None, "fr"])
+async def test_a_non_hebrew_show_uses_the_default_snapshot_and_configured_language(
+    uow: UnitOfWork,
+    datasets_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    configured: str | None,
+) -> None:
+    seeded = await seed_episode(uow, datasets_dir, language="en")
+    episode: Episode = seeded["episode"]  # type: ignore[assignment]
+    install_probe(monkeypatch)
+    install_extract(monkeypatch)
+    monkeypatch.setattr(settings, "asr_language", configured)
+    transcriber = FakeTranscriber(language="en")
+    seen: list[tuple[str, AsrArtifacts, str]] = []
+
+    await TranscribeService(
+        uow,
+        datasets_dir=datasets_dir,
+        transcriber_factory=factory_for(transcriber, seen),
+    ).transcribe(episode.id)
+
+    assert seen[0][1].whisper == Path(settings.asr_model_path)
+    assert transcriber.seen is not None and transcriber.seen[1] == configured
+
+
+# ------------------------------------------------------------------ speaker overlap
+
+
+def turn(cluster: str, start: float, end: float) -> _TurnRef:
+    return _TurnRef(cluster=cluster, start_s=start, end_s=end)
+
+
+@pytest.mark.parametrize(
+    ("segment", "turns", "expected"),
+    [
+        (TranscriptSegment(0.0, 1.0, "x"), [turn("S0", 0.0, 1.2)], "S0"),
+        # A stray overlap under half of the segment does not label it.
+        (TranscriptSegment(0.0, 2.0, "x"), [turn("S0", 1.5, 1.8)], None),
+        # Exactly half is covered.
+        (TranscriptSegment(0.0, 2.0, "x"), [turn("S0", 1.0, 3.0)], "S0"),
+        # The longest overlap wins.
+        (
+            TranscriptSegment(0.0, 2.0, "x"),
+            [turn("S0", 0.0, 0.8), turn("S1", 0.8, 2.0)],
+            "S1",
+        ),
+        # A zero-length segment uses its midpoint.
+        (TranscriptSegment(1.0, 1.0, "x"), [turn("S0", 0.5, 1.5)], "S0"),
+        (TranscriptSegment(1.0, 1.0, "x"), [turn("S0", 2.0, 3.0)], None),
+        (TranscriptSegment(0.0, 1.0, "x"), [], None),
+    ],
+)
+def test_speaker_for_labels_by_turn_overlap(
+    segment: TranscriptSegment, turns: Sequence[_TurnRef], expected: str | None
+) -> None:
+    assert speaker_for(segment, turns) == expected

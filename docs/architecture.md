@@ -74,6 +74,7 @@ unknown keys raise `UnknownRegistration`; production freezes the registries afte
 | `TASK_REGISTRY` | `app/queue/registry.py` | job kind | `TaskSpec` | API enqueue, worker settings |
 | `FACE_DETECTORS`, `DIARIZERS`, `ASD_BACKENDS` | `app/detect/registry.py` | backend name | implementation | pipeline, tests |
 | `VOICE_EMBEDDERS`, `FACE_EMBEDDERS` | `app/embed/registry.py` | backend name | implementation | pipeline, tests |
+| `TRANSCRIBERS` | `app/asr/base.py` | ASR backend name | implementation | `transcribe` service, tests |
 
 Adding a backend or task is one decorated class or function. API and worker dispatch never grow
 `if kind == "..."` chains. An unknown user-supplied name maps to HTTP 422; the same error while
@@ -250,6 +251,11 @@ training-run API and train-profile worker; M6 vendorizes Light-ASD and exports a
 ASD artifact; M7 vendorizes the 3D-Speaker ERes2Net recipe, exports a feature-input ONNX model and
 calibrates `match_floor`/`match_margin`. M8 writes the Pensieve seed, thresholds and weights.
 
+Local ASR is post-M8 too: the `transcribe` task (cpu queue) resolves the episode's program
+angle and audio source through the same selection helpers as the rough-cut build, extracts a
+mono 16 kHz WAV, transcribes it with a local model, labels segments from diarization turns by
+overlap and atomically publishes the transcript and the SRT the build's caption import reads.
+
 Post-M8 ingest is UI-first: multiple video files are angles, and named audio streams in a
 multi-track container become one `source` per speaker with a `stream_index`. Creating an episode
 automatically enqueues `analyze_episode` (faces, turns, voiceprints); the review page lets a human
@@ -269,5 +275,7 @@ Auth is deferred for v1 behind localhost/VPN; if the API is exposed, copy Plogge
 server-side sessions + CSRF rather than inventing a second scheme. Single GPU (`gpu:0`) for v1.
 Face identity defaults to the bundled Apache-2.0 SFace backend; ArcFace is optional and
 non-commercial. Seats plus manual mapping remain the v1 path.
-ASR is deferred in favour of importing Pensieve transcripts. Content-addressed storage is not in v1;
-dedupe uses the partial unique `(show_id, source_hash)` index.
+Speech recognition is local (faster-whisper default, sherpa-onnx fallback) and writes
+`analysis/transcript.json` + `analysis/captions.srt`; importing a Pensieve transcript remains
+the way to bring in an existing one. Content-addressed storage is not in v1; dedupe uses the
+partial unique `(show_id, source_hash)` index.

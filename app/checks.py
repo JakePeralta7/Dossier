@@ -304,6 +304,7 @@ def validate_backends() -> list[str]:
     from app.config import settings
 
     try:
+        from app.asr.base import TRANSCRIBERS
         from app.detect.registry import ASD_BACKENDS, DIARIZERS, FACE_DETECTORS
         from app.embed.registry import FACE_EMBEDDERS, VOICE_EMBEDDERS
     except Exception as exc:  # noqa: BLE001 - startup must report, not crash
@@ -315,6 +316,9 @@ def validate_backends() -> list[str]:
         ("asd", settings.asd_backend, ASD_BACKENDS),
         ("voice", settings.voice_backend, VOICE_EMBEDDERS),
         ("face-embed", settings.face_embed_backend, FACE_EMBEDDERS),
+        # Importing app.asr.base already imported the app.asr package, which
+        # registered both backends without loading faster-whisper.
+        ("asr", settings.asr_backend, TRANSCRIBERS),
     ]
 
     errors: list[str] = []
@@ -339,6 +343,7 @@ def validate_backends() -> list[str]:
 
 
 def _backend_registries() -> dict[str, Registry[str, type]]:
+    from app.asr.base import TRANSCRIBERS
     from app.detect.registry import ASD_BACKENDS, DIARIZERS, FACE_DETECTORS
     from app.embed.registry import FACE_EMBEDDERS, VOICE_EMBEDDERS
 
@@ -348,6 +353,7 @@ def _backend_registries() -> dict[str, Registry[str, type]]:
         "asd backends": ASD_BACKENDS,
         "voice embedders": VOICE_EMBEDDERS,
         "face embedders": FACE_EMBEDDERS,
+        "transcribers": TRANSCRIBERS,
     }
 
 

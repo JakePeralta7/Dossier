@@ -397,7 +397,7 @@ def guarded(name, *args, **kwargs):
 
 builtins.__import__ = guarded
 for module in ("app.asr", "app.asr.base", "app.asr.faster_whisper",
-               "app.asr.sherpa"):
+               "app.asr.sherpa", "app.services.transcribe"):
     importlib.import_module(module)
 print("ok")
 """

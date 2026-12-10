@@ -7,7 +7,7 @@ WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
 
 FROM base AS dev
-RUN uv sync --frozen --extra dev --extra worker
+RUN uv sync --frozen --extra dev --extra worker --extra asr
 COPY app ./app
 # Match the runtime user so dev workers write the same owner as production and
 # as the filmcraft image (which has no separate dev target).
@@ -24,7 +24,7 @@ ENV HOME=/tmp UV_CACHE_DIR=/tmp/uv-cache \
 CMD ["uv", "run", "arq", "app.queue.settings.WorkerSettings"]
 
 FROM base AS runtime
-RUN uv sync --frozen --no-dev --extra worker
+RUN uv sync --frozen --no-dev --extra worker --extra asr
 COPY app ./app
 # Runtime user. The /data directories must exist in the image: a named volume
 # inherits their ownership on first use, so the non-root user can write them.

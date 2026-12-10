@@ -119,6 +119,20 @@ x-app-env: &app-env
   DOSSIER_FILMCRAFT_EXPECTED_VERSION: "${DOSSIER_FILMCRAFT_EXPECTED_VERSION:-0.21.1}"
   DOSSIER_FILMCRAFT_DATA_DIR: "${DOSSIER_FILMCRAFT_DATA_DIR:-/tmp/filmcraft}"
 
+  # Local speech recognition (`transcribe` on the cpu queue). The worker image
+  # carries the `asr` extra; the API and FilmCraft images do not. An empty
+  # DOSSIER_ASR_LANGUAGE means auto-detect (a Hebrew show always uses `he`).
+  DOSSIER_ASR_BACKEND: "${DOSSIER_ASR_BACKEND:-faster-whisper}"
+  DOSSIER_ASR_MODEL_PATH: "${DOSSIER_ASR_MODEL_PATH:-/data/models/faster-whisper-large-v3-turbo-ct2}"
+  DOSSIER_ASR_HEBREW_MODEL_PATH: "${DOSSIER_ASR_HEBREW_MODEL_PATH:-/data/models/faster-whisper-large-v3-turbo-ct2-he}"
+  DOSSIER_ASR_LANGUAGE: "${DOSSIER_ASR_LANGUAGE:-}"
+  DOSSIER_ASR_DEVICE: "${DOSSIER_ASR_DEVICE:-cpu}"
+  DOSSIER_ASR_MAX_CHARS_PER_CUE: "${DOSSIER_ASR_MAX_CHARS_PER_CUE:-42}"
+  DOSSIER_ASR_CPS: "${DOSSIER_ASR_CPS:-15}"
+  DOSSIER_ASR_SHERPA_ENCODER: "${DOSSIER_ASR_SHERPA_ENCODER:-/data/models/sherpa-onnx-whisper-small/small-encoder.int8.onnx}"
+  DOSSIER_ASR_SHERPA_DECODER: "${DOSSIER_ASR_SHERPA_DECODER:-/data/models/sherpa-onnx-whisper-small/small-decoder.int8.onnx}"
+  DOSSIER_ASR_SHERPA_TOKENS: "${DOSSIER_ASR_SHERPA_TOKENS:-/data/models/sherpa-onnx-whisper-small/small-tokens.txt}"
+
 x-db-secrets: &db-secrets
   - postgres_password
 

@@ -27,6 +27,7 @@ from app.services.jobs import JobService
 from app.services.matches import MatchService
 from app.services.pensieve import PensieveExportService
 from app.services.tracks import TrackService
+from app.services.transcribe import TranscribeService
 from app.services.uow import open_uow
 
 logger = logging.getLogger("dossier.tasks")
@@ -351,6 +352,28 @@ async def filmcraft_proxy(
     }
 
 
+@register_task("transcribe", queue="cpu", timeout_s=6 * 3600, max_tries=1)
+async def transcribe(ctx: dict[str, Any], episode_id: str) -> dict[str, object]:
+    """Transcribe one episode's program audio locally (CPU only, no retries).
+
+    Model loading is expensive, so a failed run is re-driven by the operator
+    instead of arq retrying it. The result carries counts only: no paths and
+    no transcript text ever reach the job row.
+    """
+
+    await report_progress(ctx, 0.01, "transcription started")
+    async with open_uow() as uow:
+        outcome = await TranscribeService(uow).transcribe(
+            UUID(str(episode_id)), progress=_reporter(ctx)
+        )
+        return {
+            "language": outcome.language,
+            "segments": outcome.segment_count,
+            "srt_cues": outcome.srt_cue_count,
+            "backend": outcome.backend,
+        }
+
+
 @register_task("export_labels", queue="cpu", timeout_s=600, max_tries=1)
 async def export_labels(ctx: dict[str, Any], episode_id: str) -> dict[str, object]:
     """Write the confirmed labels to ``<episode>/labels/`` (CPU only)."""
@@ -520,4 +543,5 @@ __all__ = [
     "report_progress",
     "train_asd",
     "train_voice",
+    "transcribe",
 ]

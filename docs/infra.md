@@ -8,7 +8,7 @@ Compose is the only runtime. Dev and prod are both built images; the API serves 
 |---|---|---|
 | `migrate` | `docker/api.Dockerfile`, `runtime` | one-shot `alembic upgrade head` + `app.checks --schema-only`, exits 0 |
 | `api` | `docker/api.Dockerfile`, `runtime` | FastAPI + SPA on `:8000` |
-| `worker` | `docker/worker.Dockerfile`, `runtime` | CPU jobs: probe, faces, ingest, export |
+| `worker` | `docker/worker.Dockerfile`, `runtime` | CPU jobs: probe, faces, ingest, export, transcribe |
 | `worker-gpu` | `docker/worker.Dockerfile`, `runtime` | diarization, ASD, embeddings |
 | `filmcraft` | `docker/filmcraft.Dockerfile`, `runtime` | FilmCraft CLI jobs on the `edit` queue |
 | `filmcraft-web` | `docker/filmcraft-web.Dockerfile` | FilmCraft 0.21.1 web editor + Dossier host page on nginx `:8001` |
@@ -142,6 +142,13 @@ Key runtime settings:
   capability: an optional HMAC secret (unset = a random process-local secret, so
   sessions end at restart) and the token lifetime (default 12 h). The token is a
   capability, not authentication, and is never logged.
+- `DOSSIER_ASR_BACKEND`, `DOSSIER_ASR_MODEL_PATH`, `DOSSIER_ASR_HEBREW_MODEL_PATH`,
+  `DOSSIER_ASR_LANGUAGE`, `DOSSIER_ASR_DEVICE`, `DOSSIER_ASR_MAX_CHARS_PER_CUE`,
+  `DOSSIER_ASR_CPS`, `DOSSIER_ASR_SHERPA_ENCODER`/`_DECODER`/`_TOKENS` - local speech
+  recognition for the `transcribe` task (defaults `faster-whisper`, the pinned
+  multilingual snapshot, auto language, cpu, 42 characters per cue and 15 cps).
+  A Hebrew show selects the Hebrew snapshot and `he`. See
+  [models.md](models.md#speech-recognition).
 
 Model paths default under `DOSSIER_MODELS_DIR`, but `x-app-env` passes them
 explicitly. An explicit path wins over `app/config.py`'s `models_dir` rebase, so
@@ -287,11 +294,20 @@ killed by Docker and its row stays `running` until `reconcile_jobs` repairs it. 
 Each worker imports `app.queue.settings.WorkerSettings`. arq 0.28 has no `--queue` flag, so the
 queue comes from `DOSSIER_QUEUE_NAME` in the service environment (`cpu` for `worker`, `gpu:0` for
 `worker-gpu`, `edit` for `filmcraft`). `functions` is derived from `TASK_REGISTRY`:
-probe/ingest/face detection and exports on CPU; diarization, voice/face embedding, ASD and the
-`analyze_episode` pipeline on `gpu:0`; eval and fine-tuning on the profile-gated `train` queue.
+probe/ingest/face detection, exports and local `transcribe` on CPU; diarization, voice/face
+embedding, ASD and the `analyze_episode` pipeline on `gpu:0`; eval and fine-tuning on the
+profile-gated `train` queue.
 Creating an episode enqueues `analyze_episode` automatically; the individual kinds remain
 available for targeted re-runs. Enqueue paths must use arq 0.28's `_queue_name` keyword, not the
 older `_queue` (which would be treated as a task argument).
+
+The worker image installs the `asr` extra (`faster-whisper`) in both its dev and runtime
+targets; the API and FilmCraft images do not, so `app/asr` imports the library lazily and the
+API can still import the task registry. `transcribe` writes `analysis/transcript.json` and
+`analysis/captions.srt` for an episode (mono 16 kHz WAV extracted from the same program/audio
+source the rough cut uses), and `filmcraft_build` then imports the SRT. It runs once
+(`max_tries=1`, 6 h timeout): a failed run is re-driven by the operator, and a second run either
+republishes identical output or fails with a conflict when another run published meanwhile.
 
 The API enqueues through `POST /api/jobs` with `{kind, episode_id?, params}`, returns 202, and is
 idempotent per `(episode_id, kind, params)`; the index treats NULL episodes as equal, and snapshot

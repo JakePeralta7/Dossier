@@ -80,6 +80,55 @@ def test_filmcraft_build_uses_the_edit_queue() -> None:
     assert spec.max_tries == 1
 
 
+def test_transcribe_uses_the_cpu_queue() -> None:
+    spec = TASK_REGISTRY.get("transcribe")
+
+    assert spec.queue == "cpu"
+    # Model loading is expensive: one try, driven by the operator.
+    assert spec.max_tries == 1
+    assert spec.timeout_s == 6 * 3600
+
+
+async def test_transcribe_task_forwards_the_episode_and_reports_counts(
+    monkeypatch: pytest.MonkeyPatch, patched_uow: UnitOfWork
+) -> None:
+    from app.queue import tasks as task_module
+    from app.services.transcribe import TranscribeOutcome
+
+    episode_id = UUID("01a251e0-0000-7000-8000-000000000031")
+    seen: dict[str, object] = {}
+
+    class FakeService:
+        def __init__(self, uow: UnitOfWork) -> None:
+            seen["uow"] = uow
+
+        async def transcribe(self, episode, *, progress=None):  # noqa: ANN001, ANN201
+            seen["episode"] = episode
+            if progress is not None:
+                await progress(0.5, "half")
+            return TranscribeOutcome(
+                language="he",
+                segment_count=3,
+                srt_cue_count=2,
+                backend="faster-whisper",
+                duration_s=12.5,
+            )
+
+    monkeypatch.setattr(task_module, "TranscribeService", FakeService)
+
+    result = await task_module.transcribe({}, episode_id=str(episode_id))
+
+    assert seen["uow"] is patched_uow
+    assert seen["episode"] == episode_id
+    # Counts only: no paths and no transcript text in the job result.
+    assert result == {
+        "language": "he",
+        "segments": 3,
+        "srt_cues": 2,
+        "backend": "faster-whisper",
+    }
+
+
 @pytest.mark.parametrize(
     ("kind", "timeout_s"),
     [
@@ -484,6 +533,7 @@ async def test_cancelled_and_succeeded_reruns_rewrite_params(
         ("analyze_episode", {"include_asd": 1}, "include_asd must be bool"),
         ("filmcraft_export", {"revision": "three"}, "revision must be int"),
         ("filmcraft_proxy", {"source_ids": "x"}, "source_ids must be"),
+        ("transcribe", {"episode_id": 3}, "episode_id must be str"),
     ],
 )
 async def test_invalid_params_are_rejected_before_a_row(

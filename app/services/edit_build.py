@@ -64,6 +64,12 @@ from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.edit_projects import PROJECT_SCHEMA_VERSION, EditProjectService
 from app.services.paths import edit_dir, job_dir, qc_dir, require_workspace, source_file
+from app.services.selection import (
+    select_angles,
+    select_audio_source,
+    select_microphones,
+    select_program,
+)
 
 Progress = Callable[[float, str], Awaitable[None]]
 
@@ -220,17 +226,9 @@ class EditBuildService(BaseService):
             )
         warnings = list(selection.warnings)
 
-        angles = sorted(
-            (source for source in source_refs if source.kind == "angle"),
-            key=lambda source: (source.key, str(source.id)),
-        )
-        if not angles:
-            raise InvalidOperationError("the episode has no angle source to cut")
-        program = next((source for source in angles if source.role == "program"), angles[0])
-        microphones = sorted(
-            (source for source in source_refs if source.kind == "mic"),
-            key=lambda source: (source.key, str(source.id)),
-        )
+        program = select_program(source_refs)
+        angles = select_angles(source_refs)
+        microphones = select_microphones(source_refs)
 
         await _report(progress, 0.15, "probing the program source")
         program_file = source_file(self._datasets_dir, program)
@@ -533,7 +531,9 @@ class EditBuildService(BaseService):
             key=lambda source: (source.kind != "angle", source.key, str(source.id)),
         ):
             chosen.setdefault(source.key, source)
-        audio = program if probe_audio else (microphones[0] if microphones else None)
+        audio = select_audio_source(
+            program=program, microphones=microphones, probe_audio=probe_audio
+        )
         audio_key = ""
         if audio is not None:
             audio_key = audio.key
