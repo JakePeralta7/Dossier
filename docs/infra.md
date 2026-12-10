@@ -24,29 +24,34 @@ on the internal Compose network. `migrate` runs before `api`; both workers also 
 `docker/train.Dockerfile` exposes `dev` and `runtime` stages; `runtime` is the default, so the
 profile-gated `train` service builds without a target override.
 
-Named volumes: `pgdata`, `valkeydata`, `datasets`, `models`, `runs`, `uploads`, `exports`, `resources`,
-`workcache`. Workers mount
-`datasets`, `models`, `uploads` and `exports` read-write. Training additionally mounts `runs`. `uploads` is the
-API/worker staging area (`DOSSIER_UPLOAD_DIR=/data/uploads`); it is separate from masters so large
-multipart bodies never land on the image filesystem. The `filmcraft` worker mounts `datasets` and
-`exports` read-write and `resources` read-only (plus configured media roots read-only); it never
-mounts `models`, `uploads` or `runs`. `filmcraft-web` mounts no volume at all: it is static files
-and a proxy, and everything it serves comes from the image or the API. The `workcache` volume
-(Tier 2 working-set cache, derived/ephemeral - safe to wipe, never backed up) mounts read-write at
-`/data/workcache` in `worker`, `worker-gpu` and `filmcraft` only: managed bucket masters materialize
-there for subprocess jobs. Size it for the sum of the per-container caps (each container enforces
-`DOSSIER_STORAGE_CACHE_MAX_BYTES` independently; 96 GiB at the 32 GiB default across the three
-workers), or lower the cap per service. The API mounts no cache; it streams bucket objects.
+Named volumes: `pgdata`, `valkeydata`, `uploads`, `workcache`, `config`. Every data root
+(resources, datasets, exports, models, runs) lives in the one external S3 bucket; the former
+per-root volumes are gone. `uploads` is the API/worker staging area
+(`DOSSIER_UPLOAD_DIR=/data/uploads`), separate from masters so large multipart bodies never
+land on the image filesystem. The `filmcraft` worker mounts no uploads volume (plus configured
+media roots read-only when the storage overlays are used). `filmcraft-web` mounts no volume at
+all: it is static files and a proxy, and everything it serves comes from the image or the API.
+The `workcache` volume (derived/ephemeral - safe to wipe, never backed up) mounts read-write at
+`/data` in `api`, `worker`, `worker-gpu`, `filmcraft` and `train`: the workers and train use
+`/data/workcache` as the Tier 2 working-set cache (managed bucket masters materialize there for
+subprocess jobs), while the API uses the same volume only as ephemeral scratch (upload-staging
+mirrors, thumbnail renders) and streams bucket objects itself. Size the volume for the sum of
+the per-container cache caps (each cache-using container enforces
+`DOSSIER_STORAGE_CACHE_MAX_BYTES` independently; 96 GiB at the 32 GiB default across
+`worker` + `worker-gpu` + `filmcraft`), or lower the cap per service. The `config` volume holds
+the persisted operator settings (`settings.json`) and the wizard-written S3 key files:
+read-write in `api` only, read-only in the workers/train. Back it up together with `pgdata`.
 
-`compose.storage.yaml` can bind every mutable volume under `DOSSIER_DATA_HOST`
-(default `D:/Dossier`) when C: is small. Read-only SMB/S3 media roots are added
-by `compose.smb.yaml` and `compose.s3.yaml`; they are mounted at `/media/...`
-and listed through `DOSSIER_MEDIA_ROOTS`. See [storage.md](storage.md).
+`compose.storage.yaml` can bind the mutable volumes (`pgdata`, `valkeydata`, `uploads`,
+`workcache`) under `DOSSIER_DATA_HOST` (default `D:/Dossier`) when C: is small. Read-only
+SMB/S3 media roots are added by `compose.smb.yaml` and `compose.s3.yaml`; they are mounted at
+`/media/...` and listed through the persisted `media_roots` setting (or its env override).
+See [storage.md](storage.md).
 
-**Dataset write access:** the API can ingest synchronously and stage uploads, so `api` mounts
-`datasets` **read-write**; the `ingest_episode` task gives the same path a worker-side option. A
-future revision can restore `:ro` for the API once uploads are handed straight to a worker.
-only.
+**Upload staging:** the API can ingest synchronously and stage uploads, so `api` mounts
+`uploads` **read-write**; the `ingest_episode` task gives the same path a worker-side option.
+Staged objects are PUT into the bucket at ingest and the staging tree is scratch, never the
+storage of record.
 
 `docker/postgres/init.sql` creates exactly three extensions: `vector`, `pg_trgm`, `citext`. It does
 not create a test database. `docker/postgres/test-init.sql` (mounted only by `compose.test.yaml`)
@@ -62,7 +67,7 @@ printf '%s' 'devpassword' > secrets/postgres_password
 chmod 600 secrets/postgres_password
 ```
 
-The secret file is the single source of the Postgres password; `.env` no longer carries a plaintext `POSTGRES_PASSWORD`. It must be unreadable by other users (`chmod 600`). Changing the file later does **not** change an already-initialized database's password: use `ALTER ROLE dossier PASSWORD '...'` (and restart the app services) for that.
+The secret file is the single source of the Postgres password; there is no plaintext password environment variable anywhere. It must be unreadable by other users (`chmod 600`). Changing the file later does **not** change an already-initialized database's password: use `ALTER ROLE dossier PASSWORD '...'` (and restart the app services) for that.
 
 S3 is the only storage backend, but no host S3 secret files are needed before the first start: the setup wizard writes the key pair onto the config volume. See [Secrets](#secrets).
 
@@ -73,9 +78,30 @@ git submodule update --init --recursive
 docker compose -f compose.yaml -f compose.dev.yaml up --build
 ```
 
-- UI: <http://localhost:8000/ui/>
-- Liveness: <http://localhost:8000/health>
-- Readiness: <http://localhost:8000/ready>
+On first boot (no completion marker on the config volume) the API runs in **setup mode**:
+`/health` answers 200, `/readyz` answers 503 `{"setup_complete": false}`, every other API
+route answers 503 `setup_required`, and the SPA redirects to the wizard. Retrieve the
+one-time token and open the wizard:
+
+```bash
+docker compose exec api cat /config/setup.token
+# open http://localhost:8000 and enter the token in the wizard
+```
+
+The wizard collects the S3 endpoint, bucket, region, addressing style and the access/secret
+keys, probes the bucket read-only (`HeadBucket`), then persists `settings.json` and the
+mode-600 key files on the config volume and deletes the token; `/setup/*` answers 404 from
+then on. Jobs and newly constructed object stores pick the persisted config up live — the one
+exception is worker model materialization at startup, so if setup completes while a worker
+is already running, restart that worker so its models materialize from the bucket (see
+[storage.md](storage.md#first-run-setup-wizard-phase-3b)). Requests with a missing or untrusted `Host`
+header are rejected fail-closed with 400 `InvalidHost`; the Compose healthcheck probes
+`/health` via `127.0.0.1`, so it always sends a trusted loopback `Host` and never flaps
+during setup.
+
+- UI: <http://localhost:8000/ui/> (the wizard until setup completes)
+- Liveness: <http://localhost:8000/health> (always 200)
+- Readiness: <http://localhost:8000/readyz> (503 until setup completes, then mirrors `/ready`)
 
 Stop and keep volumes:
 
@@ -91,20 +117,25 @@ docker compose -f compose.yaml -f compose.dev.yaml down -v
 
 ## Configuration
 
-`.env` is loaded by Compose for interpolation and by host-side processes through
-pydantic-settings. It is also the operator's configuration source for app
-containers: `compose.yaml`'s `x-app-env` anchor forwards every non-optional
-runtime setting (with its `app/config.py` default) into `api`, `worker`,
-`worker-gpu` and `train`, so a value set in `.env` reaches the app. It never
-forwards `POSTGRES_PASSWORD`, `DOSSIER_TEST_DATABASE_URL` or
-`DOSSIER_MIGRATION_DATABASE_URL`; the migration URL lives only in `.env.migrate`
-(see `.env.migrate.example`). `.env.example` documents the values.
+There is no env file, and the app never reads one. Background configuration reaches the
+containers as **environment variables**: `compose.yaml`'s `x-app-env` anchor forwards every
+non-optional runtime setting (with its `app/config.py` default) into `api`, `worker`,
+`worker-gpu`, `filmcraft` and `train`, so a value exported in the host shell (or set per
+service in a local Compose override) interpolates into the container environment; host-side
+processes read the same variables directly. It never forwards `POSTGRES_PASSWORD` (there is
+no such variable; the password is a file secret), `DOSSIER_TEST_DATABASE_URL` or
+`DOSSIER_MIGRATION_DATABASE_URL` — the migration URL, when a production override sets one,
+reaches only the `migrate` service (see [Database roles](#database-roles)). The operator
+S3/media-root settings are the exception: they normally live in the wizard-written persisted
+file on the config volume, and the corresponding `DOSSIER_S3_*` / `DOSSIER_MEDIA_ROOTS*`
+environment variables are an override layer on top of it (env > persisted > defaults), set
+in a local Compose override's `environment:` or the host shell — never via a file the
+repository ships.
 
 Optional settings that cannot accept an empty value are deliberately not
-forwarded: `DOSSIER_VAD_MODEL_PATH`, `DOSSIER_VAD_ENERGY_FIXED_DB`,
-`DOSSIER_MEDIA_ROOTS_FILE` and `DOSSIER_UI_DIR` (path fields would turn an
-empty value into `Path(".")` instead of `None`, and the numeric one rejects an
-empty string). Set them per service in a local Compose override, which is the
+forwarded: `DOSSIER_VAD_MODEL_PATH`, `DOSSIER_VAD_ENERGY_FIXED_DB` and `DOSSIER_UI_DIR`
+(path fields would turn an empty value into `Path(".")` instead of `None`, and the numeric
+one rejects an empty string). Set them per service in a local Compose override, which is the
 supported escape hatch:
 
 ```yaml
@@ -144,8 +175,10 @@ Key runtime settings:
 - `DOSSIER_STORAGE_CACHE_DIR`, `DOSSIER_STORAGE_CACHE_MAX_BYTES` — the Tier 2
   working-set cache (Phase 4: managed masters in the datasets bucket,
   materialized locally for subprocess jobs). Defaults `/data/workcache` and
-  32 GiB (two maximal 16 GiB uploads). The `workcache` volume mounts at the
-  cache dir in the workers only, never the API. See
+  32 GiB (two maximal 16 GiB uploads). The `workcache` volume mounts at `/data`
+  in the workers and train (where the Tier 2 cache lives) and also in `api`,
+  which uses it only as ephemeral scratch and streams bucket objects itself —
+  it never pins masters in the cache. See
   [storage.md](storage.md#object-store-phase-4-managed-masters--working-set-cache)
 - `DOSSIER_UPLOAD_DIR` — multipart staging; Compose sets `/data/uploads` on `api` and the workers
 - `DOSSIER_FILMCRAFT_CLI_PATH`, `DOSSIER_FILMCRAFT_EXPECTED_VERSION`, `DOSSIER_FILMCRAFT_DATA_DIR` —
@@ -188,7 +221,7 @@ The Postgres password is a Compose file secret, not an environment value:
   `docker compose config` shows only the path. The train image uses a POSIX-sh
   entrypoint that writes a mode-600 pgpass file and exports `PGPASSFILE` because
   training code talks to psycopg directly instead of `app.config`.
-- `migrate` receives only `.env.migrate` (the DDL credential); it never sees `.env`.
+- `migrate` receives no env file and none of the app services' environment: it gets the same passwordless `DOSSIER_DATABASE_URL` + `DOSSIER_DATABASE_PASSWORD_FILE` shape (dev reuses the one `postgres_password` secret) and never sees the S3 key files. A production override gives it a dedicated DDL-role secret + `DOSSIER_MIGRATION_DATABASE_URL` instead (see the `migrate` comment in `compose.yaml`).
 - The single shared object-store key pair lives on the config volume as
   wizard-written files (`/config/secrets/s3_access_key`, `/config/secrets/s3_secret_key`,
   mode 600): `api` writes them read-write, `worker`/`worker-gpu`/`filmcraft`/`train`
@@ -273,8 +306,10 @@ exposing or upgrading a non-empty production database, create the separate roles
 migration URL out of the API environment.
 
 Migrations never run in the API process. The API can start while Postgres is briefly unavailable;
-`/ready` returns 503 with `database`/`valkey` state instead of crashing, while `/health` stays a
-pure liveness check.
+`/readyz` (503 `setup_complete: false` pre-setup, then the `/ready` dependency checks) returns
+503 with `database`/`valkey` state instead of crashing, while `/health` stays a pure liveness
+check that never touches a dependency — the two must stay separate or workers, which wait on
+`service_healthy`, wedge behind a setup-mode API.
 
 ## Hardening and limits
 
@@ -285,14 +320,13 @@ lists the real image names (e.g. `dossier-api`, `dossier-worker`; all app images
 One line per volume, copy-pasteable in bash or PowerShell:
 
 ```bash
-docker run --rm --user root -v dossier_datasets:/data/datasets --entrypoint chown dossier-api -R 10001:10001 /data/datasets
 docker run --rm --user root -v dossier_uploads:/data/uploads --entrypoint chown dossier-api -R 10001:10001 /data/uploads
-docker run --rm --user root -v dossier_models:/data/models --entrypoint chown dossier-api -R 10001:10001 /data/models
-docker run --rm --user root -v dossier_exports:/data/exports --entrypoint chown dossier-api -R 10001:10001 /data/exports
-docker run --rm --user root -v dossier_runs:/data/runs --entrypoint chown dossier-api -R 10001:10001 /data/runs
-docker run --rm --user root -v dossier_resources:/data/resources --entrypoint chown dossier-api -R 10001:10001 /data/resources
-docker run --rm --user root -v dossier_workcache:/data/workcache --entrypoint chown dossier-api -R 10001:10001 /data/workcache
+docker run --rm --user root -v dossier_workcache:/data --entrypoint chown dossier-api -R 10001:10001 /data
+docker run --rm --user root -v dossier_config:/config --entrypoint chown dossier-api -R 10001:10001 /config
 ```
+
+(The former per-root data volumes — `datasets`, `models`, `runs`, `exports`, `resources` — are
+retired with the S3-only cutover; see the runbook in [storage.md](storage.md).)
 
 The dev targets are writable (`compose.dev.yaml` sets `read_only: false`) and run as the same `dossier`
 user: they install and run through `uv` with `HOME` and caches under `/tmp`, and tests write into
@@ -340,8 +374,9 @@ older `_queue` (which would be treated as a task argument).
 
 The worker image installs the `asr` extra (`faster-whisper`) in both its dev and runtime
 targets; the API and FilmCraft images do not, so `app/asr` imports the library lazily and the
-API can still import the task registry. `transcribe` writes `analysis/transcript.json` and
-`analysis/captions.srt` for an episode (mono 16 kHz WAV extracted from the same program/audio
+API can still import the task registry. `transcribe` publishes the transcript/SRT generations
+under the episode's bucket workspace (`analysis/transcript/gen-<n>.json`,
+`analysis/captions/gen-<n>.srt`, pointer-flipped in the DB) for an episode (mono 16 kHz WAV extracted from the same program/audio
 source the rough cut uses), and `filmcraft_build` then imports a copy of the SRT
 remapped onto the rough cut's gap-compressed output timeline (the stored file
 stays in absolute program time). It runs once
@@ -397,14 +432,17 @@ atomically:
 
 - `filmcraft_render` renders validated PNG stills under
   `analysis/edit/qc/<revision>/<name>/` (cut boundaries plus evenly spaced frames by default).
-- `filmcraft_export` writes `/data/exports/<episode>/<revision>/<name>` plus a `<name>.json`
-  sidecar manifest, after probing the file (one H.264 video stream, AAC when the sequence has
-  audio, duration within one frame). An existing name is never overwritten (409); the Task 12
-  ranged download endpoint serves it.
-- `filmcraft_proxy` writes `analysis/edit/proxies/<source_id>.mp4` (H.264 8-bit 4:2:0 + AAC,
-  at most 1280 px wide, passthrough frame rate, faststart) with a `.json` sidecar of both
-  probes. A proxy only publishes when its streams, rate, duration (one frame) and start time
-  (half a frame) match the source; a valid pair is reused, a stale one replaced atomically.
+- `filmcraft_export` renders to local scratch, probes the file (one H.264 video stream, AAC
+  when the sequence has audio, duration within one frame), then publishes to the bucket:
+  generation media first and the `<name>.json` sidecar marker last. An existing name is never
+  overwritten (409, via the conditional marker PUT); the ranged download endpoint resolves
+  through that marker.
+- `filmcraft_proxy` renders to local scratch and publishes the same generation+sidecar shape
+  under the episode's bucket workspace (`analysis/edit/proxies/<source_id>.mp4` logical path,
+  H.264 8-bit 4:2:0 + AAC, at most 1280 px wide, passthrough frame rate, faststart) with a
+  `.json` sidecar of both probes. A proxy only publishes when its streams, rate, duration
+  (one frame) and start time (half a frame) match the source; a valid pair is reused, a stale
+  one replaced by a new generation.
 
 All three are `max_tries=1` with timeouts of 10 min (render), 4 h (export) and 60 min (proxy);
 `job.params` keeps `revision`/`name`/`source_ids` so a retry re-runs the exact revision. A
@@ -468,8 +506,9 @@ The Dossier SPA links to it from an episode row with “Open in editor”, which
 - One job per GPU: `worker-gpu` sets `DOSSIER_WORKER_MAX_JOBS=1` and each GPU handler also
   acquires `lock:gpu:0` in Valkey, heartbeats it, and releases it in `finally`. Do not run the
   `train` profile at the same time as `worker-gpu`; both reserve `gpu:0`.
-- Use the named `datasets` volume, not an `E:\` bind mount. `E:` goes through virtiofs and is slow
-  for multi-GB masters. If host access is required, use a WSL 2 path or a NAS share.
+- Masters live in the bucket and materialize onto the `workcache` volume (Docker's own disk),
+  not an `E:\` bind mount. `E:` goes through virtiofs and is slow for multi-GB masters. If host
+  access is required, use a WSL 2 path or a NAS share.
 - Pin the `pytorch/pytorch` tag in `docker/train.Dockerfile` to the host driver's CUDA version.
 
 ## Backup and restore
@@ -490,8 +529,12 @@ docker compose -f compose.yaml -f compose.dev.yaml exec -T postgres \
 docker compose -f compose.yaml -f compose.dev.yaml up -d
 ```
 
-The `datasets`, `models`, `runs` and `exports` volumes are separate backups. Masters are large and are not
-inside Postgres; snapshot or sync those volumes with the storage system that owns them.
+Back up `pgdata`, the `config` volume and the bucket **together, consistently**: the bucket
+holds every data root (masters, models, runs, exports, resources) and the config volume holds
+the S3 endpoint/bucket settings and key files the database rows assume. Restoring `pgdata`
+without the config volume silently reopens first-run setup against a populated bucket (the
+wizard probes and warns instead of overwriting — completing it re-points the app at that
+bucket). The `workcache` volume is derived/ephemeral scratch and is never backed up.
 
 The `pg_dump`/`pg_restore` procedure above is verified manually. Automated backups (pgBackRest,
 restic) are deferred; do not assume a scheduler exists.

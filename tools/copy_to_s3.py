@@ -1,5 +1,11 @@
 """One-way cutover: copy a local data tree into the S3 bucket, per root.
 
+DEPRECATED pending cutover: retained only until the operator confirms the
+production cutover (docs/storage.md, "Cutover runbook"). The S3-only Compose
+file no longer mounts the old data volumes, so the copy must run *before*
+the code swap. Delete this tool in a follow-up change once production is
+confirmed on the bucket; do not delete it earlier.
+
 Generalizes ``tools/copy_resources_to_s3.py`` (which this tool reuses for
 the verified per-object copy) to every migratable root::
 

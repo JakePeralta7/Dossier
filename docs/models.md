@@ -4,7 +4,9 @@ Dossier does not commit model weights. The worker image installs the inference
 libraries (`opencv-python-headless`, `sherpa-onnx`, CPU `onnxruntime`) through
 the `worker` optional-dependency group, plus `faster-whisper` through the
 `asr` group; the API image installs neither. Model files live under
-`DOSSIER_MODELS_DIR` (default `/data/models`, the `models` volume in Compose).
+`DOSSIER_MODELS_DIR` (default `/data/models` — under the `workcache` volume in Compose, where
+the worker's download cache materializes the bucket's `models/` prefix at startup; the bucket
+is the storage of record, the local tree is a cache).
 
 ## Public artifacts
 
@@ -26,7 +28,11 @@ uv run python tools/fetch_models.py --force   # re-download
 
 `asd.onnx` has no download URL, so the fetch loop skips it with a note.
 `--check` still lists it, verifies its pinned bytes when present, and prints
-the export command when it is absent.
+the export command when it is absent. With `--upload-to-s3` every present,
+verified artifact (including a locally exported `asd.onnx`) is PUT to its
+bucket key under the `models/` prefix; workers then materialize the
+configured set at startup — that materialization is startup-only, so upload
+new models and restart the workers (see "Startup checks" below).
 
 Individual paths can be overridden without moving `models_dir`. Defaults are
 recomputed from `DOSSIER_MODELS_DIR` unless the corresponding environment
@@ -46,8 +52,8 @@ local/manual artifact and verifies those bytes.
 A release asset built once is the distribution path; the local export is the
 fallback. Do not regenerate the file with a different torch/onnx toolchain and
 expect the same bytes: the same checkpoint can export to a different size and
-hash. Keep the artifact out of git and out of the worker image (it is mounted
-from the `models` volume).
+hash. Keep the artifact out of git and out of the worker image (it lives in the
+bucket under `models/` and materializes into the worker's download cache).
 
 `DOSSIER_INCLUDE_ASD` (default `true`) makes `analyze_episode` run ASD without
 any API parameter; pass `include_asd=false` to the queue task to override it for
@@ -212,8 +218,15 @@ a backend and still passes. `app.checks.expected_embedding_dimension()` and
 `embedder_dimension_errors()` expose the ORM vector widths (192 voice, 512
 face) for M3c to compare against `embedder.dimension` after construction.
 
-Model files are checked when a backend is constructed, not at startup, so a
-worker without the `models` volume can still boot and report the missing path.
+At worker startup (once a bucket is configured) the worker materializes the
+configured model files and snapshot trees into `models_dir` from the bucket
+(`app/storage/models.py`); a missing or unreadable bucket copy **fails worker
+startup** rather than deferring to the first job — every worker process does
+this, including the `edit` worker, so keep the bucket's model set complete
+for every worker sharing the settings. Pre-setup (no bucket configured yet)
+materialization is skipped so the worker does not crash-loop while the wizard
+is pending; restart the worker after setup completes so models materialize.
+Backend construction still checks the resolved local paths.
 Both `ffmpeg` (decode) and the worker extras are installed in
 `docker/worker.Dockerfile`.
 

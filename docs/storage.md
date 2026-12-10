@@ -6,13 +6,17 @@ Dossier keeps two things separate:
 - **Workspace** — `episode.toml`, `analysis/`, thumbnails, labels and the speaker
   audio cache.
 
-A *managed* episode copies media into `datasets_dir/shows/<show>/<episode>/`
-(local mode) or the bucket workspace prefix (object-store mode). A *reference*
-episode reads media in place from a configured read-only **media root** and
-writes only the workspace locally - until its masters are imported into the
-bucket (see "Importing reference masters" below), after which it is managed
-and the root is only its import source/archive. Media roots are import-only:
-nothing ever writes to them.
+A *managed* episode PUTs its media into the bucket under the workspace prefix
+`datasets/<episode.workspace>/angles|audio/<file>`. A *reference* episode
+(legacy, not yet converted) still has its masters only on a configured
+read-only **media root**: the app no longer reads them in place — playback
+and job paths fail visibly on the missing bucket object until the masters
+are imported into the bucket (see "Importing reference masters" below; the
+importer and re-ingest are the two paths that still read the root), after
+which the episode is managed and the root is only its import
+source/archive. Episodes created from a media root in the current code are
+imported the same way at creation. Media roots are import-only: nothing
+ever writes to them.
 
 ## Media roots
 
@@ -26,7 +30,8 @@ A media root is a directory already mounted into the API and worker containers:
 ]
 ```
 
-Use `DOSSIER_MEDIA_ROOTS_FILE=/run/config/media-roots.json` for a file instead.
+Use the persisted `media_roots_file` setting (or its `DOSSIER_MEDIA_ROOTS_FILE`
+env override, e.g. `/run/config/media-roots.json`) for a file instead.
 Names are lowercase letters, digits, `-` and `_`. Paths must be absolute inside
 the container. `read_only` defaults to true. Never put credentials in this file.
 
@@ -38,10 +43,11 @@ In the New episode dialog: choose the root, open the episode folder, then press
 **Ingest episode**. Dossier creates the local workspace, detects angles and
 speaker tracks, and starts `analyze_episode`. When the job finishes, **Review
 lineup** shows one row per speaker; create people, assign faces, merge splits and
-confirm. Re-ingesting a ready reference episode is allowed and picks up changed
-files on the mount. The masters are instead PUT into the bucket from the root during ingest and
-the episode registers managed; the root is then only the import source it
-came from.
+confirm. Re-ingesting a ready reference episode is allowed: it re-reads the
+bundle on the mount and PUTs the masters into the bucket from the root (so
+changed files on the mount are picked up at that moment), registering the
+episode managed; the root is then only the import source it came from, and
+later changes on the mount are not seen until another import/re-ingest.
 
 ## Importing reference masters into the bucket
 
@@ -71,11 +77,11 @@ configuration (endpoint/bucket/credential files/database URL, by variable
 name only). Because converted masters live under the episode workspace
 prefix, deleting the episode makes them GC-eligible under the datasets
 orphan sweep like any managed master's. Every reference row must be
-converted before the local-read branches for unconverted references are
-removed. Until a row converts it keeps reading in place from its root, and
-the working-set cache / playback / editor-session seams treat it as before
-(its derived bucket key misses, so nothing is pinned or streamed from the
-bucket for it).
+converted before cutover completes: until a row converts, its masters exist
+only on the media root, so playback and job paths resolve the (missing)
+bucket master and fail visibly — nothing is read in place from the root and
+nothing is pinned into the working-set cache for it. Conversion (creation,
+re-ingest, or this tool) is the only way back.
 
 ## Keeping Docker off C:
 
@@ -87,8 +93,8 @@ DOSSIER_DATA_HOST=D:/Dossier \
 docker compose -f compose.yaml -f compose.dev.yaml -f compose.storage.yaml up -d --build
 ```
 
-It moves Postgres, Valkey, datasets, uploads, models, runs, exports,
-resources and the derived workcache. Create the directories first if your Docker version does not. This is
+It moves Postgres, Valkey, uploads and the derived workcache (the only volumes
+that still exist — every data root is in the bucket). Create the directories first if your Docker version does not. This is
 the quickest fix when the Docker WSL disk is filling C:.
 
 ## Uploads
@@ -107,16 +113,15 @@ A failed upload removes the whole staging tree.
 Each show owns a catalog of reusable assets: fonts, end cards, brand images and
 SFX. There are **no bundled defaults**; the catalog starts empty and the UI
 offers an upload action instead of a preset list. Rows live in `show_resource`
-and blobs live under `resources_dir` (`DOSSIER_RESOURCES_DIR`, default
-`/data/resources`), never under `datasets_dir` or `models_dir`.
+and blobs live in the bucket at their content-addressed keys; local staging
+uses ephemeral scratch only, never under the datasets or models roots.
 
 The blob is content-addressed as
 `<show_id>/<kind>/<sha256>/<sanitized filename>`; the row keeps the POSIX
-relative path, the hash and the display filename. Uploads are staged under
-`resources_dir/.staging/<uuid>/` on the same volume, copied in bounded chunks
-while hashing (the per-file cap is enforced during the copy), validated, then
-promoted. Identical bytes in the same show and kind reuse one blob and discard
-the staging copy.
+relative path, the hash and the display filename. Uploads are staged under a
+`.staging/<uuid>/` scratch tree, copied in bounded chunks while hashing (the
+per-file cap is enforced during the copy), validated, then promoted. Identical
+bytes in the same show and kind reuse one blob and discard the staging copy.
 
 Promotion goes through the `app/storage/` object-store adapter (S3 is the
 only backend; there are no per-root backend switches):
@@ -177,14 +182,11 @@ report counts only, never a host path, and are safe to re-run:
 Both kinds are in the "rerun succeeded kinds" set: a repeated request runs the
 sweep again instead of returning the cached succeeded row.
 
-Compose mounts the `resources` named volume read-write on `api`, `worker` and
-`worker-gpu`. The FilmCraft editor worker mounts the same volume read-only;
-it never needs write access to the catalog. In `s3` mode the volume still
-carries local staging (and `.staging` scratch for thumbnail decoding); blobs
-and previews live in the bucket. Editor sessions bind the canonical
-resources-dir path for translation while streaming bucket blobs through the
-session resource route (Phase 3) - the resources API itself is complete in
-both modes.
+There is no `resources` volume: blobs and previews live in the bucket, and
+local staging (upload staging, `.staging` scratch for thumbnail decoding)
+uses the ephemeral workcache scratch (`/data`) the app services mount. Editor
+sessions bind the canonical resources path for translation while streaming
+bucket blobs through the session resource route (Phase 3).
 
 ## SMB
 
@@ -253,7 +255,7 @@ Set `DOSSIER_RCLONE_CACHE` to a directory on `D:`. The VFS cache is bounded by
 Operator S3/media-root settings persist in `<config_dir>/settings.json`
 (`DOSSIER_CONFIG_DIR`, default `/config` - the `config` compose volume:
 read-write in `api`, read-only in `worker`/`worker-gpu`/`filmcraft`/`train`)
-instead of a `.env` file, which the app no longer reads at all. Precedence
+instead of an env file, which the app does not read at all. Precedence
 everywhere is **env > persisted file > code defaults** (init kwargs beat env
 in tests). The first-run setup wizard (Phase 3b) is the writer; the reader
 contract it implements against is:
@@ -344,7 +346,12 @@ bootstrap/env-only - never persisted, never wizard-writable) rejects
 untrusted hosts with 400 as a DNS-rebinding defense; loopback names are
 always permitted, and the defaults also include `testserver`/`test`,
 the Starlette/httpx in-process transport hostnames that cannot occur on
-a real network path.
+a real network path. A request with **no** `Host` header at all is rejected
+fail-closed like any untrusted host (400 `InvalidHost`, WebSocket close 1008):
+real HTTP/1.1 clients and the Compose healthcheck (which probes `/health` via
+`127.0.0.1`, sending a trusted loopback `Host`) always carry one, so nothing
+legitimate changes — but a bare TCP/`Host`-less probe will look like a 400,
+not a routing failure.
 
 Worker pickup boundary: jobs and every newly constructed object store
 resolve S3 config live (`resolve_s3_config`), so completing setup needs
@@ -353,8 +360,8 @@ worker startup is the one startup-only step: if setup completes while a
 worker is already running (or credentials rotate), restart that worker
 so models materialize from the bucket.
 
-Migration credential: the `migrate` compose service no longer loads
-`.env.migrate`. It gets the same passwordless `DOSSIER_DATABASE_URL` +
+Migration credential: the `migrate` compose service loads no env file at all.
+It gets the same passwordless `DOSSIER_DATABASE_URL` +
 `DOSSIER_DATABASE_PASSWORD_FILE` shape as the app services; dev reuses the
 one `postgres_password` secret, and `app/config.py` injects the password
 into whichever URL migrations actually use (`DOSSIER_MIGRATION_DATABASE_URL`
@@ -600,13 +607,18 @@ provider rejection at runtime always surfaces as a domain error with a
 fixed, secret-free message.
 
 The single shared key is delivered as file secrets, mirroring
-`postgres_password`: `secrets/s3_access_key` and `secrets/s3_secret_key`
-(gitignored, mode 600) are mounted at `/run/secrets/...` into `api`,
-`worker`, `worker-gpu`, `filmcraft` and `train` only - never into
-`filmcraft-web`, which stays credential-free, and never into `postgres` or
-`migrate`. `app/config.py` reads the key from those files (never from
-environment values, never logged) and refuses to start with an `s3` backend
-whose endpoint, bucket or credential files are missing or unreadable.
+`postgres_password` but living on the config volume rather than the host:
+the setup wizard writes `/config/secrets/s3_access_key` and
+`/config/secrets/s3_secret_key` (mode 600). `api` mounts the config volume
+read-write in order to write them; `worker`, `worker-gpu`, `filmcraft` and
+`train` mount it read-only - never `filmcraft-web`, which stays
+credential-free, and never `postgres` or `migrate`. `app/config.py` reads
+the key from those files (never from environment values, never logged);
+host runs may instead point `DOSSIER_S3_ACCESS_KEY_FILE` /
+`DOSSIER_S3_SECRET_KEY_FILE` at local key files as the env override layer.
+With no endpoint/bucket/key files configured the app boots into setup mode
+instead of failing (see the wizard contract above); an explicitly set but
+unreadable/empty key file is broken config and still raises.
 **Accepted risk, stated plainly:** one pair serves every backend service,
 so any of them can read, write and delete the whole bucket; there is no
 per-service least privilege in v1. Revisit only if the localhost/VPN
@@ -624,11 +636,11 @@ tests.
 The writable episode workspace lives
 on the bucket behind the same single key and config rules,
 under a `datasets/` prefix: keys are `datasets/<episode.workspace>/` plus the
-exact local suffixes (`analysis/edit/revisions/000001.fcproj`,
+exact former local suffixes (`analysis/edit/revisions/000001.fcproj`,
 `analysis/voiceprints.json`, `labels/...`), so workspace-relative paths stored
-in rows mean the same thing in both modes. Masters stay on the local datasets
-volume until Tier 2 (Phase 4); only derived workspace data moves here. Local
-mode is byte-identical to the pre-Phase-2 behavior.
+in rows mean the same thing on the bucket as they did on the retired local
+tree. (Phase 2 moved only derived workspace data; managed masters followed in
+Phase 4 below.)
 
 Publish protocols per site (each documented in its module):
 
@@ -652,21 +664,18 @@ Publish protocols per site (each documented in its module):
   (`analysis/transcript/gen-<n>.json`, `analysis/captions/gen-<n>.srt`) and the
   episode-lock transaction flips `transcript_generation` + both digests
   (migration 0014). Rollback is not flipping; the build finish pass resolves
-  the SRT through the pointer and stages the remapped copy as before. Local
-  mode keeps the fixed files and never writes the pointer columns.
+  the SRT through the pointer and stages the remapped copy as before.
 
-Legacy rows without a recorded workspace resolve in s3 mode by HEAD-ing
+Legacy rows without a recorded workspace resolve by HEAD-ing
 `episode.toml` at ancestor prefixes (nearest first, the datasets root
-included). Ingest still writes the local `episode.toml` and also PUTs it as an
-object for training-discovery parity; a later phase may revisit that. Until
-the listing-based GC phase, `gc_resources` aborts all deletion with either
-backend on `s3`, and `gc_exports` skips workspace revision/proxy temp sweeps
-with a warning. Phase 5 replaced those interim skips with the listing-based
-GC below; an `s3` backend whose store cannot be built still fails closed
-with a warning and zero deletes. The endpoint
-capability caveats above apply unchanged; conditional PUT is enabled since
-the Task 2 flip (412 → already-exists, 409 → fail-closed `StorageError`),
-and no code path in this phase depends on it.
+included). Ingest still writes the local `episode.toml` mirror on scratch and
+PUTs it as an object for training-discovery parity. The listing-based GC
+(Phase 5 below) replaced this phase's interim "unavailable in s3 mode" skips;
+a backend whose store cannot be built still fails closed with a warning and
+zero deletes. The endpoint capability caveats above apply unchanged;
+conditional PUT is enabled since the Task 2 flip (412 → already-exists,
+409 → fail-closed `StorageError`), and no code path in this phase depends
+on it.
 
 ### Object store (Phase 3): deliverables (`exports`)
 
@@ -724,17 +733,23 @@ Publish protocols (each documented in its module):
   `exports/<slug>/` instead (no pointer was ever published for it) and is
   retrieved from that prefix the same way.
 
-All media routes now stream through the API with the unchanged range
+All media routes stream through the API with the unchanged range
 contract (drop-to-200 for malformed/multi-range, HEAD header-only, JSON
-416 + `Content-Range`, application ETags only): episode playback prefers
-the bucket speaker-FLAC cache object (sidecar HEAD-gated, master fallback
-on the media-root FS), editor-session media serves bucket proxies with
+416 + `Content-Range`). Validators are narrower than the earlier "application
+ETags only" claim: **show-resource files and resource thumbnails keep app
+ETags** (`"<sha256>"` / `"thumb-<sha256>"`, with 304s), while **episode media,
+face-track thumbnails and export/editor-session media are Last-Modified-only**
+(no `ETag`, no 304 — `If-Range` falls back to the date). Provider ETags are
+never sent to clients on any route. Episode playback prefers
+the bucket speaker-FLAC cache object (sidecar HEAD-gated, bucket-master
+fallback; an unconverted reference master has no bucket object and fails
+visibly), editor-session media serves bucket proxies with
 master fallback, editor-session resources stream bucket blobs (closing
 the Phase 2 omission - sessions bind the canonical resources-dir path
 while the bytes come from the store), and export downloads resolve
 through the marker with `no-store`. No presigned URLs anywhere; the
-editor token never reaches a bucket URL. `gc_exports` with
-The exports GC sweep is listing-based since Phase 5 (below).
+editor token never reaches a bucket URL. The exports GC sweep is
+listing-based since Phase 5 (below).
 
 ### Object store (Phase 4): managed masters + working-set cache
 
@@ -752,10 +767,12 @@ exists before any PUT, so the prefix is unique per episode by construction
 into one prefix (the local mkdir-loop arbitration is unchanged in local
 mode). `episode.toml` is PUT as an object and mirrored locally for
 training-discovery parity, as in Phase 2. Reference-episode masters enter
-the bucket too once imported: at creation in object-store mode (PUT from
-the read-only root, registered managed), or afterwards via
-`tools/import_reference_masters.py` (see "Importing reference masters"
-above); until converted they stay on their read-only media roots.
+the bucket too once imported: at creation (PUT from the read-only root,
+registered managed), via re-ingest of a ready reference episode, or
+afterwards via `tools/import_reference_masters.py` (see "Importing
+reference masters" above); until converted they exist only on their
+read-only media roots and app paths fail visibly on the missing bucket
+object.
 
 Subprocess consumers cannot read bucket objects, so jobs materialize their
 pin set into the bounded working-set cache (`app/storage/cache.py`,
@@ -789,9 +806,10 @@ never mid-render with ENOSPC. Eviction is LRU over unpinned,
 unleased files at job start/end and on capacity pressure, counts-only
 logging. **Volume sizing:** each container enforces the cap
 independently, so size the `workcache` volume for the *sum* of the
-per-container caps of the services mounting it (worker + worker-gpu +
-filmcraft: 96 GiB at the 32 GiB default) or lower the per-service
-`DOSSIER_STORAGE_CACHE_MAX_BYTES` accordingly.
+per-container caps of the cache-using services (worker + worker-gpu +
+filmcraft: 96 GiB at the 32 GiB default; `api` and `train` share the same
+volume for scratch/staging without pinning masters through this cache) or
+lower the per-service `DOSSIER_STORAGE_CACHE_MAX_BYTES` accordingly.
 
 Export/render pin sets are **derived from the stored revision**, not the
 whole episode: the effective `File.path` of every media item (the
@@ -804,18 +822,19 @@ verbatim staged project resolves cross-era, and anything still missing
 fails pre-CLI with a domain error naming counts and file names only.
 Build resource pinning is likewise narrowed to what selection can pick
 (first active row per single-use kind, every active SFX row). The
-`workcache` volume mounts RW at `/data/workcache` in `worker`,
-`worker-gpu` and `filmcraft` only; the API mounts no cache and streams:
-episode playback prefers the bucket speaker-FLAC object, falls back to
-the bucket master, and unconverted reference sources keep their
-filesystem path (converted ones stream their bucket master like any
-managed source);
+`workcache` volume mounts RW at `/data` in `worker`, `worker-gpu`,
+`filmcraft` and `train` (the workers/train pin their Tier 2 cache under
+`/data/workcache` there) and also in `api`, which uses the volume only as
+ephemeral scratch and streams bucket objects itself — it operates no
+working-set cache: episode playback prefers the bucket speaker-FLAC object, falls back to
+the bucket master, and an unconverted reference source fails visibly on
+its missing bucket object (converted ones stream their bucket master like
+any managed source);
 editor-session master fallback streams the bucket master the same way
 (its proxy gate reconstructs source facts from the proxy sidecar
 instead of probing a master the API cannot materialize). The cache is
 derived/ephemeral: deleting the `workcache` volume is a non-event (the
-next job re-materializes), and it is never backed up. Local mode is
-byte-identical to the pre-Phase-4 behavior.
+next job re-materializes), and it is never backed up.
 
 **Cache-dir immutability.** `DOSSIER_STORAGE_CACHE_DIR` is effectively
 immutable once any s3-era revision exists. Stored revisions embed the
@@ -904,9 +923,9 @@ values (legacy rows HEAD-walk `episode.toml`); age is `LastModified`
 windows (resources 7d / exports 30d / temps 1d); every candidate is
 re-HEADed immediately before DELETE and kept unless size, `LastModified`
 and version (ETag) are **all present on both sides and equal** - any
-missing fact is a mismatch (keep). The local adapter supplies no ETag,
-so listing-mode deletes over it never fire; local mode keeps its
-filesystem sweeps, which never re-HEAD. The re-HEAD proves only that the
+missing fact is a mismatch (keep) — so a provider whose HEAD/listing omits
+ETag or `LastModified` makes the sweep delete nothing, by design. The
+re-HEAD proves only that the
 *object* is unchanged since the snapshot. Two residual windows remain
 (collect, refresh, delete is not atomic): an upload that promotes and
 commits after references are collected - narrowed by the grace window
@@ -929,14 +948,17 @@ orphans: objects under a workspace prefix no live `episode.workspace`
 matches (deleted episodes, failed-ingest residue), resource-grace aged,
 with shallow keys (`datasets/<seg>/<file>` and up only) left alone
 because their ownership cannot be decided fail-closed. Results are
-counts only everywhere and both sweeps are idempotent. The interim
-"unavailable in s3 mode" warnings survive only where a backend says
-`s3` but no store can be built (settings incomplete): fail closed,
-nothing deleted. Empty-directory pruning is a local-mode concept; in
-`s3` mode `dirs_pruned` is always 0.
+counts only everywhere and both sweeps are idempotent. Where no store can
+be built (settings incomplete), the sweeps fail closed with a warning and
+zero deletes. There are no directories to prune in object storage;
+`dirs_pruned` is always 0.
 
 **Cutover.** `tools/copy_to_s3.py --root {resources,datasets,exports,
-models,runs}` generalizes the Phase 1 tool (which still works):
+models,runs}` generalizes the Phase 1 tool (which still works).
+**Deprecated pending cutover:** the tool is retained only until the operator
+confirms the production cutover below; deleting it before then would strand
+an un-migrated deployment with no supported copy path. Delete it in a
+follow-up change once production is confirmed on the bucket.
 local tree → bucket keys, SHA-256 verified per object by re-read,
 idempotent on re-runs, counts plus failing relative keys only,
 operator-run only. The `exports` root is the one exception to the
@@ -955,6 +977,56 @@ files (e.g. legacy Pensieve trees) still copy verbatim. A missing
 source root exits 2 (an empty scan never looks like success), and a
 mid-stream read failure fails only that object (`stream read
 failed`), never the whole copy.
+
+### Cutover runbook (existing deployment)
+
+For an operator upgrading a pre-S3-only deployment. **Order matters: the copy
+(step a) must run before the code swap (step b)**, because the S3-only Compose
+file no longer mounts the old `datasets`/`models`/`runs`/`exports`/`resources`
+volumes into the app containers — after the swap those trees are invisible to
+the app (they remain untouched on disk as volumes until step e).
+
+a. **Copy, with the pre-swap code still running** (or host-side from a
+   checkout whose env vars point `DOSSIER_*_DIR` at the old trees / bind-mounted
+   volume paths and `DOSSIER_S3_*` at the bucket + key files). Every root must
+   exit 0:
+
+   ```bash
+   uv run python tools/copy_to_s3.py --root resources
+   uv run python tools/copy_to_s3.py --root datasets
+   uv run python tools/copy_to_s3.py --root exports   # pairs are transformed, see above
+   uv run python tools/copy_to_s3.py --root models
+   uv run python tools/copy_to_s3.py --root runs
+   uv run python tools/import_reference_masters.py --check-config
+   uv run python tools/import_reference_masters.py   # reference rows -> managed
+   ```
+
+   Harvest the old endpoint/bucket/region/addressing/keys by hand from the
+   retired configuration into the wizard fields in step (c) — entered there,
+   never committed or pasted into tracked files. Models additionally upload
+   with `tools/fetch_models.py --upload-to-s3` if the bucket model set is not
+   already complete (workers fail startup on a missing configured artifact).
+b. **Deploy the S3-only code.** Create `secrets/postgres_password` if absent,
+   then `docker compose up`. First boot lands in setup mode (empty config
+   volume) even though the bucket is already populated — that is expected.
+c. **Complete the wizard against the populated bucket.** The read-only probe
+   succeeds on the non-empty bucket; probe-and-warn there is the expected
+   "this bucket already holds data" confirmation, not an error — do not point
+   the wizard at a fresh bucket to silence it. After completion, restart any
+   worker that was already running so its startup model materialization runs
+   against the bucket (jobs/stores otherwise pick the config up live).
+d. **Verify the lifecycle end to end:** ingest → analyze → transcribe →
+   build → export → GC (`gc_resources`/`gc_exports` counts sane, export
+   downloads resolve through their markers, playback streams masters).
+e. **Back up, then retire the old volumes.** Take a consistent
+   `pgdata` + `config` volume + bucket backup first. Rollback inside the
+   backup window is redeploying the previous code with the old volumes
+   untouched. When the window closes, retire them:
+
+   ```bash
+   docker volume rm dossier_datasets dossier_models dossier_runs \
+     dossier_exports dossier_resources   # project prefix per your Compose project name
+   ```
 
 **Compose / volume retirement.** The base compose file is the only shape:
 S3 is the only backend and the wizard-written config volume carries the

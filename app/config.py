@@ -2,8 +2,8 @@
 
 Precedence for every field is **init kwargs > environment > persisted file >
 code defaults**. Environment *variables* (``DOSSIER_`` prefix) are still read;
-no env *file* is ever read (``env_file`` was removed - a ``.env`` in the
-working directory has no effect). Importing this module must never require a
+no env *file* is ever read (``env_file`` was removed - a stray env file in
+the working directory has no effect). Importing this module must never require a
 database, a queue, or any optional backend to be reachable: defaults are enough
 for the API schema to load in CI and for ``tools/export_openapi.py`` to run,
 and an absent or incomplete S3 configuration imports cleanly in setup mode
@@ -435,7 +435,7 @@ class Settings(BaseSettings):
         """init > env > persisted JSON > defaults; dotenv is dropped entirely.
 
         ``env_file`` is gone from the config *and* the dotenv source is not
-        returned, so no ``.env`` file (even an explicitly passed ``_env_file``)
+        returned, so no env file (even an explicitly passed ``_env_file``)
         is ever read. Env *variables* still beat the persisted file.
         """
 

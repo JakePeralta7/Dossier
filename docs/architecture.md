@@ -26,7 +26,10 @@ compose.dev.yaml      build-based dev overrides
 compose.test.yaml     host tests: publish Postgres and create dossier_test
 ```
 
-`datasets/`, `runs/`, `exports/` and `app/ui/` are gitignored. In Compose they are named volumes.
+`datasets/`, `runs/`, `exports/` and `app/ui/` are gitignored. In Compose every data root
+lives in the single external S3 bucket; the only volumes are `pgdata`, `valkeydata`,
+`uploads` (staging), `workcache` (ephemeral scratch/cache) and `config` (persisted operator
+settings + wizard-written S3 key files).
 
 ## Layers
 
@@ -184,10 +187,16 @@ M3b seam for resolving configured backend names. The import-linter queue contrac
 
 ## Readiness
 
-`/health` is liveness only and never touches a dependency. `/ready` runs `SELECT 1` through the
-async engine and `PING` through a short-lived `redis.asyncio` client, returns 200 when both answer,
-and 503 with per-dependency `ok`/`unavailable` state otherwise. Importing `app.main` opens no
-connections, so the OpenAPI export and container start do not require a running database.
+`/health` is liveness only and never touches a dependency (always 200, including during
+first-run setup, so container healthchecks never flap). `/readyz` is the setup-aware
+readiness probe: 503 `{"setup_complete": false}` until setup completes, then it mirrors
+`/ready`, which runs `SELECT 1` through the async engine and `PING` through a short-lived
+`redis.asyncio` client, returns 200 when both answer, and 503 with per-dependency
+`ok`/`unavailable` state otherwise. Pre-setup, `/ready` itself is gated (503
+`setup_required`) — only `/health` and `/readyz` pass. Liveness and readiness must stay
+separate: workers wait on the API's `service_healthy`, so a readiness flap during setup
+would wedge the stack. Importing `app.main` opens no connections, so the OpenAPI export and
+container start do not require a running database.
 
 ## API errors
 
@@ -259,9 +268,12 @@ overlap and atomically publishes the transcript and the SRT the build's caption 
 Post-M8 ingest is UI-first: multiple video files are angles, and named audio streams in a
 multi-track container become one `source` per speaker with a `stream_index`. Creating an episode
 automatically enqueues `analyze_episode` (faces, turns, voiceprints); the review page lets a human
-create people, assign faces and confirm mappings. A *reference* episode reads media in place from
-a configured read-only SMB/S3 root, keeps its `workspace` under `datasets_dir`, and caches decoded
-speaker audio locally for VAD, voiceprints and playback. `episode.toml` is an optional import
+create people, assign faces and confirm mappings. A *reference* episode created from a
+read-only SMB/S3 root has its masters PUT into the bucket at creation and registers managed
+(the root is only the import source); legacy unconverted reference rows exist only on the
+root and fail visibly in app paths until `tools/import_reference_masters.py` (or a
+re-ingest) converts them. Speaker audio is published to the bucket workspace with a local
+validated working copy for VAD, voiceprints and playback. `episode.toml` is an optional import
 format rather than the normal path.
 
 The `lifespan` in `app/main.py` freezes the model, repository, task and backend registries,
@@ -285,6 +297,15 @@ GC (`app/services/gc.py`) is listing-based and fail-closed.
 The train profile never imports `app/`: `training/dossier_training/
 storage.py` is its own minimal sync client for dataset materialization
 and run/model uploads.
+
+Operator configuration is not an env file: there is none, and the app never reads one.
+Background knobs arrive as environment variables (host shell / Compose interpolation into
+`x-app-env`, with `app/config.py` defaults). The operator S3/media-root settings persist in
+`settings.json` on the `config` volume (env vars override the file when set), written by the
+first-run setup wizard: with no completion marker the API boots into setup mode — `/health`
+200, `/readyz` 503 `{"setup_complete": false}`, every other API route 503 `setup_required` —
+and the wizard (loopback `Host` + one-time token from `/config/setup.token`) collects and
+probes the bucket settings. See [storage.md](storage.md#persisted-operator-settings-settingsjson).
 
 ## Deferred decisions
 

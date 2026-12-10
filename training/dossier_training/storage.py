@@ -9,12 +9,17 @@ while streaming (an ETag is never a content hash), listings exhaust every
 page before returning, and errors are fixed messages that never carry
 credential material or provider text.
 
-Configuration comes from the same environment the app uses:
+Configuration comes from the same places the app uses (environment
+variables win over the persisted settings file, which wins over defaults;
+see the persisted-settings reader below):
 ``DOSSIER_S3_ENDPOINT_URL``/``DOSSIER_S3_BUCKET``/``DOSSIER_S3_REGION``
 select the bucket (S3 is the only backend), and the single shared key
 arrives through the
-``DOSSIER_S3_ACCESS_KEY_FILE``/``DOSSIER_S3_SECRET_KEY_FILE`` file secrets
-the train service already mounts.
+``DOSSIER_S3_ACCESS_KEY_FILE``/``DOSSIER_S3_SECRET_KEY_FILE`` files. In
+Compose those files are the wizard-written key pair on the `config` volume,
+which the train service mounts read-only at ``/config`` — there are no host
+S3 secret mounts (the persisted settings name the paths). Host runs point
+the variables at local key files instead.
 
 This module also implements its own minimal reader of the persisted
 operator-settings contract (``<config_dir>/settings.json``, schema version

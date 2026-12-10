@@ -51,8 +51,11 @@ Voiceprints and faceprints are biometric templates:
 
 ## Masters and derived artifacts
 
-- Masters, labels, analysis output and model weights live in the `datasets`, `models`, `runs` and
-  `exports` volumes. They are gitignored and never part of an image or a release artifact.
+- Masters, labels, analysis output and model weights live in the single external S3 bucket
+  (the `datasets`, `models`, `runs`, `exports` and resources prefixes); the database and the
+  persisted operator settings live in the `pgdata` and `config` volumes. Bucket objects and
+  both volumes are gitignored by construction and never part of an image or a release artifact.
+  Back up `pgdata`, the `config` volume and the bucket together, consistently.
 - The release terms of the podcast masters govern the dataset. Do not publish them.
 - A **reference** episode points at masters on a read-only SMB/S3 media root, which is an
   import source and archive only: Dossier never writes the source. The conversion tool
@@ -79,13 +82,14 @@ Voiceprints and faceprints are biometric templates:
 
 ## Encryption and access
 
-- Encryption at rest for `pgdata`, `datasets` and backups is the operator's responsibility. Use
-  full-disk/volume encryption or an encrypted filesystem; Dossier does not implement application
-  level encryption.
+- Encryption at rest for `pgdata`, the `config` volume, the bucket and backups is the
+  operator's responsibility. Use full-disk/volume encryption or an encrypted filesystem;
+  Dossier does not implement application level encryption.
 - Run behind localhost or a VPN for v1. There is no multi-tenant isolation. If the API is exposed
   beyond that boundary, add authentication before exposure (copy Plogger's Argon2 + server-side
   sessions + CSRF; do not invent a second scheme).
-- Only the `api` container publishes a port. Postgres and Valkey stay on the internal network.
+- Only the `api` and `filmcraft-web` containers publish ports (both loopback-bound by
+  default). Postgres and Valkey stay on the internal network.
 - The `migrate` service uses a DDL-capable role. `api` and both workers use a runtime role with no
   `CREATE`/`ALTER` rights. Keep `DOSSIER_MIGRATION_DATABASE_URL` out of the API environment.
 - Take a `pg_dump` before applying a migration to a non-empty database. Store backups with the same
@@ -120,7 +124,9 @@ Voiceprints and faceprints are biometric templates:
 ## Operator checklist
 
 1. Record consent before enrolling a person.
-2. Keep `.env`, `.env.migrate`, dumps and volumes out of git and off shared drives.
+2. Keep secret files (`secrets/postgres_password`, the config-volume S3 key files), dumps and
+   volumes out of git and off shared drives. There is no env file to protect — do not create one;
+   secrets are never committed and never printed.
 3. Verify volume encryption and backup restoration at least once per deployment.
 4. Review `retention_days` and run `gc` on a schedule.
 5. Before any migration: dump, then migrate, then run schema checks.

@@ -9,21 +9,42 @@ the API image. It produces a seeded roster, calibrated thresholds, and ONNX weig
 
 ## Run
 
+There is no env file. Create the Postgres password secret, bring the stack up, and the API
+boots in first-run setup mode; the setup wizard collects the S3 settings (endpoint, bucket,
+region, addressing style and the key pair) and persists them on the config volume:
+
 ```bash
+mkdir -p secrets
+printf '%s' 'devpassword' > secrets/postgres_password   # any strong value; keep mode 600
+chmod 600 secrets/postgres_password
 git submodule update --init --recursive
 docker compose -f compose.yaml -f compose.dev.yaml up --build
 ```
 
-- UI: <http://localhost:8000/ui/>
-- Health: <http://localhost:8000/health>
-- Readiness: <http://localhost:8000/ready>
+Then open <http://localhost:8000> (you land on the wizard) and retrieve the one-time setup
+token:
 
-Copy `.env.example` to `.env` and `.env.migrate.example` to `.env.migrate` before the first run.
-Both files are gitignored. The Postgres password lives only in `secrets/postgres_password`
-(gitignored): `postgres` reads it on first init and the API and workers receive it as a Compose
-file secret instead of an environment value. Keep it mode 600 — it must be unreadable by other
-users. Changing it later does not change an already-initialized database password; use
-`ALTER ROLE`. The migration URL belongs only in `.env.migrate`.
+```bash
+docker compose exec api cat /config/setup.token
+```
+
+Enter the token plus your S3 endpoint/bucket/region/addressing and access keys in the wizard
+and complete setup. The key pair is written mode-600 onto the config volume — never as
+environment values and never committed anywhere. `postgres` reads `secrets/postgres_password`
+(gitignored) on first init and the API and workers receive it as a Compose file secret.
+Changing it later does not change an already-initialized database password; use `ALTER ROLE`.
+
+- UI: <http://localhost:8000/ui/> (the wizard until setup completes)
+- Health: <http://localhost:8000/health> (always 200, including during setup)
+- Readiness: <http://localhost:8000/readyz> (503 `{"setup_complete": false}` until setup
+  completes, then the same dependency checks as `/ready`)
+
+Background knobs (backends, thresholds, pool sizes) are **environment variables**, not a
+file: set them in the host shell and Compose interpolates them into `x-app-env` with the
+defaults from `app/config.py`, or set them per service in a local Compose override. The
+operator S3/media-root settings normally come from the wizard-written persisted file;
+`DOSSIER_S3_*` / `DOSSIER_MEDIA_ROOTS*` environment variables override it when set
+(env > persisted > defaults). See [docs/infra.md](docs/infra.md#configuration).
 
 If C: is small, keep Docker's volumes on another drive:
 
@@ -32,14 +53,17 @@ DOSSIER_DATA_HOST=D:/Dossier \
 docker compose -f compose.yaml -f compose.dev.yaml -f compose.storage.yaml up -d --build
 ```
 
-To read masters in place from SMB or S3 instead of uploading them, see
-[docs/storage.md](docs/storage.md). The UI exposes the configured roots and browses them; media
-stays on the NAS while analysis and labels stay local.
+To import masters from SMB or S3 media roots instead of uploading them, see
+[docs/storage.md](docs/storage.md). The UI exposes the configured roots and browses them;
+masters are PUT into the bucket on conversion (unconverted reference rows keep reading
+read-only in place), while analysis and labels live in the bucket workspace.
 
 ## Develop
 
 ```bash
 uv sync --extra dev
+# Host runs boot in setup mode unless DOSSIER_S3_* env vars (with key files) are set;
+# see docs/storage.md#first-run-setup-wizard-phase-3b
 uv run uvicorn app.main:app --reload --port 8000   # JSON root when no UI build
 cd web && npm install && npm run build             # writes web/dist
 DOSSIER_UI_DIR=web/dist uv run uvicorn app.main:app --port 8000
@@ -100,7 +124,7 @@ All milestones are implemented end to end:
 - **Pensieve export** — `show.db.seed` (people/seats/mics only), `thresholds.toml`, and weights;
   the seed is verified by importing it with Pensieve.
 
-The automated acceptance suite runs without GPUs or model downloads: 238 tests pass with fakes and
+The automated acceptance suite runs without GPUs or model downloads, with fakes and
 synthetic media. Real model paths (YuNet/sherpa/ERes2Net) and a full Compose smoke were also
 exercised locally; fine-tuning itself requires the show's dataset, the train image and a GPU.
 
