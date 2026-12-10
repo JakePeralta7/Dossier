@@ -517,7 +517,9 @@ def _reject_browser_paths(
 
     User text is not a path: a caption ``/sighs`` or a label ``C:\\take 2`` is
     kept. Only fields the forward pass treats as paths (media file/proxy,
-    ``root``, ``saved_media_paths``, settings and view) are checked strictly.
+    ``saved_media_paths``, settings and view) are checked strictly. ``root`` is
+    an item tree and is restored from the base, so bin names there are not
+    paths and are never trusted (a bin called ``/`` must not fail the save).
     """
 
     for value in _strings(document):
@@ -525,7 +527,6 @@ def _reject_browser_paths(
             raise _invalid("the project contains a host path")
     project = document.get("project")
     if isinstance(project, dict):
-        _reject_absolute_paths(project.get("root"))
         _reject_absolute_paths(project.get("saved_media_paths"))
         _reject_absolute_paths(project.get("settings"))
         items = project.get("items")

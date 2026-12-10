@@ -324,6 +324,10 @@ def test_forward_preserves_ids_times_effects_captions_and_view() -> None:
     }
     assert "proxy" not in media_of(document, "1")
     assert "identity" not in media_of(document, "1")
+    # Item 4 carried explicit nulls: v19 rejects `identity: null` and a
+    # `proxy: null` added to a media item, so both keys must be gone.
+    assert "proxy" not in media_of(document, "4")
+    assert "identity" not in media_of(document, "4")
 
 
 def test_forward_rejects_untranslatable_media() -> None:
@@ -430,6 +434,53 @@ def test_reverse_round_trips_to_the_canonical_document() -> None:
     # The restored bytes carry the canonical media path again (not /files/).
     restored_media = json.loads(restored)["project"]["items"]["1"]["kind"]
     assert restored_media["Media"]["media"]["File"]["path"] == str(CAM)
+
+
+def test_reverse_takes_media_identity_from_the_base_not_the_browser() -> None:
+    base = canonical_bytes()
+    manifest = bind_media(base, CATALOG)
+    document = browser_document()
+    # The browser edits these fields; the verified base must win.
+    media_of(document, "1")["proxy"] = {"File": {"path": FILES_PREFIX + "evil.mp4"}}
+    media_of(document, "1")["identity"] = {"size": 1, "fingerprint": "evil"}
+
+    restored = json.loads(reverse_project(dumps(document), manifest, base))
+
+    assert media_of(restored, "1")["proxy"] == PROXY
+    assert media_of(restored, "1")["identity"] == IDENTITY
+
+
+def test_reverse_drops_media_fields_the_base_omits() -> None:
+    document = canonical_project()
+    media = document["project"]["items"]["4"]["kind"]["Media"]["media"]
+    media.pop("proxy")
+    media.pop("identity")
+    base = dumps(document)
+    manifest = bind_media(base, CATALOG)
+    browser = browser_document()
+    media_of(browser, "4")["proxy"] = {"File": {"path": FILES_PREFIX + "evil.mp4"}}
+    media_of(browser, "4")["identity"] = {"size": 9, "fingerprint": "evil"}
+
+    restored = json.loads(reverse_project(dumps(browser), manifest, base))
+
+    assert "proxy" not in media_of(restored, "4")
+    assert "identity" not in media_of(restored, "4")
+
+
+def test_reverse_accepts_bin_names_that_look_like_paths() -> None:
+    # `root` is an item tree, not a path field, and is restored from the base:
+    # a bin called "/" or "C:\Footage" must not turn a browser save into a 422.
+    base = canonical_bytes()
+    manifest = bind_media(base, CATALOG)
+    document = browser_document()
+    document["project"]["root"]["name"] = "/"
+    document["project"]["root"]["children"] = [
+        {"Bin": {"name": "C:\\Footage", "children": [{"Item": 1}]}}
+    ]
+
+    restored = json.loads(reverse_project(dumps(document), manifest, base))
+
+    assert restored["project"]["root"] == canonical_project()["project"]["root"]
 
 
 def test_reverse_restores_stripped_fields_from_the_base_not_the_browser() -> None:
@@ -578,9 +629,9 @@ def test_reverse_rejects_a_host_path_in_another_field() -> None:
 @pytest.mark.parametrize(
     "mutate",
     [
-        pytest.param(
-            lambda d: d["project"].__setitem__("root", "C:\\evil"), id="root"
-        ),
+        # `root` is an item tree restored from the base, not a path field; bin
+        # names that look like paths are covered by
+        # test_reverse_accepts_bin_names_that_look_like_paths.
         pytest.param(
             lambda d: d["project"]["settings"].__setitem__(
                 "scratch", "\\\\server\\share"
