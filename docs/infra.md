@@ -130,7 +130,9 @@ Key runtime settings:
   export) for the `gc_resources`/`gc_exports` maintenance jobs
 - `DOSSIER_STORAGE_BACKEND_RESOURCES` — `local` (default) or `s3` for the show-resources
   root (Phase 1). `DOSSIER_STORAGE_BACKEND_DATASETS` — `local` (default) or `s3` for
-  episode workspaces (Phase 2; other roots get their own switch in their phase). With `s3`,
+  episode workspaces (Phase 2). `DOSSIER_STORAGE_BACKEND_EXPORTS` — `local` (default) or
+  `s3` for rendered exports, browser proxies and the Pensieve handoff (Phase 3; other
+  roots get their own switch in their phase). With `s3`,
   `DOSSIER_S3_ENDPOINT_URL`, `DOSSIER_S3_BUCKET` and `DOSSIER_S3_REGION` (default
   `us-east-1`) select the external bucket and the key pair comes from the
   `DOSSIER_S3_ACCESS_KEY_FILE`/`DOSSIER_S3_SECRET_KEY_FILE` secrets. `gc_resources`

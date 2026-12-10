@@ -145,10 +145,10 @@ Compose mounts the `resources` named volume read-write on `api`, `worker` and
 `worker-gpu`. The FilmCraft editor worker mounts the same volume read-only;
 it never needs write access to the catalog. In `s3` mode the volume still
 carries local staging (and `.staging` scratch for thumbnail decoding); blobs
-and previews live in the bucket. The editor session's resource binding names
-local paths, so bucket resources join editor sessions only when the later
-serving/materialization phase lands - the resources API itself is complete
-in both modes.
+and previews live in the bucket. Editor sessions bind the canonical
+resources-dir path for translation while streaming bucket blobs through the
+session resource route (Phase 3) - the resources API itself is complete in
+both modes.
 
 ## SMB
 
@@ -377,9 +377,62 @@ included). Ingest still writes the local `episode.toml` and also PUTs it as an
 object for training-discovery parity; a later phase may revisit that. Until
 the listing-based GC phase, `gc_resources` aborts all deletion with either
 backend on `s3`, and `gc_exports` skips workspace revision/proxy temp sweeps
-with a warning (the exports root itself is still swept locally). The endpoint
+with a warning (the exports root itself is still swept locally while the
+exports backend is `local`; with `storage_backend_exports=s3` the whole
+sweep skips - see Phase 3 below). The endpoint
 capability caveats above apply unchanged: conditional PUT stays fail-closed
 until a real-endpoint spike verifies it, and no code path here depends on it.
+
+### Object store (Phase 3): deliverables (`exports`)
+
+`DOSSIER_STORAGE_BACKEND_EXPORTS` (default `local`) moves rendered exports,
+browser proxies and the Pensieve handoff onto the same bucket behind the
+same single key, under an `exports/` prefix. FilmCraft/ffmpeg still render
+to local scratch (they need seekable files); only the publish and the
+reads move. Local mode is byte-identical except one deliberate contract
+tightening: an export download now requires its `.json` sidecar marker in
+both modes - media without a sidecar is a uniform 404 (no existence leak).
+
+Publish protocols (each documented in its module):
+
+- **Exports** PUT media to a unique generation key
+  (`exports/<episode>/<revision>/generations/<gen>/<name>`), then PUT the
+  sidecar at the final key **last** as the publish marker, carrying the
+  generation id. Readers resolve marker -> generation only. The
+  no-overwrite rule uses the verified conditional PUT when a backend
+  reports it; otherwise (today's default, since the endpoint is
+  UNVERIFIED) an arbiter stages the media outside any transaction, takes
+  the episode's edit-project row lock in a short transaction, HEADs the
+  marker inside the transaction (present = conflict), PUTs the marker,
+  and commits. Losers delete their generation object and conflict cleanly.
+- **Proxies** use the same shape with replace semantics: generation media
+  plus a sidecar PUT last; the marker flip is the replacement, and the
+  previous generation stays readable for in-flight session readers. The
+  reuse gate reads the sidecar from the store and probes materialized
+  bytes from a worker-local temp (deleted in `finally`, never persisted);
+  gate semantics are unchanged.
+- **QC stills** (build gate and on-demand render) publish a generation
+  under the workspace QC prefix: stills, `manifest.json` digests, then the
+  `current` pointer (the labels pattern). The build publish stays
+  best-effort (redacted log, never fails the build).
+- **Pensieve** builds its tree locally (SQLite seed included), then PUTs
+  it to `exports/pensieve/<slug>/generations/<gen>/` with `manifest.json`
+  last in the generation and a `current` pointer after it. There is no
+  download API in this phase - retrieval is the Phase 5 copy/download
+  tooling, and the job result states the generation written.
+
+All media routes now stream through the API with the unchanged range
+contract (drop-to-200 for malformed/multi-range, HEAD header-only, JSON
+416 + `Content-Range`, application ETags only): episode playback prefers
+the bucket speaker-FLAC cache object (sidecar HEAD-gated, master fallback
+on the media-root FS), editor-session media serves bucket proxies with
+master fallback, editor-session resources stream bucket blobs (closing
+the Phase 2 omission - sessions bind the canonical resources-dir path
+while the bytes come from the store), and export downloads resolve
+through the marker with `no-store`. No presigned URLs anywhere; the
+editor token never reaches a bucket URL. `gc_exports` with
+`storage_backend_exports=s3` skips retention and temp deletion entirely
+with a path-free warning (result + log) until the listing-based GC phase.
 
 ## Multi-track recordings
 
