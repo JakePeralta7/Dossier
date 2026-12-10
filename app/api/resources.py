@@ -22,6 +22,7 @@ from app.api.responses import (
     etag_matches,
     file_response,
     not_modified,
+    store_file_response,
 )
 from app.api.schemas.common import Page
 from app.api.schemas.errors import errors
@@ -177,7 +178,9 @@ async def get_resource_file(
     service: ResourceServiceDep,
     request: Request,
 ) -> Response:
-    return _serve_file(request, await service.resolve_file(show_id, resource_id))
+    return await _serve_file(
+        request, await service.resolve_file(show_id, resource_id)
+    )
 
 
 @router.head(
@@ -191,7 +194,7 @@ async def head_resource_file(
     service: ResourceServiceDep,
     request: Request,
 ) -> Response:
-    return _serve_file(
+    return await _serve_file(
         request,
         await service.resolve_file(show_id, resource_id),
         header_only=True,
@@ -217,9 +220,21 @@ async def get_resource_thumb(
 ) -> Response:
     thumb = await service.thumbnail(show_id, resource_id)
     etag = f'"thumb-{thumb.sha256}"'
+    if thumb.path is None and thumb.store is not None and thumb.key is not None:
+        return await store_file_response(
+            request,
+            thumb.store,
+            thumb.key,
+            media_type="image/jpeg",
+            size_bytes=thumb.size_bytes if thumb.size_bytes is not None else 0,
+            etag=etag,
+            cache_control=_PRIVATE_REVALIDATE,
+            last_modified=thumb.last_modified,
+        )
     if etag_matches(request.headers.get("if-none-match"), etag):
         return not_modified(etag, cache_control=_PRIVATE_REVALIDATE)
     drop_implausible_range(request)
+    assert thumb.path is not None  # noqa: S101 - store handles returned above
     return file_response(
         thumb.path,
         "image/jpeg",
@@ -228,18 +243,31 @@ async def get_resource_thumb(
     )
 
 
-def _serve_file(
+async def _serve_file(
     request: Request, handle: ResourceFile, *, header_only: bool = False
 ) -> Response:
     """The blob with its validator, or a 304 when the client already has it."""
 
     etag = f'"{handle.sha256}"'
+    if handle.path is None and handle.store is not None and handle.key is not None:
+        return await store_file_response(
+            request,
+            handle.store,
+            handle.key,
+            media_type=handle.mime,
+            size_bytes=handle.size_bytes,
+            etag=etag,
+            cache_control=_PRIVATE_REVALIDATE,
+            last_modified=handle.last_modified,
+            header_only=header_only,
+        )
     if etag_matches(request.headers.get("if-none-match"), etag):
         return not_modified(etag, cache_control=_PRIVATE_REVALIDATE)
     if header_only:
         drop_range(request)
     else:
         drop_implausible_range(request)
+    assert handle.path is not None  # noqa: S101 - store handles returned above
     return file_response(
         handle.path,
         handle.mime,

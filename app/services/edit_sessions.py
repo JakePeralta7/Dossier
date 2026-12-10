@@ -390,7 +390,13 @@ class EditSessionService(BaseService):
                 # A row whose blob is gone or unresolvable simply has no
                 # session URL; the file route would 404 for it anyway.
                 continue
-            files.append((row.id, row.kind, row.filename, handle.path, handle.mime))
+            path = handle.path
+            if path is None:
+                # Object-store resources have no local path for the editor
+                # binding to name yet (later serving/materialization phase);
+                # like a missing blob they simply get no session URL.
+                continue
+            files.append((row.id, row.kind, row.filename, path, handle.mime))
         return files
 
 

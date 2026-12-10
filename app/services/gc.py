@@ -128,6 +128,7 @@ class ResourceGcService(BaseService):
         resources_dir: Path | None = None,
         datasets_dir: Path | None = None,
         grace_days: int | None = None,
+        resources_backend: str | None = None,
     ) -> None:
         super().__init__(uow)
         self._resources_dir = Path(
@@ -139,11 +140,28 @@ class ResourceGcService(BaseService):
         self._grace_days = (
             settings.resources_gc_grace_days if grace_days is None else grace_days
         )
+        self._resources_backend = (
+            settings.storage_backend_resources
+            if resources_backend is None
+            else resources_backend
+        )
 
     async def sweep(
         self, *, progress: Progress | None = None
     ) -> ResourceGcResult:
         """Collect every reference, then sweep the volume in a worker thread."""
+
+        if self._resources_backend == "s3":
+            # Fail closed: with blobs in the bucket a filesystem walk would
+            # guess at references it cannot see. Listing-based GC lands in a
+            # later phase; until then this sweep deletes nothing at all.
+            warning = (
+                "resources backend is s3; resource garbage collection is "
+                "unavailable until listing-based GC lands, nothing was deleted"
+            )
+            logger.warning("gc_resources: %s", warning)
+            await _report(progress, 1.0, "resource sweep skipped (s3 backend)")
+            return ResourceGcResult(warnings=(warning,))
 
         # The sweep start is the age floor for grace 0: anything written after
         # this instant (an in-flight upload) is never deleted.

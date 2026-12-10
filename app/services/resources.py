@@ -9,7 +9,7 @@ removes the promoted blob only when no row references its content.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -25,6 +25,8 @@ from app.core.exceptions import (
     InvalidOperationError,
     NotFoundError,
     PayloadTooLargeError,
+    StorageError,
+    StorageNotFoundError,
     UnsupportedMediaTypeError,
 )
 from app.media.resources import (
@@ -42,8 +44,10 @@ from app.media.resources import (
     resolve_resource_path,
     resource_extension,
     stage_resource,
+    thumbnail_storage_key,
     validate_resource,
     write_resource_thumbnail,
+    write_store_resource_thumbnail,
 )
 from app.media.storage import UploadItem
 from app.models.show import Show
@@ -51,6 +55,8 @@ from app.models.show_resource import ShowResource
 from app.repositories.resource import ResourceRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService, PageResult
+from app.storage import object_store_for_resources
+from app.storage.base import ObjectStore, validate_object_key
 
 # Keys a caller may not use: they would smuggle a host path or biometric data
 # into a row that the API later returns.
@@ -81,30 +87,57 @@ _FORBIDDEN_DETAIL_KEYS = frozenset(
 
 @dataclass(frozen=True, slots=True)
 class ResourceFile:
-    """A resolved resource blob for the file endpoint."""
+    """A resolved resource blob for the file endpoint.
 
-    path: Path
+    Discriminated handle: local mode carries a filesystem ``path``; object
+    store mode carries ``key`` + ``store`` (``path`` only when the store is
+    itself filesystem-backed).
+    """
+
+    path: Path | None
     mime: str
     filename: str
     sha256: str
     size_bytes: int
     archived: bool
+    key: str | None = None
+    store: ObjectStore | None = field(default=None, repr=False, compare=False)
+    last_modified: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class ResourceThumbnail:
     """A cached JPEG preview and the source hash it is keyed by."""
 
-    path: Path
+    path: Path | None
     sha256: str
+    key: str | None = None
+    size_bytes: int | None = None
+    store: ObjectStore | None = field(default=None, repr=False, compare=False)
+    last_modified: datetime | None = None
 
 
 class ResourceService(BaseService):
-    def __init__(self, uow: UnitOfWork, resources_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        resources_dir: Path | None = None,
+        *,
+        store: ObjectStore | None = None,
+    ) -> None:
         super().__init__(uow)
         self._resources_dir = Path(
             settings.resources_dir if resources_dir is None else resources_dir
         )
+        # Local mode (the default) keeps today's filesystem paths untouched;
+        # an injected store or an ``s3`` backend routes blobs through it.
+        # Staging/validation always stay on the local resources directory.
+        if store is not None:
+            self._store: ObjectStore | None = store
+        elif settings.storage_backend_resources == "s3":
+            self._store = object_store_for_resources(settings)
+        else:
+            self._store = None
 
     async def list(
         self,
@@ -348,6 +381,9 @@ class ResourceService(BaseService):
         resource = await self._uow.repo(ResourceRepository).require_in_show(
             show_id, resource_id
         )
+        archived = resource.archived_at is not None
+        if self._store is not None:
+            return await self._resolve_store_file(resource, resource_id, archived)
         try:
             path = await anyio.to_thread.run_sync(
                 partial(
@@ -368,7 +404,37 @@ class ResourceService(BaseService):
             filename=resource.filename,
             sha256=resource.sha256,
             size_bytes=resource.size_bytes,
-            archived=resource.archived_at is not None,
+            archived=archived,
+            key=resource.storage_path,
+        )
+
+    async def _resolve_store_file(
+        self, resource: ShowResource, resource_id: UUID, archived: bool
+    ) -> ResourceFile:
+        assert self._store is not None  # noqa: S101 - narrowed by the caller
+        key = resource.storage_path
+        try:
+            validate_object_key(key)
+        except StorageError as exc:
+            raise InvalidOperationError(
+                "the stored resource path is invalid"
+            ) from exc
+        try:
+            head = await self._store.head(key)
+        except StorageNotFoundError:
+            head = None
+        if head is None:
+            raise NotFoundError("resource file", resource_id)
+        return ResourceFile(
+            path=_local_store_path(self._store, key),
+            mime=resource.mime,
+            filename=resource.filename,
+            sha256=resource.sha256,
+            size_bytes=head.size_bytes,
+            archived=archived,
+            key=key,
+            store=self._store,
+            last_modified=head.last_modified,
         )
 
     async def thumbnail(self, show_id: UUID, resource_id: UUID) -> ResourceThumbnail:
@@ -386,13 +452,40 @@ class ResourceService(BaseService):
         # while a preview is built. ResourceFile is plain data, so no re-read
         # is needed.
         await self._uow.rollback_if_idle()
+        if self._store is not None:
+            if resource.key is None:
+                raise InvalidOperationError("the stored resource path is invalid")
+            try:
+                stored = await write_store_resource_thumbnail(
+                    self._store,
+                    resource.key,
+                    resource.sha256,
+                    staging_dir=self._resources_dir,
+                )
+            except ThumbnailError as exc:
+                raise UnsupportedMediaTypeError(str(exc)) from exc
+            return ResourceThumbnail(
+                path=_local_store_path(self._store, stored.key),
+                sha256=resource.sha256,
+                key=stored.key,
+                size_bytes=stored.size_bytes,
+                store=self._store,
+                last_modified=stored.last_modified,
+            )
         try:
+            if resource.path is None:
+                raise ThumbnailError("the resource file is missing")
             path = await write_resource_thumbnail(
                 self._resources_dir, resource.path, resource.sha256
             )
         except ThumbnailError as exc:
             raise UnsupportedMediaTypeError(str(exc)) from exc
-        return ResourceThumbnail(path=path, sha256=resource.sha256)
+        return ResourceThumbnail(
+            path=path,
+            sha256=resource.sha256,
+            key=thumbnail_storage_key(resource.sha256),
+            size_bytes=path.stat().st_size,
+        )
 
     async def _check_quota(self, show_id: UUID) -> None:
         active = await self._uow.repo(ResourceRepository).count_active(show_id)
@@ -431,7 +524,11 @@ class ResourceService(BaseService):
     ) -> PromotedResource:
         try:
             return await promote_resource(
-                self._resources_dir, staged, show_id=show_id, kind=kind
+                self._resources_dir,
+                staged,
+                show_id=show_id,
+                kind=kind,
+                store=self._store,
             )
         except BaseException:
             await discard_staging(staged)
@@ -443,6 +540,15 @@ def _existing_resource_path(resources_dir: Path, relative: str) -> Path | None:
 
     path = resolve_resource_path(resources_dir, relative)
     return path if path.is_file() else None
+
+
+def _local_store_path(store: ObjectStore, key: str) -> Path | None:
+    """The local path for a store key when the store is filesystem-backed."""
+
+    root = getattr(store, "root", None)
+    if isinstance(root, Path):
+        return root.joinpath(*PurePosixPath(key).parts)
+    return None
 
 
 def _require_kind(kind: str) -> str:

@@ -19,15 +19,22 @@ import shutil
 import subprocess
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import datetime
 from functools import partial
-from pathlib import Path
-from typing import Any
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 import anyio
 
+from app.core.exceptions import StorageError, StorageNotFoundError
 from app.media.probe import MediaError, ProbeResult, probe
 from app.media.storage import CHUNK_SIZE, UploadItem, relative_to, resolve_under
+
+if TYPE_CHECKING:
+    from typing import BinaryIO
+
+    from app.storage.base import ObjectStore
 
 RESOURCE_KINDS: tuple[str, ...] = ("font", "end_card", "brand", "sfx")
 
@@ -172,10 +179,27 @@ class ValidatedResource:
 
 @dataclass(frozen=True, slots=True)
 class PromotedResource:
-    """A blob in its content-addressed home (an existing duplicate is reused)."""
+    """A blob in its content-addressed home (an existing duplicate is reused).
 
-    path: Path
+    ``path`` is the local file in local mode and None when the blob was
+    promoted to an object store; ``storage_path`` is the POSIX key either way.
+    """
+
+    path: Path | None
     storage_path: str
+
+    @property
+    def key(self) -> str:
+        return self.storage_path
+
+
+@dataclass(frozen=True, slots=True)
+class StoredThumbnail:
+    """A preview published to an object store at ``key``."""
+
+    key: str
+    size_bytes: int
+    last_modified: datetime | None = None
 
 
 def resource_extension(filename: str) -> str:
@@ -408,9 +432,21 @@ async def promote_resource(
     *,
     show_id: UUID,
     kind: str,
+    store: ObjectStore | None = None,
 ) -> PromotedResource:
-    """Move the staged blob into its content-addressed home, reusing a duplicate."""
+    """Move the staged blob into its content-addressed home, reusing a duplicate.
 
+    Local mode keeps today's ``os.replace`` promotion byte-identical. With a
+    store, the staged file (still local: probe/hash validation needs a
+    seekable file) is PUT to the content-addressed key; the reuse rule is
+    replicated deterministically by HEAD-ing the canonical filename first,
+    then listing the SHA prefix for an existing file under another name.
+    """
+
+    if store is not None:
+        return await _promote_resource_to_store(
+            store, staged, show_id=show_id, kind=kind
+        )
     return await anyio.to_thread.run_sync(
         partial(
             _promote_resource,
@@ -419,6 +455,54 @@ async def promote_resource(
             show_id=show_id,
             kind=kind,
         )
+    )
+
+
+def _store_local_path(store: ObjectStore, key: str) -> Path | None:
+    """The local path for a store key when the store is filesystem-backed."""
+
+    root = getattr(store, "root", None)
+    if isinstance(root, Path):
+        return root.joinpath(*PurePosixPath(key).parts)
+    return None
+
+
+async def _promote_resource_to_store(
+    store: ObjectStore,
+    staged: StagedResource,
+    *,
+    show_id: UUID,
+    kind: str,
+) -> PromotedResource:
+    prefix = f"{show_id}/{kind}/{staged.sha256}/"
+    canonical_key = f"{prefix}{staged.filename}"
+    if await store.head(canonical_key) is not None:
+        return PromotedResource(
+            path=_store_local_path(store, canonical_key),
+            storage_path=canonical_key,
+        )
+    entries = [entry async for entry in store.list_objects(prefix)]
+    existing = sorted(
+        (entry.key for entry in entries if not entry.is_prefix),
+    )
+    if existing:
+        return PromotedResource(
+            path=_store_local_path(store, existing[0]),
+            storage_path=existing[0],
+        )
+    with staged.path.open("rb") as handle:
+        result = await store.put_stream(
+            canonical_key, handle, size_hint=staged.size_bytes
+        )
+    if (
+        result.key != canonical_key
+        or result.sha256 != staged.sha256
+        or result.size_bytes != staged.size_bytes
+    ):
+        raise StorageError("promoted resource verification failed")
+    return PromotedResource(
+        path=_store_local_path(store, canonical_key),
+        storage_path=canonical_key,
     )
 
 
@@ -463,21 +547,33 @@ def _discard_staging(staged: StagedResource) -> None:
     shutil.rmtree(staged.directory, ignore_errors=True)
 
 
-async def discard_blob(promoted: PromotedResource) -> None:
-    """Delete a promoted blob that no row references, and its empty sha dir."""
+async def discard_blob(
+    promoted: PromotedResource, *, store: ObjectStore | None = None
+) -> None:
+    """Delete a promoted blob that no row references, and its empty sha dir.
 
+    The store just deletes the key; the never-delete-a-referenced-blob rule
+    stays with the caller in the service layer.
+    """
+
+    if store is not None:
+        await store.delete(promoted.storage_path)
+        return
     await anyio.to_thread.run_sync(partial(_discard_blob, promoted))
 
 
 def _discard_blob(promoted: PromotedResource) -> None:
+    path = promoted.path
+    if path is None:
+        return
     try:
-        promoted.path.unlink(missing_ok=True)
+        path.unlink(missing_ok=True)
     except OSError:
         return
     # Only an empty directory is removed: a blob another row references keeps
     # its directory (and file).
     with suppress(OSError):
-        promoted.path.parent.rmdir()
+        path.parent.rmdir()
 
 
 def thumbnail_path(resources_dir: Path, sha256: str) -> Path:
@@ -552,6 +648,78 @@ def _write_resource_thumbnail(
     return target
 
 
+def thumbnail_storage_key(sha256: str) -> str:
+    """The object key of the cached preview for one blob hash."""
+
+    return f"{THUMBNAIL_DIR}/{sha256}.jpg"
+
+
+async def write_store_resource_thumbnail(
+    store: ObjectStore,
+    source_key: str,
+    sha256: str,
+    *,
+    staging_dir: Path,
+) -> StoredThumbnail:
+    """The JPEG preview of a stored blob, published to ``.thumbs/<sha>.jpg``.
+
+    ffmpeg needs a seekable local file, so the source object is downloaded
+    into a scratch staging directory, decoded with the same bounded ffmpeg
+    invocation as local mode, and the preview is then PUT to the store. The
+    scratch tree is always removed.
+    """
+
+    key = thumbnail_storage_key(sha256)
+    head = await store.head(key)
+    if head is not None and head.size_bytes > 0:
+        return StoredThumbnail(
+            key=key, size_bytes=head.size_bytes, last_modified=head.last_modified
+        )
+
+    suffix = resource_extension(source_key)
+    if not re.fullmatch(r"\.[a-z0-9]{1,8}", suffix):
+        suffix = ".bin"
+    workdir = Path(staging_dir) / ".staging" / uuid4().hex
+    try:
+        await anyio.to_thread.run_sync(partial(workdir.mkdir, parents=True))
+        try:
+            streamed = await store.get_stream(source_key)
+        except StorageNotFoundError as exc:
+            raise ThumbnailError("the resource file is missing") from exc
+        source_path = workdir / f"source{suffix}"
+        await anyio.to_thread.run_sync(
+            partial(_download_stream_to_path, streamed.stream, source_path)
+        )
+        thumb_root = workdir / "thumb-root"
+        thumb_path = await anyio.to_thread.run_sync(
+            partial(_write_resource_thumbnail, thumb_root, source_path, sha256)
+        )
+        size = thumb_path.stat().st_size
+        with thumb_path.open("rb") as handle:
+            result = await store.put_stream(key, handle, size_hint=size)
+        if result.key != key or result.size_bytes != size:
+            raise StorageError("promoted resource verification failed")
+        published = await store.head(key)
+        return StoredThumbnail(
+            key=key,
+            size_bytes=result.size_bytes,
+            last_modified=published.last_modified if published is not None else None,
+        )
+    finally:
+        with anyio.CancelScope(shield=True):
+            await anyio.to_thread.run_sync(
+                partial(shutil.rmtree, workdir, ignore_errors=True)
+            )
+
+
+def _download_stream_to_path(stream: BinaryIO, destination: Path) -> None:
+    """Spool a stored object to a local file for ffmpeg; owns the stream."""
+
+    with stream, destination.open("xb") as handle:
+        while chunk := stream.read(CHUNK_SIZE):
+            handle.write(chunk)
+
+
 __all__ = [
     "EXTENSION_FAMILY",
     "EXTENSION_MIME",
@@ -565,6 +733,7 @@ __all__ = [
     "ResourceError",
     "ResourceTooLargeError",
     "StagedResource",
+    "StoredThumbnail",
     "ThumbnailError",
     "UnsupportedResourceError",
     "ValidatedResource",
@@ -578,6 +747,8 @@ __all__ = [
     "stage_resource",
     "storage_relative_path",
     "thumbnail_path",
+    "thumbnail_storage_key",
     "validate_resource",
     "write_resource_thumbnail",
+    "write_store_resource_thumbnail",
 ]
