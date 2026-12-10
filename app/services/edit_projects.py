@@ -23,7 +23,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
@@ -70,10 +70,18 @@ class EditProjectHead:
 
 
 class EditProjectService(BaseService):
-    def __init__(self, uow: UnitOfWork, datasets_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        datasets_dir: Path | None = None,
+        exports_dir: Path | None = None,
+    ) -> None:
         super().__init__(uow)
         self._datasets_dir = Path(
             settings.datasets_dir if datasets_dir is None else datasets_dir
+        )
+        self._exports_dir = Path(
+            settings.exports_dir if exports_dir is None else exports_dir
         )
 
     # ------------------------------------------------------------------ reads
@@ -119,6 +127,22 @@ class EditProjectService(BaseService):
             raise NotFoundError("edit revision", revision)
         return row
 
+    async def read_head(self, episode_id: UUID) -> tuple[EditProjectRevision, bytes]:
+        """The head revision row and its exact bytes; 404 without a revision."""
+
+        head = await self.head(episode_id)
+        if head is None or head.revision is None:
+            raise NotFoundError("edit project", episode_id)
+        return head.revision, await self._read_row(episode_id, head.revision)
+
+    async def read_revision(
+        self, episode_id: UUID, revision: int
+    ) -> tuple[EditProjectRevision, bytes]:
+        """One revision's row and bytes; an unknown revision is 404."""
+
+        row = await self.revision(episode_id, revision)
+        return row, await self._read_row(episode_id, row)
+
     async def read(self, episode_id: UUID, revision: int) -> bytes:
         """The exact stored project bytes for one revision.
 
@@ -128,19 +152,47 @@ class EditProjectService(BaseService):
         revision is an error, never returned silently.
         """
 
-        row = await self.revision(episode_id, revision)
+        _, content = await self.read_revision(episode_id, revision)
+        return content
+
+    async def export_file(self, episode_id: UUID, revision: int, name: str) -> Path:
+        """Resolve one export download, or 404.
+
+        ``name`` must be a single path component. The revision must exist for
+        the episode, and the resolved file must stay under
+        ``<exports_dir>/<episode_id>/<revision>``: an unsafe name, an unknown
+        revision and a missing file are deliberately the same 404, so the route
+        never reveals whether a directory exists.
+        """
+
+        await self.revision(episode_id, revision)
+        _require_export_name(name)
+        directory = self._exports_dir / str(episode_id) / str(revision)
+        try:
+            path = resolve_under(directory, name)
+        except ValueError as exc:
+            raise NotFoundError("export", name) from exc
+        if not path.is_file():
+            raise NotFoundError("export", name)
+        return path
+
+    async def _read_row(
+        self, episode_id: UUID, row: EditProjectRevision
+    ) -> bytes:
+        """Read, resolve and hash-check one revision's stored bytes."""
+
         root = await self._workspace(episode_id)
         try:
             path = resolve_under(root, row.path)
         except ValueError as exc:
-            raise NotFoundError("edit revision", revision) from exc
+            raise NotFoundError("edit revision", row.revision) from exc
         try:
             content = await anyio.to_thread.run_sync(path.read_bytes)
         except OSError as exc:
-            raise NotFoundError("edit revision", revision) from exc
+            raise NotFoundError("edit revision", row.revision) from exc
         if hashlib.sha256(content).hexdigest() != row.sha256:
             raise InvalidOperationError(
-                f"edit revision {revision} does not match its recorded sha256"
+                f"edit revision {row.revision} does not match its recorded sha256"
             )
         return content
 
@@ -287,6 +339,28 @@ def _validate_project(content: bytes, schema_version: int) -> None:
             f"schema_version {schema_version} does not match the project's "
             f"{stored}"
         )
+
+
+def _require_export_name(name: str) -> None:
+    """Reject anything that is not one plain file name.
+
+    A download name may not carry a separator (either platform's), be ``.`` or
+    ``..``, be absolute (POSIX or Windows, including a drive), or contain a
+    control character. The caller gets the same 404 as a missing file.
+    """
+
+    unsafe = (
+        not name
+        or name in {".", ".."}
+        or "/" in name
+        or "\\" in name
+        or ":" in name
+        or PurePosixPath(name).is_absolute()
+        or PureWindowsPath(name).is_absolute()
+        or any(ord(char) < 32 or ord(char) == 127 for char in name)
+    )
+    if unsafe:
+        raise NotFoundError("export", name)
 
 
 def _validate_source(source: str, base_revision: int | None) -> None:

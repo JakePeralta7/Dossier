@@ -245,6 +245,109 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/episodes/{episode_id}/edit/project": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Edit Project
+         * @description The head revision bytes with their validator headers.
+         *
+         *     ``ETag: "rev-<n>"`` is the value a save must send back as ``If-Match``.
+         *     ``Cache-Control: no-store`` because a project changes on every save.
+         */
+        get: operations["get_edit_project_api_episodes__episode_id__edit_project_get"];
+        /**
+         * Put Edit Project
+         * @description Save one immutable revision of the raw ``.fcproj`` body.
+         *
+         *     The body is read with a hard cap: a declared ``Content-Length`` over the
+         *     limit is rejected before reading, and a streamed body stops as soon as it
+         *     crosses the cap instead of being buffered whole.
+         *
+         *     An existing project requires ``If-Match: "rev-<n>"`` (strictly one strong
+         *     tag) or the fallback ``X-Dossier-Base-Revision: <n>``. The first save may
+         *     omit both; omitting them once a head exists is 428. ``If-Match: *`` is
+         *     rejected: it would authorize a blind overwrite. A well-formed stale base is
+         *     a 409 from the service's compare-and-set, and the body must be a JSON object
+         *     with ``format`` and ``schema_version == 19``.
+         */
+        put: operations["put_edit_project_api_episodes__episode_id__edit_project_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/edit/revisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Edit Revisions
+         * @description Revision metadata for one episode, newest first.
+         */
+        get: operations["list_edit_revisions_api_episodes__episode_id__edit_revisions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/edit/revisions/{revision}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Edit Revision
+         * @description One revision's bytes with the same validator headers as the head.
+         */
+        get: operations["get_edit_revision_api_episodes__episode_id__edit_revisions__revision__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/edit/exports/{revision}/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Edit Export
+         * @description Download one export as an attachment, with byte-range support.
+         *
+         *     ``name`` must be one plain component: the service rejects separators,
+         *     ``..``, absolute names and control characters, and resolves the file under
+         *     ``exports/<episode>/<revision>``. An unknown revision, a missing file and an
+         *     unsafe name are all 404, and no host path is ever echoed back.
+         */
+        get: operations["download_edit_export_api_episodes__episode_id__edit_exports__revision___name__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/shows/{show_id}/resources": {
         parameters: {
             query?: never;
@@ -793,6 +896,34 @@ export interface components {
             /** Face Suggestions */
             face_suggestions: components["schemas"]["FaceSuggestionOut"][];
         };
+        /** EditRevisionOut */
+        EditRevisionOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Revision */
+            revision: number;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "worker" | "web";
+            /** Base Revision */
+            base_revision: number | null;
+            /** Schema Version */
+            schema_version: number;
+            /** Sha256 */
+            sha256: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
         /** EnrollRequest */
         EnrollRequest: {
             /**
@@ -1254,6 +1385,17 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+        };
+        /** Page[EditRevisionOut] */
+        Page_EditRevisionOut_: {
+            /** Items */
+            items: components["schemas"]["EditRevisionOut"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
         };
         /** Page[EpisodeOut] */
         Page_EpisodeOut_: {
@@ -2385,6 +2527,248 @@ export interface operations {
             };
             /** @description Resource not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    get_edit_project_api_episodes__episode_id__edit_project_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The current head revision bytes; ETag and X-Dossier-Revision carry its number */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": unknown;
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    put_edit_project_api_episodes__episode_id__edit_project_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EditRevisionOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Uploaded payload exceeds a size cap */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description A required precondition header is missing */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    list_edit_revisions_api_episodes__episode_id__edit_revisions_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_EditRevisionOut_"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    get_edit_revision_api_episodes__episode_id__edit_revisions__revision__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+                revision: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One immutable revision's bytes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": unknown;
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    download_edit_export_api_episodes__episode_id__edit_exports__revision___name__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+                revision: number;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The export file bytes, or the requested range */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": unknown;
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Requested byte range not satisfiable */
+            416: {
                 headers: {
                     [name: string]: unknown;
                 };

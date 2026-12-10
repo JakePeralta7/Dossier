@@ -945,6 +945,352 @@
         }
       }
     },
+    "/api/episodes/{episode_id}/edit/project": {
+      "get": {
+        "tags": [
+          "edits"
+        ],
+        "summary": "Get Edit Project",
+        "description": "The head revision bytes with their validator headers.\n\n``ETag: \"rev-<n>\"`` is the value a save must send back as ``If-Match``.\n``Cache-Control: no-store`` because a project changes on every save.",
+        "operationId": "get_edit_project_api_episodes__episode_id__edit_project_get",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The current head revision bytes; ETag and X-Dossier-Revision carry its number",
+            "content": {
+              "application/octet-stream": {}
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "edits"
+        ],
+        "summary": "Put Edit Project",
+        "description": "Save one immutable revision of the raw ``.fcproj`` body.\n\nThe body is read with a hard cap: a declared ``Content-Length`` over the\nlimit is rejected before reading, and a streamed body stops as soon as it\ncrosses the cap instead of being buffered whole.\n\nAn existing project requires ``If-Match: \"rev-<n>\"`` (strictly one strong\ntag) or the fallback ``X-Dossier-Base-Revision: <n>``. The first save may\nomit both; omitting them once a head exists is 428. ``If-Match: *`` is\nrejected: it would authorize a blind overwrite. A well-formed stale base is\na 409 from the service's compare-and-set, and the body must be a JSON object\nwith ``format`` and ``schema_version == 19``.",
+        "operationId": "put_edit_project_api_episodes__episode_id__edit_project_put",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EditRevisionOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Uploaded payload exceeds a size cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "A required precondition header is missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/episodes/{episode_id}/edit/revisions": {
+      "get": {
+        "tags": [
+          "edits"
+        ],
+        "summary": "List Edit Revisions",
+        "description": "Revision metadata for one episode, newest first.",
+        "operationId": "list_edit_revisions_api_episodes__episode_id__edit_revisions_get",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_EditRevisionOut_"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/episodes/{episode_id}/edit/revisions/{revision}": {
+      "get": {
+        "tags": [
+          "edits"
+        ],
+        "summary": "Get Edit Revision",
+        "description": "One revision's bytes with the same validator headers as the head.",
+        "operationId": "get_edit_revision_api_episodes__episode_id__edit_revisions__revision__get",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Revision"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One immutable revision's bytes",
+            "content": {
+              "application/octet-stream": {}
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/episodes/{episode_id}/edit/exports/{revision}/{name}": {
+      "get": {
+        "tags": [
+          "edits"
+        ],
+        "summary": "Download Edit Export",
+        "description": "Download one export as an attachment, with byte-range support.\n\n``name`` must be one plain component: the service rejects separators,\n``..``, absolute names and control characters, and resolves the file under\n``exports/<episode>/<revision>``. An unknown revision, a missing file and an\nunsafe name are all 404, and no host path is ever echoed back.",
+        "operationId": "download_edit_export_api_episodes__episode_id__edit_exports__revision___name__get",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Revision"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The export file bytes, or the requested range",
+            "content": {
+              "application/octet-stream": {}
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "416": {
+            "description": "Requested byte range not satisfiable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/shows/{show_id}/resources": {
       "get": {
         "tags": [
@@ -3391,6 +3737,67 @@
         ],
         "title": "ClusterSuggestionOut"
       },
+      "EditRevisionOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "worker",
+              "web"
+            ],
+            "title": "Source"
+          },
+          "base_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Revision"
+          },
+          "schema_version": {
+            "type": "integer",
+            "title": "Schema Version"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "title": "Size Bytes"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "revision",
+          "source",
+          "base_revision",
+          "schema_version",
+          "sha256",
+          "size_bytes",
+          "created_at"
+        ],
+        "title": "EditRevisionOut"
+      },
       "EnrollRequest": {
         "properties": {
           "episode_id": {
@@ -4437,6 +4844,37 @@
         ],
         "title": "ModelOut",
         "description": "A model/run row. Metrics are the train worker's report, verbatim."
+      },
+      "Page_EditRevisionOut_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EditRevisionOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "title": "Page[EditRevisionOut]"
       },
       "Page_EpisodeOut_": {
         "properties": {

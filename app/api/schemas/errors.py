@@ -34,6 +34,7 @@ COMMON_ERRORS: dict[int | str, dict[str, Any]] = {
     415: {"model": ErrorOut, "description": "Unsupported media type or content"},
     416: {"model": ErrorOut, "description": "Requested byte range not satisfiable"},
     422: {"model": ErrorOut, "description": "Request validation or domain rule failed"},
+    428: {"model": ErrorOut, "description": "A required precondition header is missing"},
     503: {"model": ErrorOut, "description": "A required service is unavailable"},
 }
 

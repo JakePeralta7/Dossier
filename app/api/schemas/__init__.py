@@ -1,6 +1,7 @@
 """Schema package: one module per router plus shared transport types."""
 
 from app.api.schemas.common import APIModel, Page
+from app.api.schemas.edits import EditRevisionOut
 from app.api.schemas.episodes import (
     EpisodeCreate,
     EpisodeDetailOut,
@@ -23,6 +24,7 @@ from app.api.schemas.shows import ShowCreate, ShowDetailOut, ShowOut
 
 __all__ = [
     "APIModel",
+    "EditRevisionOut",
     "EpisodeCreate",
     "EpisodeDetailOut",
     "EpisodeOut",
