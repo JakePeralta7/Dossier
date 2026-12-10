@@ -79,11 +79,10 @@ ProjectSource = Literal["worker", "web"]
 
 @dataclass(frozen=True, slots=True)
 class ExportDownload:
-    """One resolved export download: a local path or a store generation.
+    """One resolved export download (a store generation).
 
-    Discriminated like the resource handles: local mode carries the media
-    ``path``; object-store mode carries ``key`` + ``store`` naming the
-    generation object the sidecar marker resolved to at authorize time.
+    Carries ``key`` + ``store`` naming the generation object the sidecar
+    marker resolved to at authorize time (``path`` is always None).
     """
 
     path: Path | None

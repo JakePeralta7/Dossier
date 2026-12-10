@@ -89,7 +89,6 @@ async def test_failure_marks_failed_and_can_be_reingested(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import app.services.ingest as ingest_module
 
     datasets = tmp_path / "datasets"
     source = make_bundle(datasets / "incoming" / "bundle", spec=True)
@@ -167,7 +166,6 @@ async def test_source_path_outside_datasets_is_rejected(uow, tmp_path) -> None: 
 
 
 async def test_upload_stages_and_moves_files(uow, tmp_path) -> None:  # type: ignore[no-untyped-def]
-    datasets = tmp_path / "datasets"
     source = make_bundle(tmp_path / "source", spec=True)
     show = await ShowService(uow).create("Upload Show")
     items = [

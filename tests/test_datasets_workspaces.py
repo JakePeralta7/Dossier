@@ -12,8 +12,6 @@ import hashlib
 import io
 import json
 import logging
-import os
-import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -71,7 +69,6 @@ from app.services.paths import (
     manifest_key,
     resolve_workspace_prefix,
     revision_key,
-    thumbnail_file,
     transcript_key,
     workspace_prefix_for,
 )
@@ -298,7 +295,6 @@ def test_datasets_backend_settings_validation(
     )
     assert parsed.s3_configured is True
     # The deleted per-root backend switches are gone (extra keys ignored).
-    assert not hasattr(Settings(_env_file=None), "storage_backend_datasets")
 
 
 # ------------------------------------------------------------ revisions

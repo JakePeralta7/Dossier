@@ -24,7 +24,6 @@ from app.annotate.srt import parse_srt
 from app.asr.base import AsrArtifacts, AsrBackendError, Transcriber, Transcript, TranscriptSegment
 from app.config import settings
 from app.core.exceptions import ConflictError, InvalidOperationError
-from app.edit.captions import captions_source
 from app.media.probe import AudioInfo, ProbeResult, VideoInfo
 from app.models.episode import Episode
 from app.models.show import Show

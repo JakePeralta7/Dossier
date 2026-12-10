@@ -23,7 +23,7 @@ from starlette.requests import Request
 
 from app.api.deps import get_resource_service, get_uow
 from app.api.responses import store_file_response
-from app.config import Settings, settings
+from app.config import Settings
 from app.core.exceptions import (
     InvalidOperationError,
     NotFoundError,

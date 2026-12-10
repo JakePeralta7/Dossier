@@ -6,8 +6,6 @@ import asyncio
 from uuid import UUID
 
 import pytest
-
-from tests.fakes import FakeObjectStore
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -38,6 +36,7 @@ from app.services.episodes import EpisodeService
 from app.services.matches import MatchService
 from app.services.people import PersonService
 from app.services.shows import ShowService
+from tests.fakes import FakeObjectStore
 
 
 async def test_show_create_and_conflict(uow) -> None:  # type: ignore[no-untyped-def]

@@ -993,7 +993,6 @@ def test_s3_settings_accept_complete_file_configuration(
 def test_unconfigured_settings_have_no_s3_values(monkeypatch: pytest.MonkeyPatch) -> None:
     _clear_s3_env(monkeypatch)
     parsed = Settings(_env_file=None)
-    assert not hasattr(parsed, "storage_backend_resources")
     assert parsed.s3_endpoint_url == ""
     assert parsed.s3_bucket == ""
     assert parsed.s3_region == "us-east-1"

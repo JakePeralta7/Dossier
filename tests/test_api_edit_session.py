@@ -27,6 +27,7 @@ from app.api.schemas.errors import ErrorOut
 from app.config import settings
 from app.core.ids import new_uuid7
 from app.edit import proxy as proxy_edit
+from app.edit.proxy import sidecar_bytes as _proxy_sidecar_bytes
 from app.main import app
 from app.media.probe import AudioInfo, MediaError, ProbeResult, VideoInfo
 from app.media.storage import resolve_under
@@ -35,14 +36,13 @@ from app.models.show import Show
 from app.models.show_resource import ShowResource
 from app.models.source import Source
 from app.repositories.unit_of_work import UnitOfWork
-from app.services.edit_sessions import SESSIONS, EditSessionService
-from app.edit.proxy import sidecar_bytes as _proxy_sidecar_bytes
 from app.services.edit_projects import EditProjectService
+from app.services.edit_sessions import SESSIONS, EditSessionService
 from app.services.edit_translation import EditTranslationService
-from app.services.paths import proxy_file, proxy_marker_key, proxy_media_key
+from app.services.paths import proxy_marker_key, proxy_media_key
 from app.services.resources import ResourceService
-from tests.fakes import FakeObjectStore
 from tests.factories import EpisodeFactory, ShowFactory
+from tests.fakes import FakeObjectStore
 from tests.media_fixtures import make_font
 
 WORKSPACE = "episodes/session-api"

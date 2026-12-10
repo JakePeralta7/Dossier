@@ -577,10 +577,10 @@ endpoint records otherwise.
 ### Object store (Phase 1): `app/storage/` + resources
 
 `app/storage/` is the adapter every later phase consumes:
-`LocalObjectStore` (today's filesystem semantics; atomic publish is a
-sibling temp + `os.replace` inside the adapter, conditional create is
-`O_EXCL`, listing never follows symlinks) and `S3ObjectStore` (boto3, a base
-dependency). The async protocol is `head`, `get_stream`/`get_range`,
+`S3ObjectStore` (boto3, a base dependency) is the only adapter — the
+filesystem adapter it shipped beside was deleted when S3 became the only
+backend (its semantics were: atomic publish via sibling temp + `os.replace`,
+conditional create via `O_EXCL`, listing never follows symlinks). The async protocol is `head`, `get_stream`/`get_range`,
 `put_stream` (SHA-256 computed while streaming; multipart with ≥8 MiB parts
 above a 64 MiB threshold, aborted from shielded cleanup when cancelled or
 failed, and HEAD-verified after Complete), `put_conditional`, paginated

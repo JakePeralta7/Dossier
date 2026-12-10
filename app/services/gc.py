@@ -643,10 +643,7 @@ def _head_matches(entry: ObjectEntry, head: ObjectHead | None) -> bool:
     """Strict snapshot equality: size, ``LastModified`` and version/ETag.
 
     All three facts must be *present* on both sides and equal - a fact
-    missing on either side is a mismatch (keep), never a match. The S3
-    adapter supplies all three; the local adapter supplies no ETag, so a
-    listing-mode sweep over a local store never deletes (local mode uses
-    the filesystem sweeps above, which never re-HEAD and are untouched).
+    missing on either side is a mismatch (keep), never a match.
     """
 
     if head is None:

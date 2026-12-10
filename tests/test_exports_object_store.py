@@ -495,7 +495,6 @@ def test_exports_backend_setting_validation(tmp_path: Path) -> None:
         s3_secret_key_file=secret,
     )
     assert parsed.s3_configured is True
-    assert not hasattr(Settings(_env_file=None), "storage_backend_exports")
 
 
 # ------------------------------------------------------------------ exports

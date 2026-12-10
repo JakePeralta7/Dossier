@@ -56,9 +56,6 @@ from app.services.paths import (
     edit_dir,
     export_marker_key,
     proxy_marker_key,
-    proxy_file,
-    qc_current_key,
-    qc_dir,
     workspace_prefix_for,
 )
 from tests.factories import EpisodeFactory, ShowFactory

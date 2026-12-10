@@ -12,7 +12,7 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any
 from uuid import uuid4
 
 import anyio
@@ -52,10 +52,10 @@ from app.services.paths import (
 )
 from app.services.shows import ShowService
 from app.services.tracks import TrackService, _SourceRef
-from app.storage.base import PutResult, StreamedObject
+from app.storage.base import StreamedObject
 from app.storage.cache import CacheRequest, WorkingSetCache
-from tests.fakes import CountingStore as _SharedCountingStore
 from tests.factories import EpisodeFactory, ShowFactory
+from tests.fakes import CountingStore as _SharedCountingStore
 from tests.filmcraft_fakes import FakeRunner
 from tests.media_fixtures import make_bundle, make_video, require_ffmpeg
 

@@ -297,10 +297,8 @@ class TrackService(BaseService):
         self._datasets_dir = Path(
             settings.datasets_dir if datasets_dir is None else datasets_dir
         )
-        # None is local mode: analysis JSON, thumbnails and the FLAC cache stay
-        # on the workspace filesystem with today's semantics. An injected
-        # store (or the s3 backend switch) routes them through the object
-        # store; managed masters materialize into the working-set cache for
+        # Analysis JSON, thumbnails and the FLAC cache live in the bucket;
+        # managed masters materialize into the working-set cache for
         # OpenCV/ffmpeg, and the FLAC decode still reads a validated local
         # working copy (see the FLAC helpers below).
         self._store = datasets_store(settings, injected=store)

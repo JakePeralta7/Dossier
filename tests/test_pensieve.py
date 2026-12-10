@@ -8,7 +8,6 @@ import os
 import sqlite3
 import subprocess
 import sys
-import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -38,6 +37,7 @@ from app.repositories.person import (
     VoiceprintRepository,
 )
 from app.repositories.unit_of_work import UnitOfWork
+from app.services.paths import pensieve_current_key, pensieve_file_key
 from app.services.pensieve import (
     MANIFEST_NAME,
     PENSIEVE_APPLICATION_ID,
@@ -48,7 +48,6 @@ from app.services.pensieve import (
     export_directory,
 )
 from app.services.people import PersonService
-from app.services.paths import pensieve_current_key, pensieve_file_key
 from app.services.shows import ShowService
 from tests.fakes import FakeObjectStore
 
@@ -546,7 +545,7 @@ async def test_show_name_is_slugged_and_contained(
     exports = tmp_path / "exports"
 
     manifest = await PensieveExportService(uow, exports_dir=exports, exports_store=fake_store, models_store=fake_store).export(show.id)
-    directory = _materialize_tree(fake_store, show, manifest, tmp_path / "tree")
+    _materialize_tree(fake_store, show, manifest, tmp_path / "tree")
 
     slug = export_directory(exports, show.name).name
     assert manifest.directory is None

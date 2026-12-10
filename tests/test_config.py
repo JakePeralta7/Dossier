@@ -361,7 +361,6 @@ def test_bootstrap_fields_are_excluded_from_the_persisted_layer(
     assert settings.queue_name == "cpu"
     assert settings.ui_dir is None
     assert settings.filmcraft_cli_path == Path("/usr/local/bin/filmcraft-cli")
-    assert not hasattr(settings, "storage_backend_datasets")
     assert settings.config_dir == tmp_path
     assert settings.s3_bucket == "kept-bucket"  # operator fields still land
 

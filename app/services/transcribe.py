@@ -16,15 +16,13 @@ with a conflict when another run published meanwhile, and otherwise swaps
 both files in with ``os.replace``. A failure or cancellation therefore leaves
 the previous outputs untouched and no temporary audio behind.
 
-On the object store the pair is published as
-generations instead: ``analysis/transcript/gen-<n>.json`` and
-``analysis/captions/gen-<n>.srt`` from unique staging objects, copied to their
-generation keys inside the episode-lock transaction, which then flips
+The pair is published as generations: ``analysis/transcript/gen-<n>.json``
+and ``analysis/captions/gen-<n>.srt`` from unique staging objects, copied to
+their generation keys inside the episode-lock transaction, which then flips
 ``transcript_generation`` and both digests on the episode row. The snapshot
-conflict check becomes a generation comparison under that lock; rollback is
+conflict check is a generation comparison under that lock; rollback is
 simply not flipping (the previous generation stays readable), and a loser
-never copies to a generation key. Local mode keeps the fixed paths and pair
-swap and never writes the pointer columns (they stay ``0``/``""``).
+never copies to a generation key.
 
 Speaker labels come only from diarization turns by time overlap. The
 transcript carries the turn's cluster name, never a person identity and never

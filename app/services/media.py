@@ -46,9 +46,8 @@ from app.storage.base import ObjectStore
 class MediaHandle:
     """A source row plus the concrete bytes the API may stream.
 
-    Discriminated like the resource handles: local mode carries a filesystem
-    ``path``; object-store mode carries ``key`` + ``store`` for the bucket
-    FLAC object resolved at authorize time.
+    Carries ``key`` + ``store`` for the bucket object resolved at authorize
+    time (``path`` is always None in S3-only mode).
     """
 
     source: Source

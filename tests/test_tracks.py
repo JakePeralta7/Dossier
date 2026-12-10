@@ -35,7 +35,7 @@ from app.repositories.track import FaceTrackRepository, SpeakerTurnRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.episodes import EpisodeService
 from app.services.ingest import IngestService
-from app.services.paths import analysis_key, thumbnail_file, workspace_prefix_for
+from app.services.paths import analysis_key, workspace_prefix_for
 from app.services.shows import ShowService
 from app.services.tracks import (
     TrackService,
@@ -2202,7 +2202,7 @@ async def test_backfill_asd_rejects_an_error_marked_payload(
 ) -> None:
     require_ffmpeg()
     episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
-    angle = next(source for source in episode.sources if source.kind == "angle")
+    _angle = next(source for source in episode.sources if source.kind == "angle")
     turn = await _stored_turn(uow, episode, asd_score=0.4)
     await uow.commit()
     prefix = workspace_prefix_for(episode.workspace or "")
@@ -2238,7 +2238,7 @@ async def test_backfill_asd_rejects_a_malformed_payload(
 ) -> None:
     require_ffmpeg()
     episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
-    angle = next(source for source in episode.sources if source.kind == "angle")
+    _angle = next(source for source in episode.sources if source.kind == "angle")
     prefix = workspace_prefix_for(episode.workspace or "")
     store.objects[analysis_key(prefix, "asd.json")] = json.dumps(payload).encode("utf-8")
 

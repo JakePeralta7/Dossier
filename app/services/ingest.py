@@ -13,13 +13,11 @@ The order is deliberate:
 4. copy/move files and write ``episode.toml`` (no transaction),
 5. commit sources, duration, hash and ``status = ready``.
 
-On the object store (Phase 4) step 4 PUTs
-each file to the bucket instead of copying it (hash captured during the PUT
+Step 4 PUTs each file to the bucket (hash captured during the PUT
 stream); the persist order is unchanged and ``episode.toml`` is PUT as an
-object beside its local mirror. Local mode is byte-identical. A bundle on a
-media root follows the same rule on the object store: its masters are PUT
-from the read-only root and register managed (import-then-register); only
-local mode registers it as a reference episode.
+object beside its local mirror. A bundle on a media root follows the same
+rule: its masters are PUT from the read-only root and register managed
+(import-then-register).
 """
 
 from __future__ import annotations

@@ -15,7 +15,6 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from functools import partial
 from pathlib import Path
-from typing import BinaryIO
 from uuid import UUID
 
 import anyio
@@ -31,10 +30,10 @@ from app.services.reference_import import ReferenceImportService
 from app.services.shows import ShowService
 from app.services.tracks import TrackService, _SourceRef
 from app.services.workcache import pin_sources
-from app.storage.base import ObjectStore, PutResult
+from app.storage.base import ObjectStore
 from app.storage.cache import WorkingSetCache
-from tests.fakes import CountingStore as _SharedCountingStore
 from tests.factories import EpisodeFactory, ShowFactory
+from tests.fakes import CountingStore as _SharedCountingStore
 from tests.media_fixtures import make_multitrack_video, require_ffmpeg
 
 WORKSPACE = "shows/refshow/ep-one"

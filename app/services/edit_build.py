@@ -617,7 +617,7 @@ class EditBuildService(BaseService):
             # The stored SRT is in absolute program time; the rough cut drops
             # the gaps between turns, so import a copy remapped onto the
             # output timeline. The original stays untouched as the transcript
-            # artifact (file in local mode, generation object in s3 mode).
+            # artifact (a generation object).
             try:
                 remapped_text = captions.remap_srt(source_text, plan.cuts)
             except SrtParseError as exc:

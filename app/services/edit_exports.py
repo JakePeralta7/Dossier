@@ -220,7 +220,7 @@ class _Revision:
     facts: SequenceFacts
     sha256: str
     # The datasets workspace prefix in object-store mode (QC stills publish
-    # under it); None in local mode.
+    # under it).
     prefix: str | None = None
     # Phase 4 pin set: every episode source and show resource the stored
     # revision may reference, resolved before the CLI opens it.
@@ -269,7 +269,7 @@ class EditExportService(BaseService):
         self._probe = probe
         # The datasets twin (revision reads, QC stills) forwarded to every
         # EditProjectService child, and the deliverables twin (exports,
-        # proxies) this service publishes through. None keeps local mode.
+        # proxies) this service publishes through (both lazy secondary roots).
         self._store = datasets_store(settings, injected=store)
         self._exports_store_injected = exports_store
         self._exports_store_cache: ObjectStore | None = None

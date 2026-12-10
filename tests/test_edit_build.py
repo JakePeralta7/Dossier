@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 import shutil
 import subprocess
 from collections.abc import Iterable, Mapping
@@ -58,7 +57,12 @@ from app.repositories.unit_of_work import UnitOfWork
 from app.services import edit_build as edit_build_module
 from app.services.edit_build import EditBuildService
 from app.services.edit_projects import EditProjectService
-from app.services.paths import captions_key, edit_dir, manifest_file, manifest_key, workspace_prefix_for
+from app.services.paths import (
+    captions_key,
+    edit_dir,
+    manifest_key,
+    workspace_prefix_for,
+)
 from tests.factories import EpisodeFactory, ShowFactory
 from tests.fakes import FakeObjectStore
 from tests.filmcraft_fakes import FakeRunner

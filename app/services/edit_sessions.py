@@ -101,9 +101,8 @@ class SessionResource:
     """One active show resource under a virtual name.
 
     ``path`` is the canonical binding path the translation catalog keys on
-    (the real blob in local mode; the recorded resources-dir path in store
-    mode, where the blob itself only exists as an object). ``served_path``
-    is the local file when the store is filesystem-backed, else None.
+    (the recorded resources-dir path; the blob itself only exists as an
+    object). ``served_path`` is always None in S3-only mode.
     """
 
     name: str

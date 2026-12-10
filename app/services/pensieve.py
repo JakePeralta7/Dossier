@@ -211,7 +211,7 @@ class PensieveExportManifest:
 
     show_id: UUID
     show_name: str
-    # Local mode: the published directory. Object-store mode: None, and
+    # Always None in object-store mode; the published generation is named by
     # ``generation`` names the published generation instead.
     directory: Path | None
     person_count: int

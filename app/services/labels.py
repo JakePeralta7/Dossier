@@ -103,7 +103,7 @@ class LabelExportResult:
     turn_count: int
     person_count: int
     face_count: int
-    # Local mode: the published labels directory. Object-store mode: None, and
+    # Always None in object-store mode; the published generation is named by
     # ``generation`` names the published generation instead.
     directory: Path | None
     generation: str | None = None
