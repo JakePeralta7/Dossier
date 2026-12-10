@@ -11,13 +11,15 @@ Compose is the only runtime. Dev and prod are both built images; the API serves 
 | `worker` | `docker/worker.Dockerfile`, `runtime` | CPU jobs: probe, faces, ingest, export |
 | `worker-gpu` | `docker/worker.Dockerfile`, `runtime` | diarization, ASD, embeddings |
 | `filmcraft` | `docker/filmcraft.Dockerfile`, `runtime` | FilmCraft CLI jobs on the `edit` queue |
+| `filmcraft-web` | `docker/filmcraft-web.Dockerfile` | FilmCraft 0.21.1 web editor + Dossier host page on nginx `:8001` |
 | `train` | `docker/train.Dockerfile`, `runtime` | profile-gated fine-tuning |
 | `postgres` | `pgvector/pgvector:0.8.7-pg19` | source of truth + vector search |
 | `valkey` | `valkey/valkey:8-alpine` | queue, progress, locks, cache |
 
 Every image is pinned by digest (`name:tag@sha256:...`); see [Image pinning](#image-pinning).
 
-Only `api` publishes a port, bound to `${API_BIND_HOST:-127.0.0.1}:8000`. Postgres and Valkey stay
+Only `api` and `filmcraft-web` publish a port: `api` is bound to
+`${API_BIND_HOST:-127.0.0.1}:8000`, the browser editor to `127.0.0.1:8001`. Postgres and Valkey stay
 on the internal Compose network. `migrate` runs before `api`; both workers also depend on it.
 `docker/train.Dockerfile` exposes `dev` and `runtime` stages; `runtime` is the default, so the
 profile-gated `train` service builds without a target override.
@@ -27,7 +29,8 @@ Named volumes: `pgdata`, `valkeydata`, `datasets`, `models`, `runs`, `uploads`, 
 API/worker staging area (`DOSSIER_UPLOAD_DIR=/data/uploads`); it is separate from masters so large
 multipart bodies never land on the image filesystem. The `filmcraft` worker mounts `datasets` and
 `exports` read-write and `resources` read-only (plus configured media roots read-only); it never
-mounts `models`, `uploads` or `runs`.
+mounts `models`, `uploads` or `runs`. `filmcraft-web` mounts no volume at all: it is static files
+and a proxy, and everything it serves comes from the image or the API.
 
 `compose.storage.yaml` can bind every mutable volume under `DOSSIER_DATA_HOST`
 (default `D:/Dossier`) when C: is small. Read-only SMB/S3 media roots are added
@@ -249,7 +252,9 @@ docker run --rm --user root -v dossier_runs:/data/runs --entrypoint chown dossie
 The dev targets stay root and writable (`compose.dev.yaml` sets `read_only: false`): they install
 and run through `uv` with caches and tests writing into `/app`. The runtime services use
 `init: true`, `cap_drop: [ALL]`, `no-new-privileges`, and for `api`/`worker`/`filmcraft`/`migrate` a
-read-only root filesystem with a `/tmp` tmpfs. `postgres` keeps its default capabilities because its
+read-only root filesystem with a `/tmp` tmpfs. `filmcraft-web` is read-only too, with tmpfs on
+`/tmp`, `/var/cache/nginx` and `/var/run`; the unprivileged nginx image runs as uid 101 and needs no
+capability to listen on 8080. `postgres` keeps its default capabilities because its
 entrypoint chowns the data directory; `media-s3`/`media-smb` keep `SYS_ADMIN` for FUSE; `train`
 and `worker-gpu` keep a writable filesystem for model/training caches. The FUSE sidecars have no
 healthcheck (`rclone mount` has no cheap self-check and a NAS blip would flap them) and do not set
@@ -263,6 +268,7 @@ Documented limits (CPU services only):
 | `api` | 2g | 2 |
 | `worker` | 6g | 4 |
 | `filmcraft` | 8g | 4 |
+| `filmcraft-web` | 256m | 1 |
 | `postgres` | 2g | 2 |
 | `valkey` | 512m | 1 |
 
@@ -351,6 +357,41 @@ bytes are served with `Range`/HEAD support under the same session allowlist and
 `Cache-Control: no-store`; the token travels in `X-Dossier-Edit-Token` (or the `token` query
 parameter, which the `uvicorn.access` log filter redacts) and is never logged.
 
+### FilmCraft web editor (`filmcraft-web`)
+
+`filmcraft-web` builds `docker/filmcraft-web.Dockerfile`: unprivileged nginx (uid 101, `:8080`,
+published on `127.0.0.1:8001`) serving the FilmCraft 0.21.1 web editor at `/editor/` and the
+Dossier host page at `/host/`. The web release is the pinned asset
+
+- `https://github.com/storytold/filmcraft/releases/download/v0.21.1/filmcraft-web-0.21.1.zip`
+- sha256 `76ac2218397c3a1452dd3b9c7f434be1040820e9d4eff0d6c25f272276200854`
+
+downloaded by BuildKit at build time with `ADD --checksum=sha256:<digest>` and never committed;
+the Dockerfile also asserts the 69,985,540-byte wasm. It is a single-threaded build, so the
+container deliberately sends **no** COOP/COEP headers. Assets are precompressed at build time and
+served with `gzip_static`; hashed js/wasm URLs are immutable, HTML is `no-cache`. The editor is
+frameable only by the same origin (`frame-ancestors 'self'`) and the host page not at all
+(`frame-ancestors 'none'`).
+
+The only proxied API surface is `^/api/episodes/[^/]+/edit/` and `^/api/shows/[^/]+/resources/`
+to `http://api:8000`; a general `/api/` proxy and the Dossier SPA are not reachable through it,
+and everything else is a 404. Both proxy locations set `access_log off` because the media URLs
+`importUrl` fetches carry the session token in the query string. Range requests and project
+uploads stream (`proxy_buffering off`, `proxy_request_buffering off`).
+
+The host page (`docker/filmcraft-web/host/`) requires `?episode=<uuid>`, creates the session,
+waits for the same-origin `filmcraft:ready` message, imports every media and resource under its
+virtual name, opens `/api/episodes/{id}/edit/project?browser=1&token=…`, and writes each
+`filmcraft:save` project payload back with `PUT`, `If-Match: "rev-<base>"` and
+`X-Dossier-Edit-Token`. A stale base is a 409 and writes nothing; after a successful save the
+session is stale by design, so the page says so and offers Reopen (a reload that starts a fresh
+session and a fresh editor) instead of reusing the old token. Non-project saves (exports,
+captions, interchange) are browser downloads, not revisions. The token lives in page memory
+only, never in the URL, history, storage or DOM.
+
+The Dossier SPA links to it from an episode row with “Open in editor”, which opens
+`http://<current-hostname>:8001/host/?episode=<id>` in a new tab. No extra setting is needed.
+
 ## GPU (Windows / Docker Desktop)
 
 - Host: Windows NVIDIA driver + Docker Desktop with the WSL 2 backend.
@@ -419,6 +460,16 @@ docker compose -f compose.yaml -f compose.dev.yaml build
 docker run --rm dossier-api id -u      # must not print 0
 docker run --rm dossier-worker id -u   # must not print 0
 docker run --rm dossier-filmcraft id -u  # must not print 0
+docker run --rm dossier-filmcraft-web id -u  # must print 101 (unprivileged nginx)
+```
+
+With the stack up, the editor container is a quick smoke test (no browser needed):
+
+```bash
+curl -sI http://127.0.0.1:8001/editor/ | grep -iE 'content-security|content-type|cache-control'
+# no cross-origin-opener/embedder policy; frame-ancestors 'self'; text/html; no-cache
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8001/api/shows   # 404: not proxied
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8001/          # 404
 ```
 
 The API dev image contains `tests/` and `.importlinter`, so every check also runs inside the

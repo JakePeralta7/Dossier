@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Clapperboard,
   Download,
+  ExternalLink,
   FileUp,
   FolderOpen,
   Plus,
@@ -40,6 +41,16 @@ const EPISODE_TONES: Record<string, BadgeVariant> = {
   ready: 'success',
   failed: 'danger',
 };
+
+/**
+ * The FilmCraft host page is published beside the API (compose maps it to
+ * 8001). The host name comes from the page the operator is already on, so no
+ * new setting is needed; an IPv6 literal is bracketed.
+ */
+export function editorUrl(episodeId: string, hostname = window.location.hostname): string {
+  const host = hostname.includes(':') ? `[${hostname}]` : hostname;
+  return `http://${host}:8001/host/?episode=${encodeURIComponent(episodeId)}`;
+}
 
 export function ShowPage() {
   const { id = '' } = useParams<{ id: string }>();
@@ -243,21 +254,31 @@ export function ShowPage() {
                   ) : (
                     <div className="space-y-2">
                       {episodes.map((episode) => (
-                        <Link
+                        <div
                           key={episode.id}
-                          to={`/episodes/${episode.id}`}
                           className="flex items-center justify-between gap-3 rounded-lg border border-border px-4 py-3 transition-colors hover:border-accent-500"
                         >
-                          <div className="min-w-0">
+                          <Link to={`/episodes/${episode.id}`} className="min-w-0 flex-1">
                             <p className="truncate font-medium text-fg">
                               {episode.title || 'Untitled episode'}
                             </p>
                             <p className="text-xs text-fg-muted">
                               {formatDuration(episode.duration_s)}
                             </p>
+                          </Link>
+                          <div className="flex shrink-0 items-center gap-3">
+                            <StatusBadge status={episode.status} toneMap={EPISODE_TONES} />
+                            <Button asChild variant="secondary" size="sm">
+                              <a
+                                href={editorUrl(episode.id)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                <ExternalLink size={15} /> Open in editor
+                              </a>
+                            </Button>
                           </div>
-                          <StatusBadge status={episode.status} toneMap={EPISODE_TONES} />
-                        </Link>
+                        </div>
                       ))}
                     </div>
                   )}

@@ -1,0 +1,105 @@
+/* The host chrome around the FilmCraft iframe: intentionally small and
+   self-contained (no Dossier theme dependency), dark by default with a light
+   fallback. */
+
+:root {
+  color-scheme: dark light;
+  --bg: #16171a;
+  --bg-bar: #1d1e22;
+  --fg: #e7e7ea;
+  --fg-muted: #a0a0a8;
+  --border: #2e2f35;
+  --accent: #6d8cff;
+  --danger-bg: #3a1d1f;
+  --danger-fg: #ffb4ab;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f4f4f6;
+    --bg-bar: #ffffff;
+    --fg: #1b1b1f;
+    --fg-muted: #5c5c66;
+    --border: #d9d9e0;
+    --accent: #3657d6;
+    --danger-bg: #fdecea;
+    --danger-fg: #8c1d18;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  background: var(--bg-bar);
+  border-bottom: 1px solid var(--border);
+}
+
+.brand {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.status {
+  flex: 1;
+  min-width: 0;
+  color: var(--fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reopen {
+  flex: none;
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.reopen:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.error {
+  margin: 0;
+  padding: 10px 14px;
+  background: var(--danger-bg);
+  color: var(--danger-fg);
+  border-bottom: 1px solid var(--border);
+}
+
+.stage {
+  flex: 1;
+  min-height: 0;
+}
+
+#editor {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}

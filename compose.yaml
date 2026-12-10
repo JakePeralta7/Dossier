@@ -323,6 +323,25 @@ services:
       - resources:/data/resources:ro
     restart: unless-stopped
 
+  filmcraft-web:
+    # The browser editor: the pinned FilmCraft 0.21.1 web build at /editor/
+    # and the Dossier host page at /host/ on unprivileged nginx. It holds no
+    # dataset, media or credential; the narrow same-origin API proxy is the
+    # only way it reaches Dossier.
+    build:
+      context: .
+      dockerfile: docker/filmcraft-web.Dockerfile
+    <<: *hardening
+    logging: *logging
+    mem_limit: 256m
+    cpus: 1
+    read_only: true
+    tmpfs: ["/tmp", "/var/cache/nginx", "/var/run"]
+    ports: ["127.0.0.1:8001:8080"]
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
+
   train:
     # Profile-gated. Never start it together with worker-gpu: both reserve
     # gpu:0, and Compose cannot enforce mutual exclusion beyond profiles.

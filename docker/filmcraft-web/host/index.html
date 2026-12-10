@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <link rel="icon" href="data:," />
+    <title>Dossier editor</title>
+    <link rel="stylesheet" href="host.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <span class="brand">Dossier editor</span>
+      <span id="status" class="status" role="status" aria-live="polite">Starting…</span>
+      <button id="reopen" class="reopen" type="button" hidden>Reopen</button>
+    </header>
+    <p id="error" class="error" role="alert" hidden></p>
+    <main class="stage">
+      <iframe
+        id="editor"
+        title="FilmCraft video editor"
+        allow="fullscreen; clipboard-read; clipboard-write"
+        allowfullscreen
+      ></iframe>
+    </main>
+    <script type="module" src="host.js"></script>
+  </body>
+</html>

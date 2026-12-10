@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { ReactRouterUiProvider } from '@ui/adapters/react-router';
 import { ShowPage } from './ShowPage';
 import { serveShowResourcesApi } from '../test/resources-api';
-import { SHOW_ID, makeResource } from '../test/fixtures';
+import { EPISODE_ID, SHOW_ID, makeResource } from '../test/fixtures';
 
 function renderShowPage() {
   return render(
@@ -83,5 +83,19 @@ describe('ShowPage tabs', () => {
     expect(
       screen.getByText(/Dossier ships no default fonts, end cards, brand images or SFX/),
     ).toBeInTheDocument();
+  });
+
+  it('links each episode to the FilmCraft host page on port 8001', async () => {
+    serveShowResourcesApi();
+    renderShowPage();
+    await screen.findByText('Pilot');
+
+    const link = screen.getByRole('link', { name: /open in editor/i });
+    expect(link).toHaveAttribute(
+      'href',
+      `http://localhost:8001/host/?episode=${EPISODE_ID}`,
+    );
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
   });
 });
