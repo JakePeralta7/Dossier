@@ -349,7 +349,7 @@ old token. If a source proxy is missing or stale, the route enqueues `filmcraft_
 answers 409 with the job id and `Retry-After` instead of a broken session. Media and resource
 bytes are served with `Range`/HEAD support under the same session allowlist and
 `Cache-Control: no-store`; the token travels in `X-Dossier-Edit-Token` (or the `token` query
-parameter, which access logs would record) and is never logged.
+parameter, which the `uvicorn.access` log filter redacts) and is never logged.
 
 ## GPU (Windows / Docker Desktop)
 

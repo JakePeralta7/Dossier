@@ -21,10 +21,15 @@ from app.api.errors import install_error_handlers
 from app.checks import freeze_registries, validate_backends
 from app.checks import run as run_checks
 from app.config import settings
+from app.core.logging import install_access_log_redaction
 from app.db.session import engine
 from app.queue import tasks as _tasks  # noqa: F401  (populate TASK_REGISTRY)
 
 logger = logging.getLogger("dossier.api")
+
+# Session tokens also travel in the ``token`` query parameter because media
+# elements cannot send a header; uvicorn's access log must not record them.
+install_access_log_redaction()
 
 # The built SPA is copied to app/ui by the image build. Locally, point
 # DOSSIER_UI_DIR at web/dist to exercise the same mount.
