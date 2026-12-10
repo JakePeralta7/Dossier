@@ -63,6 +63,11 @@ class ResourceRepository(BaseRepository[ShowResource]):
         )
         return list((await self._session.scalars(stmt)).all())
 
+    async def list_all(self) -> list[ShowResource]:
+        """Every row of every show, active and archived, for the GC sweep."""
+
+        return list((await self._session.scalars(self._select())).all())
+
     async def count_for_show(
         self,
         show_id: UUID,

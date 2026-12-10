@@ -336,6 +336,9 @@ class Settings(BaseSettings):
     resources_max_bytes: int = Field(default=536_870_912, ge=1)
     resources_max_per_show: int = Field(default=200, ge=1)
     resources_gc_grace_days: int = Field(default=7, ge=0)
+    # Published exports (media + sidecar) older than this are removed by the
+    # gc_exports sweep. 0 keeps every export.
+    exports_retention_days: int = Field(default=30, ge=0)
     retention_days: int = 365
     # Read-only external media roots (SMB/S3 mounts). JSON array, e.g.
     # [{"name":"podcasts","kind":"smb","path":"/media/podcasts"}]. The file form

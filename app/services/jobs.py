@@ -37,7 +37,7 @@ LIVE_ARQ_STATUSES = ("deferred", "queued", "in_progress")
 # Maintenance kinds are explicit actions, not cached results: repeating the
 # request must reset a succeeded row and run again. Everything else keeps the
 # idempotent "succeeded is final" behavior.
-RERUN_SUCCEEDED_KINDS = frozenset({"reconcile_jobs"})
+RERUN_SUCCEEDED_KINDS = frozenset({"reconcile_jobs", "gc_resources", "gc_exports"})
 _MAX_MESSAGE = 4000
 
 

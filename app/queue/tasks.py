@@ -22,6 +22,7 @@ from app.queue.locks import gpu_lock
 from app.queue.registry import register_task
 from app.services.edit_build import EditBuildService
 from app.services.edit_exports import EditExportService
+from app.services.gc import ExportGcService, ResourceGcService
 from app.services.ingest import IngestService
 from app.services.jobs import JobService
 from app.services.matches import MatchService
@@ -426,6 +427,36 @@ async def export_pensieve(
         }
 
 
+@register_task("gc_resources", queue="cpu", timeout_s=30 * 60, max_tries=1)
+async def gc_resources(ctx: dict[str, Any]) -> dict[str, int]:
+    """Sweep unreferenced resource blobs and stale upload staging.
+
+    Manual invocation: ``POST /api/jobs`` with ``{"kind": "gc_resources"}``.
+    The sweep is idempotent and reports counts only (never a host path).
+    """
+
+    await report_progress(ctx, 0.01, "resource sweep started")
+    async with open_uow() as uow:
+        result = await ResourceGcService(uow).sweep(progress=_reporter(ctx))
+    for warning in result.warnings:
+        logger.warning("gc_resources: %s", warning)
+    return result.counts()
+
+
+@register_task("gc_exports", queue="cpu", timeout_s=15 * 60, max_tries=1)
+async def gc_exports(ctx: dict[str, Any]) -> dict[str, int]:
+    """Apply export retention and remove stale edit temporaries.
+
+    Manual invocation: ``POST /api/jobs`` with ``{"kind": "gc_exports"}``.
+    The sweep is idempotent and reports counts only (never a host path).
+    """
+
+    await report_progress(ctx, 0.01, "export sweep started")
+    async with open_uow() as uow:
+        result = await ExportGcService(uow).sweep(progress=_reporter(ctx))
+    return result.counts()
+
+
 @register_task("reconcile_jobs", queue="cpu", timeout_s=120, max_tries=1)
 async def reconcile_jobs(ctx: dict[str, Any]) -> dict[str, int]:
     """Repair active job rows whose arq job no longer exists.
@@ -536,6 +567,8 @@ __all__ = [
     "filmcraft_export",
     "filmcraft_proxy",
     "filmcraft_render",
+    "gc_exports",
+    "gc_resources",
     "ingest_episode",
     "noop",
     "probe_source",

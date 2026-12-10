@@ -92,10 +92,32 @@ SVG is rejected. Caps are `DOSSIER_RESOURCES_MAX_BYTES` (default 512 MiB per
 file, 413 when exceeded) and `DOSSIER_RESOURCES_MAX_PER_SHOW` (default 200
 active rows, 409 when exceeded). Archiving keeps the row and its blob;
 replacing a file archives the old row and inserts a new one with the same name,
-so old revisions still resolve. Nothing is garbage-collected yet: the
-`gc_resources` task has not landed, so archived rows and blobs (and a blob
-orphaned by a failed insert) remain on disk until it exists.
-`DOSSIER_RESOURCES_GC_GRACE_DAYS` (default 7) is reserved for that sweep.
+so old revisions still resolve.
+
+### Garbage collection
+
+Two CPU maintenance jobs bound disk growth. Both are ordinary registered kinds
+(`POST /api/jobs` with `{"kind": "gc_resources"}` or `{"kind": "gc_exports"}`),
+report counts only, never a host path, and are safe to re-run:
+
+- `gc_resources` keeps every blob referenced by an active **or archived**
+  `show_resource` row and every sha256 recorded in a stored edit-revision
+  manifest (a manifest has no show, so a hash keeps the blob under every
+  show). It deletes only unreferenced regular files older than
+  `DOSSIER_RESOURCES_GC_GRACE_DAYS` (default 7; `0` sweeps immediately),
+  removes unreferenced `.thumbs/` previews, sweeps stale upload staging under
+  `.staging/` and prunes empty directories. Symlinks and paths escaping the
+  root are never touched. A manifest that cannot be read blocks deletion for
+  that run (a warning is reported) instead of guessing.
+- `gc_exports` removes published export units (the media and its mandatory
+  `.json` sidecar, both or neither) older than `DOSSIER_EXPORTS_RETENTION_DAYS`
+  (default 30; `0` keeps every export) and stale temporary files (`.tmp-*`,
+  `.staging*`, `.<name>.tmp-<uuid>`) older than a day under the exports,
+  revisions and proxies roots. Canonical revisions and proxies are never
+  touched.
+
+Both kinds are in the "rerun succeeded kinds" set: a repeated request runs the
+sweep again instead of returning the cached succeeded row.
 
 Compose mounts the `resources` named volume read-write on `api`, `worker` and
 `worker-gpu`. The future FilmCraft editor service mounts the same volume

@@ -31,7 +31,12 @@ from app.queue.locks import (
 from app.queue.registry import TASK_REGISTRY, TaskSpec
 from app.queue.settings import WorkerSettings, worker_functions, wrap_task
 from app.repositories.unit_of_work import UnitOfWork
-from app.services.jobs import JobService, _validate_task_params, input_hash
+from app.services.jobs import (
+    RERUN_SUCCEEDED_KINDS,
+    JobService,
+    _validate_task_params,
+    input_hash,
+)
 from tests.factories import EpisodeFactory, ShowFactory
 
 
@@ -1023,6 +1028,107 @@ async def test_reconciler_fails_queued_when_reenqueue_cannot(
 
     again = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
     assert again["queued_seen"] == 0
+
+
+@pytest.mark.parametrize(
+    ("kind", "timeout_s"),
+    [("gc_resources", 30 * 60), ("gc_exports", 15 * 60)],
+)
+def test_gc_tasks_use_the_cpu_queue(kind: str, timeout_s: int) -> None:
+    spec = TASK_REGISTRY.get(kind)
+
+    assert spec.queue == "cpu"
+    assert spec.timeout_s == timeout_s
+    assert spec.max_tries == 1
+
+
+async def test_gc_resources_task_forwards_and_reports_counts(
+    monkeypatch: pytest.MonkeyPatch, patched_uow: UnitOfWork
+) -> None:
+    from app.queue import tasks as task_module
+    from app.services.gc import ResourceGcResult
+
+    seen: dict[str, object] = {}
+
+    class FakeService:
+        def __init__(self, uow: UnitOfWork) -> None:
+            seen["uow"] = uow
+
+        async def sweep(self, *, progress=None):  # noqa: ANN001, ANN201
+            if progress is not None:
+                await progress(1.0, "done")
+            return ResourceGcResult(
+                seen=3,
+                referenced=1,
+                deleted=1,
+                bytes_freed=5,
+                dirs_pruned=1,
+                warnings=("skipped an unreadable revision manifest",),
+            )
+
+    monkeypatch.setattr(task_module, "ResourceGcService", FakeService)
+
+    result = await task_module.gc_resources({})
+
+    assert seen["uow"] is patched_uow
+    assert result == {
+        "seen": 3,
+        "referenced": 1,
+        "deleted": 1,
+        "bytes_freed": 5,
+        "dirs_pruned": 1,
+    }
+
+
+async def test_gc_exports_task_forwards_and_reports_counts(
+    monkeypatch: pytest.MonkeyPatch, patched_uow: UnitOfWork
+) -> None:
+    from app.queue import tasks as task_module
+    from app.services.gc import ExportGcResult
+
+    seen: dict[str, object] = {}
+
+    class FakeService:
+        def __init__(self, uow: UnitOfWork) -> None:
+            seen["uow"] = uow
+
+        async def sweep(self, *, progress=None):  # noqa: ANN001, ANN201
+            if progress is not None:
+                await progress(1.0, "done")
+            return ExportGcResult(seen=2, deleted=2, bytes_freed=9, dirs_pruned=1)
+
+    monkeypatch.setattr(task_module, "ExportGcService", FakeService)
+
+    result = await task_module.gc_exports({})
+
+    assert seen["uow"] is patched_uow
+    assert result == {
+        "seen": 2,
+        "deleted": 2,
+        "bytes_freed": 9,
+        "dirs_pruned": 1,
+    }
+
+
+@pytest.mark.parametrize("kind", ["gc_resources", "gc_exports"])
+async def test_maintenance_gc_reruns_after_success(
+    patched_uow: UnitOfWork, kind: str
+) -> None:
+    """A maintenance sweep is an action: a second request runs it again."""
+
+    assert kind in RERUN_SUCCEEDED_KINDS
+    service = JobService(patched_uow)
+    job = await service.create(kind)
+    assert await service.mark_running(job.id)
+    assert await service.mark_succeeded(job.id)
+
+    cached = await service.create(kind)
+    assert cached.status == "succeeded"
+
+    again = await service.create(kind, rerun_succeeded=True)
+    assert again.id == job.id
+    assert again.status == "queued"
+    assert again.progress == 0.0
 
 
 def test_lock_lease_settings_leave_room_for_the_heartbeat() -> None:

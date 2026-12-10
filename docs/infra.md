@@ -123,6 +123,9 @@ Key runtime settings:
   `DOSSIER_VOICE_BACKEND`, `DOSSIER_VAD_BACKEND` — registry keys resolved at startup
 - `DOSSIER_MATCH_FLOOR`, `DOSSIER_MATCH_MARGIN`, `DOSSIER_ASD_*` — matching/ASD gates
 - `DOSSIER_DATASETS_DIR`, `DOSSIER_MODELS_DIR`, `DOSSIER_RUNS_DIR`, `DOSSIER_EXPORTS_DIR` — data roots
+- `DOSSIER_RESOURCES_GC_GRACE_DAYS`, `DOSSIER_EXPORTS_RETENTION_DAYS` — the resource
+  GC grace window (default 7 days) and export retention (default 30 days; `0` keeps every
+  export) for the `gc_resources`/`gc_exports` maintenance jobs
 - `DOSSIER_UPLOAD_DIR` — multipart staging; Compose sets `/data/uploads` on `api` and the workers
 - `DOSSIER_FILMCRAFT_CLI_PATH`, `DOSSIER_FILMCRAFT_EXPECTED_VERSION`, `DOSSIER_FILMCRAFT_DATA_DIR` —
   the FilmCraft CLI binary, the version asserted at `edit` worker startup, and its writable data
@@ -323,6 +326,9 @@ compare-and-delete in `finally`. A second job on the same device fails fast. `wo
 with `DOSSIER_WORKER_MAX_JOBS=1`, and the `train` profile also reserves `gpu:0`, so never run
 `train` and `worker-gpu` together. A failed/cancelled row can be re-enqueued under the same id
 after the input is unchanged; `reconcile_jobs` (cpu queue) repairs rows whose arq job vanished.
+`gc_resources` and `gc_exports` (also cpu) are maintenance sweeps: a repeated request re-runs them
+instead of returning the succeeded row, and both report counts only. See
+[storage.md](storage.md#garbage-collection).
 
 Workers run the registry/schema checks on startup in dev, freeze the registries and dispose the
 engine on shutdown. On a Windows host, psycopg's async driver rejects the default Proactor event

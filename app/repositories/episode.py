@@ -45,6 +45,20 @@ class EpisodeRepository(BaseRepository[Episode]):
         )
         return int((await self._session.scalar(stmt)) or 0)
 
+    async def list_workspaces(self) -> list[str]:
+        """Every non-empty workspace path, relative to ``datasets_dir``.
+
+        The GC sweeps read this to find revision manifests and edit temp files;
+        an episode without a workspace contributes nothing.
+        """
+
+        stmt = (
+            select(Episode.workspace)
+            .where(Episode.workspace != "")
+            .order_by(Episode.workspace)
+        )
+        return [str(value) for value in (await self._session.scalars(stmt)).all()]
+
     async def get_by_source_hash(
         self, show_id: UUID, source_hash: str
     ) -> Episode | None:
