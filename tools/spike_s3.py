@@ -31,7 +31,6 @@ The capability record for the last real run lives in ``docs/storage.md``.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import os
 import sys
@@ -354,12 +353,19 @@ def _list_versions(client: Any, bucket: str, prefix: str) -> list[dict[str, Any]
 
 def cleanup_prefix(
     client: Any, bucket: str, prefix: str, *,
-    upload_ids: tuple[str, ...] = (), secrets: tuple[str, ...] = (),
+    uploads: dict[str, str] | None = None, secrets: tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    """Abort spike uploads; delete every spike object/version under prefix."""
+    """Abort spike uploads; delete every spike object/version under prefix.
+
+    ``uploads`` maps tracked upload ids to their real keys (an abort needs
+    both). Cleanup is only ``confirmed_empty`` when the final verification
+    listings themselves succeed and show nothing left; a failed final
+    listing is an error, never a pass.
+    """
     detail: dict[str, Any] = {
         "objects_deleted": 0, "versions_deleted": 0, "uploads_aborted": 0,
-        "remaining_keys": [], "remaining_uploads": [], "errors": [],
+        "remaining_keys": None, "remaining_uploads": None,
+        "confirmed_empty": False, "errors": [],
     }
     errors: list[str] = detail["errors"]
     try:
@@ -383,24 +389,46 @@ def cleanup_prefix(
     for start in range(0, len(keys), 1000):
         chunk = keys[start:start + 1000]
         try:
-            client.delete_objects(Bucket=bucket, Delete={"Objects": [{"Key": k} for k in chunk]})
-            detail["objects_deleted"] += len(chunk)
+            response = client.delete_objects(
+                Bucket=bucket, Delete={"Objects": [{"Key": k} for k in chunk]}
+            )
         except Exception:
+            response = None
             for key in chunk:
                 try:
                     client.delete_object(Bucket=bucket, Key=key)
                     detail["objects_deleted"] += 1
                 except Exception as exc:
                     errors.append(f"delete {key}: {error_detail(exc, secrets)}")
-    # Abort by (key, upload_id): ids alone are not enough for the API.
-    wanted: dict[str, str] = {}
+        if response is not None:
+            # DeleteObjects is partial: successes and per-key Errors are
+            # both reported. Surface every per-key error; retry those keys
+            # individually once, counting only confirmed deletes.
+            failed = {
+                str(e.get("Key")): e
+                for e in (response.get("Errors") or [])
+                if isinstance(e, dict) and e.get("Key")
+            }
+            detail["objects_deleted"] += sum(1 for k in chunk if k not in failed)
+            for key, err in sorted(failed.items()):
+                errors.append(
+                    f"bulk delete {key}: code={err.get('Code')} "
+                    f"message={_scrub(str(err.get('Message', '')), secrets)}"
+                )
+                try:
+                    client.delete_object(Bucket=bucket, Key=key)
+                    detail["objects_deleted"] += 1
+                except Exception as exc:
+                    errors.append(f"delete {key}: {error_detail(exc, secrets)}")
+    # Abort by (key, upload_id): ids alone are not enough for the API, so
+    # tracked uploads keep the key they were created under; the listing
+    # (which reports keys) only adds uploads we did not track.
+    wanted: dict[str, str] = dict(uploads or {})
     try:
         for item in _list_multipart_uploads(client, bucket, prefix):
             wanted[str(item["UploadId"])] = str(item["Key"])
     except Exception as exc:
         errors.append(f"list multipart uploads: {error_detail(exc, secrets)}")
-    for upload_id in upload_ids:
-        wanted.setdefault(upload_id, prefix)
     for upload_id, key in sorted(wanted.items()):
         try:
             client.abort_multipart_upload(Bucket=bucket, Key=key, UploadId=upload_id)
@@ -409,12 +437,29 @@ def cleanup_prefix(
             info = error_detail(exc, secrets)
             if info.get("code") != "NoSuchUpload":
                 errors.append(f"abort upload {key}: {info}")
-    with contextlib.suppress(Exception):
+    # Final verification: emptiness counts only when both listings succeed.
+    # A failed listing leaves the remaining_* fields at None (unknown),
+    # records the error, and confirmed_empty stays False.
+    keys_verified = False
+    uploads_verified = False
+    try:
         detail["remaining_keys"] = list_all_keys(client, bucket, prefix)
-    with contextlib.suppress(Exception):
+        keys_verified = True
+    except Exception as exc:
+        errors.append(f"verify listing (objects): {error_detail(exc, secrets)}")
+    try:
         detail["remaining_uploads"] = [
             str(i.get("UploadId")) for i in _list_multipart_uploads(client, bucket, prefix)
         ]
+        uploads_verified = True
+    except Exception as exc:
+        errors.append(f"verify listing (uploads): {error_detail(exc, secrets)}")
+    detail["confirmed_empty"] = bool(
+        keys_verified
+        and uploads_verified
+        and not detail["remaining_keys"]
+        and not detail["remaining_uploads"]
+    )
     return detail
 
 
@@ -899,9 +944,9 @@ def run_spike(
     finally:
         cleanup = cleanup_prefix(
             client, bucket, run_prefix,
-            upload_ids=tuple(sorted(ctx.active_uploads)), secrets=secrets,
+            uploads=dict(ctx.active_uploads), secrets=secrets,
         )
-    cleanup_ok = not cleanup["remaining_keys"] and not cleanup["remaining_uploads"] and not cleanup["errors"]
+    cleanup_ok = bool(cleanup.get("confirmed_empty")) and not cleanup["errors"]
     probes.append({"probe": "cleanup", "status": PASS if cleanup_ok else FAIL, "detail": cleanup})
     return {
         "config": config_summary or {}, "prefix": run_prefix, "bucket": bucket,

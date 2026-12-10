@@ -73,6 +73,8 @@ class FakeS3Client:
         self.bucket_accessible = bucket_accessible
         self.leak_secret_in_errors = leak_secret_in_errors
         self._lock = threading.Lock()
+        self.abort_calls: list[tuple[str, str]] = []
+        self.bulk_error_keys: set[str] = set()
         self.objects: dict[str, bytes] = {}
         self.last_modified: dict[str, datetime] = {}
         # key -> [(version_id, data-or-None-for-delete-marker)]
@@ -184,11 +186,16 @@ class FakeS3Client:
         return {}
 
     def delete_objects(self, *, Delete: dict[str, Any], **_: Any) -> dict[str, Any]:
-        deleted = []
+        deleted, errors = [], []
         for item in Delete.get("Objects", []):
+            if item["Key"] in self.bulk_error_keys:
+                errors.append(
+                    {"Key": item["Key"], "Code": "AccessDenied", "Message": "denied"}
+                )
+                continue
             self.delete_object(Key=item["Key"])
             deleted.append({"Key": item["Key"]})
-        return {"Deleted": deleted}
+        return {"Deleted": deleted, "Errors": errors}
 
     def list_objects_v2(self, *, Prefix: str = "", MaxKeys: int | None = None,
                         ContinuationToken: str | None = None, **_: Any) -> dict[str, Any]:
@@ -273,6 +280,7 @@ class FakeS3Client:
                 + f"-{len(ordered)}" + '"'}
 
     def abort_multipart_upload(self, *, Key: str, UploadId: str, **_: Any) -> dict[str, Any]:
+        self.abort_calls.append((Key, UploadId))
         with self._lock:
             self._check_bucket()
             self._upload(Key, UploadId)
@@ -444,6 +452,82 @@ def test_classify_range_beyond_eof_against_fake() -> None:
 
     assert result["classification"] == "error_416_invalid_range"
     assert result["http_status"] == 416
+
+
+# ------------------------------------------------------- cleanup regressions
+
+
+class _FinalListingFailsFake(FakeS3Client):
+    """Cleanup's initial prefix listing succeeds; the verification one fails."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._prefix_listing_calls = 0
+
+    def list_objects_v2(self, **kwargs: Any) -> dict[str, Any]:
+        if kwargs.get("Prefix") == "spike-test/":
+            self._prefix_listing_calls += 1
+            if self._prefix_listing_calls >= 2:
+                raise FakeClientError("InternalError", 500, "final listing exploded")
+        return super().list_objects_v2(**kwargs)
+
+
+class _MultipartListingFailsFake(FakeS3Client):
+    def list_multipart_uploads(self, **kwargs: Any) -> dict[str, Any]:
+        raise FakeClientError("InternalError", 500, "multipart listing exploded")
+
+
+def test_cleanup_final_listing_failure_is_not_a_pass() -> None:
+    report = run_spike(
+        _FinalListingFailsFake(), bucket="spike-bucket", prefix="spike-test/",
+        pagination_keys=5,
+    )
+
+    cleanup = _probe(report, "cleanup")
+    assert cleanup["status"] == FAIL
+    assert cleanup["detail"]["confirmed_empty"] is False
+    assert cleanup["detail"]["remaining_keys"] is None
+    assert any(
+        "verify listing (objects)" in error for error in cleanup["detail"]["errors"]
+    )
+    assert report["summary"][FAIL] == 1  # only cleanup failed
+
+
+def test_tracked_upload_aborted_by_real_key_when_listing_fails() -> None:
+    fake = _MultipartListingFailsFake()
+    fake.put_object(Key="spike-test/obj.txt", Body=b"x")
+    real_key = "spike-test/real-key.bin"
+    upload_id = str(fake.create_multipart_upload(Key=real_key)["UploadId"])
+    fake.upload_part(Key=real_key, UploadId=upload_id, PartNumber=1, Body=b"part")
+
+    detail = cleanup_prefix(
+        fake, "bucket", "spike-test/", uploads={upload_id: real_key}
+    )
+
+    assert fake.abort_calls == [(real_key, upload_id)]
+    assert detail["uploads_aborted"] == 1
+    assert fake.uploads == {}
+    # The abort worked, but emptiness is unconfirmed (listing still fails).
+    assert detail["confirmed_empty"] is False
+    assert any(
+        "list multipart uploads" in error for error in detail["errors"]
+    )
+
+
+def test_bulk_delete_per_key_errors_surfaced_and_counted() -> None:
+    fake = FakeS3Client(versioning_enabled=False)
+    fake.bulk_error_keys = {"spike-test/bad.txt"}
+    for key in ("spike-test/good.txt", "spike-test/bad.txt"):
+        fake.put_object(Key=key, Body=b"x")
+
+    detail = cleanup_prefix(fake, "bucket", "spike-test/")
+
+    assert detail["objects_deleted"] == 2  # one bulk + one individual retry
+    assert any(
+        "bulk delete spike-test/bad.txt" in error for error in detail["errors"]
+    )
+    assert fake.objects == {}
+    assert detail["confirmed_empty"] is True
 
 
 # ------------------------------------------------------------------ real endpoint (opt-in)
