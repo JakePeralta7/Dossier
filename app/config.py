@@ -89,6 +89,9 @@ class Settings(BaseSettings):
     filmcraft_cli_path: Path = Path("/usr/local/bin/filmcraft-cli")
     filmcraft_expected_version: str = "0.21.1"
     filmcraft_data_dir: Path = Path("/tmp/filmcraft")
+    # A saved .fcproj is bounded before it is parsed or written. 64 MiB is far
+    # above a real episode project but small enough to hold in memory.
+    edit_max_project_bytes: int = Field(default=67_108_864, ge=1)
 
     @property
     def queue_name_set(self) -> frozenset[str]:

@@ -157,3 +157,12 @@ def test_filmcraft_settings_defaults() -> None:
 
 def test_edit_is_a_configured_queue() -> None:
     assert "edit" in Settings(_env_file=None).queue_name_set
+
+
+def test_edit_project_size_cap_default_and_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert Settings(_env_file=None).edit_max_project_bytes == 67_108_864
+
+    monkeypatch.setenv("DOSSIER_EDIT_MAX_PROJECT_BYTES", "1024")
+    assert Settings(_env_file=None).edit_max_project_bytes == 1024

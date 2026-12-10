@@ -130,6 +130,49 @@ def analysis_file(root: Path, *parts: str) -> Path:
     return analysis_dir(root).joinpath(*parts)
 
 
+def edit_dir(root: Path) -> Path:
+    """``<episode>/analysis/edit``: FilmCraft project artifacts (plan §4.3)."""
+
+    return analysis_file(root, "edit")
+
+
+def revision_file(root: Path, revision: int) -> Path:
+    """``revisions/000007.fcproj``: one immutable canonical project."""
+
+    return edit_dir(root) / "revisions" / f"{revision:06d}.fcproj"
+
+
+def manifest_file(root: Path, revision: int) -> Path:
+    """``manifests/000007.json``: input digests, version and command hash."""
+
+    return edit_dir(root) / "manifests" / f"{revision:06d}.json"
+
+
+def job_dir(root: Path, job_id: object) -> Path:
+    """``jobs/<job_id>``: the JSONL script and log of one FilmCraft job."""
+
+    return edit_dir(root) / "jobs" / str(job_id)
+
+
+def qc_dir(root: Path, revision: int) -> Path:
+    """``qc/000007``: rendered QC frames for one revision."""
+
+    return edit_dir(root) / "qc" / f"{revision:06d}"
+
+
+def proxy_file(root: Path, source_id: object, suffix: str) -> Path:
+    """``proxies/<source_id><suffix>``: a derived proxy or probe JSON.
+
+    ``suffix`` is an extension such as ``.mp4`` or ``.json``; it may not carry
+    a path separator, so a caller-supplied extension cannot escape the folder.
+    """
+
+    extension = suffix if suffix.startswith(".") else f".{suffix}"
+    if extension in {".", ".."} or "/" in extension or "\\" in extension:
+        raise ValueError(f"invalid proxy suffix: {suffix!r}")
+    return edit_dir(root) / "proxies" / f"{source_id}{extension}"
+
+
 def labels_dir(root: Path) -> Path:
     """``<episode>/labels``: the exportable, human-confirmed ground truth."""
 
@@ -144,10 +187,16 @@ __all__ = [
     "analysis_dir",
     "analysis_file",
     "audio_cache_file",
+    "edit_dir",
     "find_episode_root",
+    "job_dir",
     "labels_dir",
+    "manifest_file",
+    "proxy_file",
+    "qc_dir",
     "require_episode_root",
     "require_workspace",
+    "revision_file",
     "source_file",
     "thumbnail_file",
     "workspace_root",

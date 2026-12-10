@@ -16,6 +16,8 @@ from tests.conftest import TEST_DATABASE_URL, alembic_config
 
 MIGRATIONS_DB = "dossier_test_migrations"
 EXPECTED_TABLES = {
+    "edit_project",
+    "edit_project_revision",
     "episode",
     "face_track",
     "faceprint",
@@ -274,6 +276,95 @@ def test_upgrade_check_downgrade_upgrade() -> None:
                 )
             ).scalar_one()
             assert "uuidv7()" in uuid_defaults
+
+            # 0013: edit_project / edit_project_revision.
+            edit_columns = {
+                (row[0], row[1], row[2])
+                for row in connection.execute(
+                    text(
+                        "SELECT table_name, column_name, data_type "
+                        "FROM information_schema.columns "
+                        "WHERE table_schema = 'public' AND table_name IN "
+                        "('edit_project', 'edit_project_revision')"
+                    )
+                )
+            }
+            assert edit_columns == {
+                ("edit_project", "id", "uuid"),
+                ("edit_project", "episode_id", "uuid"),
+                ("edit_project", "head_revision", "integer"),
+                ("edit_project", "created_at", "timestamp with time zone"),
+                ("edit_project", "updated_at", "timestamp with time zone"),
+                ("edit_project_revision", "id", "uuid"),
+                ("edit_project_revision", "project_id", "uuid"),
+                ("edit_project_revision", "revision", "integer"),
+                ("edit_project_revision", "source", "text"),
+                ("edit_project_revision", "base_revision", "integer"),
+                ("edit_project_revision", "schema_version", "integer"),
+                ("edit_project_revision", "sha256", "text"),
+                ("edit_project_revision", "size_bytes", "bigint"),
+                ("edit_project_revision", "path", "text"),
+                ("edit_project_revision", "created_at", "timestamp with time zone"),
+            }
+
+            edit_head_default = connection.execute(
+                text(
+                    "SELECT column_default, is_nullable "
+                    "FROM information_schema.columns "
+                    "WHERE table_schema = 'public' AND table_name = 'edit_project' "
+                    "AND column_name = 'head_revision'"
+                )
+            ).one()
+            assert edit_head_default == ("0", "NO")
+
+            edit_source_check = connection.execute(
+                text(
+                    "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                    "WHERE conname = 'ck_edit_project_revision_source'"
+                )
+            ).scalar_one()
+            assert "worker" in edit_source_check
+            assert "web" in edit_source_check
+
+            edit_uniques = {
+                row[0]
+                for row in connection.execute(
+                    text(
+                        "SELECT conname FROM pg_constraint "
+                        "WHERE contype = 'u' AND conname IN "
+                        "('uq_edit_project_episode_id', "
+                        "'uq_edit_project_revision_project_id_revision')"
+                    )
+                )
+            }
+            assert edit_uniques == {
+                "uq_edit_project_episode_id",
+                "uq_edit_project_revision_project_id_revision",
+            }
+
+            for constraint in (
+                "fk_edit_project_episode_id_episode",
+                "fk_edit_project_revision_project_id_edit_project",
+            ):
+                assert connection.execute(
+                    text(
+                        "SELECT confdeltype FROM pg_constraint "
+                        "WHERE conname = :name"
+                    ),
+                    {"name": constraint},
+                ).scalar_one() == "c"
+
+            revision_indexes = {
+                row[0]
+                for row in connection.execute(
+                    text(
+                        "SELECT indexname FROM pg_indexes "
+                        "WHERE schemaname = 'public' "
+                        "AND tablename = 'edit_project_revision'"
+                    )
+                )
+            }
+            assert "ix_edit_project_revision_project_id" in revision_indexes
     finally:
         engine.dispose()
 

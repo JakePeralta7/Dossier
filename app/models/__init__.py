@@ -1,5 +1,6 @@
 """Import every model module so all mappers and registry entries exist."""
 
+from app.models.edit_project import EditProject, EditProjectRevision
 from app.models.episode import Episode
 from app.models.face_track import FaceTrack
 from app.models.faceprint import Faceprint
@@ -20,6 +21,8 @@ from app.models.voiceprint import Voiceprint
 
 __all__ = [
     "MODEL_REGISTRY",
+    "EditProject",
+    "EditProjectRevision",
     "Episode",
     "FaceTrack",
     "Faceprint",

@@ -1,6 +1,10 @@
 """Import every repository module so the registry covers every model."""
 
 from app.repositories.base import BaseRepository
+from app.repositories.edit_project import (
+    EditProjectRepository,
+    EditProjectRevisionRepository,
+)
 from app.repositories.episode import EpisodeRepository, SourceRepository
 from app.repositories.job import JobRepository
 from app.repositories.label import LabelRepository
@@ -26,6 +30,8 @@ from app.repositories.unit_of_work import UnitOfWork
 __all__ = [
     "REPOSITORY_REGISTRY",
     "BaseRepository",
+    "EditProjectRepository",
+    "EditProjectRevisionRepository",
     "EpisodeRepository",
     "FaceTrackRepository",
     "FaceprintRepository",
