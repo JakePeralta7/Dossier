@@ -1455,7 +1455,10 @@ async def test_real_cli_exports_a_stored_revision_that_the_endpoint_serves(
     assert str(exports_dir) not in response.text
 
 
-@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")
+@pytest.mark.skipif(
+    shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
+    reason="ffmpeg/ffprobe are not installed",
+)
 async def test_real_ffmpeg_builds_a_browser_proxy(
     uow: UnitOfWork,
     episode: Episode,
@@ -1504,13 +1507,17 @@ async def test_real_ffmpeg_builds_a_browser_proxy(
     assert target.stat().st_mtime_ns == stamp  # no re-encode
 
 
-@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")
+@pytest.mark.skipif(
+    shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
+    reason="ffmpeg/ffprobe are not installed",
+)
 async def test_real_ffmpeg_converts_a_full_range_source_to_limited_yuv420p(
     tmp_path: Path,
 ) -> None:
     # Real phone/consumer encodes are often full-range; `-pix_fmt yuv420p`
     # alone keeps the `pc` tag, ffprobe reports yuvj420p, and the proxy gate
-    # would reject every such source.
+    # would reject every such source. A solid white frame proves the samples
+    # were converted (255 -> ~235), not merely retagged.
     source = tmp_path / "full_range.mp4"
     subprocess.run(
         [
@@ -1522,7 +1529,7 @@ async def test_real_ffmpeg_converts_a_full_range_source_to_limited_yuv420p(
             "-f",
             "lavfi",
             "-i",
-            "testsrc=size=320x240:rate=25:duration=1",
+            "color=c=white:size=320x240:rate=25:duration=1",
             "-c:v",
             "libx264",
             "-pix_fmt",
@@ -1555,3 +1562,26 @@ async def test_real_ffmpeg_converts_a_full_range_source_to_limited_yuv420p(
     proxy_module.check_proxy(
         source_probe, proxy_probe, max_width=settings.proxy_max_width
     )
+
+    # yuv420p is planar: the first byte is the luma of the first pixel.
+    frame = subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(target),
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "yuv420p",
+            "-",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+    assert frame, "ffmpeg produced no frame"
+    assert 230 <= frame[0] <= 240, f"white luma {frame[0]} is not limited range"
