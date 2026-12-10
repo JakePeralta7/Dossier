@@ -385,7 +385,7 @@ async def test_startup_fails_when_filmcraft_version_is_wrong(
 async def test_startup_skips_model_materialization_when_s3_unconfigured(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Setup mode: models backend=s3 but no bucket configured must not crash."""
+    """Setup mode: no bucket configured must not crash startup."""
     from app.queue import settings as worker
 
     monkeypatch.setattr(worker, "run_checks", lambda: 0)
@@ -396,7 +396,6 @@ async def test_startup_skips_model_materialization_when_s3_unconfigured(
         Settings(
             _env_file=None,
             queue_name="cpu",
-            storage_backend_models="s3",
             config_dir=tmp_path,
         ),
     )

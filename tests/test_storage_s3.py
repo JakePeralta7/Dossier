@@ -732,7 +732,6 @@ def _clear_s3_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "DOSSIER_S3_ADDRESSING_STYLE",
         "DOSSIER_S3_ACCESS_KEY_FILE",
         "DOSSIER_S3_SECRET_KEY_FILE",
-        "DOSSIER_STORAGE_BACKEND_RESOURCES",
         "DOSSIER_CONFIG_DIR",
     ):
         monkeypatch.delenv(variable, raising=False)
@@ -792,7 +791,6 @@ def test_s3_settings_defer_incomplete_configuration_to_setup_mode(
     parsed = Settings(
         _env_file=None,
         config_dir=tmp_path,
-        storage_backend_resources="s3",
     )
 
     assert parsed.s3_endpoint_url == ""
@@ -810,7 +808,6 @@ def test_s3_factory_stays_fail_closed_for_partial_configuration(
     parsed = Settings(
         _env_file=None,
         config_dir=tmp_path,
-        storage_backend_datasets="s3",
     )
     with pytest.raises(StorageError) as caught:
         object_store_for_datasets(parsed)
@@ -819,7 +816,6 @@ def test_s3_factory_stays_fail_closed_for_partial_configuration(
     endpoint_only = Settings(
         _env_file=None,
         config_dir=tmp_path,
-        storage_backend_datasets="s3",
         s3_endpoint_url="https://s3.example.test:9000",
         s3_bucket="bucket",
     )
@@ -840,7 +836,6 @@ def test_s3_factory_sees_persisted_values_written_after_construction(
     parsed = Settings(
         _env_file=None,
         config_dir=config_dir,
-        storage_backend_datasets="s3",
     )
     assert parsed.s3_configured is False
 
@@ -868,7 +863,6 @@ def test_s3_factory_env_still_wins_over_the_persisted_file(
     parsed = Settings(
         _env_file=None,
         config_dir=config_dir,
-        storage_backend_datasets="s3",
     )
     monkeypatch.setenv("DOSSIER_S3_BUCKET", "env-live-bucket")
     captured: dict[str, Any] = {}
@@ -891,7 +885,6 @@ def test_s3_factory_init_kwargs_win_over_the_persisted_file(
     parsed = Settings(
         _env_file=None,
         config_dir=config_dir,
-        storage_backend_datasets="s3",
         s3_bucket="init-bucket",
         s3_endpoint_url="https://init.example.test:9000",
     )
@@ -961,7 +954,6 @@ def test_s3_settings_reject_missing_or_empty_key_files_without_leaking(
     with pytest.raises(ValidationError) as caught:
         Settings(
             _env_file=None,
-            storage_backend_resources="s3",
             s3_endpoint_url="https://s3.example.test:9000",
             s3_bucket="bucket",
             s3_access_key_file=tmp_path / "does-not-exist.txt",
@@ -983,7 +975,6 @@ def test_s3_settings_accept_complete_file_configuration(
 
     parsed = Settings(
         _env_file=None,
-        storage_backend_resources="s3",
         s3_endpoint_url="  https://s3.example.test:9000  ",
         s3_bucket="bucket",
         s3_region="eu-test-1",
@@ -999,10 +990,10 @@ def test_s3_settings_accept_complete_file_configuration(
     assert "AKID-SENTINEL" not in repr(parsed)
 
 
-def test_local_backend_needs_no_s3_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_unconfigured_settings_have_no_s3_values(monkeypatch: pytest.MonkeyPatch) -> None:
     _clear_s3_env(monkeypatch)
     parsed = Settings(_env_file=None)
-    assert parsed.storage_backend_resources == "local"
+    assert not hasattr(parsed, "storage_backend_resources")
     assert parsed.s3_endpoint_url == ""
     assert parsed.s3_bucket == ""
     assert parsed.s3_region == "us-east-1"

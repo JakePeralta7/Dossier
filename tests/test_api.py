@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient, Response
 
-from app.api.deps import get_uow
+from app.api.deps import get_match_service, get_media_service, get_uow
 from app.api.errors import install_error_handlers
 from app.api.schemas.errors import ErrorOut
 from app.config import settings
@@ -22,7 +22,10 @@ from app.models.source import Source
 from app.models.speaker_turn import SpeakerTurn
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.episodes import EpisodeService
+from app.services.matches import MatchService
+from app.services.media import MediaService
 from app.services.shows import ShowService
+from tests.fakes import FakeObjectStore
 
 MISSING_ID = "01a251e0-0000-7000-8000-000000000000"
 
@@ -40,11 +43,24 @@ def assert_error(
 
 
 @pytest.fixture
-async def client(uow: UnitOfWork) -> AsyncIterator[AsyncClient]:
+def fake_store() -> FakeObjectStore:
+    return FakeObjectStore()
+
+
+@pytest.fixture
+async def client(
+    uow: UnitOfWork, fake_store: FakeObjectStore
+) -> AsyncIterator[AsyncClient]:
     async def override_uow() -> AsyncIterator[UnitOfWork]:
         yield uow
 
     app.dependency_overrides[get_uow] = override_uow
+    app.dependency_overrides[get_match_service] = lambda: MatchService(
+        uow, store=fake_store
+    )
+    app.dependency_overrides[get_media_service] = lambda: MediaService(
+        uow, store=fake_store
+    )
     transport = ASGITransport(app=app)
     try:
         async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -294,6 +310,7 @@ async def test_unsatisfiable_range_uses_the_error_contract(
     client: AsyncClient,
     uow: UnitOfWork,
     monkeypatch: pytest.MonkeyPatch,
+    fake_store: FakeObjectStore,
     tmp_path: Path,
 ) -> None:
     monkeypatch.setattr(settings, "datasets_dir", tmp_path)
@@ -305,6 +322,7 @@ async def test_unsatisfiable_range_uses_the_error_contract(
     ).json()
     media = tmp_path / "clip.mp4"
     media.write_bytes(b"0123456789")
+    fake_store.objects["datasets/clip.mp4"] = b"0123456789"
     source = await uow.repository(Source).add(
         Source(
             episode_id=UUID(episode["id"]),

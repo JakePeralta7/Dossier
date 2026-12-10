@@ -11,23 +11,35 @@ from pathlib import Path
 import pytest
 from httpx import ASGITransport, AsyncClient, Response
 
-from app.api.deps import get_uow
+from app.api.deps import get_resource_service, get_uow
 from app.api.schemas.errors import ErrorOut
 from app.config import settings
 from app.core.ids import new_uuid7
 from app.main import app
 from app.repositories.unit_of_work import UnitOfWork
+from app.services.resources import ResourceService
+from tests.fakes import FakeObjectStore
 from tests.media_fixtures import make_audio, make_font, make_image, make_video
 
 PRIVATE_REVALIDATE = "private, max-age=0, must-revalidate"
 
 
 @pytest.fixture
-async def client(uow: UnitOfWork) -> AsyncIterator[AsyncClient]:
+def fake_store() -> FakeObjectStore:
+    return FakeObjectStore()
+
+
+@pytest.fixture
+async def client(
+    uow: UnitOfWork, fake_store: FakeObjectStore
+) -> AsyncIterator[AsyncClient]:
     async def override_uow() -> AsyncIterator[UnitOfWork]:
         yield uow
 
     app.dependency_overrides[get_uow] = override_uow
+    app.dependency_overrides[get_resource_service] = lambda: ResourceService(
+        uow, store=fake_store
+    )
     transport = ASGITransport(app=app)
     try:
         async with AsyncClient(transport=transport, base_url="http://test") as client:
@@ -427,7 +439,7 @@ async def test_resource_file_bytes_validator_and_range(
 
 
 async def test_resource_thumbnails(
-    client: AsyncClient, resources: Path, tmp_path: Path
+    client: AsyncClient, resources: Path, fake_store: FakeObjectStore, tmp_path: Path
 ) -> None:
     show = await _show(client, "Thumb Show")
     image = make_image(tmp_path / "uploads" / "logo.png")
@@ -441,7 +453,7 @@ async def test_resource_thumbnails(
     assert thumb.headers["content-type"] == "image/jpeg"
     assert thumb.headers["cache-control"] == PRIVATE_REVALIDATE
     assert thumb.content[:2] == b"\xff\xd8"
-    assert (resources / ".thumbs" / f"{image_row['sha256']}.jpg").is_file()
+    assert fake_store.objects[f".thumbs/{image_row['sha256']}.jpg"]
 
     etag = thumb.headers["etag"]
     assert etag == f'"thumb-{image_row["sha256"]}"'
@@ -483,7 +495,7 @@ async def test_resource_thumbnails(
 
 
 async def test_thumbnail_missing_or_undecodable_source(
-    client: AsyncClient, resources: Path, tmp_path: Path
+    client: AsyncClient, resources: Path, fake_store: FakeObjectStore, tmp_path: Path
 ) -> None:
     show = await _show(client, "Broken Thumb Show")
 
@@ -491,8 +503,8 @@ async def test_thumbnail_missing_or_undecodable_source(
     gone_row = (
         await _create(client, show["id"], kind="brand", name="Gone", path=gone)
     ).json()
-    for blob in resources.rglob("*.png"):
-        blob.unlink()
+    for key in [k for k in fake_store.objects if k.endswith(f"/{gone_row['sha256']}/{gone_row['filename']}")]:
+        fake_store.objects.pop(key)
     assert_error(
         await client.get(_resource_url(show["id"], gone_row["id"], "/thumb")),
         404,
@@ -504,12 +516,10 @@ async def test_thumbnail_missing_or_undecodable_source(
         await _create(client, show["id"], kind="brand", name="Broken", path=broken)
     ).json()
     blobs = [
-        path
-        for path in resources.rglob("*.png")
-        if path.is_file()
+        key for key in fake_store.objects if key.endswith(f"/{broken_row['sha256']}/{broken_row['filename']}")
     ]
     assert len(blobs) == 1
-    blobs[0].write_bytes(b"not an image")
+    fake_store.objects[blobs[0]] = b"not an image"
     broken_thumb = await client.get(
         _resource_url(show["id"], broken_row["id"], "/thumb")
     )

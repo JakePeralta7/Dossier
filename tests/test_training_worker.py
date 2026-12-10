@@ -102,6 +102,18 @@ async def test_eval_run_evaluates_and_stores_metrics(
     )
     _write_bundle(root, reference)
     monkeypatch.setenv("DOSSIER_DATASETS_DIR", str(datasets))
+
+    from dossier_training.storage import TrainingObjectStore
+    from tests.test_training_storage import FakeS3Client
+
+    client = FakeS3Client()
+    for path in root.rglob("*"):
+        if path.is_file():
+            key = f"datasets/{path.relative_to(datasets).as_posix()}"
+            client.objects[key] = path.read_bytes()
+    monkeypatch.setattr(
+        train_worker, "create_store_from_env", lambda: TrainingObjectStore(client, "bucket")
+    )
     monkeypatch.setenv(
         "DOSSIER_DATABASE_URL",
         os.environ.get("DOSSIER_TEST_DATABASE_URL", train_worker.database_dsn()),
@@ -207,7 +219,7 @@ def test_eval_needs_an_episode_or_dataset_dir() -> None:
         psycopg.connect(train_worker.database_dsn()) as conn,
         pytest.raises(train_worker.WorkerError, match="episode_id or params"),
     ):
-        train_worker._dataset_dir(conn, None, {})
+        train_worker._resolve_eval_root(conn, None, {}, object())  # type: ignore[arg-type]
 
 
 async def test_eval_failure_marks_the_job_failed_with_the_exception() -> None:

@@ -329,7 +329,6 @@ def test_bootstrap_fields_are_excluded_from_the_persisted_layer(
         "DOSSIER_QUEUE_NAME",
         "DOSSIER_UI_DIR",
         "DOSSIER_FILMCRAFT_CLI_PATH",
-        "DOSSIER_STORAGE_BACKEND_DATASETS",
         "DOSSIER_CONFIG_DIR",
     ):
         monkeypatch.delenv(variable, raising=False)
@@ -346,7 +345,6 @@ def test_bootstrap_fields_are_excluded_from_the_persisted_layer(
             "queue_name": "evil",
             "ui_dir": "/evil",
             "filmcraft_cli_path": "/evil/cli",
-            "storage_backend_datasets": "s3",
             "config_dir": "/evil",
             "s3_bucket": "kept-bucket",
         },
@@ -363,7 +361,7 @@ def test_bootstrap_fields_are_excluded_from_the_persisted_layer(
     assert settings.queue_name == "cpu"
     assert settings.ui_dir is None
     assert settings.filmcraft_cli_path == Path("/usr/local/bin/filmcraft-cli")
-    assert settings.storage_backend_datasets == "local"
+    assert not hasattr(settings, "storage_backend_datasets")
     assert settings.config_dir == tmp_path
     assert settings.s3_bucket == "kept-bucket"  # operator fields still land
 
@@ -423,8 +421,6 @@ def test_setup_complete_requires_the_completion_marker(
 def test_setup_mode_backend_s3_with_nothing_configured_imports(tmp_path: Path) -> None:
     settings = Settings(
         config_dir=tmp_path,
-        storage_backend_datasets="s3",
-        storage_backend_models="s3",
     )
 
     assert settings.setup_complete is False
@@ -568,11 +564,6 @@ def test_export_openapi_imports_with_s3_backends_and_zero_configuration(
     env.update(
         {
             "DOSSIER_CONFIG_DIR": str(tmp_path),
-            "DOSSIER_STORAGE_BACKEND_DATASETS": "s3",
-            "DOSSIER_STORAGE_BACKEND_MODELS": "s3",
-            "DOSSIER_STORAGE_BACKEND_RESOURCES": "s3",
-            "DOSSIER_STORAGE_BACKEND_EXPORTS": "s3",
-            "DOSSIER_STORAGE_BACKEND_RUNS": "s3",
         }
     )
     result = subprocess.run(

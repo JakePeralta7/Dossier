@@ -203,9 +203,7 @@ def test_resolve_training_datasets_materializes_and_cleans_up(
     seed_episode(client)
     cleanups: list[Path] = []
 
-    root = train_worker._resolve_training_datasets(
-        store, {"datasets": True, "models": False, "runs": False}, None, cleanups
-    )
+    root = train_worker._resolve_training_datasets(store, None, cleanups)
 
     try:
         assert (root / "shows/s/ep1/episode.toml").is_file()
@@ -261,9 +259,7 @@ def test_materialize_episodes_skips_stray_objects_and_enforces_bound(
     client.objects["datasets/stray/junk.bin"] = b"junk"  # no episode.toml above it
     cleanups: list[Path] = []
 
-    root = train_worker._resolve_training_datasets(
-        store, {"datasets": True, "models": False, "runs": False}, None, cleanups
-    )
+    root = train_worker._resolve_training_datasets(store, None, cleanups)
     try:
         assert (root / "shows/s/ep1/episode.toml").is_file()
         assert not (root / "stray" / "junk.bin").exists()
@@ -275,9 +271,7 @@ def test_materialize_episodes_skips_stray_objects_and_enforces_bound(
     monkeypatch.setenv("DOSSIER_TRAINING_SCRATCH_MAX_BYTES", "4")
     cleanups2: list[Path] = []
     with pytest.raises(train_worker.WorkerError, match="exceeds"):
-        train_worker._resolve_training_datasets(
-            store, {"datasets": True, "models": False, "runs": False}, None, cleanups2
-        )
+        train_worker._resolve_training_datasets(store, None, cleanups2)
     for scratch in cleanups2:
         assert not list(scratch.rglob("*"))
         train_worker._remove_scratch(scratch)
@@ -298,12 +292,7 @@ def test_s3_mode_local_datasets_dir_does_not_shadow_bucket(
     (local_episode / "local-marker.txt").write_text("marker", encoding="utf-8")
     cleanups: list[Path] = []
 
-    root = train_worker._resolve_training_datasets(
-        store,
-        {"datasets": True, "models": False, "runs": False},
-        str(local_root),
-        cleanups,
-    )
+    root = train_worker._resolve_training_datasets(store, str(local_root), cleanups)
     try:
         assert (root / "shows/s/ep1/episode.toml").read_text() == EPISODE_TOML
         assert not (root / "shows/s/ep1/local-marker.txt").exists()
@@ -390,7 +379,6 @@ def test_eval_materialization_resolves_labels_generation(
         None,
         {"dataset_dir": "shows/s/ep1"},
         store,
-        {"datasets": True, "models": False, "runs": False},
     )
     try:
         assert (root / "episode.toml").is_file()
@@ -474,17 +462,19 @@ def test_finalize_metric_paths_mixed_modes(tmp_path: Path) -> None:
     assert out["history"] == [{"log": "runs/train.log"}]
 
     replacements = train_worker._metric_path_replacements(
-        TrainingObjectStore(FakeS3Client(), "b"),
-        {"datasets": True, "runs": False, "models": True},
         datasets=datasets_root,
         runs=runs_root,
         models=models_root,
     )
-    assert replacements == [(datasets_root, "datasets"), (models_root, "models")]
+    assert replacements == [
+        (datasets_root, "datasets"),
+        (runs_root, "runs"),
+        (models_root, "models"),
+    ]
     out = train_worker._finalize_metric_paths(metrics, replacements)
     assert out["artifact"] == "models/asd.pt"
     assert out["config"] == {
-        "runs_dir": str(runs_root),
+        "runs_dir": "runs",
         "models_dir": "models",
         "datasets_dir": "datasets",
     }
