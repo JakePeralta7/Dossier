@@ -93,8 +93,10 @@ DOSSIER_DATA_HOST=D:/Dossier \
 docker compose -f compose.yaml -f compose.dev.yaml -f compose.storage.yaml up -d --build
 ```
 
-It moves Postgres, Valkey, uploads and the derived workcache (the only volumes
-that still exist — every data root is in the bucket). Create the directories first if your Docker version does not. This is
+It moves Postgres, Valkey, uploads and the derived workcache under
+`DOSSIER_DATA_HOST`. The `config` volume (persisted settings plus the
+wizard-written S3 key files) also still exists but this overlay does not move
+it; every data root is in the bucket. Create the directories first if your Docker version does not. This is
 the quickest fix when the Docker WSL disk is filling C:.
 
 ## Uploads
@@ -996,9 +998,13 @@ a. **Copy, with the pre-swap code still running** (or host-side from a
    named-volume deployment, mount the old volume read-only into a throwaway
    container instead of stopping the stack — e.g. datasets (adjust the volume
    and `--src` per root; key files are mounted read-only and referenced by
-   their `*_FILE` paths, never passed as values):
+   their `*_FILE` paths, never passed as values). The throwaway container must
+   use an image built from the **`dev` target** of `docker/api.Dockerfile`:
+   only that target copies `tools/` into the image (the runtime target omits
+   it), so build it explicitly first:
 
    ```bash
+   docker build --target dev -t dossier-api-dev -f docker/api.Dockerfile .
    docker run --rm \
      -v dossier_datasets:/src:ro \
      -v /path/to/keydir:/keys:ro \
@@ -1006,7 +1012,7 @@ a. **Copy, with the pre-swap code still running** (or host-side from a
      -e DOSSIER_S3_BUCKET=<bucket> \
      -e DOSSIER_S3_ACCESS_KEY_FILE=/keys/access_key.txt \
      -e DOSSIER_S3_SECRET_KEY_FILE=/keys/secret_key.txt \
-     dossier-api python tools/copy_to_s3.py --root datasets --src /src
+     dossier-api-dev uv run python tools/copy_to_s3.py --root datasets --src /src
    ```
 
    Every root must exit 0:
@@ -1017,9 +1023,15 @@ a. **Copy, with the pre-swap code still running** (or host-side from a
    uv run python tools/copy_to_s3.py --root exports   # pairs are transformed, see above
    uv run python tools/copy_to_s3.py --root models
    uv run python tools/copy_to_s3.py --root runs
-   uv run python tools/import_reference_masters.py --check-config
-   uv run python tools/import_reference_masters.py   # reference rows -> managed
    ```
+
+   Do **not** run `tools/import_reference_masters.py` here: it flips
+   reference rows to managed, and while the pre-swap code is still serving
+   those episodes it would read masters from the local volume that no
+   longer holds them — every such episode would be unreadable for the
+   rest of the window. The reference import runs post-swap in step (c),
+   after the wizard has configured the bucket. (Only `copy_to_s3.py` —
+   the data copy, which writes no rows — belongs pre-swap.)
 
    Harvest the old endpoint/bucket/region/addressing/keys by hand from the
    retired configuration into the wizard fields in step (c) — entered there,
@@ -1029,12 +1041,47 @@ a. **Copy, with the pre-swap code still running** (or host-side from a
 b. **Deploy the S3-only code.** Create `secrets/postgres_password` if absent,
    then `docker compose up`. First boot lands in setup mode (empty config
    volume) even though the bucket is already populated — that is expected.
-c. **Complete the wizard against the populated bucket.** The read-only probe
-   succeeds on the non-empty bucket; probe-and-warn there is the expected
-   "this bucket already holds data" confirmation, not an error — do not point
-   the wizard at a fresh bucket to silence it. After completion, restart any
-   worker that was already running so its startup model materialization runs
-   against the bucket (jobs/stores otherwise pick the config up live).
+c. **Complete the wizard against the populated bucket, then import the
+   reference masters.** The wizard probe is a read-only `HeadBucket` only:
+   it lists and creates nothing, so it succeeds on the already-populated
+   bucket exactly as it would on an empty one (the bucket itself must
+   already exist). Enter the harvested fields from step (a) and complete
+   setup. Only now — with the new code serving and the bucket configured
+   in the persisted settings on the `config` volume — flip the reference
+   rows (never pre-swap, see step a). Reuse the `dev`-target image from
+   step (a) (the runtime image does not copy `tools/`); the throwaway
+   container joins the Compose network so `postgres` resolves, takes the
+   passwordless DSN plus the password *file* (the same pair `compose.yaml`
+   injects into the app services), mounts the `config` volume read-only
+   at `DOSSIER_CONFIG_DIR=/config` (the wizard-written settings and key
+   files), and mounts each media root read-only at the path its persisted
+   `media_roots` entry names (the `podcasts-media` volume and
+   `/media/podcasts` below are the `compose.smb.yaml` shape — adjust the
+   volume/host path and mount target per root):
+
+   ```bash
+   docker run --rm --network dossier_default \
+     -v dossier_config:/config:ro \
+     -v /path/to/secrets/postgres_password:/run/secrets/postgres_password:ro \
+     -v dossier_podcasts-media:/media/podcasts:ro \
+     -e DOSSIER_CONFIG_DIR=/config \
+     -e DOSSIER_DATABASE_URL=postgresql+psycopg://dossier@postgres:5432/dossier \
+     -e DOSSIER_DATABASE_PASSWORD_FILE=/run/secrets/postgres_password \
+     dossier-api-dev uv run python tools/import_reference_masters.py --check-config
+   docker run --rm --network dossier_default \
+     -v dossier_config:/config:ro \
+     -v /path/to/secrets/postgres_password:/run/secrets/postgres_password:ro \
+     -v dossier_podcasts-media:/media/podcasts:ro \
+     -e DOSSIER_CONFIG_DIR=/config \
+     -e DOSSIER_DATABASE_URL=postgresql+psycopg://dossier@postgres:5432/dossier \
+     -e DOSSIER_DATABASE_PASSWORD_FILE=/run/secrets/postgres_password \
+     dossier-api-dev uv run python tools/import_reference_masters.py --dry-run
+   # then the real run (drop --dry-run); project prefix per your Compose project name
+   ```
+
+   After completion and the import, restart any worker that was already
+   running so its startup model materialization runs against the bucket
+   (jobs/stores otherwise pick the config up live).
 d. **Verify the lifecycle end to end:** ingest → analyze → transcribe →
    build → export → GC (`gc_resources`/`gc_exports` counts sane, export
    downloads resolve through their markers, playback streams masters).

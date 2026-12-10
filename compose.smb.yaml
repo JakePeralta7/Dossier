@@ -15,8 +15,10 @@
 #
 # The rclone sidecar exports /media/podcasts to the API and workers. VFS caching
 # is bounded and lives on DOSSIER_RCLONE_SMB_CACHE (put it on D:, not C:). Media
-# is read in place; analysis, labels and the speaker audio cache stay in the
-# local datasets volume.
+# roots are import-only: masters are PUT into the S3 bucket on creation,
+# re-ingest, or reference import, and analysis, labels and the speaker audio
+# cache live in the bucket workspace. Nothing is read in place from the root
+# for playback; unconverted reference rows fail visibly until imported.
 x-logging: &logging
   driver: json-file
   options:

@@ -37,7 +37,8 @@ Changing it later does not change an already-initialized database password; use 
 - UI: <http://localhost:8000/ui/> (the wizard until setup completes)
 - Health: <http://localhost:8000/health> (always 200, including during setup)
 - Readiness: <http://localhost:8000/readyz> (503 `{"setup_complete": false}` until setup
-  completes, then the same dependency checks as `/ready`)
+  completes; afterwards also 503 until the live S3 config is configured, then the same
+  dependency checks as `/ready`)
 
 Background knobs (backends, thresholds, pool sizes) are **environment variables**, not a
 file: set them in the host shell and Compose interpolates them into `x-app-env` with the
@@ -63,8 +64,15 @@ re-ingested), while analysis and labels live in the bucket workspace.
 
 ```bash
 uv sync --extra dev
-# Host runs boot in setup mode unless DOSSIER_S3_* env vars (with key files) are set;
-# see docs/storage.md#first-run-setup-wizard-phase-3b
+# Host runs ALWAYS boot in setup mode until first-run setup completes: setting
+# DOSSIER_S3_* env vars alone does not complete setup (setup_complete reads
+# only the persisted marker). Point DOSSIER_CONFIG_DIR at a writable directory
+# first - on Windows the default config dir is C:\config, which token/marker
+# writes usually cannot use - then either complete the wizard once (it writes
+# <config_dir>/settings.json, the marker, and the key files; the one-time
+# token is at <config_dir>/setup.token) or write that settings.json yourself
+# with a setup_completed_at marker, as tests/conftest.py does for the suite.
+# See docs/storage.md#first-run-setup-wizard-phase-3b
 uv run uvicorn app.main:app --reload --port 8000   # JSON root when no UI build
 cd web && npm install && npm run build             # writes web/dist
 DOSSIER_UI_DIR=web/dist uv run uvicorn app.main:app --port 8000

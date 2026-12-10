@@ -189,7 +189,9 @@ M3b seam for resolving configured backend names. The import-linter queue contrac
 
 `/health` is liveness only and never touches a dependency (always 200, including during
 first-run setup, so container healthchecks never flap). `/readyz` is the setup-aware
-readiness probe: 503 `{"setup_complete": false}` until setup completes, then it mirrors
+readiness probe: 503 `{"setup_complete": false}` until setup completes, then 503 with a
+secret-free `s3_not_configured` reason while the live S3 config is incomplete (a local
+check, no network), then it mirrors
 `/ready`, which runs `SELECT 1` through the async engine and `PING` through a short-lived
 `redis.asyncio` client, returns 200 when both answer, and 503 with per-dependency
 `ok`/`unavailable` state otherwise. Pre-setup, `/ready` itself is gated (503

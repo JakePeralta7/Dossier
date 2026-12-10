@@ -49,7 +49,12 @@ read-write in `api` only, read-only in the workers/train. Back it up together wi
 `workcache`) under `DOSSIER_DATA_HOST` (default `D:/Dossier`) when C: is small. Read-only
 SMB/S3 media roots are added by `compose.smb.yaml` and `compose.s3.yaml`; they are mounted at
 `/media/...` and listed through the persisted `media_roots` setting (or its env override).
-See [storage.md](storage.md).
+See [storage.md](storage.md). Snapshot boundary: unlike the S3 fields (which the storage
+factories re-resolve live on every construction), the persisted `media_roots` /
+`media_roots_file` values are read once from the settings singleton at boot, so editing
+them in `settings.json` after boot takes effect only after a restart. Editing the
+*contents* of an already-configured `media_roots_file` is picked up live, because that
+file is re-read on each request.
 
 **Upload staging:** the API can ingest synchronously and stage uploads, so `api` mounts
 `uploads` **read-write**; the `ingest_episode` task gives the same path a worker-side option.
@@ -104,7 +109,8 @@ during setup.
 
 - UI: <http://localhost:8000/ui/> (the wizard until setup completes)
 - Liveness: <http://localhost:8000/health> (always 200)
-- Readiness: <http://localhost:8000/readyz> (503 until setup completes, then mirrors `/ready`)
+- Readiness: <http://localhost:8000/readyz> (503 until setup completes and the live S3
+  config is configured, then mirrors `/ready`)
 
 Stop and keep volumes:
 
@@ -309,7 +315,8 @@ exposing or upgrading a non-empty production database, create the separate roles
 migration URL out of the API environment.
 
 Migrations never run in the API process. The API can start while Postgres is briefly unavailable;
-`/readyz` (503 `setup_complete: false` pre-setup, then the `/ready` dependency checks) returns
+`/readyz` (503 `setup_complete: false` pre-setup, 503 `s3_not_configured` post-setup while
+the live S3 config is incomplete, then the `/ready` dependency checks) returns
 503 with `database`/`valkey` state instead of crashing, while `/health` stays a pure liveness
 check that never touches a dependency — the two must stay separate or workers, which wait on
 `service_healthy`, wedge behind a setup-mode API.
