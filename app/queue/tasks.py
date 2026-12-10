@@ -20,6 +20,7 @@ from app.media.storage import resolve_under
 from app.queue.client import JobQueue
 from app.queue.locks import gpu_lock
 from app.queue.registry import register_task
+from app.services.edit_build import EditBuildService
 from app.services.ingest import IngestService
 from app.services.jobs import JobService
 from app.services.matches import MatchService
@@ -228,6 +229,28 @@ async def analyze_episode(
         return result
 
 
+@register_task("filmcraft_build", queue="edit", timeout_s=15 * 60, max_tries=1)
+async def filmcraft_build(
+    ctx: dict[str, Any], episode_id: str
+) -> dict[str, object]:
+    """Build and publish the canonical FilmCraft rough cut for one episode."""
+
+    await report_progress(ctx, 0.01, "FilmCraft build started")
+    raw_job = ctx.get("job_id")
+    async with open_uow() as uow:
+        outcome = await EditBuildService(uow).build(
+            UUID(str(episode_id)),
+            job_id=UUID(str(raw_job)) if raw_job else None,
+            progress=_reporter(ctx),
+        )
+    return {
+        "revision": outcome.revision,
+        "sha256": outcome.sha256,
+        "cut_count": outcome.cut_count,
+        "skipped_count": outcome.skipped_count,
+    }
+
+
 @register_task("export_labels", queue="cpu", timeout_s=600, max_tries=1)
 async def export_labels(ctx: dict[str, Any], episode_id: str) -> dict[str, object]:
     """Write the confirmed labels to ``<episode>/labels/`` (CPU only)."""
@@ -386,6 +409,7 @@ __all__ = [
     "eval_run",
     "export_labels",
     "export_pensieve",
+    "filmcraft_build",
     "ingest_episode",
     "noop",
     "probe_source",

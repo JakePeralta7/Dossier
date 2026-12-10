@@ -69,6 +69,54 @@ def test_worker_functions_match_registry() -> None:
     assert validate_tasks() == []
 
 
+def test_filmcraft_build_uses_the_edit_queue() -> None:
+    spec = TASK_REGISTRY.get("filmcraft_build")
+
+    assert spec.queue == "edit"
+    assert spec.timeout_s == 15 * 60
+    assert spec.max_tries == 1
+
+
+async def test_filmcraft_build_forwards_the_episode_and_reports_counts(
+    monkeypatch: pytest.MonkeyPatch, patched_uow: UnitOfWork
+) -> None:
+    from app.queue import tasks as task_module
+    from app.services.edit_build import BuildOutcome
+
+    episode_id = UUID("01a251e0-0000-7000-8000-000000000009")
+    job_id = UUID("01a251e0-0000-7000-8000-00000000000a")
+    seen: dict[str, object] = {}
+
+    class FakeService:
+        def __init__(self, uow: UnitOfWork) -> None:
+            seen["uow"] = uow
+
+        async def build(self, episode, *, job_id=None, progress=None):  # noqa: ANN001, ANN201
+            seen["episode"] = episode
+            seen["job_id"] = job_id
+            if progress is not None:
+                await progress(1.0, "done")
+            return BuildOutcome(
+                revision=4, sha256="ab" * 32, cut_count=7, skipped_count=2
+            )
+
+    monkeypatch.setattr(task_module, "EditBuildService", FakeService)
+
+    result = await task_module.filmcraft_build(
+        {"job_id": str(job_id)}, episode_id=str(episode_id)
+    )
+
+    assert seen["uow"] is patched_uow
+    assert seen["episode"] == episode_id
+    assert seen["job_id"] == job_id
+    assert result == {
+        "revision": 4,
+        "sha256": "ab" * 32,
+        "cut_count": 7,
+        "skipped_count": 2,
+    }
+
+
 async def test_startup_checks_filmcraft_version_only_on_edit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
