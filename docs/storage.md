@@ -188,6 +188,87 @@ Set `DOSSIER_RCLONE_CACHE` to a directory on `D:`. The VFS cache is bounded by
 `RCLONE_CACHE_SIZE` (default `50G`). The sidecar needs `/dev/fuse` and
 `SYS_ADMIN`; that is already in the override.
 
+### S3 capability record (Phase 0 provider spike)
+
+Backend media storage is migrating to an external provider-agnostic S3 bucket
+(see the migration plan). Nothing may assume a provider-variable behavior
+until this spike verifies it against the configured endpoint: anything marked
+**UNVERIFIED** below must be feature-detected or fail closed in the
+`ObjectStore` adapter (Task 2).
+
+How to run it (boto3 is a spike-only dependency via `uv run --with`; it is not
+an app dependency yet):
+
+```bash
+export DOSSIER_S3_ENDPOINT_URL=https://truenas.elad.net:9000
+export DOSSIER_S3_BUCKET=<bucket>
+export DOSSIER_S3_REGION=us-east-1
+export DOSSIER_S3_ACCESS_KEY_FILE=/path/to/access-key.txt
+export DOSSIER_S3_SECRET_KEY_FILE=/path/to/secret-key.txt
+uv run --with boto3 python tools/spike_s3.py --check-config
+uv run --with boto3 python tools/spike_s3.py --format json
+uv run --with boto3 pytest tests/test_s3_spike.py -q -rs
+```
+
+Env-pair credentials (`DOSSIER_S3_ACCESS_KEY_ID` /
+`DOSSIER_S3_SECRET_ACCESS_KEY`, `AWS_*` as fallback) work instead of the file
+pair; `DOSSIER_S3_ADDRESSING_STYLE=path|virtual|auto` defaults to `path`
+(the spike does not create the bucket). Every object/upload lives under a
+unique `spike-<uuid>/` prefix and is deleted in a `finally` cleanup, even on
+failure paths. The report records credential *presence* only, never values.
+Exit codes: `0` no FAIL probes, `1` at least one FAIL, `2` cannot run
+(missing config or no boto3). `--pagination-keys` defaults to 1005 (creates
+and deletes that many small keys). The gated tests skip cleanly with no
+endpoint env, mirroring the real-model ASR pattern.
+
+**Status on 2026-12-10: the configured endpoint has NOT been tested.** This
+host had no `DOSSIER_S3_*` env set and no `docker/rclone/rclone.conf`
+(gitignored; only the README example exists), so no credentials were
+available for `https://truenas.elad.net:9000` or any other endpoint. Every
+"configured endpoint" cell below is therefore **UNVERIFIED** — the deliverable
+of this phase is the harness, the gated tests, and this record. Do not
+transfer the local-mock results to a real provider.
+
+Harness validation (not endpoint evidence): against a disposable loopback
+[moto](https://github.com/getmoto/moto) mock S3 server the full spike ran
+13 PASS / 1 UNVERIFIED (versioning off in the mock bucket) / 0 FAIL and the
+gated tests passed (14 passed, 1 skipped). Observed *on moto only*: `If-None-Match`
+rejection with 412 `PreconditionFailed` and original preserved; 400
+`EntityTooSmall` for a sub-5 MiB non-final part; parts invisible until
+Complete, listed while in progress, abort discards; 1005-key pagination
+exhaustive over 5 pages (`MaxKeys=250`); immediate listing visibility;
+concurrent PUT/DELETE final listing matched in this single observation;
+`LastModified` tz-aware UTC, 1.0 s delta over ~1 s spacing; valid/suffix/
+partial ranges (`bytes=14-100` clamped) and beyond-EOF 416 `InvalidRange`;
+copy and overwrite-copy replaced the body; DELETE of a missing key was a
+no-op; cleanup removed everything (mock tracks versions internally, so the
+mock cleanup deleted 23 versions). Moto implements AWS semantics by design —
+none of this proves the configured provider behaves the same way.
+
+| Probe | Configured endpoint | Local moto mock (validation only) | Task 2 constraint |
+|---|---|---|---|
+| HeadBucket with the shared key | UNVERIFIED | PASS | Startup with an `s3` backend must fail closed when the config is incomplete or the bucket is unreachable. |
+| Basic PUT/GET/HEAD/DELETE round-trip | UNVERIFIED | PASS | Verify bytes and HEAD size after PUT; never trust existence alone. |
+| Conditional create (`If-None-Match: *`) | UNVERIFIED | PASS (412, preserved) | **Feature-detect or fail closed.** Do not assume rejection until verified; the export no-overwrite rule needs a DB claim/lock fallback. |
+| Multipart: min part size | UNVERIFIED | PASS (400 `EntityTooSmall`) | Use ≥5 MiB non-final parts until verified otherwise. |
+| Multipart: invisible until Complete, listed in progress, Abort discards | UNVERIFIED | PASS | Publish only at Complete; HEAD-verify after Complete; abort in shielded cleanup plus a `ListMultipartUploads` sweep. |
+| Listing: immediate visibility after PUT | UNVERIFIED | PASS | Do not build read-after-write assumptions on it without re-verification. |
+| Listing: pagination >1000 keys exhaustive | UNVERIFIED | PASS (1005 keys) | Exhaust every page via continuation tokens; any list error or truncated page without a token ⇒ GC aborts, zero deletes. A prefix scan is never a snapshot. |
+| Listing under concurrent PUT/DELETE | UNVERIFIED | PASS (single observation) | Recorded observation only — no consistency guarantee may be assumed. Re-HEAD GC candidates against the listing snapshot. |
+| `LastModified` granularity/timezone | UNVERIFIED | PASS (tz-aware UTC, 1.0 s delta) | Server clock: parse tz-aware, allow skew, never order sub-second events. |
+| Range GET valid / suffix / beyond-EOF | UNVERIFIED | PASS (416 `InvalidRange`; partial clamped) | Synthesize the JSON 416 from HEAD size near the boundary and handle both error and clamped shapes until verified. |
+| HEAD fields, ETag format | UNVERIFIED | PASS (quoted, opaque) | ETag is opaque on every provider — record its shape, never use it as a content hash (SHA-256 stays authoritative). |
+| Server-side CopyObject + overwrite-copy | UNVERIFIED | PASS | HEAD-verify the destination (size, and SHA-256 where the row has one) after copy; do not assume overwrite-copy is atomic. |
+| DELETE of a missing key | UNVERIFIED | PASS (no-op) | Handle both no-error and error shapes and classify until verified. |
+| Versioning / delete markers | UNVERIFIED | UNVERIFIED (mock bucket versioning off) | Probe `GetBucketVersioning`; when enabled, list versions, delete by `VersionId`, and never assume DELETE erases history. |
+| Cleanup of spike objects/uploads | UNVERIFIED | PASS | Spike/GC cleanup must abort uploads and delete versions, then re-list to confirm empty. |
+
+The spike client defaults (SigV4, path-style addressing, checksum headers
+only when required) are hypotheses for S3-compatible stores, not verified
+provider facts; re-running the spike against the configured endpoint (and
+flipping `DOSSIER_S3_ADDRESSING_STYLE` if needed) is a Task 2 prerequisite
+before any behavior above is relied on.
+
 ## Multi-track recordings
 
 A video container may carry several named audio streams: the program mix plus
