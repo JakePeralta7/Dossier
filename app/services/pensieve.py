@@ -247,9 +247,8 @@ class PensieveExportService(BaseService):
         self._exports_dir = Path(
             settings.exports_dir if exports_dir is None else exports_dir
         )
-        self._exports_store = make_exports_store(
-            settings, injected=exports_store
-        )
+        self._exports_store_injected = exports_store
+        self._exports_store_cache: ObjectStore | None = None
         self._models_dir = Path(
             settings.models_dir if models_dir is None else models_dir
         )
@@ -257,6 +256,16 @@ class PensieveExportService(BaseService):
         self._models_store_cache: ObjectStore | None = None
         # Bucket weights downloaded to scratch for one export (deleted after).
         self._temp_model_files: list[Path] = []
+
+    @property
+    def _exports_store(self) -> ObjectStore:
+        """The exports store, built on first use (mirrors ``_models_store``)."""
+
+        if self._exports_store_cache is None:
+            self._exports_store_cache = make_exports_store(
+                settings, injected=self._exports_store_injected
+            )
+        return self._exports_store_cache
 
     @property
     def _models_store(self) -> ObjectStore:

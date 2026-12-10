@@ -957,6 +957,32 @@ async def test_generated_seed_opens_with_pensieve(
     assert report["application_id"] == hex(PENSIEVE_APPLICATION_ID)
 
 
+async def test_pensieve_exports_store_is_lazy_like_models_store(
+    uow: UnitOfWork, fake_store: FakeObjectStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Construction must not build the exports store (mirrors models)."""
+
+    from app.services import pensieve as pensieve_module
+
+    builds: list[dict[str, Any]] = []
+
+    def fake_make_exports_store(cfg: Any, *, injected: Any = None) -> FakeObjectStore:
+        builds.append({"injected": injected})
+        return fake_store
+
+    monkeypatch.setattr(
+        pensieve_module, "make_exports_store", fake_make_exports_store
+    )
+
+    service = PensieveExportService(uow, exports_store=None, models_store=fake_store)
+
+    assert builds == []  # nothing built at construction time
+    assert service._exports_store is fake_store  # noqa: SLF001 - lazy seam
+    assert len(builds) == 1
+    assert service._exports_store is fake_store  # noqa: SLF001 - cached
+    assert len(builds) == 1
+
+
 def test_pensieve_check_tool_imports_nothing_from_app() -> None:
     """The compatibility tool must keep working with a bare Pensieve env."""
 

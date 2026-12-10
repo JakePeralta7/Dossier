@@ -152,19 +152,11 @@ class ResourceGcService(BaseService):
         self,
         uow: UnitOfWork,
         *,
-        resources_dir: Path | None = None,
-        datasets_dir: Path | None = None,
         grace_days: int | None = None,
         resources_store: ObjectStore | None = None,
         datasets_store: ObjectStore | None = None,
     ) -> None:
         super().__init__(uow)
-        self._resources_dir = Path(
-            settings.resources_dir if resources_dir is None else resources_dir
-        )
-        self._datasets_dir = Path(
-            settings.datasets_dir if datasets_dir is None else datasets_dir
-        )
         self._grace_days = (
             settings.resources_gc_grace_days if grace_days is None else grace_days
         )
@@ -363,20 +355,12 @@ class ExportGcService(BaseService):
         self,
         uow: UnitOfWork,
         *,
-        exports_dir: Path | None = None,
-        datasets_dir: Path | None = None,
         retention_days: int | None = None,
         temp_grace_days: int = 1,
         exports_store: ObjectStore | None = None,
         datasets_store: ObjectStore | None = None,
     ) -> None:
         super().__init__(uow)
-        self._exports_dir = Path(
-            settings.exports_dir if exports_dir is None else exports_dir
-        )
-        self._datasets_dir = Path(
-            settings.datasets_dir if datasets_dir is None else datasets_dir
-        )
         self._retention_days = (
             settings.exports_retention_days
             if retention_days is None

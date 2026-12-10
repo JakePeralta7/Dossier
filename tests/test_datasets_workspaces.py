@@ -14,7 +14,7 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO
 from uuid import UUID, uuid4
@@ -65,6 +65,8 @@ from app.services.paths import (
     audio_cache_sidecar_key,
     captions_key,
     episode_toml_key,
+    export_marker_key,
+    export_media_key,
     labels_current_key,
     manifest_key,
     resolve_workspace_prefix,
@@ -79,6 +81,7 @@ from app.services.voiceprints import load_voiceprint_entries_from_store
 from app.storage.base import (
     ObjectEntry,
     ObjectHead,
+    ObjectStore,
     PutResult,
     StorageCapabilities,
     StreamedObject,
@@ -1288,8 +1291,7 @@ async def test_ingest_also_puts_episode_toml_object(
 
 async def test_gc_exports_aborts_all_when_datasets_store_unavailable(
     uow: UnitOfWork,
-    datasets_dir: Path,
-    tmp_path: Path,
+    store: FakeObjectStore,
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1300,35 +1302,60 @@ async def test_gc_exports_aborts_all_when_datasets_store_unavailable(
         EpisodeFactory.build(show_id=show.id, workspace=WORKSPACE)
     )
     await uow.commit()
+    # Pre-existing aged export unit in the bucket (retention 0 + temp
+    # grace 0 in the service below would delete it if the sweep ran).
+    episode_id = uuid4()
+    generation = uuid4().hex
+    marker_key = export_marker_key(episode_id, 1, "old.mp4")
+    media_key = export_media_key(episode_id, 1, "old.mp4", generation)
+    aged = datetime.now(UTC) - timedelta(days=2)
+    store.objects[marker_key] = json.dumps({"generation": generation}).encode()
+    store.objects[media_key] = b"media"
+    store.last_modified[marker_key] = aged
+    store.last_modified[media_key] = aged
 
+    def datasets_unavailable(_config: object) -> ObjectStore:
+        raise StorageError("object store is unavailable")
+
+    monkeypatch.setattr("app.storage.datasets_store", datasets_unavailable)
     service = ExportGcService(
         uow,
-        exports_dir=tmp_path / "exports",
-        datasets_dir=datasets_dir,
         retention_days=0,
         temp_grace_days=0,
+        exports_store=store,
     )
     with caplog.at_level(logging.WARNING, logger="dossier.gc"):
         result = await service.sweep()
 
-    # No resolvable object store: the whole sweep aborts with zero deletes.
+    # Datasets store unavailable: zero deletes, bucket objects survive.
     assert result.deleted == 0
+    assert marker_key in store.objects and media_key in store.objects
     assert any("nothing was deleted" in w for w in result.warnings)
     assert "nothing was deleted" in caplog.text
 
 
 async def test_gc_resources_aborts_all_in_s3_datasets_mode(
-    uow: UnitOfWork, datasets_dir: Path, tmp_path: Path
+    uow: UnitOfWork,
+    store: FakeObjectStore,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    aged_key = f"some-show/font/{'c' * 64}/asset.ttf"
+    store.objects[aged_key] = b"blob"
+    store.last_modified[aged_key] = datetime.now(UTC) - timedelta(days=30)
+
+    def datasets_unavailable(_config: object) -> ObjectStore:
+        raise StorageError("object store is unavailable")
+
+    monkeypatch.setattr("app.storage.datasets_store", datasets_unavailable)
     service = ResourceGcService(
         uow,
-        resources_dir=tmp_path / "resources",
-        datasets_dir=datasets_dir,
         grace_days=0,
+        resources_store=store,
     )
     result = await service.sweep()
 
     assert result.deleted == 0
+    assert aged_key in store.objects
     assert any(
         "object store is unavailable" in w and "nothing was deleted" in w
         for w in result.warnings

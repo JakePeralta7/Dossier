@@ -43,6 +43,7 @@ from app.core.exceptions import (
     InvalidMediaError,
     InvalidOperationError,
     NotFoundError,
+    StorageNotFoundError,
 )
 from app.media.bundle import (
     KIND_ANGLE,
@@ -281,18 +282,27 @@ class IngestService(BaseService):
         sources = await self._uow.repo(SourceRepository).list_for_episode(episode_id)
         prefix = await resolve_workspace_prefix(self._store, episode, sources)
         cache = self._cache
-        async with (
-            pinned_source_paths(self._store, cache, sources),
-            cache.pinned([CacheRequest(self._store, episode_toml_key(prefix))]),
-        ):
-            bundle_root = cache.path_for(prefix)
-            bundle = await self._discover(bundle_root)
-            return await self._reingest_in_place(
-                episode,
-                bundle,
-                bundle_root,
-                base_relative=workspace_relative(prefix),
-            )
+        try:
+            async with (
+                pinned_source_paths(self._store, cache, sources),
+                cache.pinned([CacheRequest(self._store, episode_toml_key(prefix))]),
+            ):
+                bundle_root = cache.path_for(prefix)
+                bundle = await self._discover(bundle_root)
+                return await self._reingest_in_place(
+                    episode,
+                    bundle,
+                    bundle_root,
+                    base_relative=workspace_relative(prefix),
+                )
+        except StorageNotFoundError:
+            # A missing bucket object (source or episode.toml) is a domain
+            # failure at this boundary - the stored bundle cannot be
+            # re-ingested - not a raw storage 500. Fixed message only.
+            raise InvalidOperationError(
+                "episode source is missing from object storage; "
+                "re-ingest it from the original source files"
+            ) from None
 
     # ------------------------------------------------------------------ orchestration
 

@@ -234,6 +234,26 @@ async def test_reingest_in_place_uses_stored_manifest(uow, tmp_path) -> None:  #
     assert len(retried.sources) == 4
 
 
+async def test_reingest_missing_bucket_object_is_invalid_operation(uow, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """Missing-object on the in-place path maps at the ingest boundary."""
+
+    datasets = tmp_path / "datasets"
+    source = make_bundle(datasets / "incoming" / "bundle", spec=True)
+    show = await ShowService(uow).create("Missing Object Show")
+    service = _service(uow, tmp_path)
+
+    episode = await service.create(show.id, "Episode 12", source_path=source)
+    await EpisodeService(uow).update(episode.id, status="failed")
+    fake_store = service.fake_store  # type: ignore[attr-defined]
+    fake_store.objects.clear()  # masters + episode.toml gone from the bucket
+
+    with pytest.raises(InvalidOperationError) as caught:
+        await service.ingest(episode.id)
+
+    assert type(caught.value) is InvalidOperationError
+    assert "missing from object storage" in str(caught.value)
+
+
 def test_safe_relative_path_rejects_windows_unsafe_names() -> None:
     for name in (
         "",

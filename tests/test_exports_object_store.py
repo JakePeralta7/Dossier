@@ -18,7 +18,7 @@ import logging
 import os
 from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO
 from uuid import UUID, uuid4
@@ -77,6 +77,7 @@ from app.services.shows import ShowService
 from app.storage.base import (
     ObjectEntry,
     ObjectHead,
+    ObjectStore,
     PutResult,
     StorageCapabilities,
     StreamedObject,
@@ -916,9 +917,9 @@ async def test_pensieve_generation_invisible_until_marker(
 
 async def test_gc_exports_s3_skips_with_warning(
     uow: UnitOfWork,
-    datasets_dir: Path,
     exports_dir: Path,
-    tmp_path: Path,
+    store: FakeObjectStore,
+    monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     unit = exports_dir / str(uuid4()) / "1"
@@ -932,12 +933,26 @@ async def test_gc_exports_s3_skips_with_warning(
         old = 40 * 24 * 60 * 60
         stamp = os.path.getmtime(path) - old
         os.utime(path, (stamp, stamp))
+    # Pre-existing aged export unit in the bucket an unaborted sweep
+    # (retention 30d, 40d old) would delete marker-first.
+    episode_id = uuid4()
+    generation = uuid4().hex
+    marker_key = export_marker_key(episode_id, 1, "old.mp4")
+    media_key = export_media_key(episode_id, 1, "old.mp4", generation)
+    aged = datetime.now(UTC) - timedelta(days=40)
+    store.objects[marker_key] = json.dumps({"generation": generation}).encode()
+    store.objects[media_key] = b"media"
+    store.last_modified[marker_key] = aged
+    store.last_modified[media_key] = aged
 
+    def datasets_unavailable(_config: object) -> ObjectStore:
+        raise StorageError("object store is unavailable")
+
+    monkeypatch.setattr("app.storage.datasets_store", datasets_unavailable)
     service = ExportGcService(
         uow,
-        exports_dir=exports_dir,
-        datasets_dir=datasets_dir,
         retention_days=30,
+        exports_store=store,
     )
     with _enabled_logger("dossier.gc"), caplog.at_level(
         logging.WARNING, logger="dossier.gc"
@@ -956,6 +971,8 @@ async def test_gc_exports_s3_skips_with_warning(
     )
     assert "object store is unavailable" in caplog.text
     assert media.is_file() and temp.is_file()
+    # Bucket survival: the aged unit the sweep would have deleted is intact.
+    assert marker_key in store.objects and media_key in store.objects
     assert str(exports_dir) not in result.warnings[0]
 
 

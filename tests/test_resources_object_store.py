@@ -13,7 +13,7 @@ import os
 import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -43,6 +43,7 @@ from app.services.resources import ResourceService
 from app.storage.base import (
     ObjectEntry,
     ObjectHead,
+    ObjectStore,
     PutResult,
     StorageCapabilities,
     StreamedObject,
@@ -353,6 +354,7 @@ async def test_gc_resources_s3_mode_fails_closed_with_warning(
     uow: UnitOfWork,
     resources_dir: Path,
     tmp_path: Path,
+    fake_store: FakeObjectStore,
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -363,12 +365,19 @@ async def test_gc_resources_s3_mode_fails_closed_with_warning(
     blob.write_bytes(b"blob")
     old = time.time() - 30 * 24 * 60 * 60
     os.utime(blob, (old, old))
+    # Pre-existing bucket object an (unaborted) grace-0 sweep would delete.
+    aged_key = f"some-show/font/{'a' * 64}/asset.ttf"
+    fake_store.objects[aged_key] = b"blob"
+    fake_store.last_modified[aged_key] = datetime.now(UTC) - timedelta(days=30)
 
+    def datasets_unavailable(_config: object) -> ObjectStore:
+        raise StorageError("object store is unavailable")
+
+    monkeypatch.setattr("app.storage.datasets_store", datasets_unavailable)
     service = ResourceGcService(
         uow,
-        resources_dir=resources_dir,
-        datasets_dir=tmp_path / "datasets",
         grace_days=0,
+        resources_store=fake_store,
     )
     with caplog.at_level(logging.WARNING, logger="dossier.gc"):
         result = await service.sweep()
@@ -376,6 +385,7 @@ async def test_gc_resources_s3_mode_fails_closed_with_warning(
     assert result.deleted == 0
     assert result.seen == 0
     assert blob.is_file()
+    assert aged_key in fake_store.objects  # bucket survival, not just local
     assert any(
         "object store is unavailable" in warning and "nothing was deleted" in warning
         for warning in result.warnings
@@ -386,24 +396,34 @@ async def test_gc_resources_s3_mode_fails_closed_with_warning(
 
 
 async def test_gc_resources_fails_closed_when_store_unavailable(
-    uow: UnitOfWork, resources_dir: Path, tmp_path: Path
+    uow: UnitOfWork,
+    resources_dir: Path,
+    fake_store: FakeObjectStore,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     blob = resources_dir / "some-show/font/abc/asset.ttf"
     blob.parent.mkdir(parents=True)
     blob.write_bytes(b"blob")
     old = time.time() - 30 * 24 * 60 * 60
     os.utime(blob, (old, old))
+    aged_key = f"some-show/font/{'b' * 64}/asset.ttf"
+    fake_store.objects[aged_key] = b"blob"
+    fake_store.last_modified[aged_key] = datetime.now(UTC) - timedelta(days=30)
 
+    def datasets_unavailable(_config: object) -> ObjectStore:
+        raise StorageError("object store is unavailable")
+
+    monkeypatch.setattr("app.storage.datasets_store", datasets_unavailable)
     service = ResourceGcService(
         uow,
-        resources_dir=resources_dir,
-        datasets_dir=tmp_path / "datasets",
         grace_days=0,
+        resources_store=fake_store,
     )
     result = await service.sweep()
 
     assert result.deleted == 0
     assert blob.is_file()
+    assert aged_key in fake_store.objects
     assert result.warnings
 
 
