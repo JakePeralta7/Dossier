@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 import os
 import stat
+import threading
+import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -198,6 +200,46 @@ async def test_status_requires_loopback_host_while_incomplete(
     )
 
     assert response.status_code == 403
+
+
+def test_empty_token_file_is_regenerated_instead_of_bricking(
+    tmp_path: Path,
+) -> None:
+    token_path = tmp_path / "setup.token"
+    token_path.write_text("", encoding="utf-8")
+
+    setup_service.ensure_setup_token(tmp_path)
+    token = setup_service.read_setup_token(tmp_path)
+    assert token
+
+    # A whitespace-only file is equally unusable and also regenerates.
+    token_path.write_text("   \n", encoding="utf-8")
+    setup_service.ensure_setup_token(tmp_path)
+    regenerated = setup_service.read_setup_token(tmp_path)
+    assert regenerated and regenerated != token
+
+    # A healthy token is stable across calls (never regenerated away).
+    setup_service.ensure_setup_token(tmp_path)
+    assert setup_service.read_setup_token(tmp_path) == regenerated
+
+
+async def test_non_ascii_setup_token_header_is_403_not_500(
+    client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_probe(monkeypatch, None)
+    setup_service.ensure_setup_token(config_dir)
+    assert setup_service.setup_token_matches(config_dir, "tökén-€") is False
+
+    # Bytes on the wire: starlette decodes latin-1, so the service sees
+    # the non-ASCII str that used to crash compare_digest.
+    response = await client.post(
+        "/setup/test-s3",
+        json=PAYLOAD,
+        headers={"X-Setup-Token": "tökén".encode("latin-1")},  # type: ignore[dict-item]
+    )
+
+    assert response.status_code == 403, response.text
+    _assert_secret_free(response.text)
 
 
 async def test_token_required_and_wrong_token_forbidden(
@@ -494,6 +536,129 @@ async def test_complete_validation_errors(
         assert response.status_code == 422, response.text
     _assert_secret_free(bad_scheme.text, empty_bucket.text, bad_addressing.text)
     assert not (config_dir / "settings.json").exists()
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://user:urlpass123@s3.example.test:9000",
+        "https://user@s3.example.test:9000",
+        "https://s3.example.test:9000?region=eu",
+        "https://s3.example.test:9000#frag",
+    ],
+)
+async def test_complete_rejects_userinfo_query_fragment_endpoints(
+    client: AsyncClient, config_dir: Path, endpoint: str
+) -> None:
+    response = await client.post(
+        "/setup/complete",
+        json={**PAYLOAD, "s3_endpoint_url": endpoint},
+        headers={"X-Setup-Token": _token(config_dir)},
+    )
+
+    assert response.status_code == 422, response.text
+    assert "urlpass123" not in response.text
+    _assert_secret_free(response.text)
+    assert not (config_dir / "settings.json").exists()
+    assert (config_dir / "setup.token").is_file()
+
+
+async def test_trusted_host_middleware_rejects_missing_host() -> None:
+    from app.api.middleware import TrustedHostMiddleware
+
+    calls: list[Any] = []
+    sent: list[Any] = []
+
+    async def downstream(scope: Any, receive: Any, send: Any) -> None:
+        calls.append(scope)
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request"}
+
+    async def send(message: Any) -> None:
+        sent.append(message)
+
+    middleware = TrustedHostMiddleware(downstream)
+    await middleware(
+        {"type": "http", "path": "/health", "headers": []}, receive, send
+    )
+    assert calls == []
+    assert sent[0]["status"] == 400
+
+    sent.clear()
+    await middleware(
+        {"type": "websocket", "path": "/ws/jobs", "headers": []}, receive, send
+    )
+    assert calls == []
+    assert sent == [{"type": "websocket.close", "code": 1008}]
+
+
+def test_concurrent_completes_serialize_the_write_section(
+    config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original_write = setup_service.write_secret_file
+    active = {"count": 0, "max": 0}
+    counter_lock = threading.Lock()
+
+    def slow_write(path: Any, value: str) -> None:
+        with counter_lock:
+            active["count"] += 1
+            active["max"] = max(active["max"], active["count"])
+        try:
+            time.sleep(0.05)
+            return original_write(path, value)
+        finally:
+            with counter_lock:
+                active["count"] -= 1
+
+    monkeypatch.setattr(setup_service, "write_secret_file", slow_write)
+    setup_service.ensure_setup_token(config_dir)
+    barrier = threading.Barrier(3)
+    errors: list[BaseException] = []
+
+    def complete(bucket: str, secret: str) -> None:
+        try:
+            barrier.wait(timeout=10)
+            setup_service.complete_setup(
+                Settings(config_dir=config_dir),
+                endpoint_url="https://s3.example.test:9000",
+                bucket=bucket,
+                region="us-east-1",
+                addressing_style="path",
+                access_key=f"access-for-{bucket}",
+                secret_key=secret,
+                force=True,
+            )
+        except BaseException as exc:  # noqa: BLE001 - asserted in main thread
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=complete, args=("bucket-a", "secret-a-value")),
+        threading.Thread(target=complete, args=("bucket-b", "secret-b-value")),
+    ]
+    for thread in threads:
+        thread.start()
+    barrier.wait(timeout=10)
+    for thread in threads:
+        thread.join(timeout=30)
+
+    assert errors == [], errors
+    assert active["max"] == 1  # write sections never overlapped
+    document = json.loads((config_dir / "settings.json").read_text(encoding="utf-8"))
+    written_secret = (
+        (config_dir / "secrets" / "s3_secret_key").read_text(encoding="utf-8").strip()
+    )
+    written_access = (
+        (config_dir / "secrets" / "s3_access_key").read_text(encoding="utf-8").strip()
+    )
+    pairs = {
+        "bucket-a": ("access-for-bucket-a", "secret-a-value"),
+        "bucket-b": ("access-for-bucket-b", "secret-b-value"),
+    }
+    # The persisted endpoint/bucket and the secret files are one
+    # completer's pair, never an interleaved mismatch.
+    assert pairs[document["s3_bucket"]] == (written_access, written_secret)
+    assert not (config_dir / "setup.token").exists()
 
 
 async def test_post_complete_setup_routes_return_404(

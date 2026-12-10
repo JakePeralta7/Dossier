@@ -81,9 +81,10 @@ class TrustedHostMiddleware:
     ) -> None:
         if scope.get("type") in {"http", "websocket"}:
             host = parse_host_header(_host_from_scope(scope))
-            # A missing Host (some in-process transports) cannot be a
-            # rebinding vector; real HTTP/1.1 requests always carry one.
-            if host and host not in settings.trusted_host_set:
+            # A missing Host is rejected fail-closed like any untrusted
+            # one: real HTTP/1.1 (and the in-process test transports)
+            # always carry a trusted Host, so nothing legitimate changes.
+            if not host or host not in settings.trusted_host_set:
                 if scope["type"] == "websocket":
                     await send({"type": "websocket.close", "code": 1008})
                 else:

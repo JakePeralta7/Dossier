@@ -90,6 +90,15 @@ class S3ConnectionRequest(APIModel):
             raise ValueError("endpoint must be an http(s) URL")
         if any(char.isspace() for char in text):
             raise ValueError("endpoint must be an http(s) URL")
+        # Credentials-in-URL must never be accepted (and then echoed by
+        # status): the wizard takes keys in their own fields. Query and
+        # fragment have no meaning for an S3 endpoint either. (The spike
+        # tool's env loader is a separate, operator-side surface and
+        # keeps accepting userinfo endpoints; only this input is refused.)
+        if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+            raise ValueError("endpoint URL must not contain credentials")
+        if parsed.query or parsed.fragment:
+            raise ValueError("endpoint URL must not contain a query or fragment")
         return text
 
     @field_validator("s3_bucket", mode="after")

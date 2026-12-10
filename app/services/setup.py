@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import threading
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,6 +39,11 @@ ACCESS_KEY_FILENAME = "s3_access_key"
 SECRET_KEY_FILENAME = "s3_secret_key"
 
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+# Serializes the completion write section within this (single) API
+# process: concurrent completes must never interleave secret/settings
+# writes into a mismatched endpoint+credentials pair.
+_COMPLETE_WRITE_LOCK = threading.Lock()
 
 S3_ERROR_CODES = frozenset(
     {
@@ -132,6 +138,18 @@ def ensure_setup_token(config_dir: Path | str) -> Path:
     try:
         handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
+        # A crashed first boot can leave an empty file behind (created,
+        # never written): that token can never match, so regenerate it
+        # instead of bricking setup. A non-empty token is left untouched.
+        try:
+            existing = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            existing = ""
+        if existing:
+            with suppress(OSError):
+                os.chmod(path, 0o600)
+            return path
+        write_secret_file(path, secrets.token_urlsafe(32))
         return path
     try:
         _restrict_permissions(handle)
@@ -159,7 +177,11 @@ def setup_token_matches(config_dir: Path | str, provided: str | None) -> bool:
     stored = read_setup_token(config_dir)
     if not stored:
         return False
-    return secrets.compare_digest(provided.strip(), stored)
+    # Compare on encoded bytes: compare_digest rejects non-ASCII str,
+    # so a non-ASCII header must be a plain mismatch (403), never a 500.
+    return secrets.compare_digest(
+        provided.strip().encode("utf-8"), stored.encode("utf-8")
+    )
 
 
 def delete_setup_token(config_dir: Path | str) -> None:
@@ -491,46 +513,51 @@ def complete_setup(
                 fields={"s3_endpoint_url": f"S3 connection test failed ({error_code})"},
             )
 
-    config_dir = Path(config.config_dir)
-    volume_access, volume_secret = volume_secret_paths(config_dir)
+    # Serialize the whole write section in-process: two concurrent
+    # completes (the API is a single process) must not interleave into a
+    # mismatched endpoint/credentials pair. The probe above is read-only
+    # and stays outside the lock.
+    with _COMPLETE_WRITE_LOCK:
+        config_dir = Path(config.config_dir)
+        volume_access, volume_secret = volume_secret_paths(config_dir)
 
-    # Secrets first. A blank submission whose stored value already lives in
-    # the volume file leaves that file untouched ("blank = unchanged").
-    if access_key:
-        write_secret_file(volume_access, access_key)
-    elif _read_secret_value(volume_access) is None:
-        write_secret_file(volume_access, effective_access)
-    if secret_key:
-        write_secret_file(volume_secret, secret_key)
-    elif _read_secret_value(volume_secret) is None:
-        write_secret_file(volume_secret, effective_secret)
-    del access_source, secret_source  # provenance consumed above
+        # Secrets first. A blank submission whose stored value already
+        # lives in the volume file leaves it untouched ("blank = unchanged").
+        if access_key:
+            write_secret_file(volume_access, access_key)
+        elif _read_secret_value(volume_access) is None:
+            write_secret_file(volume_access, effective_access)
+        if secret_key:
+            write_secret_file(volume_secret, secret_key)
+        elif _read_secret_value(volume_secret) is None:
+            write_secret_file(volume_secret, effective_secret)
+        del access_source, secret_source  # provenance consumed above
 
-    try:
-        parsed = read_persisted_settings_file(config_dir)
-    except ValueError:
-        raise SetupProblem(503, "setup configuration is unavailable") from None
-    values: dict[str, Any] = dict(parsed.values) if parsed is not None else {}
-    values.update(
-        {
-            "s3_endpoint_url": endpoint_url.strip(),
-            "s3_bucket": bucket.strip(),
-            "s3_region": region.strip() or "us-east-1",
-            "s3_addressing_style": addressing_style,
-            "s3_access_key_file": str(volume_access),
-            "s3_secret_key_file": str(volume_secret),
-        }
-    )
+        try:
+            parsed = read_persisted_settings_file(config_dir)
+        except ValueError:
+            raise SetupProblem(503, "setup configuration is unavailable") from None
+        values: dict[str, Any] = dict(parsed.values) if parsed is not None else {}
+        values.update(
+            {
+                "s3_endpoint_url": endpoint_url.strip(),
+                "s3_bucket": bucket.strip(),
+                "s3_region": region.strip() or "us-east-1",
+                "s3_addressing_style": addressing_style,
+                "s3_access_key_file": str(volume_access),
+                "s3_secret_key_file": str(volume_secret),
+            }
+        )
 
-    # Settings without the marker first: not setup_complete by itself.
-    write_persisted_settings(config_dir, values, setup_completed_at=None)
-    # Marker last (the ``setup_completed_at`` field Task 4 defined), then
-    # the one-time token is deleted.
-    marker = datetime.now(UTC).isoformat().replace("+00:00", "Z")
-    write_persisted_settings(config_dir, values, setup_completed_at=marker)
-    delete_setup_token(config_dir)
+        # Settings without the marker first: not setup_complete by itself.
+        write_persisted_settings(config_dir, values, setup_completed_at=None)
+        # Marker last (the ``setup_completed_at`` field Task 4 defined),
+        # then the one-time token is deleted.
+        marker = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        write_persisted_settings(config_dir, values, setup_completed_at=marker)
+        delete_setup_token(config_dir)
 
-    return build_status(config)
+        return build_status(config)
 
 
 def ensure_token_when_incomplete(config: Settings) -> None:
