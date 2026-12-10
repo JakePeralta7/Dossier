@@ -47,6 +47,9 @@ class EpisodeFactory(SQLAlchemyFactory[Episode]):
     workspace = ""
     media_root = ""
     media_path = ""
+    transcript_generation = 0
+    transcript_sha256 = ""
+    captions_sha256 = ""
     created_at = Use(_now)
     updated_at = Use(_now)
 

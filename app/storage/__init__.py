@@ -83,6 +83,34 @@ def object_store_for_resources(config: Settings) -> ObjectStore:
     )
 
 
+def object_store_for_datasets(config: Settings) -> ObjectStore:
+    """The datasets root's adapter under ``storage_backend_datasets``."""
+
+    return create_object_store(
+        config.storage_backend_datasets,
+        local_root=config.datasets_dir,
+        config=config,
+    )
+
+
+def datasets_store_or_none(
+    config: Settings, *, injected: ObjectStore | None = None
+) -> ObjectStore | None:
+    """The object store a datasets service writes through, or None for local.
+
+    An injected store (tests, and callers that already built one) wins;
+    otherwise ``storage_backend_datasets=s3`` builds the real adapter. ``None``
+    is the local-filesystem mode: callers keep their established path-based
+    publish semantics byte-identical.
+    """
+
+    if injected is not None:
+        return injected
+    if config.storage_backend_datasets == "s3":
+        return object_store_for_datasets(config)
+    return None
+
+
 __all__ = [
     "LocalObjectStore",
     "ObjectEntry",
@@ -94,6 +122,8 @@ __all__ = [
     "StreamedObject",
     "create_object_store",
     "create_s3_object_store",
+    "datasets_store_or_none",
+    "object_store_for_datasets",
     "object_store_for_resources",
     "read_credential_file",
     "validate_object_key",

@@ -7,20 +7,38 @@ fall back to the nearest ancestor that contains an ``episode.toml``. Every
 analysis artifact (``analysis/``, thumbnails) lives in the workspace. Nothing
 here touches the database or the API, so both a service and a router helper can
 use it without breaking the layer contract.
+
+Phase 2 adds the object-store twin of this vocabulary: episode workspaces live
+under the ``datasets/<episode.workspace>/`` key prefix, and the suffixes mirror
+the local layout verbatim (``analysis/edit/revisions/000001.fcproj`` and so on),
+so a stored relative path means the same thing in both modes. The legacy
+ancestor fallback becomes a HEAD on ``episode.toml`` at each ancestor prefix
+(see :func:`resolve_workspace_prefix`); ``episode.toml`` itself stays a written
+object in s3 mode (ingest PUTs it beside the local file it writes today) so
+training discovery keeps working unchanged. The Path helpers below remain the
+local mode and the Tier 2 working-set cache vocabulary.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
-from app.core.exceptions import InvalidMediaError, InvalidOperationError
+from app.core.exceptions import (
+    InvalidMediaError,
+    InvalidOperationError,
+    StorageError,
+)
 from app.media.bundle import SPEC_NAME
 from app.media.roots import resolve_source_path
 from app.media.storage import resolve_under
 from app.models.episode import Episode
 from app.models.source import Source
+from app.storage.base import validate_object_key
+
+if TYPE_CHECKING:
+    from app.storage.base import ObjectStore
 
 
 class SourcePathLike(Protocol):
@@ -183,21 +201,208 @@ def thumbnail_file(root: Path, track_id: object) -> Path:
     return analysis_file(root, "thumbs", f"{track_id}.jpg")
 
 
+# ----------------------------------------------------------- object-store keys
+#
+# The s3 twin of the layout above: every workspace suffix mirrors its local
+# relative path under the ``datasets/<workspace>`` prefix, so DB rows storing
+# workspace-relative paths (edit revisions) resolve identically in both modes.
+
+DATASETS_KEY_PREFIX = "datasets"
+"""Every datasets-root object key starts here (the bucket is shared)."""
+
+
+def workspace_prefix_for(workspace: str) -> str:
+    """The key prefix for a stored ``episode.workspace`` value.
+
+    Raises the same domain error as :func:`require_workspace` when the row has
+    no workspace (legacy rows resolve through
+    :func:`resolve_workspace_prefix` instead) or when the stored value is not a
+    clean relative key.
+    """
+
+    normalized = workspace.strip().strip("/")
+    if not normalized:
+        raise InvalidOperationError(
+            "the episode has no workspace; re-ingest it to create one"
+        )
+    try:
+        validate_object_key(normalized)
+    except StorageError as exc:
+        raise InvalidOperationError(
+            f"episode workspace is outside the dataset: {workspace}"
+        ) from exc
+    return f"{DATASETS_KEY_PREFIX}/{normalized}"
+
+
+def workspace_relative(prefix: str) -> str:
+    """The stored workspace value a prefix was built from (``""`` at the root)."""
+
+    if prefix == DATASETS_KEY_PREFIX:
+        return ""
+    if not prefix.startswith(f"{DATASETS_KEY_PREFIX}/"):
+        raise InvalidOperationError("the object key is outside the datasets prefix")
+    return prefix.removeprefix(f"{DATASETS_KEY_PREFIX}/")
+
+
+async def resolve_workspace_prefix(
+    store: ObjectStore, episode: Episode, sources: Sequence[Source]
+) -> str:
+    """The episode's workspace key prefix, with the legacy fallback as HEADs.
+
+    A recorded workspace resolves directly. A legacy row walks each source's
+    ancestor prefixes nearest-first - including the datasets root itself,
+    exactly like :func:`find_episode_root` includes the base - and takes the
+    first whose ``episode.toml`` object exists. Sources whose stored path is
+    not a clean relative key are skipped, mirroring the local walk. Absent
+    everywhere raises the same error as :func:`require_workspace`.
+    """
+
+    if episode.workspace:
+        return workspace_prefix_for(episode.workspace)
+    for source in sources:
+        raw = source.path.replace("\\", "/")
+        parts = raw.split("/")
+        if (
+            not parts
+            or raw.startswith("/")
+            or any(part in {"", ".", ".."} for part in parts)
+        ):
+            continue
+        dir_parts = parts[:-1]
+        for depth in range(len(dir_parts), -1, -1):
+            ancestor = "/".join(dir_parts[:depth])
+            candidate = (
+                f"{DATASETS_KEY_PREFIX}/{ancestor}"
+                if ancestor
+                else DATASETS_KEY_PREFIX
+            )
+            if await store.head(f"{candidate}/{SPEC_NAME}") is not None:
+                return candidate
+    raise InvalidOperationError(
+        "the episode has no workspace; re-ingest it to create one"
+    )
+
+
+def object_key(prefix: str, *parts: str) -> str:
+    """Join a workspace prefix and suffix parts into one validated key."""
+
+    segments = [prefix, *[part.strip("/") for part in parts if part.strip("/")]]
+    return validate_object_key("/".join(segments))
+
+
+def revision_key(prefix: str, revision: int) -> str:
+    """``analysis/edit/revisions/000007.fcproj`` below a workspace prefix."""
+
+    return object_key(prefix, "analysis", "edit", "revisions", f"{revision:06d}.fcproj")
+
+
+def manifest_key(prefix: str, revision: int) -> str:
+    """``analysis/edit/manifests/000007.json`` below a workspace prefix."""
+
+    return object_key(prefix, "analysis", "edit", "manifests", f"{revision:06d}.json")
+
+
+def analysis_key(prefix: str, name: str) -> str:
+    """One ``analysis/`` artifact (``name`` may itself contain slashes)."""
+
+    return object_key(prefix, "analysis", name)
+
+
+def labels_file_key(prefix: str, generation: str, name: str) -> str:
+    """One data file of a labels generation: ``labels/<generation>/<name>``."""
+
+    return object_key(prefix, "labels", generation, name)
+
+
+def labels_manifest_key(prefix: str, generation: str) -> str:
+    """The generation-numbered labels manifest: ``labels/manifest-<gen>.json``."""
+
+    return object_key(prefix, "labels", f"manifest-{generation}.json")
+
+
+def labels_current_key(prefix: str) -> str:
+    """The labels pointer object: ``labels/current`` holds the generation."""
+
+    return object_key(prefix, "labels", "current")
+
+
+def audio_cache_key(prefix: str, source_id: object) -> str:
+    """The extracted speaker FLAC: ``analysis/audio/<source_id>.flac``."""
+
+    return object_key(prefix, "analysis", "audio", f"{source_id}.flac")
+
+
+def audio_cache_sidecar_key(prefix: str, source_id: object) -> str:
+    """The FLAC validity sidecar: the cache key plus ``.json``."""
+
+    return object_key(prefix, "analysis", "audio", f"{source_id}.flac.json")
+
+
+def transcript_key(prefix: str, generation: int) -> str:
+    """One transcript generation: ``analysis/transcript/gen-<n>.json``."""
+
+    return object_key(prefix, "analysis", "transcript", f"gen-{generation}.json")
+
+
+def captions_key(prefix: str, generation: int) -> str:
+    """One captions generation: ``analysis/captions/gen-<n>.srt``."""
+
+    return object_key(prefix, "analysis", "captions", f"gen-{generation}.srt")
+
+
+def episode_toml_key(prefix: str) -> str:
+    """The ``episode.toml`` object at a workspace prefix (training parity)."""
+
+    return object_key(prefix, SPEC_NAME)
+
+
+def scratch_workspace_path(datasets_dir: Path, prefix: str) -> Path:
+    """The local scratch path mirroring a workspace prefix.
+
+    Scratch only - ffmpeg temporaries, materialized FLAC working copies and
+    build staging - never an authoritative workspace location in s3 mode. The
+    datasets volume still exists in Phase 2 (masters stay local until Tier 2),
+    so scratch paths keep working there.
+    """
+
+    relative = workspace_relative(prefix)
+    if not relative:
+        return Path(datasets_dir)
+    return Path(datasets_dir).joinpath(*relative.split("/"))
+
+
 __all__ = [
+    "DATASETS_KEY_PREFIX",
     "analysis_dir",
     "analysis_file",
+    "analysis_key",
     "audio_cache_file",
+    "audio_cache_key",
+    "audio_cache_sidecar_key",
+    "captions_key",
     "edit_dir",
+    "episode_toml_key",
     "find_episode_root",
     "job_dir",
+    "labels_current_key",
     "labels_dir",
+    "labels_file_key",
+    "labels_manifest_key",
     "manifest_file",
+    "manifest_key",
+    "object_key",
     "proxy_file",
     "qc_dir",
     "require_episode_root",
     "require_workspace",
+    "resolve_workspace_prefix",
     "revision_file",
+    "revision_key",
+    "scratch_workspace_path",
     "source_file",
     "thumbnail_file",
+    "transcript_key",
+    "workspace_prefix_for",
+    "workspace_relative",
     "workspace_root",
 ]

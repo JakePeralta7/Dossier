@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, Double, ForeignKey, Index, Text, text
+from sqlalchemy import CheckConstraint, Double, ForeignKey, Index, Integer, Text, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, CreatedAtMixin, UpdatedAtMixin, UUIDPrimaryKeyMixin
@@ -68,6 +68,19 @@ class Episode(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
         Text, nullable=False, server_default=text("''")
     )
     media_path: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("''")
+    )
+    # Transcript/SRT generation pointer for the object-store backend (Phase 2):
+    # generation 0 with empty digests means "nothing published yet". Local mode
+    # keeps the fixed analysis/transcript.json + analysis/captions.srt files and
+    # never writes these columns.
+    transcript_generation: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    transcript_sha256: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("''")
+    )
+    captions_sha256: Mapped[str] = mapped_column(
         Text, nullable=False, server_default=text("''")
     )
 

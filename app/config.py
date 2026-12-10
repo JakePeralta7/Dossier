@@ -305,30 +305,30 @@ class Settings(BaseSettings):
         setting only - never a file's contents.
         """
 
-        if self.storage_backend_resources != "s3":
+        backend_variables = [
+            variable
+            for variable, backend in (
+                ("DOSSIER_STORAGE_BACKEND_RESOURCES", self.storage_backend_resources),
+                ("DOSSIER_STORAGE_BACKEND_DATASETS", self.storage_backend_datasets),
+            )
+            if backend == "s3"
+        ]
+        if not backend_variables:
             return self
+        when = " or ".join(f"{variable}=s3" for variable in backend_variables)
         self.s3_endpoint_url = self.s3_endpoint_url.strip()
         self.s3_bucket = self.s3_bucket.strip()
         problems: list[str] = []
         if not self.s3_endpoint_url:
-            problems.append(
-                "DOSSIER_S3_ENDPOINT_URL is required when "
-                "DOSSIER_STORAGE_BACKEND_RESOURCES=s3"
-            )
+            problems.append(f"DOSSIER_S3_ENDPOINT_URL is required when {when}")
         if not self.s3_bucket:
-            problems.append(
-                "DOSSIER_S3_BUCKET is required when "
-                "DOSSIER_STORAGE_BACKEND_RESOURCES=s3"
-            )
+            problems.append(f"DOSSIER_S3_BUCKET is required when {when}")
         for variable, path in (
             ("DOSSIER_S3_ACCESS_KEY_FILE", self.s3_access_key_file),
             ("DOSSIER_S3_SECRET_KEY_FILE", self.s3_secret_key_file),
         ):
             if path is None:
-                problems.append(
-                    f"{variable} is required when "
-                    "DOSSIER_STORAGE_BACKEND_RESOURCES=s3"
-                )
+                problems.append(f"{variable} is required when {when}")
                 continue
             try:
                 value = path.read_text(encoding="utf-8").strip()
@@ -378,9 +378,11 @@ class Settings(BaseSettings):
     # its own data root, not a subdirectory of models_dir, so it is not part of
     # the model-path rebase.
     resources_dir: Path = Path("/data/resources")
-    # Per-root object-store backend switch (Phase 1: resources only). Other
-    # roots get their own switch in their phase; do not add unused ones.
+    # Per-root object-store backend switches. Phase 1 added resources; Phase 2
+    # adds datasets (episode workspaces). Other roots get their own switch in
+    # their phase; do not add unused ones.
     storage_backend_resources: Literal["local", "s3"] = "local"
+    storage_backend_datasets: Literal["local", "s3"] = "local"
     # External provider-agnostic S3 endpoint for an ``s3`` backend. The key
     # pair arrives as file secrets (the postgres-password precedent): values
     # are read from the files, never from environment values, never logged.

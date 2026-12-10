@@ -119,11 +119,13 @@ x-app-env: &app-env
   DOSSIER_EDITOR_TOKEN_SECRET: "${DOSSIER_EDITOR_TOKEN_SECRET:-}"
   DOSSIER_EDITOR_TOKEN_TTL_S: "${DOSSIER_EDITOR_TOKEN_TTL_S:-43200}"
 
-  # Object storage (Phase 1: the resources root). The backend switch defaults
-  # to local; endpoint/bucket/region carry no credential material. The single
+  # Object storage (Phase 1: the resources root; Phase 2: episode workspaces
+  # under the datasets root). The backend switches default to local;
+  # endpoint/bucket/region carry no credential material. The single
   # shared key arrives only as the s3_* file secrets mounted below, never as
   # an environment value.
   DOSSIER_STORAGE_BACKEND_RESOURCES: "${DOSSIER_STORAGE_BACKEND_RESOURCES:-local}"
+  DOSSIER_STORAGE_BACKEND_DATASETS: "${DOSSIER_STORAGE_BACKEND_DATASETS:-local}"
   DOSSIER_S3_ENDPOINT_URL: "${DOSSIER_S3_ENDPOINT_URL:-}"
   DOSSIER_S3_BUCKET: "${DOSSIER_S3_BUCKET:-}"
   DOSSIER_S3_REGION: "${DOSSIER_S3_REGION:-us-east-1}"
