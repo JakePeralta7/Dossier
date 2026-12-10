@@ -52,6 +52,8 @@ class FakeRunner:
         version: str = "0.21.1",
         render_exit_code: int = 0,
         render_empty_at: float | None = None,
+        export_bytes: bytes = b"fake-export",
+        export_offline: bool = False,
     ) -> None:
         self.project: dict[str, Any] = dict(
             project
@@ -67,6 +69,9 @@ class FakeRunner:
         self.render_exit_code = render_exit_code
         # The render at this second writes an empty file (a failed still).
         self.render_empty_at = render_empty_at
+        # What a file.exportMedia writes (or that its media went offline).
+        self.export_bytes = export_bytes
+        self.export_offline = export_offline
         self.scripts: list[list[dict[str, Any]]] = []
         self.saved: list[Path] = []
         self.renders: list[list[str]] = []
@@ -106,6 +111,30 @@ class FakeRunner:
                 result = {"clips": [self._clip]}
             elif command["id"] == "captions.import":
                 result = {"track": 91, "captions": 1, "format": "SubRip (SRT)"}
+            elif command["id"] == "file.exportMedia":
+                if self.export_offline:
+                    result = {
+                        "job": 1,
+                        "path": command["params"]["path"],
+                        "offlineMedia": ["missing.mp4"],
+                        "result": {},
+                        "warnings": [],
+                    }
+                else:
+                    path = Path(command["params"]["path"])
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(self.export_bytes)
+                    result = {
+                        "job": 1,
+                        "path": str(path),
+                        "offlineMedia": [],
+                        "result": {
+                            "bytes": len(self.export_bytes),
+                            "frames": 0,
+                            "path": str(path),
+                        },
+                        "warnings": [],
+                    }
             elif (
                 command["id"] == "file.saveAs"
                 and self.save

@@ -18,7 +18,9 @@ from app.checks import validate_tasks
 from app.config import Settings, settings
 from app.core.exceptions import ConflictError, InvalidOperationError
 from app.core.registry import UnknownRegistration
+from app.models.episode import Episode
 from app.models.job import Job
+from app.models.show import Show
 from app.queue.locks import (
     GpuBusyError,
     GpuLock,
@@ -30,6 +32,7 @@ from app.queue.registry import TASK_REGISTRY, TaskSpec
 from app.queue.settings import WorkerSettings, worker_functions, wrap_task
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.jobs import JobService, _validate_task_params, input_hash
+from tests.factories import EpisodeFactory, ShowFactory
 
 
 def test_job_params_column_matches_the_migration() -> None:
@@ -75,6 +78,152 @@ def test_filmcraft_build_uses_the_edit_queue() -> None:
     assert spec.queue == "edit"
     assert spec.timeout_s == 15 * 60
     assert spec.max_tries == 1
+
+
+@pytest.mark.parametrize(
+    ("kind", "timeout_s"),
+    [
+        ("filmcraft_render", 10 * 60),
+        ("filmcraft_export", 4 * 3600),
+        ("filmcraft_proxy", 60 * 60),
+    ],
+)
+def test_filmcraft_media_tasks_use_the_edit_queue(
+    kind: str, timeout_s: int
+) -> None:
+    spec = TASK_REGISTRY.get(kind)
+
+    assert spec.queue == "edit"
+    assert spec.timeout_s == timeout_s
+    assert spec.max_tries == 1
+
+
+async def test_filmcraft_media_task_params_are_persisted(
+    patched_uow: UnitOfWork,
+) -> None:
+    """revision/name/source_ids survive on the row for a retry or re-enqueue."""
+
+    service = JobService(patched_uow)
+    show = await patched_uow.repository(Show).add(ShowFactory.build())
+    episode = await patched_uow.repository(Episode).add(
+        EpisodeFactory.build(show_id=show.id)
+    )
+    await patched_uow.commit()
+    episode_id = episode.id
+    source_id = UUID("01a251e0-0000-7000-8000-000000000021")
+
+    render = await service.create(
+        "filmcraft_render",
+        episode_id=episode_id,
+        params={"revision": 3, "seconds": [0.5, 1.5], "name": "check"},
+    )
+    export = await service.create(
+        "filmcraft_export",
+        episode_id=episode_id,
+        params={"revision": 3, "name": "deliverable.mp4"},
+    )
+    proxy = await service.create(
+        "filmcraft_proxy",
+        episode_id=episode_id,
+        params={"source_ids": [str(source_id)]},
+    )
+
+    assert render.params == {"revision": 3, "seconds": [0.5, 1.5], "name": "check"}
+    assert export.params == {"revision": 3, "name": "deliverable.mp4"}
+    assert proxy.params == {"source_ids": [str(source_id)]}
+    assert service.enqueue_kwargs(export) == {
+        "revision": 3,
+        "name": "deliverable.mp4",
+        "episode_id": str(episode_id),
+    }
+
+
+async def test_filmcraft_export_task_forwards_params_and_reports_result(
+    monkeypatch: pytest.MonkeyPatch, patched_uow: UnitOfWork
+) -> None:
+    from app.queue import tasks as task_module
+    from app.services.edit_exports import ExportOutcome
+
+    episode_id = UUID("01a251e0-0000-7000-8000-000000000022")
+    job_id = UUID("01a251e0-0000-7000-8000-000000000023")
+    seen: dict[str, object] = {}
+
+    class FakeService:
+        def __init__(self, uow: UnitOfWork) -> None:
+            seen["uow"] = uow
+
+        async def export(self, episode, revision, *, name=None, job_id=None, progress=None):  # noqa: ANN001, ANN201
+            seen["episode"] = episode
+            seen["revision"] = revision
+            seen["name"] = name
+            seen["job_id"] = job_id
+            if progress is not None:
+                await progress(1.0, "done")
+            return ExportOutcome(
+                revision=revision,
+                name=name or "episode-one-4.mp4",
+                sha256="ab" * 32,
+                size_bytes=10,
+                duration_s=3.0,
+                width=640,
+                height=360,
+                fps=30.0,
+                video_codec="h264",
+                audio_codec="aac",
+            )
+
+    monkeypatch.setattr(task_module, "EditExportService", FakeService)
+
+    result = await task_module.filmcraft_export(
+        {"job_id": str(job_id)},
+        episode_id=str(episode_id),
+        revision=4,
+        name="deliverable.mp4",
+    )
+
+    assert seen["uow"] is patched_uow
+    assert seen["episode"] == episode_id
+    assert seen["revision"] == 4
+    assert seen["name"] == "deliverable.mp4"
+    assert seen["job_id"] == job_id
+    assert result["name"] == "deliverable.mp4"
+    assert result["video_codec"] == "h264"
+
+
+async def test_filmcraft_proxy_task_forwards_source_ids(
+    monkeypatch: pytest.MonkeyPatch, patched_uow: UnitOfWork
+) -> None:
+    from app.queue import tasks as task_module
+    from app.services.edit_exports import ProxyItem, ProxyOutcome
+
+    episode_id = UUID("01a251e0-0000-7000-8000-000000000024")
+    source_id = UUID("01a251e0-0000-7000-8000-000000000025")
+    seen: dict[str, object] = {}
+
+    class FakeService:
+        def __init__(self, uow: UnitOfWork) -> None:
+            seen["uow"] = uow
+
+        async def proxy(self, episode, *, source_ids=None, job_id=None, progress=None):  # noqa: ANN001, ANN201
+            seen["episode"] = episode
+            seen["source_ids"] = source_ids
+            return ProxyOutcome(items=(ProxyItem(source_id=source_id, reused=False),))
+
+    monkeypatch.setattr(task_module, "EditExportService", FakeService)
+
+    result = await task_module.filmcraft_proxy(
+        {}, episode_id=str(episode_id), source_ids=[str(source_id)]
+    )
+
+    assert seen["uow"] is patched_uow
+    assert seen["episode"] == episode_id
+    assert seen["source_ids"] == [source_id]
+    assert result == {
+        "episode_id": str(episode_id),
+        "source_ids": [str(source_id)],
+        "generated": 1,
+        "reused": 0,
+    }
 
 
 async def test_filmcraft_build_forwards_the_episode_and_reports_counts(
@@ -333,6 +482,8 @@ async def test_cancelled_and_succeeded_reruns_rewrite_params(
         ("probe_source", {"path": "a.mp4", "_job_id": "x"}, "reserved"),
         ("probe_source", {"path": object()}, "JSON values"),
         ("analyze_episode", {"include_asd": 1}, "include_asd must be bool"),
+        ("filmcraft_export", {"revision": "three"}, "revision must be int"),
+        ("filmcraft_proxy", {"source_ids": "x"}, "source_ids must be"),
     ],
 )
 async def test_invalid_params_are_rejected_before_a_row(

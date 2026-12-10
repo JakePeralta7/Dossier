@@ -127,6 +127,14 @@ Key runtime settings:
 - `DOSSIER_CAPTIONS_FONT_SIZE`, `DOSSIER_CAPTIONS_MARGIN`, `DOSSIER_CAPTIONS_COLOR` — the caption
   track style the build applies (defaults `42`, `0.06` of the frame height, `#ffffff`); the font
   family comes from the show's font resource or FilmCraft's bundled fallback
+- `DOSSIER_RENDER_STILL_TIMEOUT_S`, `DOSSIER_RENDER_MAX_STILLS` — one on-demand QC still's
+  per-call time budget (default 60 s) and the most stills one render set may contain (default 8)
+- `DOSSIER_EXPORT_TIMEOUT_S`, `DOSSIER_EXPORT_MAX_BYTES` — the export's inner deadline
+  (default 3 h, inside the 4 h task timeout) and the size cap of a published deliverable
+  (default 32 GiB)
+- `DOSSIER_PROXY_MAX_WIDTH`, `DOSSIER_PROXY_CRF`, `DOSSIER_PROXY_AUDIO_BITRATE_K`,
+  `DOSSIER_PROXY_TIMEOUT_S` — browser proxy bounds: at most 1280 px wide, x264 CRF 23,
+  128 kbit/s AAC and 30 min per ffmpeg pass
 
 Model paths default under `DOSSIER_MODELS_DIR`, but `x-app-env` passes them
 explicitly. An explicit path wins over `app/config.py`'s `models_dir` rebase, so
@@ -311,6 +319,24 @@ spawns the CLI. `app/edit/runner.py` invokes the CLI as an argv list (never a sh
 stdout/stderr in reader threads, and on timeout or cancellation terminates the whole process
 group (`SIGTERM` then `SIGKILL`; `terminate` then `taskkill /T /F` on Windows) before surfacing
 `FilmCraftTimeout` or re-raising the cancellation.
+
+Media tasks on the `edit` queue all run against one immutable stored revision and publish
+atomically:
+
+- `filmcraft_render` renders validated PNG stills under
+  `analysis/edit/qc/<revision>/<name>/` (cut boundaries plus evenly spaced frames by default).
+- `filmcraft_export` writes `/data/exports/<episode>/<revision>/<name>` plus a `<name>.json`
+  sidecar manifest, after probing the file (one H.264 video stream, AAC when the sequence has
+  audio, duration within one frame). An existing name is never overwritten (409); the Task 12
+  ranged download endpoint serves it.
+- `filmcraft_proxy` writes `analysis/edit/proxies/<source_id>.mp4` (H.264 8-bit 4:2:0 + AAC,
+  at most 1280 px wide, passthrough frame rate, faststart) with a `.json` sidecar of both
+  probes. A proxy only publishes when its streams, rate, duration (one frame) and start time
+  (half a frame) match the source; a valid pair is reused, a stale one replaced atomically.
+
+All three are `max_tries=1` with timeouts of 10 min (render), 4 h (export) and 60 min (proxy);
+`job.params` keeps `revision`/`name`/`source_ids` so a retry re-runs the exact revision. A
+failure or cancellation kills the CLI/ffmpeg tree and leaves no partial output.
 
 ## GPU (Windows / Docker Desktop)
 

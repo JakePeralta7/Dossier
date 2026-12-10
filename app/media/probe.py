@@ -37,6 +37,12 @@ class VideoInfo:
     fps: float
     language: str | None = None
     disposition: frozenset[str] = frozenset()
+    # The stream's first presentation instant, in seconds. A re-encoded proxy
+    # must keep it within half a frame of its source or browser playback drifts.
+    start_s: float = 0.0
+    # Pixel layout (``yuv420p`` for a browser-safe H.264 proxy); empty when the
+    # container does not report one.
+    pix_fmt: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +54,7 @@ class AudioInfo:
     title: str | None = None
     language: str | None = None
     disposition: frozenset[str] = frozenset()
+    start_s: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +75,7 @@ class ProbeResult:
     video: VideoInfo | None
     audio: AudioInfo | None
     extra_audio_streams: tuple[AudioInfo, ...] = ()
+    extra_video_streams: tuple[VideoInfo, ...] = ()
     warnings: tuple[str, ...] = ()
     programs: tuple[ProgramInfo, ...] = ()
 
@@ -76,6 +84,12 @@ class ProbeResult:
         """Every audio stream, with the primary stream first."""
 
         return ((self.audio,) if self.audio else ()) + self.extra_audio_streams
+
+    @property
+    def video_streams(self) -> tuple[VideoInfo, ...]:
+        """Every real video stream, with the primary stream first."""
+
+        return ((self.video,) if self.video else ()) + self.extra_video_streams
 
     @property
     def has_video(self) -> bool:
@@ -148,7 +162,7 @@ def _describe(path: Path, payload: dict[str, Any]) -> ProbeResult:
         container = {}
 
     stream_types: dict[int, str] = {}
-    video: VideoInfo | None = None
+    videos: list[VideoInfo] = []
     audio: list[AudioInfo] = []
     for raw in streams:
         if not isinstance(raw, dict):
@@ -157,16 +171,17 @@ def _describe(path: Path, payload: dict[str, Any]) -> ProbeResult:
         index = _optional_int(raw.get("index"))
         if index is not None:
             stream_types[index] = str(kind or "")
-        if kind == "video" and video is None:
+        if kind == "video":
             disposition = raw.get("disposition")
             attached = bool(
                 isinstance(disposition, dict) and int(disposition.get("attached_pic", 0) or 0)
             )
             if not attached:
-                video = _video(raw)
+                videos.append(_video(raw))
         elif kind == "audio":
             audio.append(_audio(raw))
 
+    video = videos[0] if videos else None
     if video is None and not audio:
         raise MediaError(f"{path.name} has no audio or video streams")
 
@@ -196,6 +211,7 @@ def _describe(path: Path, payload: dict[str, Any]) -> ProbeResult:
         video=video,
         audio=audio[0] if audio else None,
         extra_audio_streams=tuple(audio[1:]),
+        extra_video_streams=tuple(videos[1:]),
         warnings=tuple(warnings),
         programs=_programs(payload, stream_types),
     )
@@ -211,6 +227,8 @@ def _video(raw: dict[str, Any]) -> VideoInfo:
         fps=_rate(raw),
         language=_language(raw),
         disposition=_disposition(raw),
+        start_s=_float(raw.get("start_time")),
+        pix_fmt=str(raw.get("pix_fmt") or ""),
     )
 
 
@@ -227,6 +245,7 @@ def _audio(raw: dict[str, Any]) -> AudioInfo:
         title=title,
         language=_language(raw),
         disposition=_disposition(raw),
+        start_s=_float(raw.get("start_time")),
     )
 
 

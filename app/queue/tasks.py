@@ -21,6 +21,7 @@ from app.queue.client import JobQueue
 from app.queue.locks import gpu_lock
 from app.queue.registry import register_task
 from app.services.edit_build import EditBuildService
+from app.services.edit_exports import EditExportService
 from app.services.ingest import IngestService
 from app.services.jobs import JobService
 from app.services.matches import MatchService
@@ -251,6 +252,105 @@ async def filmcraft_build(
     }
 
 
+@register_task("filmcraft_render", queue="edit", timeout_s=10 * 60, max_tries=1)
+async def filmcraft_render(
+    ctx: dict[str, Any],
+    episode_id: str,
+    revision: int,
+    seconds: list[float] | None = None,
+    name: str | None = None,
+) -> dict[str, object]:
+    """Render QC stills of one stored revision (never mutates it)."""
+
+    await report_progress(ctx, 0.01, "FilmCraft render started")
+    raw_job = ctx.get("job_id")
+    async with open_uow() as uow:
+        outcome = await EditExportService(uow).render(
+            UUID(str(episode_id)),
+            revision,
+            seconds=seconds,
+            name=name,
+            job_id=UUID(str(raw_job)) if raw_job else None,
+            progress=_reporter(ctx),
+        )
+    return {
+        "revision": outcome.revision,
+        "directory": outcome.directory,
+        "still_count": len(outcome.stills),
+        "stills": [
+            {
+                "name": still.name,
+                "seconds": still.seconds,
+                "width": still.width,
+                "height": still.height,
+                "bytes": still.size_bytes,
+            }
+            for still in outcome.stills
+        ],
+    }
+
+
+@register_task("filmcraft_export", queue="edit", timeout_s=4 * 3600, max_tries=1)
+async def filmcraft_export(
+    ctx: dict[str, Any],
+    episode_id: str,
+    revision: int,
+    name: str | None = None,
+) -> dict[str, object]:
+    """Export one stored revision to the exports volume, validated and published."""
+
+    await report_progress(ctx, 0.01, "FilmCraft export started")
+    raw_job = ctx.get("job_id")
+    async with open_uow() as uow:
+        outcome = await EditExportService(uow).export(
+            UUID(str(episode_id)),
+            revision,
+            name=name,
+            job_id=UUID(str(raw_job)) if raw_job else None,
+            progress=_reporter(ctx),
+        )
+    return {
+        "revision": outcome.revision,
+        "name": outcome.name,
+        "sha256": outcome.sha256,
+        "size_bytes": outcome.size_bytes,
+        "duration_s": outcome.duration_s,
+        "width": outcome.width,
+        "height": outcome.height,
+        "fps": outcome.fps,
+        "video_codec": outcome.video_codec,
+        "audio_codec": outcome.audio_codec,
+    }
+
+
+@register_task("filmcraft_proxy", queue="edit", timeout_s=60 * 60, max_tries=1)
+async def filmcraft_proxy(
+    ctx: dict[str, Any],
+    episode_id: str,
+    source_ids: list[str] | None = None,
+) -> dict[str, object]:
+    """Ensure verified browser proxies for an episode's sources."""
+
+    await report_progress(ctx, 0.01, "FilmCraft proxy started")
+    raw_job = ctx.get("job_id")
+    wanted = (
+        None if source_ids is None else [UUID(str(value)) for value in source_ids]
+    )
+    async with open_uow() as uow:
+        outcome = await EditExportService(uow).proxy(
+            UUID(str(episode_id)),
+            source_ids=wanted,
+            job_id=UUID(str(raw_job)) if raw_job else None,
+            progress=_reporter(ctx),
+        )
+    return {
+        "episode_id": str(episode_id),
+        "source_ids": [str(item.source_id) for item in outcome.items],
+        "generated": outcome.generated,
+        "reused": outcome.reused,
+    }
+
+
 @register_task("export_labels", queue="cpu", timeout_s=600, max_tries=1)
 async def export_labels(ctx: dict[str, Any], episode_id: str) -> dict[str, object]:
     """Write the confirmed labels to ``<episode>/labels/`` (CPU only)."""
@@ -410,6 +510,9 @@ __all__ = [
     "export_labels",
     "export_pensieve",
     "filmcraft_build",
+    "filmcraft_export",
+    "filmcraft_proxy",
+    "filmcraft_render",
     "ingest_episode",
     "noop",
     "probe_source",
