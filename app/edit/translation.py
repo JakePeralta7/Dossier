@@ -179,7 +179,7 @@ def forward_project(
     view = document.get("view")
     if isinstance(view, dict | list):
         document["view"] = _clear_paths(view, by_path, host_roots)
-    _reject_host_paths(document, bindings, host_roots)
+    _reject_host_paths(document, host_roots)
     return _dump(document)
 
 
@@ -206,7 +206,7 @@ def reverse_project(
     base_document = _parse_canonical(base)
     schema = base_document["schema_version"]
     _require_document(document, schema=schema, canonical=False)
-    _reject_browser_paths(document, bindings, host_roots)
+    _reject_browser_paths(document, host_roots)
     project = document["project"]
     base_project = base_document["project"]
     assert isinstance(project, dict)
@@ -436,14 +436,28 @@ def _copy(value: Any) -> Any:
 # --------------------------------------------------------------------- paths
 
 
-def _is_host_path(value: str, host_roots: Sequence[str]) -> bool:
-    """Whether a string still looks like a host path (never a /files/ name)."""
+def _is_absolute_path(value: str) -> bool:
+    """Whether a *path-typed* string is absolute: drive, UNC, ``file:`` or ``/``."""
 
-    if _DRIVE.match(value) or value.startswith("\\\\") or _FILE_SCHEME.match(value):
-        return True
-    if value.startswith("/"):
-        return True
-    return any(root and root in value for root in host_roots)
+    return bool(
+        _DRIVE.match(value)
+        or value.startswith("\\\\")
+        or value.startswith("/")
+        or _FILE_SCHEME.match(value)
+    )
+
+
+def _contains_host_root(value: str, host_roots: Sequence[str]) -> bool:
+    """Whether any string contains one of the configured host roots.
+
+    This is the guarantee that matters for user text: a caption is free to say
+    ``/sighs`` or ``C:\\take 2``, but the bytes can never carry a real storage
+    root. Both sides are case-folded the same way (on Windows ``normcase`` also
+    unifies separators).
+    """
+
+    folded = os.path.normcase(value)
+    return any(root and os.path.normcase(root) in folded for root in host_roots)
 
 
 def _clear_paths(
@@ -463,7 +477,10 @@ def _clear_paths(
     if (
         isinstance(value, str)
         and not value.startswith(FILES_PREFIX)
-        and _is_host_path(value, host_roots)
+        and (
+            _is_absolute_path(value)
+            or _contains_host_root(value, host_roots)
+        )
     ):
         binding = by_path.get(_normalize(value))
         return FILES_PREFIX + binding.name if binding is not None else None
@@ -484,46 +501,68 @@ def _strings(value: Any) -> Iterable[str]:
 
 
 def _reject_host_paths(
-    document: Mapping[str, Any],
-    bindings: Mapping[str, MediaBinding],
-    host_roots: Sequence[str],
+    document: Mapping[str, Any], host_roots: Sequence[str]
 ) -> None:
-    """Defense in depth: never return bytes that still carry a host path."""
+    """Defense in depth: never return bytes that carry a real host root."""
 
-    names = {FILES_PREFIX + binding.name for binding in bindings.values()}
     for value in _strings(document):
-        if value.startswith(FILES_PREFIX):
-            if value not in names:
-                raise _untranslatable(
-                    "the translated project would name media outside the session"
-                )
-        elif _is_host_path(value, host_roots):
+        if _contains_host_root(value, host_roots):
             raise _untranslatable(
                 "the canonical project still contains a host path after translation"
             )
 
 
 def _reject_browser_paths(
-    document: Mapping[str, Any],
-    bindings: Mapping[str, MediaBinding],
-    host_roots: Sequence[str],
+    document: Mapping[str, Any], host_roots: Sequence[str]
 ) -> None:
-    """Reject host paths and unbound virtual names in a saved browser body."""
+    """Reject real host roots anywhere and host paths in path-typed fields.
 
-    names = {FILES_PREFIX + binding.name for binding in bindings.values()}
+    User text is not a path: a caption ``/sighs`` or a label ``C:\\take 2`` is
+    kept. Only fields the forward pass treats as paths (media file/proxy,
+    ``root``, ``saved_media_paths``, settings and view) are checked strictly.
+    """
+
     for value in _strings(document):
-        if value.startswith(FILES_PREFIX):
-            if value not in names:
-                raise _invalid("the project names media outside the editor session")
-        elif _is_host_path(value, host_roots):
+        if _contains_host_root(value, host_roots):
             raise _invalid("the project contains a host path")
+    project = document.get("project")
+    if isinstance(project, dict):
+        _reject_absolute_paths(project.get("root"))
+        _reject_absolute_paths(project.get("saved_media_paths"))
+        _reject_absolute_paths(project.get("settings"))
+        items = project.get("items")
+        if isinstance(items, dict):
+            for item in items.values():
+                media = _media_payload(item)
+                if media is not None:
+                    _reject_absolute_paths(media.get("proxy"))
+    _reject_absolute_paths(document.get("view"))
+
+
+def _reject_absolute_paths(value: Any) -> None:
+    """A path-typed field may not carry an absolute host path.
+
+    ``/files/`` names are the editor's own namespace, not host paths; they are
+    handled (or discarded) by the media walk.
+    """
+
+    for item in _strings(value):
+        if _is_absolute_path(item) and not item.startswith(FILES_PREFIX):
+            raise _invalid("the project has a host path in a path field")
 
 
 def _reject_leftover_names(document: Mapping[str, Any]) -> None:
-    """A virtual name that survived the reverse walk would corrupt the canonical."""
+    """A virtual name left in a path field would corrupt the canonical project."""
 
-    for value in _strings(document):
-        if value.startswith(FILES_PREFIX):
+    project = document.get("project")
+    if isinstance(project, dict):
+        _reject_name_strings(project.get("settings"))
+    _reject_name_strings(document.get("view"))
+
+
+def _reject_name_strings(value: Any) -> None:
+    for item in _strings(value):
+        if item.startswith(FILES_PREFIX):
             raise _invalid("the project still names a virtual media file")
 
 
@@ -557,7 +596,7 @@ def _restore_paths(current: Any, canonical: Any) -> Any:
     comes back from the verified base.
     """
 
-    if isinstance(canonical, str) and _is_host_path(canonical, ()):
+    if isinstance(canonical, str) and _is_absolute_path(canonical):
         return canonical
     if isinstance(canonical, dict):
         mapping_target = current if isinstance(current, dict) else {}
@@ -579,9 +618,7 @@ def _restore_paths(current: Any, canonical: Any) -> Any:
 
 
 def _contains_host_path(value: Any) -> bool:
-    return any(
-        _is_host_path(item, ()) for item in _strings(value)
-    )
+    return any(_is_absolute_path(item) for item in _strings(value))
 
 
 # ---------------------------------------------------------------------- errors

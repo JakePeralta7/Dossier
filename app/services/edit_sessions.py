@@ -28,6 +28,7 @@ from app.core.exceptions import (
     InvalidMediaError,
     InvalidOperationError,
     NotFoundError,
+    TranslationError,
     UnauthorizedError,
 )
 from app.edit.proxy import proxy_pair_matches
@@ -246,7 +247,7 @@ class EditSessionService(BaseService):
             if master is None:  # pragma: no cover - the gate above returned 409
                 raise InvalidOperationError("the source file is not readable")
             proxy = proxy_file(root, ref.id, ".mp4")
-            name = _media_name(minted.nonce, index, ref.key, master)
+            name = _media_name(minted.nonce, index + 1, ref.key, master)
             media[name] = SessionMedia(
                 name=name,
                 kind=ref.kind,
@@ -255,10 +256,13 @@ class EditSessionService(BaseService):
                 master_type=ref.master_type,
             )
         named_resources: dict[str, SessionResource] = {}
+        # One running index across both namespaces: a source and a resource can
+        # never mint the same /files/ name, whatever their stems and suffixes.
+        first_resource = len(source_refs) + 1
         for index, (resource_id, kind, filename, path, media_type) in enumerate(
             resources
         ):
-            name = _resource_name(minted.nonce, index, filename)
+            name = _resource_name(minted.nonce, first_resource + index, filename)
             named_resources[name] = SessionResource(
                 name=name,
                 kind=kind,
@@ -266,12 +270,26 @@ class EditSessionService(BaseService):
                 path=path,
                 media_type=media_type,
             )
+        names = [*media, *named_resources]
+        if len(names) != len(set(names)):  # pragma: no cover - the index guarantees it
+            raise TranslationError("editor media and resource names are not unique")
         # The manifest is fixed for the session: one name per canonical media
-        # item, built from the base bytes read above.
-        bindings = bind_media(
-            base_content,
-            {str(entry.master): (name, entry.kind) for name, entry in media.items()},
-        )
+        # item, built from the base bytes read above. Both source masters and
+        # resource blobs are translatable media.
+        catalog: dict[str, tuple[str, str]] = {}
+        for path, entry in (
+            *((entry.master, (name, entry.kind)) for name, entry in media.items()),
+            *(
+                (entry.path, (name, entry.kind))
+                for name, entry in named_resources.items()
+            ),
+        ):
+            key = str(path)
+            previous = catalog.get(key)
+            if previous is not None and previous[0] != entry[0]:
+                raise TranslationError("two editor names share one canonical path")
+            catalog[key] = entry
+        bindings = bind_media(base_content, catalog)
         session = EditSession(
             episode_id=episode_id,
             session_id=minted.nonce,
@@ -390,21 +408,21 @@ class _SourceRef:
     master_type: str
 
 
-def _media_name(session_id: str, index: int, key: str, master: Path) -> str:
+def _media_name(session_id: str, number: int, key: str, master: Path) -> str:
     """``ds-<session>-<n>-<safe>``: stable for the session, no host path."""
 
     return (
-        f"ds-{session_id}-{index + 1}-"
+        f"ds-{session_id}-{number}-"
         f"{_safe_stem(key, fallback='media')}{_safe_suffix(master)}"
     )
 
 
-def _resource_name(session_id: str, index: int, filename: str) -> str:
+def _resource_name(session_id: str, number: int, filename: str) -> str:
     """One virtual resource name derived from the display filename only."""
 
     path = Path(filename)
     return (
-        f"ds-{session_id}-{index + 1}-"
+        f"ds-{session_id}-{number}-"
         f"{_safe_stem(path.stem, fallback='resource')}{_safe_suffix(path)}"
     )
 

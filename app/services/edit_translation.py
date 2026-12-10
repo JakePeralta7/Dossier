@@ -43,6 +43,7 @@ class EditTranslationService(BaseService):
         *,
         datasets_dir: Path | None = None,
         resources_dir: Path | None = None,
+        exports_dir: Path | None = None,
         store: EditSessionStore | None = None,
     ) -> None:
         super().__init__(uow)
@@ -51,6 +52,9 @@ class EditTranslationService(BaseService):
         )
         self._resources_dir = Path(
             settings.resources_dir if resources_dir is None else resources_dir
+        )
+        self._exports_dir = Path(
+            settings.exports_dir if exports_dir is None else exports_dir
         )
         self._store = SESSIONS if store is None else store
         self._sessions = EditSessionService(
@@ -145,7 +149,7 @@ class EditTranslationService(BaseService):
         """Spellings of the storage roots the forward scan must never return."""
 
         roots: set[str] = set()
-        for path in (self._datasets_dir, self._resources_dir):
+        for path in (self._datasets_dir, self._resources_dir, self._exports_dir):
             roots.add(str(path))
             roots.add(path.as_posix())
         return tuple(sorted(roots))

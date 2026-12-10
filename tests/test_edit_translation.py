@@ -302,8 +302,36 @@ def test_forward_rejects_a_host_path_it_cannot_sanitize() -> None:
     document["project"]["items"]["9"]["metadata"] = {"source": str(CAM)}
 
     with pytest.raises(TranslationError) as raised:
-        forward_project(dumps(document), bindings())
+        forward_project(
+            dumps(document), bindings(), host_roots=[str(DATASETS), str(RESOURCES)]
+        )
     assert str(CAM) not in str(raised.value)
+
+
+def test_forward_keeps_user_text_that_looks_like_a_path() -> None:
+    document = canonical_project()
+    document["project"]["items"]["1"]["label"] = "C:\\take 2"
+    document["project"]["sequence"]["tracks"][0]["clips"][0]["captions"][0][
+        "text"
+    ] = "/sighs"
+    base = dumps(document)
+    manifest = bind_media(base, CATALOG)
+    roots = [str(DATASETS), str(RESOURCES)]
+
+    translated = forward_project(base, manifest, host_roots=roots)
+    browser = json.loads(translated)
+    assert browser["project"]["items"]["1"]["label"] == "C:\\take 2"
+    assert (
+        browser["project"]["sequence"]["tracks"][0]["clips"][0]["captions"][0][
+            "text"
+        ]
+        == "/sighs"
+    )
+
+    restored = json.loads(
+        reverse_project(translated, manifest, base, host_roots=roots)
+    )
+    assert restored == json.loads(base)
 
 
 @pytest.mark.parametrize(
@@ -481,7 +509,59 @@ def test_reverse_rejects_a_host_path_in_another_field() -> None:
     document["project"]["items"]["9"]["metadata"] = {"source": str(CAM)}
 
     with pytest.raises(InvalidOperationError):
+        reverse_project(
+            dumps(document),
+            manifest,
+            base,
+            host_roots=[str(DATASETS), str(RESOURCES)],
+        )
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        pytest.param(
+            lambda d: d["project"].__setitem__("root", "C:\\evil"), id="root"
+        ),
+        pytest.param(
+            lambda d: d["project"]["settings"].__setitem__(
+                "scratch", "\\\\server\\share"
+            ),
+            id="scratch",
+        ),
+        pytest.param(
+            lambda d: d["project"]["settings"]["ingest"].__setitem__(
+                "destination", "/etc"
+            ),
+            id="ingest",
+        ),
+        pytest.param(
+            lambda d: media_of(d, "1").__setitem__(
+                "proxy", {"File": {"path": "C:\\evil.mp4"}}
+            ),
+            id="proxy",
+        ),
+        pytest.param(
+            lambda d: d["project"].__setitem__(
+                "saved_media_paths", {"1": {"media": "C:\\evil.mp4"}}
+            ),
+            id="saved-media",
+        ),
+        pytest.param(
+            lambda d: d["view"].__setitem__("recent", "file:///etc"),
+            id="view",
+        ),
+    ],
+)
+def test_reverse_rejects_a_host_path_in_a_path_typed_field(mutate: Any) -> None:
+    base = canonical_bytes()
+    manifest = bind_media(base, CATALOG)
+    document = browser_document()
+    mutate(document)
+
+    with pytest.raises(InvalidOperationError) as raised:
         reverse_project(dumps(document), manifest, base)
+    assert str(CAM) not in str(raised.value)
 
 
 @pytest.mark.parametrize(
