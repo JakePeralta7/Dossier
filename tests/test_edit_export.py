@@ -594,6 +594,7 @@ def test_ffmpeg_args_are_the_browser_safe_proxy() -> None:
     assert args[args.index("-vf") + 1] == "scale=1280:720"
     assert args[args.index("-c:v") + 1] == "libx264"
     assert args[args.index("-pix_fmt") + 1] == "yuv420p"
+    assert args[args.index("-color_range") + 1] == "tv"
     assert args[args.index("-fps_mode") + 1] == "passthrough"
     assert args[args.index("-c:a") + 1] == "aac"
     assert args[args.index("-movflags") + 1] == "+faststart"
@@ -1501,3 +1502,56 @@ async def test_real_ffmpeg_builds_a_browser_proxy(
 
     assert second.reused == 1
     assert target.stat().st_mtime_ns == stamp  # no re-encode
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")
+async def test_real_ffmpeg_converts_a_full_range_source_to_limited_yuv420p(
+    tmp_path: Path,
+) -> None:
+    # Real phone/consumer encodes are often full-range; `-pix_fmt yuv420p`
+    # alone keeps the `pc` tag, ffprobe reports yuvj420p, and the proxy gate
+    # would reject every such source.
+    source = tmp_path / "full_range.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=320x240:rate=25:duration=1",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuvj420p",
+            "-color_range",
+            "pc",
+            str(source),
+        ],
+        check=True,
+    )
+    source_probe = await probe_async(source)
+    assert source_probe.video is not None
+    assert source_probe.video.pix_fmt == "yuvj420p"
+
+    target = tmp_path / "proxy.mp4"
+    await proxy_module.encode_proxy(
+        FilmCraftRunner(Path("ffmpeg")),
+        source=source,
+        target=target,
+        probe=source_probe,
+        max_width=settings.proxy_max_width,
+        crf=settings.proxy_crf,
+        audio_bitrate_k=settings.proxy_audio_bitrate_k,
+        timeout_s=60,
+    )
+
+    proxy_probe = await probe_async(target)
+    assert proxy_probe.video is not None
+    assert proxy_probe.video.pix_fmt == "yuv420p"
+    proxy_module.check_proxy(
+        source_probe, proxy_probe, max_width=settings.proxy_max_width
+    )

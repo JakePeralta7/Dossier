@@ -106,6 +106,11 @@ def ffmpeg_args(
             str(crf),
             "-pix_fmt",
             "yuv420p",
+            # Full-range sources (yuvj420p) keep a `pc` tag with `-pix_fmt`
+            # alone, which ffprobe reports as yuvj420p and the gate rejects;
+            # this also converts the samples to limited range.
+            "-color_range",
+            "tv",
             "-fps_mode",
             "passthrough",
         ]
