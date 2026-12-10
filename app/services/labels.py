@@ -10,6 +10,18 @@ reader never sees a mixed old/new set. The manifest records each file's SHA-256
 and size, the clearance snapshot (cluster, person, face track, voiceprint yes/no)
 and the roster digest; it never carries embeddings or consent evidence.
 
+Object-store mode (Phase 2, ``storage_backend_datasets=s3``) cannot rename a
+tree, so it publishes a generation instead: the four data files under
+``labels/<generation>/``, then ``labels/manifest-<generation>.json`` (the same
+manifest payload, per-file digests included, plus the generation id), then the
+``labels/current`` pointer object containing the generation id, PUT last.
+Readers resolve pointer -> manifest -> files (:func:`load_current_labels`) and
+never list the prefix: a generation torn by a crash before the pointer PUT is
+invisible, and the previous generation stays current until the pointer flips.
+Generation ids are uuid4 hex and carry no ordering - the pointer is the only
+authority. The local mtime-preservation optimization is meaningless on objects
+and is dropped in s3 mode only.
+
 Consent is a gate, not metadata: every confirmed person must hold an active
 consent record for the ``labels`` purpose, otherwise the export raises
 :class:`~app.core.exceptions.ConflictError` naming every offender and writes
@@ -20,16 +32,19 @@ never leave the database.
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import logging
 import shutil
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Collection, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, BinaryIO, cast
 from uuid import UUID, uuid4
 
 import anyio
@@ -44,7 +59,11 @@ from app.annotate.labels import (
 from app.annotate.rttm import RttmTurn, format_rttm
 from app.config import settings
 from app.core.consent import ConsentError, minimal_consent, require_active
-from app.core.exceptions import ConflictError
+from app.core.exceptions import (
+    ConflictError,
+    InvalidOperationError,
+    StorageNotFoundError,
+)
 from app.models.episode import Episode
 from app.models.face_track import FaceTrack
 from app.models.person import Person
@@ -61,7 +80,16 @@ from app.repositories.track import (
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.exporting import canonical_digest, file_digest, publish_directory
-from app.services.paths import labels_dir, require_workspace
+from app.services.paths import (
+    labels_current_key,
+    labels_dir,
+    labels_file_key,
+    labels_manifest_key,
+    require_workspace,
+    resolve_workspace_prefix,
+)
+from app.storage import datasets_store_or_none
+from app.storage.base import ObjectStore
 
 logger = logging.getLogger("dossier.labels")
 
@@ -77,17 +105,27 @@ class LabelExportResult:
     turn_count: int
     person_count: int
     face_count: int
-    directory: Path
+    # Local mode: the published labels directory. Object-store mode: None, and
+    # ``generation`` names the published generation instead.
+    directory: Path | None
+    generation: str | None = None
 
 
 class LabelService(BaseService):
     """Write ``labels/turns.rttm``, ``people.json`` and ``faces.json``."""
 
-    def __init__(self, uow: UnitOfWork, *, datasets_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        *,
+        datasets_dir: Path | None = None,
+        store: ObjectStore | None = None,
+    ) -> None:
         super().__init__(uow)
         self._datasets_dir = Path(
             settings.datasets_dir if datasets_dir is None else datasets_dir
         )
+        self._store = datasets_store_or_none(settings, injected=store)
 
     async def export(
         self, episode_id: UUID, progress: Progress | None = None
@@ -132,7 +170,6 @@ class LabelService(BaseService):
         rttm_turns = _rttm_turns(episode, confirmed, turns)
         person_labels = _people_labels(people)
         face_labels = _faces_labels(confirmed, tracks, sources)
-        directory = labels_dir(require_workspace(self._datasets_dir, episode, sources))
 
         manifest: dict[str, object] = {
             "schema": 1,
@@ -156,9 +193,20 @@ class LabelService(BaseService):
         }
 
         await report(0.6, "writing label files")
-        await anyio.to_thread.run_sync(
-            partial(_write_files, directory, bodies, manifest)
-        )
+        directory: Path | None
+        generation: str | None = None
+        if self._store is not None:
+            prefix = await resolve_workspace_prefix(self._store, episode, sources)
+            generation = uuid4().hex
+            await self._publish_to_store(prefix, generation, bodies, manifest)
+            directory = None
+        else:
+            directory = labels_dir(
+                require_workspace(self._datasets_dir, episode, sources)
+            )
+            await anyio.to_thread.run_sync(
+                partial(_write_files, directory, bodies, manifest)
+            )
         await report(1.0, "labels exported")
         logger.info(
             "exported %d turns, %d people and %d faces for episode %s",
@@ -173,7 +221,126 @@ class LabelService(BaseService):
             person_count=len(person_labels),
             face_count=len(face_labels),
             directory=directory,
+            generation=generation,
         )
+
+    async def _publish_to_store(
+        self,
+        prefix: str,
+        generation: str,
+        bodies: dict[str, str],
+        manifest: dict[str, object],
+    ) -> None:
+        """Publish one generation: files, manifest, pointer last (see module)."""
+
+        store = self._store
+        assert store is not None  # narrowed by export()
+        encoded = {name: bodies[name].encode("utf-8") for name in LABEL_FILES}
+        for name in LABEL_FILES:
+            data = encoded[name]
+            await store.put_stream(
+                labels_file_key(prefix, generation, name),
+                io.BytesIO(data),
+                size_hint=len(data),
+            )
+        payload = {
+            **manifest,
+            "generation": generation,
+            "files": {
+                name: {
+                    "sha256": hashlib.sha256(encoded[name]).hexdigest(),
+                    "bytes": len(encoded[name]),
+                }
+                for name in LABEL_FILES
+            },
+        }
+        manifest_bytes = (
+            json.dumps(payload, sort_keys=True, indent=2) + "\n"
+        ).encode("utf-8")
+        await store.put_stream(
+            labels_manifest_key(prefix, generation),
+            io.BytesIO(manifest_bytes),
+            size_hint=len(manifest_bytes),
+        )
+        pointer = generation.encode("utf-8")
+        await store.put_stream(
+            labels_current_key(prefix), io.BytesIO(pointer), size_hint=len(pointer)
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class CurrentLabels:
+    """The current labels generation: manifest plus its verified data files."""
+
+    generation: str
+    manifest: dict[str, Any]
+    files: dict[str, bytes]
+
+
+async def load_current_labels(
+    store: ObjectStore, workspace_prefix: str
+) -> CurrentLabels | None:
+    """Resolve the current labels generation through the pointer (see module).
+
+    Returns None when no generation was ever published. A pointer whose
+    manifest or files are missing, malformed or digest-mismatched is an error,
+    never a silent fall-back to an older generation: the pointer PUT is last,
+    so a readable pointer promises a complete generation.
+    """
+
+    try:
+        pointer = await _get_bytes(store, labels_current_key(workspace_prefix))
+    except StorageNotFoundError:
+        return None
+    generation = pointer.decode("utf-8", errors="replace").strip()
+    if not generation or "/" in generation or "\\" in generation:
+        raise InvalidOperationError("the labels pointer is malformed")
+    manifest_bytes = await _get_bytes(
+        store, labels_manifest_key(workspace_prefix, generation)
+    )
+    try:
+        manifest = json.loads(manifest_bytes)
+    except ValueError as exc:
+        raise InvalidOperationError("the labels manifest is not valid JSON") from exc
+    if not isinstance(manifest, dict):
+        raise InvalidOperationError("the labels manifest is malformed")
+    entries = manifest.get("files")
+    if not isinstance(entries, dict):
+        raise InvalidOperationError("the labels manifest has no file digests")
+    files: dict[str, bytes] = {}
+    for name in LABEL_FILES:
+        data = await _get_bytes(
+            store, labels_file_key(workspace_prefix, generation, name)
+        )
+        entry = entries.get(name)
+        recorded = entry.get("sha256") if isinstance(entry, dict) else None
+        if not isinstance(recorded, str) or hashlib.sha256(data).hexdigest() != recorded:
+            raise InvalidOperationError(
+                f"labels file {name} does not match its manifest digest"
+            )
+        files[name] = data
+    return CurrentLabels(generation=generation, manifest=manifest, files=files)
+
+
+async def _get_bytes(store: ObjectStore, key: str) -> bytes:
+    streamed = await store.get_stream(key)
+    try:
+        return await anyio.to_thread.run_sync(partial(_read_all, streamed.stream))
+    finally:
+        with anyio.CancelScope(shield=True):
+            await anyio.to_thread.run_sync(partial(_close_quietly, streamed.stream))
+
+
+def _read_all(stream: BinaryIO) -> bytes:
+    chunks: list[bytes] = []
+    while chunk := stream.read(1024 * 1024):
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _close_quietly(stream: BinaryIO) -> None:
+    with suppress(Exception):
+        stream.close()
 
 
 def _rttm_turns(
@@ -416,4 +583,10 @@ async def _noop_progress(_value: float, _message: str) -> None:
     return None
 
 
-__all__ = ["LABEL_FILES", "LabelExportResult", "LabelService"]
+__all__ = [
+    "LABEL_FILES",
+    "CurrentLabels",
+    "LabelExportResult",
+    "LabelService",
+    "load_current_labels",
+]

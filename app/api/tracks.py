@@ -10,10 +10,11 @@ from __future__ import annotations
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Query
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Query, Request
+from fastapi.responses import FileResponse, Response
 
 from app.api.deps import TrackServiceDep
+from app.api.responses import store_file_response
 from app.api.schemas.common import Page
 from app.api.schemas.errors import errors
 from app.api.schemas.tracks import FaceTrackOut, SpeakerTurnOut
@@ -66,10 +67,24 @@ async def list_turns(
     response_class=FileResponse,
     responses={200: {"content": {"image/jpeg": {}}}, **errors(404, 422)},
 )
-async def face_track_thumb(track_id: UUID, service: TrackServiceDep) -> FileResponse:
-    path = await service.thumbnail_path(track_id)
+async def face_track_thumb(
+    track_id: UUID, service: TrackServiceDep, request: Request
+) -> Response:
+    handle = await service.thumbnail_handle(track_id)
+    if handle.path is None and handle.store is not None and handle.key is not None:
+        return await store_file_response(
+            request,
+            handle.store,
+            handle.key,
+            media_type="image/jpeg",
+            size_bytes=handle.size_bytes if handle.size_bytes is not None else 0,
+            cache_control="private, max-age=300",
+            last_modified=handle.last_modified,
+            header_only=request.method == "HEAD",
+        )
+    assert handle.path is not None  # noqa: S101 - store handles returned above
     return FileResponse(
-        path,
+        handle.path,
         media_type="image/jpeg",
         headers={"Cache-Control": "private, max-age=300"},
     )

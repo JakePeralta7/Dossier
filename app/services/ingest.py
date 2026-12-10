@@ -16,9 +16,11 @@ The order is deliberate:
 
 from __future__ import annotations
 
+import io
 import logging
 import shutil
 from collections.abc import Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -65,7 +67,13 @@ from app.models.source import Source
 from app.repositories.episode import EpisodeRepository, SourceRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
-from app.services.paths import find_episode_root
+from app.services.paths import (
+    episode_toml_key,
+    find_episode_root,
+    workspace_prefix_for,
+)
+from app.storage import datasets_store_or_none
+from app.storage.base import ObjectStore
 
 logger = logging.getLogger("dossier.ingest")
 
@@ -91,6 +99,7 @@ class IngestService(BaseService):
         *,
         datasets_dir: Path | None = None,
         upload_dir: Path | None = None,
+        store: ObjectStore | None = None,
     ) -> None:
         super().__init__(uow)
         self._datasets_dir = Path(
@@ -99,6 +108,10 @@ class IngestService(BaseService):
         self._upload_dir = Path(
             settings.upload_dir if upload_dir is None else upload_dir
         )
+        # Phase 2: managed ingest still copies masters locally (Tier 2 moves
+        # them), but episode.toml is also PUT as an object so workspace
+        # resolution and training discovery see the same bundle in both modes.
+        self._store = datasets_store_or_none(settings, injected=store)
 
     # ------------------------------------------------------------------ entry points
 
@@ -329,6 +342,15 @@ class IngestService(BaseService):
             base_relative = await anyio.to_thread.run_sync(
                 relative_to, self._datasets_dir, episode_dir
             )
+            if self._store is not None:
+                toml_bytes = await anyio.to_thread.run_sync(
+                    partial((episode_dir / "episode.toml").read_bytes)
+                )
+                await self._store.put_stream(
+                    episode_toml_key(workspace_prefix_for(base_relative)),
+                    io.BytesIO(toml_bytes),
+                    size_hint=len(toml_bytes),
+                )
             await self._persist(
                 episode_key,
                 stored,
@@ -573,6 +595,16 @@ class IngestService(BaseService):
     async def _cleanup(self, episode_id: UUID, episode_dir: Path | None) -> None:
         if episode_dir is not None:
             await anyio.to_thread.run_sync(shutil.rmtree, episode_dir, True)
+        if self._store is not None and episode_dir is not None:
+            # Remove the episode.toml object with the local tree it mirrors,
+            # so a failed ingest cannot satisfy the s3 ancestor fallback.
+            with anyio.CancelScope(shield=True), suppress(Exception):
+                relative = await anyio.to_thread.run_sync(
+                    partial(relative_to, self._datasets_dir, episode_dir)
+                )
+                await self._store.delete(
+                    episode_toml_key(workspace_prefix_for(relative))
+                )
         try:
             # An IntegrityError or a driver-level failure can leave the session
             # unusable; reset it before writing the failed status. Inside a

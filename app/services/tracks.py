@@ -9,17 +9,22 @@ the API image has no OpenCV and must stay able to import ``app.main``.
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import math
+import shutil
 import statistics
+import tempfile
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Sequence
-from dataclasses import dataclass, replace
+from contextlib import suppress
+from dataclasses import dataclass, field, replace
+from datetime import datetime
 from functools import partial
 from pathlib import Path
-from typing import Any, cast
-from uuid import UUID
+from typing import Any, BinaryIO, cast
+from uuid import UUID, uuid4
 
 import anyio
 import numpy as np
@@ -30,6 +35,7 @@ from app.core.exceptions import (
     InvalidMediaError,
     InvalidOperationError,
     NotFoundError,
+    StorageNotFoundError,
 )
 from app.core.ids import new_uuid7
 from app.core.protocols import (
@@ -62,6 +68,7 @@ from app.media.crops import (
 )
 from app.media.frames import sample_frames_async
 from app.media.probe import probe_async
+from app.media.storage import sha256_file_async
 from app.media.thumbnails import ThumbnailError, write_thumbnail_async
 from app.media.vad import speech_intervals
 from app.models.episode import Episode
@@ -75,11 +82,18 @@ from app.services.base import BaseService, PageResult
 from app.services.paths import (
     analysis_dir,
     analysis_file,
+    analysis_key,
     audio_cache_file,
+    audio_cache_key,
+    audio_cache_sidecar_key,
     require_workspace,
+    resolve_workspace_prefix,
+    scratch_workspace_path,
     source_file,
     thumbnail_file,
 )
+from app.storage import datasets_store_or_none
+from app.storage.base import ObjectStore
 
 logger = logging.getLogger("dossier.tracks")
 
@@ -247,14 +261,37 @@ class _TrackDraft:
     landmarks: list[list[float]] | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class ThumbnailHandle:
+    """A resolved face-track thumbnail: a local path, or a store object."""
+
+    path: Path | None
+    key: str | None = None
+    size_bytes: int | None = None
+    store: ObjectStore | None = field(default=None, repr=False, compare=False)
+    last_modified: datetime | None = None
+
+
 class TrackService(BaseService):
     """Detect and cluster faces, diarize, embed voices and score active speakers."""
 
-    def __init__(self, uow: UnitOfWork, *, datasets_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        *,
+        datasets_dir: Path | None = None,
+        store: ObjectStore | None = None,
+    ) -> None:
         super().__init__(uow)
         self._datasets_dir = Path(
             settings.datasets_dir if datasets_dir is None else datasets_dir
         )
+        # None is local mode: analysis JSON, thumbnails and the FLAC cache stay
+        # on the workspace filesystem with today's semantics. An injected
+        # store (or the s3 backend switch) routes them through the object
+        # store; ffmpeg decode still reads a local scratch copy (see the FLAC
+        # helpers below).
+        self._store = datasets_store_or_none(settings, injected=store)
 
     # ------------------------------------------------------------------ pipeline
 
@@ -377,15 +414,16 @@ class TrackService(BaseService):
         # spaces is removed whole).
         root: Path | None = None
         try:
-            root = require_workspace(self._datasets_dir, episode, sources)
-            await _write_json(
-                root,
+            root, prefix = await self._workspace_ref(episode, sources)
+            await self._write_analysis(
                 "asd.json",
                 {
                     "error": {"type": error_type, "message": message},
                     "scores": [],
                     "tracks": [],
                 },
+                root=root,
+                workspace_prefix=prefix,
             )
         except Exception as exc:  # noqa: BLE001 - the original ASD error is the result
             logger.warning(
@@ -441,7 +479,7 @@ class TrackService(BaseService):
         targets = self._angle_targets(sources, source_id)
         if not targets:
             raise InvalidOperationError("the episode has no angle sources to detect")
-        root = require_workspace(self._datasets_dir, episode, sources)
+        root, prefix = await self._workspace_ref(episode, sources)
         every_s, max_frames = _face_sampling(episode.duration_s)
         episode_key = episode.id
         target_refs = [_SourceRef.of(source) for source in targets]
@@ -473,7 +511,7 @@ class TrackService(BaseService):
             )
 
         await report(0.8, "writing thumbnails")
-        await self._write_thumbnails(root, drafts, paths)
+        await self._write_thumbnails(root, drafts, paths, workspace_prefix=prefix)
         await report(0.95, "storing tracks")
 
         rows: list[FaceTrack] = []
@@ -564,8 +602,13 @@ class TrackService(BaseService):
         root: Path,
         drafts: Sequence[_TrackDraft],
         paths: dict[UUID, Path],
+        *,
+        workspace_prefix: str | None = None,
     ) -> None:
         if not drafts:
+            return
+        if self._store is not None and workspace_prefix is not None:
+            await self._write_thumbnails_to_store(workspace_prefix, drafts, paths)
             return
         thumbs = analysis_dir(root) / "thumbs"
         await anyio.to_thread.run_sync(partial(thumbs.mkdir, parents=True, exist_ok=True))
@@ -592,6 +635,63 @@ class TrackService(BaseService):
                     "could not write thumbnail for track %s", draft.id, exc_info=True
                 )
 
+    async def _write_thumbnails_to_store(
+        self,
+        workspace_prefix: str,
+        drafts: Sequence[_TrackDraft],
+        paths: dict[UUID, Path],
+    ) -> None:
+        """Render each thumbnail to a local temp, then PUT it as one object.
+
+        ffmpeg needs a seekable local target; the JPEG is small, so it is
+        rendered into a temp directory, PUT to ``analysis/thumbs/<track>.jpg``
+        and the temp tree is removed in shielded cleanup. A failed render or
+        PUT leaves no thumbnail object for that track (the API 404s it until
+        the next run), exactly like a failed local write.
+        """
+
+        store = self._store
+        assert store is not None  # narrowed by _write_thumbnails
+        temp_dir = Path(
+            await anyio.to_thread.run_sync(
+                partial(tempfile.mkdtemp, prefix="dossier-thumbs-")
+            )
+        )
+        try:
+            for draft in drafts:
+                source_path = paths.get(draft.source_id)
+                if source_path is None:
+                    continue
+                target = temp_dir / f"{draft.id}.jpg"
+                try:
+                    await write_thumbnail_async(
+                        source_path,
+                        target,
+                        timestamp_s=(draft.start_s + draft.end_s) / 2.0,
+                        width=draft.frame_width,
+                        height=draft.frame_height,
+                        cx=draft.cx,
+                        cy=draft.cy,
+                        w=draft.w,
+                        h=draft.h,
+                    )
+                    data = await anyio.to_thread.run_sync(target.read_bytes)
+                except (ThumbnailError, OSError):
+                    logger.warning(
+                        "could not write thumbnail for track %s", draft.id, exc_info=True
+                    )
+                    continue
+                await store.put_stream(
+                    analysis_key(workspace_prefix, f"thumbs/{draft.id}.jpg"),
+                    io.BytesIO(data),
+                    size_hint=len(data),
+                )
+        finally:
+            with anyio.CancelScope(shield=True):
+                await anyio.to_thread.run_sync(
+                    partial(shutil.rmtree, temp_dir, ignore_errors=True)
+                )
+
     # ------------------------------------------------------------------ diarization
 
     async def diarize(
@@ -608,11 +708,13 @@ class TrackService(BaseService):
         turns: list[SpeakerTurnData] = []
 
         if len(mics) >= 2:
-            root = require_workspace(self._datasets_dir, episode, sources)
+            root, prefix = await self._workspace_ref(episode, sources)
             await self._uow.end_read_transaction()
-            await self._ensure_audio_caches(root, mics)
+            await self._ensure_audio_caches(root, mics, workspace_prefix=prefix)
             for index, source in enumerate(mics):
-                path, stream_index = await self._audio_input(root, source)
+                path, stream_index = await self._audio_input(
+                    root, source, workspace_prefix=prefix
+                )
                 try:
                     samples = await anyio.to_thread.run_sync(
                         partial(decode_audio, stream_index=stream_index), path
@@ -688,15 +790,17 @@ class TrackService(BaseService):
             )
             for turn in turns
         ]
-        root = require_workspace(self._datasets_dir, episode, sources)
+        root, prefix = await self._workspace_ref(episode, sources)
         entries: list[dict[str, Any]] = []
         await self._uow.end_read_transaction()
         if not turn_data:
-            await _write_json(root, "voiceprints.json", entries)
+            await self._write_analysis(
+                "voiceprints.json", entries, root=root, workspace_prefix=prefix
+            )
             await report(1.0, "no speaker turns to embed")
             return entries
 
-        await self._ensure_audio_caches(root, source_refs)
+        await self._ensure_audio_caches(root, source_refs, workspace_prefix=prefix)
         embedder = self._make_voice_embedder()
         dimension = int(getattr(embedder, "dimension", 0) or 0)
         errors = embedder_dimension_errors("voice", dimension)
@@ -718,7 +822,9 @@ class TrackService(BaseService):
             try:
                 samples = decoded.get(source.id)
                 if samples is None:
-                    path, stream_index = await self._audio_input(root, source)
+                    path, stream_index = await self._audio_input(
+                        root, source, workspace_prefix=prefix
+                    )
                     loaded = await anyio.to_thread.run_sync(
                         partial(decode_audio, stream_index=stream_index), path
                     )
@@ -770,7 +876,9 @@ class TrackService(BaseService):
             )
 
         entries.sort(key=lambda entry: str(entry["cluster"]))
-        await _write_json(root, "voiceprints.json", entries)
+        await self._write_analysis(
+            "voiceprints.json", entries, root=root, workspace_prefix=prefix
+        )
         return entries
 
     # ------------------------------------------------------------------ active speaker
@@ -791,7 +899,7 @@ class TrackService(BaseService):
         episode = await self._episode(episode_id)
         sources = await self._sources(episode.id)
         tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(episode.id)
-        root = require_workspace(self._datasets_dir, episode, sources)
+        root, prefix = await self._workspace_ref(episode, sources)
         angles = sorted(
             (_SourceRef.of(source) for source in sources if source.kind == "angle"),
             key=lambda source: source.key,
@@ -800,7 +908,9 @@ class TrackService(BaseService):
         episode_key = episode.id
         await self._uow.end_read_transaction()
         if not angles:
-            await _write_json(root, "asd.json", {"scores": [], "tracks": []})
+            await self._write_analysis(
+                "asd.json", {"scores": [], "tracks": []}, root=root, workspace_prefix=prefix
+            )
             await self._fuse_asd(episode_key, program_id=None, tracks=[], frames={})
             await report(1.0, "no angle sources to score")
             return []
@@ -896,7 +1006,9 @@ class TrackService(BaseService):
                 "scores": [],
                 "tracks": [],
             }
-        await _write_json(root, "asd.json", payload)
+        await self._write_analysis(
+            "asd.json", payload, root=root, workspace_prefix=prefix
+        )
         program = next(
             (source for source in angles if source.role == "program"), angles[0]
         )
@@ -960,7 +1072,7 @@ class TrackService(BaseService):
         program = next(
             (source for source in angles if source.role == "program"), angles[0]
         )
-        root = require_workspace(self._datasets_dir, episode, sources)
+        root, prefix = await self._workspace_ref(episode, sources)
         tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(
             episode.id
         )
@@ -970,13 +1082,21 @@ class TrackService(BaseService):
         episode_key = episode.id
         await self._uow.end_read_transaction()
 
-        path = analysis_file(root, "asd.json")
-        exists = await anyio.to_thread.run_sync(path.is_file)
-        if not exists:
-            raise InvalidOperationError(
-                "analysis/asd.json is missing; run detect_asd first"
-            )
-        text = await anyio.to_thread.run_sync(partial(_read_text, path))
+        if self._store is not None and prefix is not None:
+            key = analysis_key(prefix, "asd.json")
+            if await self._store.head(key) is None:
+                raise InvalidOperationError(
+                    "analysis/asd.json is missing; run detect_asd first"
+                )
+            text = await _get_store_text(self._store, key)
+        else:
+            path = analysis_file(root, "asd.json")
+            exists = await anyio.to_thread.run_sync(path.is_file)
+            if not exists:
+                raise InvalidOperationError(
+                    "analysis/asd.json is missing; run detect_asd first"
+                )
+            text = await anyio.to_thread.run_sync(partial(_read_text, path))
         try:
             payload = json.loads(text)
         except json.JSONDecodeError as exc:
@@ -1131,7 +1251,11 @@ class TrackService(BaseService):
         return PageResult(items=turns[offset : offset + limit], total=len(turns))
 
     async def thumbnail_path(self, track_id: UUID) -> Path:
-        """Resolve an existing thumbnail; the API never generates one."""
+        """Resolve an existing thumbnail; the API never generates one.
+
+        Local mode only - the thumbnail route resolves through
+        :meth:`thumbnail_handle`, which also covers the object store.
+        """
 
         track = await self._uow.repo(FaceTrackRepository).require(track_id)
         episode = await self._episode(track.episode_id)
@@ -1143,6 +1267,28 @@ class TrackService(BaseService):
             raise NotFoundError("thumbnail", track_id)
         return path
 
+    async def thumbnail_handle(self, track_id: UUID) -> ThumbnailHandle:
+        """Resolve a thumbnail in either backend; missing is the same 404."""
+
+        track = await self._uow.repo(FaceTrackRepository).require(track_id)
+        episode = await self._episode(track.episode_id)
+        sources = await self._sources(track.episode_id)
+        if self._store is not None:
+            prefix = await resolve_workspace_prefix(self._store, episode, sources)
+            key = analysis_key(prefix, f"thumbs/{track.id}.jpg")
+            head = await self._store.head(key)
+            if head is None:
+                raise NotFoundError("thumbnail", track_id)
+            return ThumbnailHandle(
+                path=None,
+                key=key,
+                size_bytes=head.size_bytes,
+                store=self._store,
+                last_modified=head.last_modified,
+            )
+        path = await self.thumbnail_path(track_id)
+        return ThumbnailHandle(path=path)
+
     # ------------------------------------------------------------------ helpers
 
     async def _episode(self, episode_id: UUID) -> Episode:
@@ -1153,12 +1299,61 @@ class TrackService(BaseService):
             await self._uow.repo(SourceRepository).list_for_episode(episode_id)
         )
 
+    async def _workspace_ref(
+        self, episode: Episode, sources: Sequence[Source]
+    ) -> tuple[Path, str | None]:
+        """The workspace root for this backend: local path, or (scratch, prefix).
+
+        In s3 mode the returned path is only local scratch (ffmpeg temps,
+        build staging, the materialized FLAC working copy); the prefix is the
+        authoritative workspace location. Callers resolve this *before* ending
+        their read transaction, while the episode and sources are loaded.
+        """
+
+        if self._store is not None:
+            prefix = await resolve_workspace_prefix(self._store, episode, sources)
+            return scratch_workspace_path(self._datasets_dir, prefix), prefix
+        return require_workspace(self._datasets_dir, episode, sources), None
+
+    async def _write_analysis(
+        self,
+        name: str,
+        payload: Any,
+        *,
+        root: Path,
+        workspace_prefix: str | None,
+    ) -> None:
+        """Write one ``analysis/<name>`` JSON artifact in this backend's mode.
+
+        Local mode is today's sibling-temp publish via :func:`_write_json`;
+        s3 mode is a single PUT of the same bytes to the final key (concurrent
+        writers produce identical bytes for the same inputs, and a completed
+        PUT is the atomic-visibility primitive).
+        """
+
+        if self._store is None or workspace_prefix is None:
+            await _write_json(root, name, payload)
+            return
+        body = (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode(
+            "utf-8"
+        )
+        await self._store.put_stream(
+            analysis_key(workspace_prefix, name), io.BytesIO(body), size_hint=len(body)
+        )
+
     async def _ensure_audio_caches(
-        self, root: Path, sources: Sequence[_SourceRef]
+        self,
+        root: Path,
+        sources: Sequence[_SourceRef],
+        *,
+        workspace_prefix: str | None = None,
     ) -> None:
         """Extract every missing embedded speaker stream in one pass per file."""
 
         if not settings.audio_cache:
+            return
+        if self._store is not None and workspace_prefix is not None:
+            await self._ensure_audio_caches_s3(root, sources, workspace_prefix)
             return
         pending: dict[Path, dict[int, Path]] = defaultdict(dict)
         for source in sources:
@@ -1175,14 +1370,55 @@ class TrackService(BaseService):
                 partial(extract_audio_streams, path, destinations)
             )
 
+    async def _ensure_audio_caches_s3(
+        self, root: Path, sources: Sequence[_SourceRef], workspace_prefix: str
+    ) -> None:
+        """Object-store twin of the bulk FLAC pre-extraction.
+
+        A stream whose bucket object matches its sidecar (HEAD size) and whose
+        local scratch copy matches the sidecar digest is left alone; a valid
+        bucket object with a stale/missing scratch copy is re-materialized by
+        download; anything else is extracted (grouped per container, one
+        ffmpeg pass) and PUT with its sidecar.
+        """
+
+        downloads: list[tuple[UUID, Path]] = []
+        pending: dict[Path, dict[int, Path]] = defaultdict(dict)
+        pending_source: dict[Path, UUID] = {}
+        for source in sources:
+            if source.stream_index is None:
+                continue
+            local = audio_cache_file(root, source.id)
+            sidecar = await self._flac_sidecar_if_bucket_valid(
+                workspace_prefix, source.id
+            )
+            if sidecar is not None:
+                if await self._local_flac_matches(local, sidecar["sha256"]):
+                    continue
+                downloads.append((source.id, local))
+                continue
+            path = source_file(self._datasets_dir, source)
+            pending[path][source.stream_index] = local
+            pending_source[local] = source.id
+        for source_id, local in downloads:
+            await self._download_flac(workspace_prefix, source_id, local)
+        for path, destinations in pending.items():
+            await anyio.to_thread.run_sync(
+                partial(extract_audio_streams, path, destinations)
+            )
+            for local in destinations.values():
+                await self._put_flac(workspace_prefix, pending_source[local], local)
+
     async def _audio_input(
-        self, root: Path, source: _SourceRef
+        self, root: Path, source: _SourceRef, *, workspace_prefix: str | None = None
     ) -> tuple[Path, int | None]:
         """Return the file and stream to decode for one source.
 
         Embedded speaker streams are extracted once into the workspace cache;
         subsequent VAD and embedding runs read the small local FLAC instead of
-        reopening an 11 GB network file for every speaker.
+        reopening an 11 GB network file for every speaker. In s3 mode the cache
+        object lives in the bucket once (see :meth:`_materialize_flac`); the
+        returned path is its validated local working copy.
         """
 
         path = source_file(self._datasets_dir, source)
@@ -1190,6 +1426,9 @@ class TrackService(BaseService):
             return path, None
         if not settings.audio_cache:
             return path, source.stream_index
+        if self._store is not None and workspace_prefix is not None:
+            local = await self._materialize_flac(workspace_prefix, source, root)
+            return local, None
         cache = audio_cache_file(root, source.id)
         exists = await anyio.to_thread.run_sync(cache.is_file)
         if not exists:
@@ -1202,6 +1441,104 @@ class TrackService(BaseService):
                 )
             )
         return cache, None
+
+    async def _materialize_flac(
+        self, workspace_prefix: str, source: _SourceRef, root: Path
+    ) -> Path:
+        """Validate (or create) one speaker FLAC and return its local copy.
+
+        Validity is never existence-only: the bucket object's HEAD size must
+        match the ``<file>.flac.json`` sidecar, and the local working copy's
+        SHA-256 must match the sidecar digest. A valid bucket object re-
+        materializes by download; a stale or torn pair re-extracts with ffmpeg
+        to a local temp and PUTs object then sidecar (a racing pair can only
+        mismatch, which the next validation rejects and repairs).
+        """
+
+        stream_index = source.stream_index
+        assert stream_index is not None  # narrowed by _audio_input
+        local = audio_cache_file(root, source.id)
+        sidecar = await self._flac_sidecar_if_bucket_valid(workspace_prefix, source.id)
+        if sidecar is not None:
+            if await self._local_flac_matches(local, sidecar["sha256"]):
+                return local
+            await self._download_flac(workspace_prefix, source.id, local)
+            return local
+        media_path = source_file(self._datasets_dir, source)
+        await anyio.to_thread.run_sync(
+            partial(
+                extract_audio_stream,
+                media_path,
+                local,
+                stream_index=stream_index,
+            )
+        )
+        await self._put_flac(workspace_prefix, source.id, local)
+        return local
+
+    async def _flac_sidecar_if_bucket_valid(
+        self, workspace_prefix: str, source_id: UUID
+    ) -> dict[str, Any] | None:
+        """The sidecar when HEAD(size) agrees with it, else None (stale cache)."""
+
+        store = self._store
+        assert store is not None  # only called in s3 mode
+        sidecar = await _read_flac_sidecar(store, workspace_prefix, source_id)
+        if sidecar is None:
+            return None
+        head = await store.head(audio_cache_key(workspace_prefix, source_id))
+        if head is None or head.size_bytes != sidecar["size_bytes"]:
+            return None
+        return sidecar
+
+    async def _local_flac_matches(self, local: Path, sha256: str) -> bool:
+        exists = await anyio.to_thread.run_sync(local.is_file)
+        if not exists:
+            return False
+        return await sha256_file_async(local) == sha256
+
+    async def _put_flac(self, workspace_prefix: str, source_id: UUID, local: Path) -> None:
+        """PUT one extracted FLAC, then its ``{sha256, size_bytes}`` sidecar."""
+
+        store = self._store
+        assert store is not None  # only called in s3 mode
+        size = await anyio.to_thread.run_sync(partial(_file_size, local))
+        handle = cast(
+            BinaryIO,
+            await anyio.to_thread.run_sync(partial(Path.open, local, "rb")),
+        )
+        try:
+            result = await store.put_stream(
+                audio_cache_key(workspace_prefix, source_id),
+                handle,
+                size_hint=size,
+            )
+        finally:
+            with anyio.CancelScope(shield=True), suppress(Exception):
+                await anyio.to_thread.run_sync(handle.close)
+        sidecar = {"sha256": result.sha256, "size_bytes": result.size_bytes}
+        body = (json.dumps(sidecar, sort_keys=True) + "\n").encode("utf-8")
+        await store.put_stream(
+            audio_cache_sidecar_key(workspace_prefix, source_id),
+            io.BytesIO(body),
+            size_hint=len(body),
+        )
+
+    async def _download_flac(
+        self, workspace_prefix: str, source_id: UUID, local: Path
+    ) -> None:
+        """Materialize a valid bucket FLAC to its local working copy."""
+
+        store = self._store
+        assert store is not None  # only called in s3 mode
+        streamed = await store.get_stream(audio_cache_key(workspace_prefix, source_id))
+        try:
+            await anyio.to_thread.run_sync(
+                partial(_copy_stream_to_file, streamed.stream, local)
+            )
+        finally:
+            with anyio.CancelScope(shield=True), suppress(Exception):
+                await anyio.to_thread.run_sync(streamed.stream.close)
 
     @staticmethod
     def _angle_targets(
@@ -1782,6 +2119,64 @@ def _read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+async def _get_store_text(store: ObjectStore, key: str) -> str:
+    """Read one small object as UTF-8 text (streams closed shielded)."""
+
+    streamed = await store.get_stream(key)
+    try:
+        data = await anyio.to_thread.run_sync(partial(_read_all, streamed.stream))
+    finally:
+        with anyio.CancelScope(shield=True), suppress(Exception):
+            await anyio.to_thread.run_sync(streamed.stream.close)
+    return data.decode("utf-8")
+
+
+async def _read_flac_sidecar(
+    store: ObjectStore, workspace_prefix: str, source_id: UUID
+) -> dict[str, Any] | None:
+    """Parse the FLAC sidecar; missing or malformed reads as stale (None)."""
+
+    key = audio_cache_sidecar_key(workspace_prefix, source_id)
+    try:
+        text = await _get_store_text(store, key)
+        payload = json.loads(text)
+    except (StorageNotFoundError, ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    sha256 = payload.get("sha256")
+    size = payload.get("size_bytes")
+    if not isinstance(sha256, str) or not sha256 or not isinstance(size, int) or size < 0:
+        return None
+    return {"sha256": sha256, "size_bytes": size}
+
+
+def _read_all(stream: BinaryIO) -> bytes:
+    chunks: list[bytes] = []
+    while chunk := stream.read(1024 * 1024):
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _file_size(path: Path) -> int:
+    return path.stat().st_size
+
+
+def _copy_stream_to_file(stream: BinaryIO, target: Path) -> None:
+    """Copy a store stream to ``target`` via a sibling temp + replace."""
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.stem}.tmp-{uuid4().hex}{target.suffix}")
+    try:
+        with temporary.open("wb") as handle:
+            while chunk := stream.read(1024 * 1024):
+                handle.write(chunk)
+        temporary.replace(target)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
 def _write_text(target: Path, body: str) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_suffix(target.suffix + ".tmp")
@@ -1809,5 +2204,6 @@ __all__ = [
     "TRACKLET_IOU_WEIGHT",
     "TRACKLET_MAX_COST",
     "TRACKLET_MAX_GAP_FACTOR",
+    "ThumbnailHandle",
     "TrackService",
 ]

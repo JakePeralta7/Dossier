@@ -9,27 +9,40 @@ then stores the saved project as an immutable revision with its manifest.
 It is transport-free: the ``filmcraft_build`` queue task calls :meth:`build`,
 and the API only reads the revisions it publishes. A failed build or a failed
 QC gate publishes nothing and removes its staged project and stills.
+
+On the object store (``storage_backend_datasets=s3``) the SRT is resolved
+through the episode's transcript pointer columns to its generation object,
+SHA-verified, and remapped exactly as from the local file; the remapped copy
+is still staged on local scratch for the CLI and its digest lands in the
+revision manifest unchanged in shape. QC stills remain local scratch in this
+phase (their metadata is already in the manifest).
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 import os
 import shutil
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, BinaryIO, cast
 from uuid import UUID, uuid4
 
 import anyio
 
 from app.annotate.srt import SrtParseError
 from app.config import settings
-from app.core.exceptions import InvalidMediaError, InvalidOperationError
+from app.core.exceptions import (
+    InvalidMediaError,
+    InvalidOperationError,
+    StorageNotFoundError,
+)
 from app.core.redact import redact_paths
 from app.edit import captions, graphics, inputs, sfx
 from app.edit.build import (
@@ -65,13 +78,24 @@ from app.repositories.track import PersonMatchRepository, SpeakerTurnRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.edit_projects import PROJECT_SCHEMA_VERSION, EditProjectService
-from app.services.paths import edit_dir, job_dir, qc_dir, require_workspace, source_file
+from app.services.paths import (
+    captions_key,
+    edit_dir,
+    job_dir,
+    qc_dir,
+    require_workspace,
+    resolve_workspace_prefix,
+    scratch_workspace_path,
+    source_file,
+)
 from app.services.selection import (
     select_angles,
     select_audio_source,
     select_microphones,
     select_program,
 )
+from app.storage import datasets_store_or_none
+from app.storage.base import ObjectStore
 
 Progress = Callable[[float, str], Awaitable[None]]
 
@@ -143,6 +167,7 @@ class EditBuildService(BaseService):
         resources_dir: Path | None = None,
         runner: ScriptRunner | None = None,
         timeout_s: float = DEFAULT_TIMEOUT_S,
+        store: ObjectStore | None = None,
     ) -> None:
         super().__init__(uow)
         self._datasets_dir = Path(settings.datasets_dir if datasets_dir is None else datasets_dir)
@@ -151,6 +176,7 @@ class EditBuildService(BaseService):
         )
         self._runner = runner
         self._timeout_s = timeout_s
+        self._store = datasets_store_or_none(settings, injected=store)
 
     async def build(
         self,
@@ -171,7 +197,18 @@ class EditBuildService(BaseService):
             episode.show_id, limit=settings.resources_max_per_show
         )
 
-        root = require_workspace(self._datasets_dir, episode, sources)
+        # Copy the transcript pointer out before the read transaction ends:
+        # in s3 mode the finish pass resolves the SRT through it, never a path.
+        prefix: str | None = None
+        transcript_generation = 0
+        captions_sha256 = ""
+        if self._store is not None:
+            prefix = await resolve_workspace_prefix(self._store, episode, sources)
+            transcript_generation = int(episode.transcript_generation or 0)
+            captions_sha256 = episode.captions_sha256 or ""
+            root = scratch_workspace_path(self._datasets_dir, prefix)
+        else:
+            root = require_workspace(self._datasets_dir, episode, sources)
         title = episode.title
         duration_hint = episode.duration_s
 
@@ -286,6 +323,9 @@ class EditBuildService(BaseService):
             seat_centers=seat_centers,
             program_duration=program_duration,
             warnings=warnings,
+            workspace_prefix=prefix,
+            transcript_generation=transcript_generation,
+            captions_sha256=captions_sha256,
         )
         imports = (*imports, *extra_imports)
 
@@ -308,7 +348,9 @@ class EditBuildService(BaseService):
         project_name = title.strip() or "Rough cut"
 
         await anyio.to_thread.run_sync(partial(staging.parent.mkdir, parents=True, exist_ok=True))
-        projects = EditProjectService(self._uow, datasets_dir=self._datasets_dir)
+        projects = EditProjectService(
+            self._uow, datasets_dir=self._datasets_dir, store=self._store
+        )
         qc_tmp = edit_dir(root) / "qc" / f".tmp-{uuid4().hex}"
         published: EditProjectRevision | None = None
         try:
@@ -398,6 +440,9 @@ class EditBuildService(BaseService):
         seat_centers: dict[tuple[UUID, str], tuple[float, float]],
         program_duration: float,
         warnings: list[str],
+        workspace_prefix: str | None = None,
+        transcript_generation: int = 0,
+        captions_sha256: str = "",
     ) -> tuple[FinishRequest, list[MediaImport], dict[str, Any]]:
         """Select the optional finish assets and build the finish request."""
 
@@ -474,10 +519,29 @@ class EditBuildService(BaseService):
                 SfxCue(media=media, start_s=cue_times[index], duration_s=duration)
             )
 
-        srt_path = captions.captions_source(root)
+        # Resolve the SRT text in this backend's mode: the fixed local file, or
+        # the generation object the episode pointer names (SHA-verified). The
+        # remap/stage below is identical either way, so the manifest's captions
+        # section keeps its exact shape.
+        source_text: str | None = None
+        if self._store is not None and workspace_prefix is not None:
+            source_text = await self._captions_text_from_store(
+                workspace_prefix, transcript_generation, captions_sha256
+            )
+        else:
+            srt_path = captions.captions_source(root)
+            if srt_path is not None:
+                try:
+                    source_text = await anyio.to_thread.run_sync(
+                        partial(srt_path.read_text, encoding="utf-8")
+                    )
+                except (OSError, UnicodeDecodeError) as exc:
+                    raise InvalidOperationError(
+                        "the captions transcript is not a readable SRT file"
+                    ) from exc
         caption_request = None
         caption_manifest: dict[str, Any] = {"applied": False}
-        if srt_path is not None:
+        if source_text is not None:
             style = captions.CaptionStyle(
                 font=font_family,
                 size=settings.captions_font_size,
@@ -486,14 +550,11 @@ class EditBuildService(BaseService):
             )
             # The stored SRT is in absolute program time; the rough cut drops
             # the gaps between turns, so import a copy remapped onto the
-            # output timeline. The original file stays untouched as the
-            # transcript artifact.
+            # output timeline. The original stays untouched as the transcript
+            # artifact (file in local mode, generation object in s3 mode).
             try:
-                source_text = await anyio.to_thread.run_sync(
-                    partial(srt_path.read_text, encoding="utf-8")
-                )
                 remapped_text = captions.remap_srt(source_text, plan.cuts)
-            except (OSError, UnicodeDecodeError, SrtParseError) as exc:
+            except SrtParseError as exc:
                 raise InvalidOperationError(
                     "the captions transcript is not a readable SRT file"
                 ) from exc
@@ -538,6 +599,43 @@ class EditBuildService(BaseService):
             framing=cut_framing(plan, seat_centers),
         )
         return finish, imports, caption_manifest
+
+    async def _captions_text_from_store(
+        self, workspace_prefix: str, generation: int, expected_sha256: str
+    ) -> str | None:
+        """The pointed SRT generation as text, or None when never transcribed.
+
+        A pointer naming a missing or digest-mismatched object fails the build
+        like an unreadable local SRT: silently omitting captions would hide a
+        corrupt pointer. Generation 0 means no transcription was published.
+        """
+
+        if generation <= 0:
+            return None
+        store = self._store
+        assert store is not None  # narrowed by _finish
+        key = captions_key(workspace_prefix, generation)
+        try:
+            streamed = await store.get_stream(key)
+        except StorageNotFoundError as exc:
+            raise InvalidOperationError(
+                "the captions transcript is not a readable SRT file"
+            ) from exc
+        try:
+            data = await anyio.to_thread.run_sync(partial(_read_all, streamed.stream))
+        finally:
+            with anyio.CancelScope(shield=True), suppress(Exception):
+                await anyio.to_thread.run_sync(streamed.stream.close)
+        if expected_sha256 and hashlib.sha256(data).hexdigest() != expected_sha256:
+            raise InvalidOperationError(
+                "the captions transcript does not match its recorded sha256"
+            )
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise InvalidOperationError(
+                "the captions transcript is not a readable SRT file"
+            ) from exc
 
     def _imports(
         self,
@@ -588,6 +686,13 @@ class EditBuildService(BaseService):
                 )
             )
         return tuple(imports), audio_key
+
+
+def _read_all(stream: BinaryIO) -> bytes:
+    chunks: list[bytes] = []
+    while chunk := stream.read(1024 * 1024):
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _resource_import(resource: SelectedResource) -> MediaImport:

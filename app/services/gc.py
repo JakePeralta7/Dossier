@@ -129,6 +129,7 @@ class ResourceGcService(BaseService):
         datasets_dir: Path | None = None,
         grace_days: int | None = None,
         resources_backend: str | None = None,
+        datasets_backend: str | None = None,
     ) -> None:
         super().__init__(uow)
         self._resources_dir = Path(
@@ -145,18 +146,27 @@ class ResourceGcService(BaseService):
             if resources_backend is None
             else resources_backend
         )
+        self._datasets_backend = (
+            settings.storage_backend_datasets
+            if datasets_backend is None
+            else datasets_backend
+        )
 
     async def sweep(
         self, *, progress: Progress | None = None
     ) -> ResourceGcResult:
         """Collect every reference, then sweep the volume in a worker thread."""
 
-        if self._resources_backend == "s3":
+        if self._resources_backend == "s3" or self._datasets_backend == "s3":
             # Fail closed: with blobs in the bucket a filesystem walk would
-            # guess at references it cannot see. Listing-based GC lands in a
-            # later phase; until then this sweep deletes nothing at all.
+            # guess at references it cannot see - and with datasets on s3 the
+            # revision manifests it collects references from are objects, not
+            # files, so the reference set would silently shrink. Listing-based
+            # GC lands in a later phase; until then this sweep deletes nothing
+            # at all (Task 2 posture, unchanged by Phase 2).
+            which = "resources" if self._resources_backend == "s3" else "datasets"
             warning = (
-                "resources backend is s3; resource garbage collection is "
+                f"{which} backend is s3; resource garbage collection is "
                 "unavailable until listing-based GC lands, nothing was deleted"
             )
             logger.warning("gc_resources: %s", warning)
@@ -210,6 +220,7 @@ class ExportGcService(BaseService):
         datasets_dir: Path | None = None,
         retention_days: int | None = None,
         temp_grace_days: int = 1,
+        datasets_backend: str | None = None,
     ) -> None:
         super().__init__(uow)
         self._exports_dir = Path(
@@ -224,6 +235,11 @@ class ExportGcService(BaseService):
             else retention_days
         )
         self._temp_grace_days = temp_grace_days
+        self._datasets_backend = (
+            settings.storage_backend_datasets
+            if datasets_backend is None
+            else datasets_backend
+        )
 
     async def sweep(
         self, *, progress: Progress | None = None
@@ -232,9 +248,17 @@ class ExportGcService(BaseService):
 
         started = time.time()
         await _report(progress, 0.02, "collecting export sweep roots")
-        workspaces, unresolved = await _resolve_workspaces(
-            self._uow, self._datasets_dir
-        )
+        if self._datasets_backend == "s3":
+            # Interim (Phase 2): workspace revisions/proxies now live in the
+            # bucket, so a local temp walk there would guess. Skip those roots
+            # with a warning; the exports root itself is still local until its
+            # own phase. Task 6 owns the listing-based rewrite.
+            workspaces: list[Path] = []
+            unresolved = 0
+        else:
+            workspaces, unresolved = await _resolve_workspaces(
+                self._uow, self._datasets_dir
+            )
         await self._uow.end_read_transaction()
 
         await _report(progress, 0.10, "sweeping exports")
@@ -247,6 +271,7 @@ class ExportGcService(BaseService):
                 retention_seconds=self._retention_days * 24 * 60 * 60,
                 temp_grace_seconds=self._temp_grace_days * 24 * 60 * 60,
                 now=started,
+                workspace_temps=self._datasets_backend != "s3",
             )
         )
         for warning in outcome.warnings:
@@ -500,11 +525,16 @@ def _sweep_exports(
     retention_seconds: float,
     temp_grace_seconds: float,
     now: float | None = None,
+    workspace_temps: bool = True,
 ) -> _ExportSweep:
     """Delete old export units and stale temporaries; count the outcome."""
 
     clock = time.time() if now is None else now
     outcome = _ExportSweep()
+    if not workspace_temps:
+        outcome.warnings.append(
+            "datasets backend is s3; workspace temp files were not swept"
+        )
     if unresolved_workspaces:
         outcome.warnings.append(
             f"{unresolved_workspaces} episode workspace(s) could not be "
@@ -536,7 +566,7 @@ def _sweep_exports(
         outcome.dirs_pruned += _prune_empty(directories, root=root)
 
     temp_cutoff = clock - temp_grace_seconds
-    edits = [edit_dir(workspace) for workspace in workspaces]
+    edits = [edit_dir(workspace) for workspace in workspaces] if workspace_temps else []
     # The exports root holds user-chosen names, so only hidden temporaries are
     # swept there. The revisions/proxies roots are app-generated only: the
     # proxy writer's visible ``<source_id>.tmp-<hex>.mp4`` is a leftover there.

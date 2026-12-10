@@ -49,8 +49,13 @@ from app.repositories.track import (
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.labels import LabelExportResult, LabelService, Progress
-from app.services.paths import require_workspace
-from app.services.voiceprints import load_voiceprint_entries
+from app.services.paths import require_workspace, resolve_workspace_prefix
+from app.services.voiceprints import (
+    load_voiceprint_entries,
+    load_voiceprint_entries_from_store,
+)
+from app.storage import datasets_store_or_none
+from app.storage.base import ObjectStore
 
 logger = logging.getLogger("dossier.matches")
 
@@ -89,11 +94,18 @@ class SplitResult:
 class MatchService(BaseService):
     """Read and write confirmed cluster-to-person mappings."""
 
-    def __init__(self, uow: UnitOfWork, *, datasets_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        *,
+        datasets_dir: Path | None = None,
+        store: ObjectStore | None = None,
+    ) -> None:
         super().__init__(uow)
         self._datasets_dir = Path(
             settings.datasets_dir if datasets_dir is None else datasets_dir
         )
+        self._store = datasets_store_or_none(settings, injected=store)
 
     # ------------------------------------------------------------------ reads
 
@@ -677,7 +689,9 @@ class MatchService(BaseService):
         """
 
         await self.require_cleared(episode_id)
-        service = LabelService(self._uow, datasets_dir=self._datasets_dir)
+        service = LabelService(
+            self._uow, datasets_dir=self._datasets_dir, store=self._store
+        )
         return await service.export(episode_id, progress=progress)
 
     # ------------------------------------------------------------------ helpers
@@ -787,8 +801,12 @@ class MatchService(BaseService):
         sources = await self._uow.repo(SourceRepository).list_for_episode(
             episode_id
         )
-        root = require_workspace(self._datasets_dir, episode, sources)
-        entries = await load_voiceprint_entries(root)
+        if self._store is not None:
+            prefix = await resolve_workspace_prefix(self._store, episode, sources)
+            entries = await load_voiceprint_entries_from_store(self._store, prefix)
+        else:
+            root = require_workspace(self._datasets_dir, episode, sources)
+            entries = await load_voiceprint_entries(root)
         if entries is None:
             raise InvalidOperationError(
                 "analysis/voiceprints.json is missing; run embed_voices first"

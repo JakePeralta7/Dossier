@@ -29,6 +29,7 @@ import numpy as np
 
 from app.checks import expected_embedding_dimension
 from app.config import settings
+from app.core.exceptions import InvalidOperationError
 from app.models.episode import Episode
 from app.models.face_track import FaceTrack
 from app.models.speaker_turn import SpeakerTurn
@@ -37,9 +38,14 @@ from app.repositories.person import FaceprintRepository, VoiceprintRepository
 from app.repositories.track import FaceTrackRepository, SpeakerTurnRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
-from app.services.paths import workspace_root
+from app.services.paths import resolve_workspace_prefix, workspace_root
 from app.services.thresholds import resolve_match_thresholds
-from app.services.voiceprints import load_voiceprint_entries
+from app.services.voiceprints import (
+    load_voiceprint_entries,
+    load_voiceprint_entries_from_store,
+)
+from app.storage import datasets_store_or_none
+from app.storage.base import ObjectStore
 
 Evidence = Literal["voice", "face"]
 
@@ -106,11 +112,18 @@ class IdentitySuggestions:
 class IdentityService(BaseService):
     """Suggest known show members for each voice cluster and face track."""
 
-    def __init__(self, uow: UnitOfWork, *, datasets_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        *,
+        datasets_dir: Path | None = None,
+        store: ObjectStore | None = None,
+    ) -> None:
         super().__init__(uow)
         self._datasets_dir = Path(
             settings.datasets_dir if datasets_dir is None else datasets_dir
         )
+        self._store = datasets_store_or_none(settings, injected=store)
 
     async def suggest(self, episode_id: UUID) -> IdentitySuggestions:
         """Rank show people for the episode's clusters and face tracks.
@@ -135,8 +148,22 @@ class IdentityService(BaseService):
         sources = await self._uow.repo(SourceRepository).list_for_episode(
             episode_id
         )
-        root = workspace_root(self._datasets_dir, episode, sources)
-        entries = None if root is None else await load_voiceprint_entries(root)
+        if self._store is not None:
+            # No resolvable workspace reads the same as a missing artifact: a
+            # skip reason, never an error (mirrors the local root-is-None path).
+            try:
+                prefix = await resolve_workspace_prefix(
+                    self._store, episode, sources
+                )
+            except InvalidOperationError:
+                entries = None
+            else:
+                entries = await load_voiceprint_entries_from_store(
+                    self._store, prefix
+                )
+        else:
+            root = workspace_root(self._datasets_dir, episode, sources)
+            entries = None if root is None else await load_voiceprint_entries(root)
         if entries is None:
             skipped.append(SKIP_NO_VOICEPRINTS)
             entries = []

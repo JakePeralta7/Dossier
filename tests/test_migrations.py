@@ -196,6 +196,9 @@ def test_upgrade_check_downgrade_upgrade() -> None:
                 ("episode", "workspace"),
                 ("episode", "media_root"),
                 ("episode", "media_path"),
+                ("episode", "transcript_generation"),
+                ("episode", "transcript_sha256"),
+                ("episode", "captions_sha256"),
                 ("speaker_turn", "face_track_id"),
                 ("show_resource", "show_id"),
                 ("show_resource", "kind"),
@@ -221,6 +224,26 @@ def test_upgrade_check_downgrade_upgrade() -> None:
                 )
             ).scalar_one()
             assert "'{}'::jsonb" in resource_metadata_default
+
+            # 0014: transcript pointer columns, defaulted so pre-0014 episode
+            # rows read as "nothing published" (generation 0, empty digests).
+            pointer_columns = {
+                row[0]: (row[1], row[2], row[3])
+                for row in connection.execute(
+                    text(
+                        "SELECT column_name, data_type, is_nullable, column_default "
+                        "FROM information_schema.columns "
+                        "WHERE table_schema = 'public' AND table_name = 'episode' "
+                        "AND column_name IN ('transcript_generation', "
+                        "'transcript_sha256', 'captions_sha256')"
+                    )
+                )
+            }
+            assert pointer_columns == {
+                "transcript_generation": ("integer", "NO", "0"),
+                "transcript_sha256": ("text", "NO", "''::text"),
+                "captions_sha256": ("text", "NO", "''::text"),
+            }
 
             # job.params: JSONB, NOT NULL and defaulted so pre-0012 rows stay
             # valid after the upgrade.
@@ -372,6 +395,73 @@ def test_upgrade_check_downgrade_upgrade() -> None:
     engine = create_engine(url, poolclass=NullPool)
     try:
         assert _table_names(engine) == {"alembic_version"}
+    finally:
+        engine.dispose()
+
+    command.upgrade(config, "head")
+    command.check(config)
+
+
+def test_transcript_pointer_columns_on_a_populated_database() -> None:
+    """0014 upgrade defaults existing episode rows; downgrade drops cleanly."""
+
+    _ensure_database(MIGRATIONS_DB)
+    url = _migration_url()
+    config = alembic_config(url)
+
+    command.downgrade(config, "base")
+    command.upgrade(config, "0013")
+    engine = create_engine(url, poolclass=NullPool)
+    try:
+        with engine.begin() as connection:
+            show_id = connection.execute(
+                text("INSERT INTO show (name) VALUES ('pointer-show') RETURNING id")
+            ).scalar_one()
+            connection.execute(
+                text(
+                    "INSERT INTO episode (show_id, title) "
+                    "VALUES (:show_id, 'populated')"
+                ),
+                {"show_id": show_id},
+            )
+    finally:
+        engine.dispose()
+
+    command.upgrade(config, "head")
+    command.check(config)
+    engine = create_engine(url, poolclass=NullPool)
+    try:
+        with engine.connect() as connection:
+            row = connection.execute(
+                text(
+                    "SELECT transcript_generation, transcript_sha256, "
+                    "captions_sha256 FROM episode WHERE title = 'populated'"
+                )
+            ).one()
+            assert tuple(row) == (0, "", "")
+    finally:
+        engine.dispose()
+
+    command.downgrade(config, "0013")
+    engine = create_engine(url, poolclass=NullPool)
+    try:
+        with engine.connect() as connection:
+            columns = {
+                row[0]
+                for row in connection.execute(
+                    text(
+                        "SELECT column_name FROM information_schema.columns "
+                        "WHERE table_schema = 'public' AND table_name = 'episode'"
+                    )
+                )
+            }
+            assert "transcript_generation" not in columns
+            assert "transcript_sha256" not in columns
+            assert "captions_sha256" not in columns
+            # The populated row itself survives the downgrade.
+            assert connection.execute(
+                text("SELECT count(*) FROM episode WHERE title = 'populated'")
+            ).scalar_one() == 1
     finally:
         engine.dispose()
 

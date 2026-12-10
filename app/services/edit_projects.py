@@ -13,18 +13,30 @@ and has re-checked the head. A losing concurrent save therefore never overwrites
 the winner's bytes. A failure after publication (for example a failed commit)
 leaves an orphan file for a future GC: this service never deletes a published
 file, because a committed revision may reference it.
+
+On the object store (``storage_backend_datasets=s3``) the same ordering holds
+with staging objects instead of sibling temps: the revision (and manifest, when
+present) are PUT to unique staging keys outside any transaction - the S3
+adapter sends large bodies as multipart - then a short row-lock transaction
+re-checks the head, server-side-copies the staging objects to their immutable
+final keys, inserts the row, and copies the manifest second. A loser aborts by
+deleting its staging objects and never copies to a final key; a failure after
+the copy leaves an invisible orphan object exactly like today's orphan file.
+Readers still resolve only through DB rows and SHA-verify the bytes.
 """
 
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any, Literal
+from typing import Any, BinaryIO, Literal
 from uuid import UUID, uuid4
 
 import anyio
@@ -36,6 +48,7 @@ from app.core.exceptions import (
     InvalidOperationError,
     NotFoundError,
     PayloadTooLargeError,
+    StorageNotFoundError,
 )
 from app.media.storage import resolve_under
 from app.models.edit_project import EditProject, EditProjectRevision
@@ -48,7 +61,16 @@ from app.repositories.episode import SourceRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService, PageResult
 from app.services.exporting import fsync_directory
-from app.services.paths import manifest_file, require_workspace, revision_file
+from app.services.paths import (
+    manifest_file,
+    manifest_key,
+    require_workspace,
+    resolve_workspace_prefix,
+    revision_file,
+    revision_key,
+)
+from app.storage import datasets_store_or_none
+from app.storage.base import ObjectStore
 
 PROJECT_SCHEMA_VERSION = 19
 """The only .fcproj schema this build reads and writes (FilmCraft 0.21.1)."""
@@ -75,6 +97,8 @@ class EditProjectService(BaseService):
         uow: UnitOfWork,
         datasets_dir: Path | None = None,
         exports_dir: Path | None = None,
+        *,
+        store: ObjectStore | None = None,
     ) -> None:
         super().__init__(uow)
         self._datasets_dir = Path(
@@ -83,6 +107,9 @@ class EditProjectService(BaseService):
         self._exports_dir = Path(
             settings.exports_dir if exports_dir is None else exports_dir
         )
+        # None keeps the local sibling-temp publish byte-identical; an injected
+        # store (or the s3 backend switch) routes revisions through it.
+        self._store = datasets_store_or_none(settings, injected=store)
 
     # ------------------------------------------------------------------ reads
 
@@ -181,6 +208,9 @@ class EditProjectService(BaseService):
     ) -> bytes:
         """Read, resolve and hash-check one revision's stored bytes."""
 
+        if self._store is not None:
+            prefix = await self._workspace_prefix(episode_id)
+            return await self._read_row_from_store(prefix, row)
         root = await self._workspace(episode_id)
         try:
             path = resolve_under(root, row.path)
@@ -191,6 +221,40 @@ class EditProjectService(BaseService):
         return await anyio.to_thread.run_sync(
             partial(_read_verified, path, row.sha256, row.revision)
         )
+
+    async def _read_row_from_store(self, prefix: str, row: EditProjectRevision) -> bytes:
+        """Read one revision's object and hash-check it against its row.
+
+        The stored path must stay a clean relative suffix below the workspace
+        prefix; anything else (or a missing object) is the same 404 the local
+        reader gives an escaping row, so a tampered row never becomes an
+        arbitrary-object read.
+        """
+
+        store = self._store
+        assert store is not None  # narrowed by _read_row
+        key = _stored_revision_key(prefix, row.path, row.revision)
+        try:
+            streamed = await store.get_stream(key)
+        except StorageNotFoundError as exc:
+            raise NotFoundError("edit revision", row.revision) from exc
+        try:
+            content = await anyio.to_thread.run_sync(
+                partial(_read_all, streamed.stream)
+            )
+        finally:
+            with anyio.CancelScope(shield=True), suppress(Exception):
+                await anyio.to_thread.run_sync(streamed.stream.close)
+        return _verify_bytes(content, row.sha256, row.revision)
+
+    async def _workspace_prefix(self, episode_id: UUID) -> str:
+        """The episode's workspace key prefix on the object store."""
+
+        store = self._store
+        assert store is not None  # only called in s3 mode
+        episode = await self._uow.repository(Episode).require(episode_id)
+        sources = await self._uow.repo(SourceRepository).list_for_episode(episode_id)
+        return await resolve_workspace_prefix(store, episode, sources)
 
     # ------------------------------------------------------------------ store
 
@@ -216,6 +280,17 @@ class EditProjectService(BaseService):
         _validate_source(source, base_revision)
         _validate_expected_head(expected_head)
         manifest_bytes = _manifest_bytes(manifest)
+
+        if self._store is not None:
+            return await self._store_on_object_store(
+                episode_id,
+                content=content,
+                source=source,
+                base_revision=base_revision,
+                schema_version=schema_version,
+                expected_head=expected_head,
+                manifest_bytes=manifest_bytes,
+            )
 
         root = await self._workspace(episode_id)
         projects = self._uow.repo(EditProjectRepository)
@@ -292,6 +367,101 @@ class EditProjectService(BaseService):
                 await anyio.to_thread.run_sync(
                     partial(_discard, manifest_temporary)
                 )
+
+    async def _store_on_object_store(
+        self,
+        episode_id: UUID,
+        *,
+        content: bytes,
+        source: ProjectSource,
+        base_revision: int | None,
+        schema_version: int,
+        expected_head: int | None,
+        manifest_bytes: bytes | None,
+    ) -> EditProjectRevision:
+        """The object-store twin of :meth:`store` (see the module docstring).
+
+        Staging PUTs run outside any transaction; the copy to the immutable
+        final key, the row insert and the manifest copy happen inside the
+        row-lock transaction after the head re-check, manifest second. Losers
+        delete their staging objects in shielded cleanup and never copy.
+        """
+
+        store = self._store
+        assert store is not None  # narrowed by store()
+        prefix = await self._workspace_prefix(episode_id)
+        projects = self._uow.repo(EditProjectRepository)
+        project = await projects.by_episode(episode_id)
+        head = 0 if project is None else project.head_revision
+        _require_expected_head(expected_head, head)
+
+        token = uuid4().hex
+        staging_key = f"{prefix}/analysis/edit/.staging/{token}.fcproj"
+        manifest_staging_key = (
+            f"{prefix}/analysis/edit/.staging/{token}.json"
+            if manifest_bytes is not None
+            else None
+        )
+        try:
+            await store.put_stream(
+                staging_key, io.BytesIO(content), size_hint=len(content)
+            )
+            if manifest_bytes is not None and manifest_staging_key is not None:
+                await store.put_stream(
+                    manifest_staging_key,
+                    io.BytesIO(manifest_bytes),
+                    size_hint=len(manifest_bytes),
+                )
+            async with self._uow.transaction():
+                # Fresh scalar lock, never the identity map (see store()).
+                locked_head = await projects.lock_head(episode_id)
+                current = 0 if locked_head is None else locked_head
+                _require_expected_head(expected_head, current)
+                if current != head:
+                    raise ConflictError(
+                        f"the edit project head moved to {current}; "
+                        f"expected {head}"
+                    )
+                if locked_head is None:
+                    project_row = await projects.add(
+                        EditProject(episode_id=episode_id, head_revision=0)
+                    )
+                else:
+                    project_row = await projects.require_by_episode(episode_id)
+                revision = current + 1
+                await store.copy(staging_key, revision_key(prefix, revision))
+                row = await self._uow.repo(EditProjectRevisionRepository).add(
+                    EditProjectRevision(
+                        project_id=project_row.id,
+                        revision=revision,
+                        source=source,
+                        base_revision=base_revision,
+                        schema_version=schema_version,
+                        sha256=hashlib.sha256(content).hexdigest(),
+                        size_bytes=len(content),
+                        path=revision_key(prefix, revision).removeprefix(f"{prefix}/"),
+                    )
+                )
+                project_row.head_revision = revision
+                await self._uow.session.flush()
+                if manifest_staging_key is not None:
+                    await store.copy(
+                        manifest_staging_key, manifest_key(prefix, revision)
+                    )
+                return row
+        except IntegrityError as exc:
+            raise ConflictError(
+                "a concurrent save already took this revision"
+            ) from exc
+        finally:
+            # Shielded staging cleanup: a cancellation must not strand the
+            # only-copy staging objects, and a cleanup failure must not mask
+            # the outcome (orphan staging is a GC problem, never a read path).
+            with anyio.CancelScope(shield=True), suppress(Exception):
+                await store.delete(staging_key)
+            if manifest_staging_key is not None:
+                with anyio.CancelScope(shield=True), suppress(Exception):
+                    await store.delete(manifest_staging_key)
 
     # ------------------------------------------------------------------ helpers
 
@@ -370,11 +540,45 @@ def _read_verified(path: Path, sha256: str, revision: int) -> bytes:
         content = path.read_bytes()
     except OSError as exc:
         raise NotFoundError("edit revision", revision) from exc
+    return _verify_bytes(content, sha256, revision)
+
+
+def _verify_bytes(content: bytes, sha256: str, revision: int) -> bytes:
+    """Return ``content`` when it matches the row's sha256, else raise."""
+
     if hashlib.sha256(content).hexdigest() != sha256:
         raise InvalidOperationError(
             f"edit revision {revision} does not match its recorded sha256"
         )
     return content
+
+
+def _read_all(stream: BinaryIO) -> bytes:
+    """Drain a store stream (runs in a worker thread)."""
+
+    chunks: list[bytes] = []
+    while chunk := stream.read(1024 * 1024):
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _stored_revision_key(prefix: str, path: str, revision: int) -> str:
+    """The object key for a row's stored path, or the revision 404.
+
+    The suffix must be a clean relative path under the workspace prefix - no
+    absolute form, no backslashes, no empty/``.``/``..`` segments - mirroring
+    the local reader's ``resolve_under`` gate.
+    """
+
+    parts = path.split("/") if path else []
+    if (
+        not parts
+        or path.startswith("/")
+        or "\\" in path
+        or any(part in {"", ".", ".."} for part in parts)
+    ):
+        raise NotFoundError("edit revision", revision)
+    return f"{prefix}/{path}"
 
 
 def _validate_source(source: str, base_revision: int | None) -> None:

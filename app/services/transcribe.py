@@ -16,6 +16,16 @@ with a conflict when another run published meanwhile, and otherwise swaps
 both files in with ``os.replace``. A failure or cancellation therefore leaves
 the previous outputs untouched and no temporary audio behind.
 
+On the object store (``storage_backend_datasets=s3``) the pair is published as
+generations instead: ``analysis/transcript/gen-<n>.json`` and
+``analysis/captions/gen-<n>.srt`` from unique staging objects, copied to their
+generation keys inside the episode-lock transaction, which then flips
+``transcript_generation`` and both digests on the episode row. The snapshot
+conflict check becomes a generation comparison under that lock; rollback is
+simply not flipping (the previous generation stays readable), and a loser
+never copies to a generation key. Local mode keeps the fixed paths and pair
+swap and never writes the pointer columns (they stay ``0``/``""``).
+
 Speaker labels come only from diarization turns by time overlap. The
 transcript carries the turn's cluster name, never a person identity and never
 any biometric data. Messages that leave the service (job rows, logs) carry
@@ -24,8 +34,10 @@ counts and backend names only, never a host path or transcript text.
 
 from __future__ import annotations
 
+import io
 import json
 import logging
+import tempfile
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
@@ -57,8 +69,18 @@ from app.repositories.track import SpeakerTurnRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.exporting import fsync_directory, fsync_file
-from app.services.paths import analysis_dir, require_workspace, source_file
+from app.services.paths import (
+    analysis_dir,
+    captions_key,
+    require_workspace,
+    resolve_workspace_prefix,
+    scratch_workspace_path,
+    source_file,
+    transcript_key,
+)
 from app.services.selection import select_audio_source, select_microphones, select_program
+from app.storage import datasets_store_or_none
+from app.storage.base import ObjectStore
 
 Progress = Callable[[float, str], Awaitable[None]]
 
@@ -199,10 +221,12 @@ class TranscribeService(BaseService):
         *,
         datasets_dir: Path | None = None,
         transcriber_factory: TranscriberFactory | None = None,
+        store: ObjectStore | None = None,
     ) -> None:
         super().__init__(uow)
         self._datasets_dir = Path(settings.datasets_dir if datasets_dir is None else datasets_dir)
         self._factory = transcriber_factory or _default_factory
+        self._store = datasets_store_or_none(settings, injected=store)
 
     async def transcribe(
         self,
@@ -219,6 +243,8 @@ class TranscribeService(BaseService):
             turns,
             show_language,
             existing,
+            prefix,
+            snapshot_generation,
         ) = await self._load(episode_id)
 
         program = select_program(source_refs)
@@ -255,13 +281,24 @@ class TranscribeService(BaseService):
             sherpa_tokens=Path(settings.asr_sherpa_tokens),
         )
 
-        analysis = analysis_dir(root)
         token = uuid4().hex
-        temp_audio = analysis / f".transcribe-{token}.wav"
-        temp_transcript = analysis / f".transcript.json.tmp-{token}"
-        temp_srt = analysis / f".captions.srt.tmp-{token}"
+        if self._store is None:
+            analysis = analysis_dir(root)
+            temp_audio = analysis / f".transcribe-{token}.wav"
+            temp_transcript = analysis / f".transcript.json.tmp-{token}"
+            temp_srt = analysis / f".captions.srt.tmp-{token}"
+        else:
+            # The workspace is in the bucket; scratch audio lives in the system
+            # temp directory and is removed by the finally below either way.
+            scratch = Path(tempfile.gettempdir())
+            temp_audio = scratch / f"dossier-transcribe-{token}.wav"
+            temp_transcript = scratch / f"dossier-transcript-{token}.json.tmp"
+            temp_srt = scratch / f"dossier-captions-{token}.srt.tmp"
         try:
-            await anyio.to_thread.run_sync(partial(analysis.mkdir, parents=True, exist_ok=True))
+            if self._store is None:
+                await anyio.to_thread.run_sync(
+                    partial(analysis.mkdir, parents=True, exist_ok=True)
+                )
 
             await _report(progress, 0.30, "extracting the program audio")
             try:
@@ -310,10 +347,21 @@ class TranscribeService(BaseService):
             )
 
             await _report(progress, 0.85, "writing the transcript and captions")
-            await anyio.to_thread.run_sync(
-                partial(_write_temps, temp_transcript, temp_srt, payload, cues)
-            )
-            await self._publish(episode_id, root, existing, temp_transcript, temp_srt)
+            if self._store is None:
+                await anyio.to_thread.run_sync(
+                    partial(_write_temps, temp_transcript, temp_srt, payload, cues)
+                )
+                await self._publish(episode_id, root, existing, temp_transcript, temp_srt)
+            else:
+                assert prefix is not None  # narrowed by _load in s3 mode
+                transcript_bytes, srt_bytes = _render_outputs(payload, cues)
+                await self._publish_to_store(
+                    episode_id,
+                    prefix,
+                    snapshot_generation,
+                    transcript_bytes,
+                    srt_bytes,
+                )
 
             outcome = TranscribeOutcome(
                 language=payload["language"],
@@ -337,8 +385,22 @@ class TranscribeService(BaseService):
 
     async def _load(
         self, episode_id: UUID
-    ) -> tuple[Path, list[_SourceRef], list[_TurnRef], str, tuple[str | None, str | None]]:
-        """Read and copy everything the long phase needs, under the episode lock."""
+    ) -> tuple[
+        Path,
+        list[_SourceRef],
+        list[_TurnRef],
+        str,
+        tuple[str | None, str | None],
+        str | None,
+        int,
+    ]:
+        """Read and copy everything the long phase needs, under the episode lock.
+
+        Local mode snapshots the pair's file digests; s3 mode snapshots the
+        pointer generation (taken under the same lock, for the same reason:
+        a run publishing right after we release it must conflict, not become
+        our baseline) plus the workspace prefix.
+        """
 
         async with self._uow.transaction():
             await self._uow.repo(EpisodeRepository).lock(episode_id)
@@ -348,7 +410,19 @@ class TranscribeService(BaseService):
             show = await self._uow.repo(ShowRepository).get(episode.show_id)
             if show is None:
                 raise InvalidOperationError("the episode's show was not found")
-            root = require_workspace(self._datasets_dir, episode, sources)
+            prefix: str | None = None
+            snapshot_generation = 0
+            if self._store is not None:
+                prefix = await resolve_workspace_prefix(self._store, episode, sources)
+                root = scratch_workspace_path(self._datasets_dir, prefix)
+                snapshot_generation = int(episode.transcript_generation or 0)
+                existing: tuple[str | None, str | None] = (
+                    episode.transcript_sha256 or None,
+                    episode.captions_sha256 or None,
+                )
+            else:
+                root = require_workspace(self._datasets_dir, episode, sources)
+                existing = await _digests(root)
             source_refs = [_SourceRef.of(source) for source in sources]
             turns = [
                 _TurnRef(
@@ -359,11 +433,15 @@ class TranscribeService(BaseService):
                 for turn in turn_rows
             ]
             show_language = str(show.language or "")
-            # The snapshot must be taken while the lock is held: a run that
-            # publishes right after we release it would otherwise become our
-            # baseline and be silently overwritten instead of a conflict.
-            existing = await _digests(root)
-        return root, source_refs, turns, show_language, existing
+        return (
+            root,
+            source_refs,
+            turns,
+            show_language,
+            existing,
+            prefix,
+            snapshot_generation,
+        )
 
     async def _publish(
         self,
@@ -391,6 +469,61 @@ class TranscribeService(BaseService):
                     analysis_dir(root) / CAPTIONS_FILENAME,
                 )
             )
+
+    async def _publish_to_store(
+        self,
+        episode_id: UUID,
+        prefix: str,
+        snapshot_generation: int,
+        transcript_bytes: bytes,
+        srt_bytes: bytes,
+    ) -> None:
+        """Publish both generation objects and flip the pointer, or conflict.
+
+        Staging PUTs run outside any transaction. Inside the episode lock the
+        generation is re-checked (the digest-snapshot check, as a generation
+        comparison), the staging objects are copied to ``gen-<snapshot+1>``
+        keys transcript-first, and only then are the pointer columns flipped -
+        so a failed copy or commit leaves the previous generation readable and
+        a loser never reaches a generation key. Staging objects are deleted in
+        shielded cleanup on every path.
+        """
+
+        store = self._store
+        assert store is not None  # narrowed by transcribe()
+        token = uuid4().hex
+        staging_transcript = f"{prefix}/analysis/transcript/.staging-{token}.json"
+        staging_srt = f"{prefix}/analysis/captions/.staging-{token}.srt"
+        try:
+            transcript_result = await store.put_stream(
+                staging_transcript,
+                io.BytesIO(transcript_bytes),
+                size_hint=len(transcript_bytes),
+            )
+            srt_result = await store.put_stream(
+                staging_srt, io.BytesIO(srt_bytes), size_hint=len(srt_bytes)
+            )
+            async with self._uow.transaction():
+                episode = await self._uow.repo(EpisodeRepository).lock(episode_id)
+                if int(episode.transcript_generation or 0) != snapshot_generation:
+                    raise ConflictError(
+                        "another transcription published while this one was running; "
+                        "the published transcript was kept"
+                    )
+                generation = snapshot_generation + 1
+                await store.copy(
+                    staging_transcript, transcript_key(prefix, generation)
+                )
+                await store.copy(staging_srt, captions_key(prefix, generation))
+                episode.transcript_generation = generation
+                episode.transcript_sha256 = transcript_result.sha256
+                episode.captions_sha256 = srt_result.sha256
+                await self._uow.session.flush()
+        finally:
+            with anyio.CancelScope(shield=True), suppress(Exception):
+                await store.delete(staging_transcript)
+            with anyio.CancelScope(shield=True), suppress(Exception):
+                await store.delete(staging_srt)
 
 
 def _label_segments(
@@ -451,12 +584,19 @@ def _transcript_payload(
     }
 
 
+def _render_outputs(payload: dict[str, Any], cues: Sequence[Cue]) -> tuple[bytes, bytes]:
+    """The exact transcript/SRT bytes both backends publish."""
+
+    transcript_text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    return transcript_text.encode("utf-8"), format_srt(cues).encode("utf-8")
+
+
 def _write_temps(
     temp_transcript: Path, temp_srt: Path, payload: dict[str, Any], cues: Sequence[Cue]
 ) -> None:
-    transcript_text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
-    _write_sibling(temp_transcript, transcript_text.encode("utf-8"))
-    _write_sibling(temp_srt, format_srt(cues).encode("utf-8"))
+    transcript_bytes, srt_bytes = _render_outputs(payload, cues)
+    _write_sibling(temp_transcript, transcript_bytes)
+    _write_sibling(temp_srt, srt_bytes)
 
 
 def _write_sibling(path: Path, content: bytes) -> None:

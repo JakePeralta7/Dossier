@@ -8,14 +8,16 @@ is rejected the same way everywhere instead of being silently half-read.
 from __future__ import annotations
 
 import json
+from contextlib import suppress
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import anyio
 
-from app.core.exceptions import InvalidOperationError
-from app.services.paths import analysis_file
+from app.core.exceptions import InvalidOperationError, StorageNotFoundError
+from app.services.paths import analysis_file, analysis_key
+from app.storage.base import ObjectStore
 
 
 async def load_voiceprint_entries(root: Path) -> list[dict[str, Any]] | None:
@@ -32,6 +34,34 @@ async def load_voiceprint_entries(root: Path) -> list[dict[str, Any]] | None:
     if not exists:
         return None
     text = await anyio.to_thread.run_sync(partial(_read_text, path))
+    return _parse_entries(text)
+
+
+async def load_voiceprint_entries_from_store(
+    store: ObjectStore, workspace_prefix: str
+) -> list[dict[str, Any]] | None:
+    """The object-store twin of :func:`load_voiceprint_entries` (same rules)."""
+
+    key = analysis_key(workspace_prefix, "voiceprints.json")
+    try:
+        streamed = await store.get_stream(key)
+    except StorageNotFoundError:
+        return None
+    try:
+        data = await anyio.to_thread.run_sync(partial(_read_all, streamed.stream))
+    finally:
+        with anyio.CancelScope(shield=True), suppress(Exception):
+            await anyio.to_thread.run_sync(streamed.stream.close)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise InvalidOperationError(
+            "analysis/voiceprints.json is not valid JSON; run embed_voices first"
+        ) from exc
+    return _parse_entries(text)
+
+
+def _parse_entries(text: str) -> list[dict[str, Any]]:
     try:
         payload = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -50,4 +80,11 @@ def _read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-__all__ = ["load_voiceprint_entries"]
+def _read_all(stream: BinaryIO) -> bytes:
+    chunks: list[bytes] = []
+    while chunk := stream.read(1024 * 1024):
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+__all__ = ["load_voiceprint_entries", "load_voiceprint_entries_from_store"]
