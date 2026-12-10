@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from app.annotate.srt import Cue
 from app.edit import captions, graphics, sfx
 from app.edit.build import (
     CaptionRequest,
@@ -170,6 +171,96 @@ def test_caption_commands_import_then_style() -> None:
         "margin": 0.05,
         "color": "#ffcc00",
     }
+
+
+def test_remap_leaves_cues_unchanged_for_one_contiguous_cut_from_zero() -> None:
+    plan = build_plan(
+        turns=[TurnSpan("A", 0.0, 10.0)],
+        matches={},
+        seats={},
+        angles=["program"],
+        program="program",
+        duration_s=10.0,
+        fps=25.0,
+    )
+    cues = [Cue(0.5, 1.5, "Hi"), Cue(9.0, 9.5, "Bye")]
+
+    assert captions.remap_cues(cues, plan.cuts) == cues
+
+
+def test_remap_shifts_cues_after_a_removed_gap_and_drops_gap_cues() -> None:
+    # Cuts: source [0, 2] -> out [0, 2], then a 1 s removed gap, then source
+    # [3, 4] -> out [2, 3].
+    plan = two_cut_plan()
+    cues = [
+        Cue(0.5, 1.5, "first"),
+        Cue(2.25, 2.75, "in the gap"),
+        Cue(3.5, 4.0, "second"),
+    ]
+
+    assert captions.remap_cues(cues, plan.cuts) == [
+        Cue(0.5, 1.5, "first"),
+        # Shifted left by the removed second of silence.
+        Cue(2.5, 3.0, "second"),
+    ]
+
+
+def test_remap_splits_a_cue_at_cut_boundaries() -> None:
+    plan = two_cut_plan()
+
+    # The piece in the removed gap (2-3 s of source time) is dropped; the
+    # piece after it starts at the second cut's output position.
+    assert captions.remap_cues([Cue(1.5, 3.5, "spanning")], plan.cuts) == [
+        Cue(1.5, 2.0, "spanning"),
+        Cue(2.0, 2.5, "spanning"),
+    ]
+
+    # A cue across a back-to-back angle change also splits, with no time lost.
+    contiguous = build_plan(
+        turns=[TurnSpan("A", 0.0, 2.0), TurnSpan("B", 2.0, 4.0)],
+        matches={"A": PERSON},
+        seats={PERSON: ["cam-1"]},
+        angles=["cam-1", "program"],
+        program="program",
+        duration_s=10.0,
+        fps=25.0,
+    )
+    assert captions.remap_cues([Cue(1.5, 2.5, "across")], contiguous.cuts) == [
+        Cue(1.5, 2.0, "across"),
+        Cue(2.0, 2.5, "across"),
+    ]
+
+
+def test_remap_clamps_cue_ends_to_the_cut_end() -> None:
+    plan = two_cut_plan()
+
+    assert captions.remap_cues([Cue(3.5, 9.0, "long")], plan.cuts) == [
+        Cue(2.5, 3.0, "long")
+    ]
+
+
+def test_remap_drops_cues_outside_the_cuts_and_clamps_to_the_first_cut() -> None:
+    # One cut from source [2, 4] onto output [0, 2].
+    plan = build_plan(
+        turns=[TurnSpan("A", 2.0, 4.0)],
+        matches={},
+        seats={},
+        angles=["program"],
+        program="program",
+        duration_s=10.0,
+        fps=25.0,
+    )
+    cues = [
+        Cue(0.0, 1.0, "before"),
+        Cue(1.5, 2.5, "straddling the start"),
+        Cue(3.5, 9.0, "past the end"),
+    ]
+
+    assert captions.remap_cues(cues, plan.cuts) == [
+        Cue(0.0, 0.5, "straddling the start"),
+        Cue(1.5, 2.0, "past the end"),
+    ]
+    assert captions.remap_srt("1\n00:00:00,000 --> 00:00:01,000\nbefore\n", plan.cuts) == ""
 
 
 # ----------------------------------------------------------------- graphics

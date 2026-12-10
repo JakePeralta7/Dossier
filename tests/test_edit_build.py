@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import shutil
 import subprocess
 from collections.abc import Iterable, Mapping
@@ -21,6 +22,7 @@ from uuid import UUID
 
 import pytest
 
+from app.annotate.srt import Cue, parse_srt
 from app.config import settings
 from app.core.exceptions import InvalidOperationError
 from app.edit.build import (
@@ -54,7 +56,7 @@ from app.repositories.resource import ResourceRepository
 from app.repositories.track import PersonMatchRepository, SpeakerTurnRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services import edit_build as edit_build_module
-from app.services.edit_build import EditBuildService
+from app.services.edit_build import EditBuildService, _publish_qc
 from app.services.edit_projects import EditProjectService
 from app.services.paths import edit_dir, manifest_file
 from tests.factories import EpisodeFactory, ShowFactory
@@ -850,7 +852,18 @@ async def test_resources_and_captions_drive_the_finish_passes(
 
     caption_commands = [command for command in assembly if command["id"].startswith("captions.")]
     assert [command["id"] for command in caption_commands] == ["captions.import", "captions.setStyle"]
-    assert caption_commands[0]["params"]["path"] == str(srt)
+    # The import reads the remapped copy staged under edit/.staging, never the
+    # absolute-program-time original (which the seeded plan leaves unchanged
+    # in time because its cuts are contiguous from zero).
+    remapped = Path(caption_commands[0]["params"]["path"])
+    assert remapped != srt
+    assert remapped.parent == edit_dir(datasets_dir / WORKSPACE) / ".staging"
+    # The seeded plan changes angle at 1.0 s, so the cue splits there (its
+    # times are unchanged because the cuts are contiguous from zero).
+    assert parse_srt(remapped.read_text(encoding="utf-8")) == [
+        Cue(0.5, 1.0, "Hello world"),
+        Cue(1.0, 2.0, "Hello world"),
+    ]
     assert caption_commands[1]["params"] == {
         "track": "C1",
         "font": "Test Sans",
@@ -874,6 +887,7 @@ async def test_resources_and_captions_drive_the_finish_passes(
     assert kinds == ["font", "end_card", "brand", "sfx"]
     assert all(resource["sha256"] and "path" not in resource for resource in manifest["resources"])
     assert manifest["captions"]["applied"] is True
+    assert manifest["captions"]["sha256"] == hashlib.sha256(remapped.read_bytes()).hexdigest()
     assert manifest["captions"]["font"] == "Test Sans"
     assert manifest["captions"]["font_source"] == "resource"
     assert manifest["qc"]["passed"] is True
@@ -904,6 +918,129 @@ async def test_captions_without_a_font_resource_use_the_bundled_fallback(
     assert style["font"] == BUNDLED_FONT_FALLBACK
     manifest = json.loads(manifest_file(datasets_dir / WORKSPACE, 1).read_text(encoding="utf-8"))
     assert manifest["captions"]["font_source"] == "fallback"
+
+
+async def test_captions_are_shifted_by_the_removed_silence(
+    service: EditBuildService,
+    uow: UnitOfWork,
+    episode: Episode,
+    seeded: dict[str, Any],
+    datasets_dir: Path,
+    runner: FakeRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_probe(monkeypatch)
+    # A turn after a 2.5 s pause: the rough cut drops the pause, so every
+    # later caption must move 2.5 s earlier on the output timeline.
+    await add_turn(uow, episode, "S1", 5.0, 6.0)
+    await uow.commit()
+    srt = datasets_dir / WORKSPACE / "analysis" / "captions.srt"
+    srt.parent.mkdir(parents=True, exist_ok=True)
+    original = (
+        "1\n00:00:00,500 --> 00:00:01,000\nFirst\n\n"
+        "2\n00:00:03,000 --> 00:00:04,000\nIn the removed pause\n\n"
+        "3\n00:00:05,500 --> 00:00:06,500\nSecond\n"
+    )
+    srt.write_text(original, encoding="utf-8")
+
+    await service.build(episode.id)
+
+    import_command = next(
+        command
+        for command in runner.scripts[1]
+        if command["id"] == "captions.import"
+    )
+    remapped = Path(import_command["params"]["path"])
+    assert remapped != srt
+    assert remapped.parent == edit_dir(datasets_dir / WORKSPACE) / ".staging"
+    # "Second" started at 5.5 s of program time; with the pause removed it
+    # sits at 3.0 s, clamped to the cut's output end at 3.5 s. The pause cue
+    # is gone entirely.
+    assert parse_srt(remapped.read_text(encoding="utf-8")) == [
+        Cue(0.5, 1.0, "First"),
+        Cue(3.0, 3.5, "Second"),
+    ]
+    # The transcript artifact itself is untouched.
+    assert srt.read_text(encoding="utf-8") == original
+
+    manifest = json.loads(manifest_file(datasets_dir / WORKSPACE, 1).read_text(encoding="utf-8"))
+    assert manifest["captions"]["applied"] is True
+    assert manifest["captions"]["sha256"] == hashlib.sha256(remapped.read_bytes()).hexdigest()
+
+
+async def test_captions_with_no_cue_in_the_cuts_are_omitted(
+    service: EditBuildService,
+    uow: UnitOfWork,
+    episode: Episode,
+    seeded: dict[str, Any],
+    datasets_dir: Path,
+    runner: FakeRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_probe(monkeypatch)
+    await add_turn(uow, episode, "S1", 5.0, 6.0)
+    await uow.commit()
+    srt = datasets_dir / WORKSPACE / "analysis" / "captions.srt"
+    srt.parent.mkdir(parents=True, exist_ok=True)
+    srt.write_text("1\n00:00:03,000 --> 00:00:04,000\nOnly in the pause\n", encoding="utf-8")
+
+    await service.build(episode.id)
+
+    assert not [
+        command for command in runner.scripts[1] if command["id"] == "captions.import"
+    ]
+    manifest = json.loads(manifest_file(datasets_dir / WORKSPACE, 1).read_text(encoding="utf-8"))
+    assert manifest["captions"] == {"applied": False}
+    assert any("no cues within the rough cut" in warning for warning in manifest["warnings"])
+
+
+def test_publish_qc_failure_logs_no_host_path_or_traceback(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "qc" / ".tmp-abc"
+    target = tmp_path / "qc" / "000001"
+
+    monkeypatch.setattr(logging.getLogger("dossier.edit"), "disabled", False)
+    with caplog.at_level(logging.WARNING, logger="dossier.edit"):
+        _publish_qc(source, target)
+
+    assert "cannot publish QC stills" in caplog.text
+    assert str(tmp_path) not in caplog.text
+    assert "Traceback" not in caplog.text
+
+
+async def test_a_filmcraft_failure_message_carries_no_host_path(
+    uow: UnitOfWork,
+    episode: Episode,
+    seeded: dict[str, Any],
+    datasets_dir: Path,
+    resources_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_probe(monkeypatch)
+    leak = tmp_path / "staging" / "stage.fcproj"
+
+    class PathLeakingRunner(FakeRunner):
+        async def run_script(self, commands, *, timeout_s, log_path=None):  # noqa: ANN001, ANN204
+            raise FilmCraftCommandError(
+                f"filmcraft command 1 failed: cannot open {leak}",
+                line=1,
+                exit_code=1,
+                stderr_tail=f"cannot open {leak}",
+            )
+
+    leaking = EditBuildService(
+        uow, datasets_dir=datasets_dir, resources_dir=resources_dir, runner=PathLeakingRunner()
+    )
+
+    with pytest.raises(InvalidOperationError, match="FilmCraft build failed") as excinfo:
+        await leaking.build(episode.id)
+
+    assert str(tmp_path) not in str(excinfo.value)
+    assert "<path>" in str(excinfo.value)
 
 
 async def test_a_video_end_card_places_its_audio_and_a_transition(

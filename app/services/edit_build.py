@@ -27,8 +27,10 @@ from uuid import UUID, uuid4
 
 import anyio
 
+from app.annotate.srt import SrtParseError
 from app.config import settings
 from app.core.exceptions import InvalidMediaError, InvalidOperationError
+from app.core.redact import redact_paths
 from app.edit import captions, graphics, inputs, sfx
 from app.edit.build import (
     DEFAULT_TIMEOUT_S,
@@ -364,7 +366,9 @@ class EditBuildService(BaseService):
         except QcError as exc:
             raise InvalidOperationError(f"the QC still gate failed: {exc}") from exc
         except FilmCraftError as exc:
-            raise InvalidOperationError(f"the FilmCraft build failed: {exc}") from exc
+            raise InvalidOperationError(
+                f"the FilmCraft build failed: {redact_paths(str(exc))}"
+            ) from exc
         finally:
             await anyio.to_thread.run_sync(partial(staging.unlink, missing_ok=True))
             if published is None:
@@ -480,19 +484,46 @@ class EditBuildService(BaseService):
                 margin=settings.captions_margin,
                 color=settings.captions_color,
             )
-            srt_sha = await sha256_file_async(srt_path)
-            caption_request = CaptionRequest(
-                srt_path=srt_path, style=style, sha256=srt_sha
-            )
-            caption_manifest = {
-                "applied": True,
-                "font": style.font,
-                "font_source": font_source,
-                "size": style.size,
-                "margin": style.margin,
-                "color": style.color,
-                "sha256": srt_sha,
-            }
+            # The stored SRT is in absolute program time; the rough cut drops
+            # the gaps between turns, so import a copy remapped onto the
+            # output timeline. The original file stays untouched as the
+            # transcript artifact.
+            try:
+                source_text = await anyio.to_thread.run_sync(
+                    partial(srt_path.read_text, encoding="utf-8")
+                )
+                remapped_text = captions.remap_srt(source_text, plan.cuts)
+            except (OSError, UnicodeDecodeError, SrtParseError) as exc:
+                raise InvalidOperationError(
+                    "the captions transcript is not a readable SRT file"
+                ) from exc
+            if remapped_text:
+                staging_dir = edit_dir(root) / ".staging"
+                remapped_path = staging_dir / f"captions-{uuid4().hex}.srt"
+                await anyio.to_thread.run_sync(
+                    partial(staging_dir.mkdir, parents=True, exist_ok=True)
+                )
+                await anyio.to_thread.run_sync(
+                    partial(remapped_path.write_text, remapped_text, encoding="utf-8")
+                )
+                srt_sha = await sha256_file_async(remapped_path)
+                caption_request = CaptionRequest(
+                    srt_path=remapped_path, style=style, sha256=srt_sha
+                )
+                caption_manifest = {
+                    "applied": True,
+                    "font": style.font,
+                    "font_source": font_source,
+                    "size": style.size,
+                    "margin": style.margin,
+                    "color": style.color,
+                    "sha256": srt_sha,
+                }
+            else:
+                warnings.append(
+                    "captions transcript has no cues within the rough cut; "
+                    "captions omitted"
+                )
         else:
             warnings.append("no captions transcript; captions omitted")
 
@@ -608,8 +639,14 @@ def _publish_qc(source: Path, target: Path) -> None:
         if target.exists():
             shutil.rmtree(target)
         os.replace(source, target)
-    except OSError:
-        logger.warning("cannot publish QC stills next to a stored revision", exc_info=True)
+    except OSError as exc:
+        # No exc_info: a traceback would carry the QC source/target host paths
+        # into the worker log. The redacted message says what failed; the
+        # stills themselves are diagnostic only.
+        logger.warning(
+            "cannot publish QC stills next to a stored revision: %s",
+            redact_paths(str(exc), source, target),
+        )
         shutil.rmtree(source, ignore_errors=True)
 
 

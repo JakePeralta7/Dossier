@@ -308,7 +308,9 @@ The worker image installs the `asr` extra (`faster-whisper`) in both its dev and
 targets; the API and FilmCraft images do not, so `app/asr` imports the library lazily and the
 API can still import the task registry. `transcribe` writes `analysis/transcript.json` and
 `analysis/captions.srt` for an episode (mono 16 kHz WAV extracted from the same program/audio
-source the rough cut uses), and `filmcraft_build` then imports the SRT. It runs once
+source the rough cut uses), and `filmcraft_build` then imports a copy of the SRT
+remapped onto the rough cut's gap-compressed output timeline (the stored file
+stays in absolute program time). It runs once
 (`max_tries=1`, 6 h timeout): a failed run is re-driven by the operator, and a second run either
 republishes identical output or fails with a conflict when another run published meanwhile.
 
