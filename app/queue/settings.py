@@ -179,6 +179,27 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         if errors:
             raise RuntimeError("worker registry check failed: " + "; ".join(errors))
 
+    # Model download cache (Phase 5): with the models backend on s3 the
+    # bucket is authoritative, so fill ``models_dir`` before any job can
+    # construct a backend from a settings path. A missing/unreadable bucket
+    # copy fails startup here - fail closed, never a half-loaded worker.
+    # Local mode skips this entirely (files on the volume, as today).
+    if settings.storage_backend_models == "s3":
+        from app.core.exceptions import StorageError
+        from app.storage import models_store_or_none
+        from app.storage.models import ensure_configured_models
+
+        store = models_store_or_none(settings)
+        if store is None:  # pragma: no cover - settings validation forbids it
+            raise RuntimeError("model download cache: object store unavailable")
+        try:
+            materialized = await ensure_configured_models(store, settings)
+        except StorageError as exc:
+            raise RuntimeError(f"model download cache: {exc.message}") from None
+        logger.info(
+            "model download cache ready: %d file(s) materialized", len(materialized)
+        )
+
     freeze_registries()
     ctx["queue_name"] = settings.queue_name
     logger.info(

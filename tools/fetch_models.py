@@ -6,6 +6,15 @@ on a machine with network access:
     uv run python tools/fetch_models.py
     uv run python tools/fetch_models.py --force
     uv run python tools/fetch_models.py --models-dir /data/models
+    uv run python tools/fetch_models.py --upload-to-s3
+
+With ``--upload-to-s3`` every present, verified artifact (including a
+locally exported manual one such as ``asd.onnx``) is also PUT to the
+bucket's ``models/`` prefix at the same relative path, so workers in
+``storage_backend_models=s3`` mode materialize from the bucket instead of
+a shared volume. Uploads verify the streamed SHA-256 against the local
+file before counting as uploaded; reporting stays counts plus relative
+paths, never credential material.
 
 The ASD artifact has no download URL: it is a pinned local export of the
 vendored MIT Light-ASD checkpoint (``--check`` prints the export command when
@@ -19,14 +28,18 @@ files; ``--check`` reports each one missing or invalid.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import shutil
 import sys
 import tarfile
 import tempfile
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
+
+import anyio
 
 from app.config import (
     ASD_MODEL_FILENAME,
@@ -41,6 +54,8 @@ from app.config import (
     YUNET_MODEL_FILENAME,
     settings,
 )
+from app.core.exceptions import StorageError
+from app.storage import ObjectStore, create_s3_object_store
 
 _DEFAULT_TIMEOUT_S = 300.0
 _USER_AGENT = "dossier-fetch-models/0.1"
@@ -278,6 +293,70 @@ def _extract_member(archive: Path, destination: Path, suffix: str) -> None:
             shutil.copyfileobj(source, handle, length=1024 * 1024)
 
 
+@dataclass(slots=True)
+class UploadResult:
+    """Bucket-upload outcome (counts plus relative-key failures only)."""
+
+    uploaded: int = 0
+    skipped_missing: int = 0
+    failed: int = 0
+    failures: list[tuple[str, str]] = field(default_factory=list)
+
+    def record_failure(self, key: str, reason: str) -> None:
+        self.failed += 1
+        self.failures.append((key, reason))
+
+
+async def upload_artifacts(
+    store: ObjectStore,
+    models_dir: Path,
+    artifacts: tuple[ModelArtifact, ...] = ARTIFACTS,
+) -> UploadResult:
+    """PUT every present, verified artifact to its ``models/`` bucket key.
+
+    Verification is twofold: the local file passes the artifact's pinned
+    size/SHA-256 checks first, and the PUT's streamed SHA-256 must match
+    the local digest. One bad artifact never stops the rest; a mid-stream
+    read error is that artifact's failure, counted and reported.
+    """
+
+    result = UploadResult()
+    for artifact in artifacts:
+        path = Path(models_dir) / artifact.relative_path
+        key = f"models/{artifact.relative_path.as_posix()}"
+        if not path.is_file():
+            result.skipped_missing += 1
+            continue
+        try:
+            _verify(artifact, path)
+        except RuntimeError:
+            result.record_failure(key, "local verification failed")
+            continue
+        try:
+            local_sha = await anyio.to_thread.run_sync(partial(_sha256, path))
+            size = path.stat().st_size
+        except OSError:
+            result.record_failure(key, "local read failed")
+            continue
+        try:
+            with path.open("rb") as handle:
+                put = await store.put_stream(key, handle, size_hint=size)
+        except OSError:
+            result.record_failure(key, "local read failed")
+            continue
+        except StorageError:
+            result.record_failure(key, "object storage operation failed")
+            continue
+        except Exception:  # noqa: BLE001 - a stream error fails this artifact only
+            result.record_failure(key, "stream read failed")
+            continue
+        if put.sha256 != local_sha or put.size_bytes != size or put.key != key:
+            result.record_failure(key, "sha256 mismatch")
+            continue
+        result.uploaded += 1
+    return result
+
+
 def fetch(
     artifact: ModelArtifact,
     models_dir: Path,
@@ -324,6 +403,14 @@ def main(argv: list[str] | None = None) -> int:
         "--check",
         action="store_true",
         help="only report missing artifacts; never download",
+    )
+    parser.add_argument(
+        "--upload-to-s3",
+        action="store_true",
+        help=(
+            "after fetching, PUT every present verified artifact to the "
+            "bucket models/ prefix (DOSSIER_S3_* must be configured)"
+        ),
     )
     args = parser.parse_args(argv)
 
@@ -379,6 +466,27 @@ def main(argv: list[str] | None = None) -> int:
             print(f"FAIL {artifact.name}: {exc}", file=sys.stderr)
         else:
             print(f"{status:>10}  {destination}")
+
+    if args.upload_to_s3:
+        try:
+            store = create_s3_object_store(
+                endpoint_url=settings.s3_endpoint_url,
+                bucket=settings.s3_bucket,
+                region=settings.s3_region,
+                access_key_file=settings.s3_access_key_file,
+                secret_key_file=settings.s3_secret_key_file,
+            )
+        except StorageError as exc:
+            print(f"upload failed: {exc.message}", file=sys.stderr)
+            return 1
+        upload = asyncio.run(upload_artifacts(store, models_dir))
+        for key, reason in upload.failures:
+            print(f"upload failed: {key} ({reason})", file=sys.stderr)
+        print(
+            f"uploaded={upload.uploaded} skipped_missing={upload.skipped_missing} "
+            f"failed={upload.failed}"
+        )
+        failures += upload.failed
 
     return 1 if failures else 0
 

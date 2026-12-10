@@ -34,6 +34,11 @@ digests) last inside the generation, and a ``current`` pointer object
 after it - the Task 3 labels pattern. There is no local tree to consume
 and no download API in this phase: retrieval is the Phase 5
 copy/download tooling, and the job result states the generation written.
+
+Model weights resolve through the models download cache when the models
+backend is ``s3`` (Phase 5): a bucket-relative ``model.path`` row is
+materialized (SHA-verified against the row's metrics when recorded)
+before copying; absolute legacy rows keep resolving as local host files.
 """
 
 from __future__ import annotations
@@ -42,10 +47,13 @@ import hashlib
 import io
 import json
 import logging
+import os
 import shutil
 import sqlite3
+import tempfile
 import time
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
@@ -57,7 +65,7 @@ import anyio
 from app import __version__
 from app.config import settings
 from app.core.consent import ConsentError, consent_state, require_active
-from app.core.exceptions import InvalidOperationError
+from app.core.exceptions import InvalidOperationError, StorageError
 from app.media.storage import slugify
 from app.models.mic import Mic
 from app.models.model import Model
@@ -77,10 +85,11 @@ from app.services.exporting import (
     file_digest,
     publish_directory,
 )
-from app.services.paths import pensieve_current_key, pensieve_file_key
+from app.services.paths import model_key, pensieve_current_key, pensieve_file_key
 from app.services.thresholds import resolve_match_thresholds
-from app.storage import exports_store_or_none, put_stream_file
-from app.storage.base import ObjectStore
+from app.storage import exports_store_or_none, models_store_or_none, put_stream_file
+from app.storage.base import CHUNK_SIZE, ObjectStore
+from app.storage.models import shared_model_cache
 
 logger = logging.getLogger("dossier.pensieve")
 
@@ -230,6 +239,8 @@ class PensieveExportService(BaseService):
         *,
         exports_dir: Path | None = None,
         exports_store: ObjectStore | None = None,
+        models_dir: Path | None = None,
+        models_store: ObjectStore | None = None,
     ) -> None:
         super().__init__(uow)
         self._exports_dir = Path(
@@ -238,6 +249,12 @@ class PensieveExportService(BaseService):
         self._exports_store = exports_store_or_none(
             settings, injected=exports_store
         )
+        self._models_dir = Path(
+            settings.models_dir if models_dir is None else models_dir
+        )
+        self._models_store = models_store_or_none(settings, injected=models_store)
+        # Bucket weights downloaded to scratch for one export (deleted after).
+        self._temp_model_files: list[Path] = []
 
     # ------------------------------------------------------------------ reads
 
@@ -346,6 +363,8 @@ class PensieveExportService(BaseService):
                 partial(shutil.rmtree, temporary, True)
             )
             raise
+        finally:
+            self._cleanup_temp_models()
 
         await report(1.0, "Pensieve export written")
         if generation is not None:
@@ -480,13 +499,96 @@ class PensieveExportService(BaseService):
                 raise InvalidOperationError(
                     f"model {explicit_id} is {model.kind!r}, not {kind!r}"
                 )
-            return model, _model_file(model.path)
+            return model, await self._resolve_model_file(model)
 
         for candidate in await self._uow.repo(ModelRepository).list_by_kind(kind):
-            path = _model_file(candidate.path)
+            path = await self._resolve_model_file(candidate)
             if path is not None:
                 return candidate, path
         return None, None
+
+    async def _resolve_model_file(self, model: Model) -> Path | None:
+        """Resolve one ``model.path`` row to a readable local file.
+
+        Resolution order (Phase 5): a local file under ``models_dir`` (or at
+        an absolute legacy host path) wins - absolute rows are host files in
+        every mode. Otherwise, with the models backend on ``s3``, the row's
+        bucket-relative path (``voice.onnx`` or ``models/voice.onnx``) is
+        materialized through the download cache - SHA-verified against
+        ``metrics["sha256"]`` when the row records one - falling back to a
+        scratch download when ``models_dir`` is not writable here (the API
+        mounts no models volume). Scratch copies are deleted after export.
+        """
+
+        raw = model.path
+        if not raw:
+            return None
+        local = _model_file(raw)
+        if local is not None:
+            return local
+        if self._models_store is None or Path(raw).is_absolute():
+            return None
+        relative = raw.removeprefix("models/")
+        try:
+            key = model_key(relative)
+        except StorageError:
+            return None
+        expect = model.metrics.get("sha256")
+        expect_sha256 = expect if isinstance(expect, str) and expect else None
+        try:
+            cache = shared_model_cache(
+                self._models_dir, settings.storage_cache_max_bytes
+            )
+            return await cache.materialize_file(
+                self._models_store, relative, expect_sha256=expect_sha256
+            )
+        except (StorageError, OSError):
+            pass
+        return await self._download_model_temp(key, expect_sha256=expect_sha256)
+
+    async def _download_model_temp(
+        self, key: str, *, expect_sha256: str | None
+    ) -> Path | None:
+        """Download one bucket weight to scratch (deleted after the export)."""
+
+        store = self._models_store
+        assert store is not None  # narrowed by _resolve_model_file
+        try:
+            streamed = await store.get_stream(key)
+        except StorageError:
+            return None
+        descriptor, name = tempfile.mkstemp(prefix="dossier-model-")
+        path = Path(name)
+        self._temp_model_files.append(path)
+        digest = hashlib.sha256()
+
+        def _copy() -> None:
+            with path.open("wb") as handle:
+                while chunk := streamed.stream.read(CHUNK_SIZE):
+                    digest.update(chunk)
+                    handle.write(chunk)
+
+        os.close(descriptor)
+
+        try:
+            await anyio.to_thread.run_sync(_copy)
+        except OSError:
+            logger.warning("could not download a model weight for the export")
+            return None
+        finally:
+            with anyio.CancelScope(shield=True):
+                await anyio.to_thread.run_sync(
+                    partial(_close_stream_quietly, streamed.stream)
+                )
+        if expect_sha256 is not None and digest.hexdigest() != expect_sha256:
+            return None
+        return path
+
+    def _cleanup_temp_models(self) -> None:
+        for path in self._temp_model_files:
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
+        self._temp_model_files.clear()
 
 
 # ---------------------------------------------------------------------- helpers
@@ -560,6 +662,13 @@ def _mic_rows(mics: Sequence[Mic]) -> list[tuple[str, str, float | None]]:
 
 def _iso(value: datetime) -> str:
     return value.isoformat()
+
+
+def _close_stream_quietly(stream: object) -> None:
+    close = getattr(stream, "close", None)
+    if callable(close):
+        with suppress(Exception):
+            close()
 
 
 def _model_file(raw: str) -> Path | None:
