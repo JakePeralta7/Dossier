@@ -29,7 +29,12 @@ the transaction (present = conflict, the loser deletes its generation
 object shielded and never touches the marker), PUTs the marker, and
 commits. When a backend *does* verify conditional PUT
 (``capabilities.conditional_put``), the marker PUT is conditional instead
-and no transaction is needed. Proxies use the same generation+marker
+and no transaction is needed. Any other failure - a generic storage
+error, a commit failure after the marker PUT, or cancellation once the
+marker has landed - shielded-deletes the generation media and, only
+when the stored marker bytes are the ones this call attempted, the
+marker too, so a failed export never remains downloadable.
+Proxies use the same generation+marker
 shape with replace semantics: the unconditional marker PUT flips the
 generation a reader resolves, and the previous generation object is left
 behind for in-flight readers and the listing GC phase.
@@ -531,17 +536,24 @@ class EditExportService(BaseService):
         generation = uuid4().hex
         media_key = export_media_key(episode_id, revision, name, generation)
         marker_key = export_marker_key(episode_id, revision, name)
-        stored = await put_stream_file(store, media_key, temporary)
-        if stored.sha256 != sha256:
-            await _delete_quietly(store, media_key)
-            raise StorageError("object storage operation failed")
         marker = _manifest_bytes({**dict(manifest), "generation": generation})
         conflict = ConflictError(
             f"an export named {name!r} already exists for this revision"
         )
+        # Any failure after the media PUT must leave nothing downloadable:
+        # the generation media is always deleted shielded, and the marker
+        # is deleted only when this call attempted its PUT and the bytes
+        # now stored are the ones this call wrote (an ambiguous PUT error
+        # may have landed the marker despite raising). The conflict path
+        # never touches the marker: it belongs to the winning publish.
+        marker_attempted = False
         try:
+            stored = await put_stream_file(store, media_key, temporary)
+            if stored.sha256 != sha256:
+                raise StorageError("object storage operation failed")
             if store.capabilities.conditional_put:
                 try:
+                    marker_attempted = True
                     await store.put_conditional(
                         marker_key, io.BytesIO(marker), size_hint=len(marker)
                     )
@@ -556,11 +568,17 @@ class EditExportService(BaseService):
                         raise conflict
                     if await store.head(marker_key) is not None:
                         raise conflict
+                    marker_attempted = True
                     await store.put_stream(
                         marker_key, io.BytesIO(marker), size_hint=len(marker)
                     )
         except ConflictError:
             await _delete_quietly(store, media_key)
+            raise
+        except BaseException:
+            await _delete_quietly(store, media_key)
+            if marker_attempted:
+                await _delete_own_marker(store, marker_key, marker)
             raise
 
     # ------------------------------------------------------------------ proxy
@@ -1266,6 +1284,42 @@ async def _delete_quietly(store: ObjectStore, key: str) -> None:
 
     with anyio.CancelScope(shield=True), suppress(Exception):
         await store.delete(key)
+
+
+_CHUNK_BYTES = 1024 * 1024
+
+
+def _read_stream_bytes(stream: Any, limit: int) -> bytes:
+    chunks: list[bytes] = []
+    remaining = limit
+    while remaining > 0:
+        chunk = stream.read(min(_CHUNK_BYTES, remaining))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+async def _delete_own_marker(store: ObjectStore, key: str, marker: bytes) -> None:
+    """Shielded cleanup of a marker this publish may have landed.
+
+    The stored bytes are compared first: only the exact marker this call
+    attempted is deleted, so a winner's marker (written by a racing
+    publish whose PUT failed ambiguously here) is never removed.
+    """
+
+    with anyio.CancelScope(shield=True), suppress(Exception):
+        streamed = await store.get_stream(key)
+        try:
+            data = await anyio.to_thread.run_sync(
+                partial(_read_stream_bytes, streamed.stream, len(marker) + 1)
+            )
+        finally:
+            with anyio.CancelScope(shield=True), suppress(Exception):
+                await anyio.to_thread.run_sync(streamed.stream.close)
+        if data == marker:
+            await store.delete(key)
 
 
 async def _cleanup(*paths: Path) -> None:
