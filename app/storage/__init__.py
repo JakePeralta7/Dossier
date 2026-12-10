@@ -11,6 +11,7 @@ import anyio
 
 from app.core.exceptions import StorageError
 from app.storage.base import (
+    MultipartUploadEntry,
     ObjectEntry,
     ObjectHead,
     ObjectStore,
@@ -155,6 +156,55 @@ def exports_store_or_none(
     return None
 
 
+def object_store_for_models(config: Settings) -> ObjectStore:
+    """The models root's adapter under ``storage_backend_models``."""
+
+    return create_object_store(
+        config.storage_backend_models,
+        local_root=config.models_dir,
+        config=config,
+    )
+
+
+def models_store_or_none(
+    config: Settings, *, injected: ObjectStore | None = None
+) -> ObjectStore | None:
+    """The per-artifact twin of :func:`datasets_store_or_none` (None = local).
+
+    An injected store (tests, and callers that already built one) wins;
+    otherwise ``storage_backend_models=s3`` builds the real adapter, and
+    ``None`` keeps the established local ``models_dir`` files.
+    """
+
+    if injected is not None:
+        return injected
+    if config.storage_backend_models == "s3":
+        return object_store_for_models(config)
+    return None
+
+
+def object_store_for_runs(config: Settings) -> ObjectStore:
+    """The runs root's adapter under ``storage_backend_runs``."""
+
+    return create_object_store(
+        config.storage_backend_runs,
+        local_root=config.runs_dir,
+        config=config,
+    )
+
+
+def runs_store_or_none(
+    config: Settings, *, injected: ObjectStore | None = None
+) -> ObjectStore | None:
+    """The runs twin of :func:`models_store_or_none` (None = local)."""
+
+    if injected is not None:
+        return injected
+    if config.storage_backend_runs == "s3":
+        return object_store_for_runs(config)
+    return None
+
+
 async def put_stream_file(store: ObjectStore, key: str, path: Path) -> PutResult:
     """PUT one local file's bytes to ``key`` (the handle closes shielded)."""
 
@@ -173,6 +223,7 @@ async def put_stream_file(store: ObjectStore, key: str, path: Path) -> PutResult
 __all__ = [
     "CacheRequest",
     "LocalObjectStore",
+    "MultipartUploadEntry",
     "ObjectEntry",
     "ObjectHead",
     "ObjectStore",
@@ -185,11 +236,15 @@ __all__ = [
     "create_s3_object_store",
     "datasets_store_or_none",
     "exports_store_or_none",
+    "models_store_or_none",
     "object_store_for_datasets",
     "object_store_for_exports",
+    "object_store_for_models",
     "object_store_for_resources",
+    "object_store_for_runs",
     "put_stream_file",
     "read_credential_file",
     "resources_store_or_none",
+    "runs_store_or_none",
     "validate_object_key",
 ]

@@ -311,6 +311,8 @@ class Settings(BaseSettings):
                 ("DOSSIER_STORAGE_BACKEND_RESOURCES", self.storage_backend_resources),
                 ("DOSSIER_STORAGE_BACKEND_DATASETS", self.storage_backend_datasets),
                 ("DOSSIER_STORAGE_BACKEND_EXPORTS", self.storage_backend_exports),
+                ("DOSSIER_STORAGE_BACKEND_MODELS", self.storage_backend_models),
+                ("DOSSIER_STORAGE_BACKEND_RUNS", self.storage_backend_runs),
             )
             if backend == "s3"
         ]
@@ -380,12 +382,16 @@ class Settings(BaseSettings):
     # the model-path rebase.
     resources_dir: Path = Path("/data/resources")
     # Per-root object-store backend switches. Phase 1 added resources; Phase 2
-    # added datasets (episode workspaces); Phase 3 adds exports (rendered
-    # exports, browser proxies and the Pensieve handoff). Other roots get
-    # their own switch in their phase; do not add unused ones.
+    # added datasets (episode workspaces); Phase 3 added exports (rendered
+    # exports, browser proxies and the Pensieve handoff); Phase 5 adds models
+    # (worker download-cache artifacts under the ``models/`` prefix) and runs
+    # (training run trees under ``runs/``). Every root defaults to ``local`` -
+    # the zero-config dev path - and flips independently.
     storage_backend_resources: Literal["local", "s3"] = "local"
     storage_backend_datasets: Literal["local", "s3"] = "local"
     storage_backend_exports: Literal["local", "s3"] = "local"
+    storage_backend_models: Literal["local", "s3"] = "local"
+    storage_backend_runs: Literal["local", "s3"] = "local"
     # Tier 2 working-set cache (Phase 4): managed masters live in the bucket
     # and subprocess consumers (FilmCraft, ffmpeg, ffprobe, OpenCV) read them
     # from this bounded local cache instead. The cache dir mirrors bucket

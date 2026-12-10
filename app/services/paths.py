@@ -479,6 +479,38 @@ def qc_current_key(prefix: str, revision: int, label: str | None) -> str:
     return object_key(_qc_base_key(prefix, revision, label), "current")
 
 
+# ------------------------------------------------------------ models/runs keys
+#
+# The Phase 5 twins: model artifacts (worker download cache sources) live
+# under ``models/`` mirroring their ``models_dir``-relative paths, and
+# training run trees live under ``runs/`` mirroring ``runs_dir`` (``asd/`` and
+# ``voice/`` subtrees). The bucket is shared, so every root owns exactly one
+# top-level prefix (resources keys carry none - they start with a show id).
+
+MODELS_KEY_PREFIX = "models"
+RUNS_KEY_PREFIX = "runs"
+"""Every models-/runs-root object key starts here (the bucket is shared)."""
+
+#: Top-level key segments owned by a non-resources root. Resource keys start
+#: with a show UUID (or ``.thumbs``/``.staging``), never one of these, which
+#: is what lets a bucket-wide resources listing tell roots apart.
+NON_RESOURCE_KEY_PREFIXES: frozenset[str] = frozenset(
+    {DATASETS_KEY_PREFIX, EXPORTS_KEY_PREFIX, MODELS_KEY_PREFIX, RUNS_KEY_PREFIX}
+)
+
+
+def model_key(relative_path: str) -> str:
+    """One model artifact: ``models/<models_dir-relative path>``."""
+
+    return object_key(MODELS_KEY_PREFIX, relative_path)
+
+
+def run_key(relative_path: str) -> str:
+    """One training-run file: ``runs/<runs_dir-relative path>``."""
+
+    return object_key(RUNS_KEY_PREFIX, relative_path)
+
+
 def scratch_workspace_path(datasets_dir: Path, prefix: str) -> Path:
     """The local scratch path mirroring a workspace prefix.
 
@@ -497,6 +529,9 @@ def scratch_workspace_path(datasets_dir: Path, prefix: str) -> Path:
 __all__ = [
     "DATASETS_KEY_PREFIX",
     "EXPORTS_KEY_PREFIX",
+    "MODELS_KEY_PREFIX",
+    "NON_RESOURCE_KEY_PREFIXES",
+    "RUNS_KEY_PREFIX",
     "analysis_dir",
     "analysis_file",
     "analysis_key",
@@ -517,6 +552,7 @@ __all__ = [
     "labels_manifest_key",
     "manifest_file",
     "manifest_key",
+    "model_key",
     "object_key",
     "pensieve_current_key",
     "pensieve_file_key",
@@ -534,6 +570,7 @@ __all__ = [
     "resolve_workspace_prefix",
     "revision_file",
     "revision_key",
+    "run_key",
     "scratch_workspace_path",
     "source_file",
     "thumbnail_file",

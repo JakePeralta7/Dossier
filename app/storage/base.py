@@ -65,12 +65,26 @@ class PutResult:
 
 @dataclass(frozen=True, slots=True)
 class ObjectEntry:
-    """One listing entry: an object, or a common prefix when delimited."""
+    """One listing entry: an object, or a common prefix when delimited.
+
+    ``etag`` is the provider's opaque listing ETag when it reports one; it is
+    a version fact for GC's re-HEAD comparison only, never a content hash.
+    """
 
     key: str
     size_bytes: int | None = None
     last_modified: datetime | None = None
     is_prefix: bool = False
+    etag: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MultipartUploadEntry:
+    """One in-progress multipart upload from a listing (GC sweep input)."""
+
+    key: str
+    upload_id: str
+    initiated: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,6 +206,17 @@ class ObjectStore(Protocol):
         """Yield entries under ``prefix`` exhausting every page."""
         ...
 
+    def list_multipart_uploads(
+        self, prefix: str = ""
+    ) -> AsyncIterator[MultipartUploadEntry]:
+        """Yield in-progress multipart uploads under ``prefix``, exhausting
+        every page. A backend with no multipart concept yields nothing."""
+        ...
+
+    async def abort_multipart_upload(self, key: str, upload_id: str) -> None:
+        """Abort one in-progress multipart upload; a missing upload is fine."""
+        ...
+
     async def delete(self, key: str) -> None:
         """Delete ``key``; deleting a missing object is not an error."""
         ...
@@ -203,6 +228,7 @@ class ObjectStore(Protocol):
 
 __all__ = [
     "CHUNK_SIZE",
+    "MultipartUploadEntry",
     "ObjectEntry",
     "ObjectHead",
     "ObjectStore",

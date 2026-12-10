@@ -34,6 +34,7 @@ from app.core.exceptions import (
 )
 from app.storage.base import (
     CHUNK_SIZE,
+    MultipartUploadEntry,
     ObjectEntry,
     ObjectHead,
     PutResult,
@@ -56,7 +57,7 @@ _CAPABILITIES = StorageCapabilities(
     listing=True,
 )
 
-_NOT_FOUND_CODES = frozenset({"NoSuchKey", "NotFound", "404"})
+_NOT_FOUND_CODES = frozenset({"NoSuchKey", "NotFound", "404", "NoSuchUpload"})
 _ALREADY_EXISTS_CODES = frozenset({"PreconditionFailed"})
 _RANGE_CODES = frozenset({"InvalidRange"})
 _UNSUPPORTED_CODES = frozenset({"NotImplemented", "501"})
@@ -539,11 +540,13 @@ class S3ObjectStore:
                 if not isinstance(item, dict) or item.get("Key") is None:
                     raise StorageError("object storage operation failed")
                 size = item.get("Size")
+                etag = item.get("ETag")
                 entries.append(
                     ObjectEntry(
                         key=str(item["Key"]),
                         size_bytes=size if isinstance(size, int) else None,
                         last_modified=as_utc(item.get("LastModified")),
+                        etag=str(etag) if etag is not None else None,
                     )
                 )
             for item in page.get("CommonPrefixes") or []:
@@ -559,6 +562,66 @@ class S3ObjectStore:
                 # fail closed instead of silently returning a partial list.
                 raise StorageError("object storage operation failed")
             token = str(next_token)
+
+    # --------------------------------------------------- multipart listing
+
+    async def list_multipart_uploads(
+        self, prefix: str = ""
+    ) -> AsyncIterator[MultipartUploadEntry]:
+        """Exhaust every ``ListMultipartUploads`` page under ``prefix``.
+
+        A truncated page without markers can never be exhausted, so it
+        raises instead of returning a partial list (the GC sweep aborts).
+        """
+
+        validate_object_key(prefix, allow_prefix=True)
+        key_marker: str | None = None
+        upload_marker: str | None = None
+        while True:
+            kwargs: dict[str, Any] = {"Bucket": self._bucket, "Prefix": prefix}
+            if key_marker:
+                kwargs["KeyMarker"] = key_marker
+            if upload_marker:
+                kwargs["UploadIdMarker"] = upload_marker
+            page = await self._call(self._client.list_multipart_uploads, **kwargs)
+            if not isinstance(page, dict):
+                raise StorageError("object storage operation failed")
+            entries: list[MultipartUploadEntry] = []
+            for item in page.get("Uploads") or []:
+                if not isinstance(item, dict) or item.get("Key") is None \
+                        or item.get("UploadId") is None:
+                    raise StorageError("object storage operation failed")
+                entries.append(
+                    MultipartUploadEntry(
+                        key=str(item["Key"]),
+                        upload_id=str(item["UploadId"]),
+                        initiated=as_utc(item.get("Initiated")),
+                    )
+                )
+            for entry in sorted(entries, key=lambda candidate: (candidate.key, candidate.upload_id)):
+                yield entry
+            if not page.get("IsTruncated"):
+                return
+            next_key = page.get("NextKeyMarker")
+            next_upload = page.get("NextUploadIdMarker")
+            if not next_key and not next_upload:
+                raise StorageError("object storage operation failed")
+            key_marker = str(next_key) if next_key else key_marker
+            upload_marker = str(next_upload) if next_upload else upload_marker
+
+    async def abort_multipart_upload(self, key: str, upload_id: str) -> None:
+        validate_object_key(key)
+        try:
+            await self._call(
+                self._client.abort_multipart_upload,
+                Bucket=self._bucket,
+                Key=key,
+                UploadId=upload_id,
+            )
+        except StorageNotFoundError:
+            # An already-aborted/unknown upload is the desired end state
+            # (``NoSuchUpload`` maps to the not-found domain error).
+            return
 
     # -------------------------------------------------------------- delete
 

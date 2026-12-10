@@ -23,6 +23,7 @@ from app.core.exceptions import (
 )
 from app.storage.base import (
     CHUNK_SIZE,
+    MultipartUploadEntry,
     ObjectEntry,
     ObjectHead,
     PutResult,
@@ -302,6 +303,21 @@ class LocalObjectStore:
                 except OSError:
                     continue
         return [found[key] for key in sorted(found)]
+
+    async def list_multipart_uploads(
+        self, prefix: str = ""
+    ) -> AsyncIterator[MultipartUploadEntry]:
+        """The filesystem has no multipart concept: nothing is ever listed."""
+
+        validate_object_key(prefix, allow_prefix=True)
+        return
+        yield  # pragma: no cover - keeps this an async generator
+
+    async def abort_multipart_upload(self, key: str, upload_id: str) -> None:
+        """No-op twin of the listing above (validated like every key)."""
+
+        validate_object_key(key)
+        return None
 
     async def delete(self, key: str) -> None:
         await anyio.to_thread.run_sync(partial(self._delete_sync, key))
