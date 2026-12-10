@@ -19,13 +19,16 @@ from typing import Any, BinaryIO
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from starlette.requests import Request
 
 from app.api.deps import get_resource_service, get_uow
+from app.api.responses import store_file_response
 from app.config import Settings, settings
 from app.core.exceptions import (
     InvalidOperationError,
     NotFoundError,
     StorageAlreadyExistsError,
+    StorageError,
     StorageNotFoundError,
     StorageRangeNotSatisfiableError,
 )
@@ -529,6 +532,45 @@ async def test_resource_file_and_thumb_served_from_the_store(
         thumb_url, headers={"If-None-Match": thumb.headers["etag"]}
     )
     assert thumb_cached.status_code == 304
+
+
+async def test_store_file_response_rejects_wrong_slice_from_store() -> None:
+    """Defense in depth: a store returning a full body for a range request
+    must fail closed at the API helper instead of emitting a corrupt 206."""
+
+    class FullBodyRangeStore(FakeObjectStore):
+        async def get_range(
+            self, key: str, start: int, end: int | None = None
+        ) -> StreamedObject:
+            data = self.objects[key]
+            return StreamedObject(
+                stream=io.BytesIO(data),
+                size_bytes=len(data),
+                total_size=len(data),
+            )
+
+    misbehaving = FullBodyRangeStore()
+    misbehaving.objects["k.bin"] = b"0123456789"
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/file",
+            "headers": [(b"range", b"bytes=2-5")],
+        }
+    )
+
+    with pytest.raises(StorageError) as caught:
+        await store_file_response(
+            request,
+            misbehaving,
+            "k.bin",
+            media_type="application/octet-stream",
+            size_bytes=10,
+            etag='"abc"',
+        )
+
+    assert type(caught.value) is StorageError
 
 
 # ---------------------------------------------------------------- cutover tool

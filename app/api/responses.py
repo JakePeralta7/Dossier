@@ -26,6 +26,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.types import Message, Receive, Scope, Send
 
 from app.core.exceptions import (
+    StorageError,
     StorageRangeNotSatisfiableError,
 )
 
@@ -161,6 +162,24 @@ async def store_file_response(
             status = 206
     except StorageRangeNotSatisfiableError:
         return _range_not_satisfiable(size_bytes, headers)
+
+    # Defense in depth behind the adapters' own validation: a store that
+    # answers a range with the wrong slice (or a different total than the
+    # HEAD the caller sized) must fail closed, never a corrupt 206 whose
+    # Content-Range/Content-Length disagree with the bytes streamed.
+    mismatch = streamed.total_size is not None and streamed.total_size != size_bytes
+    if byte_range is not None:
+        range_start, range_end = byte_range
+        mismatch = mismatch or (
+            streamed.size_bytes is not None
+            and streamed.size_bytes != range_end - range_start + 1
+        )
+    if mismatch:
+        with anyio.CancelScope(shield=True):
+            await anyio.to_thread.run_sync(
+                partial(_close_quietly, streamed.stream)
+            )
+        raise StorageError("object storage operation failed")
 
     if byte_range is None:
         length = (
