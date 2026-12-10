@@ -304,7 +304,7 @@ class EditExportService(BaseService):
                 )
             except ExportError as exc:
                 raise InvalidOperationError(
-                    f"the FilmCraft export failed: {redact_paths(str(exc))}"
+                    f"the FilmCraft export failed: {redact_paths(str(exc), staging, temporary)}"
                 ) from exc
             except FilmCraftError as exc:
                 raise InvalidOperationError("the FilmCraft export failed") from exc
@@ -319,7 +319,7 @@ class EditExportService(BaseService):
                 )
             except ExportError as exc:
                 raise InvalidOperationError(
-                    f"the export failed validation: {redact_paths(str(exc))}"
+                    f"the export failed validation: {redact_paths(str(exc), temporary)}"
                 ) from exc
             sha256 = await sha256_file_async(temporary)
             manifest = _export_manifest(

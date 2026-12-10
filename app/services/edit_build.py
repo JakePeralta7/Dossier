@@ -367,7 +367,7 @@ class EditBuildService(BaseService):
             raise InvalidOperationError(f"the QC still gate failed: {exc}") from exc
         except FilmCraftError as exc:
             raise InvalidOperationError(
-                f"the FilmCraft build failed: {redact_paths(str(exc))}"
+                f"the FilmCraft build failed: {redact_paths(str(exc), staging)}"
             ) from exc
         finally:
             await anyio.to_thread.run_sync(partial(staging.unlink, missing_ok=True))

@@ -301,8 +301,13 @@ class TrackService(BaseService):
                 )
             except Exception as exc:  # noqa: BLE001 - analysis continues without identity
                 # Backend load errors embed the model path; the recorded
-                # error and the log line carry the redacted form only.
-                face_embed_error = f"{type(exc).__name__}: {redact_paths(str(exc))}"
+                # error and the log line carry the redacted form only. The
+                # known artifact path is passed so a path containing spaces
+                # is removed whole, not just up to the first space.
+                face_embed_error = (
+                    f"{type(exc).__name__}: "
+                    f"{redact_paths(str(exc), settings.face_embed_model_path)}"
+                )
                 logger.warning(
                     "face embedding failed; continuing without face identity: %s",
                     face_embed_error,
@@ -324,7 +329,8 @@ class TrackService(BaseService):
                     episode_key, progress=_segment(report, 0.95, 0.99)
                 )
             except Exception as exc:  # noqa: BLE001 - analysis continues without ASD
-                asd_error = f"{type(exc).__name__}: {redact_paths(str(exc))}"
+                detail = redact_paths(str(exc), settings.asd_model_path)
+                asd_error = f"{type(exc).__name__}: {detail}"
                 logger.warning(
                     "active-speaker scoring failed; continuing without ASD: %s",
                     asd_error,
@@ -334,7 +340,7 @@ class TrackService(BaseService):
                     episode=episode,
                     sources=sources,
                     error_type=type(exc).__name__,
-                    message=redact_paths(str(exc)),
+                    message=detail,
                 )
             else:
                 asd_count = len(scored)
