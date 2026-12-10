@@ -557,9 +557,10 @@ class S3ObjectStore:
             if not page.get("IsTruncated"):
                 return
             next_token = page.get("NextContinuationToken")
-            if not next_token:
-                # A truncated page without a token can never be exhausted:
-                # fail closed instead of silently returning a partial list.
+            if not next_token or str(next_token) == token:
+                # A truncated page without a token can never be exhausted,
+                # and a repeated token would loop forever: fail closed
+                # instead of silently returning a partial list.
                 raise StorageError("object storage operation failed")
             token = str(next_token)
 
@@ -606,8 +607,13 @@ class S3ObjectStore:
             next_upload = page.get("NextUploadIdMarker")
             if not next_key and not next_upload:
                 raise StorageError("object storage operation failed")
-            key_marker = str(next_key) if next_key else key_marker
-            upload_marker = str(next_upload) if next_upload else upload_marker
+            new_key_marker = str(next_key) if next_key else key_marker
+            new_upload_marker = str(next_upload) if next_upload else upload_marker
+            if new_key_marker == key_marker and new_upload_marker == upload_marker:
+                # Unchanged markers would re-list the same page forever.
+                raise StorageError("object storage operation failed")
+            key_marker = new_key_marker
+            upload_marker = new_upload_marker
 
     async def abort_multipart_upload(self, key: str, upload_id: str) -> None:
         validate_object_key(key)

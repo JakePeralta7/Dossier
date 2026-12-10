@@ -505,6 +505,47 @@ async def test_truncated_listing_without_token_fails_closed(
         _ = [entry async for entry in store.list_objects("")]
 
 
+async def test_repeating_continuation_token_fails_closed(
+    store: S3ObjectStore, stub: StubS3Client
+) -> None:
+    calls = 0
+
+    def repeating(**_kwargs: Any) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        return {
+            "Contents": [{"Key": "a.txt", "Size": 1, "ETag": '"e"'}],
+            "IsTruncated": True,
+            "NextContinuationToken": "same-token",
+        }
+
+    stub.list_objects_v2 = repeating  # type: ignore[method-assign]
+    with pytest.raises(StorageError):
+        _ = [entry async for entry in store.list_objects("")]
+    assert calls == 2  # bounded: a repeated token must not loop forever
+
+
+async def test_repeating_multipart_markers_fail_closed(
+    store: S3ObjectStore, stub: StubS3Client
+) -> None:
+    calls = 0
+
+    def repeating(**_kwargs: Any) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        return {
+            "Uploads": [{"Key": "a.txt", "UploadId": "u-1"}],
+            "IsTruncated": True,
+            "NextKeyMarker": "a.txt",
+            "NextUploadIdMarker": "u-1",
+        }
+
+    stub.list_multipart_uploads = repeating  # type: ignore[attr-defined]
+    with pytest.raises(StorageError):
+        _ = [entry async for entry in store.list_multipart_uploads("")]
+    assert calls == 2
+
+
 async def test_copy_head_verifies_destination(
     store: S3ObjectStore, stub: StubS3Client
 ) -> None:
