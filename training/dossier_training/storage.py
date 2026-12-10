@@ -1,0 +1,310 @@
+"""Minimal synchronous S3 client for the train profile.
+
+Training lives in its own environment and must never import ``app/`` (the
+import-linter contract), so the bucket access the train worker needs -
+listing-based dataset discovery, per-episode materialization, and
+run/model uploads - is duplicated here in miniature against boto3 directly.
+The semantics intentionally mirror ``app/storage``: SHA-256 is computed
+while streaming (an ETag is never a content hash), listings exhaust every
+page before returning, and errors are fixed messages that never carry
+credential material or provider text.
+
+Configuration comes from the same environment the app uses:
+``DOSSIER_STORAGE_BACKEND_{DATASETS,MODELS,RUNS}=s3`` selects the roots,
+``DOSSIER_S3_ENDPOINT_URL``/``DOSSIER_S3_BUCKET``/``DOSSIER_S3_REGION``
+select the bucket, and the single shared key arrives through the
+``DOSSIER_S3_ACCESS_KEY_FILE``/``DOSSIER_S3_SECRET_KEY_FILE`` file secrets
+the train service already mounts.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from collections.abc import Callable
+from contextlib import suppress
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+DATASETS_PREFIX = "datasets"
+MODELS_PREFIX = "models"
+RUNS_PREFIX = "runs"
+_CHUNK = 1024 * 1024
+
+
+class TrainingStorageError(RuntimeError):
+    """A bucket operation failed; the message is fixed and secret-free."""
+
+
+def _failure() -> TrainingStorageError:
+    return TrainingStorageError("object storage operation failed")
+
+
+def _not_found() -> TrainingStorageError:
+    return TrainingStorageError("object was not found in object storage")
+
+
+def _error_code(exc: BaseException) -> str | None:
+    response = getattr(exc, "response", None)
+    if isinstance(response, dict):
+        error = response.get("Error") or {}
+        if isinstance(error, dict) and error.get("Code") is not None:
+            return str(error["Code"])
+    return None
+
+
+def s3_backends_from_env() -> dict[str, bool]:
+    """Which training roots select the bucket in this process."""
+
+    return {
+        "datasets": os.environ.get("DOSSIER_STORAGE_BACKEND_DATASETS", "").strip() == "s3",
+        "models": os.environ.get("DOSSIER_STORAGE_BACKEND_MODELS", "").strip() == "s3",
+        "runs": os.environ.get("DOSSIER_STORAGE_BACKEND_RUNS", "").strip() == "s3",
+    }
+
+
+def _read_secret_file(variable: str) -> str:
+    path = os.environ.get(variable, "").strip()
+    if not path:
+        raise TrainingStorageError(f"{variable} is not configured")
+    try:
+        value = Path(path).read_text(encoding="utf-8").strip()
+    except OSError:
+        raise TrainingStorageError(f"{variable} cannot be read") from None
+    if not value:
+        raise TrainingStorageError(f"{variable} is empty")
+    return value
+
+
+class TrainingObjectStore:
+    """Synchronous bucket client over an injected boto3-shaped client."""
+
+    def __init__(self, client: Any, bucket: str) -> None:
+        if not str(bucket).strip():
+            raise TrainingStorageError("DOSSIER_S3_BUCKET is not configured")
+        self._client = client
+        self._bucket = str(bucket).strip()
+
+    @classmethod
+    def from_env(cls) -> TrainingObjectStore:
+        endpoint = os.environ.get("DOSSIER_S3_ENDPOINT_URL", "").strip()
+        if not endpoint:
+            raise TrainingStorageError("DOSSIER_S3_ENDPOINT_URL is not configured")
+        bucket = os.environ.get("DOSSIER_S3_BUCKET", "").strip()
+        region = os.environ.get("DOSSIER_S3_REGION", "").strip() or "us-east-1"
+        access_key = _read_secret_file("DOSSIER_S3_ACCESS_KEY_FILE")
+        secret_key = _read_secret_file("DOSSIER_S3_SECRET_KEY_FILE")
+        try:
+            import boto3
+            from botocore.config import Config
+        except ImportError:
+            raise TrainingStorageError("boto3 is not installed") from None
+        kwargs: dict[str, Any] = {
+            "signature_version": "s3v4",
+            "connect_timeout": 5,
+            "read_timeout": 120,
+            "retries": {"max_attempts": 4, "mode": "standard"},
+            "request_checksum_calculation": "when_required",
+            "response_checksum_validation": "when_required",
+            "s3": {"addressing_style": "path"},
+        }
+        try:
+            client_config = Config(**kwargs)
+        except TypeError:  # older botocore without checksum knobs
+            kwargs.pop("request_checksum_calculation", None)
+            kwargs.pop("response_checksum_validation", None)
+            client_config = Config(**kwargs)
+        try:
+            client = boto3.client(
+                "s3",
+                endpoint_url=endpoint,
+                region_name=region,
+                aws_access_key_id=access_key,
+                aws_secret_access_key=secret_key,
+                config=client_config,
+            )
+        except Exception:
+            raise TrainingStorageError("object storage is not configured") from None
+        return cls(client, bucket)
+
+    # -------------------------------------------------------------- queries
+
+    def head_size(self, key: str) -> int | None:
+        try:
+            response = self._client.head_object(Bucket=self._bucket, Key=key)
+        except Exception as exc:
+            if _error_code(exc) in {"NoSuchKey", "NotFound", "404"}:
+                return None
+            raise _failure() from None
+        size = response.get("ContentLength") if isinstance(response, dict) else None
+        if not isinstance(size, int):
+            raise _failure()
+        return size
+
+    def exists(self, key: str) -> bool:
+        return self.head_size(key) is not None
+
+    def list_keys(self, prefix: str = "") -> list[str]:
+        """Every key under ``prefix``, exhausted page by page."""
+
+        keys: list[str] = []
+        token: str | None = None
+        while True:
+            kwargs: dict[str, Any] = {"Bucket": self._bucket, "Prefix": prefix}
+            if token:
+                kwargs["ContinuationToken"] = token
+            try:
+                page = self._client.list_objects_v2(**kwargs)
+            except Exception:
+                raise _failure() from None
+            if not isinstance(page, dict):
+                raise _failure()
+            for item in page.get("Contents") or []:
+                if not isinstance(item, dict) or item.get("Key") is None:
+                    raise _failure()
+                keys.append(str(item["Key"]))
+            if not page.get("IsTruncated"):
+                return keys
+            next_token = page.get("NextContinuationToken")
+            if not next_token:
+                # A truncated page without a token can never be exhausted.
+                raise _failure()
+            token = str(next_token)
+
+    # -------------------------------------------------------------- transfer
+
+    def download(self, key: str, destination: Path) -> tuple[str, int]:
+        """Stream ``key`` to ``destination`` (temp + replace), hashing en route."""
+
+        target = Path(destination)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(f".{target.name}.tmp-training")
+        digest = hashlib.sha256()
+        size = 0
+        body = None
+        try:
+            response = self._client.get_object(Bucket=self._bucket, Key=key)
+            body = response.get("Body") if isinstance(response, dict) else None
+            if body is None:
+                raise _failure()
+            with temporary.open("wb") as handle:
+                while chunk := body.read(_CHUNK):
+                    digest.update(chunk)
+                    size += len(chunk)
+                    handle.write(chunk)
+            os.replace(temporary, target)
+        except TrainingStorageError:
+            temporary.unlink(missing_ok=True)
+            raise
+        except Exception as exc:
+            temporary.unlink(missing_ok=True)
+            if _error_code(exc) in {"NoSuchKey", "NotFound", "404"}:
+                raise _not_found() from None
+            raise _failure() from None
+        finally:
+            if body is not None:
+                with suppress(Exception):
+                    body.close()
+        return digest.hexdigest(), size
+
+    def upload(self, path: Path, key: str) -> tuple[str, int]:
+        """PUT one local file to ``key``; returns ``(sha256, size)``.
+
+        The local digest is computed while reading for the size check and
+        the transfer itself goes through boto3's multipart-capable
+        ``upload_file``; the destination HEAD size must match afterwards.
+        """
+
+        source = Path(path)
+        digest = hashlib.sha256()
+        size = 0
+        try:
+            with source.open("rb") as handle:
+                while chunk := handle.read(_CHUNK):
+                    digest.update(chunk)
+                    size += len(chunk)
+        except OSError:
+            raise TrainingStorageError("local read failed") from None
+        try:
+            self._client.upload_file(str(source), self._bucket, key)
+        except Exception:
+            raise _failure() from None
+        if self.head_size(key) != size:
+            raise _failure()
+        return digest.hexdigest(), size
+
+    def delete_prefix(self, prefix: str) -> int:
+        """Delete every object under ``prefix``; returns the count removed."""
+
+        keys = self.list_keys(prefix)
+        deleted = 0
+        for start in range(0, len(keys), 1000):
+            chunk = keys[start : start + 1000]
+            try:
+                self._client.delete_objects(
+                    Bucket=self._bucket,
+                    Delete={"Objects": [{"Key": key} for key in chunk]},
+                )
+                deleted += len(chunk)
+            except Exception:
+                for key in chunk:
+                    try:
+                        self._client.delete_object(Bucket=self._bucket, Key=key)
+                        deleted += 1
+                    except Exception:
+                        raise _failure() from None
+        return deleted
+
+
+def create_store_from_env() -> TrainingObjectStore | None:
+    """The bucket client when any training root selects ``s3``, else None."""
+
+    if not any(s3_backends_from_env().values()):
+        return None
+    return TrainingObjectStore.from_env()
+
+
+def materialize_prefix(
+    store: TrainingObjectStore,
+    key_prefix: str,
+    dest_root: Path,
+    *,
+    include: Callable[[str], bool] | None = None,
+) -> list[Path]:
+    """Download every object under ``key_prefix`` into ``dest_root``.
+
+    The local tree mirrors the key layout below the prefix, so a datasets
+    materialization lands at the exact relative paths the local loaders
+    glob (``<episode>/episode.toml``, ``<episode>/labels/...``). Returns
+    the downloaded local paths in key order.
+    """
+
+    base = key_prefix.strip("/")
+    listing_prefix = f"{base}/" if base else ""
+    keys = store.list_keys(listing_prefix)
+    root = Path(dest_root)
+    root.mkdir(parents=True, exist_ok=True)
+    downloaded: list[Path] = []
+    for key in keys:
+        if include is not None and not include(key):
+            continue
+        relative = key[len(listing_prefix) :] if listing_prefix else key
+        parts = PurePosixPath(relative).parts
+        if not parts or any(part in {"", ".", ".."} for part in parts):
+            raise _failure()
+        target = root.joinpath(*parts)
+        store.download(key, target)
+        downloaded.append(target)
+    return downloaded
+
+
+__all__ = [
+    "DATASETS_PREFIX",
+    "MODELS_PREFIX",
+    "RUNS_PREFIX",
+    "TrainingObjectStore",
+    "TrainingStorageError",
+    "create_store_from_env",
+    "materialize_prefix",
+    "s3_backends_from_env",
+]

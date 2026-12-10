@@ -26,11 +26,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 from arq.connections import RedisSettings
@@ -38,6 +39,16 @@ from psycopg.types.json import Jsonb
 
 from .eval import AsdFrame, Segment, build_report, load_asd, load_rttm
 from .lineage import artifact_lineage
+from .storage import (
+    DATASETS_PREFIX,
+    MODELS_PREFIX,
+    RUNS_PREFIX,
+    TrainingObjectStore,
+    TrainingStorageError,
+    create_store_from_env,
+    materialize_prefix,
+    s3_backends_from_env,
+)
 
 logger = logging.getLogger("dossier.train")
 
@@ -103,6 +114,111 @@ def models_root() -> Path:
 
 def runs_root() -> Path:
     return Path(os.environ.get("DOSSIER_RUNS_DIR", str(DEFAULT_RUNS_DIR)))
+
+
+# --------------------------------------------------------- object-store mode
+#
+# With a storage backend on s3 the bucket is authoritative and the local
+# trees become scratch: datasets are discovered by listing ``datasets/``
+# keys and materialized per episode (the loaders need seekable files, so a
+# pure listing rewrite cannot feed OpenCV/ffmpeg - see docs/storage.md for
+# the ruling), runs and exported models are staged locally, PUT to
+# ``runs/``/``models/`` keys, and the staging trees are removed. Local
+# mode below is byte-identical to the historical behavior.
+
+
+def _training_store(
+    store: TrainingObjectStore | None = None,
+    backends: dict[str, bool] | None = None,
+) -> tuple[TrainingObjectStore | None, dict[str, bool]]:
+    """Resolve ``(store, backends)``; an injected store wins (tests)."""
+
+    resolved = backends if backends is not None else s3_backends_from_env()
+    if store is not None:
+        return store, resolved
+    if not any(resolved.values()):
+        return None, resolved
+    return create_store_from_env(), resolved
+
+
+def _scratch_base() -> Path:
+    override = os.environ.get("DOSSIER_TRAINING_SCRATCH_DIR", "").strip()
+    if override:
+        return Path(override)
+    return runs_root() / ".training-scratch"
+
+
+def _make_scratch() -> Path:
+    base = _scratch_base()
+    base.mkdir(parents=True, exist_ok=True)
+    scratch = base / uuid4().hex
+    scratch.mkdir()
+    return scratch
+
+
+def _remove_scratch(path: Path | None) -> None:
+    if path is not None:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def _delete_prefix_quietly(store: TrainingObjectStore, prefix: str) -> None:
+    """Best-effort partial-upload cleanup; never masks the real failure."""
+
+    try:
+        store.delete_prefix(prefix)
+    except Exception:  # noqa: BLE001 - cleanup must not replace the error
+        logger.warning("could not clean up partial bucket prefix %s", prefix)
+
+
+def _upload_tree(
+    store: TrainingObjectStore, local_dir: Path, key_prefix: str
+) -> dict[str, tuple[str, str, int]]:
+    """PUT one local tree under ``key_prefix``; returns rel -> (key, sha, size)."""
+
+    uploaded: dict[str, tuple[str, str, int]] = {}
+    base = Path(local_dir)
+    for path in sorted(p for p in base.rglob("*") if p.is_file()):
+        relative = path.relative_to(base).as_posix()
+        key = f"{key_prefix}/{relative}"
+        sha256, size = store.upload(path, key)
+        uploaded[relative] = (key, sha256, size)
+    return uploaded
+
+
+def _resolve_training_datasets(
+    store: TrainingObjectStore | None,
+    backends: dict[str, bool],
+    explicit: Any,
+    cleanups: list[Path],
+) -> Path:
+    """The local datasets root a training run reads (materializing on s3).
+
+    An explicit local directory that exists wins untouched. Otherwise, when
+    the datasets backend is s3, the whole ``datasets/`` prefix is listed
+    exhaustively and materialized into scratch (mirroring the local tree,
+    so episode keys and ``episode.toml``-relative media paths resolve
+    exactly as on disk); the scratch tree is registered for cleanup.
+    """
+
+    if explicit is not None:
+        candidate = _resolve_dir(
+            explicit, "datasets_dir", datasets_root(), datasets_root()
+        )
+        if candidate.is_dir():
+            return candidate
+        if not (store is not None and backends.get("datasets")):
+            return candidate
+    elif not (store is not None and backends.get("datasets")):
+        return datasets_root()
+
+    assert store is not None  # narrowed by the backend checks above
+    scratch = _make_scratch()
+    cleanups.append(scratch)
+    try:
+        materialize_prefix(store, DATASETS_PREFIX, scratch)
+    except TrainingStorageError as exc:
+        raise WorkerError(f"dataset materialization failed: {exc}") from exc
+    return scratch
 
 
 def build_hypothesis(
@@ -234,7 +350,12 @@ def _source_paths(conn: psycopg.Connection[Any], episode_id: UUID) -> list[str]:
             "SELECT path FROM source WHERE episode_id = %s ORDER BY kind, key",
             (episode_id,),
         )
-        return [str(row["path"]) for row in cursor.fetchall()]
+        # Dict rows under the worker's own connections; tolerate plain
+        # tuple rows from a caller-supplied connection.
+        return [
+            str(row["path"] if isinstance(row, dict) else row[0])
+            for row in cursor.fetchall()
+        ]
 
 
 def _hypothesis_rows(
@@ -343,16 +464,123 @@ def _number(value: Any, label: str, *, positive: bool = False) -> float:
     return number
 
 
+def _episode_workspace_prefix(
+    conn: psycopg.Connection[Any], episode_id: UUID, store: TrainingObjectStore
+) -> str:
+    """One episode's bucket workspace prefix (recorded value or HEAD walk)."""
+
+    with conn.cursor() as cursor:
+        cursor.execute(
+            "SELECT workspace FROM episode WHERE id = %s", (episode_id,)
+        )
+        row = cursor.fetchone()
+    workspace = ""
+    if row is not None:
+        workspace = str(row["workspace"] if isinstance(row, dict) else row[0])
+    cleaned = workspace.strip().strip("/")
+    if cleaned:
+        parts = cleaned.split("/")
+        if any(part in {"", ".", ".."} for part in parts):
+            raise WorkerError(f"episode {episode_id} has an unusable workspace")
+        return f"{DATASETS_PREFIX}/{cleaned}"
+    for raw in _source_paths(conn, episode_id):
+        parts = [part for part in raw.replace("\\", "/").split("/") if part]
+        if any(part in {".", ".."} for part in parts) or raw.startswith("/"):
+            continue
+        dir_parts = parts[:-1]
+        for depth in range(len(dir_parts), -1, -1):
+            ancestor = "/".join(dir_parts[:depth])
+            candidate = f"{DATASETS_PREFIX}/{ancestor}" if ancestor else DATASETS_PREFIX
+            if store.exists(f"{candidate}/{SPEC_NAME}"):
+                return candidate
+    raise WorkerError(
+        f"episode {episode_id} has no workspace in object storage; "
+        "re-ingest it or pass params.dataset_dir"
+    )
+
+
+def _resolve_eval_root(
+    conn: psycopg.Connection[Any],
+    episode_id: UUID | None,
+    params: Mapping[str, Any],
+    store: TrainingObjectStore | None,
+    backends: dict[str, bool],
+) -> tuple[Path, Path | None]:
+    """The local episode root eval reads, plus scratch to clean up (or None).
+
+    Only ``episode.toml`` + confirmed labels are materialized: eval reads
+    nothing else, so masters never enter the train container for it.
+    """
+
+    override = params.get("dataset_dir")
+    if override is not None and not (
+        store is not None and backends.get("datasets")
+    ):
+        return _dataset_dir(conn, episode_id, params), None
+    if override is not None:
+        if not isinstance(override, str) or not override:
+            raise WorkerError("params.dataset_dir must be a non-empty string")
+        candidate = Path(override)
+        if not candidate.is_absolute():
+            candidate = datasets_root() / candidate
+        if candidate.is_dir():
+            return candidate.resolve(), None
+        # Bucket-relative workspace override (with or without the prefix).
+        cleaned = override.strip().strip("/")
+        if cleaned.startswith(f"{DATASETS_PREFIX}/"):
+            cleaned = cleaned[len(DATASETS_PREFIX) + 1 :]
+        prefix = f"{DATASETS_PREFIX}/{cleaned}" if cleaned else DATASETS_PREFIX
+    elif store is not None and backends.get("datasets") and episode_id is not None:
+        assert store is not None
+        prefix = _episode_workspace_prefix(conn, episode_id, store)
+    else:
+        return _dataset_dir(conn, episode_id, params), None
+
+    assert store is not None
+    scratch = _make_scratch()
+    try:
+        materialize_prefix(
+            store,
+            prefix,
+            scratch,
+            include=lambda key: key.endswith("episode.toml")
+            or key.endswith(f"/labels/{LABELS_NAME}"),
+        )
+    except TrainingStorageError as exc:
+        _remove_scratch(scratch)
+        raise WorkerError(f"dataset materialization failed: {exc}") from exc
+    return scratch, scratch
+
+
 def evaluate(
     conn: psycopg.Connection[Any],
     model_id: UUID,
     episode_id: UUID | None,
     params: Mapping[str, Any],
+    *,
+    store: TrainingObjectStore | None = None,
+    backends: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
     """Load labels and hypothesis rows, evaluate, and return the metrics."""
 
     _require_model(conn, model_id)
-    root = _dataset_dir(conn, episode_id, params)
+    resolved_store, resolved_backends = _training_store(store, backends)
+    root, scratch = _resolve_eval_root(
+        conn, episode_id, params, resolved_store, resolved_backends
+    )
+    try:
+        return _evaluate_at(conn, model_id, episode_id, params, root)
+    finally:
+        _remove_scratch(scratch)
+
+
+def _evaluate_at(
+    conn: psycopg.Connection[Any],
+    model_id: UUID,
+    episode_id: UUID | None,
+    params: Mapping[str, Any],
+    root: Path,
+) -> dict[str, Any]:
     labels = root / "labels" / LABELS_NAME
     if not labels.is_file():
         raise WorkerError(
@@ -388,6 +616,9 @@ def evaluate_and_store(
     model_id: UUID,
     episode_id: UUID | None,
     params: Mapping[str, Any],
+    *,
+    store: TrainingObjectStore | None = None,
+    backends: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
     """Evaluate on one connection and merge the report into ``model.metrics``.
 
@@ -396,7 +627,7 @@ def evaluate_and_store(
     """
 
     with _connect() as conn:
-        metrics = evaluate(conn, model_id, episode_id, params)
+        metrics = evaluate(conn, model_id, episode_id, params, store=store, backends=backends)
         with conn.cursor() as cursor:
             cursor.execute(
                 "UPDATE model SET metrics = COALESCE(metrics, '{}'::jsonb) || %s "
@@ -572,9 +803,20 @@ def _resolve_dir(value: Any, label: str, default: Path, base: Path) -> Path:
 
 
 def train_asd_and_store(
-    model_id: UUID, params: Mapping[str, Any]
+    model_id: UUID,
+    params: Mapping[str, Any],
+    *,
+    store: TrainingObjectStore | None = None,
+    backends: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
-    """Fine-tune, export the artifact, and update the model row."""
+    """Fine-tune, export the artifact, and update the model row.
+
+    In s3 mode the run tree and exported artifact are staged locally, PUT
+    to ``runs/asd/<run>/…`` and ``models/<filename>``, and the staging
+    trees removed; metrics and the model row then carry bucket keys (the
+    row path is the ``models/``-relative filename). A failed upload deletes
+    the partial run prefix before the error propagates.
+    """
 
     from .asd.config import VENDOR_WEIGHTS, TrainConfig
     from .asd.dataset import AsdDataError
@@ -589,67 +831,115 @@ def train_asd_and_store(
         )
 
     clean = _train_params(params)
-    datasets = _resolve_dir(
-        clean["datasets_dir"], "datasets_dir", datasets_root(), datasets_root()
-    )
-    runs = _resolve_dir(clean["runs_dir"], "runs_dir", runs_root(), runs_root())
-    models = _resolve_dir(
-        clean["models_dir"], "models_dir", models_root(), models_root()
-    )
-    if not datasets.is_dir():
-        raise WorkerError(f"dataset root does not exist: {datasets}")
-    if clean["weights"] is not None and not clean["weights"].is_file():
-        raise WorkerError(f"pretrained weights are missing: {clean['weights']}")
-
-    config = TrainConfig(
-        datasets_dir=datasets,
-        runs_dir=runs,
-        holdout_episodes=tuple(clean["holdout_episodes"]),
-        holdout_fraction=clean["holdout_fraction"],
-        epochs=clean["epochs"],
-        batch_size=clean["batch_size"],
-        lr=clean["lr"],
-        device=clean["device"],
-        run_name=clean["run_name"],
-        weights=clean["weights"] or VENDOR_WEIGHTS,
-        window_frames=clean["window_frames"],
-        stride=clean["stride"],
-        min_frames=clean["min_frames"],
-        num_workers=clean["num_workers"],
-        seed=clean["seed"],
-        limit_windows=clean["limit_windows"],
-    )
+    resolved_store, resolved_backends = _training_store(store, backends)
+    runs_s3 = resolved_store is not None and resolved_backends.get("runs", False)
+    models_s3 = resolved_store is not None and resolved_backends.get("models", False)
+    cleanups: list[Path] = []
     try:
-        result = run_training(config)
-        exported = export_checkpoint(
-            result.checkpoint, models, filename=clean["filename"], onnx=clean["onnx"]
+        datasets = _resolve_training_datasets(
+            resolved_store, resolved_backends, clean["datasets_dir"], cleanups
         )
-    except (AsdTrainError, AsdDataError, ExportError, OSError) as exc:
-        raise WorkerError(str(exc)) from exc
+        runs = _resolve_dir(clean["runs_dir"], "runs_dir", runs_root(), runs_root())
+        models = _resolve_dir(
+            clean["models_dir"], "models_dir", models_root(), models_root()
+        )
+        if runs_s3:
+            runs_stage = _make_scratch()
+            cleanups.append(runs_stage)
+            runs = runs_stage / "runs"
+        if models_s3:
+            models_stage = _make_scratch()
+            cleanups.append(models_stage)
+            models = models_stage / "models"
+        if not datasets.is_dir():
+            raise WorkerError(f"dataset root does not exist: {datasets}")
+        if clean["weights"] is not None and not clean["weights"].is_file():
+            raise WorkerError(f"pretrained weights are missing: {clean['weights']}")
 
-    metrics = dict(result.metrics)
-    metrics.update(
-        {
-            "checkpoint": str(result.checkpoint),
-            "artifact": str(exported.artifact),
-            "torchscript": str(exported.torchscript),
-            "onnx": None if exported.onnx is None else str(exported.onnx),
-            "dynamic_time_axis": exported.dynamic_time_axis,
-        }
-    )
-    metrics.update(
-        artifact_lineage(
-            exported.artifact,
-            config=asd_config_dict(config),
-            seed=config.seed,
-            dataset_manifest=_dataset_manifest(datasets),
-            opset=ONNX_OPSET if exported.onnx is not None else None,
+        config = TrainConfig(
+            datasets_dir=datasets,
+            runs_dir=runs,
+            holdout_episodes=tuple(clean["holdout_episodes"]),
+            holdout_fraction=clean["holdout_fraction"],
+            epochs=clean["epochs"],
+            batch_size=clean["batch_size"],
+            lr=clean["lr"],
+            device=clean["device"],
+            run_name=clean["run_name"],
+            weights=clean["weights"] or VENDOR_WEIGHTS,
+            window_frames=clean["window_frames"],
+            stride=clean["stride"],
+            min_frames=clean["min_frames"],
+            num_workers=clean["num_workers"],
+            seed=clean["seed"],
+            limit_windows=clean["limit_windows"],
         )
-    )
-    if exported.warnings:
-        metrics["warnings"] = list(exported.warnings)
-    _store_model_row(model_id, path=str(exported.artifact), metrics=metrics)
-    return metrics
+        try:
+            result = run_training(config)
+            exported = export_checkpoint(
+                result.checkpoint, models, filename=clean["filename"], onnx=clean["onnx"]
+            )
+        except (AsdTrainError, AsdDataError, ExportError, OSError) as exc:
+            raise WorkerError(str(exc)) from exc
+
+        metrics = dict(result.metrics)
+        metrics.update(
+            {
+                "checkpoint": str(result.checkpoint),
+                "artifact": str(exported.artifact),
+                "torchscript": str(exported.torchscript),
+                "onnx": None if exported.onnx is None else str(exported.onnx),
+                "dynamic_time_axis": exported.dynamic_time_axis,
+            }
+        )
+        artifact_row_path = str(exported.artifact)
+        if runs_s3:
+            assert resolved_store is not None
+            run_prefix = (
+                f"{RUNS_PREFIX}/{result.run_dir.relative_to(runs).as_posix()}"
+            )
+            try:
+                uploaded = _upload_tree(resolved_store, result.run_dir, run_prefix)
+            except TrainingStorageError as exc:
+                _delete_prefix_quietly(resolved_store, run_prefix)
+                raise WorkerError(f"run upload failed: {exc}") from exc
+            checkpoint_key = uploaded.get(Path(result.checkpoint).name)
+            if checkpoint_key is not None:
+                metrics["checkpoint"] = checkpoint_key[0]
+            metrics["run_key"] = run_prefix
+        if models_s3:
+            assert resolved_store is not None
+            artifact_key = f"{MODELS_PREFIX}/{Path(exported.artifact).name}"
+            try:
+                resolved_store.upload(Path(exported.artifact), artifact_key)
+                for field_name, sibling in (
+                    ("torchscript", exported.torchscript),
+                    ("onnx", exported.onnx),
+                ):
+                    if sibling is not None and Path(sibling).is_file():
+                        sibling_key = f"{MODELS_PREFIX}/{Path(sibling).name}"
+                        resolved_store.upload(Path(sibling), sibling_key)
+                        metrics[field_name] = sibling_key
+            except TrainingStorageError as exc:
+                raise WorkerError(f"model upload failed: {exc}") from exc
+            metrics["artifact"] = artifact_key
+            artifact_row_path = Path(exported.artifact).name
+        metrics.update(
+            artifact_lineage(
+                exported.artifact,
+                config=asd_config_dict(config),
+                seed=config.seed,
+                dataset_manifest=_dataset_manifest(datasets),
+                opset=ONNX_OPSET if exported.onnx is not None else None,
+            )
+        )
+        if exported.warnings:
+            metrics["warnings"] = list(exported.warnings)
+        _store_model_row(model_id, path=artifact_row_path, metrics=metrics)
+        return metrics
+    finally:
+        for scratch in cleanups:
+            _remove_scratch(scratch)
 
 
 def _dataset_manifest(root: Path) -> tuple[Path, ...]:
@@ -724,9 +1014,19 @@ def _voice_train_params(params: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def train_voice_and_store(
-    model_id: UUID, params: Mapping[str, Any]
+    model_id: UUID,
+    params: Mapping[str, Any],
+    *,
+    store: TrainingObjectStore | None = None,
+    backends: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
-    """Fine-tune, export ``voice.onnx``, calibrate thresholds and update the row."""
+    """Fine-tune, export ``voice.onnx``, calibrate thresholds and update the row.
+
+    In s3 mode the run tree is staged locally and PUT to ``runs/voice/<run>/…``
+    and the exported ONNX plus calibration/threshold files to ``models/…``;
+    metrics and the model row then carry bucket keys. A failed run upload
+    deletes the partial prefix before the error propagates.
+    """
 
     from .voice.calibrate import AsdConfig, FramingConfig, calibrate, write_outputs
     from .voice.config import VoiceExportConfig, VoiceTrainConfig
@@ -742,120 +1042,168 @@ def train_voice_and_store(
         )
 
     clean = _voice_train_params(params)
-    datasets = _resolve_dir(
-        clean["datasets_dir"], "datasets_dir", datasets_root(), datasets_root()
-    )
-    runs = _resolve_dir(clean["runs_dir"], "runs_dir", runs_root(), runs_root())
-    models = _resolve_dir(
-        clean["models_dir"], "models_dir", models_root(), models_root()
-    )
-    if not datasets.is_dir():
-        raise WorkerError(f"dataset root does not exist: {datasets}")
-    if clean["weights"] is not None and not clean["weights"].exists():
-        raise WorkerError(f"pretrained weights are missing: {clean['weights']}")
-
-    config = VoiceTrainConfig(
-        datasets_dir=datasets,
-        runs_dir=runs,
-        models_dir=models,
-        holdout_episodes=tuple(clean["holdout_episodes"]),
-        holdout_fraction=clean["holdout_fraction"],
-        epochs=clean["epochs"],
-        batch_size=clean["batch_size"],
-        lr=clean["lr"],
-        fbank_dim=clean["fbank_dim"],
-        embedding_size=clean["embedding_size"],
-        m_channels=clean["m_channels"],
-        device=clean["device"],
-        run_name=clean["run_name"],
-        weights=clean["weights"],
-        seed=clean["seed"],
-        num_workers=clean["num_workers"],
-        wav_len_s=clean["wav_len_s"],
-        aug_prob=clean["aug_prob"],
-        filename=clean["filename"],
-        windows=clean["windows"],
-        precision_floor=clean["precision_floor"],
-        limit_utterances=clean["limit_utterances"],
-        speed_perturb=clean["speed_perturb"],
-        spec_augment=clean["spec_augment"],
-    )
+    resolved_store, resolved_backends = _training_store(store, backends)
+    runs_s3 = resolved_store is not None and resolved_backends.get("runs", False)
+    models_s3 = resolved_store is not None and resolved_backends.get("models", False)
+    cleanups: list[Path] = []
     try:
-        result = run_training(config)
-    except (VoiceTrainError, VoiceDataError, OSError) as exc:
-        raise WorkerError(str(exc)) from exc
+        datasets = _resolve_training_datasets(
+            resolved_store, resolved_backends, clean["datasets_dir"], cleanups
+        )
+        runs = _resolve_dir(clean["runs_dir"], "runs_dir", runs_root(), runs_root())
+        models = _resolve_dir(
+            clean["models_dir"], "models_dir", models_root(), models_root()
+        )
+        if runs_s3:
+            runs_stage = _make_scratch()
+            cleanups.append(runs_stage)
+            runs = runs_stage / "runs"
+        if models_s3:
+            models_stage = _make_scratch()
+            cleanups.append(models_stage)
+            models = models_stage / "models"
+        if not datasets.is_dir():
+            raise WorkerError(f"dataset root does not exist: {datasets}")
+        if clean["weights"] is not None and not clean["weights"].exists():
+            raise WorkerError(f"pretrained weights are missing: {clean['weights']}")
 
-    try:
-        calibration = calibrate(
-            result.samples,
-            report_samples=result.val_samples,
-            selection_split="train",
-            report_split="val",
+        config = VoiceTrainConfig(
+            datasets_dir=datasets,
+            runs_dir=runs,
+            models_dir=models,
+            holdout_episodes=tuple(clean["holdout_episodes"]),
+            holdout_fraction=clean["holdout_fraction"],
+            epochs=clean["epochs"],
+            batch_size=clean["batch_size"],
+            lr=clean["lr"],
+            fbank_dim=clean["fbank_dim"],
+            embedding_size=clean["embedding_size"],
+            m_channels=clean["m_channels"],
+            device=clean["device"],
+            run_name=clean["run_name"],
+            weights=clean["weights"],
+            seed=clean["seed"],
+            num_workers=clean["num_workers"],
+            wav_len_s=clean["wav_len_s"],
+            aug_prob=clean["aug_prob"],
+            filename=clean["filename"],
+            windows=clean["windows"],
             precision_floor=clean["precision_floor"],
+            limit_utterances=clean["limit_utterances"],
+            speed_perturb=clean["speed_perturb"],
+            spec_augment=clean["spec_augment"],
         )
-        thresholds, calibration_path = write_outputs(
-            models,
-            calibration,
-            framing=FramingConfig(),
-            asd=AsdConfig(),
-        )
-    except (ValueError, OSError) as exc:
-        raise WorkerError(f"threshold calibration failed: {exc}") from exc
+        try:
+            result = run_training(config)
+        except (VoiceTrainError, VoiceDataError, OSError) as exc:
+            raise WorkerError(str(exc)) from exc
 
-    try:
-        export = export_checkpoint(
-            VoiceExportConfig(
-                checkpoint=result.checkpoint,
-                models_dir=models,
-                filename=clean["filename"],
-                embedding_size=clean["embedding_size"],
-                fbank_dim=clean["fbank_dim"],
-                m_channels=clean["m_channels"],
-                windows=clean["windows"],
+        try:
+            calibration = calibrate(
+                result.samples,
+                report_samples=result.val_samples,
+                selection_split="train",
+                report_split="val",
+                precision_floor=clean["precision_floor"],
+            )
+            thresholds, calibration_path = write_outputs(
+                models,
+                calibration,
+                framing=FramingConfig(),
+                asd=AsdConfig(),
+            )
+        except (ValueError, OSError) as exc:
+            raise WorkerError(f"threshold calibration failed: {exc}") from exc
+
+        try:
+            export = export_checkpoint(
+                VoiceExportConfig(
+                    checkpoint=result.checkpoint,
+                    models_dir=models,
+                    filename=clean["filename"],
+                    embedding_size=clean["embedding_size"],
+                    fbank_dim=clean["fbank_dim"],
+                    m_channels=clean["m_channels"],
+                    windows=clean["windows"],
+                )
+            )
+        except (ExportError, VoiceTrainError, OSError) as exc:
+            raise WorkerError(f"voice ONNX export failed: {exc}") from exc
+        metrics = dict(result.metrics)
+        metrics.update(
+            {
+                "identification": dict(calibration.identification),
+                "thresholds": calibration.thresholds(),
+                "precision_floor_met": calibration.precision_floor_met,
+                "worst_failure": calibration.worst_failure,
+                "calibration": str(calibration_path),
+                "thresholds_path": str(thresholds),
+                "onnx": str(export.onnx),
+                "onnx_metadata": dict(export.metadata),
+                "calibration_clusters": calibration.n,
+                "calibration_splits": {
+                    "selection": calibration.selection_split,
+                    "report": calibration.report_split,
+                },
+            }
+        )
+        row_path = str(export.onnx)
+        if runs_s3:
+            assert resolved_store is not None
+            run_prefix = (
+                f"{RUNS_PREFIX}/{result.run_dir.relative_to(runs).as_posix()}"
+            )
+            try:
+                uploaded = _upload_tree(resolved_store, result.run_dir, run_prefix)
+            except TrainingStorageError as exc:
+                _delete_prefix_quietly(resolved_store, run_prefix)
+                raise WorkerError(f"run upload failed: {exc}") from exc
+            checkpoint_key = uploaded.get(Path(result.checkpoint).name)
+            if checkpoint_key is not None:
+                metrics["checkpoint"] = checkpoint_key[0]
+            metrics["run_key"] = run_prefix
+        if models_s3:
+            assert resolved_store is not None
+            try:
+                onnx_key = f"{MODELS_PREFIX}/{Path(export.onnx).name}"
+                resolved_store.upload(Path(export.onnx), onnx_key)
+                for field_name, sibling in (
+                    ("thresholds_path", thresholds),
+                    ("calibration", calibration_path),
+                ):
+                    if sibling is not None and Path(sibling).is_file():
+                        sibling_key = f"{MODELS_PREFIX}/{Path(sibling).name}"
+                        resolved_store.upload(Path(sibling), sibling_key)
+                        metrics[field_name] = sibling_key
+            except TrainingStorageError as exc:
+                raise WorkerError(f"model upload failed: {exc}") from exc
+            metrics["onnx"] = onnx_key
+            row_path = Path(export.onnx).name
+        metrics.update(
+            artifact_lineage(
+                export.onnx,
+                config=_voice_config_dict(config),
+                seed=config.seed,
+                dataset_manifest=(
+                    result.dataset.manifest,
+                    result.dataset.train_csv,
+                    result.dataset.val_csv,
+                ),
             )
         )
-    except (ExportError, VoiceTrainError, OSError) as exc:
-        raise WorkerError(f"voice ONNX export failed: {exc}") from exc
-    metrics = dict(result.metrics)
-    metrics.update(
-        {
-            "identification": dict(calibration.identification),
-            "thresholds": calibration.thresholds(),
-            "precision_floor_met": calibration.precision_floor_met,
-            "worst_failure": calibration.worst_failure,
-            "calibration": str(calibration_path),
-            "thresholds_path": str(thresholds),
-            "onnx": str(export.onnx),
-            "onnx_metadata": dict(export.metadata),
-            "calibration_clusters": calibration.n,
-            "calibration_splits": {
-                "selection": calibration.selection_split,
-                "report": calibration.report_split,
-            },
-        }
-    )
-    metrics.update(
-        artifact_lineage(
-            export.onnx,
-            config=_voice_config_dict(config),
-            seed=config.seed,
-            dataset_manifest=(
-                result.dataset.manifest,
-                result.dataset.train_csv,
-                result.dataset.val_csv,
-            ),
+        if export.warnings:
+            metrics["warnings"] = list(export.warnings)
+        _store_model_row(
+            model_id,
+            path=row_path,
+            metrics=metrics,
+            dim=int(clean["embedding_size"]),
+            normalized=True,
         )
-    )
-    if export.warnings:
-        metrics["warnings"] = list(export.warnings)
-    _store_model_row(
-        model_id,
-        path=str(export.onnx),
-        metrics=metrics,
-        dim=int(clean["embedding_size"]),
-        normalized=True,
-    )
-    return metrics
+        return metrics
+    finally:
+        for scratch in cleanups:
+            _remove_scratch(scratch)
 
 
 def _voice_config_dict(config: Any) -> dict[str, Any]:

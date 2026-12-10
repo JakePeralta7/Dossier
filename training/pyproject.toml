@@ -13,6 +13,10 @@ dependencies = [
   "arq>=0.28,<0.29",
   "psycopg[binary]>=3.3,<3.4",
   "opencv-python-headless>=4.10,<5",
+  # The train worker's own bucket client (dossier_training.storage):
+  # dataset materialization and run/model uploads when a storage backend
+  # selects s3. Training never imports app/, so it cannot reuse app.storage.
+  "boto3>=1.41,<2",
 ]
 # torch is deliberately not pinned: the train image
 # (pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime) provides it. Install torch in
