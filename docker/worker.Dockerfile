@@ -13,8 +13,8 @@ COPY app ./app
 # as the filmcraft image (which has no separate dev target).
 RUN groupadd --gid 10001 dossier \
     && useradd --uid 10001 --gid dossier --create-home --shell /usr/sbin/nologin dossier \
-    && mkdir -p /data/uploads /data/datasets /data/models /data/runs /data/exports /data/resources \
-    && chown -R dossier:dossier /app /data
+    && mkdir -p /data/uploads /data/datasets /data/models /data/runs /data/exports /data/resources /config \
+    && chown -R dossier:dossier /app /data /config
 USER dossier
 ENV HOME=/tmp UV_CACHE_DIR=/tmp/uv-cache \
     XDG_CACHE_HOME=/tmp/.cache \
@@ -30,8 +30,8 @@ COPY app ./app
 # inherits their ownership on first use, so the non-root user can write them.
 RUN groupadd --gid 10001 dossier \
     && useradd --uid 10001 --gid dossier --create-home --shell /usr/sbin/nologin dossier \
-    && mkdir -p /data/uploads /data/datasets /data/models /data/runs /data/exports /data/resources \
-    && chown -R dossier:dossier /app /data
+    && mkdir -p /data/uploads /data/datasets /data/models /data/runs /data/exports /data/resources /config \
+    && chown -R dossier:dossier /app /data /config
 USER dossier
 # The runtime container is read-only apart from /tmp: uv must not sync (the
 # image is built from the lock) and its cache belongs on the tmpfs.

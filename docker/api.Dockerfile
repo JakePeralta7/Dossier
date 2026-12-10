@@ -31,8 +31,8 @@ ENV DOSSIER_UI_DIR=/app/app/ui
 # 10001-owned workspace files the worker creates (editor saves would 500).
 RUN groupadd --gid 10001 dossier \
     && useradd --uid 10001 --gid dossier --create-home --shell /usr/sbin/nologin dossier \
-    && mkdir -p /data/uploads /data/datasets /data/models /data/runs /data/exports /data/resources \
-    && chown -R dossier:dossier /app /data
+    && mkdir -p /data/uploads /data/datasets /data/models /data/runs /data/exports /data/resources /config \
+    && chown -R dossier:dossier /app /data /config
 USER dossier
 ENV HOME=/tmp UV_CACHE_DIR=/tmp/uv-cache \
     XDG_CACHE_HOME=/tmp/.cache \
@@ -47,12 +47,13 @@ COPY app ./app
 COPY migrations ./migrations
 COPY --from=web-builder /web/dist ./app/ui
 ENV DOSSIER_UI_DIR=/app/app/ui
-# Runtime user. The /data directories must exist in the image: a named volume
-# inherits their ownership on first use, so the non-root user can write them.
+# Runtime user. The /data directories and /config must exist in the image: a
+# named volume inherits their ownership on first use, so the non-root user
+# can write them (the API is the only writer of the persisted settings).
 RUN groupadd --gid 10001 dossier \
     && useradd --uid 10001 --gid dossier --create-home --shell /usr/sbin/nologin dossier \
-    && mkdir -p /data/uploads /data/datasets /data/models /data/runs /data/exports /data/resources \
-    && chown -R dossier:dossier /app /data
+    && mkdir -p /data/uploads /data/datasets /data/models /data/runs /data/exports /data/resources /config \
+    && chown -R dossier:dossier /app /data /config
 USER dossier
 # The runtime container is read-only apart from /tmp: uv must not sync (the
 # image is built from the lock) and its cache belongs on the tmpfs.

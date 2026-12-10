@@ -26,14 +26,18 @@ x-hardening: &hardening
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
 
-# App containers get an explicit environment, never `.env` wholesale: `.env`
-# also carries bootstrap and media credentials, and it stays the interpolation
-# source for Compose (and the settings source for host-side runs). Every
-# non-optional runtime setting is listed here with its app/config.py default,
-# so a value in `.env` still reaches the app instead of silently falling back.
-# Optional settings whose empty value is not harmless (DOSSIER_VAD_MODEL_PATH,
-# DOSSIER_VAD_ENERGY_FIXED_DB, DOSSIER_MEDIA_ROOTS_FILE, DOSSIER_UI_DIR) are not
-# passed: set them in a local Compose override's `environment:`.
+# App containers get an explicit environment, never `.env` wholesale (the app
+# no longer reads any env *file*; Compose interpolation from the host shell /
+# a host `.env` still works for the `${...:-default}` values below). Every
+# non-optional runtime setting is listed here with its app/config.py default.
+# Operator settings (S3 endpoint/bucket/region/addressing/keys, media roots)
+# are NOT passed here: they live in the persisted settings.json on the config
+# volume (resolved env > persisted file > defaults in app/config.py), so a
+# blank/default env value can never shadow the wizard-written file. Set a
+# DOSSIER_S3_* env var in a local Compose override's `environment:` to force
+# an env override. Optional settings whose empty value is not harmless
+# (DOSSIER_VAD_MODEL_PATH, DOSSIER_VAD_ENERGY_FIXED_DB, DOSSIER_UI_DIR) are
+# likewise not passed.
 x-app-env: &app-env
   DOSSIER_ENV: "${DOSSIER_ENV:-dev}"
   # Password-free DSN; app/config.py injects the password from the file secret
@@ -42,6 +46,9 @@ x-app-env: &app-env
   DOSSIER_DATABASE_PASSWORD_FILE: /run/secrets/postgres_password
   DOSSIER_VALKEY_URL: redis://valkey:6379/0
   DOSSIER_UPLOAD_DIR: /data/uploads
+  # Persisted operator settings (settings.json) live on the config volume:
+  # read-write in api, read-only in the workers/train (see services below).
+  DOSSIER_CONFIG_DIR: /config
 
   # Database pool.
   DOSSIER_DB_ECHO: "${DOSSIER_DB_ECHO:-false}"
@@ -100,7 +107,9 @@ x-app-env: &app-env
   DOSSIER_RESOURCES_GC_GRACE_DAYS: "${DOSSIER_RESOURCES_GC_GRACE_DAYS:-7}"
   DOSSIER_EXPORTS_RETENTION_DAYS: "${DOSSIER_EXPORTS_RETENTION_DAYS:-30}"
   DOSSIER_RETENTION_DAYS: "${DOSSIER_RETENTION_DAYS:-365}"
-  DOSSIER_MEDIA_ROOTS: "${DOSSIER_MEDIA_ROOTS:-}"
+  # DOSSIER_MEDIA_ROOTS / DOSSIER_MEDIA_ROOTS_FILE are persisted-file settings
+  # (see the x-app-env note above); an env override belongs in a local
+  # Compose override, not here.
   DOSSIER_AUDIO_CACHE: "${DOSSIER_AUDIO_CACHE:-true}"
 
   # Queue, locks, upload bounds. DOSSIER_QUEUE_NAME is set per service.
@@ -120,12 +129,13 @@ x-app-env: &app-env
   DOSSIER_EDITOR_TOKEN_TTL_S: "${DOSSIER_EDITOR_TOKEN_TTL_S:-43200}"
 
   # Object storage (Phases 1-5: resources, datasets, exports, models, runs).
-  # The backend switches default to local; endpoint/bucket/region carry no
-  # credential material. The single shared key arrives only as the s3_*
-  # file secrets, which the opt-in compose.s3-storage.yaml mounts - the
-  # base file mounts no S3 secret, so a local-only `up` needs no dummy
-  # secret files. Include that override (and set endpoint/bucket) for any
-  # root whose backend is s3.
+  # The backend switches default to local. Endpoint/bucket/region/addressing
+  # style and the key-file paths are persisted-file settings (settings.json
+  # on the config volume; DOSSIER_S3_* env vars override when a local Compose
+  # override sets them). The single shared key pair itself still arrives as
+  # the s3_* file secrets, which the opt-in compose.s3-storage.yaml mounts -
+  # the base file mounts no S3 secret, so a local-only `up` needs no dummy
+  # secret files. Include that override for any root whose backend is s3.
   DOSSIER_STORAGE_BACKEND_RESOURCES: "${DOSSIER_STORAGE_BACKEND_RESOURCES:-local}"
   DOSSIER_STORAGE_BACKEND_DATASETS: "${DOSSIER_STORAGE_BACKEND_DATASETS:-local}"
   DOSSIER_STORAGE_BACKEND_EXPORTS: "${DOSSIER_STORAGE_BACKEND_EXPORTS:-local}"
@@ -136,11 +146,6 @@ x-app-env: &app-env
   # streams bucket objects. Sized by the host; derived data, safe to wipe.
   DOSSIER_STORAGE_CACHE_DIR: "${DOSSIER_STORAGE_CACHE_DIR:-/data/workcache}"
   DOSSIER_STORAGE_CACHE_MAX_BYTES: "${DOSSIER_STORAGE_CACHE_MAX_BYTES:-34359738368}"
-  DOSSIER_S3_ENDPOINT_URL: "${DOSSIER_S3_ENDPOINT_URL:-}"
-  DOSSIER_S3_BUCKET: "${DOSSIER_S3_BUCKET:-}"
-  DOSSIER_S3_REGION: "${DOSSIER_S3_REGION:-us-east-1}"
-  DOSSIER_S3_ACCESS_KEY_FILE: /run/secrets/s3_access_key
-  DOSSIER_S3_SECRET_KEY_FILE: /run/secrets/s3_secret_key
 
   # FilmCraft CLI (the `edit` worker only). The binary is baked into the
   # FilmCraft image; its version is asserted at worker startup.
@@ -232,11 +237,18 @@ services:
       - sh
       - -c
       - uv run alembic upgrade head && uv run python -m app.checks --schema-only
-    # Only the DDL credential: `.env` configures the app services and must
-    # never reach this one. Alembic and app.checks read
-    # DOSSIER_MIGRATION_DATABASE_URL first.
-    env_file:
-      - .env.migrate
+    # Same passwordless shape as the app services: app/config.py injects the
+    # password from the file secret into whichever URL migrations use
+    # (DOSSIER_MIGRATION_DATABASE_URL when set, else DOSSIER_DATABASE_URL).
+    # Dev deliberately reuses the single postgres_password secret here. For
+    # production role separation, override this service with a dedicated DDL
+    # role: mount its password secret, set DOSSIER_MIGRATION_DATABASE_URL to
+    # the passwordless DDL-role DSN and DOSSIER_DATABASE_PASSWORD_FILE to
+    # that secret's path (app services never receive the migration URL).
+    environment:
+      DOSSIER_DATABASE_URL: postgresql+psycopg://dossier@postgres:5432/dossier
+      DOSSIER_DATABASE_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets: *db-secrets
     <<: *hardening
     logging: *logging
     read_only: true
@@ -272,6 +284,9 @@ services:
       - datasets:/data/datasets
       - uploads:/data/uploads
       - resources:/data/resources
+      # Persisted operator settings (settings.json): the API is the only
+      # writer (the setup wizard); workers/train mount it read-only.
+      - config:/config
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).read()"]
       interval: 30s
@@ -311,6 +326,7 @@ services:
       - exports:/data/exports
       - resources:/data/resources
       - workcache:/data/workcache
+      - config:/config:ro
     restart: unless-stopped
 
   worker-gpu:
@@ -343,6 +359,7 @@ services:
       - resources:/data/resources
       # Same TrackService materializes masters on the GPU queues too.
       - workcache:/data/workcache
+      - config:/config:ro
     restart: unless-stopped
 
   filmcraft:
@@ -384,6 +401,7 @@ services:
       # Tier 2 working-set cache: bucket masters/resources materialize here
       # at the exact paths stored revisions embed.
       - workcache:/data/workcache
+      - config:/config:ro
     restart: unless-stopped
 
   filmcraft-web:
@@ -429,6 +447,7 @@ services:
       - datasets:/data/datasets
       - models:/data/models
       - runs:/data/runs
+      - config:/config:ro
     restart: unless-stopped
 
 volumes:
@@ -445,3 +464,8 @@ volumes:
   # Tier 2 working-set cache (derived/ephemeral - safe to wipe, never backed
   # up). Mounted at /data/workcache in worker/worker-gpu/filmcraft only.
   workcache: {}
+  # Persisted operator settings: settings.json at /config (see
+  # app/config.py). Read-write in api only; read-only in worker/
+  # worker-gpu/filmcraft/train; never in filmcraft-web/postgres/migrate.
+  # Back it up together with pgdata (see the setup-wizard plan).
+  config: {}

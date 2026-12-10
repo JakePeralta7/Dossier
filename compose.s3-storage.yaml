@@ -10,19 +10,22 @@
 # pair into api/worker/worker-gpu/filmcraft/train (never filmcraft-web,
 # postgres or migrate). The base compose.yaml mounts no S3 secret, so a
 # local-only `up` needs no dummy secret files; include this file whenever
-# any DOSSIER_STORAGE_BACKEND_* is s3. Endpoint/bucket/region still come
-# from the host environment (.env). Local volumes stay mounted and become
-# staging/scratch only (models_dir is the download cache, runs_dir the
-# training staging root) - see "Object store (Phase 5)" in docs/storage.md.
+# any DOSSIER_STORAGE_BACKEND_* is s3. Endpoint/bucket/region/addressing
+# style come from the persisted settings.json on the config volume (the
+# setup wizard writes it; DOSSIER_S3_* env vars in a local override still
+# win). Only the key-file env vars are set here, naming the host secret
+# mounts below - wizard-writable volume secrets replace them in a later
+# phase. Local volumes stay mounted and become staging/scratch only
+# (models_dir is the download cache, runs_dir the training staging root)
+# - see "Object store (Phase 5)" in docs/storage.md.
 x-s3-env: &s3-env
   DOSSIER_STORAGE_BACKEND_RESOURCES: "s3"
   DOSSIER_STORAGE_BACKEND_DATASETS: "s3"
   DOSSIER_STORAGE_BACKEND_EXPORTS: "s3"
   DOSSIER_STORAGE_BACKEND_MODELS: "s3"
   DOSSIER_STORAGE_BACKEND_RUNS: "s3"
-  DOSSIER_S3_ENDPOINT_URL: "${DOSSIER_S3_ENDPOINT_URL:-}"
-  DOSSIER_S3_BUCKET: "${DOSSIER_S3_BUCKET:-}"
-  DOSSIER_S3_REGION: "${DOSSIER_S3_REGION:-us-east-1}"
+  DOSSIER_S3_ACCESS_KEY_FILE: /run/secrets/s3_access_key
+  DOSSIER_S3_SECRET_KEY_FILE: /run/secrets/s3_secret_key
 
 x-s3-secrets: &s3-secrets
   - s3_access_key

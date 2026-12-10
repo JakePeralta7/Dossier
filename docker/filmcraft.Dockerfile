@@ -64,8 +64,8 @@ COPY --from=cli /usr/local/share/filmcraft /usr/local/share/filmcraft
 # inherits their ownership on first use, so the non-root user can write them.
 RUN groupadd --gid 10001 dossier \
     && useradd --uid 10001 --gid dossier --create-home --shell /usr/sbin/nologin dossier \
-    && mkdir -p /data/datasets /data/exports /data/resources \
-    && chown -R dossier:dossier /app /data
+    && mkdir -p /data/datasets /data/exports /data/resources /config \
+    && chown -R dossier:dossier /app /data /config
 USER dossier
 # The runtime container is read-only apart from /tmp: uv must not sync, and the
 # CLI, fontconfig and Python caches all write under the tmpfs. FONTCONFIG_PATH
