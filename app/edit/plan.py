@@ -11,6 +11,7 @@ invented.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from uuid import UUID
@@ -88,6 +89,18 @@ class Cut:
 
 
 @dataclass(frozen=True, slots=True)
+class FrameTarget:
+    """Where one cut's subject sits in the angle frame (fractions of w/h).
+
+    Produced by :func:`cut_framing` from a seat's centre; the builder turns it
+    into a bounded Motion position/scale.
+    """
+
+    cx: float
+    cy: float
+
+
+@dataclass(frozen=True, slots=True)
 class RoughCutPlan:
     """The angle cuts and the timing of one episode's rough cut."""
 
@@ -160,6 +173,37 @@ def choose_angle(
     return AngleChoice(key=program)
 
 
+def cut_framing(
+    plan: RoughCutPlan,
+    centers: Mapping[tuple[UUID, str], tuple[float, float]],
+) -> dict[int, FrameTarget]:
+    """Cut index -> reframe target, for cuts whose seat centre is usable.
+
+    ``centers`` maps ``(person_id, camera_key)`` to the seat's ``(cx, cy)`` as
+    fractions of the frame. A missing or non-finite centre is not a target: the
+    builder fits that clip instead. A finite centre is clamped into the frame,
+    so a slightly noisy seat estimate can never push the picture away.
+    """
+
+    targets: dict[int, FrameTarget] = {}
+    for cut in plan.cuts:
+        person = cut.choice.person_id
+        camera = cut.choice.camera_key
+        if person is None or camera is None:
+            continue
+        center = centers.get((person, camera))
+        if center is None:
+            continue
+        cx, cy = center
+        if not (math.isfinite(cx) and math.isfinite(cy)):
+            continue
+        targets[cut.index] = FrameTarget(
+            cx=min(1.0, max(0.0, cx)),
+            cy=min(1.0, max(0.0, cy)),
+        )
+    return targets
+
+
 def build_plan(
     *,
     turns: Sequence[TurnSpan],
@@ -228,9 +272,11 @@ def build_plan(
 __all__ = [
     "AngleChoice",
     "Cut",
+    "FrameTarget",
     "RoughCutPlan",
     "TurnSpan",
     "build_plan",
     "choose_angle",
+    "cut_framing",
     "turns_digest",
 ]

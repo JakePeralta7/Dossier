@@ -3,12 +3,14 @@
 The builder tests use a fake runner (a Python object, never a shell) that
 records every script and writes a canned project on ``file.saveAs``. The
 service tests add real Postgres rows through the test UoW and a fake probe, so
-the whole plan -> build -> store path runs without media or the FilmCraft
-binary. One optional integration test drives the real CLI on a synthetic clip.
+the whole plan -> build -> finish -> QC -> store path runs without media or the
+FilmCraft binary. One optional integration test drives the real CLI on a
+synthetic clip.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -24,13 +26,17 @@ from app.core.exceptions import InvalidOperationError
 from app.edit.build import (
     DEFAULT_TIMEOUT_S,
     BuiltProject,
+    CaptionRequest,
+    FinishRequest,
     MediaImport,
     RoughCutBuilder,
     SequenceSettings,
 )
+from app.edit.captions import BUNDLED_FONT_FALLBACK, CaptionStyle
 from app.edit.commands import command_hash
 from app.edit.errors import FilmCraftCommandError, FilmCraftError
-from app.edit.plan import RoughCutPlan, TurnSpan, build_plan
+from app.edit.plan import FrameTarget, RoughCutPlan, TurnSpan, build_plan
+from app.edit.qc import QC_TIMEOUT_S, render_stills
 from app.edit.runner import FilmCraftRunner
 from app.edit.ticks import seconds_to_ticks, ticks_to_seconds
 from app.media.probe import AudioInfo, ProbeResult, VideoInfo
@@ -39,10 +45,12 @@ from app.models.person import Person
 from app.models.person_match import PersonMatch
 from app.models.seat import Seat
 from app.models.show import Show
+from app.models.show_resource import ShowResource
 from app.models.source import Source
 from app.models.speaker_turn import SpeakerTurn
 from app.repositories.episode import SourceRepository
 from app.repositories.person import SeatRepository
+from app.repositories.resource import ResourceRepository
 from app.repositories.track import PersonMatchRepository, SpeakerTurnRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services import edit_build as edit_build_module
@@ -50,6 +58,7 @@ from app.services.edit_build import EditBuildService
 from app.services.edit_projects import EditProjectService
 from app.services.paths import edit_dir, manifest_file
 from tests.factories import EpisodeFactory, ShowFactory
+from tests.filmcraft_fakes import FakeRunner
 
 WORKSPACE = "episodes/ep-one"
 PERSON_A = UUID("01a251e0-0000-7000-8000-000000000001")
@@ -57,78 +66,6 @@ PERSON_B = UUID("01a251e0-0000-7000-8000-000000000002")
 
 SEQUENCE = SequenceSettings(name="Rough cut", width=640, height=360, fps=25.0, sample_rate=48_000)
 
-
-# --------------------------------------------------------------- fake runner
-
-
-class FakeRunner:
-    """A FilmCraft runner that records scripts and saves a canned project."""
-
-    def __init__(
-        self,
-        *,
-        project: Mapping[str, Any] | None = None,
-        fail_on: tuple[int, int] | None = None,
-        save: bool = True,
-        save_scripts: set[int] | None = None,
-        version: str = "0.21.1",
-    ) -> None:
-        self.project: dict[str, Any] = dict(
-            project
-            if project is not None
-            else {"format": "filmcraft.project", "schema_version": 19, "project": {}}
-        )
-        # (script index, 1-based line number) that raises like a failing CLI line.
-        self.fail_on = fail_on
-        self.save = save
-        # When set, only these script indexes write their file.saveAs target.
-        self.save_scripts = save_scripts
-        self.version_text = version
-        self.scripts: list[list[dict[str, Any]]] = []
-        self.saved: list[Path] = []
-        self._item = 0
-
-    async def version(self) -> str:
-        return self.version_text
-
-    async def run_script(
-        self,
-        commands: Iterable[Mapping[str, Any]],
-        *,
-        timeout_s: float,
-        log_path: Path | None = None,
-    ) -> list[dict[str, Any]]:
-        script = [dict(command) for command in commands]
-        index = len(self.scripts)
-        self.scripts.append(script)
-        results: list[dict[str, Any]] = []
-        for number, command in enumerate(script, start=1):
-            if self.fail_on == (index, number):
-                raise FilmCraftCommandError(
-                    f"filmcraft command {number} ({command['id']}) failed",
-                    line=number,
-                    exit_code=1,
-                    stderr_tail="fake failure",
-                )
-            result: dict[str, Any] = {}
-            if command["id"] == "file.import":
-                self._item += 1
-                result = {"errors": [], "items": [self._item]}
-            elif command["id"] == "file.newSequence":
-                result = {"sequence": 90}
-            elif command["id"] == "timeline.place":
-                result = {"clips": [90 + number]}
-            elif (
-                command["id"] == "file.saveAs"
-                and self.save
-                and (self.save_scripts is None or index in self.save_scripts)
-            ):
-                path = Path(command["params"]["path"])
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(json.dumps(self.project), encoding="utf-8")
-                self.saved.append(path)
-            results.append({"id": command["id"], "line": number, "ok": True, "result": result})
-        return results
 
 
 def rough_plan(*, fps: float = 25.0) -> RoughCutPlan:
@@ -172,8 +109,8 @@ async def run_builder(
 
 
 def test_the_cli_timeout_budget_fits_the_task_timeout() -> None:
-    # Two invocations (import, assemble) must fit in filmcraft_build's 15 min.
-    assert DEFAULT_TIMEOUT_S * 2 < 15 * 60
+    # Three script passes plus at most four QC stills must fit filmcraft_build.
+    assert DEFAULT_TIMEOUT_S * 3 + QC_TIMEOUT_S * 4 < 15 * 60
 
 
 async def test_builder_emits_the_exact_command_sequence(tmp_path: Path) -> None:
@@ -392,13 +329,25 @@ def datasets_dir(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
+def resources_dir(tmp_path: Path) -> Path:
+    return tmp_path / "resources"
+
+
+@pytest.fixture
 def runner() -> FakeRunner:
     return FakeRunner()
 
 
 @pytest.fixture
-def service(uow: UnitOfWork, datasets_dir: Path, runner: FakeRunner) -> EditBuildService:
-    return EditBuildService(uow, datasets_dir=datasets_dir, runner=runner)
+def service(
+    uow: UnitOfWork, datasets_dir: Path, resources_dir: Path, runner: FakeRunner
+) -> EditBuildService:
+    return EditBuildService(
+        uow,
+        datasets_dir=datasets_dir,
+        resources_dir=resources_dir,
+        runner=runner,
+    )
 
 
 @pytest.fixture
@@ -486,6 +435,51 @@ async def add_match(
             confirmed=confirmed,
         )
     )
+
+
+async def add_resource(
+    uow: UnitOfWork,
+    episode: Episode,
+    resources_dir: Path,
+    *,
+    kind: str,
+    name: str,
+    mime: str = "image/png",
+    details: dict[str, Any] | None = None,
+    write: bool = True,
+) -> ShowResource:
+    """Insert one catalog row and (by default) its blob under resources_dir."""
+
+    filename = f"{name.lower().replace(' ', '-')}.bin"
+    data = f"{kind}:{name}".encode()
+    sha256 = hashlib.sha256(data).hexdigest()
+    relative = f"{episode.show_id}/{kind}/{sha256}/{filename}"
+    path = resources_dir / relative
+    if write:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    return await uow.repo(ResourceRepository).add(
+        ShowResource(
+            show_id=episode.show_id,
+            kind=kind,
+            name=name,
+            filename=filename,
+            mime=mime,
+            size_bytes=len(data),
+            sha256=sha256,
+            storage_path=relative,
+            details=details or {},
+        )
+    )
+
+
+def write_captions(datasets_dir: Path) -> Path:
+    path = datasets_dir / WORKSPACE / "analysis" / "captions.srt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "1\n00:00:00,500 --> 00:00:02,000\nHello world\n", encoding="utf-8"
+    )
+    return path
 
 
 def install_probe(
@@ -624,9 +618,28 @@ async def test_service_cuts_by_seat_and_stores_one_revision(
         "audio/mic-1.wav",
     ]
     assert all(source["sha256"] for source in manifest["sources"])
+    # No catalog resources and no transcript: no finish media, no captions.
+    assert manifest["resources"] == []
+    assert manifest["captions"]["applied"] is False
+    assert manifest["qc"]["passed"] is True
+    assert len(manifest["qc"]["stills"]) == 3
+    assert all(still["width"] > 0 and still["name"].endswith(".png") for still in manifest["qc"]["stills"])
+    assert any("no active show resources" in warning for warning in manifest["warnings"])
+    assert any("no captions transcript" in warning for warning in manifest["warnings"])
     rendered = json.dumps(manifest)
     assert str(datasets_dir) not in rendered
     assert "embedding" not in rendered
+
+    # The finish pass only framed the cuts: no brand, end card, SFX or captions.
+    finish_ids = [command["id"] for command in runner.scripts[2]]
+    assert set(finish_ids) <= {"file.open", "effects.setParam", "file.saveAs"}
+    assembly_ids = [command["id"] for command in second]
+    assert "sequence.addTracks" not in assembly_ids
+    assert "captions.import" not in assembly_ids
+
+    # The QC stills sit next to the revision they gated.
+    stills = sorted((edit_dir(datasets_dir / WORKSPACE) / "qc" / "000001").glob("*.png"))
+    assert len(stills) == 3
 
     # The staged project is removed after the store.
     assert list((edit_dir(datasets_dir / WORKSPACE) / ".staging").glob("*.fcproj")) == []
@@ -799,6 +812,198 @@ async def test_service_ignores_unconfirmed_matches(
     assert video["item"] == 1  # program, the only imported source
 
 
+async def test_resources_and_captions_drive_the_finish_passes(
+    service: EditBuildService,
+    uow: UnitOfWork,
+    episode: Episode,
+    seeded: dict[str, Any],
+    datasets_dir: Path,
+    resources_dir: Path,
+    runner: FakeRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_probe(monkeypatch)
+    await add_resource(uow, episode, resources_dir, kind="font", name="Sans", mime="font/ttf", details={"family": "Test Sans"})
+    await add_resource(uow, episode, resources_dir, kind="brand", name="Logo")
+    await add_resource(uow, episode, resources_dir, kind="end_card", name="End")
+    await add_resource(uow, episode, resources_dir, kind="sfx", name="Stinger", mime="audio/wav", details={"duration_s": 1.5})
+    await uow.commit()
+    srt = write_captions(datasets_dir)
+
+    await service.build(episode.id)
+
+    assembly = runner.scripts[1]
+    places = [command["params"] for command in assembly if command["id"] == "timeline.place"]
+    tracks = [params["track"] for params in places]
+    assert tracks == ["V1", "A1", "V1", "A1", "V2", "V1", "A2"]
+    # Imports are cam-1, cam-2, program, brand, end card, SFX: items 1..6.
+    assert places[4]["item"] == 4  # brand on V2 over the whole program
+    assert places[4]["duration"] == {"seconds": 2.5}
+    assert places[5]["item"] == 5  # end card after the last cut
+    assert places[5]["seconds"] == 2.5
+    assert places[5]["duration"] == {"seconds": 3.0}
+    assert places[6]["item"] == 6  # SFX at the first cut
+    assert places[6]["seconds"] == 0.0
+    assert places[6]["duration"] == {"seconds": 1.5}
+    tracks_command = next(command for command in assembly if command["id"] == "sequence.addTracks")
+    assert tracks_command["params"] == {"video": 1, "audio": 1}
+
+    caption_commands = [command for command in assembly if command["id"].startswith("captions.")]
+    assert [command["id"] for command in caption_commands] == ["captions.import", "captions.setStyle"]
+    assert caption_commands[0]["params"]["path"] == str(srt)
+    assert caption_commands[1]["params"] == {
+        "track": "C1",
+        "font": "Test Sans",
+        "size": 42.0,
+        "margin": 0.06,
+        "color": "#ffffff",
+    }
+
+    finish = runner.scripts[2]
+    opacity = next(
+        command["params"]
+        for command in finish
+        if command["id"] == "effects.setParam" and command["params"]["effect"] == "opacity"
+    )
+    assert (opacity["clip"], opacity["param"], opacity["value"]) == (5, "opacity", 80.0)
+    gain = next(command["params"] for command in finish if command["id"] == "clip.audioGain")
+    assert (gain["clips"], gain["db"]) == ([7], -12.0)
+
+    manifest = json.loads(manifest_file(datasets_dir / WORKSPACE, 1).read_text(encoding="utf-8"))
+    kinds = [resource["kind"] for resource in manifest["resources"]]
+    assert kinds == ["font", "end_card", "brand", "sfx"]
+    assert all(resource["sha256"] and "path" not in resource for resource in manifest["resources"])
+    assert manifest["captions"]["applied"] is True
+    assert manifest["captions"]["font"] == "Test Sans"
+    assert manifest["captions"]["font_source"] == "resource"
+    assert manifest["qc"]["passed"] is True
+    assert len(manifest["qc"]["stills"]) == 4
+    rendered = json.dumps(manifest)
+    assert str(resources_dir) not in rendered
+    assert str(datasets_dir) not in rendered
+
+
+async def test_captions_without_a_font_resource_use_the_bundled_fallback(
+    service: EditBuildService,
+    episode: Episode,
+    seeded: dict[str, Any],
+    datasets_dir: Path,
+    runner: FakeRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_probe(monkeypatch)
+    write_captions(datasets_dir)
+
+    await service.build(episode.id)
+
+    style = next(
+        command["params"]
+        for command in runner.scripts[1]
+        if command["id"] == "captions.setStyle"
+    )
+    assert style["font"] == BUNDLED_FONT_FALLBACK
+    manifest = json.loads(manifest_file(datasets_dir / WORKSPACE, 1).read_text(encoding="utf-8"))
+    assert manifest["captions"]["font_source"] == "fallback"
+
+
+async def test_a_video_end_card_places_its_audio_and_a_transition(
+    service: EditBuildService,
+    uow: UnitOfWork,
+    episode: Episode,
+    seeded: dict[str, Any],
+    resources_dir: Path,
+    runner: FakeRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_probe(monkeypatch)  # the fake end card probes as 10 s video + audio
+    await add_resource(uow, episode, resources_dir, kind="end_card", name="End", mime="video/mp4")
+    await uow.commit()
+
+    await service.build(episode.id)
+
+    assembly = runner.scripts[1]
+    end_places = [
+        command["params"]
+        for command in assembly
+        if command["id"] == "timeline.place" and command["params"]["seconds"] == 2.5
+    ]
+    assert [params["track"] for params in end_places] == ["V1", "A1"]
+    assert [params["item"] for params in end_places] == [4, 4]
+    finish = runner.scripts[2]
+    transition = next(command["params"] for command in finish if command["id"] == "sequence.applyVideoTransition")
+    # The V1 end-card clip is the fifth placement of the assemble pass.
+    assert transition["clip"] == 5
+
+
+async def test_a_missing_brand_file_is_a_warning_not_a_failure(
+    service: EditBuildService,
+    uow: UnitOfWork,
+    episode: Episode,
+    seeded: dict[str, Any],
+    datasets_dir: Path,
+    resources_dir: Path,
+    runner: FakeRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_probe(monkeypatch)
+    await add_resource(uow, episode, resources_dir, kind="brand", name="Logo", write=False)
+    await uow.commit()
+
+    outcome = await service.build(episode.id)
+
+    assert outcome.revision == 1
+    assert not [
+        command
+        for command in runner.scripts[1]
+        if command["id"] == "timeline.place" and command["params"]["track"] == "V2"
+    ]
+    manifest = json.loads(manifest_file(datasets_dir / WORKSPACE, 1).read_text(encoding="utf-8"))
+    assert any("brand resource 'Logo' has no readable file" in warning for warning in manifest["warnings"])
+    assert manifest["resources"] == []
+
+
+async def test_an_unreadable_end_card_fails_the_build(
+    service: EditBuildService,
+    uow: UnitOfWork,
+    episode: Episode,
+    seeded: dict[str, Any],
+    datasets_dir: Path,
+    resources_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_probe(monkeypatch)
+    await add_resource(uow, episode, resources_dir, kind="end_card", name="End", write=False)
+    await uow.commit()
+
+    with pytest.raises(InvalidOperationError, match="end card resource has no readable file"):
+        await service.build(episode.id)
+
+    projects = EditProjectService(uow, datasets_dir=datasets_dir)
+    assert await projects.head(episode.id) is None
+
+
+async def test_a_failed_qc_still_publishes_nothing(
+    service: EditBuildService,
+    uow: UnitOfWork,
+    episode: Episode,
+    seeded: dict[str, Any],
+    datasets_dir: Path,
+    runner: FakeRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_probe(monkeypatch)
+    runner.render_empty_at = 1.25  # the middle still
+
+    with pytest.raises(InvalidOperationError, match="QC still gate failed") as excinfo:
+        await service.build(episode.id)
+
+    assert str(datasets_dir) not in str(excinfo.value)
+    projects = EditProjectService(uow, datasets_dir=datasets_dir)
+    assert await projects.head(episode.id) is None
+    assert list((edit_dir(datasets_dir / WORKSPACE) / ".staging").glob("*.fcproj")) == []
+    assert list((edit_dir(datasets_dir / WORKSPACE) / "qc").glob("*")) == []
+
+
 @pytest.mark.parametrize(
     ("failure", "match"),
     [
@@ -877,10 +1082,9 @@ REAL_CLI = shutil.which("filmcraft-cli") or (
 )
 
 
-@pytest.mark.skipif(REAL_CLI is None, reason="filmcraft-cli is not installed")
-@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")
-async def test_real_cli_builds_a_v19_project(tmp_path: Path) -> None:
-    clip = tmp_path / "clip.mp4"
+def synthetic_clip(path: Path, *, seconds: float = 3.0) -> Path:
+    """A short H.264/AAC clip with both streams, made with ffmpeg."""
+
     subprocess.run(
         [
             "ffmpeg",
@@ -891,11 +1095,11 @@ async def test_real_cli_builds_a_v19_project(tmp_path: Path) -> None:
             "-f",
             "lavfi",
             "-i",
-            "testsrc=size=640x360:rate=30:duration=3",
+            f"testsrc=size=640x360:rate=30:duration={seconds:g}",
             "-f",
             "lavfi",
             "-i",
-            "sine=frequency=440:sample_rate=48000:duration=3",
+            f"sine=frequency=440:sample_rate=48000:duration={seconds:g}",
             "-c:v",
             "libx264",
             "-pix_fmt",
@@ -903,10 +1107,17 @@ async def test_real_cli_builds_a_v19_project(tmp_path: Path) -> None:
             "-c:a",
             "aac",
             "-shortest",
-            str(clip),
+            str(path),
         ],
         check=True,
     )
+    return path
+
+
+@pytest.mark.skipif(REAL_CLI is None, reason="filmcraft-cli is not installed")
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")
+async def test_real_cli_builds_a_v19_project(tmp_path: Path) -> None:
+    clip = synthetic_clip(tmp_path / "clip.mp4")
     plan = build_plan(
         turns=[TurnSpan("S0", 0.0, 3.0)],
         matches={},
@@ -943,3 +1154,86 @@ async def test_real_cli_builds_a_v19_project(tmp_path: Path) -> None:
     sequence = sequences[0]["kind"]["Sequence"]
     assert sequence["video_tracks"][0]["items"]
     assert sequence["audio_tracks"][0]["items"]
+
+
+@pytest.mark.skipif(REAL_CLI is None, reason="filmcraft-cli is not installed")
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")
+async def test_real_cli_finishes_a_project_and_renders_qc_stills(
+    tmp_path: Path,
+) -> None:
+    clip = synthetic_clip(tmp_path / "clip.mp4", seconds=6.0)
+    end_card = synthetic_clip(tmp_path / "end.mp4", seconds=2.0)
+    brand = tmp_path / "brand.png"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:size=320x180",
+            "-frames:v",
+            "1",
+            str(brand),
+        ],
+        check=True,
+    )
+    srt = tmp_path / "captions.srt"
+    srt.write_text(
+        "1\n00:00:00,500 --> 00:00:02,000\nHello world\n", encoding="utf-8"
+    )
+    plan = build_plan(
+        turns=[TurnSpan("S0", 0.0, 2.0), TurnSpan("S1", 3.0, 4.0)],
+        matches={},
+        seats={},
+        angles=["program"],
+        program="program",
+        duration_s=6.0,
+        fps=30.0,
+    )
+    staging = tmp_path / "staging" / "finish.fcproj"
+    staging.parent.mkdir()
+    assert REAL_CLI is not None
+    runner = FilmCraftRunner(REAL_CLI)
+    brand_import = MediaImport(key="brand", path="brand.png", media_path=brand)
+    end_import = MediaImport(key="end", path="end.mp4", media_path=end_card)
+    built = await RoughCutBuilder(runner, staging=staging, timeout_s=120).build(
+        plan,
+        imports=(
+            MediaImport(key="program", path="clip.mp4", media_path=clip),
+            brand_import,
+            end_import,
+        ),
+        audio_key="program",
+        sequence=SequenceSettings(
+            name="Finish", width=640, height=360, fps=30.0, sample_rate=48_000
+        ),
+        project_name="Real finish test",
+        finish=FinishRequest(
+            brand=brand_import,
+            end_card=end_import,
+            end_card_duration_s=2.0,
+            end_card_audio=True,
+            end_card_transition=True,
+            captions=CaptionRequest(
+                srt_path=srt,
+                style=CaptionStyle(font="Noto Sans"),
+                sha256="c" * 64,
+            ),
+            framing={0: FrameTarget(0.4, 0.5)},
+        ),
+    )
+
+    assert built.passes[-1].name == "finish"
+    qc = await render_stills(
+        runner,
+        project=staging,
+        times=(0.0, 1.5),
+        directory=tmp_path / "qc",
+        timeout_s=120,
+    )
+    assert [still.info.width for still in qc.stills] == [640, 640]
+    assert all(still.info.size_bytes > 0 for still in qc.stills)

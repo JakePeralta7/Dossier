@@ -124,6 +124,9 @@ Key runtime settings:
 - `DOSSIER_FILMCRAFT_CLI_PATH`, `DOSSIER_FILMCRAFT_EXPECTED_VERSION`, `DOSSIER_FILMCRAFT_DATA_DIR` —
   the FilmCraft CLI binary, the version asserted at `edit` worker startup, and its writable data
   directory (defaults `/usr/local/bin/filmcraft-cli`, `0.21.1`, `/tmp/filmcraft`)
+- `DOSSIER_CAPTIONS_FONT_SIZE`, `DOSSIER_CAPTIONS_MARGIN`, `DOSSIER_CAPTIONS_COLOR` — the caption
+  track style the build applies (defaults `42`, `0.06` of the frame height, `#ffffff`); the font
+  family comes from the show's font resource or FilmCraft's bundled fallback
 
 Model paths default under `DOSSIER_MODELS_DIR`, but `x-app-env` passes them
 explicitly. An explicit path wins over `app/config.py`'s `models_dir` rebase, so

@@ -1,17 +1,22 @@
-"""Build and publish one episode's canonical FilmCraft rough cut.
+"""Build and publish one episode's canonical FilmCraft project.
 
-The service loads the episode's sources, speaker turns, confirmed matches and
-show seats, probes the program angle, plans the v1 multicam cut, runs the
-builder against a staging file inside the episode workspace, and stores the
-saved project as an immutable revision with its manifest.
+The service loads the episode's sources, speaker turns, confirmed matches,
+show seats and active show resources, probes the program angle, plans the v1
+multicam cut, finishes it (seat framing, optional brand/end card/SFX from the
+catalog, captions when a transcript exists), runs a QC still gate and only
+then stores the saved project as an immutable revision with its manifest.
 
 It is transport-free: the ``filmcraft_build`` queue task calls :meth:`build`,
-and the API only reads the revisions it publishes. A failed build publishes
-nothing and removes its staged project.
+and the API only reads the revisions it publishes. A failed build or a failed
+QC gate publishes nothing and removes its staged project and stills.
 """
 
 from __future__ import annotations
 
+import logging
+import math
+import os
+import shutil
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -24,30 +29,46 @@ import anyio
 
 from app.config import settings
 from app.core.exceptions import InvalidMediaError, InvalidOperationError
-from app.edit import inputs
+from app.edit import captions, graphics, inputs, sfx
 from app.edit.build import (
     DEFAULT_TIMEOUT_S,
+    CaptionRequest,
+    FinishRequest,
     MediaImport,
     RoughCutBuilder,
     ScriptRunner,
     SequenceSettings,
+    SfxCue,
 )
 from app.edit.errors import FilmCraftError
-from app.edit.plan import RoughCutPlan, TurnSpan, build_plan
+from app.edit.plan import RoughCutPlan, TurnSpan, build_plan, cut_framing
+from app.edit.qc import QC_TIMEOUT_S, QcError, QcResult, qc_times, render_stills
+from app.edit.resources import (
+    ResourceRecord,
+    ResourceSelection,
+    SelectedResource,
+    select_resources,
+)
 from app.edit.runner import FilmCraftRunner
-from app.edit.ticks import FrameRateError
+from app.edit.ticks import FrameRateError, ticks_to_seconds
 from app.media.probe import MediaError, probe_async
+from app.media.storage import sha256_file_async
+from app.models.edit_project import EditProjectRevision
 from app.models.episode import Episode
 from app.models.source import Source
 from app.repositories.episode import SourceRepository
 from app.repositories.person import SeatRepository
+from app.repositories.resource import ResourceRepository
 from app.repositories.track import PersonMatchRepository, SpeakerTurnRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.edit_projects import PROJECT_SCHEMA_VERSION, EditProjectService
-from app.services.paths import edit_dir, job_dir, require_workspace, source_file
+from app.services.paths import edit_dir, job_dir, qc_dir, require_workspace, source_file
 
 Progress = Callable[[float, str], Awaitable[None]]
+
+# Same channel as the runner: build diagnostics, never media or biometrics.
+logger = logging.getLogger("dossier.edit")
 
 # A fallback sequence rate when the probe cannot read one; FilmCraft needs a
 # positive rate and 25 is the neutral broadcast default.
@@ -111,11 +132,15 @@ class EditBuildService(BaseService):
         uow: UnitOfWork,
         *,
         datasets_dir: Path | None = None,
+        resources_dir: Path | None = None,
         runner: ScriptRunner | None = None,
         timeout_s: float = DEFAULT_TIMEOUT_S,
     ) -> None:
         super().__init__(uow)
         self._datasets_dir = Path(settings.datasets_dir if datasets_dir is None else datasets_dir)
+        self._resources_dir = Path(
+            settings.resources_dir if resources_dir is None else resources_dir
+        )
         self._runner = runner
         self._timeout_s = timeout_s
 
@@ -126,7 +151,7 @@ class EditBuildService(BaseService):
         job_id: UUID | None = None,
         progress: Progress | None = None,
     ) -> BuildOutcome:
-        """Plan, cut and publish one rough cut; returns the stored revision."""
+        """Plan, cut, finish, QC and publish one revision."""
 
         await _report(progress, 0.05, "loading the episode")
         episode = await self._uow.repository(Episode).require(episode_id)
@@ -134,6 +159,9 @@ class EditBuildService(BaseService):
         turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(episode_id)
         matches = await self._uow.repo(PersonMatchRepository).list_for_episode(episode_id)
         seats = await self._uow.repo(SeatRepository).list_for_show(episode.show_id)
+        resources = await self._uow.repo(ResourceRepository).list_for_show(
+            episode.show_id, limit=settings.resources_max_per_show
+        )
 
         root = require_workspace(self._datasets_dir, episode, sources)
         title = episode.title
@@ -156,9 +184,41 @@ class EditBuildService(BaseService):
             if match.confirmed and match.person_id is not None
         }
         seat_map: dict[UUID, list[str]] = defaultdict(list)
+        seat_centers: dict[tuple[UUID, str], tuple[float, float]] = {}
         for seat in seats:
             seat_map[seat.person_id].append(seat.camera_key)
+            seat_centers[(seat.person_id, seat.camera_key)] = (
+                float(cast(Any, seat.cx)),
+                float(cast(Any, seat.cy)),
+            )
+        resource_records = [
+            ResourceRecord(
+                id=resource.id,
+                kind=resource.kind,
+                name=resource.name,
+                sha256=resource.sha256,
+                storage_path=resource.storage_path,
+                mime=resource.mime,
+                details=dict(resource.details or {}),
+                archived=resource.archived_at is not None,
+            )
+            for resource in resources
+        ]
         await self._uow.end_read_transaction()
+
+        await _report(progress, 0.10, "selecting show resources")
+        selection = await anyio.to_thread.run_sync(
+            partial(
+                select_resources,
+                resource_records,
+                resources_dir=self._resources_dir,
+            )
+        )
+        if selection.missing_end_card:
+            raise InvalidOperationError(
+                "the active end card resource has no readable file"
+            )
+        warnings = list(selection.warnings)
 
         angles = sorted(
             (source for source in source_refs if source.kind == "angle"),
@@ -216,6 +276,18 @@ class EditBuildService(BaseService):
             microphones=microphones,
             probe_audio=probe.audio is not None,
         )
+        program_duration = ticks_to_seconds(plan.duration)
+
+        await _report(progress, 0.30, "finishing the rough cut")
+        finish, extra_imports, caption_manifest = await self._finish(
+            plan,
+            selection,
+            root=root,
+            seat_centers=seat_centers,
+            program_duration=program_duration,
+            warnings=warnings,
+        )
+        imports = (*imports, *extra_imports)
 
         runner = self._runner or FilmCraftRunner(settings.filmcraft_cli_path)
         staging = edit_dir(root) / ".staging" / f"{uuid4().hex}.fcproj"
@@ -237,18 +309,37 @@ class EditBuildService(BaseService):
 
         await anyio.to_thread.run_sync(partial(staging.parent.mkdir, parents=True, exist_ok=True))
         projects = EditProjectService(self._uow, datasets_dir=self._datasets_dir)
+        qc_tmp = edit_dir(root) / "qc" / f".tmp-{uuid4().hex}"
+        published: EditProjectRevision | None = None
         try:
-            await _report(progress, 0.35, "running the FilmCraft import pass")
+            await _report(progress, 0.35, "running the FilmCraft build passes")
             built = await builder.build(
                 plan,
                 imports=imports,
                 audio_key=audio_key,
                 sequence=sequence,
                 project_name=project_name,
+                finish=finish,
             )
-            await _report(progress, 0.80, "storing the rough-cut revision")
+            await _report(progress, 0.80, "rendering QC stills")
+            times = qc_times(
+                program_duration_s=program_duration,
+                last_cut_start_s=plan.cuts[-1].start_seconds,
+                end_card_start_s=(
+                    program_duration if selection.end_card is not None else None
+                ),
+            )
+            qc_result = await render_stills(
+                runner,
+                project=staging,
+                times=times,
+                directory=qc_tmp,
+                timeout_s=QC_TIMEOUT_S,
+                log_path=log_path,
+            )
+            await _report(progress, 0.90, "storing the rough-cut revision")
             head = await projects.head(episode_id)
-            revision = await projects.store(
+            published = await projects.store(
                 episode_id,
                 content=built.content,
                 source="worker",
@@ -258,6 +349,10 @@ class EditBuildService(BaseService):
                 manifest=inputs.build_manifest(
                     episode_id=str(episode_id),
                     sources=[source.manifest_record() for source in source_refs],
+                    resources=selection.manifest_records(),
+                    captions=caption_manifest,
+                    qc=_qc_record(qc_result),
+                    warnings=warnings,
                     turns_hash=plan.turns_hash,
                     plan_hash=plan.digest(),
                     command_hash=built.command_hash,
@@ -268,18 +363,152 @@ class EditBuildService(BaseService):
                     skipped_count=plan.skipped,
                 ),
             )
+        except QcError as exc:
+            raise InvalidOperationError(f"the QC still gate failed: {exc}") from exc
         except FilmCraftError as exc:
             raise InvalidOperationError(f"the FilmCraft build failed: {exc}") from exc
         finally:
             await anyio.to_thread.run_sync(partial(staging.unlink, missing_ok=True))
+            if published is None:
+                await anyio.to_thread.run_sync(
+                    partial(shutil.rmtree, qc_tmp, ignore_errors=True)
+                )
+        if published is None:  # pragma: no cover - the store above raises instead
+            raise InvalidOperationError("the revision was not stored")
+        await anyio.to_thread.run_sync(
+            partial(_publish_qc, qc_tmp, qc_dir(root, published.revision))
+        )
 
         await _report(progress, 1.0, "rough cut stored")
         return BuildOutcome(
-            revision=revision.revision,
-            sha256=revision.sha256,
+            revision=published.revision,
+            sha256=published.sha256,
             cut_count=plan.cut_count,
             skipped_count=plan.skipped,
         )
+
+    async def _finish(
+        self,
+        plan: RoughCutPlan,
+        selection: ResourceSelection,
+        *,
+        root: Path,
+        seat_centers: dict[tuple[UUID, str], tuple[float, float]],
+        program_duration: float,
+        warnings: list[str],
+    ) -> tuple[FinishRequest, list[MediaImport], dict[str, Any]]:
+        """Select the optional finish assets and build the finish request."""
+
+        font_family = captions.BUNDLED_FONT_FALLBACK
+        font_source = "fallback"
+        if selection.font is not None:
+            family = str(selection.font.record.details.get("family") or "").strip()
+            if family:
+                font_family = family
+                font_source = "resource"
+            else:
+                warnings.append(
+                    f"the font resource {selection.font.record.name!r} has no "
+                    "family name; using the bundled fallback"
+                )
+
+        imports: list[MediaImport] = []
+        brand = None
+        if selection.brand is not None:
+            brand = _resource_import(selection.brand)
+            imports.append(brand)
+        end_card = None
+        end_card_duration = graphics.END_CARD_DEFAULT_S
+        end_card_audio = False
+        end_card_transition = False
+        if selection.end_card is not None:
+            end_card = _resource_import(selection.end_card)
+            imports.append(end_card)
+            duration = _positive(selection.end_card.record.details.get("duration_s"))
+            if selection.end_card.record.mime.startswith("video/"):
+                end_card_transition = True
+                try:
+                    end_probe = await probe_async(selection.end_card.path)
+                except MediaError:
+                    warnings.append(
+                        f"cannot probe the end card "
+                        f"{selection.end_card.record.name!r}; using its stored metadata"
+                    )
+                else:
+                    if end_probe.duration_s > 0:
+                        duration = end_probe.duration_s
+                    end_card_audio = end_probe.audio is not None
+            end_card_duration = min(
+                graphics.END_CARD_MAX_S,
+                max(
+                    graphics.END_CARD_MIN_S,
+                    duration or graphics.END_CARD_DEFAULT_S,
+                ),
+            )
+
+        cue_times = [0.0]
+        if end_card is not None:
+            cue_times.append(program_duration)
+        sfx_cues: list[SfxCue] = []
+        for index, selected in enumerate(selection.sfx):
+            if index >= len(cue_times):
+                warnings.append(
+                    f"{len(selection.sfx) - index} SFX resources had no free "
+                    "cue and were not placed"
+                )
+                break
+            media = _resource_import(selected)
+            imports.append(media)
+            duration = (
+                _positive(selected.record.details.get("duration_s"))
+                or sfx.SFX_DEFAULT_S
+            )
+            if index + 1 < len(cue_times):
+                gap = cue_times[index + 1] - cue_times[index]
+            else:
+                gap = program_duration + end_card_duration - cue_times[index]
+            duration = max(sfx.SFX_MIN_S, min(duration, max(sfx.SFX_MIN_S, gap)))
+            sfx_cues.append(
+                SfxCue(media=media, start_s=cue_times[index], duration_s=duration)
+            )
+
+        srt_path = captions.captions_source(root)
+        caption_request = None
+        caption_manifest: dict[str, Any] = {"applied": False}
+        if srt_path is not None:
+            style = captions.CaptionStyle(
+                font=font_family,
+                size=settings.captions_font_size,
+                margin=settings.captions_margin,
+                color=settings.captions_color,
+            )
+            srt_sha = await sha256_file_async(srt_path)
+            caption_request = CaptionRequest(
+                srt_path=srt_path, style=style, sha256=srt_sha
+            )
+            caption_manifest = {
+                "applied": True,
+                "font": style.font,
+                "font_source": font_source,
+                "size": style.size,
+                "margin": style.margin,
+                "color": style.color,
+                "sha256": srt_sha,
+            }
+        else:
+            warnings.append("no captions transcript; captions omitted")
+
+        finish = FinishRequest(
+            brand=brand,
+            end_card=end_card,
+            end_card_duration_s=end_card_duration,
+            end_card_audio=end_card_audio,
+            end_card_transition=end_card_transition,
+            sfx=tuple(sfx_cues),
+            captions=caption_request,
+            framing=cut_framing(plan, seat_centers),
+        )
+        return finish, imports, caption_manifest
 
     def _imports(
         self,
@@ -328,6 +557,60 @@ class EditBuildService(BaseService):
                 )
             )
         return tuple(imports), audio_key
+
+
+def _resource_import(resource: SelectedResource) -> MediaImport:
+    """One catalog blob as an import; the digest path carries no host path."""
+
+    record: ResourceRecord = resource.record
+    return MediaImport(
+        key=f"resource:{record.kind}:{record.id}",
+        path=f"resource:{record.kind}/{record.name}",
+        media_path=resource.path,
+    )
+
+
+def _positive(value: object) -> float:
+    try:
+        number = float(cast(Any, value))
+    except (TypeError, ValueError):
+        return 0.0
+    return number if math.isfinite(number) and number > 0 else 0.0
+
+
+def _qc_record(result: QcResult) -> dict[str, Any]:
+    """The manifest's QC section: still metadata, never a host path."""
+
+    return {
+        "passed": True,
+        "stills": [
+            {
+                "seconds": still.seconds,
+                "name": still.info.name,
+                "width": still.info.width,
+                "height": still.info.height,
+                "bytes": still.info.size_bytes,
+            }
+            for still in result.stills
+        ],
+    }
+
+
+def _publish_qc(source: Path, target: Path) -> None:
+    """Move validated stills next to the revision they gated.
+
+    The revision is already stored, so a filesystem hiccup must not fail the
+    build: the stills are diagnostic and the manifest already records that the
+    gate passed.
+    """
+
+    try:
+        if target.exists():
+            shutil.rmtree(target)
+        os.replace(source, target)
+    except OSError:
+        logger.warning("cannot publish QC stills next to a stored revision", exc_info=True)
+        shutil.rmtree(source, ignore_errors=True)
 
 
 async def _report(progress: Progress | None, value: float, message: str) -> None:

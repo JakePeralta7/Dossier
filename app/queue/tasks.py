@@ -233,7 +233,7 @@ async def analyze_episode(
 async def filmcraft_build(
     ctx: dict[str, Any], episode_id: str
 ) -> dict[str, object]:
-    """Build and publish the canonical FilmCraft rough cut for one episode."""
+    """Build, finish and publish the canonical FilmCraft project for one episode."""
 
     await report_progress(ctx, 0.01, "FilmCraft build started")
     raw_job = ctx.get("job_id")

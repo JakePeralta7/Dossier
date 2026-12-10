@@ -11,10 +11,12 @@ import pytest
 from app.edit.commands import Command, Pass, command_hash, script
 from app.edit.plan import (
     AngleChoice,
+    FrameTarget,
     RoughCutPlan,
     TurnSpan,
     build_plan,
     choose_angle,
+    cut_framing,
 )
 from app.edit.ticks import (
     TICKS_PER_MS,
@@ -359,3 +361,30 @@ def test_turns_hash_and_plan_digest_follow_their_inputs() -> None:
     assert _plan([TurnSpan("S0", 0.0, 1.5)]).turns_hash != base.turns_hash
     assert _plan(turns, fps=30.0).digest() != base.digest()
     assert _plan(turns, seats={PERSON_A: ["cam-2"]}).digest() != base.digest()
+
+
+# --------------------------------------------------------------- framing
+
+
+def test_cut_framing_maps_seat_centres_to_cuts() -> None:
+    plan = _plan([TurnSpan("S0", 0.0, 1.0), TurnSpan("S1", 1.0, 2.0)])
+
+    targets = cut_framing(plan, {(PERSON_A, "cam-1"): (0.25, 0.75)})
+
+    assert targets == {0: FrameTarget(cx=0.25, cy=0.75)}
+
+
+def test_cut_framing_skips_missing_non_finite_and_clamps() -> None:
+    plan = _plan([TurnSpan("S0", 0.0, 1.0)])
+
+    assert cut_framing(plan, {}) == {}
+    assert cut_framing(plan, {(PERSON_A, "cam-1"): (float("inf"), 0.5)}) == {}
+    assert cut_framing(plan, {(PERSON_A, "cam-1"): (-1.0, 2.0)}) == {
+        0: FrameTarget(cx=0.0, cy=1.0)
+    }
+
+
+def test_cut_framing_ignores_program_fallback_cuts() -> None:
+    plan = _plan([TurnSpan("S2", 0.0, 1.0)])  # no match -> program angle
+
+    assert cut_framing(plan, {(PERSON_A, "cam-1"): (0.2, 0.2)}) == {}

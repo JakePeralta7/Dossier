@@ -92,6 +92,12 @@ class Settings(BaseSettings):
     # A saved .fcproj is bounded before it is parsed or written. 64 MiB is far
     # above a real episode project but small enough to hold in memory.
     edit_max_project_bytes: int = Field(default=67_108_864, ge=1)
+    # Caption track style: the font family comes from the show's font resource
+    # (or FilmCraft's bundled fallback); the margin is a fraction of the frame
+    # height, as FilmCraft takes it (0..0.45).
+    captions_font_size: float = Field(default=42.0, gt=0)
+    captions_margin: float = Field(default=0.06, ge=0, le=0.45)
+    captions_color: str = "#ffffff"
 
     @property
     def queue_name_set(self) -> frozenset[str]:
