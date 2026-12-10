@@ -879,8 +879,8 @@ async def test_browser_get_translates_and_hides_host_paths(
     document = response.json()
     media = document["project"]["items"]["1"]["kind"]["Media"]["media"]
     assert media["File"]["path"] == f"/files/{session['media'][0]['name']}"
-    assert media["proxy"] is None
-    assert media["identity"] is None
+    assert "proxy" not in media
+    assert "identity" not in media
     assert document["project"]["root"] == {
         "id": 0,
         "name": "root",

@@ -322,8 +322,8 @@ def test_forward_preserves_ids_times_effects_captions_and_view() -> None:
         "width": 1920,
         "height": 1080,
     }
-    assert media_of(document, "1")["proxy"] is None
-    assert media_of(document, "1")["identity"] is None
+    assert "proxy" not in media_of(document, "1")
+    assert "identity" not in media_of(document, "1")
 
 
 def test_forward_rejects_untranslatable_media() -> None:

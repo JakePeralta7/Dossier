@@ -162,8 +162,11 @@ def forward_project(
         assert isinstance(file, dict)
         file["path"] = FILES_PREFIX + binding.name
         # The browser never sees canonical file identity or a proxy path.
-        media["proxy"] = None
-        media["identity"] = None
+        # Remove the keys instead of nulling them: FilmCraft's v19 parser
+        # rejects an explicit `identity: null` (and a `proxy: null` added to an
+        # item that omitted it), so omission is the only parseable form.
+        media.pop("proxy", None)
+        media.pop("identity", None)
     project.pop("saved_media_paths", None)
     # `project.root` is an item tree, not a path: preserve it (the reverse
     # restores the canonical tree anyway). `settings.scratch` is a ScratchDisks
