@@ -1324,7 +1324,7 @@
           "edits"
         ],
         "summary": "Download Edit Export",
-        "description": "Download one export as an attachment, with byte-range support.\n\n``name`` must be one plain component: the service rejects separators,\n``..``, absolute names and control characters, and resolves the file under\n``exports/<episode>/<revision>``. An unknown revision, a missing file and an\nunsafe name are all 404, and no host path is ever echoed back.",
+        "description": "Download one export as an attachment, with byte-range support.\n\n``name`` must be one plain component: the service rejects separators,\n``..``, absolute names and control characters, and resolves the export\nthrough its sidecar marker (a media file without one is invisible). An\nunknown revision, a missing marker and an unsafe name are all 404, and\nno host path is ever echoed back.",
         "operationId": "download_edit_export_api_episodes__episode_id__edit_exports__revision___name__get",
         "parameters": [
           {

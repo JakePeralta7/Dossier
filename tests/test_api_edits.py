@@ -472,6 +472,9 @@ async def test_export_download_bytes_range_and_attachment(
     target = exports_dir / str(episode.id) / "1" / "rough-cut.mp4"
     target.parent.mkdir(parents=True)
     target.write_bytes(payload)
+    # Phase 3 contract tightening: the sidecar is the publish marker, so a
+    # downloadable export always has one (media without it is a uniform 404).
+    (target.parent / "rough-cut.mp4.json").write_text("{}", encoding="utf-8")
     export_url = url(episode.id, "/exports/1/rough-cut.mp4")
 
     full = await client.get(export_url)
@@ -497,6 +500,25 @@ async def test_export_download_bytes_range_and_attachment(
     assert unsatisfiable.status_code == 416
     assert unsatisfiable.headers["content-range"] == f"bytes */{len(payload)}"
     assert ErrorOut.model_validate(unsatisfiable.json()).code == "RangeNotSatisfiable"
+
+
+async def test_export_media_without_a_sidecar_is_invisible(
+    client: AsyncClient, episode: Episode, exports_dir: Path
+) -> None:
+    """Phase 3 §2 tightening: the sidecar is the publish marker in both modes."""
+
+    await put(client, episode.id, project_bytes())
+    target = exports_dir / str(episode.id) / "1" / "unmarked.mp4"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"payload")
+    export_url = url(episode.id, "/exports/1/unmarked.mp4")
+
+    assert_error(await client.get(export_url), 404, "NotFoundError")
+
+    (target.parent / "unmarked.mp4.json").write_text("{}", encoding="utf-8")
+    visible = await client.get(export_url)
+    assert visible.status_code == 200
+    assert visible.content == b"payload"
 
 
 @pytest.mark.parametrize(
@@ -537,6 +559,7 @@ async def test_export_unknown_revision_or_file_is_404(
     target = exports_dir / str(episode.id) / "1" / "present.mp4"
     target.parent.mkdir(parents=True)
     target.write_bytes(b"data")
+    (target.parent / "present.mp4.json").write_text("{}", encoding="utf-8")
 
     assert_error(
         await client.get(url(episode.id, "/exports/1/missing.mp4")),
@@ -547,13 +570,17 @@ async def test_export_unknown_revision_or_file_is_404(
     stray = exports_dir / str(episode.id) / "2" / "present.mp4"
     stray.parent.mkdir(parents=True)
     stray.write_bytes(b"stray")
+    (stray.parent / "present.mp4.json").write_text("{}", encoding="utf-8")
     assert_error(
         await client.get(url(episode.id, "/exports/2/present.mp4")),
         404,
         "NotFoundError",
     )
-    # A directory is not a downloadable file.
+    # A directory is not a downloadable file (its marker does not save it).
     (exports_dir / str(episode.id) / "1" / "folder.mp4").mkdir()
+    (exports_dir / str(episode.id) / "1" / "folder.mp4.json").write_text(
+        "{}", encoding="utf-8"
+    )
     assert_error(
         await client.get(url(episode.id, "/exports/1/folder.mp4")), 404
     )
@@ -567,6 +594,9 @@ async def test_export_symlink_cannot_escape_its_directory(
     outside.write_bytes(b"secret")
     target = exports_dir / str(episode.id) / "1" / "linked.mp4"
     target.parent.mkdir(parents=True)
+    # A real marker pair member: the 404 below is the symlink escape, not a
+    # missing sidecar (Phase 3 made the marker mandatory for downloads).
+    (target.parent / "linked.mp4.json").write_text("{}", encoding="utf-8")
     try:
         target.symlink_to(outside)
     except (OSError, NotImplementedError):
@@ -581,6 +611,7 @@ async def test_export_without_a_project_is_404(
     target = exports_dir / str(episode.id) / "1" / "clip.mp4"
     target.parent.mkdir(parents=True)
     target.write_bytes(b"orphan")
+    (target.parent / "clip.mp4.json").write_text("{}", encoding="utf-8")
 
     assert_error(
         await client.get(url(episode.id, "/exports/1/clip.mp4")),

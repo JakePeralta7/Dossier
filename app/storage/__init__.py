@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, BinaryIO, cast
+
+import anyio
 
 from app.core.exceptions import StorageError
 from app.storage.base import (
@@ -111,6 +115,48 @@ def datasets_store_or_none(
     return None
 
 
+def object_store_for_exports(config: Settings) -> ObjectStore:
+    """The exports root's adapter under ``storage_backend_exports``."""
+
+    return create_object_store(
+        config.storage_backend_exports,
+        local_root=config.exports_dir,
+        config=config,
+    )
+
+
+def exports_store_or_none(
+    config: Settings, *, injected: ObjectStore | None = None
+) -> ObjectStore | None:
+    """The object store a deliverables service writes through, or None for local.
+
+    The exports twin of :func:`datasets_store_or_none`: an injected store
+    wins, otherwise ``storage_backend_exports=s3`` builds the real adapter,
+    and ``None`` keeps the established local-filesystem publish semantics.
+    """
+
+    if injected is not None:
+        return injected
+    if config.storage_backend_exports == "s3":
+        return object_store_for_exports(config)
+    return None
+
+
+async def put_stream_file(store: ObjectStore, key: str, path: Path) -> PutResult:
+    """PUT one local file's bytes to ``key`` (the handle closes shielded)."""
+
+    size = await anyio.to_thread.run_sync(partial(Path.stat, path))
+    handle = cast(
+        BinaryIO,
+        await anyio.to_thread.run_sync(partial(Path.open, path, "rb")),
+    )
+    try:
+        return await store.put_stream(key, handle, size_hint=size.st_size)
+    finally:
+        with anyio.CancelScope(shield=True), suppress(Exception):
+            await anyio.to_thread.run_sync(handle.close)
+
+
 __all__ = [
     "LocalObjectStore",
     "ObjectEntry",
@@ -123,8 +169,11 @@ __all__ = [
     "create_object_store",
     "create_s3_object_store",
     "datasets_store_or_none",
+    "exports_store_or_none",
     "object_store_for_datasets",
+    "object_store_for_exports",
     "object_store_for_resources",
+    "put_stream_file",
     "read_credential_file",
     "validate_object_key",
 ]

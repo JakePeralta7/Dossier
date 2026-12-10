@@ -35,6 +35,7 @@ from app.api.responses import (
     drop_implausible_range,
     drop_range,
     file_response,
+    store_file_response,
 )
 from app.api.schemas.common import Page
 from app.api.schemas.edits import (
@@ -47,6 +48,7 @@ from app.config import settings
 from app.core.exceptions import PayloadTooLargeError, UnauthorizedError
 from app.edit.token import MAX_TOKEN_CHARS
 from app.services.edit_projects import PROJECT_SCHEMA_VERSION
+from app.services.edit_sessions import ServedFile
 
 router = APIRouter(tags=["edits"])
 
@@ -253,14 +255,30 @@ async def download_edit_export(
     """Download one export as an attachment, with byte-range support.
 
     ``name`` must be one plain component: the service rejects separators,
-    ``..``, absolute names and control characters, and resolves the file under
-    ``exports/<episode>/<revision>``. An unknown revision, a missing file and an
-    unsafe name are all 404, and no host path is ever echoed back.
+    ``..``, absolute names and control characters, and resolves the export
+    through its sidecar marker (a media file without one is invisible). An
+    unknown revision, a missing marker and an unsafe name are all 404, and
+    no host path is ever echoed back.
     """
 
-    path = await service.export_file(episode_id, revision, name)
-    drop_implausible_range(request)
-    response = file_response(path, _PROJECT_MEDIA_TYPE, cache_control=_NO_STORE)
+    resolved = await service.resolve_export(episode_id, revision, name)
+    if resolved.path is None and resolved.store is not None and resolved.key is not None:
+        response = await store_file_response(
+            request,
+            resolved.store,
+            resolved.key,
+            media_type=_PROJECT_MEDIA_TYPE,
+            size_bytes=resolved.size_bytes,
+            cache_control=_NO_STORE,
+            last_modified=resolved.last_modified,
+            header_only=request.method == "HEAD",
+        )
+    else:
+        drop_implausible_range(request)
+        assert resolved.path is not None  # noqa: S101 - store handles returned above
+        response = file_response(
+            resolved.path, _PROJECT_MEDIA_TYPE, cache_control=_NO_STORE
+        )
     response.headers["Content-Disposition"] = _attachment(name)
     return response
 
@@ -351,8 +369,7 @@ async def get_edit_media(
     served = await sessions.media(
         episode_id, name, token=_edit_token(request, token)
     )
-    drop_implausible_range(request)
-    return file_response(served.path, served.media_type, cache_control=_NO_STORE)
+    return await _serve_session_file(request, served)
 
 
 @router.head(
@@ -372,9 +389,7 @@ async def head_edit_media(
     served = await sessions.media(
         episode_id, name, token=_edit_token(request, token)
     )
-    drop_range(request)
-    file = file_response(served.path, served.media_type, cache_control=_NO_STORE)
-    return Response(status_code=200, headers=dict(file.headers))
+    return await _serve_session_file(request, served, header_only=True)
 
 
 @router.get(
@@ -400,8 +415,7 @@ async def get_edit_resource(
     served = await sessions.resource(
         episode_id, name, token=_edit_token(request, token)
     )
-    drop_implausible_range(request)
-    return file_response(served.path, served.media_type, cache_control=_NO_STORE)
+    return await _serve_session_file(request, served)
 
 
 @router.head(
@@ -421,9 +435,34 @@ async def head_edit_resource(
     served = await sessions.resource(
         episode_id, name, token=_edit_token(request, token)
     )
-    drop_range(request)
-    file = file_response(served.path, served.media_type, cache_control=_NO_STORE)
-    return Response(status_code=200, headers=dict(file.headers))
+    return await _serve_session_file(request, served, header_only=True)
+
+
+async def _serve_session_file(
+    request: Request, served: ServedFile, *, header_only: bool = False
+) -> Response:
+    """One allowlisted session blob: store stream or local file, same contract."""
+
+    if served.path is None and served.store is not None and served.key is not None:
+        return await store_file_response(
+            request,
+            served.store,
+            served.key,
+            media_type=served.media_type,
+            size_bytes=served.size_bytes if served.size_bytes is not None else 0,
+            cache_control=_NO_STORE,
+            last_modified=served.last_modified,
+            header_only=header_only,
+        )
+    if header_only:
+        drop_range(request)
+    else:
+        drop_implausible_range(request)
+    assert served.path is not None  # noqa: S101 - store handles returned above
+    response = file_response(served.path, served.media_type, cache_control=_NO_STORE)
+    if header_only:
+        return Response(status_code=200, headers=dict(response.headers))
+    return response
 
 
 def _edit_token(request: Request, query: str | None) -> str | None:

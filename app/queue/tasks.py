@@ -275,7 +275,7 @@ async def filmcraft_render(
             job_id=UUID(str(raw_job)) if raw_job else None,
             progress=_reporter(ctx),
         )
-    return {
+    result: dict[str, object] = {
         "revision": outcome.revision,
         "directory": outcome.directory,
         "still_count": len(outcome.stills),
@@ -290,6 +290,9 @@ async def filmcraft_render(
             for still in outcome.stills
         ],
     }
+    if outcome.generation is not None:
+        result["generation"] = outcome.generation
+    return result
 
 
 @register_task("filmcraft_export", queue="edit", timeout_s=4 * 3600, max_tries=1)
@@ -415,9 +418,8 @@ async def export_pensieve(
             include_weights=include_weights,
             progress=_reporter(ctx),
         )
-        return {
+        result: dict[str, object] = {
             "show_id": str(manifest.show_id),
-            "directory": str(manifest.directory),
             "person_count": manifest.person_count,
             "seat_count": manifest.seat_count,
             "mic_count": manifest.mic_count,
@@ -425,6 +427,13 @@ async def export_pensieve(
             "weights": [weight.filename for weight in manifest.weights],
             "warnings": list(manifest.warnings),
         }
+        if manifest.directory is not None:
+            result["directory"] = str(manifest.directory)
+        if manifest.generation is not None:
+            # Object-store mode has no local tree to consume (Phase 5
+            # tooling retrieves it); the result states the generation.
+            result["generation"] = manifest.generation
+        return result
 
 
 @register_task("gc_resources", queue="cpu", timeout_s=30 * 60, max_tries=1)
@@ -444,17 +453,21 @@ async def gc_resources(ctx: dict[str, Any]) -> dict[str, int]:
 
 
 @register_task("gc_exports", queue="cpu", timeout_s=15 * 60, max_tries=1)
-async def gc_exports(ctx: dict[str, Any]) -> dict[str, int]:
+async def gc_exports(ctx: dict[str, Any]) -> dict[str, object]:
     """Apply export retention and remove stale edit temporaries.
 
     Manual invocation: ``POST /api/jobs`` with ``{"kind": "gc_exports"}``.
-    The sweep is idempotent and reports counts only (never a host path).
+    The sweep is idempotent and reports counts only (never a host path);
+    interim s3 skips add the path-free warning list to the result.
     """
 
     await report_progress(ctx, 0.01, "export sweep started")
     async with open_uow() as uow:
         result = await ExportGcService(uow).sweep(progress=_reporter(ctx))
-    return result.counts()
+    counts: dict[str, object] = dict(result.counts())
+    if result.warnings:
+        counts["warnings"] = list(result.warnings)
+    return counts
 
 
 @register_task("reconcile_jobs", queue="cpu", timeout_s=120, max_tries=1)

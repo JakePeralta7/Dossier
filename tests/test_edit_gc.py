@@ -351,9 +351,11 @@ async def test_second_run_deletes_nothing(
 
 
 def test_result_fields_are_counts_only() -> None:
+    # ``warnings`` (Phase 3) carries only path-free skip notices; the
+    # counts() job payload stays the four counters.
     names = [field.name for field in dataclasses.fields(ExportGcResult)]
 
-    assert names == ["seen", "deleted", "bytes_freed", "dirs_pruned"]
+    assert names == ["seen", "deleted", "bytes_freed", "dirs_pruned", "warnings"]
     assert ExportGcResult(seen=2, deleted=2).counts() == {
         "seen": 2,
         "deleted": 2,

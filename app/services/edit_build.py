@@ -14,8 +14,10 @@ On the object store (``storage_backend_datasets=s3``) the SRT is resolved
 through the episode's transcript pointer columns to its generation object,
 SHA-verified, and remapped exactly as from the local file; the remapped copy
 is still staged on local scratch for the CLI and its digest lands in the
-revision manifest unchanged in shape. QC stills remain local scratch in this
-phase (their metadata is already in the manifest).
+revision manifest unchanged in shape. QC stills publish as a generation
+(Phase 3: files, ``manifest.json``, ``current`` pointer last) with the same
+best-effort posture as the local move - their metadata is already in the
+manifest either way.
 """
 
 from __future__ import annotations
@@ -77,6 +79,7 @@ from app.repositories.resource import ResourceRepository
 from app.repositories.track import PersonMatchRepository, SpeakerTurnRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
+from app.services.edit_exports import publish_qc_stills_to_store
 from app.services.edit_projects import PROJECT_SCHEMA_VERSION, EditProjectService
 from app.services.paths import (
     captions_key,
@@ -419,9 +422,12 @@ class EditBuildService(BaseService):
                 )
         if published is None:  # pragma: no cover - the store above raises instead
             raise InvalidOperationError("the revision was not stored")
-        await anyio.to_thread.run_sync(
-            partial(_publish_qc, qc_tmp, qc_dir(root, published.revision))
-        )
+        if self._store is not None and prefix is not None:
+            await self._publish_qc_to_store(qc_tmp, prefix, published.revision)
+        else:
+            await anyio.to_thread.run_sync(
+                partial(_publish_qc, qc_tmp, qc_dir(root, published.revision))
+            )
 
         await _report(progress, 1.0, "rough cut stored")
         return BuildOutcome(
@@ -429,6 +435,29 @@ class EditBuildService(BaseService):
             sha256=published.sha256,
             cut_count=plan.cut_count,
             skipped_count=plan.skipped,
+        )
+
+    async def _publish_qc_to_store(
+        self, source: Path, prefix: str, revision: int
+    ) -> None:
+        """Publish the build-gate stills as a QC generation, best effort.
+
+        Mirrors :func:`_publish_qc`'s posture: the revision is already
+        stored, so a storage failure is logged redacted and never fails
+        the build - the manifest already records that the gate passed.
+        """
+
+        store = self._store
+        assert store is not None  # narrowed by build()
+        try:
+            await publish_qc_stills_to_store(store, prefix, revision, None, source)
+        except Exception as exc:  # noqa: BLE001 - diagnostic stills, never fatal
+            logger.warning(
+                "cannot publish QC stills next to a stored revision: %s",
+                redact_paths(str(exc), source),
+            )
+        await anyio.to_thread.run_sync(
+            partial(shutil.rmtree, source, ignore_errors=True)
         )
 
     async def _finish(

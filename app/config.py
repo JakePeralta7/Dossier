@@ -310,6 +310,7 @@ class Settings(BaseSettings):
             for variable, backend in (
                 ("DOSSIER_STORAGE_BACKEND_RESOURCES", self.storage_backend_resources),
                 ("DOSSIER_STORAGE_BACKEND_DATASETS", self.storage_backend_datasets),
+                ("DOSSIER_STORAGE_BACKEND_EXPORTS", self.storage_backend_exports),
             )
             if backend == "s3"
         ]
@@ -379,10 +380,12 @@ class Settings(BaseSettings):
     # the model-path rebase.
     resources_dir: Path = Path("/data/resources")
     # Per-root object-store backend switches. Phase 1 added resources; Phase 2
-    # adds datasets (episode workspaces). Other roots get their own switch in
-    # their phase; do not add unused ones.
+    # added datasets (episode workspaces); Phase 3 adds exports (rendered
+    # exports, browser proxies and the Pensieve handoff). Other roots get
+    # their own switch in their phase; do not add unused ones.
     storage_backend_resources: Literal["local", "s3"] = "local"
     storage_backend_datasets: Literal["local", "s3"] = "local"
+    storage_backend_exports: Literal["local", "s3"] = "local"
     # External provider-agnostic S3 endpoint for an ``s3`` backend. The key
     # pair arrives as file secrets (the postgres-password precedent): values
     # are read from the files, never from environment values, never logged.

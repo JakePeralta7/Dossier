@@ -356,6 +356,129 @@ def episode_toml_key(prefix: str) -> str:
     return object_key(prefix, SPEC_NAME)
 
 
+def is_generation_id(value: object) -> bool:
+    """Whether ``value`` is a publish generation id (``uuid4().hex``).
+
+    Markers (export/proxy sidecars, QC and Pensieve pointers) name their
+    generation object; a tampered marker must never point a reader outside
+    the generation prefix, so readers accept only this exact shape.
+    """
+
+    return (
+        isinstance(value, str)
+        and len(value) == 32
+        and all(char in "0123456789abcdef" for char in value)
+    )
+
+
+# ------------------------------------------------------------ deliverable keys
+#
+# The exports-root twin of the workspace vocabulary above (Phase 3): rendered
+# exports, browser proxies and the Pensieve handoff live under an ``exports/``
+# prefix on the shared bucket. Media bytes always land at a unique generation
+# key first; the sidecar/marker object at the final key is PUT last and is
+# the only authority a reader resolves through, so an in-flight reader keeps
+# reading the generation it resolved even after a proxy marker flips.
+
+EXPORTS_KEY_PREFIX = "exports"
+"""Every exports-root object key starts here (the bucket is shared)."""
+
+
+def export_marker_key(episode_id: object, revision: int, name: str) -> str:
+    """The export sidecar (publish marker): ``exports/<ep>/<rev>/<name>.json``."""
+
+    return object_key(EXPORTS_KEY_PREFIX, str(episode_id), str(revision), f"{name}.json")
+
+
+def export_media_key(
+    episode_id: object, revision: int, name: str, generation: str
+) -> str:
+    """One export generation's media: ``exports/<ep>/<rev>/generations/<gen>/<name>``."""
+
+    return object_key(
+        EXPORTS_KEY_PREFIX,
+        str(episode_id),
+        str(revision),
+        "generations",
+        generation,
+        name,
+    )
+
+
+def proxy_marker_key(episode_id: object, source_id: object) -> str:
+    """The proxy sidecar (publish marker): ``exports/<ep>/proxies/<source>.json``."""
+
+    return object_key(
+        EXPORTS_KEY_PREFIX, str(episode_id), "proxies", f"{source_id}.json"
+    )
+
+
+def proxy_media_key(episode_id: object, source_id: object, generation: str) -> str:
+    """One proxy generation's media: ``exports/<ep>/proxies/generations/<gen>/<source>.mp4``."""
+
+    return object_key(
+        EXPORTS_KEY_PREFIX,
+        str(episode_id),
+        "proxies",
+        "generations",
+        generation,
+        f"{source_id}.mp4",
+    )
+
+
+def pensieve_slug_key(slug: str) -> str:
+    """``exports/pensieve/<slug>``: one show's handoff keyspace."""
+
+    return object_key(EXPORTS_KEY_PREFIX, "pensieve", slug)
+
+
+def pensieve_file_key(slug: str, generation: str, relative_path: str) -> str:
+    """One handoff file of a generation: ``exports/pensieve/<slug>/generations/<gen>/<path>``."""
+
+    return object_key(
+        EXPORTS_KEY_PREFIX, "pensieve", slug, "generations", generation, relative_path
+    )
+
+
+def pensieve_manifest_key(slug: str, generation: str) -> str:
+    """The generation's ``manifest.json`` marker (object digests last)."""
+
+    return pensieve_file_key(slug, generation, "manifest.json")
+
+
+def pensieve_current_key(slug: str) -> str:
+    """The handoff pointer object: ``exports/pensieve/<slug>/current``."""
+
+    return object_key(EXPORTS_KEY_PREFIX, "pensieve", slug, "current")
+
+
+def _qc_base_key(prefix: str, revision: int, label: str | None) -> str:
+    parts = [prefix, "analysis", "edit", "qc", f"{revision:06d}"]
+    if label is not None:
+        parts.append(label)
+    return object_key(prefix, *parts[1:])
+
+
+def qc_file_key(
+    prefix: str, revision: int, label: str | None, generation: str, name: str
+) -> str:
+    """One still of a QC generation below its ``qc/<rev>[/<label>]`` base."""
+
+    return object_key(_qc_base_key(prefix, revision, label), "generations", generation, name)
+
+
+def qc_manifest_key(prefix: str, revision: int, label: str | None, generation: str) -> str:
+    """The QC generation's ``manifest.json`` marker (file digests)."""
+
+    return qc_file_key(prefix, revision, label, generation, "manifest.json")
+
+
+def qc_current_key(prefix: str, revision: int, label: str | None) -> str:
+    """The QC pointer object: ``qc/<rev>[/<label>]/current`` holds the generation."""
+
+    return object_key(_qc_base_key(prefix, revision, label), "current")
+
+
 def scratch_workspace_path(datasets_dir: Path, prefix: str) -> Path:
     """The local scratch path mirroring a workspace prefix.
 
@@ -373,6 +496,7 @@ def scratch_workspace_path(datasets_dir: Path, prefix: str) -> Path:
 
 __all__ = [
     "DATASETS_KEY_PREFIX",
+    "EXPORTS_KEY_PREFIX",
     "analysis_dir",
     "analysis_file",
     "analysis_key",
@@ -382,7 +506,10 @@ __all__ = [
     "captions_key",
     "edit_dir",
     "episode_toml_key",
+    "export_marker_key",
+    "export_media_key",
     "find_episode_root",
+    "is_generation_id",
     "job_dir",
     "labels_current_key",
     "labels_dir",
@@ -391,8 +518,17 @@ __all__ = [
     "manifest_file",
     "manifest_key",
     "object_key",
+    "pensieve_current_key",
+    "pensieve_file_key",
+    "pensieve_manifest_key",
+    "pensieve_slug_key",
     "proxy_file",
+    "proxy_marker_key",
+    "proxy_media_key",
+    "qc_current_key",
     "qc_dir",
+    "qc_file_key",
+    "qc_manifest_key",
     "require_episode_root",
     "require_workspace",
     "resolve_workspace_prefix",

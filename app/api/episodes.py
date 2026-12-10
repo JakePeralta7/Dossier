@@ -10,7 +10,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Upload
 from fastapi.responses import Response
 
 from app.api.deps import EpisodeServiceDep, JobServiceDep, MediaServiceDep
-from app.api.responses import drop_implausible_range, file_response
+from app.api.responses import drop_implausible_range, file_response, store_file_response
 from app.api.schemas.common import Page
 from app.api.schemas.episodes import (
     EpisodeCreate,
@@ -164,7 +164,17 @@ async def stream_source(
     request: Request,
 ) -> Response:
     handle = await service.resolve(episode_id, source_id)
+    if handle.path is None and handle.store is not None and handle.key is not None:
+        return await store_file_response(
+            request,
+            handle.store,
+            handle.key,
+            media_type=handle.content_type,
+            size_bytes=handle.size,
+            last_modified=handle.last_modified,
+        )
     drop_implausible_range(request)
+    assert handle.path is not None  # noqa: S101 - store handles returned above
     return file_response(handle.path, handle.content_type)
 
 
@@ -176,9 +186,21 @@ async def probe_source(
     episode_id: UUID,
     source_id: UUID,
     service: MediaServiceDep,
+    request: Request,
 ) -> Response:
     handle = await service.resolve(episode_id, source_id)
+    if handle.path is None and handle.store is not None and handle.key is not None:
+        return await store_file_response(
+            request,
+            handle.store,
+            handle.key,
+            media_type=handle.content_type,
+            size_bytes=handle.size,
+            last_modified=handle.last_modified,
+            header_only=True,
+        )
     # Reuse FileResponse's header computation, but never run its body.
+    assert handle.path is not None  # noqa: S101 - store handles returned above
     file = file_response(handle.path, handle.content_type)
     return Response(status_code=200, headers=dict(file.headers))
 

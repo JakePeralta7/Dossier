@@ -101,13 +101,15 @@ class ExportGcResult:
     ``seen`` counts export units (media with its sidecar) examined, ``deleted``
     every file removed (a deleted export unit counts its media and sidecar;
     stale temp files count one each), ``bytes_freed`` their total size and
-    ``dirs_pruned`` the empty directories removed.
+    ``dirs_pruned`` the empty directories removed. ``warnings`` never carries
+    a host path; in s3 mode the sweep skips everything and warns instead.
     """
 
     seen: int = 0
     deleted: int = 0
     bytes_freed: int = 0
     dirs_pruned: int = 0
+    warnings: tuple[str, ...] = ()
 
     def counts(self) -> dict[str, int]:
         return {
@@ -221,6 +223,7 @@ class ExportGcService(BaseService):
         retention_days: int | None = None,
         temp_grace_days: int = 1,
         datasets_backend: str | None = None,
+        exports_backend: str | None = None,
     ) -> None:
         super().__init__(uow)
         self._exports_dir = Path(
@@ -240,11 +243,29 @@ class ExportGcService(BaseService):
             if datasets_backend is None
             else datasets_backend
         )
+        self._exports_backend = (
+            settings.storage_backend_exports
+            if exports_backend is None
+            else exports_backend
+        )
 
     async def sweep(
         self, *, progress: Progress | None = None
     ) -> ExportGcResult:
         """Sweep exports and edit temp files in a worker thread."""
+
+        if self._exports_backend == "s3":
+            # Interim (Phase 3): deliverables live in the bucket, so a
+            # filesystem walk would guess at retention it cannot see. Skip
+            # retention and temp deletion entirely with a path-free
+            # warning; Task 6 owns the listing-based GC.
+            warning = (
+                "exports backend is s3; export garbage collection is "
+                "unavailable until listing-based GC lands, nothing was deleted"
+            )
+            logger.warning("gc_exports: %s", warning)
+            await _report(progress, 1.0, "export sweep skipped (s3 backend)")
+            return ExportGcResult(warnings=(warning,))
 
         started = time.time()
         await _report(progress, 0.02, "collecting export sweep roots")
@@ -282,6 +303,7 @@ class ExportGcService(BaseService):
             deleted=outcome.deleted,
             bytes_freed=outcome.bytes_freed,
             dirs_pruned=outcome.dirs_pruned,
+            warnings=tuple(outcome.warnings),
         )
 
 

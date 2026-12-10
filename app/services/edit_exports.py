@@ -9,14 +9,40 @@ Outputs are staged beside their target, validated (PNG header, ``ffprobe``,
 sidecar gate) and published with ``os.replace``; a failure or cancellation
 removes the staging and publishes nothing. Errors are domain errors carrying
 file names and counts only, never a host path.
+
+Object-store mode (``storage_backend_exports=s3``, Phase 3) keeps the render
+and encode on local scratch - FilmCraft and ffmpeg need seekable files -
+then publishes marker-last behind ``storage_backend_exports``:
+
+* media bytes are PUT to a unique generation key
+  (``exports/<episode>/<revision>/generations/<gen>/<name>``);
+* the sidecar JSON is PUT at the final key **last**, carrying the
+  generation id, and is the publish marker: readers resolve only through
+  it, so media without a sidecar is invisible (404) in both modes.
+
+Export no-overwrite arbitration (the invented arbiter, used while the real
+endpoint's conditional PUT is UNVERIFIED - ``put_conditional`` raises
+``StorageUnsupportedError`` on S3): the media is staged to its generation
+key outside any transaction, then a short transaction takes the episode's
+edit-project row lock (``lock_head``), HEADs the final marker key inside
+the transaction (present = conflict, the loser deletes its generation
+object shielded and never touches the marker), PUTs the marker, and
+commits. When a backend *does* verify conditional PUT
+(``capabilities.conditional_put``), the marker PUT is conditional instead
+and no transaction is needed. Proxies use the same generation+marker
+shape with replace semantics: the unconditional marker PUT flips the
+generation a reader resolves, and the previous generation object is left
+behind for in-flight readers and the listing GC phase.
 """
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -31,6 +57,8 @@ from app.core.exceptions import (
     InvalidMediaError,
     InvalidOperationError,
     NotFoundError,
+    StorageAlreadyExistsError,
+    StorageError,
 )
 from app.core.redact import redact_paths
 from app.edit import proxy as proxy_edit
@@ -45,7 +73,7 @@ from app.edit.export import (
     validate_export,
 )
 from app.edit.inputs import utc_now
-from app.edit.proxy import proxy_pair_matches
+from app.edit.proxy import proxy_pair_matches, proxy_pair_matches_store
 from app.edit.qc import QcError, StillRunner
 from app.edit.render import RenderedStill, default_times, render_frames, requested_times
 from app.edit.runner import FilmCraftRunner
@@ -53,6 +81,7 @@ from app.media.probe import MediaError, ProbeResult, probe_async
 from app.media.storage import safe_relative_path, sha256_file_async, slugify
 from app.models.episode import Episode
 from app.models.source import Source
+from app.repositories.edit_project import EditProjectRepository
 from app.repositories.episode import SourceRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
@@ -60,12 +89,23 @@ from app.services.edit_projects import EditProjectService
 from app.services.exporting import fsync_directory, fsync_file, publish_directory
 from app.services.paths import (
     edit_dir,
+    export_marker_key,
+    export_media_key,
     job_dir,
     proxy_file,
+    proxy_marker_key,
+    proxy_media_key,
+    qc_current_key,
     qc_dir,
+    qc_file_key,
+    qc_manifest_key,
     require_workspace,
+    resolve_workspace_prefix,
+    scratch_workspace_path,
     source_file,
 )
+from app.storage import datasets_store_or_none, exports_store_or_none, put_stream_file
+from app.storage.base import ObjectStore
 
 Progress = Callable[[float, str], Awaitable[None]]
 
@@ -102,6 +142,9 @@ class RenderOutcome:
     revision: int
     directory: str
     stills: tuple[RenderedStill, ...]
+    # Object-store mode: the published generation id (directory is the
+    # logical workspace-relative name in both modes).
+    generation: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +193,9 @@ class _Revision:
     content: bytes
     facts: SequenceFacts
     sha256: str
+    # The datasets workspace prefix in object-store mode (QC stills publish
+    # under it); None in local mode.
+    prefix: str | None = None
 
 
 class EditExportService(BaseService):
@@ -162,6 +208,8 @@ class EditExportService(BaseService):
         runner: FilmCraftTaskRunner | None = None,
         ffmpeg_runner: proxy_edit.ProcessRunner | None = None,
         probe: Probe = probe_async,
+        store: ObjectStore | None = None,
+        exports_store: ObjectStore | None = None,
     ) -> None:
         super().__init__(uow)
         self._datasets_dir = Path(
@@ -173,6 +221,11 @@ class EditExportService(BaseService):
         self._runner = runner
         self._ffmpeg_runner = ffmpeg_runner
         self._probe = probe
+        # The datasets twin (revision reads, QC stills) forwarded to every
+        # EditProjectService child, and the deliverables twin (exports,
+        # proxies) this service publishes through. None keeps local mode.
+        self._store = datasets_store_or_none(settings, injected=store)
+        self._exports_store = exports_store_or_none(settings, injected=exports_store)
 
     # ------------------------------------------------------------------ render
 
@@ -237,14 +290,27 @@ class EditExportService(BaseService):
             except FilmCraftError as exc:
                 raise InvalidOperationError("the FilmCraft render failed") from exc
             await _report(progress, 0.90, "publishing the stills")
-            await anyio.to_thread.run_sync(
-                partial(publish_directory, temporary, target)
-            )
+            directory = target.relative_to(stored.root).as_posix()
+            generation: str | None = None
+            if self._store is not None and stored.prefix is not None:
+                generation = await publish_qc_stills_to_store(
+                    self._store,
+                    stored.prefix,
+                    revision,
+                    label,
+                    temporary,
+                    stills=rendered.stills,
+                )
+            else:
+                await anyio.to_thread.run_sync(
+                    partial(publish_directory, temporary, target)
+                )
             await _report(progress, 1.0, "stills published")
             return RenderOutcome(
                 revision=revision,
-                directory=target.relative_to(stored.root).as_posix(),
+                directory=directory,
                 stills=rendered.stills,
+                generation=generation,
             )
         finally:
             await _cleanup(staging, temporary)
@@ -286,11 +352,37 @@ class EditExportService(BaseService):
             job_dir(stored.root, job_id) / "filmcraft.log" if job_id else None
         )
         try:
-            await anyio.to_thread.run_sync(
-                partial(
-                    _prepare_export, staging, stored.content, directory, target, sidecar
+            if self._exports_store is not None:
+                # Fast-fail on an existing marker, then stage on local
+                # scratch: the temp media file lives beside the staged
+                # project, never under the exports root (see module doc).
+                if (
+                    await self._exports_store.head(
+                        export_marker_key(episode_id, revision, chosen)
+                    )
+                    is not None
+                ):
+                    raise ConflictError(
+                        f"an export named {chosen!r} already exists for this revision"
+                    )
+                await anyio.to_thread.run_sync(
+                    partial(_stage_project, staging, stored.content)
                 )
-            )
+                temporary = (
+                    staging.parent
+                    / f".{target.stem}.tmp-{uuid4().hex}{target.suffix}"
+                )
+            else:
+                await anyio.to_thread.run_sync(
+                    partial(
+                        _prepare_export,
+                        staging,
+                        stored.content,
+                        directory,
+                        target,
+                        sidecar,
+                    )
+                )
             runner = self._runner or FilmCraftRunner(settings.filmcraft_cli_path)
             await _report(progress, 0.10, "exporting the sequence")
             try:
@@ -332,15 +424,25 @@ class EditExportService(BaseService):
                 facts=stored.facts,
             )
             await _report(progress, 0.95, "publishing the export")
-            await anyio.to_thread.run_sync(
-                partial(
-                    _publish_export,
+            if self._exports_store is not None:
+                await self._publish_export_to_store(
+                    episode_id,
+                    revision,
+                    chosen,
                     temporary,
-                    target,
-                    sidecar,
-                    _manifest_bytes(manifest),
+                    sha256,
+                    manifest,
                 )
-            )
+            else:
+                await anyio.to_thread.run_sync(
+                    partial(
+                        _publish_export,
+                        temporary,
+                        target,
+                        sidecar,
+                        _manifest_bytes(manifest),
+                    )
+                )
             await _report(progress, 1.0, "export published")
             return ExportOutcome(
                 revision=revision,
@@ -356,6 +458,54 @@ class EditExportService(BaseService):
             )
         finally:
             await _cleanup(staging, temporary)
+
+    async def _publish_export_to_store(
+        self,
+        episode_id: UUID,
+        revision: int,
+        name: str,
+        temporary: Path,
+        sha256: str,
+        manifest: Mapping[str, Any],
+    ) -> None:
+        """Marker-last publish on the object store (see the module docstring)."""
+
+        store = self._exports_store
+        assert store is not None  # narrowed by export()
+        generation = uuid4().hex
+        media_key = export_media_key(episode_id, revision, name, generation)
+        marker_key = export_marker_key(episode_id, revision, name)
+        stored = await put_stream_file(store, media_key, temporary)
+        if stored.sha256 != sha256:
+            await _delete_quietly(store, media_key)
+            raise StorageError("object storage operation failed")
+        marker = _manifest_bytes({**dict(manifest), "generation": generation})
+        conflict = ConflictError(
+            f"an export named {name!r} already exists for this revision"
+        )
+        try:
+            if store.capabilities.conditional_put:
+                try:
+                    await store.put_conditional(
+                        marker_key, io.BytesIO(marker), size_hint=len(marker)
+                    )
+                except StorageAlreadyExistsError:
+                    raise conflict from None
+            else:
+                async with self._uow.transaction():
+                    locked = await self._uow.repo(
+                        EditProjectRepository
+                    ).lock_head(episode_id)
+                    if locked is None:
+                        raise conflict
+                    if await store.head(marker_key) is not None:
+                        raise conflict
+                    await store.put_stream(
+                        marker_key, io.BytesIO(marker), size_hint=len(marker)
+                    )
+        except ConflictError:
+            await _delete_quietly(store, media_key)
+            raise
 
     # ------------------------------------------------------------------ proxy
 
@@ -377,7 +527,11 @@ class EditExportService(BaseService):
 
         episode = await self._uow.repository(Episode).require(episode_id)
         sources = await self._uow.repo(SourceRepository).list_for_episode(episode_id)
-        root = require_workspace(self._datasets_dir, episode, sources)
+        if self._store is not None:
+            prefix = await resolve_workspace_prefix(self._store, episode, sources)
+            root = scratch_workspace_path(self._datasets_dir, prefix)
+        else:
+            root = require_workspace(self._datasets_dir, episode, sources)
         wanted = _select_sources(sources, source_ids)
         refs = [_SourceRef.of(source) for source in wanted]
         await self._uow.end_read_transaction()
@@ -393,12 +547,12 @@ class EditExportService(BaseService):
                 0.05 + 0.9 * index / max(1, len(refs)),
                 f"proxy {index + 1}/{len(refs)}",
             )
-            items.append(await self._one_proxy(ref, root, log_path))
+            items.append(await self._one_proxy(episode_id, ref, root, log_path))
         await _report(progress, 1.0, "proxies ready")
         return ProxyOutcome(items=tuple(items))
 
     async def _one_proxy(
-        self, source: _SourceRef, root: Path, log_path: Path | None
+        self, episode_id: UUID, source: _SourceRef, root: Path, log_path: Path | None
     ) -> ProxyItem:
         source_path = source_file(self._datasets_dir, source)
         try:
@@ -410,7 +564,9 @@ class EditExportService(BaseService):
         target = proxy_file(root, source.id, ".mp4")
         sidecar = proxy_file(root, source.id, ".json")
 
-        if await self._reusable(source_probe, target, sidecar, source.id):
+        if await self._reusable(
+            episode_id, source_probe, target, sidecar, source.id
+        ):
             return ProxyItem(source_id=source.id, reused=True)
 
         temporary = proxy_file(root, source.id, f".tmp-{uuid4().hex}.mp4")
@@ -446,16 +602,19 @@ class EditExportService(BaseService):
                 max_width=settings.proxy_max_width,
                 created_at=utc_now(),
             )
-            await anyio.to_thread.run_sync(
-                partial(
-                    _publish_export,
-                    temporary,
-                    target,
-                    sidecar,
-                    proxy_edit.sidecar_bytes(document),
-                    replace=True,
+            if self._exports_store is not None:
+                await self._publish_proxy_to_store(episode_id, source.id, temporary, document)
+            else:
+                await anyio.to_thread.run_sync(
+                    partial(
+                        _publish_export,
+                        temporary,
+                        target,
+                        sidecar,
+                        proxy_edit.sidecar_bytes(document),
+                        replace=True,
+                    )
                 )
-            )
         except proxy_edit.ProxyError as exc:
             raise InvalidOperationError(
                 f"the proxy failed its gate: {exc}"
@@ -471,11 +630,18 @@ class EditExportService(BaseService):
 
         episode = await self._uow.repository(Episode).require(episode_id)
         sources = await self._uow.repo(SourceRepository).list_for_episode(episode_id)
-        root = require_workspace(self._datasets_dir, episode, sources)
+        prefix: str | None = None
+        if self._store is not None:
+            prefix = await resolve_workspace_prefix(self._store, episode, sources)
+            root = scratch_workspace_path(self._datasets_dir, prefix)
+        else:
+            root = require_workspace(self._datasets_dir, episode, sources)
         projects = EditProjectService(
             self._uow,
             datasets_dir=self._datasets_dir,
             exports_dir=self._exports_dir,
+            store=self._store,
+            exports_store=self._exports_store,
         )
         row, content = await projects.read_revision(episode_id, revision)
         title = episode.title
@@ -489,11 +655,34 @@ class EditExportService(BaseService):
                 f"the stored revision is not exportable: {exc}"
             ) from exc
         return _Revision(
-            root=root, title=title, content=content, facts=facts, sha256=sha256
+            root=root, title=title, content=content, facts=facts, sha256=sha256, prefix=prefix
+        )
+
+    async def _publish_proxy_to_store(
+        self,
+        episode_id: UUID,
+        source_id: UUID,
+        temporary: Path,
+        document: dict[str, Any],
+    ) -> None:
+        """Generation media first, sidecar marker last (replace semantics)."""
+
+        store = self._exports_store
+        assert store is not None  # narrowed by _one_proxy
+        generation = uuid4().hex
+        await put_stream_file(
+            store, proxy_media_key(episode_id, source_id, generation), temporary
+        )
+        marker = proxy_edit.sidecar_bytes({**document, "generation": generation})
+        await store.put_stream(
+            proxy_marker_key(episode_id, source_id),
+            io.BytesIO(marker),
+            size_hint=len(marker),
         )
 
     async def _reusable(
         self,
+        episode_id: UUID,
         source_probe: ProbeResult,
         target: Path,
         sidecar: Path,
@@ -501,6 +690,19 @@ class EditExportService(BaseService):
     ) -> bool:
         """Whether an existing proxy and sidecar still pass the gate."""
 
+        store = self._exports_store
+        if store is not None:
+            return await proxy_pair_matches_store(
+                self._probe,
+                store=store,
+                marker_key=proxy_marker_key(episode_id, source_id),
+                media_key_for_generation=lambda generation: proxy_media_key(
+                    episode_id, source_id, generation
+                ),
+                source_probe=source_probe,
+                source_id=source_id,
+                max_width=settings.proxy_max_width,
+            )
         return await proxy_pair_matches(
             self._probe,
             source_probe=source_probe,
@@ -644,6 +846,73 @@ def _publish_export(
     except BaseException:
         sidecar_temporary.unlink(missing_ok=True)
         raise
+
+
+async def publish_qc_stills_to_store(
+    store: ObjectStore,
+    prefix: str,
+    revision: int,
+    label: str | None,
+    directory: Path,
+    *,
+    stills: Sequence[RenderedStill] | None = None,
+) -> str:
+    """Publish one still set as a QC generation (Task 3 labels pattern).
+
+    Still files land under ``generations/<gen>/`` first, ``manifest.json``
+    (per-file digests) next, and the ``current`` pointer object last - a
+    torn generation is invisible and the previous one stays current.
+    Returns the generation id.
+    """
+
+    generation = uuid4().hex
+    files = await anyio.to_thread.run_sync(
+        partial(sorted, (path for path in directory.iterdir() if path.is_file()))
+    )
+    digests: dict[str, Any] = {}
+    for path in files:
+        result = await put_stream_file(
+            store, qc_file_key(prefix, revision, label, generation, path.name), path
+        )
+        digests[path.name] = {"sha256": result.sha256, "bytes": result.size_bytes}
+    payload: dict[str, Any] = {
+        "version": 1,
+        "generation": generation,
+        "revision": revision,
+        "label": label,
+        "files": digests,
+    }
+    if stills is not None:
+        payload["stills"] = [
+            {
+                "seconds": still.seconds,
+                "name": still.name,
+                "width": still.width,
+                "height": still.height,
+                "bytes": still.size_bytes,
+            }
+            for still in stills
+        ]
+    manifest = _manifest_bytes(payload)
+    await store.put_stream(
+        qc_manifest_key(prefix, revision, label, generation),
+        io.BytesIO(manifest),
+        size_hint=len(manifest),
+    )
+    pointer = generation.encode("utf-8")
+    await store.put_stream(
+        qc_current_key(prefix, revision, label),
+        io.BytesIO(pointer),
+        size_hint=len(pointer),
+    )
+    return generation
+
+
+async def _delete_quietly(store: ObjectStore, key: str) -> None:
+    """Best-effort generation cleanup; never masks the publish outcome."""
+
+    with anyio.CancelScope(shield=True), suppress(Exception):
+        await store.delete(key)
 
 
 async def _cleanup(*paths: Path) -> None:

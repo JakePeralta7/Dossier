@@ -32,6 +32,8 @@ from app.services.edit_sessions import (
     EditSessionService,
     EditSessionStore,
 )
+from app.storage import datasets_store_or_none
+from app.storage.base import ObjectStore
 
 
 class EditTranslationService(BaseService):
@@ -45,6 +47,7 @@ class EditTranslationService(BaseService):
         resources_dir: Path | None = None,
         exports_dir: Path | None = None,
         store: EditSessionStore | None = None,
+        object_store: ObjectStore | None = None,
     ) -> None:
         super().__init__(uow)
         self._datasets_dir = Path(
@@ -57,13 +60,19 @@ class EditTranslationService(BaseService):
             settings.exports_dir if exports_dir is None else exports_dir
         )
         self._store = SESSIONS if store is None else store
+        # Threaded to both children (Phase 3): an injected datasets store
+        # reaches the project reads/stores instead of settings resolution.
+        resolved = datasets_store_or_none(settings, injected=object_store)
         self._sessions = EditSessionService(
             uow,
             datasets_dir=self._datasets_dir,
             resources_dir=self._resources_dir,
             store=self._store,
+            datasets_store=resolved,
         )
-        self._projects = EditProjectService(uow, datasets_dir=self._datasets_dir)
+        self._projects = EditProjectService(
+            uow, datasets_dir=self._datasets_dir, store=resolved
+        )
 
     # -------------------------------------------------------------- browser GET
 

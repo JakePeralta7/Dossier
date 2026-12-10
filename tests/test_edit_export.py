@@ -1439,9 +1439,10 @@ async def test_real_cli_exports_a_stored_revision_that_the_endpoint_serves(
     assert outcome.audio_codec == "aac"
     assert outcome.duration_s == pytest.approx(3.0, abs=0.2)
     assert outcome.size_bytes > 0
-    served = await projects.export_file(episode.id, stored.revision, "real.mp4")
-    assert served.is_file()
-    assert served.stat().st_size == outcome.size_bytes
+    resolved = await projects.resolve_export(episode.id, stored.revision, "real.mp4")
+    assert resolved.path is not None and resolved.path.is_file()
+    assert resolved.size_bytes == outcome.size_bytes
+    served = resolved.path
 
     # The Task 12 endpoint range-serves exactly the published bytes.
     response = await client.get(

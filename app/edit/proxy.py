@@ -15,15 +15,22 @@ path.
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import suppress
 from functools import partial
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, BinaryIO, Protocol
 
 import anyio
 
+from app.core.exceptions import StorageError
 from app.edit.runner import FilmCraftResult
 from app.media.probe import MediaError, ProbeResult, VideoInfo
+
+if TYPE_CHECKING:
+    from app.storage.base import ObjectStore
 
 SIDECAR_VERSION = 1
 # ffprobe rates are rounded to three decimals.
@@ -376,6 +383,111 @@ async def proxy_pair_matches(
     )
 
 
+async def proxy_pair_matches_store(
+    probe: ProbeCallable,
+    *,
+    store: ObjectStore,
+    marker_key: str,
+    media_key_for_generation: Callable[[str], str],
+    source_probe: ProbeResult,
+    source_id: object,
+    max_width: int,
+) -> bool:
+    """The store twin of :func:`proxy_pair_matches` (see its contract).
+
+    The sidecar marker is read from the store and names the generation
+    object; ffprobe needs a seekable file, so the media bytes are
+    materialized to a worker-local temporary, probed, and deleted in a
+    shielded ``finally`` - never persisted. Any missing, malformed or
+    drifted piece is simply "not reusable", exactly like the local gate.
+    """
+
+    try:
+        marker = await _read_store_bytes(store, marker_key)
+        document = json.loads(marker)
+    except (StorageError, ValueError, UnicodeDecodeError):
+        return False
+    if not isinstance(document, Mapping):
+        return False
+    generation = document.get("generation")
+    if not _safe_generation_segment(generation):
+        return False
+    try:
+        media_key = media_key_for_generation(str(generation))
+        streamed = await store.get_stream(media_key)
+    except StorageError:
+        return False
+    temporary = _proxy_temp_path()
+    try:
+        await anyio.to_thread.run_sync(partial(_copy_stream, streamed.stream, temporary))
+    except Exception:  # noqa: BLE001 - a failed materialization is not reusable
+        with anyio.CancelScope(shield=True), suppress(Exception):
+            await anyio.to_thread.run_sync(partial(Path.unlink, temporary, missing_ok=True))
+        return False
+    finally:
+        with anyio.CancelScope(shield=True), suppress(Exception):
+            await anyio.to_thread.run_sync(partial(_close_quietly, streamed.stream))
+    try:
+        proxy_probe = await probe(temporary)
+    except MediaError:
+        return False
+    finally:
+        with anyio.CancelScope(shield=True), suppress(Exception):
+            await anyio.to_thread.run_sync(partial(Path.unlink, temporary, missing_ok=True))
+    return sidecar_matches(
+        document,
+        source_id=source_id,
+        source=source_probe,
+        proxy=proxy_probe,
+        max_width=max_width,
+    )
+
+
+def _safe_generation_segment(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and len(value) <= 64
+        and value not in {".", ".."}
+        and "/" not in value
+        and "\\" not in value
+        and all(32 <= ord(char) < 127 for char in value)
+    )
+
+
+def _proxy_temp_path() -> Path:
+    descriptor, name = tempfile.mkstemp(prefix="dossier-proxy-probe-", suffix=".mp4")
+    os.close(descriptor)
+    return Path(name)
+
+
+def _copy_stream(stream: BinaryIO, target: Path) -> None:
+    with target.open("wb") as handle:
+        while chunk := stream.read(1024 * 1024):
+            handle.write(chunk)
+
+
+async def _read_store_bytes(store: ObjectStore, key: str) -> bytes:
+    streamed = await store.get_stream(key)
+    try:
+        return await anyio.to_thread.run_sync(partial(_read_all_bytes, streamed.stream))
+    finally:
+        with anyio.CancelScope(shield=True), suppress(Exception):
+            await anyio.to_thread.run_sync(partial(_close_quietly, streamed.stream))
+
+
+def _read_all_bytes(stream: BinaryIO) -> bytes:
+    chunks: list[bytes] = []
+    while chunk := stream.read(64 * 1024):
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _close_quietly(stream: BinaryIO) -> None:
+    with suppress(Exception):
+        stream.close()
+
+
 def _pair_exists(target: Path, sidecar: Path) -> bool:
     return target.is_file() and sidecar.is_file()
 
@@ -436,6 +548,7 @@ __all__ = [
     "ffmpeg_args",
     "proxy_dimensions",
     "proxy_pair_matches",
+    "proxy_pair_matches_store",
     "sidecar_bytes",
     "sidecar_document",
     "sidecar_matches",

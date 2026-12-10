@@ -26,11 +26,20 @@ import Pensieve and must not start depending on it.
 
 The whole tree is written into a sibling temporary directory and then moved
 into place, so a failed export never leaves a half-written handoff.
+
+Object-store mode (``storage_backend_exports=s3``, Phase 3) keeps that
+local build (the SQLite seed needs a seekable file) and then PUTs the tree
+to a unique generation prefix, ``manifest.json`` (the existing object
+digests) last inside the generation, and a ``current`` pointer object
+after it - the Task 3 labels pattern. There is no local tree to consume
+and no download API in this phase: retrieval is the Phase 5
+copy/download tooling, and the job result states the generation written.
 """
 
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
 import shutil
@@ -68,7 +77,10 @@ from app.services.exporting import (
     file_digest,
     publish_directory,
 )
+from app.services.paths import pensieve_current_key, pensieve_file_key
 from app.services.thresholds import resolve_match_thresholds
+from app.storage import exports_store_or_none, put_stream_file
+from app.storage.base import ObjectStore
 
 logger = logging.getLogger("dossier.pensieve")
 
@@ -189,7 +201,9 @@ class PensieveExportManifest:
 
     show_id: UUID
     show_name: str
-    directory: Path
+    # Local mode: the published directory. Object-store mode: None, and
+    # ``generation`` names the published generation instead.
+    directory: Path | None
     person_count: int
     seat_count: int
     mic_count: int
@@ -199,6 +213,7 @@ class PensieveExportManifest:
     match_floor: float
     match_margin: float
     weights: tuple[WeightSource, ...]
+    generation: str | None = None
 
 
 class PensieveExportService(BaseService):
@@ -209,10 +224,19 @@ class PensieveExportService(BaseService):
     request) owns the unit of work.
     """
 
-    def __init__(self, uow: UnitOfWork, *, exports_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        *,
+        exports_dir: Path | None = None,
+        exports_store: ObjectStore | None = None,
+    ) -> None:
         super().__init__(uow)
         self._exports_dir = Path(
             settings.exports_dir if exports_dir is None else exports_dir
+        )
+        self._exports_store = exports_store_or_none(
+            settings, injected=exports_store
         )
 
     # ------------------------------------------------------------------ reads
@@ -275,6 +299,8 @@ class PensieveExportService(BaseService):
         roster_ids = sorted(str(person.id) for person in exported)
         await report(0.4, "writing export tree")
 
+        directory: Path | None = target
+        generation: str | None = None
         try:
             await anyio.to_thread.run_sync(
                 partial(
@@ -305,7 +331,16 @@ class PensieveExportService(BaseService):
                 )
             )
             await report(0.85, "publishing export")
-            await anyio.to_thread.run_sync(partial(_publish, temporary, target))
+            if self._exports_store is not None:
+                generation = uuid4().hex
+                await self._publish_to_store(temporary, target.name, generation)
+                await anyio.to_thread.run_sync(
+                    partial(shutil.rmtree, temporary, ignore_errors=True)
+                )
+                directory = None
+            else:
+                await anyio.to_thread.run_sync(partial(_publish, temporary, target))
+                directory = target
         except BaseException:
             await anyio.to_thread.run_sync(
                 partial(shutil.rmtree, temporary, True)
@@ -313,19 +348,30 @@ class PensieveExportService(BaseService):
             raise
 
         await report(1.0, "Pensieve export written")
-        logger.info(
-            "exported show %s to %s (%d people, %d seats, %d mics, %d skipped)",
-            show_id,
-            target,
-            len(exported),
-            len(seat_rows),
-            len(mic_rows),
-            len(skipped),
-        )
+        if generation is not None:
+            logger.info(
+                "exported show %s generation %s (%d people, %d seats, %d mics, %d skipped)",
+                show_id,
+                generation,
+                len(exported),
+                len(seat_rows),
+                len(mic_rows),
+                len(skipped),
+            )
+        else:
+            logger.info(
+                "exported show %s to %s (%d people, %d seats, %d mics, %d skipped)",
+                show_id,
+                target,
+                len(exported),
+                len(seat_rows),
+                len(mic_rows),
+                len(skipped),
+            )
         return PensieveExportManifest(
             show_id=show.id,
             show_name=show.name,
-            directory=target,
+            directory=directory,
             person_count=len(exported),
             seat_count=len(seat_rows),
             mic_count=len(mic_rows),
@@ -335,6 +381,36 @@ class PensieveExportService(BaseService):
             match_floor=floor,
             match_margin=margin,
             weights=weights,
+            generation=generation,
+        )
+
+    async def _publish_to_store(
+        self, temporary: Path, slug: str, generation: str
+    ) -> None:
+        """PUT the built tree to one generation; manifest, then pointer, last."""
+
+        store = self._exports_store
+        assert store is not None  # narrowed by export()
+        files = await anyio.to_thread.run_sync(
+            partial(
+                sorted,
+                (path for path in temporary.rglob("*") if path.is_file()),
+            )
+        )
+        for path in files:
+            relative = path.relative_to(temporary).as_posix()
+            if relative == MANIFEST_NAME:
+                continue
+            await put_stream_file(
+                store, pensieve_file_key(slug, generation, relative), path
+            )
+        manifest_path = temporary / MANIFEST_NAME
+        await put_stream_file(
+            store, pensieve_file_key(slug, generation, MANIFEST_NAME), manifest_path
+        )
+        pointer = generation.encode("utf-8")
+        await store.put_stream(
+            pensieve_current_key(slug), io.BytesIO(pointer), size_hint=len(pointer)
         )
 
     # ------------------------------------------------------------------ internals

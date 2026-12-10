@@ -13,25 +13,32 @@ plain handles; the router serves them through the shared ranged file response.
 
 from __future__ import annotations
 
+import json
 import mimetypes
 import re
 import secrets
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from contextlib import suppress
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from pathlib import Path
+from functools import partial
+from pathlib import Path, PurePosixPath
 from types import MappingProxyType
+from typing import BinaryIO
 from uuid import UUID
+
+import anyio
 
 from app.config import settings
 from app.core.exceptions import (
     InvalidMediaError,
     InvalidOperationError,
     NotFoundError,
+    StorageNotFoundError,
     TranslationError,
     UnauthorizedError,
 )
-from app.edit.proxy import proxy_pair_matches
+from app.edit.proxy import proxy_pair_matches, proxy_pair_matches_store
 from app.edit.token import mint, verify
 from app.edit.translation import MediaBinding, bind_media
 from app.media.probe import MediaError, ProbeResult, probe_async
@@ -40,8 +47,19 @@ from app.repositories.episode import SourceRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.edit_projects import EditProjectService
-from app.services.paths import proxy_file, require_workspace, source_file
+from app.services.paths import (
+    is_generation_id,
+    proxy_file,
+    proxy_marker_key,
+    proxy_media_key,
+    require_workspace,
+    resolve_workspace_prefix,
+    scratch_workspace_path,
+    source_file,
+)
 from app.services.resources import ResourceService
+from app.storage import datasets_store_or_none, exports_store_or_none
+from app.storage.base import ObjectStore
 
 Probe = Callable[[Path | str], Awaitable[ProbeResult]]
 
@@ -58,21 +76,34 @@ class SessionMedia:
 
     name: str
     kind: str
-    # The H.264/AAC browser proxy; None when it vanished since the session.
+    # The H.264/AAC browser proxy; None when it vanished since the session
+    # (in object-store mode the bucket marker is re-resolved per request).
     proxy: Path | None
     master: Path
     master_type: str
+    source_id: UUID
 
 
 @dataclass(frozen=True, slots=True)
 class SessionResource:
-    """One active show resource under a virtual name."""
+    """One active show resource under a virtual name.
+
+    ``path`` is the canonical binding path the translation catalog keys on
+    (the real blob in local mode; the recorded resources-dir path in store
+    mode, where the blob itself only exists as an object). ``served_path``
+    is the local file when the store is filesystem-backed, else None.
+    """
 
     name: str
     kind: str
     resource_id: UUID
     path: Path
     media_type: str
+    served_path: Path | None = None
+    key: str | None = None
+    store: ObjectStore | None = field(default=None, repr=False, compare=False)
+    size_bytes: int | None = None
+    last_modified: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,10 +132,19 @@ class EditSession:
 
 @dataclass(frozen=True, slots=True)
 class ServedFile:
-    """A resolved allowlisted blob for the file routes."""
+    """A resolved allowlisted blob for the file routes.
 
-    path: Path
+    Discriminated like the resource handles: a local ``path``, or a store
+    ``key`` resolved at authorize time (generation objects are never
+    replaced under an in-flight read).
+    """
+
+    path: Path | None
     media_type: str
+    key: str | None = None
+    store: ObjectStore | None = field(default=None, repr=False, compare=False)
+    size_bytes: int | None = None
+    last_modified: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +209,9 @@ class EditSessionService(BaseService):
         resources_dir: Path | None = None,
         probe: Probe = probe_async,
         store: EditSessionStore | None = None,
+        datasets_store: ObjectStore | None = None,
+        exports_store: ObjectStore | None = None,
+        resources_store: ObjectStore | None = None,
     ) -> None:
         super().__init__(uow)
         self._datasets_dir = Path(
@@ -179,6 +222,12 @@ class EditSessionService(BaseService):
         )
         self._probe = probe
         self._store = SESSIONS if store is None else store
+        # Per-root object stores threaded to children (the Phase 3 fix for
+        # the Task 3 Minor): injected fakes reach EditProjectService and
+        # ResourceService instead of settings-default resolution.
+        self._datasets_store = datasets_store_or_none(settings, injected=datasets_store)
+        self._exports_store = exports_store_or_none(settings, injected=exports_store)
+        self._resources_store = resources_store
 
     # ----------------------------------------------------------------- prepare
 
@@ -192,7 +241,12 @@ class EditSessionService(BaseService):
         enqueues ``filmcraft_proxy`` and answers 409.
         """
 
-        projects = EditProjectService(self._uow, datasets_dir=self._datasets_dir)
+        projects = EditProjectService(
+            self._uow,
+            datasets_dir=self._datasets_dir,
+            store=self._datasets_store,
+            exports_store=self._exports_store,
+        )
         head = await projects.head(episode_id)
         if head is None or head.revision is None:
             raise NotFoundError("edit project", episode_id)
@@ -204,7 +258,19 @@ class EditSessionService(BaseService):
         episode = await self._uow.repository(Episode).require(episode_id)
         show_id = episode.show_id
         sources = await self._uow.repo(SourceRepository).list_for_episode(episode_id)
-        root = require_workspace(self._datasets_dir, episode, sources)
+        # The local workspace root is only needed to name local proxy files:
+        # object-store datasets resolve it as scratch, exports-store proxies
+        # need no local root at all (masters stay on the media-root FS).
+        root: Path | None
+        if self._datasets_store is not None:
+            prefix = await resolve_workspace_prefix(
+                self._datasets_store, episode, sources
+            )
+            root = scratch_workspace_path(self._datasets_dir, prefix)
+        elif self._exports_store is not None:
+            root = None
+        else:
+            root = require_workspace(self._datasets_dir, episode, sources)
 
         # Copy everything plain before releasing the read transaction: the
         # proxy gate below probes files and must not pin a pooled connection.
@@ -233,7 +299,7 @@ class EditSessionService(BaseService):
         missing = [
             ref.id
             for ref in source_refs
-            if not await self._proxy_usable(ref, root)
+            if not await self._proxy_usable(episode_id, ref, root)
         ]
         if missing:
             return SessionPreparation(
@@ -246,22 +312,36 @@ class EditSessionService(BaseService):
             master = ref.path
             if master is None:  # pragma: no cover - the gate above returned 409
                 raise InvalidOperationError("the source file is not readable")
-            proxy = proxy_file(root, ref.id, ".mp4")
+            proxy: Path | None = None
+            if root is not None and self._exports_store is None:
+                candidate = proxy_file(root, ref.id, ".mp4")
+                proxy = candidate if candidate.is_file() else None
             name = _media_name(minted.nonce, index + 1, ref.key, master)
             media[name] = SessionMedia(
                 name=name,
                 kind=ref.kind,
-                proxy=proxy if proxy.is_file() else None,
+                proxy=proxy,
                 master=master,
                 master_type=ref.master_type,
+                source_id=ref.id,
             )
         named_resources: dict[str, SessionResource] = {}
         # One running index across both namespaces: a source and a resource can
         # never mint the same /files/ name, whatever their stems and suffixes.
         first_resource = len(source_refs) + 1
-        for index, (resource_id, kind, filename, path, media_type) in enumerate(
-            resources
-        ):
+        for index, resource_file in enumerate(resources):
+            (
+                resource_id,
+                kind,
+                filename,
+                path,
+                media_type,
+                served_path,
+                key,
+                store,
+                size_bytes,
+                last_modified,
+            ) = resource_file
             name = _resource_name(minted.nonce, first_resource + index, filename)
             named_resources[name] = SessionResource(
                 name=name,
@@ -269,6 +349,11 @@ class EditSessionService(BaseService):
                 resource_id=resource_id,
                 path=path,
                 media_type=media_type,
+                served_path=served_path,
+                key=key,
+                store=store,
+                size_bytes=size_bytes,
+                last_modified=last_modified,
             )
         names = [*media, *named_resources]
         if len(names) != len(set(names)):  # pragma: no cover - the index guarantees it
@@ -330,32 +415,104 @@ class EditSessionService(BaseService):
     async def media(
         self, episode_id: UUID, name: str, *, token: str | None
     ) -> ServedFile:
-        """One allowlisted media blob: the proxy when present, else the master."""
+        """One allowlisted media blob: the proxy when present, else the master.
+
+        In exports-store mode the proxy generation is resolved through its
+        bucket marker at authorize time, so a marker flip never replaces
+        bytes under an in-flight read; masters still come from the FS.
+        """
 
         session = self.authorize(episode_id, token)
         entry = session.media.get(name)
         if entry is None:
             raise NotFoundError("edit media", name)
-        if entry.proxy is not None and entry.proxy.is_file():
+        if self._exports_store is not None:
+            served = await self._proxy_from_store(episode_id, entry)
+            if served is not None:
+                return served
+        elif entry.proxy is not None and entry.proxy.is_file():
             return ServedFile(path=entry.proxy, media_type="video/mp4")
         if not entry.master.is_file():
             raise NotFoundError("edit media", name)
         return ServedFile(path=entry.master, media_type=entry.master_type)
 
+    async def _proxy_from_store(
+        self, episode_id: UUID, entry: SessionMedia
+    ) -> ServedFile | None:
+        """The bucket proxy generation behind the marker, or None (master)."""
+
+        store = self._exports_store
+        assert store is not None  # narrowed by media()
+        try:
+            streamed = await store.get_stream(
+                proxy_marker_key(episode_id, entry.source_id)
+            )
+        except StorageNotFoundError:
+            return None
+        try:
+            raw = await anyio.to_thread.run_sync(
+                partial(_read_limited, streamed.stream, 1024 * 1024)
+            )
+        finally:
+            with anyio.CancelScope(shield=True), suppress(Exception):
+                await anyio.to_thread.run_sync(streamed.stream.close)
+        try:
+            marker = json.loads(raw)
+        except ValueError:
+            return None
+        generation = marker.get("generation") if isinstance(marker, dict) else None
+        if not is_generation_id(generation):
+            return None
+        assert isinstance(generation, str)
+        key = proxy_media_key(episode_id, entry.source_id, generation)
+        try:
+            head = await store.head(key)
+        except StorageNotFoundError:
+            head = None
+        if head is None:
+            return None
+        return ServedFile(
+            path=None,
+            media_type="video/mp4",
+            key=key,
+            store=store,
+            size_bytes=head.size_bytes,
+            last_modified=head.last_modified,
+        )
+
     async def resource(
         self, episode_id: UUID, name: str, *, token: str | None
     ) -> ServedFile:
-        """One allowlisted active resource blob."""
+        """One allowlisted active resource blob (store-resolved when applicable)."""
 
         session = self.authorize(episode_id, token)
         entry = session.resources.get(name)
-        if entry is None or not entry.path.is_file():
+        if entry is None:
+            raise NotFoundError("edit resource", name)
+        if entry.store is not None and entry.key is not None:
+            try:
+                head = await entry.store.head(entry.key)
+            except StorageNotFoundError:
+                head = None
+            if head is None:
+                raise NotFoundError("edit resource", name)
+            return ServedFile(
+                path=entry.served_path,
+                media_type=entry.media_type,
+                key=entry.key,
+                store=entry.store,
+                size_bytes=head.size_bytes,
+                last_modified=head.last_modified,
+            )
+        if not entry.path.is_file():
             raise NotFoundError("edit resource", name)
         return ServedFile(path=entry.path, media_type=entry.media_type)
 
     # ----------------------------------------------------------------- helpers
 
-    async def _proxy_usable(self, ref: _SourceRef, root: Path) -> bool:
+    async def _proxy_usable(
+        self, episode_id: UUID, ref: _SourceRef, root: Path | None
+    ) -> bool:
         """The Task 15 gate for one source's proxy pair, without a DB row."""
 
         if ref.path is None:
@@ -364,6 +521,20 @@ class EditSessionService(BaseService):
             source_probe = await self._probe(ref.path)
         except MediaError:
             return False
+        store = self._exports_store
+        if store is not None:
+            return await proxy_pair_matches_store(
+                self._probe,
+                store=store,
+                marker_key=proxy_marker_key(episode_id, ref.id),
+                media_key_for_generation=lambda generation: proxy_media_key(
+                    episode_id, ref.id, generation
+                ),
+                source_probe=source_probe,
+                source_id=ref.id,
+                max_width=settings.proxy_max_width,
+            )
+        assert root is not None  # local mode resolved the workspace above
         return await proxy_pair_matches(
             self._probe,
             source_probe=source_probe,
@@ -375,14 +546,50 @@ class EditSessionService(BaseService):
 
     async def _resource_files(
         self, show_id: UUID
-    ) -> list[tuple[UUID, str, str, Path, str]]:
-        """Every active resource with a readable blob, as plain values."""
+    ) -> list[
+        tuple[
+            UUID,
+            str,
+            str,
+            Path,
+            str,
+            Path | None,
+            str | None,
+            ObjectStore | None,
+            int | None,
+            datetime | None,
+        ]
+    ]:
+        """Every active resource with a readable blob, as plain values.
 
-        service = ResourceService(self._uow, resources_dir=self._resources_dir)
+        Object-store blobs keep their canonical binding path
+        (``resources_dir/<storage_path>`` - the string a canonical project
+        recorded) plus the store handle the resource route streams through,
+        closing the Phase 1 editor-session omission.
+        """
+
+        service = ResourceService(
+            self._uow,
+            resources_dir=self._resources_dir,
+            store=self._resources_store,
+        )
         listed = await service.list(
             show_id, limit=settings.resources_max_per_show
         )
-        files: list[tuple[UUID, str, str, Path, str]] = []
+        files: list[
+            tuple[
+                UUID,
+                str,
+                str,
+                Path,
+                str,
+                Path | None,
+                str | None,
+                ObjectStore | None,
+                int | None,
+                datetime | None,
+            ]
+        ] = []
         for row in listed.items:
             try:
                 handle = await service.resolve_file(show_id, row.id)
@@ -390,13 +597,30 @@ class EditSessionService(BaseService):
                 # A row whose blob is gone or unresolvable simply has no
                 # session URL; the file route would 404 for it anyway.
                 continue
-            path = handle.path
-            if path is None:
-                # Object-store resources have no local path for the editor
-                # binding to name yet (later serving/materialization phase);
-                # like a missing blob they simply get no session URL.
+            if handle.path is not None:
+                canonical = handle.path
+                served_path: Path | None = handle.path
+            elif handle.key is not None:
+                canonical = self._resources_dir.joinpath(
+                    *PurePosixPath(handle.key).parts
+                )
+                served_path = None
+            else:  # pragma: no cover - resolve_file always carries one
                 continue
-            files.append((row.id, row.kind, row.filename, path, handle.mime))
+            files.append(
+                (
+                    row.id,
+                    row.kind,
+                    row.filename,
+                    canonical,
+                    handle.mime,
+                    served_path,
+                    handle.key,
+                    handle.store,
+                    handle.size_bytes,
+                    handle.last_modified,
+                )
+            )
         return files
 
 
@@ -448,6 +672,20 @@ def _content_type(path: Path) -> str:
     """The master's media type, guessed from its extension only."""
 
     return mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+
+
+def _read_limited(stream: BinaryIO, limit: int) -> bytes:
+    """Read at most ``limit`` bytes (worker thread); a longer object fails JSON."""
+
+    chunks: list[bytes] = []
+    remaining = limit + 1
+    while remaining > 0:
+        chunk = stream.read(min(64 * 1024, remaining))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
 
 
 def _unauthorized() -> UnauthorizedError:

@@ -33,7 +33,8 @@ import json
 import os
 from collections.abc import Mapping
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, BinaryIO, Literal
@@ -62,6 +63,9 @@ from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService, PageResult
 from app.services.exporting import fsync_directory
 from app.services.paths import (
+    export_marker_key,
+    export_media_key,
+    is_generation_id,
     manifest_file,
     manifest_key,
     require_workspace,
@@ -69,13 +73,29 @@ from app.services.paths import (
     revision_file,
     revision_key,
 )
-from app.storage import datasets_store_or_none
+from app.storage import datasets_store_or_none, exports_store_or_none
 from app.storage.base import ObjectStore
 
 PROJECT_SCHEMA_VERSION = 19
 """The only .fcproj schema this build reads and writes (FilmCraft 0.21.1)."""
 
 ProjectSource = Literal["worker", "web"]
+
+
+@dataclass(frozen=True, slots=True)
+class ExportDownload:
+    """One resolved export download: a local path or a store generation.
+
+    Discriminated like the resource handles: local mode carries the media
+    ``path``; object-store mode carries ``key`` + ``store`` naming the
+    generation object the sidecar marker resolved to at authorize time.
+    """
+
+    path: Path | None
+    size_bytes: int
+    key: str | None = None
+    store: ObjectStore | None = field(default=None, repr=False, compare=False)
+    last_modified: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +119,7 @@ class EditProjectService(BaseService):
         exports_dir: Path | None = None,
         *,
         store: ObjectStore | None = None,
+        exports_store: ObjectStore | None = None,
     ) -> None:
         super().__init__(uow)
         self._datasets_dir = Path(
@@ -110,6 +131,9 @@ class EditProjectService(BaseService):
         # None keeps the local sibling-temp publish byte-identical; an injected
         # store (or the s3 backend switch) routes revisions through it.
         self._store = datasets_store_or_none(settings, injected=store)
+        # The deliverables twin: exports resolution (below) reads the marker
+        # through this store when ``storage_backend_exports=s3``.
+        self._exports_store = exports_store_or_none(settings, injected=exports_store)
 
     # ------------------------------------------------------------------ reads
 
@@ -182,26 +206,78 @@ class EditProjectService(BaseService):
         _, content = await self.read_revision(episode_id, revision)
         return content
 
-    async def export_file(self, episode_id: UUID, revision: int, name: str) -> Path:
-        """Resolve one export download, or 404.
+    async def resolve_export(
+        self, episode_id: UUID, revision: int, name: str
+    ) -> ExportDownload:
+        """Resolve one export download through its sidecar marker, or 404.
 
-        ``name`` must be a single path component. The revision must exist for
-        the episode, and the resolved file must stay under
-        ``<exports_dir>/<episode_id>/<revision>``: an unsafe name, an unknown
-        revision and a missing file are deliberately the same 404, so the route
-        never reveals whether a directory exists.
+        ``name`` must be a single path component and the revision must exist
+        for the episode. The sidecar is the publish marker in both modes
+        (Phase 3 contract tightening): media without its sidecar is
+        invisible, and an unsafe name, an unknown revision, a missing marker
+        and a missing generation object are deliberately the same 404, so
+        the route never reveals whether anything exists.
         """
 
         await self.revision(episode_id, revision)
         _require_export_name(name)
+        if self._exports_store is not None:
+            return await self._resolve_export_from_store(episode_id, revision, name)
         directory = self._exports_dir / str(episode_id) / str(revision)
         try:
             path = resolve_under(directory, name)
+            sidecar = resolve_under(directory, f"{name}.json")
         except ValueError as exc:
             raise NotFoundError("export", name) from exc
-        if not path.is_file():
+        if not path.is_file() or not sidecar.is_file():
             raise NotFoundError("export", name)
-        return path
+        size = await anyio.to_thread.run_sync(partial(Path.stat, path))
+        return ExportDownload(path=path, size_bytes=size.st_size)
+
+    async def _resolve_export_from_store(
+        self, episode_id: UUID, revision: int, name: str
+    ) -> ExportDownload:
+        store = self._exports_store
+        assert store is not None  # narrowed by resolve_export
+        try:
+            streamed = await store.get_stream(export_marker_key(episode_id, revision, name))
+        except StorageNotFoundError as exc:
+            raise NotFoundError("export", name) from exc
+        try:
+            raw = await anyio.to_thread.run_sync(
+                partial(_read_limited, streamed.stream, _MAX_MARKER_BYTES)
+            )
+        finally:
+            with anyio.CancelScope(shield=True), suppress(Exception):
+                await anyio.to_thread.run_sync(streamed.stream.close)
+        try:
+            marker = json.loads(raw)
+        except ValueError as exc:
+            raise NotFoundError("export", name) from exc
+        generation = marker.get("generation") if isinstance(marker, dict) else None
+        marker_size = marker.get("size_bytes") if isinstance(marker, dict) else None
+        marker_sha = marker.get("sha256") if isinstance(marker, dict) else None
+        if (
+            not is_generation_id(generation)
+            or not isinstance(generation, str)
+            or not isinstance(marker_size, int)
+            or isinstance(marker_size, bool)
+            or marker_size < 0
+            or not isinstance(marker_sha, str)
+            or not marker_sha
+        ):
+            raise NotFoundError("export", name)
+        key = export_media_key(episode_id, revision, name, generation)
+        head = await store.head(key)
+        if head is None or head.size_bytes != marker_size:
+            raise NotFoundError("export", name)
+        return ExportDownload(
+            path=None,
+            size_bytes=head.size_bytes,
+            key=key,
+            store=store,
+            last_modified=head.last_modified,
+        )
 
     async def _read_row(
         self, episode_id: UUID, row: EditProjectRevision
@@ -562,6 +638,26 @@ def _read_all(stream: BinaryIO) -> bytes:
     return b"".join(chunks)
 
 
+# A sidecar marker is ~1 KiB of JSON; reading past this cap means the object
+# is not a marker this service wrote, so resolution fails closed (404).
+_MAX_MARKER_BYTES = 1024 * 1024
+
+
+def _read_limited(stream: BinaryIO, limit: int) -> bytes:
+    """Read at most ``limit`` bytes (runs in a worker thread); excess is kept
+    only as a sentinel the JSON parse will reject via length."""
+
+    chunks: list[bytes] = []
+    remaining = limit + 1
+    while remaining > 0:
+        chunk = stream.read(min(64 * 1024, remaining))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
 def _stored_revision_key(prefix: str, path: str, revision: int) -> str:
     """The object key for a row's stored path, or the revision 404.
 
@@ -661,5 +757,6 @@ __all__ = [
     "PROJECT_SCHEMA_VERSION",
     "EditProjectHead",
     "EditProjectService",
+    "ExportDownload",
     "ProjectSource",
 ]
