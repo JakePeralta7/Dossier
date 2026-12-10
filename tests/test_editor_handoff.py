@@ -71,6 +71,27 @@ def test_filmcraft_web_service_is_hardened_and_published_locally() -> None:
     assert "dockerfile: docker/filmcraft-web.Dockerfile" in block
 
 
+def test_worker_runtime_image_creates_the_resources_dir() -> None:
+    """A fresh resources volume inherits the image dir's dossier ownership."""
+
+    text = (ROOT / "docker" / "worker.Dockerfile").read_text(encoding="utf-8")
+    runtime = text.split("FROM base AS runtime", 1)[1]
+
+    assert "/data/resources" in runtime.split("USER dossier", 1)[0]
+
+
+def test_editor_token_env_is_forwarded_by_compose_and_documented() -> None:
+    compose = COMPOSE.read_text(encoding="utf-8")
+    app_env = compose.split("x-app-env:", 1)[1].split("\nx-db-secrets:", 1)[0]
+
+    assert 'DOSSIER_EDITOR_TOKEN_SECRET: "${DOSSIER_EDITOR_TOKEN_SECRET:-}"' in app_env
+    assert 'DOSSIER_EDITOR_TOKEN_TTL_S: "${DOSSIER_EDITOR_TOKEN_TTL_S:-43200}"' in app_env
+
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "DOSSIER_EDITOR_TOKEN_SECRET" in example
+    assert "DOSSIER_EDITOR_TOKEN_TTL_S" in example
+
+
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not installed")
 def test_compose_config_renders_the_service() -> None:
     result = subprocess.run(
