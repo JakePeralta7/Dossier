@@ -195,8 +195,8 @@ def _accepts_gzip(request: Request) -> bool:
 
 
 # The pinned FilmCraft web build, embedded at app/filmcraft-ui by the image
-# build and served on this origin at /editor/ (replacing the old
-# filmcraft-web nginx container). Registered unconditionally: the handler
+# build and served on this origin at /editor/ (replacing the old separate
+# nginx container). Registered unconditionally: the handler
 # reads FILMCRAFT_UI_DIR at request time and 404s when the assets are absent
 # (dev/test trees). Like every non-UI route it stays behind the setup gate.
 # HEAD rides along with GET (the old nginx static serving answered it;

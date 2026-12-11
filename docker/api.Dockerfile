@@ -14,8 +14,7 @@ RUN npm run build
 # published sha256 (`ADD --checksum`), so the binary is never committed and an
 # unpinned or tampered build fails the build. GitHub intermittently 504s the
 # download: retry the build until the checksum matches, never weaken the pin.
-# The base pin and checksum mirror docker/filmcraft-web.Dockerfile.
-FROM nginxinc/nginx-unprivileged:1.29-alpine@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6 AS filmcraft-web-builder
+FROM nginxinc/nginx-unprivileged:1.29-alpine@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6 AS filmcraft-assets
 
 # The base image runs as nginx (uid 101); the remote ADD lands root-owned mode
 # 600, so this build-only stage needs root to unpack it.
@@ -25,14 +24,14 @@ ADD --checksum=sha256:76ac2218397c3a1452dd3b9c7f434be1040820e9d4eff0d6c25f272276
     https://github.com/storytold/filmcraft/releases/download/v0.21.1/filmcraft-web-0.21.1.zip \
     /tmp/web.zip
 
-RUN unzip -q /tmp/web.zip -d /tmp/web \
-    && cd /tmp/web/filmcraft-web-0.21.1 \
-    && test -f index.html \
-    && test -f filmcraft_web.js \
-    && test -f filmcraft_web_bg.wasm \
-    && test "$(stat -c %s filmcraft_web_bg.wasm)" = "69985540" \
-    && gzip -9 -k filmcraft_web_bg.wasm filmcraft_web.js index.html \
-    && rm -rf /tmp/web.zip
+RUN unzip -q /tmp/web.zip -d /tmp/extract \
+    && mv /tmp/extract/*/ /tmp/web-assets \
+    && test -f /tmp/web-assets/index.html \
+    && test -f /tmp/web-assets/filmcraft_web.js \
+    && test -f /tmp/web-assets/filmcraft_web_bg.wasm \
+    && test "$(stat -c %s /tmp/web-assets/filmcraft_web_bg.wasm)" = "69985540" \
+    && gzip -9 -k /tmp/web-assets/filmcraft_web_bg.wasm /tmp/web-assets/filmcraft_web.js /tmp/web-assets/index.html \
+    && rm -rf /tmp/web.zip /tmp/extract
 
 FROM python:3.14-slim@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58 AS base
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
@@ -50,7 +49,7 @@ COPY tools ./tools
 COPY tests ./tests
 COPY .importlinter ./
 COPY --from=web-builder /web/dist ./app/ui
-COPY --from=filmcraft-web-builder /tmp/web/filmcraft-web-0.21.1 ./app/filmcraft-ui
+COPY --from=filmcraft-assets /tmp/web-assets ./app/filmcraft-ui
 ENV DOSSIER_UI_DIR=/app/app/ui DOSSIER_FILMCRAFT_UI_DIR=/app/app/filmcraft-ui
 # The dev target keeps a writable layer, but it runs as the same dossier user
 # as the runtime image: a root dev API with cap_drop ALL cannot write the
@@ -72,7 +71,7 @@ RUN uv sync --frozen --no-dev
 COPY app ./app
 COPY migrations ./migrations
 COPY --from=web-builder /web/dist ./app/ui
-COPY --from=filmcraft-web-builder /tmp/web/filmcraft-web-0.21.1 ./app/filmcraft-ui
+COPY --from=filmcraft-assets /tmp/web-assets ./app/filmcraft-ui
 ENV DOSSIER_UI_DIR=/app/app/ui DOSSIER_FILMCRAFT_UI_DIR=/app/app/filmcraft-ui
 # Runtime user. The /data directories and /config must exist in the image: a
 # named volume inherits their ownership on first use, so the non-root user

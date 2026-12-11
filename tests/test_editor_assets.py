@@ -1,7 +1,7 @@
 """The FilmCraft editor assets served by the API at /editor/ (single-port).
 
 The API embeds the pinned FilmCraft web build (app/filmcraft-ui in the image)
-and serves it on the main origin, replacing the old filmcraft-web nginx
+and serves it on the main origin, replacing the old separate nginx
 container. These tests monkeypatch ``app.main.FILMCRAFT_UI_DIR`` at a tmp dir
 with ``.gz`` siblings and drive the app through TestClient (no lifespan, so
 no database/Valkey); the suite conftest points the settings singleton at a
@@ -65,6 +65,9 @@ def test_editor_index_headers(client: TestClient, editor_ui: Path) -> None:
     assert response.headers["cache-control"] == "no-cache"
     assert response.headers["content-security-policy"] == "frame-ancestors 'self'"
     assert "x-frame-options" not in response.headers
+    # The wasm is single-threaded: deliberately no COOP/COEP isolation.
+    assert "cross-origin-opener-policy" not in response.headers
+    assert "cross-origin-embedder-policy" not in response.headers
     # Unchanged for every path.
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["referrer-policy"] == "no-referrer"

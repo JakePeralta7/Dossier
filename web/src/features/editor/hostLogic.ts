@@ -1,5 +1,5 @@
-// Pure helpers for the FilmCraft host page, ported from
-// `docker/filmcraft-web/host/host-logic.js`. Kept free of DOM access so they
+// Pure helpers for the FilmCraft host page, ported from the former
+// host-page script. Kept free of DOM access so they
 // can be unit tested. Episode-id parsing is not ported: the route param is
 // validated with `isEpisodeUuid` from `web/src/api/format.ts` instead.
 

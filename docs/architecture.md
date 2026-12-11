@@ -235,14 +235,15 @@ toolchain is outside the generator's peer range. Install it once with `npm insta
 run offline. `--check` verifies the JSON without Node, and `--check-types` regenerates the
 TypeScript file with the same pinned generator and compares it.
 
-The browser editor is a second, static frontend: `filmcraft-web` serves the pinned FilmCraft
-0.21.1 web build at `/editor/` and a small Dossier host page at `/host/` from unprivileged nginx
-on port 8001. The host page keeps the edit-session capability in memory, imports the session's
+The browser editor is served by the API itself, on the same origin and port as the SPA: the
+API image embeds the pinned FilmCraft 0.21.1 web build and serves it at `/editor/`, and the
+SPA's in-app editor page (`episodes/:id/editor`) frames it. The host logic in
+`web/src/features/editor/` keeps the edit-session capability in memory, imports the session's
 media and resources into the editor's virtual `/files/` namespace (one namespace for both), and
 opens the translated browser project; `filmcraft:save` payloads go back as new revisions with
-`If-Match`, and a stale base is a 409 that writes nothing. The container proxies only the edit
-and show-resource API routes, never the rest of the API or the SPA. See
-[infra.md](infra.md#filmcraft-web-editor-filmcraft-web).
+`If-Match`, and a stale base is a 409 that writes nothing. There is no second container, proxy
+or port; `/host/` is only a redirect into the SPA editor route for old bookmarks. See
+[infra.md](infra.md#filmcraft-editor-served-by-the-api).
 
 ## Current state
 

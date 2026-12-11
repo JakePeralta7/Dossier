@@ -626,8 +626,8 @@ The single shared key is delivered as file secrets, mirroring
 the setup wizard writes `/config/secrets/s3_access_key` and
 `/config/secrets/s3_secret_key` (mode 600). `api` mounts the config volume
 read-write in order to write them; `worker`, `worker-gpu`, `filmcraft` and
-`train` mount it read-only - never `filmcraft-web`, which stays
-credential-free, and never `postgres` or `migrate`. `app/config.py` reads
+`train` mount it read-only - never `postgres` or `migrate`.
+`app/config.py` reads
 the key from those files (never from environment values, never logged);
 host runs may instead point `DOSSIER_S3_ACCESS_KEY_FILE` /
 `DOSSIER_S3_SECRET_KEY_FILE` at local key files as the env override layer.

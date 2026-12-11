@@ -92,8 +92,9 @@ Voiceprints and faceprints are biometric templates:
 - Run behind localhost or a VPN for v1. There is no multi-tenant isolation. If the API is exposed
   beyond that boundary, add authentication before exposure (copy Plogger's Argon2 + server-side
   sessions + CSRF; do not invent a second scheme).
-- Only the `api` and `filmcraft-web` containers publish ports (both loopback-bound by
-  default). Postgres and Valkey stay on the internal network.
+- Only the `api` container publishes a port (loopback-bound by default; it
+  also serves the browser editor at `/editor/`). Postgres and Valkey stay
+  on the internal network.
 - The `migrate` service uses a DDL-capable role. `api` and both workers use a runtime role with no
   `CREATE`/`ALTER` rights. Keep `DOSSIER_MIGRATION_DATABASE_URL` out of the API environment.
 - Take a `pg_dump` before applying a migration to a non-empty database. Store backups with the same

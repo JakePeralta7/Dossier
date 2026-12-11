@@ -196,7 +196,7 @@ x-db-secrets: &db-secrets
 
 # App services always mount the database password only. S3 credentials live
 # on the config volume as wizard-written secret files (never host mounts).
-# `postgres` keeps *db-secrets only, and `filmcraft-web` mounts no secret.
+# `postgres` keeps *db-secrets only.
 x-app-secrets: &app-secrets
   - postgres_password
 
@@ -453,6 +453,6 @@ volumes:
   workcache: {}
   # Persisted operator settings: settings.json at /config (see
   # app/config.py). Read-write in api only; read-only in worker/
-  # worker-gpu/filmcraft/train; never in filmcraft-web/postgres/migrate.
+  # worker-gpu/filmcraft/train; never in postgres/migrate.
   # Back it up together with pgdata (see the setup-wizard plan).
   config: {}
