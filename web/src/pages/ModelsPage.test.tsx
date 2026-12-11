@@ -249,6 +249,29 @@ describe('ModelsPage start-a-run dialog', () => {
   });
 });
 
+describe('ModelsPage kind badge', () => {
+  it('capitalises kind badges to match the filter and dialog labels', async () => {
+    serveModelsApi({
+      runs: [
+        makeModel({ id: 'model-voice', kind: 'voice', name: 'voice-run' }),
+        makeModel({ id: 'model-face', kind: 'face', name: 'face-run' }),
+        makeModel({ id: 'model-asd', kind: 'asd', name: 'asd-run' }),
+      ],
+    });
+    render(<ModelsPage />);
+
+    expect(await screen.findByText('asd-run')).toBeInTheDocument();
+    // Badges (plus the kind filter options) read Voice/Face/ASD, never the
+    // raw lowercase backend kind.
+    expect(screen.getAllByText('Voice').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Face').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('ASD').length).toBeGreaterThan(0);
+    expect(screen.queryByText('voice', { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByText('face', { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByText('asd', { exact: true })).not.toBeInTheDocument();
+  });
+});
+
 describe('ModelsPage expanded run row', () => {
   it('shows only the artifact path, not the id or the raw metrics', async () => {
     const user = userEvent.setup();

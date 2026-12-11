@@ -1,3 +1,4 @@
+import type { BadgeVariant } from '@ui';
 import { api } from '../../api/client';
 import type {
   ClusterSuggestion,
@@ -97,6 +98,30 @@ export function buildSubjects({
     ...subject,
     code: subjectCode(index),
   }));
+}
+
+/**
+ * Draft-aware status badge for one subject, shared by the sheet header and
+ * the identity panel so both always agree. The draft person id is trimmed
+ * before it is compared with the filed match.
+ */
+export function draftStatusFor(
+  subject: Subject,
+  draftPersonId: string,
+  dirty: boolean,
+): { label: string; variant: BadgeVariant } {
+  if (dirty) return { label: 'Unsaved changes', variant: 'warning' };
+  if (clearedSubject(subject)) return { label: 'Cleared', variant: 'success' };
+  const personId = draftPersonId.trim();
+  if (personId) {
+    const confirmedMatch =
+      subject.confirmed && personId === (subject.personId ?? '').trim();
+    return {
+      label: confirmedMatch ? 'Assigned' : 'Assigned (unconfirmed)',
+      variant: 'warning',
+    };
+  }
+  return { label: 'Unreviewed', variant: 'neutral' };
 }
 
 /** A committed subject is cleared only when the match is confirmed and carries all three evidence gates. */

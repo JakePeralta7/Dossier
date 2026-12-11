@@ -12,9 +12,10 @@ Invariants, stated plainly:
   each master once under its episode-UUID workspace prefix and no later code
   path overwrites it, so a cached copy can only go stale if the bucket object
   itself is replaced out of band - which the validity rule below detects.
-- **Reference-episode masters never enter the cache.** They stay on their
-  read-only media roots and are resolved as filesystem paths end to end, so
-  no stale-master path exists for them.
+- **Every master reaches the cache through the bucket.** The workcache is
+  bucket-only: a missing bucket object fails visibly
+  (``StorageNotFoundError`` from the HEAD/fill) instead of falling back to
+  any local file.
 - **Validity is HEAD + SHA, never existence.** A cache hit requires the
   bucket HEAD to agree on size and version (etag / last-modified, recorded
   in a per-file sidecar at fill time) and, where the database row carries a

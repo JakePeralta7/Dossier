@@ -3,6 +3,7 @@ import {
   buildSubjects,
   clearedSubject,
   clipRange,
+  draftStatusFor,
   faceCandidates,
   isDraftDirty,
   latestVoiceprint,
@@ -54,6 +55,58 @@ describe('clearedSubject', () => {
     ['no voiceprint', { voiceprint: false }],
   ])('is false with %s', (_label, overrides) => {
     expect(clearedSubject({ ...cleared, ...overrides })).toBe(false);
+  });
+});
+
+describe('draftStatusFor', () => {
+  const uncleared = makeSubject({ personId: PERSON_ID, confirmed: true, voiceprint: false });
+
+  it('shows Unsaved changes when dirty, ahead of every other state', () => {
+    expect(draftStatusFor(uncleared, PERSON_ID, true)).toEqual({
+      label: 'Unsaved changes',
+      variant: 'warning',
+    });
+  });
+
+  it('shows Assigned when the draft is the confirmed filed person', () => {
+    expect(draftStatusFor(uncleared, PERSON_ID, false)).toEqual({
+      label: 'Assigned',
+      variant: 'warning',
+    });
+  });
+
+  it('shows Assigned (unconfirmed) for any other drafted person', () => {
+    expect(draftStatusFor(uncleared, 'someone-else', false).label).toBe(
+      'Assigned (unconfirmed)',
+    );
+    expect(
+      draftStatusFor(makeSubject({ confirmed: false }), PERSON_ID, false).label,
+    ).toBe('Assigned (unconfirmed)');
+  });
+
+  it('shows Unreviewed with no drafted person', () => {
+    expect(draftStatusFor(makeSubject(), '', false)).toEqual({
+      label: 'Unreviewed',
+      variant: 'neutral',
+    });
+  });
+
+  it('trims the draft person id before comparing', () => {
+    expect(draftStatusFor(uncleared, `  ${PERSON_ID}  `, false).label).toBe('Assigned');
+    expect(draftStatusFor(makeSubject(), '   ', false).label).toBe('Unreviewed');
+  });
+
+  it('shows Cleared for a fully evidenced confirmed subject', () => {
+    const cleared = makeSubject({
+      confirmed: true,
+      personId: PERSON_ID,
+      faceTrackId: FACE_ID,
+      voiceprint: true,
+    });
+    expect(draftStatusFor(cleared, PERSON_ID, false)).toEqual({
+      label: 'Cleared',
+      variant: 'success',
+    });
   });
 });
 

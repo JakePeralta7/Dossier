@@ -11,7 +11,7 @@ function renderTimeline(onSeek = vi.fn()) {
     <Timeline
       duration={100}
       currentTime={25}
-      tracks={[makeTrack({ id: 'track-1', cluster: 'FACE_00', start_s: 30, end_s: 40 })]}
+      tracks={[makeTrack({ id: 'track-1', cluster: 'cam1:c0', start_s: 30, end_s: 40 })]}
       turns={[makeTurn({ id: 'turn-1', cluster: 'SPEAKER_00', start_s: 10, end_s: 20 })]}
       sources={[source]}
       selectedSourceId={source.id}
@@ -51,18 +51,26 @@ describe('Timeline accessibility', () => {
 
   it('gives each block an accessible name and a 24x24 minimum target', () => {
     renderTimeline();
-    const turn = screen.getByRole('button', { name: 'Unknown speaker speaker turn from 0:10 to 0:20' });
+    const turn = screen.getByRole('button', { name: 'Speaker turn (Unknown speaker) from 0:10 to 0:20' });
     expect(turn.className).toContain('h-6');
     expect(turn.className).toContain('min-w-6');
-    const face = screen.getByRole('button', { name: 'Unknown speaker face from 0:30 to 0:40' });
+    const face = screen.getByRole('button', { name: 'Face 1 track from 0:30 to 0:40' });
     expect(face.className).toContain('min-w-6');
+    expect(face).toHaveAttribute('title', 'Face 1 · 0:30–0:40 · 80%');
+  });
+
+  it('labels the face lane with the friendly face label, never the raw cluster', () => {
+    renderTimeline();
+    expect(screen.getByText('Face 1')).toBeInTheDocument();
+    expect(screen.queryByText('cam1:c0')).not.toBeInTheDocument();
+    expect(screen.queryAllByText('Unknown speaker')).toHaveLength(1);
   });
 
   it('seeks to the middle of a clicked block', async () => {
     const user = userEvent.setup();
     const onSeek = renderTimeline();
     await user.click(
-      screen.getByRole('button', { name: 'Unknown speaker speaker turn from 0:10 to 0:20' }),
+      screen.getByRole('button', { name: 'Speaker turn (Unknown speaker) from 0:10 to 0:20' }),
     );
     expect(onSeek).toHaveBeenCalledWith(15);
   });

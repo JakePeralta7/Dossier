@@ -1640,8 +1640,9 @@ class TrackService(BaseService):
             extract_refs.append((source_ref, local))
         if not extract_refs:
             return
-        # Masters materialize pinned (bucket) or resolve locally (reference /
-        # pre-cutover) for the extraction passes, grouped per container.
+        # Masters materialize pinned from the bucket (the workcache is
+        # bucket-only; a missing object fails visibly) for the extraction
+        # passes, grouped per container.
         async with pinned_source_paths(
             self._store,
             self._cache,

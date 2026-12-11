@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ChevronDown, ChevronRight, Download } from 'lucide-react';
 import { api } from '../../api/client';
-import { formatClock, speakerLabel } from '../../api/format';
+import { formatTimestamp, speakerLabel } from '../../api/format';
 import type { Transcript } from '../../api/types';
 import { Button, Card, CardBody, CardHeader, EmptyState, Loading, cn } from '@ui';
 
@@ -113,14 +113,14 @@ export function TranscriptPanel({ episodeId, onSeek }: TranscriptPanelProps) {
                       <button
                         type="button"
                         onClick={() => onSeek(segment.start_s)}
-                        aria-label={`Seek to ${formatClock(segment.start_s)} to ${formatClock(segment.end_s)}${segment.speaker ? `, ${speakerLabel(segment.speaker)}` : ''}: ${segment.text}`}
+                        aria-label={`Seek to ${formatTimestamp(segment.start_s)} to ${formatTimestamp(segment.end_s)}${segment.speaker ? `, ${speakerLabel(segment.speaker)}` : ''}: ${segment.text}`}
                         className={cn(
                           'flex w-full items-baseline gap-3 px-3 py-2 text-left transition-colors',
                           'hover:bg-bg-muted focus:outline-none focus:ring-1 focus:ring-accent-500/40',
                         )}
                       >
                         <span className="shrink-0 text-xs tabular-nums text-fg-subtle">
-                          {formatClock(segment.start_s)}–{formatClock(segment.end_s)}
+                          {formatTimestamp(segment.start_s)}–{formatTimestamp(segment.end_s)}
                         </span>
                         {segment.speaker ? (
                           <span className="shrink-0 text-xs font-medium text-fg">

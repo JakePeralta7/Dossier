@@ -52,17 +52,17 @@ describe('SplitDialog', () => {
     renderDialog();
 
     expect(
-      screen.getByRole('checkbox', { name: 'Turn 1: 00:00–00:10 · 10s' }),
+      screen.getByRole('checkbox', { name: 'Turn 1: 0:00–0:10 · 10s' }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole('checkbox', { name: 'Turn 2: 01:05–01:15 · 10s' }),
+      screen.getByRole('checkbox', { name: 'Turn 2: 1:05–1:15 · 10s' }),
     ).toBeInTheDocument();
     expect(screen.getByText('0 selected')).toBeInTheDocument();
     expect(
       screen.getByRole('button', { name: 'Split subject' }),
     ).toBeDisabled();
 
-    const first = screen.getByRole('checkbox', { name: /00:00/ });
+    const first = screen.getByRole('checkbox', { name: /0:00/ });
     await user.click(first);
     expect(screen.getByText('1 selected')).toBeInTheDocument();
     expect(
@@ -87,8 +87,8 @@ describe('SplitDialog', () => {
     const props = renderDialog();
 
     // Click out of order: the payload still follows the turn listing.
-    await user.click(screen.getByRole('checkbox', { name: /01:05/ }));
-    await user.click(screen.getByRole('checkbox', { name: /00:00/ }));
+    await user.click(screen.getByRole('checkbox', { name: /1:05/ }));
+    await user.click(screen.getByRole('checkbox', { name: /0:00/ }));
     await user.click(screen.getByRole('button', { name: 'Split subject' }));
 
     await waitFor(() => expect(props.onSplit).toHaveBeenCalledWith('SPEAKER_00:s1'));
@@ -106,7 +106,7 @@ describe('SplitDialog', () => {
     );
     const props = renderDialog();
 
-    await user.click(screen.getByRole('checkbox', { name: /02:00/ }));
+    await user.click(screen.getByRole('checkbox', { name: /2:00/ }));
     await user.type(
       screen.getByLabelText(/New subject name/),
       '  SPEAKER_00:guest  ',
@@ -134,7 +134,7 @@ describe('SplitDialog', () => {
     );
     const props = renderDialog();
 
-    await user.click(screen.getByRole('checkbox', { name: /00:00/ }));
+    await user.click(screen.getByRole('checkbox', { name: /0:00/ }));
     await user.click(screen.getByRole('button', { name: 'Split subject' }));
 
     expect(
@@ -196,7 +196,7 @@ describe('SplitDialog', () => {
 
     // An early pick must survive the reveal step.
     await user.click(
-      screen.getByRole('checkbox', { name: 'Turn 1: 00:00–00:10 · 10s' }),
+      screen.getByRole('checkbox', { name: 'Turn 1: 0:00–0:10 · 10s' }),
     );
     await user.click(screen.getByRole('button', { name: 'Show more turns' }));
 
@@ -206,7 +206,7 @@ describe('SplitDialog', () => {
       screen.queryByRole('button', { name: 'Show more turns' }),
     ).not.toBeInTheDocument();
     expect(
-      screen.getByRole('checkbox', { name: 'Turn 1: 00:00–00:10 · 10s' }),
+      screen.getByRole('checkbox', { name: 'Turn 1: 0:00–0:10 · 10s' }),
     ).toBeChecked();
 
     await user.click(

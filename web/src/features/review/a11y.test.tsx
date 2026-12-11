@@ -110,7 +110,7 @@ describe('axe', () => {
       name: 'Split subject…',
     });
     expect(
-      screen.getByRole('checkbox', { name: 'Turn 1: 00:00–00:10 · 10s' }),
+      screen.getByRole('checkbox', { name: 'Turn 1: 0:00–0:10 · 10s' }),
     ).toBeInTheDocument();
     await expectNoSeriousAxeViolations(dialog);
   });

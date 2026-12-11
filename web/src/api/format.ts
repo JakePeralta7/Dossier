@@ -23,11 +23,20 @@ export function isEpisodeUuid(value: string): boolean {
   return EPISODE_UUID.test(value);
 }
 
-/** Episode time as `mm:ss` (minutes keep counting past an hour); invalid input is `--:--`. */
-export function formatClock(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return '--:--';
+/**
+ * Episode timestamp: `m:ss` under an hour (`0:10`), `h:mm:ss` at or past
+ * an hour (`1:01:01`); invalid input is `—`. The one shared time helper —
+ * every timeline, transcript and review surface formats through this.
+ */
+export function formatTimestamp(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '—';
   const total = Math.floor(seconds);
-  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  const ss = String(secs).padStart(2, '0');
+  if (hours > 0) return `${hours}:${String(minutes).padStart(2, '0')}:${ss}`;
+  return `${minutes}:${ss}`;
 }
 
 /** Locale date-time for an ISO value, or null when absent or invalid. */
@@ -42,6 +51,17 @@ export function isVideoSource(source: Source): boolean {
   if (source.width != null && source.width > 0) return true;
   const lower = source.path.toLowerCase();
   return VIDEO_SUFFIXES.some((suffix) => lower.endsWith(suffix));
+}
+
+/**
+ * Friendly label for a face-detection cluster (`<source key>:c<n>`):
+ * `Face {n + 1}`, with a generic fallback when the cluster carries no
+ * trailing face number. Speaker clusters belong to {@link speakerLabel}.
+ */
+export function faceLabel(cluster: string): string {
+  const match = /:c(\d+)$/.exec(cluster);
+  if (match) return `Face ${Number(match[1]) + 1}`;
+  return 'Face track';
 }
 
 export function speakerLabel(cluster: string): string {
@@ -111,14 +131,19 @@ export function sourceKindLabel(kind: string): string {
 }
 
 export function sourceDetail(source: Source): string {
+  const audioDetail = () => {
+    const channels = source.channels ?? 1;
+    const channelLabel = channels === 1 ? '1 channel' : `${channels} channels`;
+    return `${((source.sample_rate ?? 0) / 1000).toFixed(1)} kHz · ${channelLabel}`;
+  };
   if (source.kind === 'mic' && source.sample_rate) {
-    return `${(source.sample_rate / 1000).toFixed(1)} kHz · ${source.channels ?? 1} ch`;
+    return audioDetail();
   }
   if (source.width && source.height) {
     return `${source.width}×${source.height}${source.fps ? ` · ${source.fps.toFixed(2)} fps` : ''}`;
   }
   if (source.sample_rate) {
-    return `${(source.sample_rate / 1000).toFixed(1)} kHz · ${source.channels ?? 1} ch`;
+    return audioDetail();
   }
   return sourceKindLabel(source.kind);
 }

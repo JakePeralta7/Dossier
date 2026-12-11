@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pause, Play } from 'lucide-react';
 import { Alert, Button } from '@ui';
 import { api } from '../../api/client';
-import { formatDuration } from '../../api/format';
+import { formatDuration, formatTimestamp } from '../../api/format';
 import type { Source, SpeakerTurn, Voiceprint } from '../../api/types';
 import { clipRange, latestVoiceprint, presenceBins } from './review';
 
@@ -24,25 +24,6 @@ export interface VoiceEvidenceProps {
   micSource: Source | null;
   voiceprints: Voiceprint[] | undefined;
   onVoiceprintsChange: (personId: string, prints: Voiceprint[]) => void;
-}
-
-/** Elapsed time inside a clip: `0:00`, `0:07`. */
-function clock(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
-  const total = Math.floor(seconds);
-  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
-}
-
-/** Source timestamp: `12:34` or `1:02:03`. */
-function timestamp(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return '—';
-  const total = Math.floor(seconds);
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const secs = total % 60;
-  const mm = String(minutes).padStart(2, '0');
-  const ss = String(secs).padStart(2, '0');
-  return hours > 0 ? `${hours}:${mm}:${ss}` : `${minutes}:${ss}`;
 }
 
 function sampleDate(value: string): string {
@@ -270,8 +251,8 @@ export function VoiceEvidence({
               </Button>
               {clip ? (
                 <span className="case-meta">
-                  {clock(elapsed)} / {clock(clipLength)} · clip{' '}
-                  {timestamp(clip.startS)}–{timestamp(clip.endS)}
+                  {formatTimestamp(elapsed)} / {formatTimestamp(clipLength)} · clip{' '}
+                  {formatTimestamp(clip.startS)}–{formatTimestamp(clip.endS)}
                 </span>
               ) : (
                 <span className="case-meta">No speaking turns to audition</span>

@@ -13,6 +13,8 @@ import {
   cn,
 } from '@ui';
 import { api } from '../api/client';
+import { operatorMessage } from '../api/errors';
+import { jobStatusLabel } from '../api/format';
 import type {
   EpisodeDetail,
   FaceTrack,
@@ -108,10 +110,13 @@ export function MappingPage() {
   };
   const { jobs, refresh: refreshJobs } = useEpisodeJobs(id);
 
-  const load = async (options: LoadOptions = {}) => {
+  // Resolves to the subjects just loaded (undefined when the load failed
+  // or there is no episode), so write handlers can name a subject from
+  // fresh state instead of the stale closure.
+  const load = async (options: LoadOptions = {}): Promise<Subject[] | undefined> => {
     if (!id) {
       setLoading(false);
-      return;
+      return undefined;
     }
     if (!options.quiet) setLoading(true);
     setError(null);
@@ -178,8 +183,10 @@ export function MappingPage() {
       setSelectedCluster((current) =>
         nextSelectedCluster(nextSubjects, current, options.after),
       );
+      return nextSubjects;
     } catch (err) {
       setError(err);
+      return undefined;
     } finally {
       setLoading(false);
     }
@@ -398,9 +405,14 @@ export function MappingPage() {
 
   const handleSplit = async (newCluster: string) => {
     setSplitOpen(false);
-    await load({ preserveDrafts: true, quiet: true });
+    const nextSubjects = await load({ preserveDrafts: true, quiet: true });
     setSelectedCluster(newCluster);
-    announce(`Subject split into ${newCluster}.`);
+    const newSubject = nextSubjects?.find(
+      (subject) => subject.cluster === newCluster,
+    );
+    announce(
+      newSubject ? `Subject split into ${newSubject.code}.` : 'Subject split.',
+    );
   };
 
   return (
@@ -451,7 +463,7 @@ export function MappingPage() {
                       exportJob.status === 'failed' ? 'text-danger-700' : 'text-fg-muted'
                     }
                   >
-                    {exportJob.status} · {Math.round(exportJob.progress * 100)}%
+                    {jobStatusLabel(exportJob.status)} · {Math.round(exportJob.progress * 100)}%
                   </span>
                 </div>
                 <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-bg-muted">
@@ -465,8 +477,10 @@ export function MappingPage() {
                     }}
                   />
                 </div>
-                {exportJob.message ? (
-                  <p className="mt-1 truncate text-xs text-fg-muted">{exportJob.message}</p>
+                {exportJob.status === 'failed' && exportJob.message ? (
+                  <p className="mt-1 truncate text-xs text-fg-muted">
+                    {operatorMessage(exportJob.message)}
+                  </p>
                 ) : null}
               </CardBody>
             </Card>

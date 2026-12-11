@@ -76,9 +76,9 @@ describe('TranscriptPanel', () => {
     );
 
     expect(
-      screen.getByRole('button', { name: /seek to 00:00 to 00:01, Host: Segment 0/i }),
+      screen.getByRole('button', { name: /seek to 0:00 to 0:01, Host: Segment 0/i }),
     ).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /seek to 00:02 to 00:03: segment 1/i }));
+    await user.click(screen.getByRole('button', { name: /seek to 0:02 to 0:03: segment 1/i }));
     expect(onSeek).toHaveBeenCalledWith(2);
   });
 

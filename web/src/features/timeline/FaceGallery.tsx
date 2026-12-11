@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ImageOff, ScanFace } from 'lucide-react';
 import { api } from '../../api/client';
+import { faceLabel, formatTimestamp } from '../../api/format';
 import type { FaceTrack, Source } from '../../api/types';
 import { Card, CardBody, CardHeader, EmptyState, cn } from '@ui';
 
@@ -64,9 +65,9 @@ export function FaceGallery({
                   )}
                 </div>
                 <div className="space-y-0.5 p-2">
-                  <p className="truncate text-xs font-medium text-fg">{track.cluster}</p>
+                  <p className="truncate text-xs font-medium text-fg">{faceLabel(track.cluster)}</p>
                   <p className="text-[11px] text-fg-muted">
-                    {formatTime(track.start_s)}–{formatTime(track.end_s)}
+                    {formatTimestamp(track.start_s)}–{formatTimestamp(track.end_s)}
                   </p>
                 </div>
               </button>
@@ -76,11 +77,4 @@ export function FaceGallery({
       </CardBody>
     </Card>
   );
-}
-
-function formatTime(seconds: number): string {
-  const total = Math.max(0, Math.round(seconds));
-  const minutes = Math.floor(total / 60);
-  const remainder = total % 60;
-  return `${minutes}:${String(remainder).padStart(2, '0')}`;
 }

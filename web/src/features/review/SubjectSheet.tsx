@@ -1,11 +1,5 @@
-import {
-  Badge,
-  Card,
-  CardBody,
-  CardHeader,
-  type BadgeVariant,
-} from '@ui';
-import { formatDuration } from '../../api/format';
+import { Badge, Card, CardBody, CardHeader } from '@ui';
+import { formatDuration, formatTimestamp } from '../../api/format';
 import type {
   FaceTrack,
   IdentitySuggestions,
@@ -13,7 +7,7 @@ import type {
   Source,
   Voiceprint,
 } from '../../api/types';
-import { clearedSubject, micSourceFor } from './review';
+import { draftStatusFor, micSourceFor } from './review';
 import { FaceEvidence } from './FaceEvidence';
 import { IdentityPanel } from './IdentityPanel';
 import { StampAction } from './StampAction';
@@ -49,37 +43,8 @@ export interface SubjectSheetProps {
   onVoiceprintsChange: (personId: string, prints: Voiceprint[]) => void;
 }
 
-function timestamp(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return '—';
-  const total = Math.floor(seconds);
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const secs = total % 60;
-  const mm = String(minutes).padStart(2, '0');
-  const ss = String(secs).padStart(2, '0');
-  return hours > 0 ? `${hours}:${mm}:${ss}` : `${minutes}:${ss}`;
-}
-
 function metric(value: number): string {
   return Number.isFinite(value) ? value.toFixed(3) : '—';
-}
-
-function statusFor(
-  subject: Subject,
-  draftPersonId: string,
-  dirty: boolean,
-): { label: string; variant: BadgeVariant } {
-  if (dirty) return { label: 'Unsaved changes', variant: 'warning' };
-  if (clearedSubject(subject)) return { label: 'Cleared', variant: 'success' };
-  const personId = draftPersonId.trim();
-  if (personId) {
-    const confirmedMatch = subject.confirmed && personId === (subject.personId ?? '');
-    return {
-      label: confirmedMatch ? 'Assigned' : 'Assigned (unconfirmed)',
-      variant: 'warning',
-    };
-  }
-  return { label: 'Unreviewed', variant: 'neutral' };
 }
 
 /**
@@ -115,7 +80,7 @@ export function SubjectSheet({
   onVoiceprintsChange,
 }: SubjectSheetProps) {
   const micSource = micSourceFor(sources, subject.cluster);
-  const status = statusFor(subject, draft.personId, dirty);
+  const status = draftStatusFor(subject, draft.personId, dirty);
 
   return (
     <section className="case-sheet" aria-label={`${subject.code} case file`}>
@@ -133,7 +98,7 @@ export function SubjectSheet({
             )}
           </h2>
           <p className="case-meta mt-1">
-            First heard {timestamp(subject.firstS)} · last heard {timestamp(subject.lastS)} · airtime{' '}
+            First heard {formatTimestamp(subject.firstS)} · last heard {formatTimestamp(subject.lastS)} · airtime{' '}
             {formatDuration(subject.durationS)}
           </p>
         </div>

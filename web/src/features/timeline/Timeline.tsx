@@ -1,5 +1,5 @@
 import type { FaceTrack, Source, SpeakerTurn } from '../../api/types';
-import { speakerLabel } from '../../api/format';
+import { faceLabel, formatTimestamp, speakerLabel } from '../../api/format';
 import { Card, CardBody, CardHeader, EmptyState, cn } from '@ui';
 
 export interface TimelineProps {
@@ -66,7 +66,7 @@ export function Timeline({
           <div className="space-y-4">
             <div className="flex items-center justify-between text-xs text-fg-subtle">
               <span>0:00</span>
-              <span>{formatTime(safeDuration)}</span>
+              <span>{formatTimestamp(safeDuration)}</span>
             </div>
 
             <div className="relative space-y-2 rounded-lg border border-border bg-bg-inset p-3">
@@ -87,8 +87,8 @@ export function Timeline({
                       <button
                         key={turn.id}
                         type="button"
-                        title={`${speakerLabel(lane.cluster)} · ${formatTime(turn.start_s)}–${formatTime(turn.end_s)}`}
-                        aria-label={`${speakerLabel(lane.cluster)} speaker turn from ${formatTime(turn.start_s)} to ${formatTime(turn.end_s)}`}
+                        title={`${speakerLabel(lane.cluster)} · ${formatTimestamp(turn.start_s)}–${formatTimestamp(turn.end_s)}`}
+                        aria-label={`Speaker turn (${speakerLabel(lane.cluster)}) from ${formatTimestamp(turn.start_s)} to ${formatTimestamp(turn.end_s)}`}
                         onClick={() => onSeek((turn.start_s + turn.end_s) / 2)}
                         className={cn(
                           'focus-ring absolute top-0 h-6 min-w-6 rounded-sm border text-[10px] text-fg transition-opacity hover:opacity-80',
@@ -106,14 +106,14 @@ export function Timeline({
                 lanes.map((lane, index) => (
                   <div key={lane.cluster} className="relative h-7">
                     <span className="absolute -top-4 left-0 truncate text-[10px] uppercase tracking-wide text-fg-subtle">
-                      {speakerLabel(lane.cluster)}
+                      {faceLabel(lane.cluster)}
                     </span>
                     {lane.items.map((track) => (
                       <button
                         key={track.id}
                         type="button"
-                        title={`${speakerLabel(lane.cluster)} · ${formatTime(track.start_s)}–${formatTime(track.end_s)} · ${Math.round(track.quality * 100)}%`}
-                        aria-label={`${speakerLabel(lane.cluster)} face from ${formatTime(track.start_s)} to ${formatTime(track.end_s)}`}
+                        title={`${faceLabel(lane.cluster)} · ${formatTimestamp(track.start_s)}–${formatTimestamp(track.end_s)} · ${Math.round(track.quality * 100)}%`}
+                        aria-label={`${faceLabel(lane.cluster)} track from ${formatTimestamp(track.start_s)} to ${formatTimestamp(track.end_s)}`}
                         onClick={() => onSeek((track.start_s + track.end_s) / 2)}
                         className={cn(
                           'focus-ring absolute top-0 h-6 min-w-6 rounded-sm border text-[10px] text-fg transition-opacity hover:opacity-80',
@@ -133,7 +133,7 @@ export function Timeline({
               aria-valuemin={0}
               aria-valuemax={Math.round(safeDuration)}
               aria-valuenow={Math.round(safeTime)}
-              aria-valuetext={`${formatTime(safeTime)} of ${formatTime(safeDuration)}`}
+              aria-valuetext={`${formatTimestamp(safeTime)} of ${formatTimestamp(safeDuration)}`}
               className="relative h-1.5 overflow-hidden rounded-full bg-bg-muted"
             >
               <div
@@ -188,11 +188,4 @@ function blockStyle(start: number, end: number, duration: number) {
 function percent(value: number, duration: number): number {
   if (duration <= 0) return 0;
   return Math.max(0, Math.min(100, (value / duration) * 100));
-}
-
-function formatTime(seconds: number): string {
-  const total = Math.max(0, Math.round(seconds));
-  const minutes = Math.floor(total / 60);
-  const remainder = total % 60;
-  return `${minutes}:${String(remainder).padStart(2, '0')}`;
 }

@@ -73,6 +73,12 @@ const KIND_TONE: Record<ModelKind, 'info' | 'neutral' | 'warning'> = {
   asd: 'warning',
 };
 
+const KIND_LABEL: Record<ModelKind, string> = {
+  voice: 'Voice',
+  face: 'Face',
+  asd: 'ASD',
+};
+
 export function ModelsPage() {
   const [runs, setRuns] = useState<Model[]>([]);
   const [kind, setKind] = useState<KindFilter>('');
@@ -142,7 +148,7 @@ export function ModelsPage() {
         sortable: true,
         filterable: true,
         cell: (model) => (
-          <Badge variant={KIND_TONE[model.kind]}>{model.kind}</Badge>
+          <Badge variant={KIND_TONE[model.kind]}>{KIND_LABEL[model.kind]}</Badge>
         ),
       },
       {
@@ -318,9 +324,9 @@ export function ModelsPage() {
                 onChange={(value) => setKind(value as KindFilter)}
                 options={[
                   { value: '', label: 'All kinds' },
-                  { value: 'voice', label: 'Voice' },
-                  { value: 'face', label: 'Face' },
-                  { value: 'asd', label: 'ASD' },
+                  { value: 'voice', label: KIND_LABEL.voice },
+                  { value: 'face', label: KIND_LABEL.face },
+                  { value: 'asd', label: KIND_LABEL.asd },
                 ]}
               />
             </div>
@@ -385,9 +391,9 @@ export function ModelsPage() {
                 disabled={submitting}
                 onChange={(event) => setRunKind(event.target.value as ModelKind)}
               >
-                <option value="voice">Voice</option>
-                <option value="face">Face</option>
-                <option value="asd">ASD</option>
+                <option value="voice">{KIND_LABEL.voice}</option>
+                <option value="face">{KIND_LABEL.face}</option>
+                <option value="asd">{KIND_LABEL.asd}</option>
               </Select>
             </Field>
             <Field

@@ -13,6 +13,7 @@ import {
   StatCard,
 } from '@ui';
 import { api } from '../api/client';
+import { operatorMessage } from '../api/errors';
 import { formatDuration, jobKindLabel } from '../api/format';
 import type { Episode, Job, Page, Ready, Show } from '../api/types';
 
@@ -37,7 +38,9 @@ function degradedSentence(ready: Ready): string | null {
   if (problems.length === 0) {
     return ready.status === 'ok' ? null : 'Some services are unavailable.';
   }
-  return `${problems.map((problem) => `The ${problem}`).join(' and ')}.`;
+  return `${problems
+    .map((problem, index) => (index === 0 ? `The ${problem}` : `the ${problem}`))
+    .join(' and ')}.`;
 }
 
 interface DashboardData {
@@ -222,8 +225,10 @@ export function DashboardPage() {
                         style={{ width: `${Math.max(2, job.progress * 100)}%` }}
                       />
                     </div>
-                    {job.message ? (
-                      <p className="mt-1 truncate text-xs text-fg-muted">{job.message}</p>
+                    {job.status === 'failed' && job.message ? (
+                      <p className="mt-1 truncate text-xs text-fg-muted">
+                        {operatorMessage(job.message)}
+                      </p>
                     ) : null}
                   </li>
                 ))}

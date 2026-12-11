@@ -36,6 +36,9 @@ export function ResourcesPanel({ showId }: { showId: string }) {
   const [kind, setKind] = useState<ResourceKind>('font');
   const [includeArchived, setIncludeArchived] = useState(false);
   const [resources, setResources] = useState<Resource[]>([]);
+  // Total catalog size ignoring the archived filter, so a catalog whose
+  // resources are all archived never reads as an empty catalog.
+  const [catalogTotal, setCatalogTotal] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const [announcement, setAnnouncement] = useState('');
@@ -51,11 +54,20 @@ export function ResourcesPanel({ showId }: { showId: string }) {
     setLoading(true);
     setError(null);
     try {
-      const page = await api.listResources(showId, {
+      const pagePromise = api.listResources(showId, {
         includeArchived,
         limit: CATALOG_LIMIT,
       });
-      if (seq === requestSeq.current) setResources(page.items);
+      // When archived resources are hidden, a one-item unfiltered request
+      // supplies the catalog total the empty state is judged on.
+      const catalogPromise = includeArchived
+        ? pagePromise
+        : api.listResources(showId, { includeArchived: true, limit: 1 });
+      const [page, catalogPage] = await Promise.all([pagePromise, catalogPromise]);
+      if (seq === requestSeq.current) {
+        setResources(page.items);
+        setCatalogTotal(catalogPage.total);
+      }
     } catch (err) {
       if (seq === requestSeq.current) setError(err);
     } finally {
@@ -168,12 +180,12 @@ export function ResourcesPanel({ showId }: { showId: string }) {
         ) : visible.length === 0 ? (
           <EmptyState
             title={
-              resources.length === 0
+              catalogTotal === 0
                 ? 'No resources yet'
                 : `No ${kindLabel(kind)} resources`
             }
             description={
-              resources.length === 0
+              catalogTotal === 0
                 ? 'Upload your own and they become available to the editor and its pickers.'
                 : 'Upload a resource to add one here.'
             }

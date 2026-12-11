@@ -226,7 +226,7 @@ describe('IdentityPanel suggestions', () => {
     });
 
     const group = suggestionGroup();
-    expect(within(group).getByText('01:05–01:12')).toBeInTheDocument();
+    expect(within(group).getByText('1:05–1:12')).toBeInTheDocument();
     expect(within(group).getByText(/quality 0\.820/)).toBeInTheDocument();
     expect(within(group).getByText(/Dana 0\.770/)).toBeInTheDocument();
 
@@ -360,6 +360,68 @@ describe('IdentityPanel suggestions', () => {
     const group = suggestionGroup();
     expect(within(group).getByText('Suggestions unavailable')).toBeInTheDocument();
     expect(within(group).queryByText(/No suggestions/)).not.toBeInTheDocument();
+  });
+});
+
+describe('IdentityPanel identity state badge', () => {
+  it('shows Unreviewed when no person is drafted', () => {
+    renderPanel({ suggestionsDismissed: true });
+    expect(screen.getByText('Unreviewed')).toBeInTheDocument();
+  });
+
+  it('shows Assigned (unconfirmed) for a draft person on an unconfirmed subject', () => {
+    renderPanel({
+      suggestionsDismissed: true,
+      draft: { personId: PERSON_ID, faceTrackId: '' },
+      subject: makeSubject({ personId: null, confirmed: false }),
+    });
+    expect(screen.getByText('Assigned (unconfirmed)')).toBeInTheDocument();
+  });
+
+  it('shows Assigned for the filed person on a confirmed but uncleared subject', () => {
+    renderPanel({
+      suggestionsDismissed: true,
+      draft: { personId: PERSON_ID, faceTrackId: '' },
+      subject: makeSubject({
+        personId: PERSON_ID,
+        confirmed: true,
+        faceTrackId: null,
+        voiceprint: false,
+      }),
+    });
+    expect(screen.getByText('Assigned')).toBeInTheDocument();
+  });
+
+  it('shows Unsaved changes whenever the draft is dirty', () => {
+    renderPanel({
+      suggestionsDismissed: true,
+      dirty: true,
+      draft: { personId: PERSON_ID, faceTrackId: '' },
+    });
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
+  });
+
+  it('trims the draft person id before judging the state', () => {
+    renderPanel({
+      suggestionsDismissed: true,
+      draft: { personId: '   ', faceTrackId: '' },
+    });
+    expect(screen.getByText('Unreviewed')).toBeInTheDocument();
+    expect(screen.queryByText('Assigned (unconfirmed)')).not.toBeInTheDocument();
+  });
+
+  it('trims the draft person id when matching the filed person', () => {
+    renderPanel({
+      suggestionsDismissed: true,
+      draft: { personId: `  ${PERSON_ID}  `, faceTrackId: '' },
+      subject: makeSubject({
+        personId: PERSON_ID,
+        confirmed: true,
+        faceTrackId: null,
+        voiceprint: false,
+      }),
+    });
+    expect(screen.getByText('Assigned')).toBeInTheDocument();
   });
 });
 

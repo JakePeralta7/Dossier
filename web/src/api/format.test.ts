@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
-  formatClock,
+  faceLabel,
   formatDateTime,
   formatDuration,
+  formatTimestamp,
   isEpisodeUuid,
   jobKindLabel,
   jobStatusLabel,
@@ -28,19 +29,24 @@ describe('isEpisodeUuid', () => {
   });
 });
 
-describe('formatClock', () => {
-  it('formats episode time as padded mm:ss, flooring fractional seconds', () => {
-    expect(formatClock(0)).toBe('00:00');
-    expect(formatClock(2)).toBe('00:02');
-    expect(formatClock(65)).toBe('01:05');
-    expect(formatClock(59.9)).toBe('00:59');
-    expect(formatClock(3661)).toBe('61:01');
+describe('formatTimestamp', () => {
+  it('formats sub-hour episode time as m:ss, flooring fractional seconds', () => {
+    expect(formatTimestamp(0)).toBe('0:00');
+    expect(formatTimestamp(2)).toBe('0:02');
+    expect(formatTimestamp(10)).toBe('0:10');
+    expect(formatTimestamp(65)).toBe('1:05');
+    expect(formatTimestamp(59.9)).toBe('0:59');
   });
 
-  it('renders invalid input as --:--', () => {
-    expect(formatClock(-1)).toBe('--:--');
-    expect(formatClock(Number.NaN)).toBe('--:--');
-    expect(formatClock(Number.POSITIVE_INFINITY)).toBe('--:--');
+  it('rolls over to h:mm:ss at an hour', () => {
+    expect(formatTimestamp(3600)).toBe('1:00:00');
+    expect(formatTimestamp(3661)).toBe('1:01:01');
+  });
+
+  it('renders invalid input as an em dash', () => {
+    expect(formatTimestamp(-1)).toBe('—');
+    expect(formatTimestamp(Number.NaN)).toBe('—');
+    expect(formatTimestamp(Number.POSITIVE_INFINITY)).toBe('—');
   });
 });
 
@@ -78,9 +84,22 @@ describe('speakerLabel', () => {
 
   it('falls back to Unknown speaker instead of leaking the raw cluster', () => {
     expect(speakerLabel('SPEAKER_00')).toBe('Unknown speaker');
-    expect(speakerLabel('cam1:c0')).toBe('Unknown speaker');
     expect(speakerLabel('')).toBe('Unknown speaker');
     expect(speakerLabel('mic:')).toBe('Unknown speaker');
+  });
+});
+
+describe('faceLabel', () => {
+  it('numbers face clusters from their trailing :c<n> index', () => {
+    expect(faceLabel('cam1:c0')).toBe('Face 1');
+    expect(faceLabel('cam1:c1')).toBe('Face 2');
+    expect(faceLabel('wide:c12')).toBe('Face 13');
+  });
+
+  it('falls back to Face track when the cluster has no face number', () => {
+    expect(faceLabel('FACE_00')).toBe('Face track');
+    expect(faceLabel('')).toBe('Face track');
+    expect(faceLabel('cam1')).toBe('Face track');
   });
 });
 
@@ -132,8 +151,12 @@ describe('sourceKindLabel', () => {
 describe('sourceDetail', () => {
   it('omits the stream index for microphone sources', () => {
     const detail = sourceDetail(makeSource({ stream_index: 2, channels: 2 }));
-    expect(detail).toBe('48.0 kHz · 2 ch');
+    expect(detail).toBe('48.0 kHz · 2 channels');
     expect(detail).not.toContain('stream');
+  });
+
+  it('spells a single channel out as 1 channel', () => {
+    expect(sourceDetail(makeSource({ channels: 1 }))).toBe('48.0 kHz · 1 channel');
   });
 
   it('uses the human source-kind label as the fallback', () => {

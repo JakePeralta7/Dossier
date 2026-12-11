@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { Button, CheckboxField, Dialog, Field, Input } from '@ui';
 import { api } from '../../api/client';
-import { formatClock, formatDuration } from '../../api/format';
+import { formatDuration, formatTimestamp } from '../../api/format';
 import type { Subject } from './types';
 
 export interface SplitDialogProps {
@@ -126,7 +126,7 @@ export function SplitDialog({
               className="max-h-64 space-y-2 overflow-y-auto rounded-sm border border-border bg-bg-muted p-3"
             >
               {visibleTurns.map((turn, index) => {
-                const range = `${formatClock(turn.start_s)}–${formatClock(turn.end_s)}`;
+                const range = `${formatTimestamp(turn.start_s)}–${formatTimestamp(turn.end_s)}`;
                 const duration = formatDuration(
                   Math.max(0, turn.end_s - turn.start_s),
                 );

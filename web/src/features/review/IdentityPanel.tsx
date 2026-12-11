@@ -7,18 +7,18 @@ import {
   Dialog,
   Field,
   Input,
-  type BadgeVariant,
   type ComboboxOption,
 } from '@ui';
 import { api } from '../../api/client';
 import { operatorMessage } from '../../api/errors';
+import { formatTimestamp } from '../../api/format';
 import type {
   FaceSuggestion,
   IdentityCandidate,
   IdentitySuggestions,
   Person,
 } from '../../api/types';
-import { clearedSubject, suggestionForCluster } from './review';
+import { draftStatusFor, suggestionForCluster } from './review';
 import type { ReviewDraft, Subject } from './types';
 
 export interface IdentityPanelProps {
@@ -48,13 +48,6 @@ const FACE_ROWS = 5;
 
 function metric(value: number): string {
   return Number.isFinite(value) ? value.toFixed(3) : '0.000';
-}
-
-/** Episode time as `mm:ss` (minutes keep counting past an hour). */
-function clock(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return '--:--';
-  const total = Math.floor(seconds);
-  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
 }
 
 /**
@@ -128,7 +121,7 @@ function FaceSuggestionRow({
   onUse: (trackId: string) => void;
 }) {
   const top = suggestion.candidates[0];
-  const range = `${clock(suggestion.start_s)}–${clock(suggestion.end_s)}`;
+  const range = `${formatTimestamp(suggestion.start_s)}–${formatTimestamp(suggestion.end_s)}`;
   return (
     <li className="flex items-center justify-between gap-2">
       <div className="min-w-0">
@@ -279,23 +272,6 @@ function SuggestionsBlock({
   );
 }
 
-function identityState(
-  subject: Subject,
-  draft: ReviewDraft,
-  dirty: boolean,
-): { label: string; variant: BadgeVariant } {
-  if (dirty) return { label: 'Unsaved changes', variant: 'warning' };
-  if (clearedSubject(subject)) return { label: 'Cleared', variant: 'success' };
-  if (draft.personId) {
-    const confirmedMatch = subject.confirmed && draft.personId === (subject.personId ?? '');
-    return {
-      label: confirmedMatch ? 'Assigned' : 'Assigned (unconfirmed)',
-      variant: 'warning',
-    };
-  }
-  return { label: 'Unreviewed', variant: 'neutral' };
-}
-
 /**
  * Identity half of the subject sheet: the roster picker, an inline
  * create-person flow, the recorded suggestion's provenance and the merge
@@ -326,7 +302,7 @@ export function IdentityPanel({
 
   const selectedPerson =
     people.find((person) => person.id === draft.personId) ?? null;
-  const state = identityState(subject, draft, dirty);
+  const state = draftStatusFor(subject, draft.personId, dirty);
 
   // A create dialog opened for one subject must never create a person for a
   // different subject the user has since selected.

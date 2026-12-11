@@ -14,9 +14,11 @@ import {
   makeFaceSuggestion,
   makeIdentityCandidate,
   makeIdentitySuggestions,
+  makeJob,
   makeMatch,
   makePerson,
   makeTurn,
+  PERSON_ID,
 } from '../test/fixtures';
 import { server } from '../test/server';
 
@@ -355,6 +357,110 @@ describe('MappingPage suggestions', () => {
   });
 });
 
+describe('MappingPage status badges', () => {
+  const oneTurn = [makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 })];
+
+  async function sheet(): Promise<HTMLElement> {
+    return screen.findByRole('region', { name: 'SUBJECT 01 case file' });
+  }
+
+  it.each([
+    ['Unreviewed', makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
+    [
+      'Assigned (unconfirmed)',
+      makeMatch({
+        cluster: 'SPEAKER_00',
+        person_id: PERSON_ID,
+        person_name: 'Moran',
+        confirmed: false,
+        turn_count: 1,
+        duration_s: 10,
+      }),
+    ],
+    [
+      'Assigned',
+      makeMatch({
+        cluster: 'SPEAKER_00',
+        person_id: PERSON_ID,
+        person_name: 'Moran',
+        confirmed: true,
+        face_track_id: null,
+        voiceprint: false,
+        turn_count: 1,
+        duration_s: 10,
+      }),
+    ],
+  ])('shows the %s badge in both the sheet header and the identity panel', async (label, match) => {
+    serveReviewApi({ matches: [match], turns: oneTurn });
+    renderReviewPage();
+    await waitForCase();
+
+    // Sheet header badge + IdentityPanel identity-state badge: the shared
+    // draft-status helper keeps the two in agreement.
+    expect(within(await sheet()).getAllByText(label as string)).toHaveLength(2);
+  });
+
+  it('shows Unsaved changes in both badges after a draft edit', async () => {
+    const user = userEvent.setup();
+    serveReviewApi({
+      matches: [makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
+      turns: oneTurn,
+    });
+    renderReviewPage();
+    await waitForCase();
+
+    await selectPerson(user, 'Moran');
+
+    expect(within(await sheet()).getAllByText('Unsaved changes')).toHaveLength(2);
+  });
+});
+
+describe('MappingPage export job', () => {
+  function serveExportJob(status: 'running' | 'failed', message: string) {
+    serveReviewApi({
+      matches: [makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 })],
+    });
+    server.use(
+      http.get('/api/jobs', () =>
+        HttpResponse.json({
+          items: [
+            makeJob({ kind: 'export_labels', status, progress: 0.5, message }),
+          ],
+          total: 1,
+          limit: 100,
+          offset: 0,
+        }),
+      ),
+    );
+  }
+
+  it('labels a running export job and hides its backend message', async () => {
+    serveExportJob('running', 'track without embedding');
+    renderReviewPage();
+    await waitForCase();
+
+    expect(await screen.findByText('Running · 50%')).toBeInTheDocument();
+    expect(screen.queryByText(/running · 50%/)).not.toBeInTheDocument();
+    expect(screen.queryByText('track without embedding')).not.toBeInTheDocument();
+    expect(
+      screen.queryByText('Some face tracks have no face data yet.'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('shows the operator-mapped message for a failed export job', async () => {
+    serveExportJob('failed', 'track without embedding');
+    renderReviewPage();
+    await waitForCase();
+
+    expect(await screen.findByText('Failed · 50%')).toBeInTheDocument();
+    expect(
+      screen.getByText('Some face tracks have no face data yet.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('track without embedding')).not.toBeInTheDocument();
+  });
+});
+
 describe('MappingPage split', () => {
   it('splits a turn into a new subject, selects it and announces the outcome', async () => {
     const user = userEvent.setup();
@@ -372,13 +478,13 @@ describe('MappingPage split', () => {
     await waitForCase();
 
     await user.click(screen.getByRole('button', { name: /Split subject/ }));
-    await user.click(screen.getByRole('checkbox', { name: /00:20/ }));
+    await user.click(screen.getByRole('checkbox', { name: /0:20/ }));
     await user.click(screen.getByRole('button', { name: 'Split subject' }));
 
     await waitFor(() =>
       expect(
         screen.getByRole('status', { name: 'Review updates' }),
-      ).toHaveTextContent('Subject split into SPEAKER_00:s1.'),
+      ).toHaveTextContent('Subject split into SUBJECT 02.'),
     );
     expect(api.splits).toEqual([
       { cluster: 'SPEAKER_00', turn_ids: ['turn-b'] },

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ImageOff, User, X } from 'lucide-react';
 import { Button } from '@ui';
 import { api } from '../../api/client';
+import { formatTimestamp } from '../../api/format';
 import type { FaceTrack, Source } from '../../api/types';
 import { faceCandidates } from './review';
 import type { FaceCandidate, ReviewDraft, Subject } from './types';
@@ -33,17 +34,6 @@ function visibleCandidates(
   }
   const assigned = all.find((candidate) => candidate.trackId === assignedTrackId);
   return assigned ? [...all.slice(0, INITIAL_CANDIDATES - 1), assigned] : head;
-}
-
-function timestamp(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return '—';
-  const total = Math.floor(seconds);
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const secs = total % 60;
-  const mm = String(minutes).padStart(2, '0');
-  const ss = String(secs).padStart(2, '0');
-  return hours > 0 ? `${hours}:${mm}:${ss}` : `${minutes}:${ss}`;
 }
 
 function quality(value: number): string {
@@ -152,7 +142,7 @@ export function FaceEvidence({
               <p className="text-sm font-medium text-fg">Assigned face</p>
               <p className="case-meta">
                 {assignedAngle ?? 'Unknown camera'} · start{' '}
-                {timestamp(assignedTrack?.start_s ?? Number.NaN)} · quality{' '}
+                {formatTimestamp(assignedTrack?.start_s ?? Number.NaN)} · quality{' '}
                 {quality(assignedTrack?.quality ?? Number.NaN)}
               </p>
               <Button
@@ -205,7 +195,7 @@ export function FaceEvidence({
                   key={candidate.trackId}
                   type="button"
                   aria-pressed={selected}
-                  title={`${candidate.angleKey} · ${timestamp(candidate.startS)} · quality ${quality(candidate.quality)}`}
+                  title={`${candidate.angleKey} · ${formatTimestamp(candidate.startS)} · quality ${quality(candidate.quality)}`}
                   onClick={() => onFaceChange(candidate.trackId)}
                   className="case-face-candidate focus-ring overflow-hidden text-left"
                 >
@@ -217,7 +207,7 @@ export function FaceEvidence({
                       {candidate.angleKey}
                     </span>
                     <span className="block text-xs text-fg-muted">
-                      {timestamp(candidate.startS)}
+                      {formatTimestamp(candidate.startS)}
                     </span>
                     <span className="case-meta block">quality {quality(candidate.quality)}</span>
                   </span>

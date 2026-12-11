@@ -15,6 +15,7 @@ import {
   PageLayout,
 } from '@ui';
 import { api } from '../api/client';
+import { operatorMessage } from '../api/errors';
 import { formatDateTime, isEpisodeUuid, jobKindLabel, jobStatusLabel } from '../api/format';
 import type { Job, JobStatus } from '../api/types';
 
@@ -245,9 +246,6 @@ export function JobsPage() {
                         style={{ width: `${Math.max(2, job.progress * 100)}%` }}
                       />
                     </div>
-                    {job.message ? (
-                      <p className="mt-2 break-words text-xs text-fg-muted">{job.message}</p>
-                    ) : null}
                     {isExpanded ? (
                       <div
                         id={detailId}
@@ -258,6 +256,11 @@ export function JobsPage() {
                           <p>Started: {formatDateTime(job.started_at) ?? '—'}</p>
                           <p>Finished: {formatDateTime(job.finished_at) ?? '—'}</p>
                         </div>
+                        {job.status === 'failed' && job.message ? (
+                          <p className="break-words text-xs text-fg-muted">
+                            {operatorMessage(job.message)}
+                          </p>
+                        ) : null}
                       </div>
                     ) : null}
                   </li>

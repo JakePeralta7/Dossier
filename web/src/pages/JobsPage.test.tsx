@@ -260,6 +260,49 @@ describe('JobsPage row expansion', () => {
   });
 });
 
+describe('JobsPage job message', () => {
+  it('shows the operator-mapped message only for a failed job, once expanded', async () => {
+    const user = userEvent.setup();
+    serveJobsApi([
+      makeJob({
+        id: 'job-failed',
+        kind: 'embed_faces',
+        status: 'failed',
+        progress: 0.5,
+        message: 'track without embedding',
+      }),
+      makeJob({
+        id: 'job-running',
+        kind: 'detect_faces',
+        status: 'running',
+        progress: 0.5,
+        message: 'track without embedding',
+      }),
+    ]);
+    renderJobsPage();
+    expect(await screen.findByText('Embed faces')).toBeInTheDocument();
+
+    // Collapsed: the failed message is not rendered yet.
+    expect(
+      screen.queryByText('Some face tracks have no face data yet.'),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByText('Embed faces'));
+    expect(
+      await screen.findByText('Some face tracks have no face data yet.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('track without embedding')).not.toBeInTheDocument();
+
+    // A running job never surfaces its backend message, even expanded
+    // (expanding it also collapses the failed row above).
+    await user.click(screen.getByText('Detect faces'));
+    expect(screen.queryByText('track without embedding')).not.toBeInTheDocument();
+    expect(
+      screen.queryByText('Some face tracks have no face data yet.'),
+    ).not.toBeInTheDocument();
+  });
+});
+
 describe('JobsPage cancel action', () => {
   it('still cancels an active job and does not toggle the row expansion', async () => {
     const user = userEvent.setup();

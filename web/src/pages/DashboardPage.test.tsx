@@ -5,7 +5,8 @@ import { describe, expect, it } from 'vitest';
 import { ReactRouterUiProvider } from '@ui/adapters/react-router';
 import { DashboardPage } from './DashboardPage';
 import { server } from '../test/server';
-import { makeEpisode, makeShow } from '../test/fixtures';
+import { makeEpisode, makeJob, makeShow } from '../test/fixtures';
+import type { Job } from '../api/types';
 
 function serveDashboard({
   readyStatus = 200,
@@ -13,9 +14,11 @@ function serveDashboard({
     status: 'ok',
     checks: { database: 'ok', valkey: 'ok' },
   },
+  jobs = [] as Job[],
 }: {
   readyStatus?: number;
   readyBody?: Record<string, unknown>;
+  jobs?: Job[];
 } = {}) {
   const show = makeShow();
   const episode = makeEpisode();
@@ -31,7 +34,7 @@ function serveDashboard({
       HttpResponse.json({ items: [], total: 0, limit: 1, offset: 0 }),
     ),
     http.get('/api/jobs', () =>
-      HttpResponse.json({ items: [], total: 0, limit: 6, offset: 0 }),
+      HttpResponse.json({ items: jobs, total: jobs.length, limit: 6, offset: 0 }),
     ),
   );
 }
@@ -71,6 +74,59 @@ describe('DashboardPage health strip', () => {
     ).toBeVisible();
     expect(screen.queryByText(/API degraded/)).not.toBeInTheDocument();
     expect(await screen.findByText('Pilot')).toBeVisible();
+  });
+
+  it('names both degraded checks with a single leading The when both fail', async () => {
+    serveDashboard({
+      readyStatus: 503,
+      readyBody: {
+        status: 'degraded',
+        checks: { database: 'unavailable', valkey: 'not_configured' },
+      },
+    });
+    renderDashboard();
+
+    expect(
+      await screen.findByText(
+        'The database is unavailable and the job queue is not configured.',
+      ),
+    ).toBeVisible();
+  });
+
+  it('never shows a running job backend message but maps a failed one', async () => {
+    serveDashboard({
+      jobs: [
+        makeJob({
+          id: 'job-running',
+          status: 'running',
+          progress: 0.5,
+          message: 'track embedding model mismatch',
+        }),
+        makeJob({
+          id: 'job-failed',
+          kind: 'embed_faces',
+          status: 'failed',
+          progress: 0.5,
+          message: 'track embedding model mismatch',
+        }),
+      ],
+    });
+    renderDashboard();
+
+    expect(await screen.findByText('Embed faces')).toBeVisible();
+    // The failed job's raw backend detail is mapped to operator wording.
+    expect(
+      await screen.findByText(
+        'Some face tracks were analyzed with a different model and cannot be matched yet.',
+      ),
+    ).toBeVisible();
+    expect(screen.queryByText('track embedding model mismatch')).not.toBeInTheDocument();
+    // The running job (same raw message) contributes no extra copy.
+    expect(
+      screen.getAllByText(
+        'Some face tracks were analyzed with a different model and cannot be matched yet.',
+      ),
+    ).toHaveLength(1);
   });
 
   it('shows service status unavailable without breaking dashboard data', async () => {

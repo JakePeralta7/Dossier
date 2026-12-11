@@ -65,6 +65,31 @@ describe('ResourcesPanel catalog', () => {
     expect(state.listRequests.at(-1)?.get('include_archived')).toBe('true');
   });
 
+  it('does not claim an empty catalog when every resource is archived', async () => {
+    serveResourcesApi({
+      resources: [
+        makeResource({
+          id: SFX_ID,
+          name: 'Boom',
+          kind: 'sfx',
+          filename: 'boom.wav',
+          mime: 'audio/wav',
+          archived_at: '2026-02-01T00:00:00Z',
+        }),
+      ],
+    });
+    renderPanel();
+
+    // Include archived is off, so the archived-only catalog looks filtered
+    // empty — but it must not claim there are no resources yet.
+    expect(await screen.findByText('No Font resources')).toBeInTheDocument();
+    expect(screen.queryByText('No resources yet')).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/Upload your own and they become available/),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText('Upload a resource to add one here.')).toBeInTheDocument();
+  });
+
   it('gives the upload next step in the empty state', async () => {
     serveResourcesApi();
     renderPanel();

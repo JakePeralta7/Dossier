@@ -1,9 +1,9 @@
 import { useId, useRef, useState, type KeyboardEvent } from 'react';
 import { User } from 'lucide-react';
-import { Badge, Switch, type BadgeVariant } from '@ui';
+import { Badge, Switch } from '@ui';
 import { api } from '../../api/client';
 import { formatDuration } from '../../api/format';
-import { clearedSubject } from './review';
+import { draftStatusFor } from './review';
 import { persistShortcuts, readShortcutsEnabled } from './shortcuts';
 import type { Subject } from './types';
 
@@ -53,15 +53,8 @@ function isBlockedTarget(target: EventTarget | null, queue: HTMLElement | null):
 }
 
 /** Persisted file status; draft edits belong to the sheet, not the queue. */
-function statusFor(subject: Subject): { label: string; variant: BadgeVariant } {
-  if (clearedSubject(subject)) return { label: 'Cleared', variant: 'success' };
-  if (subject.personId) {
-    return {
-      label: subject.confirmed ? 'Assigned' : 'Assigned (unconfirmed)',
-      variant: 'warning',
-    };
-  }
-  return { label: 'Unreviewed', variant: 'neutral' };
+function statusFor(subject: Subject) {
+  return draftStatusFor(subject, subject.personId ?? '', false);
 }
 
 function FaceThumb({ trackId, label }: { trackId: string; label: string }) {

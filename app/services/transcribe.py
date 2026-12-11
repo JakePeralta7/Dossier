@@ -248,8 +248,9 @@ class TranscribeService(BaseService):
         microphones = select_microphones(source_refs)
 
         await _report(progress, 0.15, "probing the program source")
-        # ffprobe reads the pinned cache copy (bucket master) or the local
-        # file (reference/pre-cutover) - never a streamed bucket object.
+        # ffprobe reads the pinned workcache copy of the bucket master -
+        # never a streamed bucket object; a missing object fails visibly
+        # instead of falling back to any local file.
         async with pinned_source_path(
             self._store,
             self._cache,
