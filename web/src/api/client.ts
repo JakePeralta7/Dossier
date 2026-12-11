@@ -250,6 +250,8 @@ export const api = {
       consent?: Record<string, unknown>;
     },
   ) => jsonRequest<Person>(`/api/people/${personId}`, 'PATCH', input),
+  deletePerson: (personId: string) =>
+    request<void>(`/api/people/${personId}`, { method: 'DELETE' }),
   listVoiceprints: (personId: string) =>
     request<Voiceprint[]>(`/api/people/${personId}/voiceprints`),
 

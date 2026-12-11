@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { KeyRound, UserPlus, Users } from 'lucide-react';
+import { KeyRound, ScanFace, UserPlus, Users } from 'lucide-react';
 import { useParams } from 'react-router-dom';
 import {
   Badge,
@@ -9,6 +9,7 @@ import {
   CardBody,
   CardHeader,
   CheckboxField,
+  ConfirmDialog,
   Dialog,
   EmptyState,
   ErrorState,
@@ -39,6 +40,10 @@ export function PeoplePage() {
   const [granted, setGranted] = useState(true);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [editing, setEditing] = useState<Person | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Person | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const load = async () => {
     if (!id) return;
@@ -67,7 +72,34 @@ export function PeoplePage() {
     }
   };
 
-  const create = async () => {
+  const openCreate = () => {
+    setEditing(null);
+    setName('');
+    setRole('');
+    setAliases('');
+    setGranted(true);
+    setFormError(null);
+    setOpen(true);
+  };
+
+  const openEdit = (person: Person) => {
+    setEditing(person);
+    setName(person.name);
+    setRole(person.role);
+    setAliases(person.aliases.join(', '));
+    setFormError(null);
+    setOpen(true);
+  };
+
+  const closeDialog = (nextOpen: boolean) => {
+    setOpen(nextOpen);
+    if (!nextOpen) {
+      setEditing(null);
+      setFormError(null);
+    }
+  };
+
+  const submit = async () => {
     const trimmed = name.trim();
     if (!trimmed) {
       setFormError('Give the person a name.');
@@ -76,26 +108,83 @@ export function PeoplePage() {
     setSaving(true);
     setFormError(null);
     try {
-      const person = await api.createPerson({
-        show_id: id,
-        name: trimmed,
-        role: role.trim(),
-        aliases: aliases
-          .split(',')
-          .map((item) => item.trim())
-          .filter(Boolean),
-        consent: granted ? { granted: true } : {},
-      });
-      setPeople((current) => [...current, person].sort((a, b) => a.name.localeCompare(b.name)));
+      const parsedAliases = aliases
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean);
+      if (editing) {
+        // Consent is not sent from the edit dialog: the roster row's
+        // Grant/Revoke action stays the only consent path for existing people.
+        const person = await api.updatePerson(editing.id, {
+          name: trimmed,
+          role: role.trim(),
+          aliases: parsedAliases,
+        });
+        setPeople((current) =>
+          current
+            .map((item) => (item.id === person.id ? person : item))
+            .sort((a, b) => a.name.localeCompare(b.name)),
+        );
+        if (selected?.id === person.id) {
+          setSelected({ ...selected, ...person });
+        }
+      } else {
+        const person = await api.createPerson({
+          show_id: id,
+          name: trimmed,
+          role: role.trim(),
+          aliases: parsedAliases,
+          consent: granted ? { granted: true } : {},
+        });
+        setPeople((current) => [...current, person].sort((a, b) => a.name.localeCompare(b.name)));
+      }
       setName('');
       setRole('');
       setAliases('');
       setGranted(true);
+      setEditing(null);
       setOpen(false);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Could not create the person.');
+      setFormError(
+        err instanceof Error
+          ? err.message
+          : editing
+            ? 'Could not save the person.'
+            : 'Could not create the person.',
+      );
     } finally {
       setSaving(false);
+    }
+  };
+
+  const openDelete = (person: Person) => {
+    setDeleteTarget(person);
+    setDeleteError(null);
+  };
+
+  const closeDelete = (nextOpen: boolean) => {
+    if (!nextOpen && !deleting) {
+      setDeleteTarget(null);
+      setDeleteError(null);
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    const target = deleteTarget;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await api.deletePerson(target.id);
+      setDeleteTarget(null);
+      if (selected?.id === target.id) {
+        setSelected(null);
+      }
+      await load();
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Could not delete the person.');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -112,7 +201,7 @@ export function PeoplePage() {
   return (
     <PageLayout
       title="People"
-      subtitle={`Roster, voiceprints, seats and consent — ${show?.name ?? 'show'}`}
+      subtitle={`Roster, voiceprints, faceprints, seats and consent — ${show?.name ?? 'show'}`}
       icon={<Users className="text-fg-muted" size={22} />}
       breadcrumbs={
         <Breadcrumbs
@@ -124,7 +213,7 @@ export function PeoplePage() {
         />
       }
       actions={
-        <Button onClick={() => setOpen(true)} disabled={!id}>
+        <Button onClick={openCreate} disabled={!id}>
           <UserPlus size={16} /> Add person
         </Button>
       }
@@ -139,7 +228,7 @@ export function PeoplePage() {
           description="Add the hosts and guests, then map diarization clusters to them on an episode."
           icon={<Users size={28} />}
           action={
-            <Button onClick={() => setOpen(true)}>
+            <Button onClick={openCreate}>
               <UserPlus size={16} /> Add the first person
             </Button>
           }
@@ -174,6 +263,16 @@ export function PeoplePage() {
                         <Button variant="ghost" size="sm" onClick={() => void toggleConsent(person)}>
                           {hasConsent(person) ? 'Revoke' : 'Grant'}
                         </Button>
+                        <Button variant="ghost" size="sm" onClick={() => openEdit(person)}>
+                          Edit
+                        </Button>
+                        <Button
+                          variant="danger-outline"
+                          size="sm"
+                          onClick={() => openDelete(person)}
+                        >
+                          Delete
+                        </Button>
                       </div>
                     </div>
                   </li>
@@ -187,7 +286,7 @@ export function PeoplePage() {
               title={selected ? selected.name : 'Person detail'}
               description={
                 selected
-                  ? 'Voiceprints, seats and microphones already enrolled.'
+                  ? 'Voiceprints, faceprints, seats and microphones already enrolled.'
                   : 'Select a person to inspect their biometric samples.'
               }
             />
@@ -219,7 +318,7 @@ export function PeoplePage() {
                   {selected.voiceprints.length > 0 ? (
                     <div className="border-t border-border pt-3">
                       <p className="mb-2 text-xs uppercase tracking-wide text-fg-faint">
-                        Latest prints
+                        Latest voiceprints
                       </p>
                       <ul className="space-y-1">
                         {selected.voiceprints.slice(0, 6).map((print) => (
@@ -227,6 +326,66 @@ export function PeoplePage() {
                             <span className="text-fg-muted">{print.model}</span>
                             <span className="text-fg">
                               <KeyRound className="inline" size={12} /> {print.quality.toFixed(2)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                  {selected.faceprints.length > 0 ? (
+                    <div className="border-t border-border pt-3">
+                      <p className="mb-2 text-xs uppercase tracking-wide text-fg-faint">
+                        Latest faceprints
+                      </p>
+                      <ul className="space-y-1">
+                        {selected.faceprints.slice(0, 6).map((print) => (
+                          <li key={print.id} className="flex items-center justify-between gap-3 text-xs">
+                            <span className="text-fg-muted">
+                              {print.model}
+                              {print.created_at
+                                ? ` · ${new Date(print.created_at).toLocaleDateString()}`
+                                : ''}
+                            </span>
+                            <span className="text-fg">
+                              <ScanFace className="inline" size={12} /> {print.quality.toFixed(2)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                  {selected.seats.length > 0 ? (
+                    <div className="border-t border-border pt-3">
+                      <p className="mb-2 text-xs uppercase tracking-wide text-fg-faint">
+                        Seats
+                      </p>
+                      <ul className="space-y-1">
+                        {selected.seats.slice(0, 6).map((seat) => (
+                          <li
+                            key={seat.camera_key}
+                            className="flex items-center justify-between gap-3 text-xs"
+                          >
+                            <span className="text-fg-muted">{seat.camera_key}</span>
+                            <span className="text-fg">{seat.confidence.toFixed(2)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                  {selected.mics.length > 0 ? (
+                    <div className="border-t border-border pt-3">
+                      <p className="mb-2 text-xs uppercase tracking-wide text-fg-faint">
+                        Microphones
+                      </p>
+                      <ul className="space-y-1">
+                        {selected.mics.slice(0, 6).map((mic) => (
+                          <li
+                            key={mic.track_title}
+                            className="flex items-center justify-between gap-3 text-xs"
+                          >
+                            <span className="text-fg-muted">{mic.track_title}</span>
+                            <span className="text-fg">
+                              {mic.gain_db != null ? `${mic.gain_db} dB` : ''}
                             </span>
                           </li>
                         ))}
@@ -242,16 +401,20 @@ export function PeoplePage() {
 
       <Dialog
         open={open}
-        onOpenChange={setOpen}
-        title="Add person"
-        description="The roster is the show's ground truth; a cluster is only exported once a human confirms it."
+        onOpenChange={closeDialog}
+        title={editing ? 'Edit person' : 'Add person'}
+        description={
+          editing
+            ? 'Update the roster entry. Consent stays on the Grant/Revoke action in the roster.'
+            : "The roster is the show's ground truth; a cluster is only exported once a human confirms it."
+        }
         footer={
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setOpen(false)}>
+            <Button variant="ghost" onClick={() => closeDialog(false)}>
               Cancel
             </Button>
-            <Button onClick={() => void create()} loading={saving}>
-              Add person
+            <Button onClick={() => void submit()} loading={saving}>
+              {editing ? 'Save changes' : 'Add person'}
             </Button>
           </div>
         }
@@ -270,15 +433,34 @@ export function PeoplePage() {
           <Field label="Aliases" hint="Comma-separated">
             <Input value={aliases} onChange={(event) => setAliases(event.target.value)} />
           </Field>
-          <CheckboxField
-            id="consent-granted"
-            label="Consent granted for model export"
-            checked={granted}
-            onChange={setGranted}
-          />
+          {editing ? null : (
+            <CheckboxField
+              id="consent-granted"
+              label="Consent granted for model export"
+              checked={granted}
+              onChange={setGranted}
+            />
+          )}
           {formError ? <p className="text-sm text-danger">{formError}</p> : null}
         </div>
       </Dialog>
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onOpenChange={closeDelete}
+        title={deleteTarget ? `Delete ${deleteTarget.name}?` : 'Delete person?'}
+        description={
+          deleteTarget
+            ? `This removes ${deleteTarget.name} from the roster permanently, along with their voiceprints and faceprints (enrollments), seats and microphones. Episode matches that name them are deleted too.`
+            : undefined
+        }
+        error={
+          deleteError ? <p className="text-sm text-danger">{deleteError}</p> : undefined
+        }
+        confirmLabel="Delete"
+        loading={deleting}
+        onConfirm={() => void confirmDelete()}
+      />
     </PageLayout>
   );
 }

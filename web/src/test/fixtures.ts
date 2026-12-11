@@ -1,6 +1,7 @@
 import type {
   ClusterSuggestion,
   EpisodeDetail,
+  Faceprint,
   FaceSuggestion,
   FaceTrack,
   IdentityCandidate,
@@ -8,6 +9,7 @@ import type {
   Job,
   MatchOverview,
   Person,
+  PersonDetail,
   Resource,
   ShowDetail,
   Source,
@@ -84,6 +86,17 @@ export function makePerson(overrides: Partial<Person> = {}): Person {
   };
 }
 
+export function makePersonDetail(overrides: Partial<PersonDetail> = {}): PersonDetail {
+  return {
+    ...makePerson(),
+    voiceprints: [],
+    faceprints: [],
+    seats: [],
+    mics: [],
+    ...overrides,
+  };
+}
+
 export function makeTurn(overrides: Partial<SpeakerTurn> = {}): SpeakerTurn {
   return {
     id: 'turn-1',
@@ -140,6 +153,17 @@ export function makeVoiceprint(overrides: Partial<Voiceprint> = {}): Voiceprint 
     id: 'print-1',
     model: 'voice-v1',
     quality: 0.9,
+    episode_id: EPISODE_ID,
+    created_at: '2026-01-01T00:00:00Z',
+    ...overrides,
+  };
+}
+
+export function makeFaceprint(overrides: Partial<Faceprint> = {}): Faceprint {
+  return {
+    id: 'faceprint-1',
+    model: 'face-v1',
+    quality: 0.85,
     episode_id: EPISODE_ID,
     created_at: '2026-01-01T00:00:00Z',
     ...overrides,

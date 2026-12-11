@@ -42,6 +42,7 @@ export type Job = Schemas['JobOut'];
 export type Person = Schemas['PersonOut'];
 export type PersonDetail = Schemas['PersonDetailOut'];
 export type Voiceprint = Schemas['VoiceprintOut'];
+export type Faceprint = Schemas['FaceprintOut'];
 export type MatchOverview = Schemas['MatchOverviewOut'];
 export type PersonMatch = Schemas['MatchOut'];
 export type IdentityCandidate = Schemas['IdentityCandidateOut'];
