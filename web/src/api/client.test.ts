@@ -1,6 +1,6 @@
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
-import { api } from './client';
+import { ApiError, api, isProxiesPreparingBody } from './client';
 import { EPISODE_ID } from '../test/fixtures';
 import { server } from '../test/server';
 
@@ -48,6 +48,55 @@ describe('api.readyz', () => {
     );
 
     await expect(api.readyz()).rejects.toThrow();
+  });
+});
+
+describe('api.createEditSession', () => {
+  it('posts to the episode edit session path and returns the session', async () => {
+    let path = '';
+    const session = {
+      token: 'tok',
+      expires_at: '2026-01-02T00:00:00Z',
+      base_revision: 3,
+      project: { url: '/api/episodes/e/edit/project?browser=1', etag: '"rev-3"' },
+      media: [],
+      resources: [],
+    };
+    server.use(
+      http.post('/api/episodes/:id/edit/session', ({ request }) => {
+        path = new URL(request.url).pathname;
+        return HttpResponse.json(session);
+      }),
+    );
+
+    await expect(api.createEditSession(EPISODE_ID)).resolves.toEqual(session);
+    expect(path).toBe(`/api/episodes/${EPISODE_ID}/edit/session`);
+  });
+
+  it('rejects with a readable ProxiesPreparing body on 409', async () => {
+    const body = {
+      code: 'ProxiesPreparing',
+      detail: 'Browser proxies are being prepared.',
+      job_id: '12345678-1234-4234-8234-123456789abc',
+      retry_after_s: 5,
+    };
+    server.use(
+      http.post('/api/episodes/:id/edit/session', () => HttpResponse.json(body, { status: 409 })),
+    );
+
+    const error = await api.createEditSession(EPISODE_ID).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(409);
+    expect(isProxiesPreparingBody((error as ApiError).body)).toBe(true);
+    expect(((error as ApiError).body as { retry_after_s: number }).retry_after_s).toBe(5);
+  });
+
+  it('does not treat other bodies as ProxiesPreparing', () => {
+    expect(isProxiesPreparingBody({ code: 'SomethingElse', job_id: 'x', retry_after_s: 5 })).toBe(
+      false,
+    );
+    expect(isProxiesPreparingBody(null)).toBe(false);
+    expect(isProxiesPreparingBody({ code: 'ProxiesPreparing' })).toBe(false);
   });
 });
 

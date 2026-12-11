@@ -1,0 +1,122 @@
+import { describe, expect, it } from 'vitest';
+import { collectImports, isProjectSave, missingMediaCount, scrubToken, withToken } from './hostLogic';
+
+const PROJECT_JSON = '{"format":"filmcraft.project","schema_version":19,"project":{}}';
+// Copy into a fresh Uint8Array so the buffer belongs to the jsdom realm:
+// Node's TextEncoder returns a cross-realm ArrayBuffer that `instanceof`
+// would reject, unlike the same-realm buffers a browser editor posts.
+const bytesOf = (text: string): ArrayBuffer =>
+  new Uint8Array(new TextEncoder().encode(text)).buffer as ArrayBuffer;
+
+describe('withToken', () => {
+  it('keeps the path and existing query, drops the origin', () => {
+    expect(withToken('/api/episodes/e/edit/project?browser=1', 'tok')).toBe(
+      '/api/episodes/e/edit/project?browser=1&token=tok',
+    );
+    expect(withToken('/api/episodes/e/edit/media/a%20b.mp4', 'tok')).toBe(
+      '/api/episodes/e/edit/media/a%20b.mp4?token=tok',
+    );
+    expect(withToken('https://elsewhere.invalid/api/x', 'tok')).toBe('/api/x?token=tok');
+  });
+});
+
+describe('collectImports', () => {
+  it('merges media and resources into one namespace', () => {
+    const { imports, conflicts, invalid } = collectImports({
+      media: [
+        { name: 'a.mp4', url: '/media/a.mp4', kind: 'video' },
+        { name: 'b.wav', url: '/media/b.wav', kind: 'audio' },
+      ],
+      resources: [{ name: 'logo.png', url: '/resources/logo.png', kind: 'image' }],
+    });
+    expect(conflicts).toEqual([]);
+    expect(invalid).toBe(0);
+    expect(imports.map((item) => [item.name, item.source])).toEqual([
+      ['a.mp4', 'media'],
+      ['b.wav', 'media'],
+      ['logo.png', 'resource'],
+    ]);
+  });
+
+  it('keeps the first entry and reports a duplicate name', () => {
+    const { imports, conflicts } = collectImports({
+      media: [{ name: 'shared', url: '/media/shared', kind: 'video' }],
+      resources: [{ name: 'shared', url: '/resources/shared', kind: 'image' }],
+    });
+    expect(conflicts).toEqual(['shared']);
+    expect(imports).toHaveLength(1);
+    expect(imports[0].url).toBe('/media/shared');
+  });
+
+  it('counts malformed entries instead of dropping them silently', () => {
+    const { imports, invalid } = collectImports({
+      media: [{}, null, { name: 'ok.wav', url: '/media/ok.wav' }, { name: 42, url: '/x' }],
+      resources: [{ name: 'no-url' }],
+    });
+    expect(invalid).toBe(4);
+    expect(imports.map((item) => item.name)).toEqual(['ok.wav']);
+  });
+
+  it('tolerates an empty or malformed session', () => {
+    expect(collectImports(null)).toEqual({ imports: [], conflicts: [], invalid: 0 });
+    expect(collectImports({ media: [{}, null] })).toEqual({
+      imports: [],
+      conflicts: [],
+      invalid: 2,
+    });
+  });
+});
+
+describe('isProjectSave', () => {
+  it('accepts .fcproj names and the extensionless project document', () => {
+    // The document opened from /edit/project?browser=1 saves as `project`.
+    expect(isProjectSave('project', bytesOf(PROJECT_JSON))).toBe(true);
+    expect(isProjectSave('My Cut.fcproj', bytesOf('anything'))).toBe(true);
+    // Exports are downloads, never revisions.
+    expect(isProjectSave('episode.mp4', bytesOf('\u0000\u0000\u0000\u0018ftyp'))).toBe(false);
+    expect(
+      isProjectSave('captions.srt', bytesOf('1\n00:00:00,000 --> 00:00:01,000\nhi\n')),
+    ).toBe(false);
+    expect(isProjectSave('project', bytesOf('{"format":"something.else"}'))).toBe(false);
+    expect(isProjectSave('project', null)).toBe(false);
+  });
+
+  it('parses JSON when whitespace or key order moves the prefix', () => {
+    expect(
+      isProjectSave('project', bytesOf('\n  {"format":"filmcraft.project","schema_version":19}')),
+    ).toBe(true);
+    expect(
+      isProjectSave('project', bytesOf('{"schema_version":19,"format":"filmcraft.project"}')),
+    ).toBe(true);
+    expect(
+      isProjectSave('project', bytesOf('{"schema_version":19,"format":"something.else"}')),
+    ).toBe(false);
+    // Truncated or non-JSON bodies stay downloads.
+    expect(isProjectSave('project', bytesOf('{"format":'))).toBe(false);
+  });
+
+  it('accepts a Uint8Array as well as an ArrayBuffer', () => {
+    expect(isProjectSave('project', new TextEncoder().encode(PROJECT_JSON))).toBe(true);
+  });
+});
+
+describe('missingMediaCount', () => {
+  it('handles every shape openProject may report', () => {
+    expect(missingMediaCount(null)).toBe(0);
+    expect(missingMediaCount({ missingMedia: 0 })).toBe(0);
+    expect(missingMediaCount({ missingMedia: 3 })).toBe(3);
+    expect(missingMediaCount({ missingMedia: ['a', 'b'] })).toBe(2);
+    expect(missingMediaCount({ missingMedia: { a: 1, b: 2 } })).toBe(2);
+    expect(missingMediaCount({ missingMedia: true })).toBe(1);
+    expect(missingMediaCount({ missingMedia: '2 files' })).toBe(1);
+  });
+});
+
+describe('scrubToken', () => {
+  it('removes capability tokens from displayed text', () => {
+    expect(scrubToken('/api/episodes/e/edit/media/x.mp4?token=abc123: HTTP 401')).toBe(
+      '/api/episodes/e/edit/media/x.mp4?token=…: HTTP 401',
+    );
+    expect(scrubToken('no token here')).toBe('no token here');
+  });
+});

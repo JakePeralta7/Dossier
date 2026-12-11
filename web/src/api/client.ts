@@ -1,4 +1,6 @@
 import type {
+  EditProxiesPreparing,
+  EditSession,
   Episode,
   EpisodeDetail,
   FaceTrack,
@@ -142,6 +144,22 @@ function isReadyBody(body: unknown): body is Ready {
   return typeof entries.database === 'string' && typeof entries.valkey === 'string';
 }
 
+/**
+ * The structured 409 body served while browser proxies are still being
+ * encoded. Callers read `job_id`/`retry_after_s` from it instead of guessing
+ * at the generic error envelope; a 409 `ApiError` whose body fails this guard
+ * is an ordinary conflict.
+ */
+export function isProxiesPreparingBody(body: unknown): body is EditProxiesPreparing {
+  if (!body || typeof body !== 'object') return false;
+  const record = body as Record<string, unknown>;
+  return (
+    record.code === 'ProxiesPreparing' &&
+    typeof record.job_id === 'string' &&
+    typeof record.retry_after_s === 'number'
+  );
+}
+
 function setupRequest<T>(path: string, token: string, body: unknown): Promise<T> {
   return request<T>(path, {
     method: 'POST',
@@ -219,6 +237,11 @@ export const api = {
     request<EpisodeDetail>(`/api/episodes/${episodeId}`),
   ingestEpisode: (episodeId: string) =>
     jsonRequest<EpisodeDetail>(`/api/episodes/${episodeId}/ingest`, 'POST', {}),
+  // Creates (replacing) the episode's browser-editor capability session. The
+  // 409 ProxiesPreparing envelope stays readable on `ApiError.body` for
+  // `isProxiesPreparingBody` callers that retry on `retry_after_s`.
+  createEditSession: (episodeId: string) =>
+    request<EditSession>(`/api/episodes/${episodeId}/edit/session`, { method: 'POST' }),
 
   mediaUrl: (episodeId: string, sourceId: string) =>
     `/api/episodes/${episodeId}/media/${sourceId}`,

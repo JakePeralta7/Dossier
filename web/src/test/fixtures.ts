@@ -1,5 +1,6 @@
 import type {
   ClusterSuggestion,
+  EditSession,
   EpisodeDetail,
   Faceprint,
   FaceSuggestion,
@@ -200,6 +201,39 @@ export function makeJob(overrides: Partial<Job> = {}): Job {
     created_at: '2026-01-01T00:00:00Z',
     started_at: null,
     finished_at: null,
+    ...overrides,
+  };
+}
+
+export function makeEditSession(overrides: Partial<EditSession> = {}): EditSession {
+  return {
+    token: 'test-token',
+    expires_at: '2026-01-02T00:00:00Z',
+    base_revision: 3,
+    project: {
+      url: `/api/episodes/${EPISODE_ID}/edit/project?browser=1`,
+      etag: '"rev-3"',
+    },
+    media: [
+      {
+        name: 'a.mp4',
+        url: `/api/episodes/${EPISODE_ID}/edit/media/a.mp4`,
+        kind: 'video',
+      },
+      {
+        name: 'b.wav',
+        url: `/api/episodes/${EPISODE_ID}/edit/media/b.wav`,
+        kind: 'audio',
+      },
+    ],
+    resources: [
+      {
+        name: 'logo.png',
+        url: `/api/episodes/${EPISODE_ID}/edit/resources/logo.png`,
+        kind: 'image',
+        id: RESOURCE_ID,
+      },
+    ],
     ...overrides,
   };
 }
