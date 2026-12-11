@@ -185,6 +185,7 @@ export function JobsPage() {
             <ul className="divide-y divide-border">
               {jobs.map((job) => {
                 const isExpanded = expandedId === job.id;
+                const detailId = `job-detail-${job.id}`;
                 return (
                   <li
                     key={job.id}
@@ -194,12 +195,23 @@ export function JobsPage() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          {isExpanded ? (
-                            <ChevronDown size={14} className="text-fg-subtle" />
-                          ) : (
-                            <ChevronRight size={14} className="text-fg-subtle" />
-                          )}
-                          <span className="font-medium text-fg">{job.kind}</span>
+                          <button
+                            type="button"
+                            aria-expanded={isExpanded}
+                            aria-controls={detailId}
+                            className="flex cursor-pointer items-center gap-2 text-start focus:outline-none focus:ring-1 focus:ring-accent-500/40"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              toggleJob(job);
+                            }}
+                          >
+                            {isExpanded ? (
+                              <ChevronDown size={14} className="text-fg-subtle" />
+                            ) : (
+                              <ChevronRight size={14} className="text-fg-subtle" />
+                            )}
+                            <span className="font-medium text-fg">{job.kind}</span>
+                          </button>
                           <Badge variant={STATUS_VARIANT[job.status]}>{job.status}</Badge>
                         </div>
                         <p className="mt-1 text-xs text-fg-muted">
@@ -250,6 +262,7 @@ export function JobsPage() {
                     ) : null}
                     {isExpanded ? (
                       <div
+                        id={detailId}
                         className="mt-3 space-y-2"
                         onClick={(event) => event.stopPropagation()}
                       >

@@ -163,6 +163,47 @@ describe('JobsPage row expansion', () => {
     expect(screen.queryByText(/Started:/)).not.toBeInTheDocument();
   });
 
+  it('expands and collapses from the keyboard via the disclosure button', async () => {
+    const user = userEvent.setup();
+    serveJobsApi([
+      makeJob({
+        id: 'job-1',
+        kind: 'detect_faces',
+        status: 'succeeded',
+        progress: 1,
+        episode_id: EPISODE_ID,
+        params: { dataset_dir: 'shows/s/ep1' },
+        started_at: STARTED_AT,
+        finished_at: FINISHED_AT,
+      }),
+    ]);
+    renderJobsPage();
+    expect(await screen.findByText('detect_faces')).toBeInTheDocument();
+
+    const disclosure = screen.getByRole('button', { name: /detect_faces/ });
+    expect(disclosure).toHaveAttribute('aria-expanded', 'false');
+    expect(disclosure).toHaveAttribute('aria-controls', 'job-detail-job-1');
+    expect(screen.queryByText(/dataset_dir/)).not.toBeInTheDocument();
+
+    disclosure.focus();
+    expect(disclosure).toHaveFocus();
+    await user.keyboard('{Enter}');
+
+    const expandedDisclosure = screen.getByRole('button', { name: /detect_faces/ });
+    expect(expandedDisclosure).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText(/dataset_dir/)).toBeInTheDocument();
+    expect(screen.getByText(/Started:/)).toBeInTheDocument();
+    const detail = document.getElementById('job-detail-job-1');
+    expect(detail).toBeInTheDocument();
+    expect(expandedDisclosure).toHaveAttribute('aria-controls', detail?.id);
+
+    await user.keyboard(' ');
+    expect(
+      screen.getByRole('button', { name: /detect_faces/ }),
+    ).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText(/dataset_dir/)).not.toBeInTheDocument();
+  });
+
   it('shows a dash for missing started/finished times', async () => {
     const user = userEvent.setup();
     serveJobsApi([
