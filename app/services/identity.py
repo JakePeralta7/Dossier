@@ -35,6 +35,7 @@ import numpy as np
 from app.checks import expected_embedding_dimension
 from app.config import settings
 from app.core.exceptions import InvalidOperationError
+from app.embed.face import FACE_EMBED_OUTPUT_DIMENSIONS
 from app.models.episode import Episode
 from app.models.face_track import FaceTrack
 from app.models.speaker_turn import SpeakerTurn
@@ -315,7 +316,9 @@ def _face_suggestions(
     and the track is skipped. A ``None`` model is a legacy row from before
     provenance was recorded; those embeddings came from the historical
     default (SFace), so they are accepted only while ``sface`` is the
-    configured backend and skipped (same reason) otherwise.
+    configured backend and skipped (same reason) otherwise. A set
+    ``embedding_dim`` must also match the configured backend's raw width
+    (128 SFace / 512 ArcFace), otherwise the track is skipped the same way.
     """
 
     if not centroids:
@@ -328,7 +331,11 @@ def _face_suggestions(
         if not any(_overlaps(track, turn) for turn in turns):
             continue
         seen.add(track.id)
-        if not _face_provenance_accepted(track.embedding_model, face_model):
+        if not face_provenance_accepted(
+            track.embedding_model,
+            face_model,
+            getattr(track, "embedding_dim", None),
+        ):
             skipped.append(SKIP_TRACK_MODEL_MISMATCH)
             continue
         query = (
@@ -355,8 +362,10 @@ def _face_suggestions(
     return suggestions
 
 
-def _face_provenance_accepted(
-    track_model: str | None, configured_model: str | None
+def face_provenance_accepted(
+    track_model: str | None,
+    configured_model: str | None,
+    track_dim: int | None = None,
 ) -> bool:
     """Whether a track embedding may be compared to ``configured_model`` prints.
 
@@ -364,11 +373,34 @@ def _face_provenance_accepted(
     a legacy row embedded before provenance existed: those vectors came
     from the historical default backend, so they are accepted only when
     that backend is still the configured one.
+
+    When ``track_dim`` is set it must also equal the configured backend's
+    raw output width (128 for SFace, 512 for ArcFace; see
+    :data:`app.embed.face.FACE_EMBED_OUTPUT_DIMENSIONS`), so a same-name
+    artifact swap cannot mix embedding semantics under one model label.
+    Backends without a known raw width impose no dimension check.
     """
 
     if track_model is not None:
-        return track_model == configured_model
-    return configured_model == LEGACY_FACE_EMBED_MODEL
+        if track_model != configured_model:
+            return False
+    elif configured_model != LEGACY_FACE_EMBED_MODEL:
+        return False
+    if track_dim is not None and configured_model is not None:
+        expected_dim = FACE_EMBED_OUTPUT_DIMENSIONS.get(configured_model)
+        if expected_dim is not None and track_dim != expected_dim:
+            return False
+    return True
+
+
+def _face_provenance_accepted(
+    track_model: str | None,
+    configured_model: str | None,
+    track_dim: int | None = None,
+) -> bool:
+    """Backward-compatible alias for :func:`face_provenance_accepted`."""
+
+    return face_provenance_accepted(track_model, configured_model, track_dim)
 
 
 def _overlaps(track: FaceTrack, turn: SpeakerTurn) -> bool:
@@ -575,4 +607,5 @@ __all__ = [
     "IdentityCandidate",
     "IdentityService",
     "IdentitySuggestions",
+    "face_provenance_accepted",
 ]

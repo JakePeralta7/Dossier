@@ -26,6 +26,13 @@ from app.embed.registry import FACE_EMBEDDERS
 FACE_EMBEDDING_DIMENSION = 512
 FACE_INPUT_SIZE = (112, 112)
 SFACE_OUTPUT_DIMENSION = 128
+# Raw (pre-padding) output width per registered face-embed backend. Provenance
+# gates compare a track's stored ``embedding_dim`` against this so a same-name
+# artifact swap cannot silently mix embedding semantics.
+FACE_EMBED_OUTPUT_DIMENSIONS: dict[str, int] = {
+    "sface": SFACE_OUTPUT_DIMENSION,
+    "arcface": FACE_EMBEDDING_DIMENSION,
+}
 
 
 def _load_session(model_path: Path) -> Any:
@@ -250,6 +257,7 @@ def _prepare_sface_crop(crop: np.ndarray) -> np.ndarray:
 
 __all__ = [
     "FACE_EMBEDDING_DIMENSION",
+    "FACE_EMBED_OUTPUT_DIMENSIONS",
     "ArcFaceEmbedder",
     "SFaceEmbedder",
     "SFACE_OUTPUT_DIMENSION",

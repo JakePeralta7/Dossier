@@ -738,6 +738,10 @@ async def _faceprint_fixture(
             cluster="cam0:c1",
             quality=quality,
             embedding=[1.0] + [0.0] * 511,
+            # The fixture patches the configured backend to arcface, so the
+            # track carries matching arcface provenance (raw width 512).
+            embedding_model="arcface",
+            embedding_dim=512,
         )
     )
     return episode, person, track
@@ -831,3 +835,49 @@ async def test_faceprint_hook_needs_confirmation_embedding_and_face_identity(
         episode.id, "S0", person_id=person.id, face_track_id=track.id, confirmed=True
     )
     assert await faceprints.count() == 0
+
+
+@pytest.mark.parametrize(
+    ("embedding_model", "embedding_dim"),
+    [
+        ("sface", 128),  # set model differs from configured arcface
+        (None, None),  # legacy row: only accepted for sface
+        ("arcface", 128),  # same name, wrong raw width (artifact swap)
+    ],
+)
+async def test_faceprint_sync_skips_mismatched_provenance(
+    uow, monkeypatch, embedding_model, embedding_dim  # type: ignore[no-untyped-def]
+) -> None:
+    episode, person, track = await _faceprint_fixture(uow, monkeypatch)
+    track.embedding_model = embedding_model
+    track.embedding_dim = embedding_dim
+    await uow.session.flush()
+    service = MatchService(uow, store=FakeObjectStore())
+
+    match = await service.upsert(
+        episode.id, "S0", person_id=person.id, face_track_id=track.id, confirmed=True
+    )
+
+    # Confirmation stands; only the faceprint enrolment is skipped.
+    assert match.confirmed is True
+    assert await uow.repo(FaceprintRepository).count() == 0
+
+
+async def test_faceprint_sync_accepts_legacy_track_for_sface(
+    uow, monkeypatch  # type: ignore[no-untyped-def]
+) -> None:
+    episode, person, track = await _faceprint_fixture(uow, monkeypatch)
+    monkeypatch.setattr(settings, "face_embed_backend", "sface")
+    track.embedding_model = None
+    track.embedding_dim = None
+    await uow.session.flush()
+    service = MatchService(uow, store=FakeObjectStore())
+
+    await service.upsert(
+        episode.id, "S0", person_id=person.id, face_track_id=track.id, confirmed=True
+    )
+
+    rows = await uow.repo(FaceprintRepository).list_for_scope(
+        person.id, "sface", episode.id
+    )
+    assert len(rows) == 1

@@ -145,6 +145,7 @@ async def _track(
     quality: float = 0.8,
     embedding: list[float] | None = None,
     embedding_model: str | None = FACE_MODEL,
+    embedding_dim: int | None = None,
 ) -> FaceTrack:
     return await uow.repo(FaceTrackRepository).add(
         FaceTrack(
@@ -160,6 +161,7 @@ async def _track(
             quality=quality,
             embedding=embedding,
             embedding_model=embedding_model,
+            embedding_dim=embedding_dim,
         )
     )
 
@@ -793,6 +795,55 @@ async def test_legacy_track_without_provenance_is_accepted_for_sface(
     suggestions = result.clusters[0].face_suggestions
     assert [suggestion.face_track_id for suggestion in suggestions] == [track.id]
     assert suggestions[0].candidates[0].accepted is True
+    assert SKIP_TRACK_MODEL_MISMATCH not in result.skipped
+
+
+async def test_track_with_matching_model_but_wrong_raw_dim_is_skipped(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    show, episode, datasets, _root, source_id, store = await _face_episode(uow, tmp_path)
+    monkeypatch.setattr(settings, "face_embed_backend", "sface")
+    dana = await _person(uow, show.id, "Dana")
+    await _voiceprint(uow, dana.id, _voice_vector(1.0, 0.0))
+    await _faceprint(uow, dana.id, _face_vector(1.0, 0.0), model="sface")
+    # Same backend name but a 512 raw width: a swapped artifact must not mix
+    # semantics with the 128-d SFace faceprints.
+    await _track(
+        uow,
+        episode.id,
+        source_id,
+        embedding=_face_vector(1.0, 0.0),
+        embedding_model="sface",
+        embedding_dim=512,
+    )
+
+    result = await _suggest(uow, episode.id, store)
+
+    assert result.clusters[0].face_suggestions == []
+    assert SKIP_TRACK_MODEL_MISMATCH in result.skipped
+
+
+async def test_track_with_matching_model_and_raw_dim_is_accepted(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    show, episode, datasets, _root, source_id, store = await _face_episode(uow, tmp_path)
+    monkeypatch.setattr(settings, "face_embed_backend", "sface")
+    dana = await _person(uow, show.id, "Dana")
+    await _voiceprint(uow, dana.id, _voice_vector(1.0, 0.0))
+    await _faceprint(uow, dana.id, _face_vector(1.0, 0.0), model="sface")
+    track = await _track(
+        uow,
+        episode.id,
+        source_id,
+        embedding=_face_vector(1.0, 0.0),
+        embedding_model="sface",
+        embedding_dim=128,
+    )
+
+    result = await _suggest(uow, episode.id, store)
+
+    suggestions = result.clusters[0].face_suggestions
+    assert [suggestion.face_track_id for suggestion in suggestions] == [track.id]
     assert SKIP_TRACK_MODEL_MISMATCH not in result.skipped
 
 

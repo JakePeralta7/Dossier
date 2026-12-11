@@ -48,6 +48,7 @@ from app.repositories.track import (
 )
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
+from app.services.identity import face_provenance_accepted
 from app.services.labels import LabelExportResult, LabelService, Progress
 from app.services.paths import resolve_workspace_prefix
 from app.services.voiceprints import (
@@ -707,8 +708,26 @@ class MatchService(BaseService):
         the same face: it is updated only when the new quality is strictly
         higher, otherwise left untouched. With no such sample the vector is
         appended. Faceprints are internal and never exported.
+
+        Provenance gate (mirrors ``IdentityService`` via
+        :func:`app.services.identity.face_provenance_accepted`): a track
+        whose stored ``embedding_model`` is set and differs from the
+        configured backend, a legacy ``None`` model while the configured
+        backend is not ``sface``, or a set ``embedding_dim`` that differs
+        from the configured backend's raw width is never enrolled. Skipping
+        is logged with the track id only; confirmation itself still stands.
         """
 
+        if not face_provenance_accepted(
+            track.embedding_model,
+            settings.face_embed_backend,
+            getattr(track, "embedding_dim", None),
+        ):
+            logger.warning(
+                "not storing a faceprint for track %s: embedding provenance mismatch",
+                track.id,
+            )
+            return None
         model = str(settings.face_embed_backend or "arcface")
         vector = np.asarray(track.embedding, dtype=np.float32)
         norm = float(np.linalg.norm(vector))
