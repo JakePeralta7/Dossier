@@ -67,7 +67,10 @@ export interface UseEditorSessionResult {
   canReopen: boolean;
   /** Start over: bump the generation, remount the iframe, open a fresh session. */
   reopen: () => void;
-  /** Generation counter; pass as the iframe `key` so reopen remounts it. */
+  /**
+   * Generation counter; combined with the episode id as the iframe `key`
+   * so reopen remounts it.
+   */
   iframeKey: number;
   /** Attach to the editor iframe element; the hook reads its `contentWindow`. */
   iframeRef: RefObject<HTMLIFrameElement | null>;
@@ -164,7 +167,9 @@ async function readSaveErrorDetail(response: Response): Promise<string> {
  * Own the FilmCraft editor session for one episode: create the edit session,
  * wait for the iframe, import every virtual file, open the project, and write
  * project saves back as new Dossier revisions. Render
- * `<iframe key={iframeKey} ref={iframeRef} src={iframeSrc} />` alongside it.
+ * `<iframe key={generationKey} ref={iframeRef} src={iframeSrc} />` (episode
+ * id + `iframeKey`) alongside it, so an episode change remounts a fresh
+ * editor instead of reusing the previous episode's loaded one.
  */
 export function useEditorSession(
   episodeId: string | null | undefined,

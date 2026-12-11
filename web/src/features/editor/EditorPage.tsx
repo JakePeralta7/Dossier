@@ -12,6 +12,9 @@ const INVALID_EPISODE_MESSAGE =
 const LEAVE_UNSAVED_MESSAGE =
   'Unsaved changes in the editor will be lost. Leave the editor anyway?';
 
+const REOPEN_UNSAVED_MESSAGE =
+  'Unsaved changes in the editor will be discarded. Reopen the editor anyway?';
+
 /**
  * States reachable only after `filmcraft:ready`: the ready wait resolves
  * into importing/opening-project, then editing and its downstream states.
@@ -46,8 +49,9 @@ function reopenLabel(state: EditorSessionState): string {
  * Full-viewport FilmCraft editor outside the app shell: one quiet projection
  * rail over the editor iframe, with flush error/warning strips spliced
  * directly under it. The session hook owns the bridge (including its
- * `beforeunload` dirty guard); this page only adds the in-app back-link
- * confirmation, which declarative `BrowserRouter` cannot block natively.
+ * `beforeunload` dirty guard); this page adds the in-app back-link
+ * confirmation and the popstate guard below, which declarative
+ * `BrowserRouter` cannot block natively.
  */
 export function EditorPage() {
   const { id = '' } = useParams<{ id: string }>();
@@ -57,6 +61,47 @@ export function EditorPage() {
   // POSTs nothing for a missing id) and the label fetch below is skipped.
   const session = useEditorSession(isValidEpisodeId ? episodeId : null);
   const [episodeTitle, setEpisodeTitle] = useState<string | null>(null);
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const dirtyRef = useRef(session.dirty);
+  // The editor URL as of the last committed episode, captured before any
+  // popstate moves the browser URL away from it (see the guard below).
+  const currentUrlRef = useRef(window.location.href);
+  const allowNextPopStateRef = useRef(false);
+
+  useEffect(() => {
+    dirtyRef.current = session.dirty;
+  }, [session.dirty]);
+
+  useEffect(() => {
+    currentUrlRef.current = window.location.href;
+  }, [episodeId]);
+
+  // This route is outside AppShell/useRouteChrome, so move keyboard/SR focus
+  // to the sr-only heading on entry only.
+  useEffect(() => {
+    headingRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  // Browser Back/Forward bypasses both the back-link confirmation and
+  // `beforeunload`: while dirty, re-push the editor URL to stay, confirm,
+  // and only then navigate back once — the confirming navigation's own
+  // popstate is let through by the suppress flag.
+  useEffect(() => {
+    const onPopState = () => {
+      if (allowNextPopStateRef.current) {
+        allowNextPopStateRef.current = false;
+        return;
+      }
+      if (!dirtyRef.current) return;
+      window.history.pushState(null, '', currentUrlRef.current);
+      if (window.confirm(LEAVE_UNSAVED_MESSAGE)) {
+        allowNextPopStateRef.current = true;
+        window.history.back();
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   // Fade the iframe in once per generation, only after that generation's
   // editor has signalled ready (the latch effect below). The latch is keyed
@@ -123,6 +168,11 @@ export function EditorPage() {
     }
   };
 
+  const handleReopenClick = () => {
+    if (session.dirty && !window.confirm(REOPEN_UNSAVED_MESSAGE)) return;
+    session.reopen();
+  };
+
   const canReopen = isValidEpisodeId && session.canReopen;
   const renderReopenButton = () =>
     canReopen ? (
@@ -130,7 +180,7 @@ export function EditorPage() {
         type="button"
         variant="secondary"
         size="sm"
-        onClick={session.reopen}
+        onClick={handleReopenClick}
         aria-label={reopenLabel(session.state)}
       >
         Reopen editor
@@ -145,7 +195,9 @@ export function EditorPage() {
         {isValidEpisodeId && session.dirty ? (
           <span aria-hidden="true" className="absolute inset-y-0 left-0 w-1 bg-accent-500" />
         ) : null}
-        <h1 className="sr-only">Editor</h1>
+        <h1 ref={headingRef} tabIndex={-1} className="sr-only">
+          Editor
+        </h1>
         <Link
           to={`/episodes/${episodeId}`}
           onClick={handleBackClick}
@@ -188,7 +240,7 @@ export function EditorPage() {
       <main className="min-h-0 flex-1 bg-bg-muted">
         {isValidEpisodeId ? (
           <iframe
-            key={session.iframeKey}
+            key={generationKey}
             ref={session.iframeRef}
             src={session.iframeSrc}
             title={episodeTitle ? `FilmCraft editor — ${episodeTitle}` : 'FilmCraft editor'}
