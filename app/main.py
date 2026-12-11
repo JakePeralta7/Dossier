@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import logging
+import mimetypes
 import re
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.staticfiles import StaticFiles
@@ -36,6 +38,14 @@ install_access_log_redaction()
 # The built SPA is copied to app/ui by the image build. Locally, point
 # DOSSIER_UI_DIR at web/dist to exercise the same mount.
 UI_DIR = Path(settings.ui_dir) if settings.ui_dir else Path(__file__).parent / "ui"
+# The pinned FilmCraft web build embedded by the image (app/filmcraft-ui);
+# served at /editor/ below. Read from the module global per request so tests
+# can monkeypatch it at a tmp dir.
+FILMCRAFT_UI_DIR = (
+    Path(settings.filmcraft_ui_dir)
+    if settings.filmcraft_ui_dir
+    else Path(__file__).parent / "filmcraft-ui"
+)
 
 _HOST_HEADER = re.compile(r"^[A-Za-z0-9.\-:\[\]]{1,255}$")
 
@@ -131,6 +141,7 @@ def _content_security_policy(request: Request) -> str:
             "font-src 'self' data:",
             f"connect-src {connect}",
             "worker-src 'self' blob:",
+            "frame-src 'self'",
             "object-src 'none'",
             "base-uri 'self'",
             "form-action 'self'",
@@ -146,17 +157,103 @@ async def security_headers(request: Request, call_next: RequestResponseEndpoint)
 
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
-    response.headers.setdefault("X-Frame-Options", "DENY")
-    if path == "/" or path.startswith("/ui"):
+    if path == "/editor" or path.startswith("/editor/"):
+        # The editor is framed by the same-origin SPA. Replicate the old
+        # nginx headers exactly: this CSP and nothing else (a restrictive
+        # default-src could break the wasm app), and no X-Frame-Options.
         response.headers.setdefault(
-            "Content-Security-Policy", _content_security_policy(request)
+            "Content-Security-Policy", "frame-ancestors 'self'"
         )
+    else:
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        if path == "/" or path.startswith("/ui"):
+            response.headers.setdefault(
+                "Content-Security-Policy", _content_security_policy(request)
+            )
     if path.startswith("/api/"):
         response.headers.setdefault("Cache-Control", "no-store")
     return response
 
 
 app.include_router(api_router)
+
+
+def _editor_media_type(target: Path) -> str:
+    # A wrong wasm type makes the browser refuse to stream-compile it, so set
+    # it explicitly regardless of mimetypes guessing.
+    if target.suffix.lower() == ".wasm":
+        return "application/wasm"
+    guessed, _ = mimetypes.guess_type(target.name)
+    return guessed or "application/octet-stream"
+
+
+def _accepts_gzip(request: Request) -> bool:
+    for part in request.headers.get("accept-encoding", "").split(","):
+        if part.split(";")[0].strip().lower() == "gzip":
+            return True
+    return False
+
+
+# The pinned FilmCraft web build, embedded at app/filmcraft-ui by the image
+# build and served on this origin at /editor/ (replacing the old
+# filmcraft-web nginx container). Registered unconditionally: the handler
+# reads FILMCRAFT_UI_DIR at request time and 404s when the assets are absent
+# (dev/test trees). Like every non-UI route it stays behind the setup gate.
+# HEAD rides along with GET (the old nginx static serving answered it;
+# FastAPI's @app.get alone would 405 it).
+@app.api_route("/editor", methods=["GET", "HEAD"], include_in_schema=False)
+def editor_redirect() -> RedirectResponse:
+    return RedirectResponse("/editor/", status_code=307)
+
+
+@app.api_route(
+    "/editor/{path:path}", methods=["GET", "HEAD"], include_in_schema=False
+)
+def editor_app(path: str, request: Request) -> FileResponse:
+    root = FILMCRAFT_UI_DIR.resolve()
+    target = (FILMCRAFT_UI_DIR / path).resolve()
+    if not path or target.is_dir():
+        target = root / "index.html"
+    if root in target.parents and target.is_file():
+        headers: dict[str, str] = {}
+        suffix = target.suffix.lower()
+        # Cache policy matching the old nginx map: hashed js/wasm assets are
+        # immutable, the html shell must revalidate, others uncached-header.
+        if suffix in {".js", ".wasm"}:
+            headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        elif suffix == ".html":
+            headers["Cache-Control"] = "no-cache"
+        media_type = _editor_media_type(target)
+        gzipped = target.with_name(target.name + ".gz")
+        if (
+            suffix in {".wasm", ".js", ".html"}
+            and gzipped.is_file()
+            and _accepts_gzip(request)
+        ):
+            headers["Content-Encoding"] = "gzip"
+            headers["Vary"] = "Accept-Encoding"
+            return FileResponse(gzipped, media_type=media_type, headers=headers)
+        return FileResponse(target, media_type=media_type, headers=headers)
+    raise HTTPException(404)
+
+
+# Bookmark compat for the old host page on the editor origin: bounce a valid
+# episode id into the SPA's editor route. The /host/ static files themselves
+# are not served.
+@app.api_route("/host", methods=["GET", "HEAD"], include_in_schema=False)
+@app.api_route("/host/", methods=["GET", "HEAD"], include_in_schema=False)
+def host_redirect(request: Request) -> RedirectResponse:
+    raw = request.query_params.get("episode")
+    episode: uuid.UUID | None = None
+    if raw:
+        try:
+            episode = uuid.UUID(raw)
+        except ValueError:
+            episode = None
+    if episode is None:
+        raise HTTPException(404)
+    return RedirectResponse(f"/ui/episodes/{episode}/editor", status_code=307)
+
 
 # The built SPA is copied to app/ui by the image build. When it is absent
 # (development and tests) the JSON root endpoint remains available.

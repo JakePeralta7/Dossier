@@ -493,6 +493,7 @@ class Settings(BaseSettings):
     api_host: str = "127.0.0.1"
     api_port: int = 8000
     ui_dir: Path | None = None
+    filmcraft_ui_dir: Path | None = None
     # Host-header allowlist (post-setup DNS-rebinding defense, Nextcloud
     # ``trusted_domains`` pattern). Env ``DOSSIER_TRUSTED_HOSTS`` is
     # comma-separated; bootstrap-only like the database DSN, so it is
