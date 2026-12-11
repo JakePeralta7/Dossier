@@ -582,6 +582,46 @@ async def test_concurrent_runs_never_corrupt_the_outputs(
                 await cleanup.commit()
 
 
+async def test_a_failed_srt_swap_restores_the_previous_transcript(
+    uow: UnitOfWork, datasets_dir: Path, store: FakeObjectStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seeded = await seed_episode(uow, datasets_dir, store)
+    episode: Episode = seeded["episode"]  # type: ignore[assignment]
+    install_probe(monkeypatch)
+    install_extract(monkeypatch)
+    service = TranscribeService(
+        uow,
+        datasets_dir=datasets_dir,
+        store=store,
+        transcriber_factory=factory_for(
+            FakeTranscriber(segments=(TranscriptSegment(0.0, 1.0, "first"),))
+        ),
+    )
+    await service.transcribe(episode.id)
+    published = _transcript_text(store, 1)
+
+    # The captions copy fails after the transcript copy: the pointer must
+    # stay on generation 1 and the published bytes remain intact.
+    from app.core.exceptions import StorageError
+
+    original_copy = store.copy
+
+    async def failing_copy(source_key: str, destination_key: str):  # type: ignore[no-untyped-def]
+        if destination_key == captions_key(PREFIX, 2):
+            raise StorageError("object storage operation failed")
+        return await original_copy(source_key, destination_key)
+
+    monkeypatch.setattr(store, "copy", failing_copy)
+
+    with pytest.raises(StorageError):
+        await service.transcribe(episode.id)
+
+    assert _transcript_text(store, 1) == published
+    row = await uow.repository(Episode).get(episode.id)
+    assert row is not None and row.transcript_generation == 1
+    assert store.staging_keys() == []
+
+
 # ------------------------------------------------------------------ language/model
 
 

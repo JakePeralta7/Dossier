@@ -842,10 +842,6 @@ def test_fetch_models_skips_the_manual_artifact(
     assert "never downloaded" in captured.out
 
 
-@pytest.mark.skipif(
-    os.environ.get("DOSSIER_TEST_API_IMAGE") != "1",
-    reason="missing-dependency errors only run in the API-image CI job",
-)
 @pytest.mark.parametrize(
     ("module", "factory", "needle"),
     [

@@ -1999,6 +1999,23 @@ async def test_detect_asd_builds_one_scorer_and_decodes_once_per_angle(
     assert all(has_samples for _, has_samples in scorer.calls)
 
 
+async def test_detect_asd_propagates_scorer_failures(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    require_ffmpeg()
+    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    angle = next(source for source in episode.sources if source.kind == "angle")
+    await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=angle)
+
+    def broken(_self: TrackService, _providers: Any) -> None:
+        raise RuntimeError("bad ASD artifact")
+
+    monkeypatch.setattr(TrackService, "_make_asd_scorer", broken)
+
+    with pytest.raises(RuntimeError, match="bad ASD artifact"):
+        await TrackService(uow, datasets_dir=datasets, store=store).detect_asd(episode.id)
+
+
 async def test_detect_asd_scores_every_angle_and_persists_frame_scores(
     uow: UnitOfWork,
     tmp_path: Path,
