@@ -9,27 +9,43 @@ them (a provider message may echo request or credential material).
 
 Completion write order is the safety contract: volume secret files first,
 then ``settings.json`` *without* the completion marker (which by itself is
-never ``setup_complete``), then ``settings.json`` *with* the marker, and
-the setup token deleted last. A crash between steps leaves a resumable,
-visibly incomplete setup - never a half-complete one that reads complete.
+never ``setup_complete``), then the pinned model artifacts are downloaded
+and uploaded to the bucket, then ``settings.json`` *with* the marker, and
+the setup token deleted last. A crash or a model-download failure between
+steps leaves a resumable, visibly incomplete setup - never a half-complete
+one that reads complete. The download runs awaited inside completion (the
+wizard polls status concurrently for progress); its failure withholds the
+marker and keeps the token, including under ``force`` (force only skips
+the S3 probe).
 """
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import logging
 import os
 import secrets
 import threading
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
+
+import anyio
 
 from app.config import (
     read_persisted_settings_file,
     write_persisted_settings,
 )
-from app.storage import resolve_s3_config
+from app.core.exceptions import InvalidOperationError, StorageError
+from app.services.model_download import (
+    ARTIFACTS,
+    ModelDownloadError,
+    download_and_upload_models,
+)
+from app.storage import create_s3_object_store, resolve_s3_config
 
 if TYPE_CHECKING:
     from app.config import Settings
@@ -45,8 +61,16 @@ LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 # Serializes the completion write section within this (single) API
 # process: concurrent completes must never interleave secret/settings
-# writes into a mismatched endpoint+credentials pair.
-_COMPLETE_WRITE_LOCK = threading.Lock()
+# writes into a mismatched endpoint+credentials pair. Reentrant so the
+# sync ``complete_setup`` wrapper (which holds it across the whole flow
+# in its calling thread) composes with the per-section acquisitions in
+# ``complete_setup_async`` on that same thread.
+_COMPLETE_WRITE_LOCK = threading.RLock()
+
+# Serializes whole ``complete_setup_async`` flows on one event loop: a
+# second concurrent completion waits instead of interleaving its
+# persist/download/marker steps with the first.
+_COMPLETE_FLOW_LOCK = asyncio.Lock()
 
 S3_ERROR_CODES = frozenset(
     {
@@ -257,6 +281,139 @@ def write_secret_file(path: Path, value: str) -> None:
     _fsync_dir(path.parent)
 
 
+# --------------------------------------------------------- model download state
+
+
+ModelDownloadStatus = Literal["not_started", "downloading", "complete", "failed"]
+
+
+@dataclass
+class ModelDownloadState:
+    """Live progress of the (single-flight) model download/upload run."""
+
+    status: ModelDownloadStatus = "not_started"
+    total: int = 0
+    done: int = 0
+    current: str | None = None
+    error_code: str | None = None
+
+
+_model_download_state = ModelDownloadState()
+# Single-flight: held for the whole run; a second caller fails fast with
+# InvalidOperationError instead of queueing a duplicate multi-GB download.
+_model_download_lock = asyncio.Lock()
+# Threading guard checked before the asyncio lock: the sync completion
+# wrapper runs the download on per-thread loops, and this makes the
+# already-downloading rejection immediate and loop-independent.
+_model_download_guard = threading.Lock()
+
+
+def model_download_snapshot() -> dict[str, Any]:
+    """Secret-free ``models_*`` status fields for the status payloads."""
+
+    state = _model_download_state
+    return {
+        "models_state": state.status,
+        "models_total": state.total,
+        "models_done": state.done,
+        "models_current": state.current,
+        "models_error_code": state.error_code,
+    }
+
+
+def reset_model_download_state() -> None:
+    """Reset progress to ``not_started`` (test isolation / fresh process)."""
+
+    state = _model_download_state
+    state.status = "not_started"
+    state.total = 0
+    state.done = 0
+    state.current = None
+    state.error_code = None
+
+
+def _record_model_progress(done: int, total: int, current: str | None) -> None:
+    state = _model_download_state
+    state.status = "downloading"
+    state.done = done
+    state.total = total
+    state.current = current
+
+
+async def _run_model_download() -> None:
+    """Download+upload every pinned artifact via the live S3 factories.
+
+    The one seam tests monkeypatch (success no-op / ModelDownloadError
+    failure): resolve the live config, build the bucket store, then run
+    the shared downloader against ``settings.models_dir`` with live
+    progress recording. Raises ModelDownloadError secret-free.
+    """
+
+    from app.config import settings as live_settings
+
+    resolved = resolve_s3_config(live_settings)
+    if not resolved.configured:
+        raise ModelDownloadError(
+            "not_configured", "object storage is not configured"
+        )
+    try:
+        store = create_s3_object_store(
+            endpoint_url=resolved.endpoint_url,
+            bucket=resolved.bucket,
+            region=resolved.region,
+            addressing_style=resolved.addressing_style,
+            access_key_file=resolved.access_key_file,
+            secret_key_file=resolved.secret_key_file,
+        )
+    except StorageError:
+        raise ModelDownloadError(
+            "not_configured", "object storage is not configured"
+        ) from None
+    await download_and_upload_models(
+        store, live_settings.models_dir, progress=_record_model_progress
+    )
+
+
+async def run_model_download() -> dict[str, Any]:
+    """Run the single-flight model download; return the status snapshot.
+
+    Raises InvalidOperationError when a run is already in progress and
+    ModelDownloadError (state ``failed``) on download/upload failure.
+    """
+
+    if not _model_download_guard.acquire(blocking=False):
+        raise InvalidOperationError("model download already in progress")
+    try:
+        async with _model_download_lock:
+            state = _model_download_state
+            state.status = "downloading"
+            state.total = len(ARTIFACTS)
+            state.done = 0
+            state.current = None
+            state.error_code = None
+            try:
+                outcome = _run_model_download()
+                if inspect.isawaitable(outcome):
+                    await outcome
+            except ModelDownloadError as exc:
+                state.status = "failed"
+                state.error_code = exc.code
+                raise
+            except Exception:  # noqa: BLE001 - mapped secret-free
+                state.status = "failed"
+                state.error_code = "download_failed"
+                raise ModelDownloadError(
+                    "download_failed", "model download failed"
+                ) from None
+            state.status = "complete"
+            if state.total:
+                state.done = state.total
+            state.current = None
+            return model_download_snapshot()
+    finally:
+        _model_download_guard.release()
+
+
 # -------------------------------------------------------------------- status
 
 
@@ -283,6 +440,7 @@ def build_status(config: Settings) -> dict[str, Any]:
         "s3_addressing_style": resolved.addressing_style if configured else None,
         "access_key_present": access_stored is not None,
         "secret_key_present": secret_stored is not None,
+        **model_download_snapshot(),
     }
 
 
@@ -471,7 +629,7 @@ def test_connection(
 # ------------------------------------------------------------------ complete
 
 
-def complete_setup(
+def _persist_without_marker(
     config: Settings,
     *,
     endpoint_url: str,
@@ -480,46 +638,20 @@ def complete_setup(
     addressing_style: str,
     access_key: str,
     secret_key: str,
-    force: bool = False,
+    effective_access: str,
+    effective_secret: str,
 ) -> dict[str, Any]:
-    """Persist a completed setup. See the module docstring for write order."""
+    """Write secrets first, then settings *without* the completion marker.
 
-    effective_access, access_source = _effective_secret(config, access_key, access=True)
-    effective_secret, secret_source = _effective_secret(config, secret_key, access=False)
+    Serialized in-process: two concurrent completes (the API is a single
+    process) must not interleave into a mismatched endpoint+credentials
+    pair. Returns the persisted ``values`` for the later marker write.
+    The markerless settings alone are never ``setup_complete``; they let
+    the model download resolve the just-written S3 config through the
+    normal factories, and a failed download leaves them in place for the
+    wizard's retry.
+    """
 
-    missing: dict[str, str] = {}
-    if not effective_access:
-        missing["s3_access_key"] = "access key is required on first setup"
-    if not effective_secret:
-        missing["s3_secret_key"] = "secret key is required on first setup"
-    if missing:
-        raise SetupProblem(
-            422,
-            "request validation failed",
-            fields=missing,
-        )
-
-    if not force:
-        error_code = probe_s3_bucket(
-            endpoint_url=endpoint_url,
-            bucket=bucket,
-            region=region,
-            addressing_style=addressing_style,
-            access_key=effective_access,
-            secret_key=effective_secret,
-        )
-        if error_code is not None:
-            raise SetupProblem(
-                422,
-                f"S3 connection test failed ({error_code})",
-                error_code=error_code,
-                fields={"s3_endpoint_url": f"S3 connection test failed ({error_code})"},
-            )
-
-    # Serialize the whole write section in-process: two concurrent
-    # completes (the API is a single process) must not interleave into a
-    # mismatched endpoint/credentials pair. The probe above is read-only
-    # and stays outside the lock.
     with _COMPLETE_WRITE_LOCK:
         config_dir = Path(config.config_dir)
         volume_access, volume_secret = volume_secret_paths(config_dir)
@@ -534,7 +666,6 @@ def complete_setup(
             write_secret_file(volume_secret, secret_key)
         elif _read_secret_value(volume_secret) is None:
             write_secret_file(volume_secret, effective_secret)
-        del access_source, secret_source  # provenance consumed above
 
         try:
             parsed = read_persisted_settings_file(config_dir)
@@ -554,13 +685,165 @@ def complete_setup(
 
         # Settings without the marker first: not setup_complete by itself.
         write_persisted_settings(config_dir, values, setup_completed_at=None)
-        # Marker last (the ``setup_completed_at`` field Task 4 defined),
-        # then the one-time token is deleted.
+        return values
+
+
+def _write_completion_marker(config: Settings, values: dict[str, Any]) -> None:
+    """Marker last, then the one-time token is deleted (final step)."""
+
+    with _COMPLETE_WRITE_LOCK:
+        config_dir = Path(config.config_dir)
         marker = datetime.now(UTC).isoformat().replace("+00:00", "Z")
         write_persisted_settings(config_dir, values, setup_completed_at=marker)
         delete_setup_token(config_dir)
 
+
+async def complete_setup_async(
+    config: Settings,
+    *,
+    endpoint_url: str,
+    bucket: str,
+    region: str,
+    addressing_style: str,
+    access_key: str,
+    secret_key: str,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Persist a completed setup. See the module docstring for write order.
+
+    Probe (unless ``force``) -> secrets+settings without marker ->
+    awaited model download -> marker + token deletion. A download
+    failure raises a secret-free 422 SetupProblem with the marker
+    withheld and the token intact (``force`` does not skip the download).
+    """
+
+    async with _COMPLETE_FLOW_LOCK:
+        effective_access, access_source = _effective_secret(
+            config, access_key, access=True
+        )
+        effective_secret, secret_source = _effective_secret(
+            config, secret_key, access=False
+        )
+
+        missing: dict[str, str] = {}
+        if not effective_access:
+            missing["s3_access_key"] = "access key is required on first setup"
+        if not effective_secret:
+            missing["s3_secret_key"] = "secret key is required on first setup"
+        if missing:
+            raise SetupProblem(
+                422,
+                "request validation failed",
+                fields=missing,
+            )
+        del access_source, secret_source  # provenance consumed below
+
+        if not force:
+            # Read-only probe; stays off the event loop so status polling
+            # keeps answering while it runs.
+            error_code = await anyio.to_thread.run_sync(
+                lambda: probe_s3_bucket(
+                    endpoint_url=endpoint_url,
+                    bucket=bucket,
+                    region=region,
+                    addressing_style=addressing_style,
+                    access_key=effective_access,
+                    secret_key=effective_secret,
+                )
+            )
+            if error_code is not None:
+                raise SetupProblem(
+                    422,
+                    f"S3 connection test failed ({error_code})",
+                    error_code=error_code,
+                    fields={
+                        "s3_endpoint_url": f"S3 connection test failed ({error_code})"
+                    },
+                )
+
+        values = _persist_without_marker(
+            config,
+            endpoint_url=endpoint_url,
+            bucket=bucket,
+            region=region,
+            addressing_style=addressing_style,
+            access_key=access_key,
+            secret_key=secret_key,
+            effective_access=effective_access,
+            effective_secret=effective_secret,
+        )
+
+        try:
+            await run_model_download()
+        except ModelDownloadError as exc:
+            raise SetupProblem(
+                422,
+                f"model download failed ({exc.code})",
+                error_code=exc.code,
+            ) from None
+        except InvalidOperationError:
+            raise SetupProblem(
+                422,
+                "model download failed (download_failed)",
+                error_code="download_failed",
+            ) from None
+
+        _write_completion_marker(config, values)
         return build_status(config)
+
+
+def complete_setup(
+    config: Settings,
+    *,
+    endpoint_url: str,
+    bucket: str,
+    region: str,
+    addressing_style: str,
+    access_key: str,
+    secret_key: str,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Synchronous completion wrapper over :func:`complete_setup_async`.
+
+    Preserves the original thread-friendly call shape (existing callers
+    invoke it from worker threads): with a running loop the flow runs on
+    a joined helper thread; without one it runs via ``asyncio.run``. The
+    write lock is held across the whole flow in the calling thread so
+    concurrent threaded completes serialize exactly as before.
+    """
+
+    kwargs: dict[str, Any] = {
+        "endpoint_url": endpoint_url,
+        "bucket": bucket,
+        "region": region,
+        "addressing_style": addressing_style,
+        "access_key": access_key,
+        "secret_key": secret_key,
+        "force": force,
+    }
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        with _COMPLETE_WRITE_LOCK:
+            return asyncio.run(complete_setup_async(config, **kwargs))
+
+    outcome: dict[str, Any] = {}
+
+    def _run() -> None:
+        try:
+            with _COMPLETE_WRITE_LOCK:
+                outcome["value"] = asyncio.run(
+                    complete_setup_async(config, **kwargs)
+                )
+        except BaseException as exc:  # noqa: BLE001 - re-raised on the loop
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=_run, name="setup-complete")
+    thread.start()
+    thread.join()
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["value"]
 
 
 def ensure_token_when_incomplete(config: Settings) -> None:
@@ -586,18 +869,24 @@ def ensure_token_when_incomplete(config: Settings) -> None:
 __all__ = [
     "LOOPBACK_HOSTS",
     "S3_ERROR_CODES",
+    "ModelDownloadState",
+    "ModelDownloadStatus",
     "SetupProblem",
     "build_s3_client",
     "build_status",
     "classify_s3_error",
     "complete_setup",
+    "complete_setup_async",
     "delete_setup_token",
     "ensure_setup_token",
     "ensure_token_when_incomplete",
     "is_loopback_host",
+    "model_download_snapshot",
     "parse_host_header",
     "probe_s3_bucket",
     "read_setup_token",
+    "reset_model_download_state",
+    "run_model_download",
     "setup_token_matches",
     "setup_token_path",
     "test_connection",

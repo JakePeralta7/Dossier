@@ -169,6 +169,19 @@ async def test_materialize_file_verifies_expected_sha256(
         await cache.materialize_file(store, "voice.onnx", expect_sha256=wrong)
 
 
+async def test_materialize_file_fetches_onnx_external_data_sidecar(
+    tmp_path: Path, store: FakeModelStore
+) -> None:
+    store.put("models/asd.onnx", b"graph-bytes")
+    store.put("models/asd.onnx.data", b"weight-bytes")
+    cache = ModelDownloadCache(tmp_path / "models", max_bytes=1024 * 1024)
+
+    path = await cache.materialize_file(store, "asd.onnx")
+
+    assert path.read_bytes() == b"graph-bytes"
+    assert (tmp_path / "models" / "asd.onnx.data").read_bytes() == b"weight-bytes"
+
+
 async def test_materialize_tree_missing_snapshot_fails_closed(
     tmp_path: Path, store: FakeModelStore
 ) -> None:
@@ -196,6 +209,27 @@ async def test_fetch_upload_round_trip_with_hash_verification(
     key = f"models/{yunet.relative_path.as_posix()}"
     assert store.objects[key] == b"yunet-bytes"
     assert result.failures == [(f"models/{sface.relative_path.as_posix()}", "local verification failed")]
+
+
+async def test_fetch_upload_includes_onnx_external_data_sidecar(
+    tmp_path: Path, store: FakeModelStore
+) -> None:
+    from tools.fetch_models import ModelArtifact, upload_artifacts
+
+    fake = ModelArtifact(
+        name="Fake ONNX", url=None, relative_path=Path("fake.onnx")
+    )
+    models_dir = tmp_path / "models"
+    models_dir.mkdir(parents=True)
+    (models_dir / "fake.onnx").write_bytes(b"graph-bytes")
+    (models_dir / "fake.onnx.data").write_bytes(b"weight-bytes")
+
+    result = await upload_artifacts(store, models_dir, artifacts=(fake,))
+
+    assert result.uploaded == 2
+    assert result.failed == 0
+    assert store.objects["models/fake.onnx"] == b"graph-bytes"
+    assert store.objects["models/fake.onnx.data"] == b"weight-bytes"
 
 
 async def test_pensieve_resolves_bucket_relative_model_row(

@@ -151,6 +151,58 @@
         }
       }
     },
+    "/api/settings/download-models": {
+      "post": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Download Models",
+        "description": "Retry the pinned model download+upload against the live S3 config.\n\nRuns inline (awaited) through the same single-flight download the\nsetup wizard uses; already-complete is idempotent (200 snapshot) and\na concurrent run is a 422. Failures set the models state to\n``failed`` with the closed error code and answer secret-free.",
+        "operationId": "download_models_api_settings_download_models_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupStatusOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A required service is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/setup/test-s3": {
       "post": {
         "tags": [
@@ -6692,6 +6744,49 @@
             "title": "Secret Key Present",
             "default": false
           },
+          "models_state": {
+            "type": "string",
+            "enum": [
+              "not_started",
+              "downloading",
+              "complete",
+              "failed"
+            ],
+            "title": "Models State",
+            "default": "not_started"
+          },
+          "models_total": {
+            "type": "integer",
+            "title": "Models Total",
+            "default": 0
+          },
+          "models_done": {
+            "type": "integer",
+            "title": "Models Done",
+            "default": 0
+          },
+          "models_current": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Models Current"
+          },
+          "models_error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Models Error Code"
+          },
           "ok": {
             "type": "boolean",
             "title": "Ok",
@@ -6817,6 +6912,49 @@
             "type": "boolean",
             "title": "Secret Key Present",
             "default": false
+          },
+          "models_state": {
+            "type": "string",
+            "enum": [
+              "not_started",
+              "downloading",
+              "complete",
+              "failed"
+            ],
+            "title": "Models State",
+            "default": "not_started"
+          },
+          "models_total": {
+            "type": "integer",
+            "title": "Models Total",
+            "default": 0
+          },
+          "models_done": {
+            "type": "integer",
+            "title": "Models Done",
+            "default": 0
+          },
+          "models_current": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Models Current"
+          },
+          "models_error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Models Error Code"
           }
         },
         "additionalProperties": false,
@@ -7225,7 +7363,7 @@
           "version"
         ],
         "title": "TrainingRunCreate",
-        "description": "Start an eval or train run.\n\n``params`` is passed to the train worker unchanged. Eval needs either\n``episode_id`` or ``params.dataset_dir``; the worker fails clearly when it\nhas neither. Training support is per kind: voice and asd only."
+        "description": "Start an eval or train run.\n\n``params`` is passed to the train worker unchanged. Eval needs either\n``episode_id`` or ``params.dataset_dir`` (a bucket-relative workspace\nprefix, not a local directory); the worker fails clearly when it\nhas neither. Training support is per kind: voice and asd only. The\nlocal directory params ``datasets_dir``/``runs_dir``/``models_dir`` are\nrejected: the bucket is authoritative."
       },
       "TrainingRunOut": {
         "properties": {

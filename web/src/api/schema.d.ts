@@ -93,6 +93,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/download-models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Download Models
+         * @description Retry the pinned model download+upload against the live S3 config.
+         *
+         *     Runs inline (awaited) through the same single-flight download the
+         *     setup wizard uses; already-complete is idempotent (200 snapshot) and
+         *     a concurrent run is a 422. Failures set the models state to
+         *     ``failed`` with the closed error code and answer secret-free.
+         */
+        post: operations["download_models_api_settings_download_models_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/setup/test-s3": {
         parameters: {
             query?: never;
@@ -2017,6 +2042,26 @@ export interface components {
              */
             secret_key_present: boolean;
             /**
+             * Models State
+             * @default not_started
+             * @enum {string}
+             */
+            models_state: "not_started" | "downloading" | "complete" | "failed";
+            /**
+             * Models Total
+             * @default 0
+             */
+            models_total: number;
+            /**
+             * Models Done
+             * @default 0
+             */
+            models_done: number;
+            /** Models Current */
+            models_current?: string | null;
+            /** Models Error Code */
+            models_error_code?: string | null;
+            /**
              * Ok
              * @default true
              */
@@ -2092,6 +2137,26 @@ export interface components {
              * @default false
              */
             secret_key_present: boolean;
+            /**
+             * Models State
+             * @default not_started
+             * @enum {string}
+             */
+            models_state: "not_started" | "downloading" | "complete" | "failed";
+            /**
+             * Models Total
+             * @default 0
+             */
+            models_total: number;
+            /**
+             * Models Done
+             * @default 0
+             */
+            models_done: number;
+            /** Models Current */
+            models_current?: string | null;
+            /** Models Error Code */
+            models_error_code?: string | null;
         };
         /**
          * SetupTestS3Request
@@ -2252,8 +2317,11 @@ export interface components {
          * @description Start an eval or train run.
          *
          *     ``params`` is passed to the train worker unchanged. Eval needs either
-         *     ``episode_id`` or ``params.dataset_dir``; the worker fails clearly when it
-         *     has neither. Training support is per kind: voice and asd only.
+         *     ``episode_id`` or ``params.dataset_dir`` (a bucket-relative workspace
+         *     prefix, not a local directory); the worker fails clearly when it
+         *     has neither. Training support is per kind: voice and asd only. The
+         *     local directory params ``datasets_dir``/``runs_dir``/``models_dir`` are
+         *     rejected: the bucket is authoritative.
          */
         TrainingRunCreate: {
             /**
@@ -2430,6 +2498,53 @@ export interface operations {
             };
             /** @description Resource not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description A required service is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    download_models_api_settings_download_models_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetupStatusOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -20,6 +20,7 @@ bucket keys; startup materialization skips them.
 from __future__ import annotations
 
 import threading
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -108,8 +109,30 @@ class ModelDownloadCache:
         *,
         expect_sha256: str | None = None,
     ) -> Path:
-        """Fill (or validate) one artifact at ``<models_dir>/<relative>``."""
+        """Fill (or validate) one artifact at ``<models_dir>/<relative>``.
 
+        An ``.onnx`` artifact exported with external data (the vendored
+        Light-ASD export: ``asd.onnx`` + ``asd.onnx.data``) also fetches its
+        ``<name>.data`` sidecar when the bucket has one: ONNX Runtime
+        resolves external data beside the model file, so the graph alone
+        does not load. A missing sidecar is fine (embedded weights).
+        """
+
+        path = await self._materialize_one(
+            store, relative_path, expect_sha256=expect_sha256
+        )
+        if relative_path.endswith(".onnx"):
+            with suppress(StorageNotFoundError):
+                await self._materialize_one(store, f"{relative_path}.data")
+        return path
+
+    async def _materialize_one(
+        self,
+        store: ObjectStore,
+        relative_path: str,
+        *,
+        expect_sha256: str | None = None,
+    ) -> Path:
         return await self._cache.materialize(
             store,
             model_key(relative_path),

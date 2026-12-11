@@ -27,7 +27,9 @@ from app.api.schemas.setup import (
     SetupTestS3Request,
 )
 from app.config import settings
+from app.core.exceptions import InvalidOperationError
 from app.services import setup as setup_service
+from app.services.model_download import ModelDownloadError
 from app.services.setup import SetupProblem
 
 router = APIRouter(tags=["setup"])
@@ -133,6 +135,39 @@ async def s3_settings() -> SetupStatusOut:
 
 
 @router.post(
+    "/api/settings/download-models",
+    response_model=SetupStatusOut,
+    responses={**errors(404, 422, 503)},
+)
+async def download_models() -> SetupStatusOut | JSONResponse:
+    """Retry the pinned model download+upload against the live S3 config.
+
+    Runs inline (awaited) through the same single-flight download the
+    setup wizard uses; already-complete is idempotent (200 snapshot) and
+    a concurrent run is a 422. Failures set the models state to
+    ``failed`` with the closed error code and answer secret-free.
+    """
+
+    if setup_service.model_download_snapshot()["models_state"] == "complete":
+        return SetupStatusOut.model_validate(_status_payload())
+    try:
+        await setup_service.run_model_download()
+    except InvalidOperationError:
+        return _problem_response(
+            SetupProblem(422, "model download already in progress")
+        )
+    except ModelDownloadError as exc:
+        return _problem_response(
+            SetupProblem(
+                422,
+                f"model download failed ({exc.code})",
+                error_code=exc.code,
+            )
+        )
+    return SetupStatusOut.model_validate(_status_payload())
+
+
+@router.post(
     "/setup/test-s3",
     response_model=S3ConnectionTestOut,
     responses={**errors(403, 404, 422, 503)},
@@ -178,17 +213,17 @@ async def complete_setup(
     _require_loopback(request)
     _require_token(request, setup_token)
     try:
-        result = await anyio.to_thread.run_sync(
-            lambda: setup_service.complete_setup(
-                settings,
-                endpoint_url=payload.s3_endpoint_url,
-                bucket=payload.s3_bucket,
-                region=payload.s3_region,
-                addressing_style=payload.s3_addressing_style,
-                access_key=payload.s3_access_key,
-                secret_key=payload.s3_secret_key,
-                force=payload.force,
-            )
+        # Awaited on the loop: secrets/settings without marker, then the
+        # model download (status polls answer concurrently), then marker.
+        result = await setup_service.complete_setup_async(
+            settings,
+            endpoint_url=payload.s3_endpoint_url,
+            bucket=payload.s3_bucket,
+            region=payload.s3_region,
+            addressing_style=payload.s3_addressing_style,
+            access_key=payload.s3_access_key,
+            secret_key=payload.s3_secret_key,
+            force=payload.force,
         )
     except SetupProblem as problem:
         return _problem_response(problem)

@@ -30,6 +30,9 @@ S3ErrorCode = Literal[
 ]
 
 
+ModelsState = Literal["not_started", "downloading", "complete", "failed"]
+
+
 class SetupStatusOut(APIModel):
     """Secret-free setup facts: what is configured, never credential values."""
 
@@ -41,6 +44,13 @@ class SetupStatusOut(APIModel):
     s3_addressing_style: str | None = None
     access_key_present: bool = False
     secret_key_present: bool = False
+    # Live model-download progress (setup completion downloads/uploads the
+    # pinned artifacts before writing the completion marker).
+    models_state: ModelsState = "not_started"
+    models_total: int = 0
+    models_done: int = 0
+    models_current: str | None = None
+    models_error_code: str | None = None
 
 
 class SetupCompleteOut(SetupStatusOut):
@@ -149,6 +159,7 @@ class S3ConnectionTestOut(APIModel):
 
 
 __all__ = [
+    "ModelsState",
     "S3ConnectionRequest",
     "S3ConnectionTestOut",
     "SetupCompleteOut",

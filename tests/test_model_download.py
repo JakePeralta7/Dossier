@@ -1,0 +1,272 @@
+"""Model download+upload service: stubbed downloader, fake bucket only.
+
+No network and no real S3: ``_download`` is monkeypatched at the
+``app.services.model_download`` seam and uploads land in FakeObjectStore.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import urllib.error
+from pathlib import Path
+
+import pytest
+
+from app.core.exceptions import StorageError
+from app.services import model_download
+from app.services.model_download import (
+    ModelArtifact,
+    ModelDownloadError,
+    download_and_upload_models,
+)
+from tests.fakes import CountingStore, FakeObjectStore
+
+
+def _artifact(
+    name: str,
+    filename: str,
+    data: bytes,
+    *,
+    url: str | None = None,
+    pin: bool = True,
+    manual_hint: str | None = None,
+) -> ModelArtifact:
+    return ModelArtifact(
+        name=name,
+        url=url if url is not None else f"https://example.test/{filename}",
+        relative_path=Path(filename),
+        sha256=hashlib.sha256(data).hexdigest() if pin else None,
+        size_bytes=len(data) if pin else None,
+        manual_hint=manual_hint,
+    )
+
+
+async def test_download_upload_round_trip_with_sidecar_and_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = FakeObjectStore()
+    models_dir = tmp_path / "models"
+    models_dir.mkdir(parents=True)
+
+    plain = _artifact("Plain file", "plain.bin", b"plain-bytes")
+    onnx = _artifact("Fake ONNX", "fake.onnx", b"graph-bytes")
+    # The ONNX artifact (and its external-data sidecar) is already local.
+    (models_dir / "fake.onnx").write_bytes(b"graph-bytes")
+    (models_dir / "fake.onnx.data").write_bytes(b"weight-bytes")
+
+    downloads: list[str] = []
+
+    def fake_download(url: str, destination: Path, *, timeout_s: float) -> Path:
+        downloads.append(url)
+        destination.write_bytes(b"plain-bytes")
+        return destination
+
+    monkeypatch.setattr(model_download, "_download", fake_download)
+
+    progress: list[tuple[int, int, str | None]] = []
+
+    def record(done: int, total: int, current: str | None) -> None:
+        progress.append((done, total, current))
+
+    result = await download_and_upload_models(
+        store, models_dir, progress=record, artifacts=(plain, onnx)
+    )
+
+    assert downloads == [plain.url]
+    assert (models_dir / "plain.bin").read_bytes() == b"plain-bytes"
+    assert store.objects["models/plain.bin"] == b"plain-bytes"
+    assert store.objects["models/fake.onnx"] == b"graph-bytes"
+    assert store.objects["models/fake.onnx.data"] == b"weight-bytes"
+    assert result.downloaded == 1
+    assert result.present == 1
+    assert result.uploaded == 3
+    assert progress == [(1, 2, "Plain file"), (2, 2, "Fake ONNX")]
+
+
+async def test_second_run_skips_download_and_upload_on_head_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = CountingStore()
+    models_dir = tmp_path / "models"
+    artifact = _artifact("Plain file", "plain.bin", b"plain-bytes")
+
+    downloads: list[str] = []
+
+    def fake_download(url: str, destination: Path, *, timeout_s: float) -> Path:
+        downloads.append(url)
+        destination.write_bytes(b"plain-bytes")
+        return destination
+
+    monkeypatch.setattr(model_download, "_download", fake_download)
+
+    first = await download_and_upload_models(store, models_dir, artifacts=(artifact,))
+    assert first.downloaded == 1
+    assert first.uploaded == 1
+    puts_after_first = store.put_count
+
+    second = await download_and_upload_models(store, models_dir, artifacts=(artifact,))
+    assert downloads == [artifact.url]  # local verified: no re-download
+    assert store.put_count == puts_after_first  # HEAD equal size: no re-upload
+    assert second.present == 1
+    assert second.uploaded == 0
+    assert second.skipped_existing == 1
+
+
+async def test_invalid_local_url_artifact_is_redownloaded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = FakeObjectStore()
+    models_dir = tmp_path / "models"
+    models_dir.mkdir(parents=True)
+    (models_dir / "plain.bin").write_bytes(b"wrong-bytes")
+    artifact = _artifact("Plain file", "plain.bin", b"right-bytes")
+
+    def fake_download(url: str, destination: Path, *, timeout_s: float) -> Path:
+        destination.write_bytes(b"right-bytes")
+        return destination
+
+    monkeypatch.setattr(model_download, "_download", fake_download)
+
+    result = await download_and_upload_models(store, models_dir, artifacts=(artifact,))
+
+    assert result.downloaded == 1
+    assert (models_dir / "plain.bin").read_bytes() == b"right-bytes"
+    assert store.objects["models/plain.bin"] == b"right-bytes"
+
+
+async def test_manual_asd_copies_bundled_files_and_sidecar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = FakeObjectStore()
+    bundled = tmp_path / "bundled"
+    bundled.mkdir(parents=True)
+    (bundled / "asd.onnx").write_bytes(b"graph-bytes")
+    (bundled / "asd.onnx.data").write_bytes(b"weight-bytes")
+    monkeypatch.setattr(model_download, "BUNDLED_MODEL_ASSETS_DIR", bundled)
+
+    artifact = ModelArtifact(
+        name="Light-ASD active speaker",
+        url=None,
+        relative_path=Path("asd.onnx"),
+        sha256=hashlib.sha256(b"graph-bytes").hexdigest(),
+        size_bytes=len(b"graph-bytes"),
+        manual_hint="export-asd hint",
+    )
+    models_dir = tmp_path / "models"
+
+    result = await download_and_upload_models(store, models_dir, artifacts=(artifact,))
+
+    assert result.copied == 1
+    assert (models_dir / "asd.onnx").read_bytes() == b"graph-bytes"
+    assert (models_dir / "asd.onnx.data").read_bytes() == b"weight-bytes"
+    assert store.objects["models/asd.onnx"] == b"graph-bytes"
+    assert store.objects["models/asd.onnx.data"] == b"weight-bytes"
+
+
+async def test_manual_asd_without_bundled_copy_fails_with_hint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = FakeObjectStore()
+    bundled = tmp_path / "bundled"
+    bundled.mkdir(parents=True)
+    monkeypatch.setattr(model_download, "BUNDLED_MODEL_ASSETS_DIR", bundled)
+
+    artifact = ModelArtifact(
+        name="Light-ASD active speaker",
+        url=None,
+        relative_path=Path("asd.onnx"),
+        sha256=hashlib.sha256(b"graph-bytes").hexdigest(),
+        size_bytes=len(b"graph-bytes"),
+        manual_hint="export it with export-asd",
+    )
+
+    with pytest.raises(ModelDownloadError, match="export-asd") as caught:
+        await download_and_upload_models(
+            store, tmp_path / "models", artifacts=(artifact,)
+        )
+
+    assert caught.value.code == "verify_failed"
+    assert store.objects == {}
+
+
+async def test_pin_verify_failure_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = FakeObjectStore()
+    artifact = _artifact("Plain file", "plain.bin", b"expected-bytes")
+
+    def fake_download(url: str, destination: Path, *, timeout_s: float) -> Path:
+        destination.write_bytes(b"wrong-bytes")
+        return destination
+
+    monkeypatch.setattr(model_download, "_download", fake_download)
+
+    with pytest.raises(ModelDownloadError) as caught:
+        await download_and_upload_models(
+            store, tmp_path / "models", artifacts=(artifact,)
+        )
+
+    assert caught.value.code == "verify_failed"
+    assert store.objects == {}
+
+
+async def test_download_failure_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = FakeObjectStore()
+    artifact = _artifact("Plain file", "plain.bin", b"plain-bytes")
+
+    def failing_download(url: str, destination: Path, *, timeout_s: float) -> Path:
+        raise urllib.error.URLError("no route to host")
+
+    monkeypatch.setattr(model_download, "_download", failing_download)
+
+    with pytest.raises(ModelDownloadError) as caught:
+        await download_and_upload_models(
+            store, tmp_path / "models", artifacts=(artifact,)
+        )
+
+    assert caught.value.code == "download_failed"
+    assert store.objects == {}
+
+
+class _FailingHeadStore(FakeObjectStore):
+    async def head(self, key: str):  # type: ignore[override]
+        raise StorageError("object storage operation failed")
+
+
+async def test_head_failure_maps_to_upload_failed(tmp_path: Path) -> None:
+    models_dir = tmp_path / "models"
+    models_dir.mkdir(parents=True)
+    (models_dir / "plain.bin").write_bytes(b"plain-bytes")
+    artifact = _artifact("Plain file", "plain.bin", b"plain-bytes")
+
+    with pytest.raises(ModelDownloadError) as caught:
+        await download_and_upload_models(
+            _FailingHeadStore(), models_dir, artifacts=(artifact,)
+        )
+
+    assert caught.value.code == "upload_failed"
+
+
+async def test_put_failure_maps_to_upload_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = CountingStore(fail_put_at=1)
+    models_dir = tmp_path / "models"
+    models_dir.mkdir(parents=True)
+    (models_dir / "plain.bin").write_bytes(b"plain-bytes")
+    artifact = _artifact("Plain file", "plain.bin", b"plain-bytes")
+
+    with pytest.raises(ModelDownloadError) as caught:
+        await download_and_upload_models(store, models_dir, artifacts=(artifact,))
+
+    assert caught.value.code == "upload_failed"
+    assert store.objects == {}
+
+
+async def test_missing_store_is_not_configured(tmp_path: Path) -> None:
+    with pytest.raises(ModelDownloadError) as caught:
+        await download_and_upload_models(None, tmp_path / "models")
+
+    assert caught.value.code == "not_configured"

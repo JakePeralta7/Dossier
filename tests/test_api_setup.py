@@ -9,6 +9,7 @@ config dir prepared in ``conftest``.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -28,6 +29,7 @@ from app.api import health as health_module
 from app.config import Settings, settings
 from app.main import app
 from app.services import setup as setup_service
+from app.services.model_download import ARTIFACTS, ModelDownloadError
 from app.storage import resolve_s3_config
 
 ACCESS_SENTINEL = "AKIA-SENTINEL-ACCESS-VALUE"
@@ -82,6 +84,24 @@ def config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         monkeypatch.delenv(variable, raising=False)
     monkeypatch.setattr(settings, "config_dir", tmp_path)
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def stub_model_download(monkeypatch: pytest.MonkeyPatch):
+    """Stub the model-download seam to succeed instantly and reset state.
+
+    Completion awaits the download, so without this every complete-flow
+    test would try real network/S3; with it they stay deterministic and
+    synchronous (marker assertions right after the POST still hold).
+    """
+
+    async def _download_ok() -> None:
+        return None
+
+    setup_service.reset_model_download_state()
+    monkeypatch.setattr(setup_service, "_run_model_download", _download_ok)
+    yield
+    setup_service.reset_model_download_state()
 
 
 @pytest.fixture
@@ -875,3 +895,174 @@ def test_websocket_rejected_pre_setup(
         socket.receive_json()
 
     assert caught.value.code == 1013
+
+
+# --------------------------------------------------------------- model download
+
+
+async def test_complete_blocked_when_model_download_fails_then_retry_completes(
+    client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_probe(monkeypatch, None)
+
+    async def fail() -> None:
+        raise ModelDownloadError("download_failed", "YuNet face detector: download failed")
+
+    monkeypatch.setattr(setup_service, "_run_model_download", fail)
+    token = _token(config_dir)
+
+    for extra in ({}, {"force": True}):
+        # Force only skips the S3 probe: completion stays blocked.
+        response = await client.post(
+            "/setup/complete",
+            json={**PAYLOAD, **extra},
+            headers={"X-Setup-Token": token},
+        )
+        assert response.status_code == 422, response.text
+        assert response.json()["error_code"] == "download_failed"
+        _assert_secret_free(response.text)
+        # Marker withheld (settings persisted without it), token intact.
+        assert (config_dir / "setup.token").is_file()
+        assert settings.setup_complete is False
+        document = json.loads((config_dir / "settings.json").read_text(encoding="utf-8"))
+        assert not document.get("setup_completed_at")
+
+    status = await client.get("/setup/status")
+    assert status.status_code == 200, status.text
+    body = status.json()
+    assert body["models_state"] == "failed"
+    assert body["models_error_code"] == "download_failed"
+    assert body["models_total"] == len(ARTIFACTS)
+    assert body["setup_complete"] is False
+    _assert_secret_free(status.text)
+
+    async def ok() -> None:
+        return None
+
+    monkeypatch.setattr(setup_service, "_run_model_download", ok)
+    retry = await client.post(
+        "/setup/complete",
+        json=PAYLOAD,
+        headers={"X-Setup-Token": token},
+    )
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["setup_complete"] is True
+    assert retry.json()["models_state"] == "complete"
+    assert not (config_dir / "setup.token").exists()
+    _assert_secret_free(retry.text)
+
+
+async def test_status_models_fields_present_pre_and_post_setup(
+    client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pre = await client.get("/setup/status")
+    assert pre.status_code == 200, pre.text
+    pre_body = pre.json()
+    assert pre_body["models_state"] == "not_started"
+    assert pre_body["models_total"] == 0
+    assert pre_body["models_done"] == 0
+    assert pre_body["models_current"] is None
+    assert pre_body["models_error_code"] is None
+    _assert_secret_free(pre.text)
+
+    _stub_probe(monkeypatch, None)
+    completed = await _complete(client, config_dir)
+    assert completed.status_code == 200, completed.text
+    assert completed.json()["models_state"] == "complete"
+    assert completed.json()["models_total"] == len(ARTIFACTS)
+    assert completed.json()["models_done"] == len(ARTIFACTS)
+
+    post = await client.get("/api/settings/s3")
+    assert post.status_code == 200, post.text
+    post_body = post.json()
+    assert post_body["models_state"] == "complete"
+    assert post_body["models_total"] == len(ARTIFACTS)
+    assert post_body["models_done"] == len(ARTIFACTS)
+    assert post_body["models_current"] is None
+    assert post_body["models_error_code"] is None
+    _assert_secret_free(post.text)
+
+
+async def test_download_models_endpoint_happy_and_idempotent_complete(
+    client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    completed = await _complete(client, config_dir, force=True)
+    assert completed.status_code == 200, completed.text
+
+    calls: list[int] = []
+
+    async def ok() -> None:
+        calls.append(1)
+
+    monkeypatch.setattr(setup_service, "_run_model_download", ok)
+    # Simulate a fresh process whose in-memory state has not run yet.
+    setup_service.reset_model_download_state()
+
+    first = await client.post("/api/settings/download-models")
+    assert first.status_code == 200, first.text
+    assert first.json()["models_state"] == "complete"
+    assert first.json()["setup_complete"] is True
+    assert len(calls) == 1
+    _assert_secret_free(first.text)
+
+    second = await client.post("/api/settings/download-models")
+    assert second.status_code == 200, second.text
+    assert second.json()["models_state"] == "complete"
+    assert len(calls) == 1  # idempotent: no second run
+    _assert_secret_free(second.text)
+
+
+async def test_download_models_endpoint_failure_sets_failed_state(
+    client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    completed = await _complete(client, config_dir, force=True)
+    assert completed.status_code == 200, completed.text
+
+    async def fail() -> None:
+        raise ModelDownloadError("upload_failed", "upload failed (object storage)")
+
+    monkeypatch.setattr(setup_service, "_run_model_download", fail)
+    setup_service.reset_model_download_state()
+
+    response = await client.post("/api/settings/download-models")
+    assert response.status_code == 422, response.text
+    assert response.json()["error_code"] == "upload_failed"
+    _assert_secret_free(response.text)
+
+    status = await client.get("/api/settings/s3")
+    assert status.json()["models_state"] == "failed"
+    assert status.json()["models_error_code"] == "upload_failed"
+    _assert_secret_free(status.text)
+
+
+async def test_download_models_endpoint_already_running_is_422(
+    client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    completed = await _complete(client, config_dir, force=True)
+    assert completed.status_code == 200, completed.text
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow() -> None:
+        started.set()
+        await release.wait()
+
+    monkeypatch.setattr(setup_service, "_run_model_download", slow)
+    setup_service.reset_model_download_state()
+
+    first_task = asyncio.create_task(client.post("/api/settings/download-models"))
+    await asyncio.wait_for(started.wait(), timeout=5)
+
+    during = await client.get("/api/settings/s3")
+    assert during.json()["models_state"] == "downloading"
+
+    second = await client.post("/api/settings/download-models")
+    assert second.status_code == 422, second.text
+    _assert_secret_free(second.text)
+
+    release.set()
+    first = await first_task
+    assert first.status_code == 200, first.text
+    assert first.json()["models_state"] == "complete"
+    _assert_secret_free(first.text)
