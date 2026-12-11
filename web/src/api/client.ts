@@ -124,7 +124,7 @@ export interface SetupS3Input {
   /** Blank keeps the stored volume secret; a value replaces it. */
   s3_access_key: string;
   s3_secret_key: string;
-  /** Complete only: skip the live probe and save anyway. */
+  /** Complete only: skip the live S3 probe; model artifacts are still required. */
   force?: boolean;
 }
 
@@ -151,6 +151,7 @@ export const api = {
   // X-Setup-Token header. Secret values are write-only over the API.
   setupStatus: () => request<SetupStatus>('/setup/status'),
   s3Settings: () => request<SetupStatus>('/api/settings/s3'),
+  downloadModels: () => request<SetupStatus>('/api/settings/download-models', { method: 'POST' }),
   testS3Setup: (input: Omit<SetupS3Input, 'force'>, token: string) =>
     setupRequest<S3ConnectionTest>('/setup/test-s3', token, input),
   completeSetup: (input: SetupS3Input, token: string) =>

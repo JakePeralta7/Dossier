@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Cog } from 'lucide-react';
 import {
   Alert,
@@ -9,12 +9,13 @@ import {
   CheckboxField,
   FormField,
   Loading,
+  Meter,
   PageLayout,
   SelectField,
 } from '@ui';
 import { api, type SetupS3Input } from '../api/client';
 import { ApiError } from '../api/errors';
-import type { S3AddressingStyle, SetupStatus } from '../api/types';
+import type { ModelsState, S3AddressingStyle, SetupStatus } from '../api/types';
 
 interface SettingRow {
   label: string;
@@ -50,6 +51,49 @@ function errorText(err: unknown, fallback: string): string {
   return err instanceof Error ? err.message : fallback;
 }
 
+const MODELS_POLL_MS = 2000;
+
+const MODELS_ERROR_TEXT: Record<string, string> = {
+  download_failed:
+    'Downloading the model artifacts failed. Check the server logs and network connection, then retry.',
+  upload_failed:
+    'Uploading the model artifacts to the bucket failed. Check the S3 credentials and bucket permissions, then retry.',
+  verify_failed:
+    'Verifying the uploaded model artifacts failed. Check the bucket contents, then retry.',
+  not_configured:
+    'Object storage is not configured, so the model artifacts cannot be downloaded. Check the S3 settings, then retry.',
+};
+
+function modelsStateOf(status: SetupStatus | null): ModelsState {
+  return status?.models_state ?? 'not_started';
+}
+
+function modelsErrorText(status: SetupStatus): string {
+  const code = status.models_error_code ?? '';
+  return (
+    MODELS_ERROR_TEXT[code] ??
+    'Downloading the model artifacts failed. Check the server and bucket, then retry.'
+  );
+}
+
+function ModelsProgress({ status }: { status: SetupStatus }) {
+  const total = status.models_total ?? 0;
+  const done = status.models_done ?? 0;
+  const current = status.models_current;
+  return (
+    <div className="space-y-2">
+      <p className="text-sm text-fg-muted" role="status">
+        Downloading model artifacts…
+        {total > 0 ? ` ${done} of ${total} downloaded.` : ''}
+        {current ? ` Current: ${current}` : ''}
+      </p>
+      {total > 0 ? (
+        <Meter label="Model download progress" value={done} max={total} showValue />
+      ) : null}
+    </div>
+  );
+}
+
 function SetupWizard({ status }: { status: SetupStatus }) {
   const [endpoint, setEndpoint] = useState(status.s3_endpoint_url ?? '');
   const [bucket, setBucket] = useState(status.s3_bucket ?? '');
@@ -66,6 +110,11 @@ function SetupWizard({ status }: { status: SetupStatus }) {
   const [testMessage, setTestMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  const [liveStatus, setLiveStatus] = useState<SetupStatus>(status);
+  const [polling, setPolling] = useState(modelsStateOf(status) === 'downloading');
+  const completingRef = useRef(false);
+  const latestStatusRef = useRef<SetupStatus>(status);
+  const lastAttemptRef = useRef<{ input: SetupS3Input; token: string } | null>(null);
 
   const baseInput = (): Omit<SetupS3Input, 'force'> => ({
     s3_endpoint_url: endpoint.trim(),
@@ -97,20 +146,96 @@ function SetupWizard({ status }: { status: SetupStatus }) {
     }
   };
 
-  const complete = async (event: FormEvent) => {
-    event.preventDefault();
+  // Poll while a completion attempt is in flight (or a download was already
+  // running when the page loaded). The polled status is the source of truth
+  // for model progress, failure and completion; the long-running
+  // completeSetup promise alone is not.
+  useEffect(() => {
+    if (!polling || done) return;
+    let alive = true;
+    const tick = async () => {
+      try {
+        const next = await api.setupStatus();
+        if (!alive) return;
+        latestStatusRef.current = next;
+        setLiveStatus(next);
+        if (next.setup_complete) {
+          setDone(true);
+          setPolling(false);
+        } else if (next.models_state === 'failed') {
+          setPolling(false);
+        } else if (next.models_state === 'not_started' && !completingRef.current) {
+          setPolling(false);
+        }
+      } catch (err) {
+        // /setup/* locks out (404) once setup completes.
+        if (alive && err instanceof ApiError && err.status === 404) {
+          setDone(true);
+          setPolling(false);
+        }
+        // Transient poll failures keep polling.
+      }
+    };
+    void tick();
+    const timer = setInterval(() => {
+      void tick();
+    }, MODELS_POLL_MS);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [polling, done]);
+
+  const submitComplete = async (attemptInput: SetupS3Input, attemptToken: string) => {
+    lastAttemptRef.current = { input: attemptInput, token: attemptToken };
+    completingRef.current = true;
     setCompleting(true);
+    setPolling(true);
     setError(null);
     setTestMessage(null);
     try {
-      await api.completeSetup(input(), setupToken.trim());
-      setDone(true);
+      const result = await api.completeSetup(attemptInput, attemptToken);
+      latestStatusRef.current = result;
+      setLiveStatus(result);
+      if (result.models_state === 'failed') {
+        setPolling(false);
+      } else if (result.models_state !== 'downloading') {
+        // A resolved completion (the backend ran the download inline) is a
+        // done signal, but not the only one: polling above also drives it.
+        setDone(true);
+        setPolling(false);
+      }
+      // If the returned status is still downloading, keep polling: the
+      // polled status decides the outcome.
     } catch (err) {
-      setError(errorText(err, 'Setup could not be completed.'));
+      // Prefer the polled state: if it already reports a failed download,
+      // its friendly error (with Retry) is shown instead of this rejection.
+      // If polling has not reported failure yet, surface the direct error
+      // until the next poll; polling continues to a terminal state below.
+      if (latestStatusRef.current.models_state !== 'failed') {
+        setError(errorText(err, 'Setup could not be completed.'));
+      }
     } finally {
+      completingRef.current = false;
       setCompleting(false);
     }
   };
+
+  const complete = async (event: FormEvent) => {
+    event.preventDefault();
+    await submitComplete(input(), setupToken.trim());
+  };
+
+  const retryComplete = () => {
+    const last = lastAttemptRef.current;
+    void submitComplete(last?.input ?? input(), last?.token ?? setupToken.trim());
+  };
+
+  const modelsState = modelsStateOf(liveStatus);
+  const isDownloading = modelsState === 'downloading';
+  const formDisabled = completing || isDownloading;
+  const modelsFailed = modelsState === 'failed';
+  const modelsError = modelsFailed ? modelsErrorText(liveStatus) : null;
 
   if (done) {
     return (
@@ -150,7 +275,18 @@ function SetupWizard({ status }: { status: SetupStatus }) {
         is pending.
       </p>
 
-      {error ? (
+      {modelsError ? (
+        <div className="mb-4">
+          <Alert variant="error" role="alert">
+            {modelsError}
+            <div className="mt-3">
+              <Button type="button" variant="secondary" onClick={retryComplete}>
+                Retry
+              </Button>
+            </div>
+          </Alert>
+        </div>
+      ) : error ? (
         <div className="mb-4">
           <Alert variant="error" role="alert">
             {error}
@@ -168,10 +304,18 @@ function SetupWizard({ status }: { status: SetupStatus }) {
       <Card variant="bordered">
         <CardHeader
           title="S3 object storage"
-          description="Test the connection first; completion saves the same values."
+          description="Test the connection first; completion saves the same values and downloads the model artifacts."
         />
         <CardBody>
-          <form onSubmit={(event) => void complete(event)} className="space-y-4">
+          {formDisabled ? (
+            <div className="mb-4">
+              <Alert variant="warn" role="status">
+                <ModelsProgress status={liveStatus} />
+              </Alert>
+            </div>
+          ) : null}
+          <form onSubmit={(event) => void complete(event)}>
+            <fieldset disabled={formDisabled} className="min-w-0 space-y-4">
             <FormField
               id="setup-endpoint"
               label="Endpoint URL"
@@ -179,6 +323,7 @@ function SetupWizard({ status }: { status: SetupStatus }) {
               onChange={setEndpoint}
               placeholder="s3.example.test:9000 or https://s3.example.test:9000"
               required
+              disabled={formDisabled}
               autoComplete="off"
               hint="External S3-compatible endpoint (http or https; a bare host:port defaults to http)."
             />
@@ -189,6 +334,7 @@ function SetupWizard({ status }: { status: SetupStatus }) {
               onChange={setBucket}
               placeholder="media-bucket"
               required
+              disabled={formDisabled}
               autoComplete="off"
             />
             <div className="grid gap-4 sm:grid-cols-2">
@@ -198,12 +344,14 @@ function SetupWizard({ status }: { status: SetupStatus }) {
                 value={region}
                 onChange={setRegion}
                 placeholder="us-east-1"
+                disabled={formDisabled}
                 autoComplete="off"
               />
               <SelectField
                 id="setup-addressing"
                 label="Addressing style"
                 value={addressing}
+                disabled={formDisabled}
                 onChange={(value) => setAddressing(value as S3AddressingStyle)}
                 options={[
                   { value: 'path', label: 'Path style' },
@@ -218,6 +366,7 @@ function SetupWizard({ status }: { status: SetupStatus }) {
               type="password"
               value={accessKey}
               onChange={setAccessKey}
+              disabled={formDisabled}
               autoComplete="off"
               hint={
                 status.access_key_present
@@ -231,6 +380,7 @@ function SetupWizard({ status }: { status: SetupStatus }) {
               type="password"
               value={secretKey}
               onChange={setSecretKey}
+              disabled={formDisabled}
               autoComplete="off"
               hint={
                 status.secret_key_present
@@ -245,6 +395,7 @@ function SetupWizard({ status }: { status: SetupStatus }) {
               value={setupToken}
               onChange={setSetupToken}
               required
+              disabled={formDisabled}
               autoComplete="off"
               hint="One-time token from /config/setup.token on the host (deleted after completion)."
             />
@@ -253,7 +404,7 @@ function SetupWizard({ status }: { status: SetupStatus }) {
               label="Save anyway without a successful connection test"
               checked={force}
               onChange={setForce}
-              hint="Applies when completing setup; Test connection always probes. Use when the bucket is temporarily unreachable; misconfiguration then surfaces in readiness instead."
+              hint="Applies when completing setup; Test connection always probes. Use when the bucket is temporarily unreachable; misconfiguration then surfaces in readiness instead. Model artifacts are still downloaded and required to finish setup."
             />
             <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
               <Button
@@ -261,18 +412,121 @@ function SetupWizard({ status }: { status: SetupStatus }) {
                 variant="secondary"
                 onClick={() => void testConnection()}
                 loading={testing}
-                disabled={completing}
+                disabled={testing || formDisabled}
               >
                 Test connection
               </Button>
-              <Button type="submit" loading={completing} disabled={testing}>
+              <Button type="submit" loading={completing} disabled={testing || formDisabled}>
                 Complete setup
               </Button>
             </div>
+            </fieldset>
           </form>
         </CardBody>
       </Card>
     </PageLayout>
+  );
+}
+
+function ModelArtifacts({
+  status,
+  onStatus,
+}: {
+  status: SetupStatus;
+  onStatus: (next: SetupStatus) => void;
+}) {
+  const [requesting, setRequesting] = useState(false);
+  const [polling, setPolling] = useState(false);
+  const [directError, setDirectError] = useState<string | null>(null);
+  const requestingRef = useRef(false);
+  const latestRef = useRef<SetupStatus>(status);
+
+  const modelsState = modelsStateOf(status);
+  const downloading = modelsState === 'downloading' || requesting;
+  const complete = modelsState === 'complete';
+  const failed = modelsState === 'failed';
+  const shouldPoll = polling || modelsState === 'downloading';
+  const errorToShow = failed ? modelsErrorText(status) : directError;
+  const artifactCount = (status.models_total ?? 0) > 0 ? status.models_total : (status.models_done ?? 0);
+
+  useEffect(() => {
+    if (!shouldPoll) return;
+    let alive = true;
+    const tick = async () => {
+      try {
+        const next = await api.s3Settings();
+        if (!alive) return;
+        latestRef.current = next;
+        onStatus(next);
+        if (next.models_state === 'complete' || next.models_state === 'failed') {
+          setPolling(false);
+        } else if (next.models_state === 'not_started' && !requestingRef.current) {
+          setPolling(false);
+        }
+      } catch {
+        // Transient poll failures keep polling.
+      }
+    };
+    void tick();
+    const timer = setInterval(() => {
+      void tick();
+    }, MODELS_POLL_MS);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [shouldPoll, onStatus]);
+
+  const startDownload = async () => {
+    requestingRef.current = true;
+    setRequesting(true);
+    setPolling(true);
+    setDirectError(null);
+    try {
+      const result = await api.downloadModels();
+      latestRef.current = result;
+      onStatus(result);
+      if (result.models_state === 'complete' || result.models_state === 'failed') {
+        setPolling(false);
+      }
+      // Otherwise keep polling s3Settings() until a terminal state.
+    } catch (err) {
+      // Prefer the polled state: if it already reports failure, its friendly
+      // error is shown instead of this rejection.
+      if (latestRef.current.models_state !== 'failed') {
+        setDirectError(errorText(err, 'The model download could not be started.'));
+      }
+    } finally {
+      requestingRef.current = false;
+      setRequesting(false);
+    }
+  };
+
+  return (
+    <div className="mt-4 space-y-3 border-t border-border pt-4">
+      <h3 className="text-sm font-medium text-fg">Model artifacts</h3>
+      {complete && !downloading ? (
+        <p className="text-sm text-fg-muted">{artifactCount} artifacts in bucket</p>
+      ) : null}
+      {modelsState === 'not_started' && !downloading && !directError ? (
+        <p className="text-sm text-fg-muted">
+          Model artifacts have not been downloaded to the bucket yet.
+        </p>
+      ) : null}
+      {downloading ? <ModelsProgress status={status} /> : null}
+      {errorToShow ? (
+        <Alert variant="error" role="alert">
+          {errorToShow}
+        </Alert>
+      ) : null}
+      {!downloading && !complete ? (
+        <div>
+          <Button type="button" onClick={() => void startDownload()} loading={requesting}>
+            {failed ? 'Retry download models' : 'Download models'}
+          </Button>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -385,6 +639,7 @@ export function SettingsPage() {
           />
           <CardBody>
             <SettingTable rows={s3Rows(status)} />
+            {status ? <ModelArtifacts status={status} onStatus={setStatus} /> : null}
           </CardBody>
         </Card>
       </div>
