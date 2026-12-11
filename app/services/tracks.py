@@ -789,9 +789,11 @@ class TrackService(BaseService):
         ``settings.voice_min_window_s`` are dropped and at most
         ``settings.voice_max_windows`` windows spread evenly over the
         cluster's speech timeline are kept (see :func:`_voice_windows`).
-        When ``settings.voice_crosstalk_gate_db`` is set, a mic cluster's
-        windows must additionally dominate the other already-decoded mic
-        sources at the same timestamps (see :func:`_apply_crosstalk_gate`).
+        When ``settings.voice_crosstalk_gate_db`` is set, every mic
+        cluster's windows must additionally dominate *all* other mic
+        sources at the same timestamps (see :func:`_apply_crosstalk_gate`);
+        the cluster-owning mic sources are pre-decoded before the loop so
+        no mic escapes gating because of processing order.
         Surviving windows are embedded, unit-normalised and pooled with a
         robust trimmed quality-weighted mean (see :func:`_pool_voice_windows`).
 
@@ -844,32 +846,63 @@ class TrackService(BaseService):
             grouped[turn.cluster].append(turn)
 
         decoded: dict[UUID, np.ndarray] = {}
+        failed_sources: set[UUID] = set()
+
+        async def decode_source(
+            source: _SourceRef, cluster: str
+        ) -> np.ndarray | None:
+            cached = decoded.get(source.id)
+            if cached is not None:
+                return cached
+            if source.id in failed_sources:
+                return None
+            try:
+                async with pinned_source_path(
+                    self._store,
+                    self._cache,
+                    [source],
+                    source.id,
+                    digest_sources=source_refs,
+                ) as master:
+                    path, stream_index = await self._audio_input(
+                        root, source, workspace_prefix=prefix, master_path=master
+                    )
+                    loaded = await anyio.to_thread.run_sync(
+                        partial(decode_audio, stream_index=stream_index), path
+                    )
+            except (OSError, ValueError) as exc:
+                logger.warning("cannot decode audio for cluster %s: %s", cluster, exc)
+                failed_sources.add(source.id)
+                return None
+            samples = np.asarray(loaded, dtype=np.float32)
+            decoded[source.id] = samples
+            return samples
+
+        gate_db = settings.voice_crosstalk_gate_db
+        mic_source_ids = {
+            ref.id for ref in source_refs if ref.kind == "mic"
+        }
+        if gate_db is not None:
+            # Pre-decode every cluster-owning mic source so each mic
+            # cluster is gated against all other decoded mics, regardless
+            # of sorted processing order (``decoded`` retains every
+            # source's samples for the call either way).
+            owning_mics: dict[UUID, _SourceRef] = {}
+            for cluster in grouped:
+                owner = self._source_for_cluster(source_refs, cluster)
+                if owner is not None and owner.id in mic_source_ids:
+                    owning_mics[owner.id] = owner
+            for owner in sorted(owning_mics.values(), key=lambda ref: ref.key):
+                await decode_source(owner, f"mic:{owner.key}")
+
         total = max(1, len(grouped))
         for index, (cluster, cluster_turns) in enumerate(sorted(grouped.items())):
             source = self._source_for_cluster(source_refs, cluster)
             if source is None:
                 logger.warning("no audio source for cluster %s", cluster)
                 continue
-            try:
-                samples = decoded.get(source.id)
-                if samples is None:
-                    async with pinned_source_path(
-                        self._store,
-                        self._cache,
-                        [source],
-                        source.id,
-                        digest_sources=source_refs,
-                    ) as master:
-                        path, stream_index = await self._audio_input(
-                            root, source, workspace_prefix=prefix, master_path=master
-                        )
-                        loaded = await anyio.to_thread.run_sync(
-                            partial(decode_audio, stream_index=stream_index), path
-                        )
-                    samples = np.asarray(loaded, dtype=np.float32)
-                    decoded[source.id] = samples
-            except (OSError, ValueError) as exc:
-                logger.warning("cannot decode audio for cluster %s: %s", cluster, exc)
+            samples = await decode_source(source, cluster)
+            if samples is None:
                 continue
 
             windows = _voice_windows(
@@ -879,15 +912,11 @@ class TrackService(BaseService):
                 max_windows=settings.voice_max_windows,
                 other_turns=[turn for turn in turn_data if turn.cluster != cluster],
             )
-            gate_db = settings.voice_crosstalk_gate_db
             if gate_db is not None and source.kind == "mic":
-                mic_kinds = {
-                    ref.id: ref.kind == "mic" for ref in source_refs
-                }
                 others = [
                     decoded_samples
                     for source_id, decoded_samples in decoded.items()
-                    if source_id != source.id and mic_kinds.get(source_id, False)
+                    if source_id != source.id and source_id in mic_source_ids
                 ]
                 if others:
                     kept_windows = _apply_crosstalk_gate(

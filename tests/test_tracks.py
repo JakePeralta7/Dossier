@@ -2582,7 +2582,7 @@ def test_crosstalk_gate_keeps_only_dominant_windows() -> None:
     assert _apply_crosstalk_gate(windows, own, [], 6.0, sample_rate=rate) == windows
 
 
-async def test_embed_voices_crosstalk_gate_uses_already_decoded_mics(
+async def test_embed_voices_crosstalk_gate_gates_every_mic_symmetrically(
     uow: UnitOfWork,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2594,15 +2594,15 @@ async def test_embed_voices_crosstalk_gate_uses_already_decoded_mics(
 
     monkeypatch.setattr(settings, "voice_backend", "fake-voice")
     monkeypatch.setattr(settings, "voice_min_window_s", 0.5)
-    # Both bundle tones have the same level, so at +6 dB the second cluster
-    # (processed after the first mic is decoded) has no dominant window and
-    # drops out; the first cluster is judged before any other mic is decoded.
+    # Both bundle tones have the same level, so at +6 dB neither mic
+    # dominates the other at any timestamp: every cluster drops out,
+    # including mic0 - the first in sorted order, which lazy decoding
+    # used to leave ungated. Pre-decoding makes the gate symmetric.
     monkeypatch.setattr(settings, "voice_crosstalk_gate_db", 6.0)
     with VOICE_EMBEDDERS.thawed():
         _add_backend(VOICE_EMBEDDERS, "fake-voice", FakeVoiceEmbedder)
         entries = await service.embed_voices(episode.id)
-    # Counts/ids only in logs; here the surviving entry is the first mic.
-    assert [entry["cluster"] for entry in entries] == ["mic:mic0"]
+    assert entries == []
 
 
 async def test_gpu_task_takes_and_releases_the_device_lock(
