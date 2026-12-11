@@ -36,8 +36,12 @@ FACE_SIZE = (112, 112)
 # How far a target timestamp may sit from a stored detection before the
 # track's median box wins instead. Callers that know the face sampling
 # interval (the ASD service passes the episode's effective interval) pass
-# it explicitly; this is the fallback when they do not.
+# it explicitly; this is the fallback when they do not. Tracked crops are
+# always capped at this value regardless of the sampling interval, so a
+# long episode's widened interval cannot license stale detections.
 DEFAULT_MAX_DETECTION_GAP_S = 2.0
+# Hard cap on detection staleness for tracked crops (see above).
+MAX_TRACKED_DETECTION_GAP_S = 2.0
 
 
 def _cv2() -> Any:
@@ -376,6 +380,8 @@ def track_crops(
     source_fps: float | None = None,
     detections: Sequence[Mapping[str, object]] | None = None,
     max_detection_gap_s: float | None = None,
+    tracked_crops: bool = False,
+    asd_tracked_crops: bool | None = None,
 ) -> list[np.ndarray]:
     """Crops on the ``fps`` grid over one track's interval for Light-ASD.
 
@@ -385,19 +391,28 @@ def track_crops(
     lets a provider probe once per angle instead of once per track; without it
     the open capture's rate is used.
 
-    Per-track detections (``face_track.detections`` shape) come from the
-    ``detections`` argument when given, else from ``track.detections``.
-    Each target timestamp uses the nearest detection within
-    ``max_detection_gap_s`` -- the face sampling interval when the caller
-    knows it, else ``DEFAULT_MAX_DETECTION_GAP_S`` (2.0 s): its box expands
-    the resized crop exactly like the median box does today, and its
-    landmarks align the crop like :func:`crop_at` when five finite points
-    are stored. No detection within the gap (including ``None``/empty
-    detections on legacy tracks) keeps the track's median box.
+    Tracked crops are opt-in (``tracked_crops``; ``asd_tracked_crops`` is
+    accepted as an alias, matching the ``DOSSIER_ASD_TRACKED_CROPS``
+    setting). When disabled -- the default -- stored detections are
+    ignored entirely and every crop is the historical median-box 1.5x
+    crop, exactly the pre-tracking behaviour.
+
+    When enabled, per-track detections (``face_track.detections`` shape)
+    come from the ``detections`` argument when given, else from
+    ``track.detections``. Each target timestamp uses the nearest
+    detection within ``max_detection_gap_s`` -- the face sampling interval
+    when the caller knows it, else ``DEFAULT_MAX_DETECTION_GAP_S`` (2.0 s),
+    always capped at ``MAX_TRACKED_DETECTION_GAP_S`` (2.0 s) regardless of
+    the sampling interval: its box expands the resized crop exactly like
+    the median box does today, and its landmarks align the crop like
+    :func:`crop_at` when five finite points are stored. No detection
+    within the gap (including ``None``/empty detections on legacy tracks)
+    keeps the track's median box.
     """
 
     if fps <= 0:
         raise ValueError("fps must be positive")
+    enabled = bool(tracked_crops if asd_tracked_crops is None else asd_tracked_crops)
     max_gap_s = (
         DEFAULT_MAX_DETECTION_GAP_S
         if max_detection_gap_s is None
@@ -405,11 +420,15 @@ def track_crops(
     )
     if not math.isfinite(max_gap_s) or max_gap_s < 0:
         raise ValueError("max_detection_gap_s must be finite and non-negative")
-    tracked = _tracked_detections(
-        detections
-        if detections is not None
-        else getattr(track, "detections", None)
-    )
+    if enabled:
+        max_gap_s = min(max_gap_s, MAX_TRACKED_DETECTION_GAP_S)
+        tracked = _tracked_detections(
+            detections
+            if detections is not None
+            else getattr(track, "detections", None)
+        )
+    else:
+        tracked = []
     fallback = (track.cx, track.cy, track.w, track.h)
     targets = _target_times(track.start_s, track.end_s, fps=fps, max_frames=max_frames)
     if not targets:
@@ -488,6 +507,8 @@ def make_track_crop_provider(
     size: tuple[int, int] = FACE_SIZE,
     source_fps: float | None = None,
     sampling_interval_s: float | None = None,
+    tracked_crops: bool = False,
+    asd_tracked_crops: bool | None = None,
 ) -> Callable[[FaceTrackData], list[np.ndarray]]:
     """The ``crop_provider`` Light-ASD expects.
 
@@ -495,11 +516,27 @@ def make_track_crop_provider(
     reused for every track of that angle. ``sampling_interval_s`` is the
     face sampling interval the caller knows (the episode's effective
     interval); a target uses a stored detection only within one interval
-    of it. Without it, :func:`track_crops` falls back to the 2.0 s default.
-    Per-track detections ride on each ``FaceTrackData`` (see
-    :func:`track_crops`).
+    of it, capped at ``MAX_TRACKED_DETECTION_GAP_S`` (2.0 s) regardless of
+    how wide the interval is. Without it, :func:`track_crops` falls back
+    to the 2.0 s default. Per-track detections ride on each
+    ``FaceTrackData`` (see :func:`track_crops`).
+
+    Tracked crops are opt-in via ``tracked_crops`` (alias
+    ``asd_tracked_crops``, matching the ``DOSSIER_ASD_TRACKED_CROPS``
+    setting) and default off: with them off every crop is the historical
+    median-box 1.5x crop regardless of stored detections.
     """
 
+    enabled = bool(tracked_crops if asd_tracked_crops is None else asd_tracked_crops)
+    # Cap staleness at 2.0 s here as well as in track_crops, so the
+    # effective interval handed down can never license a stale detection.
+    effective_gap_s = (
+        None
+        if sampling_interval_s is None
+        else min(float(sampling_interval_s), MAX_TRACKED_DETECTION_GAP_S)
+        if enabled
+        else float(sampling_interval_s)
+    )
     resolved = source_fps
     probed = source_fps is not None
 
@@ -514,7 +551,8 @@ def make_track_crop_provider(
             fps=fps,
             size=size,
             source_fps=resolved,
-            max_detection_gap_s=sampling_interval_s,
+            max_detection_gap_s=effective_gap_s,
+            tracked_crops=enabled,
         )
 
     return provider
@@ -524,6 +562,7 @@ __all__ = [
     "ARCFACE_TEMPLATE",
     "DEFAULT_MAX_DETECTION_GAP_S",
     "FACE_SIZE",
+    "MAX_TRACKED_DETECTION_GAP_S",
     "align_face",
     "crop_at",
     "laplacian_variance",

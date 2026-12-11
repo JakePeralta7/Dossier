@@ -1075,8 +1075,10 @@ class TrackService(BaseService):
             self._store, self._cache, scored_angles
         ) as paths:
             providers: dict[UUID, Callable[[FaceTrackData], Sequence[np.ndarray]]] = {}
-            # Tracked crops may use a stored detection only within one
-            # effective face-sampling interval of the target timestamp.
+            # Tracked crops are opt-in (``asd_tracked_crops``, default off):
+            # when enabled a stored detection may be used only within the
+            # effective face-sampling interval of the target timestamp,
+            # capped at 2.0 s by the provider regardless of that interval.
             sampling_every_s, _ = _face_sampling(episode.duration_s)
             for source in scored_angles:
                 path = paths[source.id]
@@ -1087,6 +1089,7 @@ class TrackService(BaseService):
                     fps=ASD_FPS,
                     source_fps=source_fps,
                     sampling_interval_s=sampling_every_s,
+                    tracked_crops=settings.asd_tracked_crops,
                 )
             scorer = self._make_asd_scorer(providers) if providers else None
 

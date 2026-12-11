@@ -676,6 +676,12 @@ class Settings(BaseSettings):
     asd_aggregation: Literal["max", "mean", "top_quartile", "median"] = "max"
     asd_smoothing_frames: int = Field(default=1, ge=1)
     asd_competition: bool = False
+    # Landmark-warped tracked crops for ASD (per-detection boxes/landmarks
+    # from ``face_track.detections``). Default off: the historical
+    # median-box 1.5x crop is used regardless of stored detections until
+    # golden labels validate the tracked path. When enabled, a detection
+    # may be used only within 2.0 s of the target timestamp.
+    asd_tracked_crops: bool = False
     # ``silero`` uses the Silero VAD ONNX model through sherpa-onnx when
     # ``vad_model_path`` is set and the worker extra is installed; it falls
     # back to the energy VAD otherwise. ``energy`` always uses the energy VAD.

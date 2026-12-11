@@ -175,6 +175,10 @@ def test_asd_fusion_settings_default_to_historical_behaviour() -> None:
     assert defaults.asd_aggregation == "max"
     assert defaults.asd_smoothing_frames == 1
     assert defaults.asd_competition is False
+    # Tracked (landmark-warped) ASD crops ship default-off until golden
+    # labels validate them; the median-box crop is the default behaviour.
+    assert defaults.asd_tracked_crops is False
+    assert Settings(_env_file=None, asd_tracked_crops=True).asd_tracked_crops is True
     assert Settings(_env_file=None, asd_aggregation="top_quartile").asd_aggregation == (
         "top_quartile"
     )

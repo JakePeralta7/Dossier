@@ -1969,7 +1969,12 @@ def test_track_crops_use_nearest_detection_box_and_median_fallback(
     }
 
     tracked = track_crops(
-        path, track, source_fps=30.0, detections=[detection], max_detection_gap_s=2.0
+        path,
+        track,
+        source_fps=30.0,
+        detections=[detection],
+        max_detection_gap_s=2.0,
+        tracked_crops=True,
     )
     plain = track_crops(path, track, source_fps=30.0)
 
@@ -1983,6 +1988,7 @@ def test_track_crops_use_nearest_detection_box_and_median_fallback(
         source_fps=30.0,
         detections=[{**detection, "ts": 100.0}],
         max_detection_gap_s=2.0,
+        tracked_crops=True,
     )
     assert all(np.array_equal(a, b) for a, b in zip(far, plain, strict=True))
     # Detections threaded on FaceTrackData reach crops through the provider.
@@ -1997,7 +2003,7 @@ def test_track_crops_use_nearest_detection_box_and_median_fallback(
         detections=[detection],
     )
     provider = make_track_crop_provider(
-        path, source_fps=30.0, sampling_interval_s=2.0
+        path, source_fps=30.0, sampling_interval_s=2.0, tracked_crops=True
     )
 
     via_provider = provider(data)
@@ -2047,12 +2053,99 @@ def test_track_crops_align_on_detection_landmarks(
         _asd_track_data(start_s=0.0, end_s=1.0),
         source_fps=30.0,
         detections=[detection],
+        tracked_crops=True,
     )
 
     assert len(crops) == 25
     assert calls
     # Stored landmarks are normalised; alignment receives pixel points.
     assert calls[0][0] == pytest.approx((0.4 * 160, 0.4 * 120))
+
+
+def test_track_crops_default_off_ignores_detections(tmp_path: Path) -> None:
+    require_ffmpeg()
+    from app.media.crops import track_crops
+
+    path = make_video(tmp_path / "clip.mp4", duration=2.0, fps=30)
+    track = _asd_track_data(start_s=0.0, end_s=1.0)
+    detection = {
+        "ts": 0.0,
+        "cx": 0.25,
+        "cy": 0.5,
+        "w": 0.2,
+        "h": 0.2,
+        "score": 0.9,
+        "landmarks": [
+            [0.2, 0.4],
+            [0.3, 0.4],
+            [0.25, 0.5],
+            [0.22, 0.6],
+            [0.28, 0.6],
+        ],
+    }
+
+    plain = track_crops(path, track, source_fps=30.0)
+    # Default (and explicit off): detections present but never used, so the
+    # crops are exactly the pre-tracking median-box crops.
+    for kwargs in ({}, {"tracked_crops": False}):
+        crops = track_crops(
+            path, track, source_fps=30.0, detections=[detection], **kwargs
+        )
+        assert len(crops) == len(plain)
+        assert all(np.array_equal(a, b) for a, b in zip(crops, plain, strict=True))
+
+
+def test_track_crops_enabled_fresh_uses_detection_and_stale_falls_back(
+    tmp_path: Path,
+) -> None:
+    require_ffmpeg()
+    from app.media.crops import make_track_crop_provider, track_crops
+
+    path = make_video(tmp_path / "clip.mp4", duration=8.0, fps=30)
+    track = _asd_track_data(start_s=5.0, end_s=6.0)
+    base = {"cx": 0.25, "cy": 0.5, "w": 0.2, "h": 0.2, "score": 0.9, "landmarks": None}
+    plain = track_crops(path, track, source_fps=30.0)
+
+    # Fresh (at the segment start): the detection box frames the crop.
+    fresh = track_crops(
+        path,
+        track,
+        source_fps=30.0,
+        detections=[{**base, "ts": 5.0}],
+        tracked_crops=True,
+    )
+    assert len(fresh) == len(plain) == 25
+    assert not np.array_equal(fresh[0], plain[0])
+
+    # Stale by 5 s: beyond the 2.0 s cap even though a 9 s sampling
+    # interval (or an explicit 9 s gap) would have allowed it before.
+    stale_direct = track_crops(
+        path,
+        track,
+        source_fps=30.0,
+        detections=[{**base, "ts": 0.0}],
+        max_detection_gap_s=9.0,
+        tracked_crops=True,
+    )
+    assert all(
+        np.array_equal(a, b) for a, b in zip(stale_direct, plain, strict=True)
+    )
+
+    data = FaceTrackData(
+        source_id=track.source_id,
+        start_s=5.0,
+        end_s=6.0,
+        cx=track.cx,
+        cy=track.cy,
+        w=track.w,
+        h=track.h,
+        detections=[{**base, "ts": 0.0}],
+    )
+    provider = make_track_crop_provider(
+        path, source_fps=30.0, sampling_interval_s=9.0, tracked_crops=True
+    )
+    via_provider = provider(data)
+    assert all(np.array_equal(a, b) for a, b in zip(via_provider, plain, strict=True))
 
 
 class RecordingAsdBackend:
