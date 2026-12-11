@@ -101,6 +101,15 @@ the `eres2net-onnx` export and is the only remaining divergence from the
 upstream pipeline. The feature-level parity is encoded as a
 SpeechBrain-gated test in `tests/test_ecapa.py`.
 
+Note the interaction with the default voice windows: a 4.0 s window
+(`DOSSIER_VOICE_WINDOW_S`) yields 401 SpeechBrain frames (centred STFT,
+10 ms hop), but the pinned graph's fixed input is 300 frames (~3 s), so
+when `ecapa-onnx` is selected `fit_frames` truncates each window to its
+first 300 frames before inference (per-utterance mean normalisation is
+computed over the full window first). The trailing ~1 s of each 4 s
+window therefore does not reach the network; reducing
+`DOSSIER_VOICE_WINDOW_S` to ~3 s avoids the truncation.
+
 Production path:
 
 ```bash
@@ -165,8 +174,13 @@ not comparable to faceprints enrolled under the configured backend. Tracks
 embedded before provenance was recorded carry NULL in both columns; those
 legacy embeddings came from the historical default (SFace), so they are
 accepted only while `DOSSIER_FACE_EMBED_BACKEND=sface` remains configured.
-Switching backends therefore requires re-embedding legacy tracks; there is
-no migration backfill.
+When `embedding_dim` is set it must also match the configured backend's
+raw width (128 for SFace, 512 for ArcFace), so a same-name artifact swap
+cannot mix semantics under one label. The same provenance gate guards
+faceprint enrolment: `MatchService` never stores a faceprint from a track
+whose model/dimension does not match the configured backend (the
+confirmation itself still stands). Switching backends therefore requires
+re-embedding legacy tracks; there is no migration backfill.
 
 ## Voice activity detection and speaker turns
 

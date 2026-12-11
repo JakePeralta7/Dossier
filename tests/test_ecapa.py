@@ -332,6 +332,88 @@ def test_speechbrain_and_vendored_ecapa_agree_on_same_weights() -> None:
     assert cosine >= 0.99999
 
 
+def _protobuf_varint(data: bytes, pos: int) -> tuple[int, int]:
+    result = 0
+    shift = 0
+    while True:
+        byte = data[pos]
+        pos += 1
+        result |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            return result, pos
+        shift += 7
+
+
+def _skip_protobuf_field(data: bytes, pos: int, wire_type: int) -> int:
+    if wire_type == 0:
+        _, pos = _protobuf_varint(data, pos)
+        return pos
+    if wire_type == 1:
+        return pos + 8
+    if wire_type == 2:
+        length, pos = _protobuf_varint(data, pos)
+        return pos + length
+    if wire_type == 5:
+        return pos + 4
+    raise AssertionError(f"unexpected protobuf wire type {wire_type}")
+
+
+def _bundled_ecapa_metadata(path: Path) -> dict[str, str]:
+    """``metadata_props`` of an ONNX ModelProto, read without a session.
+
+    A minimal protobuf wire scan (field 14, repeated string-key/value
+    entries) over the committed graph bytes: field 7 (the graph, with all
+    weights) is skipped by length, so no inference library is needed and
+    no tensor data is decoded -- this runs in the base CI environment.
+    """
+
+    data = path.read_bytes()
+    metadata: dict[str, str] = {}
+    pos = 0
+    while pos < len(data):
+        tag, pos = _protobuf_varint(data, pos)
+        field_number, wire_type = tag >> 3, tag & 0x7
+        if field_number == 14 and wire_type == 2:
+            length, pos = _protobuf_varint(data, pos)
+            entry = data[pos : pos + length]
+            pos += length
+            key = ""
+            value = ""
+            entry_pos = 0
+            while entry_pos < len(entry):
+                entry_tag, entry_pos = _protobuf_varint(entry, entry_pos)
+                entry_field, entry_wire = entry_tag >> 3, entry_tag & 0x7
+                if entry_wire == 2 and entry_field in (1, 2):
+                    size, entry_pos = _protobuf_varint(entry, entry_pos)
+                    text = entry[entry_pos : entry_pos + size].decode("utf-8")
+                    entry_pos += size
+                    if entry_field == 1:
+                        key = text
+                    else:
+                        value = text
+                else:
+                    entry_pos = _skip_protobuf_field(entry, entry_pos, entry_wire)
+            if key:
+                metadata[key] = value
+        else:
+            pos = _skip_protobuf_field(data, pos, wire_type)
+    return metadata
+
+
+def test_bundled_ecapa_graph_metadata_declares_speechbrain_frontend_192() -> None:
+    from app.services.model_download import BUNDLED_MODEL_ASSETS_DIR
+
+    bundled = BUNDLED_MODEL_ASSETS_DIR / "ecapa.onnx"
+    assert bundled.is_file()
+
+    metadata = _bundled_ecapa_metadata(bundled)
+
+    # A re-pin that drops the SpeechBrain front end or changes the output
+    # width must fail here, before any backend loads the graph.
+    assert metadata["frontend"] == "speechbrain-fbank"
+    assert metadata["output_dim"] == "192"
+
+
 def test_ecapa_catalog_entry_matches_bundled_bytes() -> None:
     from app.services.model_download import ARTIFACTS, BUNDLED_MODEL_ASSETS_DIR, _verify
 
