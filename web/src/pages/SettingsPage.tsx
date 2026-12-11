@@ -691,8 +691,10 @@ export function SettingsPage() {
   }, []);
 
   // Operator facts load independently of the S3 facts above: a failure here
-  // surfaces as its own inline error and never blanks the S3 card.
-  const showOperator = !loading && !(status && !status.setup_complete);
+  // surfaces as its own inline error and never blanks the S3 card. Gate on a
+  // loaded, setup-complete status: when the initial load failed (status is
+  // null) the operator fetch must not fire a second, stacked alert.
+  const showOperator = !loading && status?.setup_complete === true;
   useEffect(() => {
     if (!showOperator) return;
     let alive = true;

@@ -163,6 +163,27 @@ describe('SettingsPage operator facts', () => {
     expect(screen.queryByRole('button', { name: 'Download models' })).not.toBeInTheDocument();
   });
 
+  it('does not fetch operator facts when the initial setup load fails', async () => {
+    let operatorCalls = 0;
+    server.use(
+      http.get('/setup/status', () =>
+        HttpResponse.json({ code: 'HTTPError', detail: 'status exploded' }, { status: 500 }),
+      ),
+      http.get('/api/settings/operator', () => {
+        operatorCalls += 1;
+        return HttpResponse.json(makeOperator());
+      }),
+    );
+    renderSettings();
+
+    expect(await screen.findByText('status exploded')).toBeVisible();
+    expect(screen.getByText('Object storage (S3)')).toBeVisible();
+    // No second, stacked alert from an operator fetch on a failed load.
+    expect(operatorCalls).toBe(0);
+    expect(screen.queryByText('Language & speech')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+  });
+
   it('keeps the S3 card when the operator facts fail to load', async () => {
     serveSettings({ operatorFails: true });
     renderSettings();
