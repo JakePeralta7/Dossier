@@ -224,5 +224,5 @@ def test_editor_bridge_keeps_the_token_out_of_urls_storage_and_dom() -> None:
     assert "session && session.resources" in logic
     # Nothing malformed is dropped silently.
     assert "invalid > 0" in hook
-    assert "without file bytes. Nothing was written." in hook
+    assert "sent an empty save. Nothing was written." in hook
     assert "missingMediaCount(result)" in hook
