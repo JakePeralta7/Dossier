@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect, useState } from 'react';
 import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
-import { Loading } from '@ui';
+import { ErrorBoundary, Loading } from '@ui';
 import { api } from './api/client';
 import { AppShell } from './components/AppShell';
 import { DashboardPage } from './pages/DashboardPage';
@@ -58,9 +58,11 @@ export function AppRoutes() {
         <Route
           path="episodes/:id/editor"
           element={
-            <Suspense fallback={<Loading fullPage label="Opening the editor…" />}>
-              <EditorPage />
-            </Suspense>
+            <ErrorBoundary>
+              <Suspense fallback={<Loading fullPage label="Opening the editor…" />}>
+                <EditorPage />
+              </Suspense>
+            </ErrorBoundary>
           }
         />
         <Route element={<AppShell />}>
