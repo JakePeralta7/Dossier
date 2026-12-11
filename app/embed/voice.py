@@ -20,9 +20,13 @@ Three registered backends share the 192-d speaker contract:
     Pinned local export (``ecapa.onnx``) of SpeechBrain's
     ``spkrec-ecapa-voxceleb`` ECAPA-TDNN checkpoint (Apache-2.0 code and
     weights), converted by ``dossier_training.voice.ecapa``. Same
-    feature-input contract as ``eres2net-onnx``; unlike that backend it
-    hard-requires a 192-wide output, because ``voiceprint.embedding`` is
-    ``vector(192)`` and the startup dimension check enforces it.
+    feature-input graph shape as ``eres2net-onnx`` but a *different* front
+    end: the graph metadata declares ``frontend=speechbrain-fbank`` and the
+    backend computes SpeechBrain's own fbank (``app/embed/sb_fbank.py``) —
+    the front end the checkpoint was trained with — instead of the Kaldi
+    fbank. Unlike ``eres2net-onnx`` it also hard-requires a 192-wide
+    output, because ``voiceprint.embedding`` is ``vector(192)`` and the
+    startup dimension check enforces it.
 
 Heavy libraries are imported lazily. Blocking inference runs in a worker
 thread; importing this module in the API image needs only numpy/anyio.
@@ -41,6 +45,7 @@ import numpy as np
 from app.core.registry import register
 from app.embed.fbank import fit_frames, log_mel_fbank, mean_normalise
 from app.embed.registry import VOICE_EMBEDDERS
+from app.embed.sb_fbank import speechbrain_fbank
 from app.media.audio import DEFAULT_SAMPLE_RATE, decode_audio_async
 
 
@@ -127,12 +132,15 @@ class Eres2NetEmbedder:
 class _FeatureOnnxEmbedder:
     """Shared feature-input ONNX speaker embedder.
 
-    Both ONNX voice graphs consume ``(batch, frames, fbank_dim)`` Kaldi fbank
-    features computed by :mod:`app.embed.fbank` and emit one embedding per
-    row. The graph metadata decides the front-end parameters; the output is
-    unit-normalised here (the exports also normalise inside the graph, which
-    is idempotent). Subclasses differ only in identity, error wording and —
-    for ECAPA — the hard 192-d output contract.
+    Both ONNX voice graphs consume ``(batch, frames, fbank_dim)`` features
+    and emit one embedding per row, but each graph declares its own front
+    end in metadata (``frontend``): ``kaldi-fbank`` (the ERes2Net export,
+    computed by :mod:`app.embed.fbank`) or ``speechbrain-fbank`` (the
+    ECAPA export, computed by :mod:`app.embed.sb_fbank`). The remaining
+    graph metadata decides the front-end parameters; the output is
+    unit-normalised here (the exports also normalise inside the graph,
+    which is idempotent). Subclasses differ only in identity, error wording
+    and — for ECAPA — the hard 192-d output contract.
     """
 
     _default_name: str = ""
@@ -186,6 +194,12 @@ class _FeatureOnnxEmbedder:
         input_shape = list(inputs[0].shape or [])
         output_shape = list(outputs[0].shape or [])
 
+        self.frontend = str(metadata.get("frontend", "kaldi-fbank")).lower()
+        if self.frontend not in ("kaldi-fbank", "speechbrain-fbank"):
+            raise RuntimeError(
+                f"{self._label} graph declares unknown frontend "
+                f"{self.frontend!r}; expected 'kaldi-fbank' or 'speechbrain-fbank'"
+            )
         self.sample_rate = int(metadata.get("sample_rate", DEFAULT_SAMPLE_RATE))
         self.fbank_dim = int(metadata.get("fbank_dim") or _static_dim(input_shape, 2) or 80)
         self.dimension = int(
@@ -219,9 +233,14 @@ class _FeatureOnnxEmbedder:
         waveform = np.asarray(sample, dtype=np.float32).reshape(-1)
         if waveform.size == 0:
             raise ValueError("cannot embed an empty audio segment")
-        features = log_mel_fbank(
-            waveform, sample_rate=self.sample_rate, n_mels=self.fbank_dim
-        )
+        if self.frontend == "speechbrain-fbank":
+            features = speechbrain_fbank(
+                waveform, sample_rate=self.sample_rate, n_mels=self.fbank_dim
+            )
+        else:
+            features = log_mel_fbank(
+                waveform, sample_rate=self.sample_rate, n_mels=self.fbank_dim
+            )
         if features.shape[0] == 0:
             raise ValueError("audio segment is shorter than one fbank frame")
         if self.mean_norm:
@@ -287,14 +306,18 @@ class Eres2NetOnnxEmbedder(_FeatureOnnxEmbedder):
 class EcapaOnnxEmbedder(_FeatureOnnxEmbedder):
     """``Embedder`` for the pinned SpeechBrain ECAPA-TDNN ONNX export.
 
-    The export (``dossier_training.voice.ecapa``) writes the same
-    feature-input contract as ``eres2net-onnx`` — input ``feature`` of shape
-    ``(batch, frames, 80)``, output ``embedding`` of shape ``(batch, 192)`` —
-    with the ECAPA weights, the upstream global-mean embedding normalisation
-    and an in-graph L2 normalisation. ``voiceprint.embedding`` is
-    ``vector(192)`` and ``app.checks`` enforces it at startup, so a graph
-    that emits any other width is rejected here at construction instead of
-    failing later or being silently padded/truncated.
+    The export (``dossier_training.voice.ecapa``) writes a feature-input
+    graph — input ``feature`` of shape ``(batch, frames, 80)``, output
+    ``embedding`` of shape ``(batch, 192)`` — holding **SpeechBrain** fbank
+    features (metadata ``frontend=speechbrain-fbank``), because that is the
+    front end the checkpoint was trained on; the Kaldi front end used by
+    ``eres2net-onnx`` is a different feature definition and cannot be
+    reconciled with it by any constant scale. The graph carries the ECAPA
+    weights, the upstream global-mean embedding normalisation and an
+    in-graph L2 normalisation. ``voiceprint.embedding`` is ``vector(192)``
+    and ``app.checks`` enforces it at startup, so a graph that emits any
+    other width is rejected here at construction instead of failing later
+    or being silently padded/truncated.
     """
 
     _default_name = "ecapa-onnx"

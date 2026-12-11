@@ -21,6 +21,7 @@ def _tiny_ecapa_onnx(
     output_dim: int = 192,
     metadata_dim: int | None = None,
     frames: int = 300,
+    frontend: str = "speechbrain-fbank",
 ) -> dict[str, str]:
     onnx = pytest.importorskip("onnx")
     pytest.importorskip("onnxruntime")
@@ -55,6 +56,7 @@ def _tiny_ecapa_onnx(
         "fbank_dim": "80",
         "mean_norm": "true",
         "input_frames": str(frames),
+        "frontend": frontend,
     }
     onnx.helper.set_model_props(model, metadata)
     onnx.save(model, str(path))
@@ -200,6 +202,134 @@ def test_ecapa_export_refuses_non_192_width(tmp_path: Path) -> None:
                 channels=(32, 32, 32, 32, 96),
             )
         )
+
+
+def test_sb_fbank_shapes_and_silence() -> None:
+    from app.embed.fbank import mean_normalise
+    from app.embed.sb_fbank import frame_count, speechbrain_fbank
+
+    # Centred STFT: 1 + n // hop frames, hop = 10 ms at 16 kHz.
+    assert frame_count(16_000, hop_length=160) == 101
+    assert frame_count(52_173, hop_length=160) == 327
+    assert speechbrain_fbank(np.zeros(0, dtype=np.float32)).shape == (0, 80)
+
+    silence = speechbrain_fbank(np.zeros(16_000, dtype=np.float32))
+    assert silence.shape == (101, 80)
+    # amin floor only: 10*log10(1e-10) = -100 everywhere; mean-norm -> 0.
+    assert np.allclose(silence, -100.0, atol=1e-3)
+    assert np.allclose(mean_normalise(silence), 0.0, atol=1e-6)
+
+
+def test_ecapa_backend_dispatches_on_frontend_metadata(tmp_path: Path) -> None:
+    model = tmp_path / "ecapa.onnx"
+    _tiny_ecapa_onnx(model, frames=100)
+
+    from app.embed.fbank import fit_frames, log_mel_fbank, mean_normalise
+    from app.embed.sb_fbank import speechbrain_fbank
+    from app.embed.voice import EcapaOnnxEmbedder, Eres2NetOnnxEmbedder
+
+    embedder = EcapaOnnxEmbedder(model)
+    assert embedder.frontend == "speechbrain-fbank"
+    sample = np.sin(2 * np.pi * 220 * np.arange(8_000) / 16_000).astype(np.float32)
+    expected = fit_frames(
+        mean_normalise(speechbrain_fbank(sample, sample_rate=16_000, n_mels=80)), 100
+    )
+    assert np.array_equal(embedder._features(sample), expected)
+
+    # The eres2net-onnx path is untouched: same graph shape but kaldi
+    # metadata keeps the Kaldi front end.
+    kaldi_model = tmp_path / "voice.onnx"
+    _tiny_ecapa_onnx(kaldi_model, frames=100, frontend="kaldi-fbank")
+    kaldi = Eres2NetOnnxEmbedder(kaldi_model)
+    assert kaldi.frontend == "kaldi-fbank"
+    expected_kaldi = fit_frames(
+        mean_normalise(log_mel_fbank(sample, sample_rate=16_000, n_mels=80)), 100
+    )
+    assert np.array_equal(kaldi._features(sample), expected_kaldi)
+
+
+def test_ecapa_backend_rejects_unknown_frontend(tmp_path: Path) -> None:
+    model = tmp_path / "ecapa-bogus.onnx"
+    _tiny_ecapa_onnx(model, frontend="bogus-fbank")
+
+    from app.embed.voice import EcapaOnnxEmbedder
+
+    with pytest.raises(RuntimeError, match="unknown frontend 'bogus-fbank'"):
+        EcapaOnnxEmbedder(model)
+
+
+#: Tolerance (dB) for app-vs-SpeechBrain feature parity. Measured max abs
+#: diffs: ~1.0e-3 on the probes below; the Task 6 fix measurement over
+#: real+synthetic waveforms peaked at 1.54e-3 (float32 torch vs float64
+#: numpy accumulation). 2e-3 covers these probes with headroom.
+SB_FEATURE_TOLERANCE = 2e-3
+
+
+def test_speechbrain_frontend_parity_with_genuine_speechbrain() -> None:
+    pytest.importorskip("speechbrain")
+    pytest.importorskip("torch")
+
+    import torch
+    from speechbrain.lobes.features import Fbank
+    from speechbrain.processing.features import InputNormalization
+
+    from app.embed.fbank import mean_normalise
+    from app.embed.sb_fbank import speechbrain_fbank
+
+    compute_features = Fbank(n_mels=80).eval()
+    mean_var_norm = InputNormalization(norm_type="sentence", std_norm=False).eval()
+
+    rng = np.random.default_rng(0)
+    time = np.arange(16_000) / 16_000
+    probes = [
+        (0.5 * np.sin(2 * np.pi * 220 * time)).astype(np.float32),
+        (0.2 * rng.standard_normal(16_000)).astype(np.float32),
+        np.sin(2 * np.pi * 440 * np.arange(5_920) / 16_000).astype(np.float32),
+    ]
+    for sample in probes:
+        with torch.no_grad():
+            reference = compute_features(torch.from_numpy(sample)[None]).numpy()[0]
+            reference_normed = mean_var_norm(
+                torch.from_numpy(reference)[None], torch.ones(1)
+            ).numpy()[0]
+        mine = speechbrain_fbank(sample, sample_rate=16_000, n_mels=80)
+        assert mine.shape == reference.shape
+        assert float(np.abs(mine - reference).max()) <= SB_FEATURE_TOLERANCE
+        assert (
+            float(np.abs(mean_normalise(mine) - reference_normed).max())
+            <= SB_FEATURE_TOLERANCE
+        )
+
+
+def test_speechbrain_and_vendored_ecapa_agree_on_same_weights() -> None:
+    pytest.importorskip("speechbrain")
+    pytest.importorskip("torch")
+
+    import torch
+    from speechbrain.lobes.models.ECAPA_TDNN import ECAPA_TDNN as SpeechBrainEcapa
+
+    from dossier_training.voice.ecapa import EcapaExportConfig, _build_embedding_model
+
+    torch.manual_seed(0)
+    channels = [32, 32, 32, 32, 96]
+    genuine = SpeechBrainEcapa(
+        input_size=80, channels=channels, lin_neurons=192
+    ).eval()
+    vendored = _build_embedding_model(
+        EcapaExportConfig(
+            checkpoint=Path("unused.ckpt"), channels=tuple(channels)
+        )
+    ).eval()
+    vendored.load_state_dict(genuine.state_dict())
+
+    features = torch.randn(1, 50, 80)
+    with torch.no_grad():
+        expected = genuine(features, torch.ones(1)).reshape(-1)
+        actual = vendored(features).reshape(-1)
+    cosine = float(
+        torch.nn.functional.cosine_similarity(expected, actual, dim=0).item()
+    )
+    assert cosine >= 0.99999
 
 
 def test_ecapa_catalog_entry_matches_bundled_bytes() -> None:

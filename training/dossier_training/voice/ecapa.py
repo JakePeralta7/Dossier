@@ -6,34 +6,44 @@ card's ``cardData.license``. Only the upstream ``speechbrain`` org artifact is
 fetched — pinned by commit and SHA-256 below — never a third-party re-upload.
 
 The graph contract is the app's ``EcapaOnnxEmbedder``: input ``feature`` of
-shape ``(batch, input_frames, 80)`` holding the app's Kaldi log-mel fbank
-features (per-utterance mean-normalised by the backend) and output
-``embedding`` of shape ``(batch, 192)``, L2-normalised inside the graph. The
-input frame axis is fixed (default 300 frames, 3.0 s) so the exported shape
-is reproducible; the backend pads or truncates features to the metadata's
-``input_frames``. A graph this size (the upstream "big" ECAPA, ~83 MB of
-weights) stays well under ONNX's 2 GB inline limit, so no ``.onnx.data``
-external-data sidecar is produced; the model catalog/upload path carries a
-sidecar when one is present regardless.
+shape ``(batch, input_frames, 80)`` holding **SpeechBrain** fbank features
+(per-utterance mean-normalised by the backend) and output ``embedding`` of
+shape ``(batch, 192)``, L2-normalised inside the graph. The input frame axis
+is fixed (default 300 frames, 3.0 s) so the exported shape is reproducible;
+the backend pads or truncates features to the metadata's ``input_frames``.
+A graph this size (the upstream "big" ECAPA, ~83 MB of weights) stays well
+under ONNX's 2 GB inline limit, so no ``.onnx.data`` external-data sidecar
+is produced; the model catalog/upload path carries a sidecar when one is
+present regardless.
+
+Front end (measured, not assumed): the artifact's ``hyperparams.yaml``
+sets only ``n_mels: 80`` on ``speechbrain.lobes.features.Fbank``, so the
+training front end is that class's defaults — STFT with a 25 ms periodic
+Hamming window, 10 ms hop, ``n_fft=400``, centred frames; power spectrum;
+triangular mel ``Filterbank``; ``10*log10`` dB conversion with a ``1e-10``
+floor and a per-utterance ``max-80`` clamp; then ``mean_var_norm``
+sentence mean subtraction. The app therefore computes this front end
+numpy-side (``app/embed/sb_fbank.py``, selected by the graph's
+``frontend=speechbrain-fbank`` metadata) rather than feeding the Kaldi
+fbank used by ``eres2net-onnx``: the two feature definitions (windows,
+pre-emphasis, filterbanks, floors, log base) differ in ways no constant
+scale can reconcile. Feature-level parity of the numpy replica against
+genuine SpeechBrain extraction (max abs diff ~1e-3 dB) and embedding-level
+parity against the genuine SpeechBrain pipeline are measured in the Task 6
+fix report and encoded as the SpeechBrain-gated test in
+``tests/test_ecapa.py``. One deliberate backend difference remains: the
+fixed 300-frame graph pads shorter inputs with (mean-normalised) zero
+frames, so attentive pooling sees those frames, whereas upstream pools
+over the natural frame count. On inputs of exactly 300 frames the app and
+upstream embeddings agree to cosine ~1; the padded-short difference is
+quantified in the fix report, not hidden.
 
 The eager module exported here is the upstream pipeline minus its front end:
 the vendored 3D-Speaker ``ECAPA_TDNN`` (itself adapted from SpeechBrain,
 Apache-2.0) loaded with the SpeechBrain checkpoint, the upstream
 ``mean_var_norm_emb`` global-mean subtraction (``std_norm=False``, so only
-``glob_mean`` is subtracted), and L2 normalisation. Two front-end facts are
-folded in and documented rather than hidden:
-
-* SpeechBrain's ``Filterbank`` emits dB-scale mel features
-  (``10 * log10(...)``) while the app's Kaldi fbank emits natural-log power
-  mel features. The export scales the input by ``FRONTEND_SCALE``
-  (``10 / ln(10)``) so the magnitudes the network sees match its training
-  scale; the backend's sentence mean normalisation commutes with a constant
-  scale. The mel definitions still differ (SpeechBrain filters magnitude
-  spectra, Kaldi filters power spectra), so embedding *quality* against the
-  SpeechBrain front end is not claimed — only eager-vs-ONNX parity.
-* The frame axis is fixed; attentive pooling treats every exported frame as
-  real speech, exactly as the backend's zero-padding to ``input_frames``
-  intends.
+``glob_mean`` is subtracted), and L2 normalisation. No input scaling is
+folded into the graph.
 
 Dimension contract: ``voiceprint.embedding`` is ``vector(192)``. The
 exporter measures the checkpoint's output width on a probe forward pass and
@@ -55,7 +65,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import math
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -88,9 +97,10 @@ DEFAULT_SAMPLE_RATE = 16_000
 #: parity input.
 PARITY_TOLERANCE = 1e-4
 ONNX_OPSET = 17
-#: Natural-log power mel (app fbank) -> dB-scale mel (SpeechBrain Filterbank)
-#: input magnitude matching. See the module docstring.
-FRONTEND_SCALE = 10.0 / math.log(10.0)
+#: Graph-metadata front-end identifier the app backend dispatches on. The
+#: app computes SpeechBrain's own fbank (``app/embed/sb_fbank.py``); the
+#: Kaldi front end is never fed to this graph.
+FRONTEND_NAME = "speechbrain-fbank"
 
 #: Upstream "big" ECAPA dimensions from the artifact's hyperparams.yaml.
 SB_CHANNELS = (1024, 1024, 1024, 1024, 3072)
@@ -252,8 +262,7 @@ def _export_module(model: Any, glob_mean: Any, torch: Any) -> Any:
             self.register_buffer("glob_mean", mean)
 
         def forward(self, feature: Any) -> Any:
-            scaled = feature * FRONTEND_SCALE
-            embedding = self.inner(scaled)
+            embedding = self.inner(feature)
             embedding = embedding - self.glob_mean
             return torch.nn.functional.normalize(embedding, p=2, dim=1)
 
@@ -353,8 +362,7 @@ def export_ecapa(config: EcapaExportConfig) -> EcapaExportResult:
         "fbank_dim": str(int(config.fbank_dim)),
         "mean_norm": "true",
         "input_frames": str(int(config.input_frames)),
-        "frontend": "kaldi-fbank",
-        "frontend_scale": repr(FRONTEND_SCALE),
+        "frontend": FRONTEND_NAME,
         "source": SB_REPO,
         "source_commit": SB_COMMIT,
         "version": "speechbrain-ecapa-voxceleb-export",
@@ -630,7 +638,7 @@ __all__ = [
     "EMBEDDING_CHECKPOINT_SHA256",
     "EMBEDDING_CHECKPOINT_SIZE",
     "EXPECTED_DIMENSION",
-    "FRONTEND_SCALE",
+    "FRONTEND_NAME",
     "MEAN_VAR_NORM_EMB_FILENAME",
     "MEAN_VAR_NORM_EMB_SHA256",
     "MEAN_VAR_NORM_EMB_SIZE",

@@ -69,14 +69,37 @@ worker's onnxruntime build has one.
 only the upstream `speechbrain` org artifact is used). Select it with
 `DOSSIER_VOICE_BACKEND=ecapa-onnx` and
 `DOSSIER_VOICE_MODEL_PATH=<models_dir>/ecapa.onnx`; the default Pensieve
-`eres2net` backend is unchanged. The backend (`app/embed/voice.py`) computes
-the same Kaldi fbank front end as `eres2net-onnx` (`app/embed/fbank.py`),
-honours the graph metadata (`sample_rate`, `fbank_dim`, `mean_norm`,
+`eres2net` backend is unchanged. The backend (`app/embed/voice.py`) selects
+its front end from the graph's `frontend` metadata: ECAPA graphs declare
+`frontend=speechbrain-fbank` and compute SpeechBrain's own fbank
+(`app/embed/sb_fbank.py` — the front end from the artifact's
+`hyperparams.yaml`, whose only override is `n_mels: 80`: 25 ms Hamming
+window, 10 ms hop, `n_fft=400`, power spectrum, triangular mel filters,
+`10*log10` dB with a `1e-10` floor and per-utterance `max-80` clamp, then
+sentence mean normalisation), while `eres2net-onnx` keeps the Kaldi fbank
+(`app/embed/fbank.py`). The two feature definitions differ (windows,
+pre-emphasis, filterbanks, floors, log base) and cannot be reconciled by a
+constant scale, so ECAPA is never fed Kaldi features. The backend honours
+the remaining graph metadata (`sample_rate`, `fbank_dim`, `mean_norm`,
 `input_frames`, `output_dim`) and unit-normalises the output. Because
 `voiceprint.embedding` is `vector(192)`, the backend hard-rejects any graph
-that does not emit 192 dimensions — no padding or truncation. The genuine
-upstream graph was measured at 192 (`lin_neurons: 192` in its
+that does not emit 192 dimensions — no padding or truncation of embeddings.
+The genuine upstream graph was measured at 192 (`lin_neurons: 192` in its
 `hyperparams.yaml`, plus the exported graph's output shape).
+
+Front-end equivalence was measured against genuine SpeechBrain 1.1.2
+extraction and embedding (classes instantiated with the artifact's
+hyperparams values, pinned checkpoints): feature max abs diff ≤ `1.54e-3`
+dB across real and synthetic waveforms; embedding cosine `1.00000000`
+against SpeechBrain on identically-prepared features, and on a real-speech
+waveform of exactly 300 frames (no padding/truncation) against natural
+SpeechBrain pooling. Inputs shorter/longer than 300 frames are zero-padded
+or truncated to the fixed graph input, which moves embeddings relative to
+natural-length SpeechBrain pooling (measured cosine 0.844 for a 1.0 s crop,
+0.995 for a 3.3 s crop); that fixed-frame behaviour is the same design as
+the `eres2net-onnx` export and is the only remaining divergence from the
+upstream pipeline. The feature-level parity is encoded as a
+SpeechBrain-gated test in `tests/test_ecapa.py`.
 
 Production path:
 
@@ -95,10 +118,10 @@ The exporter (`training/dossier_training/voice/ecapa.py`, never imported by
 `app/`) loads them into the vendored Apache-2.0 ECAPA-TDNN, folds in the
 upstream global-mean embedding normalisation, and export-checks
 eager-vs-ONNX parity on a fixed seeded input (max absolute embedding
-difference at most `1e-4`; the pinned export measured `2.24e-07`).
+difference at most `1e-4`; the pinned export measured `2.98e-07`).
 
-The pinned artifact is **83,631,507 bytes**, sha256
-`0cb7ad8ecf518c826bafcf71971fb68570a63f77580677e3f071bb4872d8ae99`, exported
+The pinned artifact is **83,631,339 bytes**, sha256
+`5e53ed4fe12e4beb9e8d596ea1a16dde96a53070c03b6d9f1d1b13478b8599b4`, exported
 under torch `2.15.0+cpu`, onnx `1.23.2`, opset 17 (TorchScript exporter,
 `dynamo=False`). It has no `.onnx.data` sidecar (the weights are inline);
 the catalog/upload path carries a sidecar when one is present regardless.
@@ -108,15 +131,8 @@ by size+sha256, and the manual hint prints the export command. Do not
 regenerate it with a different torch/onnx toolchain and expect the same
 bytes.
 
-One fidelity caveat is recorded in the exporter: SpeechBrain's training
-front end emitted dB-scale mel features (`10 * log10`) over magnitude
-spectra, while the app fbank emits natural-log power mel. The exported
-graph scales its input by `10 / ln(10)` (`frontend_scale` metadata) so the
-input magnitudes match the training scale, but the mel definitions are not
-identical, so live verification quality on Dossier audio is unverified
-against the SpeechBrain front end; only eager-vs-ONNX parity of the
-exported graph is claimed. ReDimNet/CAM++/ERes2Net2 candidates are not
-included (licence audits pending).
+ReDimNet/CAM++/ERes2Net2 candidates are not included (licence audits
+pending).
 
 ## Face identity backends
 

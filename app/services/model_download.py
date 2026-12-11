@@ -247,11 +247,11 @@ ARTIFACTS: tuple[ModelArtifact, ...] = (
         relative_path=Path(ECAPA_EXPORT_FILENAME),
         # Pinned local export of speechbrain/spkrec-ecapa-voxceleb
         # (Apache-2.0) under torch 2.15.0+cpu / onnx 1.23.2 (opset 17,
-        # dynamo=False); eager-vs-ONNX parity 2.24e-07. Verify these bytes;
+        # dynamo=False); eager-vs-ONNX parity 2.98e-07. Verify these bytes;
         # a different toolchain can produce different bytes for the same
         # checkpoint. No .onnx.data sidecar (83 MB is inline).
-        sha256="0cb7ad8ecf518c826bafcf71971fb68570a63f77580677e3f071bb4872d8ae99",
-        size_bytes=83_631_507,
+        sha256="5e53ed4fe12e4beb9e8d596ea1a16dde96a53070c03b6d9f1d1b13478b8599b4",
+        size_bytes=83_631_339,
         manual_hint=(
             "export it from the pinned upstream SpeechBrain checkpoint with "
             "`python -m dossier_training.run export-ecapa --ecapa-fetch "
