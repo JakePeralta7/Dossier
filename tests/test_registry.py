@@ -61,13 +61,13 @@ def test_thawed_restores_previous_state() -> None:
 def test_every_mapper_is_registered_and_vice_versa() -> None:
     mapper_classes = {mapper.class_ for mapper in Base.registry.mappers}
     assert mapper_classes == set(model for _, model in MODEL_REGISTRY.items())
-    assert len(MODEL_REGISTRY) == 18
+    assert len(MODEL_REGISTRY) == 19
     for name, model in MODEL_REGISTRY.items():
         assert model.__tablename__ == name
 
 
 def test_every_model_has_a_repository() -> None:
-    assert len(REPOSITORY_REGISTRY) == 18
+    assert len(REPOSITORY_REGISTRY) == 19
     for _, model in MODEL_REGISTRY.items():
         assert model in REPOSITORY_REGISTRY
         assert REPOSITORY_REGISTRY.get(model).model is model

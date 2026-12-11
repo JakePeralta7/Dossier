@@ -14,6 +14,7 @@ from app.models.registry import register_model
 if TYPE_CHECKING:
     from app.models.episode import Episode
     from app.models.person import Person
+    from app.models.season import Season
 
 
 @register_model("show")
@@ -41,6 +42,12 @@ class Show(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
         lazy="raise_on_sql",
     )
     people: Mapped[list[Person]] = relationship(
+        back_populates="show",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        lazy="raise_on_sql",
+    )
+    seasons: Mapped[list[Season]] = relationship(
         back_populates="show",
         cascade="all, delete-orphan",
         passive_deletes=True,

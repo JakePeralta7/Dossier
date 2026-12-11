@@ -19,6 +19,7 @@ from app.repositories.person import (
 )
 from app.repositories.registry import REPOSITORY_REGISTRY, register_repository
 from app.repositories.resource import ResourceRepository
+from app.repositories.season import SeasonRepository
 from app.repositories.show import ShowRepository
 from app.repositories.track import (
     FaceTrackRepository,
@@ -44,6 +45,7 @@ __all__ = [
     "PersonRepository",
     "ResourceRepository",
     "SeatRepository",
+    "SeasonRepository",
     "ShowRepository",
     "SourceRepository",
     "SpeakerTurnRepository",

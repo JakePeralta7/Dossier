@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from app.models.job import Job
     from app.models.label import Label
     from app.models.person_match import PersonMatch
+    from app.models.season import Season
     from app.models.show import Show
     from app.models.source import Source
     from app.models.speaker_turn import SpeakerTurn
@@ -32,6 +33,7 @@ class Episode(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
             name="ck_episode_status",
         ),
         Index("ix_episode_show_id", "show_id"),
+        Index("ix_episode_season_id", "season_id"),
         Index(
             "uq_episode_show_source_hash",
             "show_id",
@@ -43,6 +45,9 @@ class Episode(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
 
     show_id: Mapped[UUID] = mapped_column(
         ForeignKey("show.id", ondelete="CASCADE"), nullable=False
+    )
+    season_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("season.id", ondelete="SET NULL"), nullable=True
     )
     title: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
     source_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -69,6 +74,9 @@ class Episode(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
     )
 
     show: Mapped[Show] = relationship(back_populates="episodes", lazy="raise_on_sql")
+    season: Mapped[Season | None] = relationship(
+        back_populates="episodes", lazy="raise_on_sql"
+    )
     sources: Mapped[list[Source]] = relationship(
         back_populates="episode",
         cascade="all, delete-orphan",

@@ -12,6 +12,7 @@ from app.models.model import Model
 from app.models.person import Person
 from app.models.person_match import PersonMatch
 from app.models.registry import MODEL_REGISTRY, register_model
+from app.models.season import Season
 from app.models.seat import Seat
 from app.models.show import Show
 from app.models.show_resource import ShowResource
@@ -34,6 +35,7 @@ __all__ = [
     "Person",
     "PersonMatch",
     "Seat",
+    "Season",
     "Show",
     "ShowResource",
     "Source",

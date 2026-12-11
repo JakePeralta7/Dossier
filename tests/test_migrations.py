@@ -10,6 +10,7 @@ import psycopg
 from alembic import command
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.pool import NullPool
 
 from tests.conftest import TEST_DATABASE_URL, alembic_config
@@ -28,6 +29,7 @@ EXPECTED_TABLES = {
     "model",
     "person",
     "person_match",
+    "season",
     "seat",
     "show",
     "show_resource",
@@ -192,6 +194,12 @@ def test_upgrade_check_downgrade_upgrade() -> None:
                 ("source", "stream_index"),
                 ("source", "role"),
                 ("episode", "workspace"),
+                ("episode", "season_id"),
+                ("season", "id"),
+                ("season", "show_id"),
+                ("season", "name"),
+                ("season", "created_at"),
+                ("season", "updated_at"),
                 ("episode", "transcript_generation"),
                 ("episode", "transcript_sha256"),
                 ("episode", "captions_sha256"),
@@ -419,6 +427,60 @@ def test_upgrade_check_downgrade_upgrade() -> None:
                 )
             }
             assert "ix_edit_project_revision_project_id" in revision_indexes
+
+            # 0018: season grouping. One name per show (CITEXT unique);
+            # seasons die with their show (CASCADE) while episodes are
+            # merely unseasoned (SET NULL).
+            season_indexes = {
+                row[0]
+                for row in connection.execute(
+                    text(
+                        "SELECT indexname FROM pg_indexes "
+                        "WHERE schemaname = 'public' AND tablename = 'season'"
+                    )
+                )
+            }
+            assert {"ix_season_show_id", "uq_season_show_id_name"} <= season_indexes
+
+            season_unique = connection.execute(
+                text(
+                    "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                    "WHERE conname = 'uq_season_show_id_name'"
+                )
+            ).scalar_one()
+            assert "UNIQUE" in season_unique
+            assert "show_id" in season_unique
+            assert "name" in season_unique
+
+            episode_season_index = connection.execute(
+                text(
+                    "SELECT indexname FROM pg_indexes "
+                    "WHERE schemaname = 'public' AND tablename = 'episode' "
+                    "AND indexname = 'ix_episode_season_id'"
+                )
+            ).scalar()
+            assert episode_season_index == "ix_episode_season_id"
+
+            for constraint, expected in (
+                ("fk_season_show_id_show", "c"),
+                ("fk_episode_season_id_season", "n"),
+            ):
+                assert connection.execute(
+                    text(
+                        "SELECT confdeltype FROM pg_constraint "
+                        "WHERE conname = :name"
+                    ),
+                    {"name": constraint},
+                ).scalar_one() == expected
+
+            season_id_column = connection.execute(
+                text(
+                    "SELECT data_type, is_nullable FROM information_schema.columns "
+                    "WHERE table_schema = 'public' AND table_name = 'episode' "
+                    "AND column_name = 'season_id'"
+                )
+            ).one()
+            assert tuple(season_id_column) == ("uuid", "YES")
     finally:
         engine.dispose()
 
@@ -573,6 +635,113 @@ def test_face_track_provenance_columns_on_a_populated_database() -> None:
             assert "detections" not in columns
             assert connection.execute(
                 text("SELECT count(*) FROM face_track")
+            ).scalar_one() == 1
+    finally:
+        engine.dispose()
+
+    command.upgrade(config, "head")
+    command.check(config)
+
+
+def test_season_schema_on_a_populated_database() -> None:
+    """0018 adds season + nullable episode.season_id with no backfill.
+
+    Pre-0018 episodes start unseasoned; deleting a season unseasons its
+    episodes (SET NULL) instead of deleting them; the downgrade drops
+    both the table and the column while episodes survive.
+    """
+    _ensure_database(MIGRATIONS_DB)
+    url = _migration_url()
+    config = alembic_config(url)
+
+    command.downgrade(config, "base")
+    command.upgrade(config, "0017")
+    engine = create_engine(url, poolclass=NullPool)
+    try:
+        with engine.begin() as connection:
+            show_id = connection.execute(
+                text("INSERT INTO show (name) VALUES ('season-show') RETURNING id")
+            ).scalar_one()
+            episode_id = connection.execute(
+                text(
+                    "INSERT INTO episode (show_id, title) "
+                    "VALUES (:show_id, 'populated') RETURNING id"
+                ),
+                {"show_id": show_id},
+            ).scalar_one()
+    finally:
+        engine.dispose()
+
+    command.upgrade(config, "head")
+    command.check(config)
+    engine = create_engine(url, poolclass=NullPool)
+    try:
+        assert "season" in _table_names(engine)
+        with engine.begin() as connection:
+            # No backfill: the pre-0018 episode reads as unseasoned.
+            assert (
+                connection.execute(
+                    text("SELECT season_id FROM episode WHERE title = 'populated'")
+                ).scalar_one()
+                is None
+            )
+            season_id = connection.execute(
+                text(
+                    "INSERT INTO season (show_id, name) "
+                    "VALUES (:show_id, 'Season 1') RETURNING id"
+                ),
+                {"show_id": show_id},
+            ).scalar_one()
+            connection.execute(
+                text("UPDATE episode SET season_id = :season_id WHERE id = :id"),
+                {"season_id": season_id, "id": episode_id},
+            )
+        # The (show_id, name) unique is CITEXT: a case-variant duplicate
+        # for the same show is rejected.
+        try:
+            with engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "INSERT INTO season (show_id, name) "
+                        "VALUES (:show_id, 'season 1')"
+                    ),
+                    {"show_id": show_id},
+                )
+        except IntegrityError:
+            pass
+        else:
+            raise AssertionError("duplicate season name for one show was accepted")
+        with engine.begin() as connection:
+            # Deleting the season unseasons the episode; it is not deleted.
+            connection.execute(
+                text("DELETE FROM season WHERE id = :season_id"),
+                {"season_id": season_id},
+            )
+            row = connection.execute(
+                text("SELECT season_id FROM episode WHERE title = 'populated'")
+            ).one()
+            assert tuple(row) == (None,)
+    finally:
+        engine.dispose()
+
+    command.downgrade(config, "0017")
+    engine = create_engine(url, poolclass=NullPool)
+    try:
+        assert "season" not in _table_names(engine)
+        with engine.connect() as connection:
+            columns = {
+                row[0]
+                for row in connection.execute(
+                    text(
+                        "SELECT column_name FROM information_schema.columns "
+                        "WHERE table_schema = 'public' AND table_name = 'episode'"
+                    )
+                )
+            }
+            assert "season_id" not in columns
+            # The populated row itself survives the downgrade.
+            assert connection.execute(
+                text("SELECT count(*) FROM episode WHERE title = 'populated'")
             ).scalar_one() == 1
     finally:
         engine.dispose()
