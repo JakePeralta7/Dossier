@@ -1,20 +1,30 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Boxes, ChevronDown, ChevronRight } from 'lucide-react';
+import { Boxes, ChevronDown, ChevronRight, Plus } from 'lucide-react';
 import {
+  Alert,
   Badge,
+  Button,
   Card,
   CardBody,
   CardHeader,
   DataTable,
+  Dialog,
   EmptyState,
+  Field,
+  Input,
   PageLayout,
+  Select,
   SelectField,
+  Textarea,
   type Column,
 } from '@ui';
 import { api } from '../api/client';
-import type { Model, ModelKind } from '../api/types';
+import type { Model, ModelKind, TrainingRunCreate } from '../api/types';
 
 type KindFilter = '' | ModelKind;
+type RunTask = TrainingRunCreate['task'];
+
+const EPISODE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 interface MetricSummary {
   der: number | null;
@@ -71,6 +81,18 @@ export function ModelsPage() {
   const [error, setError] = useState<unknown>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [runKind, setRunKind] = useState<ModelKind>('voice');
+  const [runTask, setRunTask] = useState<RunTask>('eval');
+  const [runName, setRunName] = useState('');
+  const [runVersion, setRunVersion] = useState('');
+  const [episodeId, setEpisodeId] = useState('');
+  const [paramsText, setParamsText] = useState('');
+  const [episodeError, setEpisodeError] = useState<string | null>(null);
+  const [paramsError, setParamsError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [announcement, setAnnouncement] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -186,12 +208,103 @@ export function ModelsPage() {
     setExpanded((current) => (current === model.id ? null : model.id));
   };
 
+  const openNewRun = () => {
+    setRunKind(kind || 'voice');
+    setRunTask('eval');
+    setRunName('');
+    setRunVersion('');
+    setEpisodeId('');
+    setParamsText('');
+    setEpisodeError(null);
+    setParamsError(null);
+    setFormError(null);
+    setDialogOpen(true);
+  };
+
+  const closeDialog = (nextOpen: boolean) => {
+    if (!nextOpen && submitting) return;
+    setDialogOpen(nextOpen);
+    if (!nextOpen) {
+      setEpisodeError(null);
+      setParamsError(null);
+      setFormError(null);
+    }
+  };
+
+  const submitRun = async () => {
+    if (submitting) return;
+    setEpisodeError(null);
+    setParamsError(null);
+    setFormError(null);
+
+    const trimmedName = runName.trim();
+    const trimmedVersion = runVersion.trim();
+    if (!trimmedName || !trimmedVersion) {
+      setFormError('Give the run a name and a version.');
+      return;
+    }
+
+    const trimmedEpisode = episodeId.trim();
+    if (trimmedEpisode && !EPISODE_UUID.test(trimmedEpisode)) {
+      setEpisodeError(
+        'Enter a valid episode UUID, or leave this blank and set params.dataset_dir.',
+      );
+      return;
+    }
+
+    let params: Record<string, unknown> = {};
+    const trimmedParams = paramsText.trim();
+    if (trimmedParams) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmedParams) as unknown;
+      } catch {
+        setParamsError('Params must be valid JSON.');
+        return;
+      }
+      if (parsed == null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        setParamsError('Params must be a JSON object.');
+        return;
+      }
+      params = parsed as Record<string, unknown>;
+    }
+
+    const payload: TrainingRunCreate = {
+      kind: runKind,
+      name: trimmedName,
+      version: trimmedVersion,
+      task: runTask,
+      ...(trimmedEpisode ? { episode_id: trimmedEpisode } : {}),
+      params,
+    };
+
+    setSubmitting(true);
+    try {
+      const result = await api.createTrainingRun(payload);
+      setDialogOpen(false);
+      setAnnouncement(`Run started: ${result.model.name} v${result.model.version}.`);
+      setReload((current) => current + 1);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Could not start the run.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
     <PageLayout
       title="Models"
       subtitle="Training runs and metrics"
       icon={<Boxes className="text-fg-muted" size={22} />}
+      actions={
+        <Button onClick={openNewRun}>
+          <Plus size={16} /> New run
+        </Button>
+      }
     >
+      <p role="status" aria-live="polite" className="sr-only">
+        {announcement}
+      </p>
       <Card variant="bordered" padding="none">
         <CardHeader
           title="Training runs"
@@ -217,8 +330,13 @@ export function ModelsPage() {
           {!loading && !error && runs.length === 0 ? (
             <EmptyState
               title="No model runs"
-              description="Runs are started via the API (voice and ASD kinds); the train worker evaluates the held-out episode and writes the report here. Datasets, runs and artifacts live in the S3 bucket."
+              description="Start a run with New run above — eval the held-out episode or train a voice or ASD model — and the train worker writes the report here. Datasets, runs and artifacts live in the S3 bucket."
               icon={<Boxes size={28} />}
+              action={
+                <Button onClick={openNewRun}>
+                  <Plus size={16} /> Start the first run
+                </Button>
+              }
             />
           ) : (
             <DataTable
@@ -247,6 +365,112 @@ export function ModelsPage() {
           )}
         </CardBody>
       </Card>
+
+      <Dialog
+        open={dialogOpen}
+        onOpenChange={closeDialog}
+        title="Start a run"
+        description="Queue an eval or training run. Eval needs an episode ID or params.dataset_dir; training writes a new model run."
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="ghost"
+              onClick={() => closeDialog(false)}
+              disabled={submitting}
+            >
+              Cancel
+            </Button>
+            <Button onClick={() => void submitRun()} loading={submitting}>
+              Start run
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Kind">
+              <Select
+                value={runKind}
+                disabled={submitting}
+                onChange={(event) => setRunKind(event.target.value as ModelKind)}
+              >
+                <option value="voice">Voice</option>
+                <option value="face">Face</option>
+                <option value="asd">ASD</option>
+              </Select>
+            </Field>
+            <Field
+              label="Task"
+              hint="Training is supported for voice and ASD only; face training returns a server error."
+            >
+              <Select
+                value={runTask}
+                disabled={submitting}
+                onChange={(event) => setRunTask(event.target.value as RunTask)}
+              >
+                <option value="eval">Eval</option>
+                <option value="train">Train</option>
+              </Select>
+            </Field>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Name">
+              <Input
+                value={runName}
+                disabled={submitting}
+                placeholder="voice-eval"
+                autoFocus
+                onChange={(event) => setRunName(event.target.value)}
+              />
+            </Field>
+            <Field label="Version">
+              <Input
+                value={runVersion}
+                disabled={submitting}
+                placeholder="1"
+                onChange={(event) => setRunVersion(event.target.value)}
+              />
+            </Field>
+          </div>
+          <Field
+            label="Episode ID"
+            hint="Optional. For eval, provide an episode ID or params.dataset_dir (a bucket-relative prefix)."
+            error={episodeError ?? undefined}
+          >
+            <Input
+              value={episodeId}
+              disabled={submitting}
+              placeholder="123e4567-e89b-12d3-a456-426614174000"
+              onChange={(event) => {
+                setEpisodeId(event.target.value);
+                setEpisodeError(null);
+              }}
+            />
+          </Field>
+          <Field
+            label="Params (JSON)"
+            hint="Optional JSON object passed to the worker unchanged. Leave empty for {}. For eval without an episode ID, set dataset_dir here."
+            error={paramsError ?? undefined}
+          >
+            <Textarea
+              value={paramsText}
+              disabled={submitting}
+              rows={5}
+              placeholder='{"dataset_dir": "shows/s/ep1"}'
+              className="font-mono text-xs"
+              onChange={(event) => {
+                setParamsText(event.target.value);
+                setParamsError(null);
+              }}
+            />
+          </Field>
+          {formError ? (
+            <Alert variant="error" role="alert">
+              {formError}
+            </Alert>
+          ) : null}
+        </div>
+      </Dialog>
     </PageLayout>
   );
 }
