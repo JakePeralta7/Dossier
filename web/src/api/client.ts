@@ -63,10 +63,6 @@ function jsonRequest<T>(path: string, method: string, body: unknown): Promise<T>
   });
 }
 
-export interface CreateEpisodeInput {
-  title?: string;
-}
-
 export interface UploadEpisodeInput {
   title?: string;
   files: File[];
@@ -205,8 +201,6 @@ export const api = {
     request<Page<Episode>>(
       `/api/shows/${showId}/episodes?limit=${limit}&offset=${offset}`,
     ),
-  createEpisode: (showId: string, input: CreateEpisodeInput) =>
-    jsonRequest<EpisodeDetail>(`/api/shows/${showId}/episodes`, 'POST', input),
   uploadEpisode: (showId: string, input: UploadEpisodeInput) => {
     const form = new FormData();
     form.set('title', input.title ?? '');

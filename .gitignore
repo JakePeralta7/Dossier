@@ -192,6 +192,7 @@ app/ui/
 .env
 .env.migrate
 *.tsbuildinfo
+docker/rclone/rclone.conf
 # Compose file secrets (the directory keeps a tracked .gitkeep).
 secrets/*
 !secrets/.gitkeep
