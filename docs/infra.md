@@ -338,6 +338,16 @@ docker run --rm --user root -v dossier_workcache:/data --entrypoint chown dossie
 docker run --rm --user root -v dossier_config:/config --entrypoint chown dossier-api -R 10001:10001 /config
 ```
 
+Verify the image-side ownership manually at release time (no automated test builds the worker
+image; this replaces the former Dockerfile text check):
+
+```bash
+docker build -f docker/worker.Dockerfile --target runtime -t dossier-worker:check .
+docker run --rm --entrypoint stat dossier-worker:check -c '%U:%G %n' /data/resources
+# expect: dossier:dossier (uid/gid 10001), so a fresh `resources` volume
+# inherits dossier ownership on first mount.
+```
+
 (The former per-root data volumes — `datasets`, `models`, `runs`, `exports`, `resources` — are
 retired with the S3-only cutover; see the runbook in [storage.md](storage.md).)
 
