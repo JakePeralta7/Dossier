@@ -64,33 +64,27 @@ async def test_readyz_ok(client: AsyncClient, monkeypatch) -> None:  # type: ign
     }
 
 
-async def test_readyz_reports_valkey_down(client: AsyncClient, monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    monkeypatch.setattr(health_module, "_check_database", _ok)
-    monkeypatch.setattr(health_module, "_check_valkey", _down)
+@pytest.mark.parametrize(
+    ("database", "valkey"),
+    [
+        ("ok", "unavailable"),
+        ("unavailable", "ok"),
+    ],
+)
+async def test_readyz_reports_a_down_dependency(
+    client: AsyncClient, monkeypatch, database: str, valkey: str  # type: ignore[no-untyped-def]
+) -> None:
+    monkeypatch.setattr(
+        health_module, "_check_database", _ok if database == "ok" else _down
+    )
+    monkeypatch.setattr(
+        health_module, "_check_valkey", _ok if valkey == "ok" else _down
+    )
 
     response = await client.get("/readyz")
 
     assert response.status_code == 503
     assert response.json() == {
         "status": "degraded",
-        "checks": {"database": "ok", "valkey": "unavailable"},
+        "checks": {"database": database, "valkey": valkey},
     }
-
-
-async def test_readyz_reports_database_down(client: AsyncClient, monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    monkeypatch.setattr(health_module, "_check_database", _down)
-    monkeypatch.setattr(health_module, "_check_valkey", _ok)
-
-    response = await client.get("/readyz")
-
-    assert response.status_code == 503
-    assert response.json() == {
-        "status": "degraded",
-        "checks": {"database": "unavailable", "valkey": "ok"},
-    }
-
-
-async def test_readyz_openapi_documents_503() -> None:
-    responses = app.openapi()["paths"]["/readyz"]["get"]["responses"]
-    assert "200" in responses
-    assert "503" in responses

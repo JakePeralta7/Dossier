@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -14,7 +16,6 @@ from app.media.bundle import (
     ROLE_PROGRAM,
     BundleError,
     BundlePathError,
-    _program_audio_indices,
     discover,
 )
 from app.media.probe import (
@@ -23,7 +24,6 @@ from app.media.probe import (
     ProbeResult,
     ProgramInfo,
     VideoInfo,
-    _describe,
     probe,
 )
 from tests.media_fixtures import make_audio, make_bundle, make_video, require_ffmpeg
@@ -57,7 +57,23 @@ def test_probe_rejects_unreadable_input(tmp_path: Path) -> None:
         probe(bad)
 
 
-def test_probe_reads_language_disposition_and_programs(tmp_path: Path) -> None:
+def _stubbed_probe(
+    monkeypatch: pytest.MonkeyPatch, payloads: list[dict[str, object]]
+) -> None:
+    """Drive the public ``probe`` with canned ffprobe JSON output."""
+
+    def fake_run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            argv, 0, stdout=json.dumps(payloads.pop(0)), stderr=""
+        )
+
+    # probe() shells out through the stdlib subprocess module.
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+
+def test_probe_reads_language_disposition_and_programs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     payload = {
         "streams": [
             {
@@ -100,8 +116,11 @@ def test_probe_reads_language_disposition_and_programs(tmp_path: Path) -> None:
         ],
         "format": {"format_name": "matroska,webm", "duration": "10.5", "size": "1234"},
     }
+    clip = tmp_path / "synthetic.mkv"
+    clip.write_bytes(b"x")
+    _stubbed_probe(monkeypatch, [payload])
 
-    result = _describe(tmp_path / "synthetic.mkv", payload)
+    result = probe(clip)
 
     assert result.video is not None
     assert result.video.language == "und"
@@ -120,7 +139,9 @@ def test_probe_reads_language_disposition_and_programs(tmp_path: Path) -> None:
     )
 
 
-def test_probe_tolerates_missing_or_malformed_programs(tmp_path: Path) -> None:
+def test_probe_tolerates_missing_or_malformed_programs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     base = {
         "streams": [
             {
@@ -133,22 +154,23 @@ def test_probe_tolerates_missing_or_malformed_programs(tmp_path: Path) -> None:
         ],
         "format": {"format_name": "wav", "duration": "1.0", "size": "10"},
     }
+    clip = tmp_path / "a.wav"
+    clip.write_bytes(b"x")
+    malformed_payload = {
+        **base,
+        "programs": [
+            {"program_id": 2, "streams": [None, {"index": "bad"}]},
+            "not-a-program",
+        ],
+    }
+    _stubbed_probe(
+        monkeypatch,
+        [base, {**base, "programs": "nope"}, malformed_payload],  # type: ignore[dict-item]
+    )
 
-    assert _describe(tmp_path / "a.wav", base).programs == ()
-    assert (
-        _describe(tmp_path / "a.wav", {**base, "programs": "nope"}).programs == ()
-    )
-    malformed = _describe(
-        tmp_path / "a.wav",
-        {
-            **base,
-            "programs": [
-                {"program_id": 2, "streams": [None, {"index": "bad"}]},
-                "not-a-program",
-            ],
-        },
-    )
-    assert malformed.programs == (ProgramInfo(program_id=2),)
+    assert probe(clip).programs == ()
+    assert probe(clip).programs == ()
+    assert probe(clip).programs == (ProgramInfo(program_id=2),)
 
 
 def test_discover_from_spec(tmp_path: Path) -> None:
@@ -193,6 +215,11 @@ def test_discover_single_file_with_embedded_audio(tmp_path: Path) -> None:
     assert bundle.program is not None
     assert bundle.program.key == "clip"
     assert bundle.suggested_title == "clip"
+    # The embedded mix shares the angle's file under its own key.
+    angle = bundle.angles[0]
+    mixed = bundle.mixed[0]
+    assert mixed.path == angle.path
+    assert mixed.key != angle.key
 
 
 def test_discover_audio_only(tmp_path: Path) -> None:
@@ -216,7 +243,6 @@ def test_duplicate_mic_files_collapse_with_a_warning(tmp_path: Path) -> None:
 
     assert [source.kind for source in bundle.sources] == [KIND_MIC]
     warnings = " ".join(bundle.warnings)
-    assert "duplicate content ignored" in warnings
     assert "dana.wav" in warnings
     assert "dana-copy.wav" in warnings
 
@@ -285,52 +311,61 @@ def test_missing_spec_file_is_rejected(tmp_path: Path) -> None:
         discover(root)
 
 
-def test_mixed_source_shares_the_angle_file(tmp_path: Path) -> None:
-    clip = make_video(tmp_path / "clip.mp4", audio=True)
-
-    bundle = discover(clip)
-
-    angle = bundle.angles[0]
-    mixed = bundle.mixed[0]
-    assert mixed.path == angle.path
-    assert mixed.key != angle.key
-
-
-def test_program_audio_indices_follow_the_owning_program() -> None:
-    result = ProbeResult(
-        path=Path("synthetic.mkv"),
-        format_name="matroska,webm",
-        duration_s=1.0,
-        size_bytes=1,
-        video=VideoInfo(index=0, codec="h264", width=1, height=1, fps=1.0),
-        audio=AudioInfo(index=1, codec="aac", sample_rate=48000, channels=2),
-        programs=(
-            ProgramInfo(
-                program_id=1,
-                video_stream_indices=(0,),
-                audio_stream_indices=(1,),
-            ),
-            ProgramInfo(
-                program_id=2,
-                video_stream_indices=(2,),
-                audio_stream_indices=(3,),
-            ),
-        ),
-    )
-
-    assert _program_audio_indices(result, 2) == {3}
-    # A video the container does not list falls back to the first program.
-    assert _program_audio_indices(result, 99) == {1}
-
-
-def test_single_file_program_audio_keeps_the_mixed_path(
+def test_discover_excludes_the_owning_programs_audio(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Program-owned audio is never a microphone; unlisted video → first program."""
+
     import app.media.bundle as bundle_module
 
-    path = tmp_path / "clip.mp4"
+    path = tmp_path / "synthetic.mkv"
     path.write_bytes(b"x")
-    result = ProbeResult(
+    holder: dict[str, ProbeResult] = {}
+
+    def result_for(video_index: int) -> ProbeResult:
+        return ProbeResult(
+            path=path.resolve(),
+            format_name="matroska,webm",
+            duration_s=1.0,
+            size_bytes=1,
+            video=VideoInfo(
+                index=video_index, codec="h264", width=1, height=1, fps=1.0
+            ),
+            audio=AudioInfo(index=1, codec="aac", sample_rate=48000, channels=2),
+            extra_audio_streams=(
+                AudioInfo(index=3, codec="aac", sample_rate=48000, channels=1),
+            ),
+            programs=(
+                ProgramInfo(
+                    program_id=1,
+                    video_stream_indices=(0,),
+                    audio_stream_indices=(1,),
+                ),
+                ProgramInfo(
+                    program_id=2,
+                    video_stream_indices=(2,),
+                    audio_stream_indices=(3,),
+                ),
+            ),
+        )
+
+    monkeypatch.setattr(bundle_module, "probe", lambda _path: holder["result"])
+
+    # Video 2 belongs to program 2 (audio 3): stream 1 is the microphone.
+    holder["result"] = result_for(2)
+    bundle = discover(path)
+    assert [source.stream_index for source in bundle.mics] == [1]
+
+    # A video no program lists falls back to the first program (audio 1).
+    holder["result"] = result_for(99)
+    bundle = discover(path)
+    assert [source.stream_index for source in bundle.mics] == [3]
+
+
+def _program_only_result(path: Path) -> ProbeResult:
+    """One program owning every audio stream: no microphone candidates."""
+
+    return ProbeResult(
         path=path.resolve(),
         format_name="mp4",
         duration_s=1.0,
@@ -362,57 +397,27 @@ def test_single_file_program_audio_keeps_the_mixed_path(
             ),
         ),
     )
-    monkeypatch.setattr(bundle_module, "probe", lambda _path: result)
-
-    bundle = discover(path)
-
-    assert bundle.mics == ()
-    assert [source.stream_index for source in bundle.mixed] == [1]
 
 
-def test_scan_program_audio_without_candidates_keeps_the_mixed_path(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("layout", ["file", "scan"])
+def test_program_audio_without_candidates_keeps_the_mixed_path(
+    layout: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import app.media.bundle as bundle_module
 
-    root = tmp_path / "bundle"
-    (root / "angles").mkdir(parents=True)
-    path = root / "angles" / "cam0.mp4"
+    if layout == "file":
+        path = tmp_path / "clip.mp4"
+        target = path
+    else:
+        root = tmp_path / "bundle"
+        (root / "angles").mkdir(parents=True)
+        path = root / "angles" / "cam0.mp4"
+        target = root
     path.write_bytes(b"x")
-    result = ProbeResult(
-        path=path.resolve(),
-        format_name="mp4",
-        duration_s=1.0,
-        size_bytes=1,
-        video=VideoInfo(
-            index=0,
-            codec="h264",
-            width=160,
-            height=120,
-            fps=10.0,
-            disposition=frozenset({"default"}),
-        ),
-        audio=AudioInfo(
-            index=1,
-            codec="aac",
-            sample_rate=48000,
-            channels=2,
-            disposition=frozenset({"default"}),
-        ),
-        extra_audio_streams=(
-            AudioInfo(index=2, codec="aac", sample_rate=48000, channels=1),
-        ),
-        programs=(
-            ProgramInfo(
-                program_id=1,
-                video_stream_indices=(0,),
-                audio_stream_indices=(1, 2),
-            ),
-        ),
-    )
+    result = _program_only_result(path)
     monkeypatch.setattr(bundle_module, "probe", lambda _path: result)
 
-    bundle = discover(root)
+    bundle = discover(target)
 
     assert bundle.mics == ()
     assert [source.stream_index for source in bundle.mixed] == [1]

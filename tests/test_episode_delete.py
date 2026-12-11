@@ -300,16 +300,17 @@ async def test_delete_without_workspace_or_sources_touches_no_objects(uow) -> No
     )
     assert episode.workspace == ""
 
-    class NoTouchStore(FakeObjectStore):
-        async def list_objects(self, prefix: str = "", *, delimiter: str | None = None):  # type: ignore[no-untyped-def]
-            raise AssertionError("store must not be consulted")
-            yield  # pragma: no cover - unreachable, keeps this an async generator
+    # A plain fake store proves non-consultation by state: an unrelated
+    # neighbour object survives untouched and nothing is aborted.
+    store = FakeObjectStore()
+    store.put("datasets/shows/other/episode/angles/cam9.mp4", b"keep me")
 
-        async def delete(self, key: str) -> None:
-            raise AssertionError("store must not be consulted")
-
-    await EpisodeService(uow, store=NoTouchStore()).delete(episode.id)  # type: ignore[arg-type]
+    await EpisodeService(uow, store=store).delete(episode.id)
     assert await uow.repository(Episode).get(episode.id) is None
+    assert store.objects == {
+        "datasets/shows/other/episode/angles/cam9.mp4": b"keep me"
+    }
+    assert store.aborted == []
 
 
 @pytest.fixture

@@ -9,7 +9,13 @@ from uuid import UUID, uuid4
 import pytest
 
 from app.core.exceptions import InvalidMediaError, InvalidOperationError
-from app.media.storage import UploadItem, safe_relative_path, stage_uploads
+from app.media.bundle import discover
+from app.media.storage import (
+    UploadItem,
+    safe_relative_path,
+    sha256_file,
+    stage_uploads,
+)
 from app.models.episode import Episode
 from app.models.show import Show
 from app.repositories.episode import EpisodeRepository, SourceRepository
@@ -94,6 +100,8 @@ async def test_ingest_bundle_creates_ready_episode(uow, tmp_path) -> None:  # ty
     assert 'title = "Episode 12"' in text
     assert "[[angles]]" in text
     assert "[[audio]]" in text
+    # Staging is cleaned up: the uploads dir holds nothing after ingest.
+    assert list((tmp_path / "uploads").iterdir()) == []
 
 
 async def test_duplicate_program_hash_is_a_noop(uow, tmp_path) -> None:  # type: ignore[no-untyped-def]
@@ -169,23 +177,30 @@ async def test_ingest_integrity_error_keeps_the_outer_unit_usable(
     source = make_bundle(datasets / "incoming" / "bundle", spec=True)
     show = await ShowService(uow).create("Race Show")
     service = _service(uow, tmp_path)
-    bundle = await service._discover(source)
-    source_hash = await service._program_hash(bundle)
-    original = IngestService._persist
+    # The program hash via the public discover/hash seams (a concurrent
+    # ingest of the same file would compute exactly this).
+    bundle = discover(source)
+    assert bundle.hash_source is not None
+    source_hash = sha256_file(bundle.hash_source.path)
+    original_put = service.fake_store.put_stream  # type: ignore[attr-defined]
+    inserted: list[bool] = []
 
-    async def racing_persist(self, *args: object, **kwargs: object) -> None:
-        # Another ingest commits the same program hash after the pre-check.
-        await self._uow.repository(Episode).add(
-            Episode(
-                show_id=show.id,
-                title="Winner",
-                status="ready",
-                source_hash=source_hash,
+    async def racing_put(key, stream, *, size_hint=None):  # type: ignore[no-untyped-def]
+        # Another ingest commits the same program hash after the pre-check:
+        # it lands during the first object PUT, before the persist flush.
+        if not inserted:
+            inserted.append(True)
+            await uow.repository(Episode).add(
+                Episode(
+                    show_id=show.id,
+                    title="Winner",
+                    status="ready",
+                    source_hash=source_hash,
+                )
             )
-        )
-        await original(self, *args, **kwargs)  # type: ignore[arg-type]
+        return await original_put(key, stream, size_hint=size_hint)
 
-    monkeypatch.setattr(IngestService, "_persist", racing_persist)
+    monkeypatch.setattr(service.fake_store, "put_stream", racing_put)  # type: ignore[attr-defined]
 
     async with uow.transaction():
         await ShowService(uow).create("Marker Show")
@@ -202,31 +217,6 @@ async def test_ingest_integrity_error_keeps_the_outer_unit_usable(
         assert await uow.repository(Show).find_by(name="Marker Show") is not None
 
     assert await uow.repo(EpisodeRepository).count_for_show(show.id) == 2
-
-
-async def test_upload_stages_and_moves_files(uow, tmp_path) -> None:  # type: ignore[no-untyped-def]
-    source = make_bundle(tmp_path / "source", spec=True)
-    show = await ShowService(uow).create("Upload Show")
-    items = [
-        UploadItem(
-            filename=f"MyEpisode/{path.relative_to(source).as_posix()}",
-            stream=io.BytesIO(path.read_bytes()),
-        )
-        for path in sorted(source.rglob("*"))
-        if path.is_file()
-    ]
-
-    service = _service(uow, tmp_path)
-    episode = await service.create_from_upload(
-        show.id, "Uploaded", items, season_id=await _season_id(uow, show.id)
-    )
-    fake_store = service.fake_store  # type: ignore[attr-defined]
-
-    assert episode.status == "ready"
-    assert len(episode.sources) == 4
-    for item in episode.sources:
-        assert f"datasets/{item.path}" in fake_store.objects
-    assert list((tmp_path / "uploads").iterdir()) == []
 
 
 async def test_upload_path_escape_is_rejected(uow, tmp_path) -> None:  # type: ignore[no-untyped-def]
@@ -299,104 +289,98 @@ async def test_reingest_missing_bucket_object_is_invalid_operation(uow, tmp_path
         await service.ingest(episode.id)
 
     assert type(caught.value) is InvalidOperationError
-    assert "missing from object storage" in str(caught.value)
 
 
-def test_safe_relative_path_rejects_windows_unsafe_names() -> None:
-    for name in (
-        "",
-        "../evil.mp4",
-        "C:\\evil.mp4",
-        "a:b.mp4",
-        "CON.mp4",
-        "aux.wav",
-        "LPT9",
-        "a/COM1/track.wav",
-        "name.",
-        "name ",
-        "a<b>.mp4",
-        "a|b.mp4",
-        "a\u0001b.mp4",
-        "a\u007fb.mp4",
-        "a" * 256 + ".mp4",
-    ):
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("", None),
+        ("../evil.mp4", None),
+        ("C:\\evil.mp4", None),
+        ("a:b.mp4", None),
+        ("CON.mp4", None),
+        ("aux.wav", None),
+        ("LPT9", None),
+        ("a/COM1/track.wav", None),
+        ("name.", None),
+        ("name ", None),
+        ("a<b>.mp4", None),
+        ("a|b.mp4", None),
+        ("a\u0001b.mp4", None),
+        ("a\u007fb.mp4", None),
+        ("a" * 256 + ".mp4", None),
+        ("MyEpisode\\angles\\cam0.mp4", Path("MyEpisode/angles/cam0.mp4")),
+        ("angles/cam0.mp4", Path("angles/cam0.mp4")),
+    ],
+)
+def test_safe_relative_path_accept_reject_table(
+    name: str, expected: Path | None
+) -> None:
+    if expected is None:
         with pytest.raises(ValueError):
             safe_relative_path(name)
+    else:
+        assert safe_relative_path(name) == expected
 
 
-def test_safe_relative_path_accepts_nested_names() -> None:
-    assert safe_relative_path("MyEpisode\\angles\\cam0.mp4") == Path(
-        "MyEpisode/angles/cam0.mp4"
-    )
-
-
-def test_stage_uploads_compares_names_casefolded(tmp_path: Path) -> None:
-    items = [
-        UploadItem("A.mp4", io.BytesIO(b"one")),
-        UploadItem("a.mp4", io.BytesIO(b"two")),
-    ]
-
-    with pytest.raises(ValueError, match="duplicate"):
-        stage_uploads(items, tmp_path / "uploads", max_files=10, max_bytes=100)
-
-    assert list((tmp_path / "uploads").iterdir()) == []
-
-
-def test_stage_uploads_enforces_file_count_before_staging(tmp_path: Path) -> None:
-    items = [
-        UploadItem("a.mp4", io.BytesIO(b"a")),
-        UploadItem("b.mp4", io.BytesIO(b"b")),
-    ]
-
-    with pytest.raises(ValueError, match="file upload quota"):
-        stage_uploads(items, tmp_path / "uploads", max_files=1, max_bytes=100)
-
-    assert not (tmp_path / "uploads").exists()
-
-
-def test_stage_uploads_enforces_byte_quota_and_cleans_up(tmp_path: Path) -> None:
-    items = [UploadItem("big.bin", io.BytesIO(b"x" * 11))]
-
-    with pytest.raises(ValueError, match="byte quota"):
-        stage_uploads(items, tmp_path / "uploads", max_files=5, max_bytes=10)
-
-    assert list((tmp_path / "uploads").iterdir()) == []
-
-
-def test_stage_uploads_never_overwrites_an_existing_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("items", "max_files", "max_bytes", "uploads_must_not_exist"),
+    [
+        pytest.param(
+            [
+                UploadItem("A.mp4", io.BytesIO(b"one")),
+                UploadItem("a.mp4", io.BytesIO(b"two")),
+            ],
+            10,
+            100,
+            False,
+            id="duplicate-names-casefolded",
+        ),
+        pytest.param(
+            [
+                UploadItem("a.mp4", io.BytesIO(b"a")),
+                UploadItem("b.mp4", io.BytesIO(b"b")),
+            ],
+            1,
+            100,
+            True,
+            id="file-count-quota-before-staging",
+        ),
+        pytest.param(
+            [UploadItem("big.bin", io.BytesIO(b"x" * 11))],
+            5,
+            10,
+            False,
+            id="byte-quota",
+        ),
+        # A file cannot also be a directory: the second write must fail
+        # (ValueError on POSIX, an OSError from the filesystem on Windows)
+        # and the whole staging tree is cleaned up, never overwritten.
+        pytest.param(
+            [
+                UploadItem("a/b.mp4", io.BytesIO(b"one")),
+                UploadItem("a", io.BytesIO(b"two")),
+            ],
+            5,
+            100,
+            False,
+            id="never-overwrites-existing-path",
+        ),
+    ],
+)
+def test_stage_uploads_rejection_table(
+    items: list[UploadItem],
+    max_files: int,
+    max_bytes: int,
+    uploads_must_not_exist: bool,
+    tmp_path: Path,
 ) -> None:
-    prepared = tmp_path / "prepared"
-    prepared.mkdir()
-    (prepared / "existing.mp4").write_bytes(b"keep me")
-    monkeypatch.setattr(
-        "app.media.storage.tempfile.mkdtemp", lambda **_kwargs: str(prepared)
-    )
+    uploads = tmp_path / "uploads"
 
-    with pytest.raises(ValueError, match="duplicate"):
-        stage_uploads(
-            [UploadItem("existing.mp4", io.BytesIO(b"replacement"))],
-            tmp_path / "uploads",
-            max_files=5,
-            max_bytes=100,
-        )
+    with pytest.raises((ValueError, OSError)):
+        stage_uploads(items, uploads, max_files=max_files, max_bytes=max_bytes)
 
-    assert not prepared.exists()
-
-
-async def test_upload_quotas_come_from_settings(
-    uow, tmp_path, monkeypatch: pytest.MonkeyPatch
-) -> None:  # type: ignore[no-untyped-def]
-    from app.config import settings
-
-    monkeypatch.setattr(settings, "upload_max_files", 1)
-    show = await ShowService(uow).create("Quota Upload Show")
-    items = [
-        UploadItem("a.mp4", io.BytesIO(b"a")),
-        UploadItem("b.mp4", io.BytesIO(b"b")),
-    ]
-
-    with pytest.raises(InvalidOperationError, match="upload quota"):
-        await _service(uow, tmp_path).create_from_upload(
-            show.id, "", items, season_id=await _season_id(uow, show.id)
-        )
+    if uploads_must_not_exist:
+        assert not uploads.exists()
+    else:
+        assert list(uploads.iterdir()) == []

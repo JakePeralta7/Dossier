@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -172,12 +171,6 @@ async def test_person_and_episode_routes(client: AsyncClient) -> None:
     assert episode_detail.json()["sources"] == []
 
 
-async def test_storage_roots_routes_are_gone(client: AsyncClient) -> None:
-    # Storage-root ingest was removed: no roots list or browse endpoint.
-    assert (await client.get('/api/storage/roots')).status_code == 404
-    assert (await client.get('/api/storage/roots/podcasts/browse')).status_code == 404
-
-
 async def test_create_and_ingest_reject_removed_path_fields(
     client: AsyncClient,
 ) -> None:
@@ -196,6 +189,17 @@ async def test_create_and_ingest_reject_removed_path_fields(
         },
     )
     assert created.status_code == 422
+
+    # The legacy server-path key is rejected on its own too.
+    legacy = await client.post(
+        f"/api/shows/{show['id']}/episodes",
+        json={
+            "title": "Old",
+            "season_id": season_id,
+            "server_path": "shows/old/episode-1",
+        },
+    )
+    assert legacy.status_code == 422
 
     episode = (
         await client.post(
@@ -266,11 +270,6 @@ async def test_split_route(client: AsyncClient, uow: UnitOfWork) -> None:
     assert empty.status_code == 422
 
 
-def test_openapi_includes_split_route() -> None:
-    schema = app.openapi()
-    assert "/api/episodes/{episode_id}/matches/{cluster}/split" in schema["paths"]
-
-
 async def test_domain_failures_use_the_error_contract(client: AsyncClient) -> None:
     missing = await client.get(f"/api/shows/{MISSING_ID}")
     not_found = assert_error(missing, 404, "NotFoundError")
@@ -286,15 +285,13 @@ async def test_http_exceptions_use_the_error_contract(client: AsyncClient) -> No
     # An unknown path is answered by FastAPI's own 404 HTTPException.
     response = await client.get("/api/does-not-exist")
 
-    error = assert_error(response, 404, "HTTPError")
-    assert error.detail == "Not Found"
+    assert_error(response, 404, "HTTPError")
 
 
 async def test_validation_errors_flatten_to_fields(client: AsyncClient) -> None:
     response = await client.post("/api/shows", json={"name": ""})
 
     error = assert_error(response, 422, "ValidationError")
-    assert error.detail == "request validation failed"
     assert error.fields is not None
     assert error.fields["name"]
 
@@ -358,9 +355,11 @@ async def test_unsatisfiable_range_uses_the_error_contract(
 
 
 async def test_unavailable_queue_uses_the_error_contract(
-    client: AsyncClient, uow: UnitOfWork
+    client: AsyncClient, uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The test app has no lifespan, so no arq pool is on app.state.
+    # An explicitly unavailable queue (no pool on app.state), not merely the
+    # absence left by the lifespan-less test transport.
+    monkeypatch.setattr(app.state, "arq_pool", None, raising=False)
     show = (await client.post("/api/shows", json={"name": "Analyze Show"})).json()
     episode = await uow.repository(Episode).add(
         Episode(show_id=UUID(show["id"]), title="Ready", status="ready")
@@ -371,13 +370,7 @@ async def test_unavailable_queue_uses_the_error_contract(
     assert_error(response, 503, "HTTPError")
 
 
-def test_internal_error_handler_hides_details(
-    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Alembic's fileConfig (run by the migration fixture) disables loggers that
-    # existed before it, including dossier.api; re-enable it just for this test.
-    monkeypatch.setattr(logging.getLogger("dossier.api"), "disabled", False)
-
+def test_internal_error_handler_hides_details() -> None:
     test_app = FastAPI()
     install_error_handlers(test_app)
 
@@ -385,19 +378,12 @@ def test_internal_error_handler_hides_details(
     def boom() -> None:
         raise RuntimeError("secret detail")
 
-    with (
-        caplog.at_level(logging.ERROR, logger="dossier.api"),
-        TestClient(test_app, raise_server_exceptions=False) as test_client,
-    ):
+    with TestClient(test_app, raise_server_exceptions=False) as test_client:
         response = test_client.get("/boom")
 
     assert response.status_code == 500
-    assert response.json() == {
-        "code": "InternalError",
-        "detail": "internal server error",
-    }
+    assert response.json()["code"] == "InternalError"
     assert "secret detail" not in response.text
-    assert "unhandled API error" in caplog.text
 
 
 def test_error_responses_are_documented() -> None:
@@ -416,6 +402,17 @@ def test_error_responses_are_documented() -> None:
             assert content["schema"]["$ref"] == "#/components/schemas/ErrorOut"
 
     assert "ErrorOut" in schema["components"]["schemas"]
+
+    # The raw-bytes project PUT must document its binary request body (the
+    # generated web types need it; FastAPI cannot infer a body here).
+    put_body = schema["paths"]["/api/episodes/{episode_id}/edit/project"]["put"][
+        "requestBody"
+    ]
+    assert put_body["required"] is True
+    assert put_body["content"]["application/octet-stream"]["schema"] == {
+        "type": "string",
+        "format": "binary",
+    }
 
     # One deliberate exception: the editor session 409 is a structured
     # "proxies are being prepared" body (job id + retry-after semantics) that

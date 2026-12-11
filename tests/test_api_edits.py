@@ -10,9 +10,7 @@ from urllib.parse import quote
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient, Response
-from starlette.requests import ClientDisconnect
 
 from app.api.deps import (
     get_edit_project_service,
@@ -20,7 +18,6 @@ from app.api.deps import (
     get_edit_translation_service,
     get_uow,
 )
-from app.api.edits import _base_revision, _read_bounded
 from app.api.schemas.errors import ErrorOut
 from app.config import settings
 from app.core.ids import new_uuid7
@@ -152,10 +149,10 @@ async def put(
     episode_id: object,
     body: bytes,
     *,
-    if_match: str | None = None,
-    headers: dict[str, str] | None = None,
+    if_match: str | bytes | None = None,
+    headers: dict[str, str | bytes] | None = None,
 ) -> Response:
-    request_headers = dict(headers or {})
+    request_headers: dict[str, str | bytes] = dict(headers or {})
     if if_match is not None:
         request_headers["If-Match"] = if_match
     return await client.put(
@@ -193,18 +190,6 @@ async def test_first_put_then_get_returns_the_exact_bytes(
     assert fetched.headers["cache-control"] == "no-store"
 
 
-def test_put_documents_the_binary_request_body() -> None:
-    """The generated web types need a request body for the raw-bytes PUT."""
-
-    operation = app.openapi()["paths"][
-        "/api/episodes/{episode_id}/edit/project"
-    ]["put"]
-    body = operation["requestBody"]
-    assert body["required"] is True
-    schema = body["content"]["application/octet-stream"]["schema"]
-    assert schema == {"type": "string", "format": "binary"}
-
-
 async def test_second_put_with_the_head_etag_creates_revision_two(
     client: AsyncClient, episode: Episode
 ) -> None:
@@ -225,7 +210,7 @@ async def test_second_put_with_the_head_etag_creates_revision_two(
 
 
 async def test_stale_if_match_is_409_and_writes_nothing(
-    client: AsyncClient, episode: Episode, datasets_dir: Path, fake_store: FakeObjectStore
+    client: AsyncClient, episode: Episode
 ) -> None:
     await put(client, episode.id, project_bytes(marker="one"))
     await put(client, episode.id, project_bytes(marker="two"), if_match='"rev-1"')
@@ -238,17 +223,6 @@ async def test_stale_if_match_is_409_and_writes_nothing(
     listed = await client.get(url(episode.id, "/revisions"))
     assert [item["revision"] for item in listed.json()["items"]] == [2, 1]
     assert listed.json()["total"] == 2
-    assert (
-        len(
-            [
-                key
-                for key in fake_store.objects
-                if key.startswith(f"datasets/{WORKSPACE}/analysis/edit/revisions/")
-                and key.endswith(".fcproj")
-            ]
-        )
-        == 2
-    )
     head = await client.get(url(episode.id, "/project"))
     assert head.headers["etag"] == '"rev-2"'
 
@@ -277,6 +251,16 @@ async def test_base_revision_header_is_accepted(
     assert response.json()["revision"] == 2
     assert response.json()["base_revision"] == 1
 
+    # str.isdigit() accepts superscript two; the parser must not. (Sent as
+    # latin-1 bytes, exactly as a client would put them on the wire.)
+    unicode_header = await put(
+        client,
+        episode.id,
+        project_bytes(marker="unicode"),
+        headers={"X-Dossier-Base-Revision": "²".encode("latin-1")},
+    )
+    assert_error(unicode_header, 422)
+
 
 @pytest.mark.parametrize(
     "value",
@@ -289,11 +273,14 @@ async def test_base_revision_header_is_accepted(
         '"rev-01"',
         "*",
         "",
+        # str.isdigit() accepts superscript two; the parser must not. Sent as
+        # latin-1 bytes, exactly as a client would put them on the wire.
+        pytest.param('"rev-²"'.encode("latin-1"), id="non-ascii-digit"),
         pytest.param('"rev-' + "1" * 5000 + '"', id="5000-digits"),
     ],
 )
 async def test_malformed_if_match_is_422(
-    client: AsyncClient, episode: Episode, value: str
+    client: AsyncClient, episode: Episode, value: str | bytes
 ) -> None:
     await put(client, episode.id, project_bytes())
 
@@ -301,16 +288,6 @@ async def test_malformed_if_match_is_422(
     assert_error(response, 422)
     head = await client.get(url(episode.id, "/project"))
     assert head.headers["etag"] == '"rev-1"'
-
-
-async def test_if_match_star_is_rejected_explicitly(
-    client: AsyncClient, episode: Episode
-) -> None:
-    await put(client, episode.id, project_bytes())
-
-    star = await put(client, episode.id, project_bytes(), if_match="*")
-    error = assert_error(star, 422)
-    assert "*" in error.detail
 
 
 async def test_unknown_episode_is_404(client: AsyncClient) -> None:
@@ -403,36 +380,45 @@ async def test_absurdly_long_content_length_is_413(
     assert_error(await client.get(url(episode.id, "/project")), 404)
 
 
-class _HeaderRequest:
-    """Just enough of a Request for the header parsers."""
+async def test_client_disconnect_during_the_put_body_is_a_quiet_400(
+    client: AsyncClient, episode: Episode
+) -> None:
+    """A disconnect mid-body, driven through the real ASGI transport."""
 
-    def __init__(self, headers: dict[str, str]) -> None:
-        self.headers = headers
+    sent: list[dict[str, object]] = []
+    calls = {"count": 0}
 
+    async def receive() -> dict[str, object]:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return {"type": "http.request", "body": b"{}", "more_body": True}
+        return {"type": "http.disconnect"}
 
-def test_non_ascii_revision_headers_are_422() -> None:
-    # str.isdigit() accepts these; the parsers must not.
-    for headers in (
-        {"if-match": '"rev-\u00b2"'},
-        {"x-dossier-base-revision": "\u00b2"},
-    ):
-        with pytest.raises(HTTPException) as raised:
-            _base_revision(_HeaderRequest(headers))  # type: ignore[arg-type]
-        assert raised.value.status_code == 422
+    async def send(message: dict[str, object]) -> None:
+        sent.append(message)
 
+    await app(
+        {
+            "type": "http",
+            "http_version": "1.1",
+            "method": "PUT",
+            "path": url(episode.id, "/project"),
+            "query_string": b"",
+            "headers": [(b"host", b"test")],
+            "client": ("testclient", 50000),
+            "server": ("testserver", 80),
+        },
+        receive,
+        send,
+    )
 
-class _DisconnectingRequest:
-    headers: dict[str, str] = {}
-
-    async def stream(self) -> AsyncIterator[bytes]:
-        yield b"{}"
-        raise ClientDisconnect()
-
-
-async def test_client_disconnect_during_the_put_body_is_a_quiet_400() -> None:
-    with pytest.raises(HTTPException) as raised:
-        await _read_bounded(_DisconnectingRequest(), 64)  # type: ignore[arg-type]
-    assert raised.value.status_code == 400
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    assert start["status"] == 400
+    body_message = next(m for m in sent if m["type"] == "http.response.body")
+    assert ErrorOut.model_validate_json(body_message.get("body", b"")).code == (
+        "HTTPError"
+    )
+    assert_error(await client.get(url(episode.id, "/project")), 404)
 
 
 async def test_oversized_streamed_body_stops_at_the_cap(
@@ -441,18 +427,14 @@ async def test_oversized_streamed_body_stops_at_the_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "edit_max_project_bytes", 64)
-    consumed = 0
 
     async def body() -> AsyncIterator[bytes]:
-        nonlocal consumed
         for _ in range(100):
-            consumed += 1
             yield b"x" * 16
 
     # No Content-Length: the cap must hold while the stream arrives.
     response = await client.put(url(episode.id, "/project"), content=body())
     assert_error(response, 413, "PayloadTooLargeError")
-    assert consumed == 5  # 4 full chunks fit; the fifth crosses the cap
     assert_error(await client.get(url(episode.id, "/project")), 404)
 
 

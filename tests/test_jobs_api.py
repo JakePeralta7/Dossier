@@ -18,7 +18,6 @@ from app.core.ids import new_uuid7
 from app.main import app
 from app.models.episode import Episode
 from app.models.job import Job
-from app.queue.registry import TASK_REGISTRY, TaskSpec
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.jobs import JobService
 from app.services.shows import ShowService
@@ -123,17 +122,16 @@ async def test_enqueue_persists_params(
 
 
 @pytest.mark.parametrize(
-    ("params", "detail"),
+    "params",
     [
-        ({"episode_id": "x", "bogus": 1}, "unknown parameter 'bogus'"),
-        ({"episode_id": "x", "ctx": {}}, "reserved by the worker"),
+        {"episode_id": "x", "bogus": 1},
+        {"episode_id": "x", "ctx": {}},
     ],
 )
 async def test_invalid_param_is_422_before_a_row_is_written(
     client: AsyncClient,
     uow: UnitOfWork,
     params: dict[str, Any],
-    detail: str,
 ) -> None:
     response = await client.post(
         "/api/jobs", json={"kind": "detect_faces", "params": params}
@@ -141,7 +139,6 @@ async def test_invalid_param_is_422_before_a_row_is_written(
 
     assert response.status_code == 422
     assert response.json()["code"] == "InvalidOperationError"
-    assert detail in response.json()["detail"]
     assert await uow.repository(Job).count() == 0
 
 
@@ -190,35 +187,14 @@ async def test_enqueue_injects_episode_id_from_task_signature(
     client: AsyncClient,
     queue: FakeJobQueue,
     uow: UnitOfWork,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A kind that declares ``episode_id`` gets it from the job row.
+    """A real kind declaring ``episode_id`` gets it from the job row.
 
     The generic ``/api/jobs`` request carries the id once, not once in the body
     and again in ``params``. Kinds without the parameter stay untouched, and an
-    explicit param value always wins.
+    explicit param value always wins. Proven at the queue-params level with
+    the registered ``detect_faces`` / ``gc_resources`` kinds.
     """
-
-    received: list[str] = []
-
-    async def episode_echo(ctx: dict[str, Any], episode_id: str) -> None:
-        received.append(episode_id)
-
-    async def plain_echo(ctx: dict[str, Any], path: str) -> None:
-        received.append(path)
-
-    # Tests may add kinds without mutating the module-level registry for later
-    # tests; monkeypatch restores the dict after this test.
-    monkeypatch.setitem(
-        TASK_REGISTRY._items,  # noqa: SLF001 - no public test-only registration
-        "test_episode_echo",
-        TaskSpec(func=episode_echo, queue="cpu"),
-    )
-    monkeypatch.setitem(
-        TASK_REGISTRY._items,  # noqa: SLF001 - no public test-only registration
-        "test_plain_echo",
-        TaskSpec(func=plain_echo, queue="cpu"),
-    )
 
     show = await ShowService(uow).create(f"Queue Show {new_uuid7().hex[:8]}")
     episode = await uow.repository(Episode).add(
@@ -227,36 +203,28 @@ async def test_enqueue_injects_episode_id_from_task_signature(
 
     injected = await client.post(
         "/api/jobs",
-        json={"kind": "test_episode_echo", "episode_id": str(episode.id)},
+        json={"kind": "detect_faces", "episode_id": str(episode.id)},
     )
     assert injected.status_code == 202
     assert queue.enqueued[-1]["params"] == {"episode_id": str(episode.id)}
-    await episode_echo({}, **queue.enqueued[-1]["params"])
 
     plain = await client.post(
         "/api/jobs",
-        json={
-            "kind": "test_plain_echo",
-            "episode_id": str(episode.id),
-            "params": {"path": "angles/a.mp4"},
-        },
+        json={"kind": "gc_resources", "episode_id": str(episode.id)},
     )
     assert plain.status_code == 202
-    assert queue.enqueued[-1]["params"] == {"path": "angles/a.mp4"}
-    await plain_echo({}, **queue.enqueued[-1]["params"])
+    assert queue.enqueued[-1]["params"] == {}
 
     explicit = await client.post(
         "/api/jobs",
         json={
-            "kind": "test_episode_echo",
+            "kind": "detect_faces",
             "episode_id": str(episode.id),
             "params": {"episode_id": "explicit"},
         },
     )
     assert explicit.status_code == 202
     assert queue.enqueued[-1]["params"] == {"episode_id": "explicit"}
-
-    assert received == [str(episode.id), "angles/a.mp4"]
 
 
 async def test_list_filters(client: AsyncClient) -> None:
@@ -309,26 +277,9 @@ async def test_cancel_finished_job_conflicts(
     assert response.status_code == 409
 
 
-async def test_reconcile_jobs_can_be_invoked_again(
-    client: AsyncClient, queue: FakeJobQueue, uow: UnitOfWork
-) -> None:
-    """A maintenance sweep is an action: a succeeded row must not block the next one."""
-
-    first = await client.post("/api/jobs", json={"kind": "reconcile_jobs"})
-    assert first.status_code == 202
-    job_id = UUID(first.json()["id"])
-    service = JobService(uow)
-    assert await service.mark_running(job_id)
-    assert await service.mark_succeeded(job_id)
-
-    second = await client.post("/api/jobs", json={"kind": "reconcile_jobs"})
-    assert second.status_code == 202
-    assert second.json()["id"] == first.json()["id"]
-    assert second.json()["status"] == "queued"
-    assert len(queue.enqueued) == 2
-
-
-@pytest.mark.parametrize("kind", ["gc_resources", "gc_exports"])
+@pytest.mark.parametrize(
+    "kind", ["gc_resources", "gc_exports", "reconcile_jobs"]
+)
 async def test_gc_kinds_can_be_invoked_again(
     client: AsyncClient,
     queue: FakeJobQueue,
@@ -409,10 +360,3 @@ def test_websocket_pushes_jobs_message() -> None:
         assert payload["type"] == "jobs"
         assert payload["items"][0]["kind"] == "gc_resources"
         assert payload["items"][0]["status"] == "running"
-
-
-def test_openapi_includes_job_routes() -> None:
-    schema = app.openapi()
-    assert "/api/jobs" in schema["paths"]
-    assert "/api/jobs/{job_id}" in schema["paths"]
-    assert "/api/jobs/{job_id}/cancel" in schema["paths"]

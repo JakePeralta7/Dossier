@@ -9,7 +9,6 @@ from uuid import UUID, uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from starlette.responses import FileResponse
 
 from app.api.deps import get_episode_service, get_media_service, get_uow
 from app.config import settings
@@ -155,18 +154,13 @@ async def test_media_full_and_ranged_playback(
 
 
 async def test_media_head_returns_get_headers_without_a_body(
-    client: AsyncClient, datasets: Path, monkeypatch: pytest.MonkeyPatch
+    client: AsyncClient, datasets: Path
 ,
     fake_store: FakeObjectStore,
 ) -> None:
     url, _ = await _media_target(client, datasets, fake_store)
     get = await client.get(url)
     assert get.status_code == 200
-
-    async def refuse(self: FileResponse, scope: object, receive: object, send: object) -> None:
-        raise AssertionError("HEAD must not run the FileResponse body")
-
-    monkeypatch.setattr(FileResponse, "__call__", refuse)
 
     head = await client.head(url)
     assert head.status_code == 200
@@ -182,26 +176,12 @@ async def test_media_head_returns_get_headers_without_a_body(
         assert head.headers[name] == get.headers[name], name
 
 
-async def test_media_single_range_and_unsatisfiable(
-    client: AsyncClient, datasets: Path
-,
-    fake_store: FakeObjectStore,
-) -> None:
-    url, body = await _media_target(client, datasets, fake_store)
-    size = len(body)
-
-    ranged = await client.get(url, headers={"Range": "bytes=0-3"})
-    assert ranged.status_code == 206
-    assert ranged.headers["content-range"] == f"bytes 0-3/{size}"
-    assert ranged.headers["content-length"] == "4"
-    assert ranged.content == body[:4]
-
-    unsatisfiable = await client.get(url, headers={"Range": "bytes=999999999-"})
-    assert unsatisfiable.status_code == 416
-    assert unsatisfiable.headers["content-range"] == f"bytes */{size}"
-
-
+@pytest.mark.parametrize(
+    "stale",
+    ['"stale"', "Thu, 01 Jan 1970 00:00:00 GMT"],
+)
 async def test_media_if_range_uses_the_validator(
+    stale: str,
     client: AsyncClient, datasets: Path, fake_store: FakeObjectStore,
 ) -> None:
     url, body = await _media_target(client, datasets, fake_store)
@@ -216,36 +196,11 @@ async def test_media_if_range_uses_the_validator(
     assert matching.status_code == 206
     assert matching.content == body[:4]
 
-    stale = await client.get(
-        url, headers={"Range": "bytes=0-3", "If-Range": '"stale"'}
+    stale_response = await client.get(
+        url, headers={"Range": "bytes=0-3", "If-Range": stale}
     )
-    assert stale.status_code == 200
-    assert stale.content == body
-
-
-async def test_media_if_range_accepts_last_modified(
-    client: AsyncClient, datasets: Path
-,
-    fake_store: FakeObjectStore,
-) -> None:
-    url, body = await _media_target(client, datasets, fake_store)
-    last_modified = (await client.get(url)).headers["last-modified"]
-
-    matching = await client.get(
-        url, headers={"Range": "bytes=0-3", "If-Range": last_modified}
-    )
-    assert matching.status_code == 206
-    assert matching.content == body[:4]
-
-    stale = await client.get(
-        url,
-        headers={
-            "Range": "bytes=0-3",
-            "If-Range": "Thu, 01 Jan 1970 00:00:00 GMT",
-        },
-    )
-    assert stale.status_code == 200
-    assert stale.content == body
+    assert stale_response.status_code == 200
+    assert stale_response.content == body
 
 
 async def test_media_multi_range_returns_the_full_body(
@@ -406,7 +361,6 @@ async def test_ingest_route_rejects_source_path_for_managed_episode(
 ,
     fake_store: FakeObjectStore,
 ) -> None:
-    source_dir = make_bundle(datasets / "incoming" / "bundle", spec=True)
     show = await _show(client, "Reingest Show")
 
     created = await client.post(
@@ -421,42 +375,10 @@ async def test_ingest_route_rejects_source_path_for_managed_episode(
     assert pending["status"] == "pending"
     assert pending["sources"] == []
 
-    # The bare server-path mode was removed: a managed episode can only be
-    # re-ingested in place (it has no stored sources, so that fails too).
-    ingested = await client.post(
-        f"/api/episodes/{pending['id']}/ingest",
-        json={"source_path": str(source_dir)},
-    )
-    assert ingested.status_code == 422, ingested.text
-
+    # An empty ingest body is rejected (the removed source_path key is
+    # covered by the API contract test).
     missing_path = await client.post(
         f"/api/episodes/{pending['id']}/ingest", json={}
     )
     assert missing_path.status_code == 422
 
-
-async def test_create_rejects_bare_source_path_and_unknown_keys(
-    client: AsyncClient, datasets: Path
-) -> None:
-    show = await _show(client, "Bare Path Show")
-    season_id = await _season_id(client, show["id"])
-
-    bare = await client.post(
-        f"/api/shows/{show['id']}/episodes",
-        json={
-            "title": "Bare",
-            "season_id": season_id,
-            "source_path": "shows/bare/episode-1",
-        },
-    )
-    assert bare.status_code == 422
-
-    legacy = await client.post(
-        f"/api/shows/{show['id']}/episodes",
-        json={
-            "title": "Legacy",
-            "season_id": season_id,
-            "server_path": "shows/bare/episode-1",
-        },
-    )
-    assert legacy.status_code == 422

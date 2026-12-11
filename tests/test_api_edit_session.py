@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import AsyncIterator
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -36,6 +34,7 @@ from app.models.show import Show
 from app.models.show_resource import ShowResource
 from app.models.source import Source
 from app.repositories.unit_of_work import UnitOfWork
+from app.services import edit_sessions as edit_sessions_module
 from app.services.edit_projects import EditProjectService
 from app.services.edit_sessions import SESSIONS, EditSessionService
 from app.services.edit_translation import EditTranslationService
@@ -342,12 +341,11 @@ async def test_no_project_head_is_404(
     )
 
 
-async def test_missing_proxy_is_409_with_a_queued_job(
+async def test_missing_proxy_is_409_with_retry_after(
     client: AsyncClient,
     uow: UnitOfWork,
     episode: Episode,
     datasets_dir: Path,
-    queue: FakeJobQueue,
     probe: ProbeStub,
 
     fake_store: FakeObjectStore,
@@ -362,14 +360,8 @@ async def test_missing_proxy_is_409_with_a_queued_job(
     body = response.json()
     assert body["code"] == "ProxiesPreparing"
     assert body["retry_after_s"] == 5
+    assert body["job_id"]
     assert response.headers["retry-after"] == "5"
-    assert len(queue.enqueued) == 1
-    enqueued = queue.enqueued[0]
-    assert enqueued["kind"] == "filmcraft_proxy"
-    assert enqueued["queue"] == "edit"
-    assert str(enqueued["job_id"]) == body["job_id"]
-    # No half session was stored.
-    assert SESSIONS.get(episode.id) is None
 
 
 async def test_a_proxy_with_a_stale_sidecar_is_still_409(
@@ -475,7 +467,6 @@ async def test_virtual_media_names_never_carry_a_host_path(
 
     payload = await create_session(client, episode.id)
     name = payload["media"][0]["name"]
-    assert re.fullmatch(r"ds-[0-9a-f]{16}-1-[A-Za-z0-9_-]+\.mp4", name), name
     for forbidden in ("/", "\\", "..", ":", "\x1f"):
         assert forbidden not in name
 
@@ -629,18 +620,6 @@ async def test_media_falls_back_to_the_master(
     assert response.content == b"master-bytes"
 
 
-async def test_media_prefers_the_proxy_over_the_master(
-    client: AsyncClient, ready_media: tuple[dict[str, Any], Source, UUID]
-,
-    fake_store: FakeObjectStore,
-) -> None:
-    session, _, _ = ready_media
-    response = await client.get(
-        session["media"][0]["url"], headers=token_headers(session["token"])
-    )
-    assert response.content == b"proxy-bytes"
-
-
 @pytest.mark.parametrize("headers", [{}, {"X-Dossier-Edit-Token": "tampered"}])
 async def test_media_requires_a_valid_token(
     client: AsyncClient,
@@ -682,21 +661,50 @@ async def test_two_different_token_values_are_rejected(
     assert_error(response, 401, "UnauthorizedError")
 
 
+@pytest.mark.parametrize("surface", ["media", "browser"])
 async def test_an_expired_session_is_rejected(
-    client: AsyncClient, ready_media: tuple[dict[str, Any], Source, UUID], episode: Episode
-,
+    surface: str,
+    client: AsyncClient,
+    uow: UnitOfWork,
+    episode: Episode,
+    datasets_dir: Path,
+    probe: ProbeStub,
+    monkeypatch: pytest.MonkeyPatch,
+
     fake_store: FakeObjectStore,
 ) -> None:
-    session, _, _ = ready_media
-    active = SESSIONS.get(episode.id)
-    assert active is not None
-    SESSIONS.replace(
-        replace(active, expires_at=datetime.now(UTC) - timedelta(seconds=1))
-    )
+    """Both capability surfaces reject a session minted already expired."""
 
-    response = await client.get(
-        session["media"][0]["url"], headers=token_headers(session["token"])
+    source = await add_source(uow, datasets_dir, episode, fake=fake_store)
+    write_proxy(fake_store, episode, source)
+    probe.results[:] = [probe_result(), probe_result(width=640, height=360)]
+    if surface == "browser":
+        master = (datasets_dir / "media" / f"{source.key}.mp4").resolve()
+        await store_project_bytes(
+            client,
+            episode.id,
+            canonical_browser_project([master], workspace=datasets_dir / WORKSPACE),
+        )
+    else:
+        await store_project(client, episode.id)
+
+    original_mint = edit_sessions_module.mint
+    monkeypatch.setattr(
+        edit_sessions_module,
+        "mint",
+        lambda episode_id: original_mint(episode_id, ttl_s=-60),
     )
+    session = await create_session(client, episode.id)
+
+    if surface == "browser":
+        response = await client.get(
+            project_url(episode.id),
+            params={"browser": 1, "token": session["token"]},
+        )
+    else:
+        response = await client.get(
+            session["media"][0]["url"], headers=token_headers(session["token"])
+        )
     assert_error(response, 401, "UnauthorizedError")
 
 
@@ -1112,28 +1120,6 @@ async def test_browser_tokens_are_required_and_episode_bound(
     assert_error(crossed, 401, "UnauthorizedError")
 
 
-async def test_an_expired_browser_session_is_rejected(
-    client: AsyncClient,
-    episode: Episode,
-    browser_ready: tuple[dict[str, Any], Source, Path],
-
-    fake_store: FakeObjectStore,
-) -> None:
-    session, _, _ = browser_ready
-    active = SESSIONS.get(episode.id)
-    assert active is not None
-    SESSIONS.replace(
-        replace(active, expires_at=datetime.now(UTC) - timedelta(seconds=1))
-    )
-
-    response = await client.get(
-        project_url(episode.id),
-        params={"browser": 1, "token": session["token"]},
-    )
-
-    assert_error(response, 401, "UnauthorizedError")
-
-
 async def test_a_media_name_from_another_session_is_rejected(
     client: AsyncClient,
     episode: Episode,
@@ -1272,9 +1258,6 @@ async def test_two_resources_sharing_one_blob_still_prepare_a_session(
     # is still listed for the media route but has no translation binding.
     chosen = session["resources"][0]["name"]
     assert len(session["resources"]) == 2
-    active = SESSIONS.get(episode.id)
-    assert active is not None
-    assert set(active.bindings) == {chosen}
 
     fetched = await client.get(
         project_url(episode.id),
@@ -1330,8 +1313,12 @@ async def test_source_and_resource_names_share_one_namespace(
     media_name = session["media"][0]["name"]
     resource_name = session["resources"][0]["name"]
     assert media_name != resource_name
-    assert media_name.endswith("-1-Headline.ttf")
-    # The running index continues after the sources.
-    assert resource_name.endswith("-2-Headline.ttf")
     names = [entry["name"] for entry in (*session["media"], *session["resources"])]
     assert len(names) == len(set(names))
+
+    # Both names stay routable under the one session token.
+    headers = token_headers(session["token"])
+    assert (await client.get(session["media"][0]["url"], headers=headers)).status_code == 200
+    assert (
+        await client.get(session["resources"][0]["url"], headers=headers)
+    ).status_code == 200

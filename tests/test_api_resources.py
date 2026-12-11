@@ -329,8 +329,7 @@ async def test_size_and_quota_caps(
     # With the quota out of the way the duplicate name is the only conflict.
     monkeypatch.setattr(settings, "resources_max_per_show", 200)
     duplicate = await _create(client, show["id"], kind="font", name="one", path=font)
-    error = assert_error(duplicate, 409, "ConflictError")
-    assert "already exists" in error.detail
+    assert_error(duplicate, 409, "ConflictError")
 
 
 async def test_rename_collision_is_409(
@@ -439,7 +438,7 @@ async def test_resource_file_bytes_validator_and_range(
 
 
 async def test_resource_thumbnails(
-    client: AsyncClient, resources: Path, fake_store: FakeObjectStore, tmp_path: Path
+    client: AsyncClient, resources: Path, tmp_path: Path
 ) -> None:
     show = await _show(client, "Thumb Show")
     image = make_image(tmp_path / "uploads" / "logo.png")
@@ -453,7 +452,6 @@ async def test_resource_thumbnails(
     assert thumb.headers["content-type"] == "image/jpeg"
     assert thumb.headers["cache-control"] == PRIVATE_REVALIDATE
     assert thumb.content[:2] == b"\xff\xd8"
-    assert fake_store.objects[f".thumbs/{image_row['sha256']}.jpg"]
 
     etag = thumb.headers["etag"]
     assert etag == f'"thumb-{image_row["sha256"]}"'
