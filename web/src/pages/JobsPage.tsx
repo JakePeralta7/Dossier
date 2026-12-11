@@ -193,7 +193,8 @@ export function JobsPage() {
                           <button
                             type="button"
                             aria-expanded={isExpanded}
-                            aria-controls={detailId}
+                            aria-controls={isExpanded ? detailId : undefined}
+                            aria-label={`${job.kind}, created ${formatDateTime(job.created_at) ?? '—'}`}
                             className="flex cursor-pointer items-center gap-2 text-start focus:outline-none focus:ring-1 focus:ring-accent-500/40"
                             onClick={(event) => {
                               event.stopPropagation();

@@ -57,7 +57,7 @@ export function TranscriptPanel({ episodeId, onSeek }: TranscriptPanelProps) {
           <button
             type="button"
             aria-expanded={open}
-            aria-controls="episode-transcript-body"
+            aria-controls={open ? 'episode-transcript-body' : undefined}
             aria-label={open ? 'Hide transcript' : 'Show transcript'}
             onClick={toggle}
             className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-sm text-fg transition-colors hover:bg-bg-inset focus:outline-none focus:ring-1 focus:ring-accent-500/40"

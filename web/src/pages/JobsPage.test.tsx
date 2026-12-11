@@ -182,7 +182,12 @@ describe('JobsPage row expansion', () => {
 
     const disclosure = screen.getByRole('button', { name: /detect_faces/ });
     expect(disclosure).toHaveAttribute('aria-expanded', 'false');
-    expect(disclosure).toHaveAttribute('aria-controls', 'job-detail-job-1');
+    expect(disclosure).toHaveAttribute(
+      'aria-label',
+      `detect_faces, created ${new Date('2026-01-01T00:00:00Z').toLocaleString()}`,
+    );
+    // Collapsed: the detail node is absent, so aria-controls must be omitted.
+    expect(disclosure).not.toHaveAttribute('aria-controls');
     expect(screen.queryByText(/dataset_dir/)).not.toBeInTheDocument();
 
     disclosure.focus();

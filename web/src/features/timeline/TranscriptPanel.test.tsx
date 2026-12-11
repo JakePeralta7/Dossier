@@ -55,10 +55,13 @@ describe('TranscriptPanel', () => {
 
     const toggle = screen.getByRole('button', { name: /show transcript/i });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    // Collapsed: the body node is absent, so aria-controls must be omitted.
+    expect(toggle).not.toHaveAttribute('aria-controls');
     expect(counter.fetches).toBe(0);
     expect(screen.queryByText('Segment 0')).not.toBeInTheDocument();
 
     await user.click(toggle);
+    expect(toggle).toHaveAttribute('aria-controls', 'episode-transcript-body');
 
     expect(await screen.findByText('Segment 0')).toBeInTheDocument();
     expect(screen.getByText('Segment 1')).toBeInTheDocument();
