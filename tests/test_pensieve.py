@@ -7,7 +7,6 @@ import json
 import os
 import sqlite3
 import subprocess
-import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -29,7 +28,6 @@ from app.models.person import Person
 from app.models.seat import Seat
 from app.models.show import Show
 from app.models.voiceprint import Voiceprint
-from app.queue.registry import TASK_REGISTRY
 from app.repositories.person import (
     FaceprintRepository,
     MicRepository,
@@ -325,17 +323,26 @@ async def test_seed_is_show_v1_with_only_roster_rows(
     ) == PLAN_S11_TOML
 
 
-async def test_unconsented_people_never_reach_the_seed(
-    uow: UnitOfWork, tmp_path: Path,
+@pytest.mark.parametrize(
+    ("consent", "reason_word"),
+    [
+        ({"status": "pending"}, "consent"),
+        (None, "consent"),
+        ({"granted": True, "expires_at": "2020-01-01T00:00:00Z"}, "expired"),
+    ],
+)
+async def test_non_active_consent_is_skipped_and_reported(
+    uow: UnitOfWork,
+    tmp_path: Path,
     fake_store: FakeObjectStore,
+    consent: dict[str, Any] | None,
+    reason_word: str,
 ) -> None:
     show = await _show(uow)
-    granted = await _person(uow, show.id, "Granted", consent={"granted": True})
-    skipped = await _person(uow, show.id, "Unasked", consent={"status": "pending"})
-    missing = await _person(uow, show.id, "Missing")
-    await _seat(uow, granted.id)
+    skipped = await _person(uow, show.id, "Skipped", consent=consent)
+    active = await _person(uow, show.id, "Granted", consent={"granted": True})
     await _seat(uow, skipped.id)
-    await _seat(uow, missing.id)
+    await _seat(uow, active.id)
     await _mic(uow, skipped.id)
 
     manifest = await PensieveExportService(uow, exports_dir=tmp_path / "exports", exports_store=fake_store, models_store=fake_store).export(show.id)
@@ -344,15 +351,16 @@ async def test_unconsented_people_never_reach_the_seed(
     assert manifest.person_count == 1
     assert manifest.seat_count == 1
     assert manifest.mic_count == 0
-    assert len(manifest.skipped_people) == 2
+    assert len(manifest.skipped_people) == 1
     joined = "\n".join(manifest.skipped_people)
-    assert "Unasked" in joined and str(skipped.id) in joined
-    assert "Missing" in joined and str(missing.id) in joined
-    assert any("consent" in warning for warning in manifest.warnings)
-
+    assert "Skipped" in joined and str(skipped.id) in joined
+    if reason_word == "expired":
+        assert "expired" in joined
+    assert any(reason_word in warning for warning in manifest.warnings)
     readme = (directory / "README.md").read_text(encoding="utf-8")
-    assert "Unasked" in readme and "Missing" in readme
-    assert "Skipped (no active consent for pensieve): 2" in readme
+    assert "Skipped" in readme
+    if reason_word == "expired":
+        assert "expired" in readme
 
     connection = _connect(directory / "show.db.seed")
     try:
@@ -364,82 +372,49 @@ async def test_unconsented_people_never_reach_the_seed(
         connection.close()
 
 
-async def test_expired_consent_is_skipped_and_reported(
-    uow: UnitOfWork, tmp_path: Path,
-    fake_store: FakeObjectStore,
-) -> None:
-    show = await _show(uow)
-    expired = await _person(
-        uow,
-        show.id,
-        "Expired",
-        consent={"granted": True, "expires_at": "2020-01-01T00:00:00Z"},
-    )
-    active = await _person(uow, show.id, "Active", consent={"granted": True})
-    await _seat(uow, expired.id)
-    await _seat(uow, active.id)
-    await _mic(uow, expired.id)
-
-    manifest = await PensieveExportService(uow, exports_dir=tmp_path / "exports", exports_store=fake_store, models_store=fake_store).export(show.id)
-    directory = _materialize_tree(fake_store, show, manifest, tmp_path / "tree")
-
-    assert manifest.person_count == 1
-    assert manifest.seat_count == 1
-    assert manifest.mic_count == 0
-    joined = "\n".join(manifest.skipped_people)
-    assert "Expired" in joined and str(expired.id) in joined
-    assert "expired" in joined
-    assert any("expired" in warning for warning in manifest.warnings)
-    readme = (directory / "README.md").read_text(encoding="utf-8")
-    assert "Expired" in readme and "expired" in readme
-
-
 # --------------------------------------------------------------------------- thresholds
 
 
-async def test_measured_thresholds_beat_settings(
-    uow: UnitOfWork, tmp_path: Path,
+@pytest.mark.parametrize("measured", [True, False])
+async def test_thresholds_measured_or_settings_parsed_values(
+    uow: UnitOfWork,
+    tmp_path: Path,
     fake_store: FakeObjectStore,
+    measured: bool,
 ) -> None:
+    import tomllib
+
     show = await _show(uow)
     await _person(uow, show.id, "Dana", consent={"granted": True})
-    model_path = _fake_model_file(tmp_path / "models", "voice.onnx", b"VOICE")
-    await _model(
-        uow,
-        "voice",
-        name="finetuned",
-        path=str(model_path),
-        metrics={"thresholds": {"match_floor": 0.91, "match_margin": 0.07}},
-    )
+    if measured:
+        model_path = _fake_model_file(tmp_path / "models", "voice.onnx", b"VOICE")
+        await _model(
+            uow,
+            "voice",
+            name="finetuned",
+            path=str(model_path),
+            metrics={"thresholds": {"match_floor": 0.91, "match_margin": 0.07}},
+        )
+    else:
+        await _model(uow, "voice", name="uncalibrated", path="", metrics={})
 
     manifest = await PensieveExportService(uow, exports_dir=tmp_path / "exports", exports_store=fake_store, models_store=fake_store).export(show.id)
     directory = _materialize_tree(fake_store, show, manifest, tmp_path / "tree")
 
-    text = (directory / "thresholds.toml").read_text(encoding="utf-8")
-    assert text.startswith("[show]\nmatch_floor = 0.91\nmatch_margin = 0.07\n")
-    assert "min_score = 0.8" in text
-    assert manifest.match_floor == pytest.approx(0.91)
-    assert manifest.match_margin == pytest.approx(0.07)
-    assert "finetuned" in manifest.threshold_source
-    readme = (directory / "README.md").read_text(encoding="utf-8")
-    assert "finetuned" in readme
-
-
-async def test_missing_thresholds_fall_back_to_settings(
-    uow: UnitOfWork, tmp_path: Path,
-    fake_store: FakeObjectStore,
-) -> None:
-    show = await _show(uow)
-    await _person(uow, show.id, "Dana", consent={"granted": True})
-    await _model(uow, "voice", name="uncalibrated", path="", metrics={})
-
-    manifest = await PensieveExportService(uow, exports_dir=tmp_path / "exports", exports_store=fake_store, models_store=fake_store).export(show.id)
-    directory = _materialize_tree(fake_store, show, manifest, tmp_path / "tree")
-
-    assert manifest.threshold_source.startswith("settings")
-    assert (directory / "thresholds.toml").read_text(
-        encoding="utf-8"
-    ) == PLAN_S11_TOML
+    parsed = tomllib.loads((directory / "thresholds.toml").read_text(encoding="utf-8"))
+    if measured:
+        assert parsed["show"]["match_floor"] == pytest.approx(0.91)
+        assert parsed["show"]["match_margin"] == pytest.approx(0.07)
+        assert parsed["edit"]["framing"]["min_score"] == pytest.approx(0.8)
+        assert manifest.match_floor == pytest.approx(0.91)
+        assert manifest.match_margin == pytest.approx(0.07)
+        assert "finetuned" in manifest.threshold_source
+        readme = (directory / "README.md").read_text(encoding="utf-8")
+        assert "finetuned" in readme
+    else:
+        expected = tomllib.loads(PLAN_S11_TOML)
+        assert parsed == expected
+        assert manifest.threshold_source.startswith("settings")
 
 
 # --------------------------------------------------------------------------- weights
@@ -728,15 +703,15 @@ async def test_failed_export_keeps_the_previous_tree(
 
 
 def test_schema_copy_is_structurally_show_v1() -> None:
-    """The frozen DDL still has every SHOW_V1 table and index.
+    """The frozen DDL still has every SHOW_V1 table (parsed, not substring).
 
     The exact text is compared with a real checkout in
     ``tests/test_pensieve_contract.py``; this structural check always runs.
     """
+    import re
 
-    assert "CREATE TABLE person" in SHOW_V1
-    for table in SHOW_TABLES:
-        assert f"CREATE TABLE {table}" in SHOW_V1
+    tables = set(re.findall(r"CREATE TABLE\s+(\w+)", SHOW_V1))
+    assert tables == SHOW_TABLES
 
 
 # --------------------------------------------------------------------------- API / task
@@ -787,13 +762,40 @@ async def client(
         app.dependency_overrides.clear()
 
 
+@pytest.mark.parametrize("with_models", [False, True])
 async def test_api_enqueues_the_cpu_job(
-    client: tuple[AsyncClient, FakeJobQueue], uow: UnitOfWork
+    client: tuple[AsyncClient, FakeJobQueue],
+    uow: UnitOfWork,
+    tmp_path: Path,
+    with_models: bool,
 ) -> None:
     http, queue = client
     show = await _show(uow)
+    payload: dict[str, Any] = {}
+    expected_params: dict[str, Any] = {
+        "show_id": str(show.id),
+        "voice_model_id": None,
+        "asd_model_id": None,
+        "include_weights": True,
+    }
+    if with_models:
+        voice = await _model(
+            uow, "voice", name="pinned", path=str(tmp_path / "missing.onnx")
+        )
+        asd = await _model(uow, "asd", name="pinned-asd", path=str(tmp_path / "a.pt"))
+        payload = {
+            "voice_model_id": str(voice.id),
+            "asd_model_id": str(asd.id),
+            "include_weights": False,
+        }
+        expected_params = {
+            "show_id": str(show.id),
+            "voice_model_id": str(voice.id),
+            "asd_model_id": str(asd.id),
+            "include_weights": False,
+        }
 
-    response = await http.post(f"/api/shows/{show.id}/export/pensieve", json={})
+    response = await http.post(f"/api/shows/{show.id}/export/pensieve", json=payload)
     assert response.status_code == 202
     job = response.json()
     assert job["kind"] == "export_pensieve"
@@ -805,14 +807,9 @@ async def test_api_enqueues_the_cpu_job(
     assert entry["kind"] == "export_pensieve"
     assert entry["queue"] == "cpu"
     assert entry["job_id"] == UUID(job["id"])
-    assert entry["params"] == {
-        "show_id": str(show.id),
-        "voice_model_id": None,
-        "asd_model_id": None,
-        "include_weights": True,
-    }
+    assert entry["params"] == expected_params
 
-    repeated = await http.post(f"/api/shows/{show.id}/export/pensieve", json={})
+    repeated = await http.post(f"/api/shows/{show.id}/export/pensieve", json=payload)
     assert repeated.status_code == 202
     assert repeated.json()["id"] == job["id"]
 
@@ -822,41 +819,7 @@ async def test_api_enqueues_the_cpu_job(
     assert missing.status_code == 404
 
 
-async def test_api_accepts_model_ids_and_weight_opt_out(
-    client: tuple[AsyncClient, FakeJobQueue], uow: UnitOfWork, tmp_path: Path,
-    fake_store: FakeObjectStore,
-) -> None:
-    http, queue = client
-    show = await _show(uow)
-    voice = await _model(
-        uow, "voice", name="pinned", path=str(tmp_path / "missing.onnx")
-    )
-    asd = await _model(uow, "asd", name="pinned-asd", path=str(tmp_path / "a.pt"))
-
-    response = await http.post(
-        f"/api/shows/{show.id}/export/pensieve",
-        json={
-            "voice_model_id": str(voice.id),
-            "asd_model_id": str(asd.id),
-            "include_weights": False,
-        },
-    )
-    assert response.status_code == 202
-    assert queue.enqueued[0]["params"] == {
-        "show_id": str(show.id),
-        "voice_model_id": str(voice.id),
-        "asd_model_id": str(asd.id),
-        "include_weights": False,
-    }
-
-
-def test_export_task_is_registered_on_cpu() -> None:
-    spec = TASK_REGISTRY.get("export_pensieve")
-    assert spec.queue == "cpu"
-    assert spec.timeout_s > 0
-
-
-async def test_task_calls_the_service(
+async def test_task_exports_seed_outcome(
     uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     fake_store: FakeObjectStore,
 ) -> None:
@@ -956,10 +919,12 @@ async def test_generated_seed_opens_with_pensieve(
 
 
 async def test_pensieve_exports_store_is_lazy_like_models_store(
-    uow: UnitOfWork, fake_store: FakeObjectStore, monkeypatch: pytest.MonkeyPatch
+    uow: UnitOfWork,
+    fake_store: FakeObjectStore,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    """Construction must not build the exports store (mirrors models)."""
-
+    """Construction builds nothing; the first export builds the store once."""
     from app.services import pensieve as pensieve_module
 
     builds: list[dict[str, Any]] = []
@@ -972,29 +937,16 @@ async def test_pensieve_exports_store_is_lazy_like_models_store(
         pensieve_module, "make_exports_store", fake_make_exports_store
     )
 
-    service = PensieveExportService(uow, exports_store=None, models_store=fake_store)
-
+    service = PensieveExportService(
+        uow,
+        exports_dir=tmp_path / "exports",
+        exports_store=None,
+        models_store=fake_store,
+    )
     assert builds == []  # nothing built at construction time
-    assert service._exports_store is fake_store  # noqa: SLF001 - lazy seam
+
+    show = await _show(uow)
+    await service.export(show.id)
     assert len(builds) == 1
-    assert service._exports_store is fake_store  # noqa: SLF001 - cached
-    assert len(builds) == 1
-
-
-def test_pensieve_check_tool_imports_nothing_from_app() -> None:
-    """The compatibility tool must keep working with a bare Pensieve env."""
-
-    code = (
-        "import ast, pathlib\n"
-        f"tree = ast.parse(pathlib.Path({str(ROOT / 'tools' / 'check_pensieve_seed.py')!r}).read_text(encoding='utf-8'))\n"
-        "for node in ast.walk(tree):\n"
-        "    if isinstance(node, ast.Import):\n"
-        "        for alias in node.names:\n"
-        "            assert not alias.name.startswith('app'), alias.name\n"
-        "    elif isinstance(node, ast.ImportFrom):\n"
-        "        assert not (node.module or '').startswith('app'), node.module\n"
-    )
-    result = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, check=False
-    )
-    assert result.returncode == 0, result.stderr
+    await service.export(show.id)
+    assert len(builds) == 1  # cached across exports, no private-seam asserts

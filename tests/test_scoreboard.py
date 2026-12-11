@@ -46,24 +46,6 @@ _spec.loader.exec_module(eval_episode)
 # --------------------------------------------------------------------- metrics
 
 
-def test_eer_separable_is_zero() -> None:
-    assert equal_error_rate([0.9, 0.8], [0.2, 0.1]) == 0.0
-
-
-def test_eer_crossing_point_is_exact() -> None:
-    # At threshold 0.6 both rates are 0.5.
-    assert equal_error_rate([0.8, 0.4], [0.6, 0.2]) == pytest.approx(0.5)
-
-
-def test_eer_interpolates_between_det_points() -> None:
-    # Points (0.5, 1.0) -> (0.5, 0.0) bracket the crossing at FAR 0.5.
-    assert equal_error_rate([0.7], [0.9, 0.1]) == pytest.approx(0.5)
-
-
-def test_eer_all_tied_scores_is_half() -> None:
-    assert equal_error_rate([0.5, 0.5], [0.5]) == pytest.approx(0.5)
-
-
 @pytest.mark.parametrize(
     ("target", "non_target"),
     [([], []), ([0.9], []), ([], [0.1]), ([math.inf], [0.1])],
@@ -81,6 +63,9 @@ def test_eer_single_class_or_empty_is_none(target: list[float], non_target: list
         ([0.5, 0.5], [0.5, 0.5], 0.5),
         ([0.9, 0.1], [0.8, 0.2], 0.5),
         ([0.3, 0.3, 0.3], [0.3], 0.5),
+        ([0.5, 0.5], [0.5], 0.5),
+        ([0.8, 0.4], [0.6, 0.2], 0.5),
+        ([0.7], [0.9, 0.1], 0.5),
     ],
 )
 def test_eer_never_raises_on_any_trial_shape(
@@ -94,30 +79,32 @@ def test_eer_never_raises_on_any_trial_shape(
     assert 0.0 <= result <= 1.0
 
 
-def test_min_dcf_separable_is_zero() -> None:
-    assert min_dcf([0.9, 0.8], [0.2, 0.1]) == 0.0
+@pytest.mark.parametrize(
+    ("target", "non_target", "p_target", "expected"),
+    [
+        ([0.9, 0.8], [0.2, 0.1], 0.5, 0.0),
+        # Best operating cost 0.25 (e.g. FAR 0, miss 0.5) over default 0.5.
+        ([0.8, 0.4], [0.6, 0.2], 0.5, 0.5),
+        # Every accept costs more than rejecting all: normalised cost is 1.0.
+        ([0.4], [0.6], 0.5, 1.0),
+        ([0.9], [], 0.5, None),
+        ([], [0.1], 0.5, None),
+    ],
+)
+def test_min_dcf_hand_computed(
+    target: list[float], non_target: list[float], p_target: float, expected: float | None
+) -> None:
+    result = min_dcf(target, non_target, p_target=p_target)
+    if expected is None:
+        assert result is None
+    else:
+        assert result == pytest.approx(expected)
 
 
-def test_min_dcf_hand_computed_at_p_half() -> None:
-    # Best operating cost 0.25 (e.g. FAR 0, miss 0.5) over default 0.5.
-    assert min_dcf([0.8, 0.4], [0.6, 0.2], p_target=0.5) == pytest.approx(0.5)
-
-
-def test_min_dcf_reject_all_floor() -> None:
-    # Every accept costs more than rejecting all: normalised cost is 1.0.
-    assert min_dcf([0.4], [0.6]) == pytest.approx(1.0)
-
-
-def test_min_dcf_single_class_is_none() -> None:
-    assert min_dcf([0.9], []) is None
-    assert min_dcf([], [0.1]) is None
-
-
-def test_min_dcf_rejects_out_of_range_prior() -> None:
+@pytest.mark.parametrize("p_target", [0.0, 1.0])
+def test_min_dcf_rejects_out_of_range_prior(p_target: float) -> None:
     with pytest.raises(ValueError, match="p_target"):
-        min_dcf([0.9], [0.1], p_target=0.0)
-    with pytest.raises(ValueError, match="p_target"):
-        min_dcf([0.9], [0.1], p_target=1.0)
+        min_dcf([0.9], [0.1], p_target=p_target)
 
 
 def test_tar_at_far_hand_computed() -> None:
@@ -126,6 +113,8 @@ def test_tar_at_far_hand_computed() -> None:
     assert tar_at_far(target, non_target, 0.0) == pytest.approx(2 / 3)
     assert tar_at_far(target, non_target, 1 / 3) == pytest.approx(1.0)
     assert tar_at_far(target, non_target, 1.0) == 1.0
+    # Tied scores stay together: at FAR 0 the tied pair is rejected.
+    assert tar_at_far([0.5], [0.5], 0.0) == 0.0
 
 
 def test_tar_at_far_respects_trial_granularity() -> None:
@@ -135,9 +124,6 @@ def test_tar_at_far_respects_trial_granularity() -> None:
     assert tar_at_far(target, non_target, 1e-3) == pytest.approx(2 / 3)
     assert tar_at_far(target, non_target, 1e-4) == pytest.approx(2 / 3)
 
-
-def test_tar_at_far_ties_stay_together() -> None:
-    assert tar_at_far([0.5], [0.5], 0.0) == 0.0
 
 
 def test_tar_at_far_degenerate_and_invalid() -> None:
@@ -160,14 +146,11 @@ def test_verification_summary_shape_and_values() -> None:
 # ------------------------------------------------------------------ centroids
 
 
-def test_unit_vector_rejects_unusable() -> None:
+def test_unit_vector_and_cosine() -> None:
     assert unit_vector([3.0, 4.0]) == pytest.approx((0.6, 0.8))
     assert unit_vector([0.0, 0.0]) is None
     assert unit_vector([math.nan, 1.0]) is None
     assert unit_vector([]) is None
-
-
-def test_cosine_similarity() -> None:
     assert cosine_similarity([1.0, 0.0], [1.0, 1.0]) == pytest.approx(math.sqrt(0.5))
     assert cosine_similarity([1.0], [1.0, 0.0]) is None
 
@@ -232,9 +215,6 @@ def test_cluster_purity_hand_computed() -> None:
             "purity": pytest.approx(2 / 3),
         },
     }
-
-
-def test_cluster_purity_empty_is_none() -> None:
     assert cluster_purity([]) is None
     assert cluster_purity_details([])["purity"] is None
 
@@ -246,9 +226,6 @@ def test_asd_turn_link_accuracy_hand_computed() -> None:
     assert summary["n_evaluated"] == 3
     assert summary["n_correct"] == 1
     assert summary["n_linked"] == 2
-
-
-def test_asd_turn_link_empty_is_none() -> None:
     assert asd_turn_link_accuracy([]) is None
     assert asd_turn_link_accuracy([(None, "moran")]) is None
 
@@ -369,15 +346,6 @@ def test_build_report_face_skipped_unlabeled() -> None:
     assert asd["n_scored_turns"] == 1
 
 
-def test_build_report_asd_skipped_without_artifact_emits_no_rates() -> None:
-    report = _report(asd_present=False)
-    asd = report["asd"]
-    assert asd["status"] == "skipped"
-    assert "missing asd.json" in asd["skipped"]
-    for key in ("accuracy", "link_rate", "n_correct", "n_linked"):
-        assert key not in asd
-
-
 def test_build_report_face_consistency_detects_conflicting_track_labels() -> None:
     report = _report(
         face_tracks=[
@@ -393,21 +361,45 @@ def test_build_report_face_consistency_detects_conflicting_track_labels() -> Non
     assert "cluster_purity" not in report["face"]
 
 
-def test_build_report_no_gallery_is_skipped_not_fabricated() -> None:
-    report = _report(voice_gallery={}, face_gallery={})
-    assert report["voice"]["status"] == "skipped"
-    assert "no show voiceprints" in report["voice"]["skipped"]
-    assert "no faceprints" in report["face"]["skipped"]
+@pytest.mark.parametrize(
+    "case",
+    ["asd-missing-artifact", "no-gallery", "missing-voiceprints-artifact"],
+)
+def test_build_report_skipped_sections_emit_no_rates(case: str) -> None:
+    if case == "asd-missing-artifact":
+        report = _report(asd_present=False)
+        asd = report["asd"]
+        assert asd["status"] == "skipped"
+        assert "missing asd.json" in asd["skipped"]
+        for key in ("accuracy", "link_rate", "n_correct", "n_linked"):
+            assert key not in asd
+    elif case == "no-gallery":
+        report = _report(voice_gallery={}, face_gallery={})
+        assert report["voice"]["status"] == "skipped"
+        assert "no show voiceprints" in report["voice"]["skipped"]
+        assert "no faceprints" in report["face"]["skipped"]
+    else:
+        report = _report(voice_entries=None)
+        assert report["voice"]["status"] == "skipped"
+        assert "missing voiceprints.json" in report["voice"]["skipped"]
 
 
-def test_build_report_missing_voiceprints_artifact() -> None:
-    report = _report(voice_entries=None)
-    assert report["voice"]["status"] == "skipped"
-    assert "missing voiceprints.json" in report["voice"]["skipped"]
+def test_build_report_face_legacy_none_model_accepted_only_for_sface() -> None:
+    tracks = [
+        eval_episode.FaceTrackRow(id="track-1", cluster="angle:c1", embedding=(1.0, 0.0)),
+        eval_episode.FaceTrackRow(id="track-2", cluster="angle:c2", embedding=(0.0, 1.0)),
+    ]
+    accepted = _report(face_tracks=tracks, face_model="sface")
+    assert accepted["face"]["status"] == "ok"
+    assert "track embedding model mismatch" not in accepted["face"]["skipped"]
 
+    rejected = _report(face_tracks=tracks, face_model="arcface")
+    assert rejected["face"]["status"] == "skipped"
+    assert rejected["face"]["n_queries"] == 0
+    assert "track embedding model mismatch" in rejected["face"]["skipped"]
 
-def test_build_report_face_skips_mismatched_embedding_model() -> None:
-    report = _report(
+    # Wrong model on one track: only the matching track is queried.
+    mismatched = _report(
         face_tracks=[
             eval_episode.FaceTrackRow(
                 id="track-1",
@@ -426,28 +418,11 @@ def test_build_report_face_skips_mismatched_embedding_model() -> None:
         ],
         face_model="sface",
     )
-    face = report["face"]
-    assert face["n_queries"] == 1
-    assert "track embedding model mismatch" in face["skipped"]
+    assert mismatched["face"]["n_queries"] == 1
+    assert "track embedding model mismatch" in mismatched["face"]["skipped"]
 
-
-def test_build_report_face_legacy_none_model_accepted_only_for_sface() -> None:
-    tracks = [
-        eval_episode.FaceTrackRow(id="track-1", cluster="angle:c1", embedding=(1.0, 0.0)),
-        eval_episode.FaceTrackRow(id="track-2", cluster="angle:c2", embedding=(0.0, 1.0)),
-    ]
-    accepted = _report(face_tracks=tracks, face_model="sface")
-    assert accepted["face"]["status"] == "ok"
-    assert "track embedding model mismatch" not in accepted["face"]["skipped"]
-
-    rejected = _report(face_tracks=tracks, face_model="arcface")
-    assert rejected["face"]["status"] == "skipped"
-    assert rejected["face"]["n_queries"] == 0
-    assert "track embedding model mismatch" in rejected["face"]["skipped"]
-
-
-def test_build_report_face_skips_wrong_raw_embedding_dim() -> None:
-    report = _report(
+    # Matching model but wrong raw dimension: same skip path.
+    wrong_dim = _report(
         face_tracks=[
             eval_episode.FaceTrackRow(
                 id="track-1",
@@ -466,9 +441,8 @@ def test_build_report_face_skips_wrong_raw_embedding_dim() -> None:
         ],
         face_model="sface",
     )
-    face = report["face"]
-    assert face["n_queries"] == 1
-    assert "track embedding model mismatch" in face["skipped"]
+    assert wrong_dim["face"]["n_queries"] == 1
+    assert "track embedding model mismatch" in wrong_dim["face"]["skipped"]
 
 
 def test_build_report_never_echoes_vectors() -> None:

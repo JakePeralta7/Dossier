@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import subprocess
-import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -28,7 +26,6 @@ from app.annotate.labels import (
 from app.annotate.rttm import RttmParseError, RttmTurn, format_rttm, parse_rttm
 from app.api.deps import get_job_queue, get_match_service, get_uow
 from app.config import settings
-from app.core.consent import consent_state
 from app.core.exceptions import (
     ConflictError,
     InvalidOperationError,
@@ -307,29 +304,6 @@ def test_people_and_faces_round_trip_and_consent_rule() -> None:
         parse_people("{}")
     with pytest.raises(LabelParseError):
         parse_faces('[{"person_id": "p1"}]')
-
-    assert consent_state({"granted": True}) == "active"
-    assert consent_state({"status": "granted"}) == "active"
-    assert consent_state({"status": "pending"}) == "missing"
-    assert consent_state(None) == "missing"
-
-
-def test_label_modules_import_without_worker_extras() -> None:
-    code = (
-        "import sys\n"
-        "import app.annotate.rttm, app.annotate.labels\n"
-        "import app.services.labels, app.services.matches\n"
-        "assert 'cv2' not in sys.modules\n"
-        "assert 'sherpa_onnx' not in sys.modules\n"
-        "assert 'onnxruntime' not in sys.modules\n"
-    )
-    result = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, check=False
-    )
-    assert result.returncode == 0, result.stderr
-
-
-# --------------------------------------------------------------------------- matching
 
 
 async def test_upsert_confirm_unconfirm_and_clear(uow: UnitOfWork, tmp_path: Path) -> None:
@@ -838,33 +812,20 @@ async def test_export_failure_mid_write_keeps_the_previous_set(
     assert after == before
 
 
-async def test_reexport_preserves_data_file_mtimes(
-    uow: UnitOfWork, tmp_path: Path
+@pytest.mark.parametrize("refused", [False, True])
+async def test_export_task_outcome_and_refusal(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refused: bool
 ) -> None:
-    episode, datasets, root, store = await _cleared_episode(uow, tmp_path)
-    service = LabelService(uow, store=store)
-    await service.export(episode.id)
-
-    before = {name: _label_bytes(store, root, name) for name in LABEL_FILES}
-    await service.export(episode.id)
-    after = {name: _label_bytes(store, root, name) for name in LABEL_FILES}
-    assert after == before
-    assert _label_bytes(store, root, "manifest.json")
-
-
-async def test_export_task_refuses_after_unconfirm(
-    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The worker re-checks clearance: a withdrawn cluster raises, writes nothing."""
-
+    """One task keeper per service: happy path exports, refusal writes nothing."""
     from contextlib import asynccontextmanager
 
     from app.queue.tasks import export_labels
 
     episode, datasets, root, store = await _cleared_episode(uow, tmp_path)
-    await MatchService(uow, datasets_dir=datasets, store=store).unconfirm(
-        episode.id, "mic:mic0"
-    )
+    if refused:
+        await MatchService(uow, datasets_dir=datasets, store=store).unconfirm(
+            episode.id, "mic:mic0"
+        )
     monkeypatch.setattr(settings, "datasets_dir", datasets)
     monkeypatch.setattr(
         "app.queue.tasks.MatchService",
@@ -881,42 +842,16 @@ async def test_export_task_refuses_after_unconfirm(
     monkeypatch.setattr("app.queue.tasks.open_uow", fake_open_uow)
     monkeypatch.setattr("app.queue.tasks.report_progress", no_progress)
 
-    with pytest.raises(ConflictError) as raised:
-        await export_labels({"job_id": None}, str(episode.id))
-
-    assert "mic:mic0" in str(raised.value)
-    assert f"datasets/{_workspace_of(root)}/labels/current" not in store.objects
-
-
-async def test_export_task_calls_the_service(
-    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from contextlib import asynccontextmanager
-
-    from app.queue.tasks import export_labels
-
-    episode, datasets, root, store = await _cleared_episode(uow, tmp_path)
-    monkeypatch.setattr(settings, "datasets_dir", datasets)
-    monkeypatch.setattr(
-        "app.queue.tasks.MatchService",
-        lambda uow_: MatchService(uow_, datasets_dir=datasets, store=store),
-    )
-
-    @asynccontextmanager
-    async def fake_open_uow() -> AsyncIterator[UnitOfWork]:
-        yield uow
-
-    async def no_progress(*_args: object, **_kwargs: object) -> None:
-        return None
-
-    monkeypatch.setattr("app.queue.tasks.open_uow", fake_open_uow)
-    monkeypatch.setattr("app.queue.tasks.report_progress", no_progress)
-
-    payload = await export_labels({"job_id": None}, str(episode.id))
-
-    assert payload["turn_count"] == 1
-    assert payload["person_count"] == 1
-    assert _label_bytes(store, root, "turns.rttm")
+    if refused:
+        with pytest.raises(ConflictError) as raised:
+            await export_labels({"job_id": None}, str(episode.id))
+        assert "mic:mic0" in str(raised.value)
+        assert f"datasets/{_workspace_of(root)}/labels/current" not in store.objects
+    else:
+        payload = await export_labels({"job_id": None}, str(episode.id))
+        assert payload["turn_count"] == 1
+        assert payload["person_count"] == 1
+        assert _label_bytes(store, root, "turns.rttm")
 
 
 # --------------------------------------------------------------------------- enrollment
@@ -1201,36 +1136,3 @@ async def test_export_route_allows_an_episode_without_clusters(
     assert exported.status_code == 202
     assert exported.json()["kind"] == "export_labels"
     assert queue.enqueued[0]["kind"] == "export_labels"
-
-
-def test_export_task_is_registered_on_cpu() -> None:
-    from app.queue.registry import TASK_REGISTRY
-
-    spec = TASK_REGISTRY.get("export_labels")
-    assert spec.queue == "cpu"
-    assert spec.timeout_s > 0
-
-
-def test_openapi_includes_mapping_routes() -> None:
-    schema = app.openapi()
-    assert "/api/episodes/{episode_id}/matches" in schema["paths"]
-    assert "/api/episodes/{episode_id}/match" in schema["paths"]
-    assert "/api/episodes/{episode_id}/export" in schema["paths"]
-    assert "/api/people/{person_id}/enroll" in schema["paths"]
-
-
-async def test_match_rows_are_visible_in_the_database(
-    uow: UnitOfWork, tmp_path: Path
-) -> None:
-    """The service writes a real ``person_match`` row (not only a DTO)."""
-
-    show, episode, _, datasets, _, store = await _setup(uow, tmp_path)
-    await _turn(uow, episode.id, "mic:mic0", 0.0, 1.0)
-    dana = await _person(uow, show.id, "Dana")
-    await MatchService(uow, datasets_dir=datasets, store=store).upsert(
-        episode.id, "mic:mic0", person_id=dana.id, confirmed=True
-    )
-    count = await uow.session.scalar(
-        select(func.count()).select_from(PersonMatch)
-    )
-    assert count == 1

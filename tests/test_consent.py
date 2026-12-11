@@ -121,33 +121,34 @@ def test_require_active_refuses_non_active_records(
 # --------------------------------------------------------------------------- normalize
 
 
-def test_normalize_keeps_known_keys_and_drops_unknown() -> None:
-    raw = {
-        "granted": True,
-        "status": "granted",
-        "scopes": ["pensieve", "labels", "labels"],
-        "evidence": {"kind": "signed-form"},
-        "signed": True,
-        "note": "never stored",
-    }
-    assert normalize_consent(raw) == {
-        "granted": True,
-        "status": "granted",
-        "scopes": ["labels", "pensieve"],
-        "evidence": {"kind": "signed-form"},
-    }
-
-
-def test_normalize_legacy_grant_canonicalises_status() -> None:
-    assert normalize_consent({"granted": True}) == {
-        "granted": True,
-        "status": "granted",
-    }
-
-
-def test_normalize_absent_consent_stays_empty() -> None:
-    assert normalize_consent(None) == {}
-    assert normalize_consent({}) == {}
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            {
+                "granted": True,
+                "status": "granted",
+                "scopes": ["pensieve", "labels", "labels"],
+                "evidence": {"kind": "signed-form"},
+                "signed": True,
+                "note": "never stored",
+            },
+            {
+                "granted": True,
+                "status": "granted",
+                "scopes": ["labels", "pensieve"],
+                "evidence": {"kind": "signed-form"},
+            },
+        ),
+        ({"granted": True}, {"granted": True, "status": "granted"}),
+        (None, {}),
+        ({}, {}),
+    ],
+)
+def test_normalize_keeps_known_keys_and_drops_unknown(
+    raw: dict[str, Any] | None, expected: dict[str, Any]
+) -> None:
+    assert normalize_consent(raw) == expected
 
 
 def test_normalize_serialises_datetime_fields() -> None:

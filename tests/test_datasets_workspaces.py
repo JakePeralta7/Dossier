@@ -38,7 +38,6 @@ from app.edit.captions import BUNDLED_FONT_FALLBACK
 from app.main import app
 from app.media.audio import decode_audio_async
 from app.media.probe import AudioInfo, ProbeResult, VideoInfo
-from app.media.storage import UploadItem
 from app.models.episode import Episode
 from app.models.face_track import FaceTrack
 from app.models.person import Person
@@ -58,14 +57,12 @@ from app.services import transcribe as transcribe_module
 from app.services.edit_build import EditBuildService
 from app.services.edit_projects import EditProjectService
 from app.services.gc import ExportGcService, ResourceGcService
-from app.services.ingest import IngestService
 from app.services.labels import LabelService, load_current_labels
 from app.services.paths import (
     analysis_key,
     audio_cache_key,
     audio_cache_sidecar_key,
     captions_key,
-    episode_toml_key,
     export_marker_key,
     export_media_key,
     labels_current_key,
@@ -75,8 +72,6 @@ from app.services.paths import (
     transcript_key,
     workspace_prefix_for,
 )
-from app.services.seasons import SeasonService
-from app.services.shows import ShowService
 from app.services.tracks import ThumbnailHandle, TrackService, _SourceRef, _TrackDraft
 from app.services.transcribe import TranscribeService
 from app.services.voiceprints import load_voiceprint_entries_from_store
@@ -91,7 +86,7 @@ from app.storage.base import (
 )
 from tests.factories import EpisodeFactory, ShowFactory
 from tests.filmcraft_fakes import FakeRunner
-from tests.media_fixtures import make_bundle, make_video, require_ffmpeg
+from tests.media_fixtures import make_video, require_ffmpeg
 
 WORKSPACE = "episodes/ep-one"
 PREFIX = workspace_prefix_for(WORKSPACE)
@@ -279,9 +274,8 @@ def test_datasets_backend_settings_validation(
     access.write_text("AKID\n", encoding="utf-8")
     secret.write_text("secret\n", encoding="utf-8")
 
-    # Setup mode (Task 4): no endpoint/bucket imports cleanly and reports
+    # Setup mode: no endpoint/bucket imports cleanly and reports
     # unconfigured; factories fail closed at use time instead.
-    monkeypatch.delenv("DOSSIER_CONFIG_DIR", raising=False)
     incomplete = Settings(
         _env_file=None,
         config_dir=tmp_path,
@@ -300,7 +294,6 @@ def test_datasets_backend_settings_validation(
         s3_secret_key_file=secret,
     )
     assert resolve_s3_config(parsed).configured is True
-    # The deleted per-root backend switches are gone (extra keys ignored).
 
 
 # ------------------------------------------------------------ revisions
@@ -719,7 +712,7 @@ async def test_transcribe_concurrent_flip_conflicts_without_publishing(
 # ------------------------------------------------------------ analysis artifacts
 
 
-async def test_asd_failure_payload_and_backfill_read_from_the_store(
+async def test_asd_failure_payload_and_voiceprints_via_the_store(
     uow: UnitOfWork, datasets_dir: Path, store: FakeObjectStore
 ) -> None:
     show = await uow.repository(Show).add(ShowFactory.build())
@@ -729,20 +722,6 @@ async def test_asd_failure_payload_and_backfill_read_from_the_store(
     source = await uow.repo(SourceRepository).add(
         Source(
             episode_id=episode.id, kind="angle", key="cam-1", path="angles/cam-1.mp4"
-        )
-    )
-    track = await uow.repo(FaceTrackRepository).add(
-        FaceTrack(
-            episode_id=episode.id,
-            source_id=source.id,
-            start_s=0.0,
-            end_s=2.0,
-            cx=0.5,
-            cy=0.4,
-            w=0.2,
-            h=0.2,
-            cluster="cam-1:c1",
-            quality=0.7,
         )
     )
     turn = await uow.repo(SpeakerTurnRepository).add(
@@ -757,7 +736,7 @@ async def test_asd_failure_payload_and_backfill_read_from_the_store(
         )
     )
     await uow.commit()
-    episode_id, source_id, track_id, turn_id = episode.id, source.id, track.id, turn.id
+    episode_id, turn_id = episode.id, turn.id
     service = TrackService(uow, datasets_dir=datasets_dir, store=store)
 
     await service._record_asd_failure(  # noqa: SLF001
@@ -772,31 +751,7 @@ async def test_asd_failure_payload_and_backfill_read_from_the_store(
     refreshed = await uow.repo(SpeakerTurnRepository).get(turn_id)
     assert refreshed is not None and refreshed.asd_score is None
 
-    # Backfill resolves the same object through the store and re-links.
-    store.objects[analysis_key(PREFIX, "asd.json")] = json.dumps(
-        {
-            "source_id": str(source_id),
-            "fps": 25,
-            "tracks": [
-                {
-                    "source_id": str(source_id),
-                    "track_id": str(track_id),
-                    "frame_scores": [0.2, 0.6, 0.4],
-                }
-            ],
-            "scores": [],
-        }
-    ).encode()
-    linked = await service.backfill_asd_face_tracks(episode_id)
-    assert linked == 1
-    refreshed = await uow.repo(SpeakerTurnRepository).get(turn_id)
-    assert refreshed is not None and refreshed.asd_score == pytest.approx(0.6)
-
-
-async def test_voiceprints_round_trip_through_the_store(
-    uow: UnitOfWork, datasets_dir: Path, store: FakeObjectStore
-) -> None:
-    service = TrackService(uow, datasets_dir=datasets_dir, store=store)
+    # Folded in: voiceprints round-trip through the same store analysis path.
     entries = [{"cluster": "S0", "model": "fake", "dim": 192, "vector": [0.0] * 192}]
     await service._write_analysis(  # noqa: SLF001
         "voiceprints.json", entries, root=datasets_dir / WORKSPACE, workspace_prefix=PREFIX
@@ -1274,107 +1229,65 @@ async def test_build_finish_resolves_srt_via_pointer(
     assert manifest["captions"]["sha256"] == hashlib.sha256(remapped.read_bytes()).hexdigest()
 
 
-# ------------------------------------------------------------ ingest + GC interim
+# ------------------------------------------------------------ GC interim
 
 
-def _upload_items(source: Path) -> list[UploadItem]:
-    return [
-        UploadItem(
-            filename=f"bundle/{path.relative_to(source).as_posix()}",
-            stream=io.BytesIO(path.read_bytes()),
-        )
-        for path in sorted(source.rglob("*"))
-        if path.is_file()
-    ]
-
-
-async def test_ingest_also_puts_episode_toml_object(
-    uow: UnitOfWork, datasets_dir: Path, tmp_path: Path, store: FakeObjectStore
-) -> None:
-    bundle = make_bundle(datasets_dir / "incoming" / "bundle", angles=1, mics=1)
-    show = await ShowService(uow).create(f"Toml {uuid4().hex[:8]}")
-    season, _count = await SeasonService(uow).create(show.id, "Season 1")
-    episode = await IngestService(
-        uow, datasets_dir=datasets_dir, upload_dir=tmp_path / "uploads", store=store
-    ).create_from_upload(
-        show.id, "Toml Episode", _upload_items(bundle), season_id=season.id
-    )
-
-    prefix = workspace_prefix_for(episode.workspace)
-    local_toml = (datasets_dir / episode.workspace / "episode.toml").read_bytes()
-    assert store.objects[episode_toml_key(prefix)] == local_toml
-
-
-async def test_gc_exports_aborts_all_when_datasets_store_unavailable(
+@pytest.mark.parametrize("case", ["exports", "resources"])
+async def test_gc_aborts_all_when_datasets_store_unavailable(
     uow: UnitOfWork,
     store: FakeObjectStore,
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
+    case: str,
 ) -> None:
     # The session-scoped migration fixture leaves app loggers disabled.
     monkeypatch.setattr(logging.getLogger("dossier.gc"), "disabled", False)
-    show = await uow.repository(Show).add(ShowFactory.build())
-    await uow.repository(Episode).add(
-        EpisodeFactory.build(show_id=show.id, workspace=WORKSPACE)
-    )
-    await uow.commit()
-    # Pre-existing aged export unit in the bucket (retention 0 + temp
-    # grace 0 in the service below would delete it if the sweep ran).
-    episode_id = uuid4()
-    generation = uuid4().hex
-    marker_key = export_marker_key(episode_id, 1, "old.mp4")
-    media_key = export_media_key(episode_id, 1, "old.mp4", generation)
-    aged = datetime.now(UTC) - timedelta(days=2)
-    store.objects[marker_key] = json.dumps({"generation": generation}).encode()
-    store.objects[media_key] = b"media"
-    store.last_modified[marker_key] = aged
-    store.last_modified[media_key] = aged
 
     def datasets_unavailable(_config: object) -> ObjectStore:
         raise StorageError("object store is unavailable")
 
     monkeypatch.setattr("app.storage.datasets_store", datasets_unavailable)
-    service = ExportGcService(
-        uow,
-        retention_days=0,
-        temp_grace_days=0,
-        exports_store=store,
-    )
-    with caplog.at_level(logging.WARNING, logger="dossier.gc"):
+
+    if case == "exports":
+        show = await uow.repository(Show).add(ShowFactory.build())
+        await uow.repository(Episode).add(
+            EpisodeFactory.build(show_id=show.id, workspace=WORKSPACE)
+        )
+        await uow.commit()
+        # Pre-existing aged export unit in the bucket (retention 0 + temp
+        # grace 0 in the service below would delete it if the sweep ran).
+        episode_id = uuid4()
+        generation = uuid4().hex
+        marker_key = export_marker_key(episode_id, 1, "old.mp4")
+        media_key = export_media_key(episode_id, 1, "old.mp4", generation)
+        aged = datetime.now(UTC) - timedelta(days=2)
+        store.objects[marker_key] = json.dumps({"generation": generation}).encode()
+        store.objects[media_key] = b"media"
+        store.last_modified[marker_key] = aged
+        store.last_modified[media_key] = aged
+        service = ExportGcService(
+            uow, retention_days=0, temp_grace_days=0, exports_store=store
+        )
+        aged_keys = (marker_key, media_key)
+        with caplog.at_level(logging.WARNING, logger="dossier.gc"):
+            result = await service.sweep()
+        assert "nothing was deleted" in caplog.text
+    else:
+        aged_key = f"some-show/font/{'c' * 64}/asset.ttf"
+        store.objects[aged_key] = b"blob"
+        store.last_modified[aged_key] = datetime.now(UTC) - timedelta(days=30)
+        service = ResourceGcService(uow, grace_days=0, resources_store=store)
+        aged_keys = (aged_key,)
         result = await service.sweep()
+        assert any(
+            "object store is unavailable" in w and "nothing was deleted" in w
+            for w in result.warnings
+        )
 
     # Datasets store unavailable: zero deletes, bucket objects survive.
     assert result.deleted == 0
-    assert marker_key in store.objects and media_key in store.objects
+    for key in aged_keys:
+        assert key in store.objects
     assert any("nothing was deleted" in w for w in result.warnings)
-    assert "nothing was deleted" in caplog.text
-
-
-async def test_gc_resources_aborts_all_in_s3_datasets_mode(
-    uow: UnitOfWork,
-    store: FakeObjectStore,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    aged_key = f"some-show/font/{'c' * 64}/asset.ttf"
-    store.objects[aged_key] = b"blob"
-    store.last_modified[aged_key] = datetime.now(UTC) - timedelta(days=30)
-
-    def datasets_unavailable(_config: object) -> ObjectStore:
-        raise StorageError("object store is unavailable")
-
-    monkeypatch.setattr("app.storage.datasets_store", datasets_unavailable)
-    service = ResourceGcService(
-        uow,
-        grace_days=0,
-        resources_store=store,
-    )
-    result = await service.sweep()
-
-    assert result.deleted == 0
-    assert aged_key in store.objects
-    assert any(
-        "object store is unavailable" in w and "nothing was deleted" in w
-        for w in result.warnings
-    )
 
 

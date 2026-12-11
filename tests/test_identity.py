@@ -453,30 +453,30 @@ async def test_unusable_entry_vectors_are_skipped(
     assert reasons.count("no usable vector") == 2
 
 
-async def test_missing_voiceprints_file_is_a_skip(
-    uow: UnitOfWork, tmp_path: Path
-) -> None:
-    _show_row, episode, datasets, _root, store = await _episode(uow, tmp_path)
-
-    result = await _suggest(uow, episode.id, store)
-
-    assert result.clusters == []
-    assert "missing voiceprints.json" in result.skipped
-    assert "no current turns" in result.skipped
-
-
-async def test_episode_without_a_workspace_is_a_skip(
-    uow: UnitOfWork, tmp_path: Path
+@pytest.mark.parametrize(
+    ("workspace", "add_turn", "expect_no_turns"),
+    [
+        # Missing file in a workspace with no turns yet.
+        (True, False, True),
+        # No workspace at all, with a turn present.
+        (False, True, False),
+    ],
+)
+async def test_missing_voiceprints_is_a_skip(
+    uow: UnitOfWork, tmp_path: Path, workspace: bool, add_turn: bool, expect_no_turns: bool
 ) -> None:
     _show_row, episode, datasets, _root, store = await _episode(
-        uow, tmp_path, workspace=False
+        uow, tmp_path, workspace=workspace
     )
-    await _turn(uow, episode.id, "S0")
+    if add_turn:
+        await _turn(uow, episode.id, "S0")
 
     result = await _suggest(uow, episode.id, store)
 
     assert result.clusters == []
     assert "missing voiceprints.json" in result.skipped
+    if expect_no_turns:
+        assert "no current turns" in result.skipped
 
 
 async def test_suggestions_use_calibrated_thresholds(
@@ -697,58 +697,50 @@ async def test_face_prints_are_scoped_to_the_show_and_model(
     assert names == ["Ours"]
 
 
-async def test_face_identity_disabled_is_skipped(
-    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _show_row, episode, datasets, _root, source_id, store = await _face_episode(
-        uow, tmp_path
-    )
-    monkeypatch.setattr(settings, "face_embed_backend", None)
-    await _track(uow, episode.id, source_id, embedding=_face_vector(1.0, 0.0))
-
-    result = await _suggest(uow, episode.id, store)
-
-    assert "face identity not configured" in result.skipped
-    assert result.clusters[0].face_suggestions == []
-
-
-async def test_track_without_embedding_is_skipped(
-    uow: UnitOfWork, tmp_path: Path
-) -> None:
-    show, episode, datasets, _root, source_id, store = await _face_episode(uow, tmp_path)
-    dana = await _person(uow, show.id, "Dana")
-    await _voiceprint(uow, dana.id, _voice_vector(1.0, 0.0))
-    await _faceprint(uow, dana.id, _face_vector(1.0, 0.0))
-    await _track(uow, episode.id, source_id, embedding=None)
-
-    result = await _suggest(uow, episode.id, store)
-
-    assert result.clusters[0].face_suggestions == []
-    assert "track without embedding" in result.skipped
-
-
-async def test_track_from_another_face_model_is_skipped(
-    uow: UnitOfWork, tmp_path: Path
+@pytest.mark.parametrize(
+    ("backend", "has_embedding", "track_model", "track_dim", "faceprint_model", "reason", "forbidden"),
+    [
+        # backend None sentinel below means explicitly disabled; "unchanged"
+        # leaves the fixture's test-face backend in place.
+        (None, True, FACE_MODEL, None, FACE_MODEL, "face identity not configured", None),
+        ("unchanged", False, FACE_MODEL, None, FACE_MODEL, "track without embedding", None),
+        ("unchanged", True, "arcface", None, FACE_MODEL, SKIP_TRACK_MODEL_MISMATCH, "track without embedding"),
+        ("sface", True, "sface", 512, "sface", SKIP_TRACK_MODEL_MISMATCH, None),
+    ],
+)
+async def test_face_skip_reason_table(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str | None,
+    has_embedding: bool,
+    track_model: str,
+    track_dim: int | None,
+    faceprint_model: str,
+    reason: str,
+    forbidden: str | None,
 ) -> None:
     show, episode, datasets, _root, source_id, store = await _face_episode(uow, tmp_path)
+    if backend != "unchanged":
+        monkeypatch.setattr(settings, "face_embed_backend", backend)
     dana = await _person(uow, show.id, "Dana")
     await _voiceprint(uow, dana.id, _voice_vector(1.0, 0.0))
-    await _faceprint(uow, dana.id, _face_vector(1.0, 0.0))
-    # Provenance says another backend produced this embedding; its vector is
-    # not comparable to faceprints enrolled under the configured model.
+    await _faceprint(uow, dana.id, _face_vector(1.0, 0.0), model=faceprint_model)
     await _track(
         uow,
         episode.id,
         source_id,
-        embedding=_face_vector(1.0, 0.0),
-        embedding_model="arcface",
+        embedding=_face_vector(1.0, 0.0) if has_embedding else None,
+        embedding_model=track_model,
+        embedding_dim=track_dim,
     )
 
     result = await _suggest(uow, episode.id, store)
 
     assert result.clusters[0].face_suggestions == []
-    assert SKIP_TRACK_MODEL_MISMATCH in result.skipped
-    assert "track without embedding" not in result.skipped
+    assert reason in result.skipped
+    if forbidden is not None:
+        assert forbidden not in result.skipped
 
 
 async def test_legacy_track_without_provenance_is_skipped_for_other_backends(
@@ -796,31 +788,6 @@ async def test_legacy_track_without_provenance_is_accepted_for_sface(
     assert [suggestion.face_track_id for suggestion in suggestions] == [track.id]
     assert suggestions[0].candidates[0].accepted is True
     assert SKIP_TRACK_MODEL_MISMATCH not in result.skipped
-
-
-async def test_track_with_matching_model_but_wrong_raw_dim_is_skipped(
-    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    show, episode, datasets, _root, source_id, store = await _face_episode(uow, tmp_path)
-    monkeypatch.setattr(settings, "face_embed_backend", "sface")
-    dana = await _person(uow, show.id, "Dana")
-    await _voiceprint(uow, dana.id, _voice_vector(1.0, 0.0))
-    await _faceprint(uow, dana.id, _face_vector(1.0, 0.0), model="sface")
-    # Same backend name but a 512 raw width: a swapped artifact must not mix
-    # semantics with the 128-d SFace faceprints.
-    await _track(
-        uow,
-        episode.id,
-        source_id,
-        embedding=_face_vector(1.0, 0.0),
-        embedding_model="sface",
-        embedding_dim=512,
-    )
-
-    result = await _suggest(uow, episode.id, store)
-
-    assert result.clusters[0].face_suggestions == []
-    assert SKIP_TRACK_MODEL_MISMATCH in result.skipped
 
 
 async def test_track_with_matching_model_and_raw_dim_is_accepted(
@@ -1020,6 +987,10 @@ async def test_asnorm_excludes_the_target_person_from_the_cohort(
 ) -> None:
     monkeypatch.setattr(settings, "voice_asnorm", True)
     episode, store, dana = await _cohort_episode(uow, tmp_path)
+    # Folded in: face evidence in the same suggest call stays raw cosine.
+    source_id = await _source(uow, episode.id)
+    await _faceprint(uow, dana.id, _face_vector(1.0, 0.0))
+    await _track(uow, episode.id, source_id, embedding=_face_vector(1.0, 0.0))
 
     result = await _suggest(uow, episode.id, store)
 
@@ -1029,6 +1000,10 @@ async def test_asnorm_excludes_the_target_person_from_the_cohort(
     # Dana's own two e1 samples would give (1 - 0.44) / sqrt(0.2944) instead.
     assert best.score == pytest.approx((1.0 - 0.3) / math.sqrt(0.27))
     assert best.accepted is True
+    face = result.clusters[0].face_suggestions[0].candidates[0]
+    assert face.person_id == dana.id
+    assert face.score == pytest.approx(1.0)
+    assert face.accepted is True
 
 
 async def test_asnorm_small_cohort_falls_back_to_raw_cosines_in_suggest(
@@ -1071,28 +1046,6 @@ async def test_asnorm_and_qmf_default_off_is_identical_to_raw_cosine(
     assert sorted(candidate.score for candidate in candidates[1:]) == pytest.approx(
         [-0.6, -0.6] + [0.6] * 6
     )
-
-
-async def test_asnorm_leaves_face_evidence_unchanged_in_suggest(
-    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(settings, "voice_asnorm", True)
-    episode, store, dana = await _cohort_episode(uow, tmp_path)
-    source_id = await _source(uow, episode.id)
-    await _faceprint(uow, dana.id, _face_vector(1.0, 0.0))
-    await _track(uow, episode.id, source_id, embedding=_face_vector(1.0, 0.0))
-
-    result = await _suggest(uow, episode.id, store)
-
-    cluster = result.clusters[0]
-    assert cluster.voice_candidates[0].person_id == dana.id
-    assert cluster.voice_candidates[0].score == pytest.approx(
-        (1.0 - 0.3) / math.sqrt(0.27)
-    )
-    face = cluster.face_suggestions[0].candidates[0]
-    assert face.person_id == dana.id
-    assert face.score == pytest.approx(1.0)
-    assert face.accepted is True
 
 
 async def test_qmf_raises_the_voice_gate_for_low_quality_queries(
@@ -1288,14 +1241,14 @@ async def test_face_threshold_resolver_rejects_a_non_face_model(
         await resolve_face_thresholds(uow, voice.id)
 
 
-async def test_pensieve_thresholds_ignore_face_thresholds(
+async def test_pensieve_thresholds_delegate_to_the_shared_resolver(
     uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Pensieve keeps the voice gates even when face gates are configured
-    # and a calibrated face model is on record.
+    # Folded in: Pensieve keeps the voice gates even when face gates are
+    # configured and a calibrated face model is on record.
     monkeypatch.setattr(settings, "face_match_floor", 0.81)
     monkeypatch.setattr(settings, "face_match_margin", 0.21)
-    await uow.repository(Model).add(
+    face_model = await uow.repository(Model).add(
         Model(
             kind="face",
             name="calibrated-face",
@@ -1304,20 +1257,14 @@ async def test_pensieve_thresholds_ignore_face_thresholds(
             metrics={"thresholds": {"match_floor": 0.91, "match_margin": 0.07}},
         )
     )
-    service = PensieveExportService(
-        uow, exports_dir=tmp_path / "exports", exports_store=FakeObjectStore()
-    )
+    face_thresholds = await resolve_face_thresholds(uow, face_model.id)
+    assert face_thresholds[:2] == (pytest.approx(0.91), pytest.approx(0.07))
 
+    service = PensieveExportService(uow, exports_dir=tmp_path / "exports", exports_store=FakeObjectStore())
     assert await service._thresholds(None) == await resolve_match_thresholds(
         uow, None
     )
     assert (await service._thresholds(None))[:2] == (0.65, 0.06)
-
-
-async def test_pensieve_thresholds_delegate_to_the_shared_resolver(
-    uow: UnitOfWork, tmp_path: Path
-) -> None:
-    service = PensieveExportService(uow, exports_dir=tmp_path / "exports", exports_store=FakeObjectStore())
     assert await service._thresholds(None) == await resolve_match_thresholds(
         uow, None
     )

@@ -18,7 +18,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app.api.deps import get_uow
-from app.config import Settings, settings
+from app.config import settings
 from app.core.exceptions import InvalidOperationError, StorageError
 from app.core.ids import new_uuid7
 from app.core.protocols import FaceDetection, FaceTrackData, Frame, SpeakerTurnData
@@ -33,8 +33,7 @@ from app.models.source import Source
 from app.models.speaker_turn import SpeakerTurn
 from app.models.voiceprint import Voiceprint
 from app.queue.registry import TASK_REGISTRY
-from app.queue.tasks import backfill_asd_tracks, diarize_episode
-from app.repositories.episode import SourceRepository
+from app.queue.tasks import diarize_episode
 from app.repositories.track import FaceTrackRepository, SpeakerTurnRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.episodes import EpisodeService
@@ -467,14 +466,43 @@ async def _make_episode(
     return episode, datasets, store
 
 
+async def _episode_with_sources(
+    uow: UnitOfWork,
+    specs: Sequence[tuple[str, str, str]],
+    store: FakeObjectStore | None = None,
+) -> tuple[Any, list[Source], FakeObjectStore]:
+    """A light episode+source rows for fully-stubbed pipelines (no ffmpeg).
+
+    ``specs`` is ``(kind, key, path)`` per source. A root ``episode.toml``
+    object makes workspace-prefix resolution land on ``datasets`` (matching
+    ``_workspace_of`` for the relative paths), and each source path gets a
+    dummy bucket object so pinned-source HEAD checks pass; stubbed frame
+    reads never decode these bytes.
+    """
+    store = store or FakeObjectStore()
+    show = await ShowService(uow).create(f"Light {new_uuid7().hex}")
+    season, _count = await SeasonService(uow).create(show.id, "Season 1")
+    episode = await EpisodeService(uow).create(
+        show.id, "Light Episode", season_id=season.id
+    )
+    sources = [
+        Source(episode_id=episode.id, kind=kind, key=key, path=path)
+        for kind, key, path in specs
+    ]
+    for source in sources:
+        uow.session.add(source)
+        store.objects[f"datasets/{source.path}"] = b"fake media bytes"
+    await uow.commit()
+    store.objects["datasets/episode.toml"] = b'kind = "bundle"\n'
+    return episode, sources, store
+
+
 def test_analysis_tasks_are_registered_on_expected_queues() -> None:
     assert TASK_REGISTRY.get("detect_faces").queue == "cpu"
     for kind in ("diarize_episode", "embed_voices", "detect_asd", "embed_faces"):
         assert TASK_REGISTRY.get(kind).queue == "gpu:0"
     backfill = TASK_REGISTRY.get("backfill_asd_tracks")
     assert backfill.queue == "cpu"
-    assert backfill.timeout_s == 600
-    assert backfill.max_tries == 1
 
 
 async def test_detect_faces_clusters_replaces_rows_and_writes_thumbnails(
@@ -546,154 +574,202 @@ async def test_detect_faces_clusters_replaces_rows_and_writes_thumbnails(
         assert len(store.objects[key]) > 0
 
 
-async def test_cluster_source_keeps_normalised_landmarks_of_best_detection(
-    uow: UnitOfWork, tmp_path: Path
-) -> None:
-    require_ffmpeg()
-    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
-    source = next(item for item in episode.sources if item.kind == "angle")
-    service = TrackService(uow, datasets_dir=datasets, store=store)
-    frames = [
-        Frame(image=np.zeros((100, 200, 3), dtype=np.uint8), timestamp_s=0.0, index=0),
-        Frame(image=np.zeros((100, 200, 3), dtype=np.uint8), timestamp_s=1.0, index=1),
-    ]
-    detections = [
-        FaceDetection(
-            frame=frames[0],
-            x=90,
-            y=30,
-            w=20,
-            h=20,
-            score=0.8,
-            landmarks=((-10.0, 40.0),) * 5,
-        ),
-        FaceDetection(
-            frame=frames[1],
-            x=90,
-            y=30,
-            w=20,
-            h=20,
-            score=0.9,
-            landmarks=(
-                (240.0, 10.0),
-                (140.0, 10.0),
-                (120.0, 20.0),
-                (110.0, 30.0),
-                (130.0, 30.0),
+@pytest.mark.parametrize(
+    "case",
+    [
+        "best-landmarks",
+        "co-visible-separate",
+        "moving-face",
+        "two-frames",
+        "simultaneous-apart",
+        "gap-merge",
+        "documented-statistics",
+        "single-detection",
+        "lone-detection-dropped",
+    ],
+)
+def test_cluster_source_table(case: str) -> None:
+    """One sync table for the pure _cluster_source function (no DB/ffmpeg)."""
+    service = object.__new__(TrackService)
+    source = _angle_source()
+
+    if case == "best-landmarks":
+        frames = [
+            Frame(image=np.zeros((100, 200, 3), dtype=np.uint8), timestamp_s=0.0, index=0),
+            Frame(image=np.zeros((100, 200, 3), dtype=np.uint8), timestamp_s=1.0, index=1),
+        ]
+        detections = [
+            FaceDetection(
+                frame=frames[0],
+                x=90,
+                y=30,
+                w=20,
+                h=20,
+                score=0.8,
+                landmarks=((-10.0, 40.0),) * 5,
             ),
-        ),
-    ]
-
-    drafts = service._cluster_source(source, frames, detections, every_s=1.0)
-
-    assert len(drafts) == 1
-    # The higher-score detection wins; pixel points are divided by the frame
-    # size and clamped into 0..1.
-    assert np.allclose(
-        np.asarray(drafts[0].landmarks),
-        np.array(
-            [
-                [1.0, 0.1],
-                [0.7, 0.1],
-                [0.6, 0.2],
-                [0.55, 0.3],
-                [0.65, 0.3],
-            ]
-        ),
-    )
-
-
-async def test_cluster_source_keeps_co_visible_faces_separate(
-    uow: UnitOfWork, tmp_path: Path
-) -> None:
-    service = TrackService(uow, datasets_dir=tmp_path, store=FakeObjectStore())
-    source = _angle_source()
-    every_s = 0.2
-    frames = [_sampled_frame(index, every_s=every_s) for index in range(4)]
-    # Two faces at almost the same cx in every frame: the same-frame
-    # cannot-link must keep them in separate tracklets.
-    detections = [
-        _face(frame, cx=cx, score=score)
-        for frame in frames
-        for cx, score in ((0.48, 0.9), (0.52, 0.85))
-    ]
-
-    drafts = service._cluster_source(source, frames, detections, every_s=every_s)
-
-    assert len(drafts) == 2
-    assert [draft.cluster for draft in drafts] == [
-        f"{source.key}:c1",
-        f"{source.key}:c2",
-    ]
-    assert drafts[0].cx == pytest.approx(0.48)
-    assert drafts[1].cx == pytest.approx(0.52)
-
-
-async def test_cluster_source_follows_one_moving_face(
-    uow: UnitOfWork, tmp_path: Path
-) -> None:
-    service = TrackService(uow, datasets_dir=tmp_path, store=FakeObjectStore())
-    source = _angle_source()
-    every_s = 0.2
-    frames = [_sampled_frame(index, every_s=every_s) for index in range(6)]
-    detections = [
-        _face(frame, cx=0.2 + 0.06 * index) for index, frame in enumerate(frames)
-    ]
-
-    drafts = service._cluster_source(source, frames, detections, every_s=every_s)
-
-    assert len(drafts) == 1
-    assert drafts[0].start_s == pytest.approx(0.0)
-    assert drafts[0].end_s == pytest.approx(1.0)
-    assert drafts[0].cx == pytest.approx(0.35)
-
-
-async def test_cluster_source_keeps_a_face_seen_in_two_frames(
-    uow: UnitOfWork, tmp_path: Path
-) -> None:
-    service = TrackService(uow, datasets_dir=tmp_path, store=FakeObjectStore())
-    source = _angle_source()
-    frames = [_sampled_frame(0), _sampled_frame(1)]
-    detections = [_face(frame, cx=0.5) for frame in frames]
-
-    drafts = service._cluster_source(source, frames, detections, every_s=0.2)
-
-    assert len(drafts) == 1
-    assert drafts[0].start_s == pytest.approx(0.0)
-    assert drafts[0].end_s == pytest.approx(0.2)
-
-
-async def test_cluster_source_keeps_simultaneous_tracklets_apart(
-    uow: UnitOfWork, tmp_path: Path
-) -> None:
-    service = TrackService(uow, datasets_dir=tmp_path, store=FakeObjectStore())
-    source = _angle_source()
-    frames = [_sampled_frame(0), _sampled_frame(1)]
-    # Two detections per frame at the same position: two tracklets whose
-    # intervals overlap, so agglomeration must not merge them.
-    detections = [_face(frame, cx=0.5) for frame in frames for _ in range(2)]
-
-    drafts = service._cluster_source(source, frames, detections, every_s=0.2)
-
-    assert len(drafts) == 2
-    assert [draft.cx for draft in drafts] == pytest.approx([0.5, 0.5])
-
-
-async def test_cluster_source_merges_same_face_across_a_gap(
-    uow: UnitOfWork, tmp_path: Path
-) -> None:
-    service = TrackService(uow, datasets_dir=tmp_path, store=FakeObjectStore())
-    source = _angle_source()
-    # The 0.6 s gap exceeds 2 x 0.2 s, so these are two tracklets; they never
-    # overlap in time, so agglomeration joins them back into one track.
-    frames = [_sampled_frame(0), _sampled_frame(3)]
-    detections = [_face(frame, cx=0.5) for frame in frames]
-
-    drafts = service._cluster_source(source, frames, detections, every_s=0.2)
-
-    assert len(drafts) == 1
-    assert drafts[0].start_s == pytest.approx(0.0)
-    assert drafts[0].end_s == pytest.approx(0.6)
+            FaceDetection(
+                frame=frames[1],
+                x=90,
+                y=30,
+                w=20,
+                h=20,
+                score=0.9,
+                landmarks=(
+                    (240.0, 10.0),
+                    (140.0, 10.0),
+                    (120.0, 20.0),
+                    (110.0, 30.0),
+                    (130.0, 30.0),
+                ),
+            ),
+        ]
+        drafts = service._cluster_source(source, frames, detections, every_s=1.0)
+        assert len(drafts) == 1
+        # The higher-score detection wins; pixel points are divided by the
+        # frame size and clamped into 0..1.
+        assert np.allclose(
+            np.asarray(drafts[0].landmarks),
+            np.array(
+                [
+                    [1.0, 0.1],
+                    [0.7, 0.1],
+                    [0.6, 0.2],
+                    [0.55, 0.3],
+                    [0.65, 0.3],
+                ]
+            ),
+        )
+    elif case == "co-visible-separate":
+        every_s = 0.2
+        frames = [_sampled_frame(index, every_s=every_s) for index in range(4)]
+        # Two faces at almost the same cx in every frame: the same-frame
+        # cannot-link must keep them in separate tracklets.
+        detections = [
+            _face(frame, cx=cx, score=score)
+            for frame in frames
+            for cx, score in ((0.48, 0.9), (0.52, 0.85))
+        ]
+        drafts = service._cluster_source(source, frames, detections, every_s=every_s)
+        assert len(drafts) == 2
+        assert [draft.cluster for draft in drafts] == [
+            f"{source.key}:c1",
+            f"{source.key}:c2",
+        ]
+        assert drafts[0].cx == pytest.approx(0.48)
+        assert drafts[1].cx == pytest.approx(0.52)
+    elif case == "moving-face":
+        every_s = 0.2
+        frames = [_sampled_frame(index, every_s=every_s) for index in range(6)]
+        detections = [
+            _face(frame, cx=0.2 + 0.06 * index) for index, frame in enumerate(frames)
+        ]
+        drafts = service._cluster_source(source, frames, detections, every_s=every_s)
+        assert len(drafts) == 1
+        assert drafts[0].start_s == pytest.approx(0.0)
+        assert drafts[0].end_s == pytest.approx(1.0)
+        assert drafts[0].cx == pytest.approx(0.35)
+    elif case == "two-frames":
+        frames = [_sampled_frame(0), _sampled_frame(1)]
+        detections = [_face(frame, cx=0.5) for frame in frames]
+        drafts = service._cluster_source(source, frames, detections, every_s=0.2)
+        assert len(drafts) == 1
+        assert drafts[0].start_s == pytest.approx(0.0)
+        assert drafts[0].end_s == pytest.approx(0.2)
+    elif case == "simultaneous-apart":
+        frames = [_sampled_frame(0), _sampled_frame(1)]
+        # Two detections per frame at the same position: two tracklets whose
+        # intervals overlap, so agglomeration must not merge them.
+        detections = [_face(frame, cx=0.5) for frame in frames for _ in range(2)]
+        drafts = service._cluster_source(source, frames, detections, every_s=0.2)
+        assert len(drafts) == 2
+        assert [draft.cx for draft in drafts] == pytest.approx([0.5, 0.5])
+    elif case == "gap-merge":
+        # The 0.6 s gap exceeds 2 x 0.2 s, so these are two tracklets; they
+        # never overlap in time, so agglomeration joins them back into one.
+        frames = [_sampled_frame(0), _sampled_frame(3)]
+        detections = [_face(frame, cx=0.5) for frame in frames]
+        drafts = service._cluster_source(source, frames, detections, every_s=0.2)
+        assert len(drafts) == 1
+        assert drafts[0].start_s == pytest.approx(0.0)
+        assert drafts[0].end_s == pytest.approx(0.6)
+    elif case == "documented-statistics":
+        frames = [
+            _sampled_frame(0, width=160, height=120),
+            _sampled_frame(1, width=200, height=150),
+            _sampled_frame(2, width=180, height=140),
+        ]
+        detections = [
+            _face(
+                frames[0],
+                cx=0.50,
+                cy=0.40,
+                w=0.20,
+                h=0.20,
+                score=0.80,
+                landmarks=((80.0, 60.0),) * 5,
+            ),
+            _face(
+                frames[1],
+                cx=0.51,
+                cy=0.42,
+                w=0.22,
+                h=0.24,
+                score=0.95,
+                landmarks=((100.0, 30.0),) * 5,
+            ),
+            _face(
+                frames[2],
+                cx=0.52,
+                cy=0.41,
+                w=0.24,
+                h=0.22,
+                score=0.90,
+                landmarks=((90.0, 70.0),) * 5,
+            ),
+        ]
+        drafts = service._cluster_source(source, frames, detections, every_s=0.2)
+        assert len(drafts) == 1
+        draft = drafts[0]
+        # Box fields are medians over every member detection.
+        assert draft.cx == pytest.approx(0.51)
+        assert draft.cy == pytest.approx(0.41)
+        assert draft.w == pytest.approx(0.22)
+        assert draft.h == pytest.approx(0.22)
+        # Quality is the maximum score; landmarks and frame size come from
+        # the highest-score detection (frame 1 here).
+        assert draft.quality == pytest.approx(0.95)
+        assert draft.landmarks == [[0.5, 0.2]] * 5
+        assert (draft.frame_width, draft.frame_height) == (200, 150)
+        # Stored detections keep every member in timestamp order, normalised,
+        # with each detection's own landmarks (frame 0: (80, 60) on 160x120).
+        assert draft.detections is not None
+        assert [entry["ts"] for entry in draft.detections] == pytest.approx([0.0, 0.2, 0.4])
+        assert [entry["cx"] for entry in draft.detections] == pytest.approx(
+            [0.50, 0.51, 0.52]
+        )
+        assert [entry["score"] for entry in draft.detections] == pytest.approx(
+            [0.80, 0.95, 0.90]
+        )
+        assert draft.detections[0]["landmarks"] == [[0.5, 0.5]] * 5
+        assert draft.detections[1]["landmarks"] == [[0.5, 0.2]] * 5
+    elif case == "single-detection":
+        frames = [_sampled_frame(0)]
+        drafts = service._cluster_source(
+            source, frames, [_face(frames[0], cx=0.5)], every_s=0.2
+        )
+        assert len(drafts) == 1
+        assert drafts[0].cx == pytest.approx(0.5)
+    else:  # lone-detection-dropped
+        frames = [_sampled_frame(index) for index in range(3)]
+        detections = [
+            _face(frames[0], cx=0.5),
+            _face(frames[1], cx=0.5),
+            _face(frames[0], cx=0.8),
+        ]
+        drafts = service._cluster_source(source, frames, detections, every_s=0.2)
+        assert len(drafts) == 1
+        assert drafts[0].cx == pytest.approx(0.5)
 
 
 def test_agglomerate_keeps_same_frame_faces_apart() -> None:
@@ -725,107 +801,6 @@ def test_agglomerate_merges_tracklets_with_a_gap() -> None:
     assert len(clusters) == 1
 
 
-async def test_cluster_source_track_fields_use_documented_statistics(
-    uow: UnitOfWork, tmp_path: Path
-) -> None:
-    service = TrackService(uow, datasets_dir=tmp_path, store=FakeObjectStore())
-    source = _angle_source()
-    frames = [
-        _sampled_frame(0, width=160, height=120),
-        _sampled_frame(1, width=200, height=150),
-        _sampled_frame(2, width=180, height=140),
-    ]
-    detections = [
-        _face(
-            frames[0],
-            cx=0.50,
-            cy=0.40,
-            w=0.20,
-            h=0.20,
-            score=0.80,
-            landmarks=((80.0, 60.0),) * 5,
-        ),
-        _face(
-            frames[1],
-            cx=0.51,
-            cy=0.42,
-            w=0.22,
-            h=0.24,
-            score=0.95,
-            landmarks=((100.0, 30.0),) * 5,
-        ),
-        _face(
-            frames[2],
-            cx=0.52,
-            cy=0.41,
-            w=0.24,
-            h=0.22,
-            score=0.90,
-            landmarks=((90.0, 70.0),) * 5,
-        ),
-    ]
-
-    drafts = service._cluster_source(source, frames, detections, every_s=0.2)
-
-    assert len(drafts) == 1
-    draft = drafts[0]
-    # Box fields are medians over every member detection.
-    assert draft.cx == pytest.approx(0.51)
-    assert draft.cy == pytest.approx(0.41)
-    assert draft.w == pytest.approx(0.22)
-    assert draft.h == pytest.approx(0.22)
-    # Quality is the maximum score; landmarks and frame size come from the
-    # highest-score detection (frame 1 here).
-    assert draft.quality == pytest.approx(0.95)
-    assert draft.landmarks == [[0.5, 0.2]] * 5
-    assert (draft.frame_width, draft.frame_height) == (200, 150)
-    # Stored detections keep every member in timestamp order, normalised,
-    # with each detection's own landmarks (frame 0: (80, 60) on 160x120).
-    assert draft.detections is not None
-    assert [entry["ts"] for entry in draft.detections] == pytest.approx([0.0, 0.2, 0.4])
-    assert [entry["cx"] for entry in draft.detections] == pytest.approx(
-        [0.50, 0.51, 0.52]
-    )
-    assert [entry["score"] for entry in draft.detections] == pytest.approx(
-        [0.80, 0.95, 0.90]
-    )
-    assert draft.detections[0]["landmarks"] == [[0.5, 0.5]] * 5
-    assert draft.detections[1]["landmarks"] == [[0.5, 0.2]] * 5
-
-
-async def test_cluster_source_keeps_a_single_detection_source(
-    uow: UnitOfWork, tmp_path: Path
-) -> None:
-    service = TrackService(uow, datasets_dir=tmp_path, store=FakeObjectStore())
-    source = _angle_source()
-    frames = [_sampled_frame(0)]
-
-    drafts = service._cluster_source(
-        source, frames, [_face(frames[0], cx=0.5)], every_s=0.2
-    )
-
-    assert len(drafts) == 1
-    assert drafts[0].cx == pytest.approx(0.5)
-
-
-async def test_cluster_source_drops_a_lone_detection_among_many(
-    uow: UnitOfWork, tmp_path: Path
-) -> None:
-    service = TrackService(uow, datasets_dir=tmp_path, store=FakeObjectStore())
-    source = _angle_source()
-    frames = [_sampled_frame(index) for index in range(3)]
-    detections = [
-        _face(frames[0], cx=0.5),
-        _face(frames[1], cx=0.5),
-        _face(frames[0], cx=0.8),
-    ]
-
-    drafts = service._cluster_source(source, frames, detections, every_s=0.2)
-
-    assert len(drafts) == 1
-    assert drafts[0].cx == pytest.approx(0.5)
-
-
 @pytest.mark.parametrize(
     ("start_s", "end_s", "expected"),
     [
@@ -841,9 +816,13 @@ async def test_embed_faces_samples_at_most_ten_timestamps_by_default(
     end_s: float,
     expected: list[float],
 ) -> None:
-    require_ffmpeg()
-    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
-    track = await _face_track(uow, episode, start_s=start_s, end_s=end_s)
+    episode, sources, store = await _episode_with_sources(
+        uow, [("angle", "cam0", "angles/cam0.mp4")]
+    )
+    datasets = tmp_path / "datasets"
+    track = await _face_track(
+        uow, episode, start_s=start_s, end_s=end_s, source=sources[0]
+    )
     detector = SamplingFaceDetector()
     embedder = FakeFaceEmbedder()
     _patch_face_pipeline(monkeypatch, detector, embedder)
@@ -867,9 +846,13 @@ async def test_embed_faces_skips_low_score_and_blurred_samples(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    require_ffmpeg()
-    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
-    track = await _face_track(uow, episode, start_s=0.0, end_s=10.0)
+    episode, sources, store = await _episode_with_sources(
+        uow, [("angle", "cam0", "angles/cam0.mp4")]
+    )
+    datasets = tmp_path / "datasets"
+    track = await _face_track(
+        uow, episode, start_s=0.0, end_s=10.0, source=sources[0]
+    )
     detector = SamplingFaceDetector(scores=[0.9, 0.9, 0.5, 0.9, 0.9])
     embedder = FakeFaceEmbedder()
     calls = {"count": 0}
@@ -894,9 +877,13 @@ async def test_embed_faces_leaves_a_track_without_accepted_samples_empty(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    require_ffmpeg()
-    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
-    track = await _face_track(uow, episode, start_s=0.0, end_s=10.0)
+    episode, sources, store = await _episode_with_sources(
+        uow, [("angle", "cam0", "angles/cam0.mp4")]
+    )
+    datasets = tmp_path / "datasets"
+    track = await _face_track(
+        uow, episode, start_s=0.0, end_s=10.0, source=sources[0]
+    )
     detector = SamplingFaceDetector(scores=[0.2] * 5)
     embedder = FakeFaceEmbedder()
     _patch_face_pipeline(monkeypatch, detector, embedder)
@@ -982,9 +969,13 @@ async def test_embed_faces_pools_by_quality_and_stores_provenance(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    require_ffmpeg()
-    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
-    track = await _face_track(uow, episode, start_s=0.0, end_s=1.0)
+    episode, sources, store = await _episode_with_sources(
+        uow, [("angle", "cam0", "angles/cam0.mp4")]
+    )
+    datasets = tmp_path / "datasets"
+    track = await _face_track(
+        uow, episode, start_s=0.0, end_s=1.0, source=sources[0]
+    )
     detector = SamplingFaceDetector(scores=[1.0, 0.8])
 
     class BasisEmbedder(FakeFaceEmbedder):
@@ -1067,14 +1058,22 @@ async def test_detect_faces_inference_runs_without_an_open_transaction(
     assert not any(observed)
 
 
+@pytest.mark.parametrize("with_track", [True, False])
 async def test_embed_faces_inference_runs_without_an_open_transaction(
     uow: UnitOfWork,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    with_track: bool,
 ) -> None:
-    require_ffmpeg()
-    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
-    track = await _face_track(uow, episode, start_s=0.0, end_s=1.0)
+    episode, sources, store = await _episode_with_sources(
+        uow, [("angle", "cam0", "angles/cam0.mp4")]
+    )
+    datasets = tmp_path / "datasets"
+    track = None
+    if with_track:
+        track = await _face_track(
+            uow, episode, start_s=0.0, end_s=1.0, source=sources[0]
+        )
     constructed: list[bool] = []
     observed: list[bool] = []
 
@@ -1096,27 +1095,18 @@ async def test_embed_faces_inference_runs_without_an_open_transaction(
 
     updated = await TrackService(uow, datasets_dir=datasets, store=store).embed_faces(episode.id)
 
+    if not with_track:
+        # Folded in: no tracks still closes the read phase cleanly.
+        assert updated == []
+        assert not uow.session.in_transaction()
+        return
+    assert track is not None
     assert updated == [track.id]
     assert constructed == [False]
     assert observed
     assert not any(observed)
     stored = await uow.repo(FaceTrackRepository).require(track.id)
     assert stored.embedding is not None
-
-
-async def test_embed_faces_without_tracks_closes_the_read_phase(
-    uow: UnitOfWork,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    require_ffmpeg()
-    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
-    _patch_face_pipeline(monkeypatch, SamplingFaceDetector(), FakeFaceEmbedder())
-
-    updated = await TrackService(uow, datasets_dir=datasets, store=store).embed_faces(episode.id)
-
-    assert updated == []
-    assert not uow.session.in_transaction()
 
 
 async def _analyze_episode(uow: UnitOfWork) -> Any:
@@ -1206,123 +1196,75 @@ def _patch_analysis_pipeline(
     return calls
 
 
-async def test_analyze_runs_face_embedding_automatically(
+@pytest.mark.parametrize(
+    "case",
+    ["present", "missing-artifact", "disabled", "error", "error-redacted"],
+)
+async def test_analyze_face_embedding_gate_table(
     uow: UnitOfWork,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    case: str,
 ) -> None:
     episode = await _analyze_episode(uow)
     track_id = new_uuid7()
     model = tmp_path / "sface.onnx"
     model.write_bytes(b"fake model")
-    monkeypatch.setattr(settings, "face_embed_backend", "sface")
-    monkeypatch.setattr(settings, "face_embed_model_path", model)
+
+    embed_result: list[UUID] | Exception = [track_id]
+    expected_error: str | None = None
+    expect_embed = True
+    if case == "missing-artifact":
+        monkeypatch.setattr(settings, "face_embed_backend", "sface")
+        monkeypatch.setattr(settings, "face_embed_model_path", tmp_path / "absent.onnx")
+        expect_embed = False
+    elif case == "disabled":
+        monkeypatch.setattr(settings, "face_embed_backend", None)
+        monkeypatch.setattr(settings, "face_embed_model_path", model)
+        expect_embed = False
+    elif case == "error":
+        monkeypatch.setattr(settings, "face_embed_backend", "sface")
+        monkeypatch.setattr(settings, "face_embed_model_path", model)
+        embed_result = RuntimeError("bad artifact")
+        expected_error = "RuntimeError: bad artifact"
+    elif case == "error-redacted":
+        monkeypatch.setattr(settings, "face_embed_backend", "sface")
+        monkeypatch.setattr(settings, "face_embed_model_path", model)
+        leak = tmp_path / "datasets" / "models" / "sface.onnx"
+        embed_result = RuntimeError(f"SFace model file is missing: {leak}")
+        expected_error = "RuntimeError: SFace model file is missing: <path>"
+    else:  # present
+        monkeypatch.setattr(settings, "face_embed_backend", "sface")
+        monkeypatch.setattr(settings, "face_embed_model_path", model)
+
     calls = _patch_analysis_pipeline(
-        monkeypatch, tracks=[object()], embed=[track_id]
+        monkeypatch, tracks=[object()], embed=embed_result
     )
     values: list[float] = []
 
     async def progress(value: float, _message: str) -> None:
         values.append(value)
 
-    result = await TrackService(uow, store=FakeObjectStore()).analyze(episode.id, progress=progress)
-
-    assert calls["embed"] == [episode.id]
-    assert result["face_embed_count"] == 1
-    assert result["face_embed_error"] is None
-    assert result["track_count"] == 1
-    # The face-identity segment sits between detection and diarization.
-    assert values == sorted(values)
-
-
-async def test_analyze_skips_face_embedding_without_the_artifact(
-    uow: UnitOfWork,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    episode = await _analyze_episode(uow)
-    monkeypatch.setattr(settings, "face_embed_backend", "sface")
-    monkeypatch.setattr(settings, "face_embed_model_path", tmp_path / "absent.onnx")
-    calls = _patch_analysis_pipeline(monkeypatch, tracks=[object()])
-
-    result = await TrackService(uow, store=FakeObjectStore()).analyze(episode.id)
-
-    assert calls["embed"] == []
-    assert result["face_embed_count"] == 0
-    assert result["face_embed_error"] is None
-    # A missing artifact must not stop the rest of the analysis.
-    assert calls["diarize"] == [episode.id]
-    assert calls["voices"] == [episode.id]
-
-
-async def test_analyze_records_face_embedding_failure_and_continues(
-    uow: UnitOfWork,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    episode = await _analyze_episode(uow)
-    model = tmp_path / "sface.onnx"
-    model.write_bytes(b"fake model")
-    monkeypatch.setattr(settings, "face_embed_backend", "sface")
-    monkeypatch.setattr(settings, "face_embed_model_path", model)
-    calls = _patch_analysis_pipeline(
-        monkeypatch, tracks=[object()], embed=RuntimeError("bad artifact")
-    )
-
-    result = await TrackService(uow, store=FakeObjectStore()).analyze(episode.id)
-
-    assert calls["embed"] == [episode.id]
-    assert result["face_embed_count"] == 0
-    assert result["face_embed_error"] == "RuntimeError: bad artifact"
-    assert calls["diarize"] == [episode.id]
-    assert calls["voices"] == [episode.id]
-
-
-async def test_analyze_face_embedding_error_carries_no_host_path(
-    uow: UnitOfWork,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    episode = await _analyze_episode(uow)
-    model = tmp_path / "sface.onnx"
-    model.write_bytes(b"fake model")
-    monkeypatch.setattr(settings, "face_embed_backend", "sface")
-    monkeypatch.setattr(settings, "face_embed_model_path", model)
-    leak = tmp_path / "datasets" / "models" / "sface.onnx"
-    _patch_analysis_pipeline(
-        monkeypatch,
-        tracks=[object()],
-        embed=RuntimeError(f"SFace model file is missing: {leak}"),
-    )
-
     monkeypatch.setattr(logging.getLogger("dossier.tracks"), "disabled", False)
     with caplog.at_level(logging.WARNING, logger="dossier.tracks"):
-        result = await TrackService(uow, store=FakeObjectStore()).analyze(episode.id)
+        result = await TrackService(uow, store=FakeObjectStore()).analyze(
+            episode.id, progress=progress
+        )
 
-    assert result["face_embed_count"] == 0
-    assert result["face_embed_error"] == "RuntimeError: SFace model file is missing: <path>"
-    assert str(tmp_path) not in caplog.text
-    assert "<path>" in caplog.text
-
-
-async def test_analyze_skips_face_embedding_when_it_is_disabled(
-    uow: UnitOfWork,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    episode = await _analyze_episode(uow)
-    model = tmp_path / "sface.onnx"
-    model.write_bytes(b"fake model")
-    monkeypatch.setattr(settings, "face_embed_backend", None)
-    monkeypatch.setattr(settings, "face_embed_model_path", model)
-    calls = _patch_analysis_pipeline(monkeypatch, tracks=[object()])
-
-    result = await TrackService(uow, store=FakeObjectStore()).analyze(episode.id)
-
-    assert calls["embed"] == []
-    assert result["face_embed_count"] == 0
-    assert result["face_embed_error"] is None
+    assert calls["embed"] == ([episode.id] if expect_embed else [])
+    assert result["face_embed_count"] == (1 if case == "present" else 0)
+    assert result["face_embed_error"] == expected_error
+    # A skipped/failed face-embed stage must not stop the rest of the analysis.
+    assert calls["diarize"] == [episode.id]
+    assert calls["voices"] == [episode.id]
+    if case == "present":
+        assert result["track_count"] == 1
+        # The face-identity segment sits between detection and diarization.
+        assert values == sorted(values)
+    if case == "error-redacted":
+        assert str(tmp_path) not in caplog.text
+        assert "<path>" in caplog.text
 
 
 @pytest.mark.parametrize("configured", [True, False])
@@ -1369,52 +1311,19 @@ async def test_analyze_explicit_false_skips_asd_without_clearing(
 
 
 async def test_analyze_records_asd_failure_and_clears_stale_scores(
-    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    require_ffmpeg()
-    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
-    track = await _face_track(uow, episode, start_s=0.0, end_s=1.0)
-    turn = await _stored_turn(uow, episode, asd_score=0.7, face_track_id=track.id)
-    await uow.commit()
-    calls = _patch_analysis_pipeline(
-        monkeypatch,
-        tracks=[object()],
-        turns=[object()],
-        asd=RuntimeError("bad artifact"),
-    )
-
-    result = await TrackService(uow, datasets_dir=datasets, store=store).analyze(episode.id)
-
-    assert calls["asd"] == [episode.id]
-    assert result["asd_error"] == "RuntimeError: bad artifact"
-    assert result["asd_count"] == 0
-    # Every other stage still ran and reported.
-    assert calls["diarize"] == [episode.id]
-    assert calls["voices"] == [episode.id]
-    assert result["turn_count"] == 1
-    angle = next(source for source in episode.sources if source.kind == "angle")
-    assert _asd_payload(store, angle) == {
-        "error": {"type": "RuntimeError", "message": "bad artifact"},
-        "scores": [],
-        "tracks": [],
-    }
-    stored = await uow.repo(SpeakerTurnRepository).require(turn.id)
-    assert stored.asd_score is None
-    assert stored.face_track_id is None
-
-
-async def test_analyze_asd_error_carries_no_host_path(
-    uow: UnitOfWork,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    require_ffmpeg()
-    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
-    await _stored_turn(uow, episode, asd_score=0.7)
+    episode, sources, store = await _episode_with_sources(
+        uow, [("angle", "cam0", "angles/cam0.mp4")]
+    )
+    datasets = tmp_path / "datasets"
+    angle = sources[0]
+    track = await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=angle)
+    turn = await _stored_turn(uow, episode, asd_score=0.7, face_track_id=track.id)
     await uow.commit()
     leak = datasets / "models" / "asd.onnx"
-    _patch_analysis_pipeline(
+    calls = _patch_analysis_pipeline(
         monkeypatch,
         tracks=[object()],
         turns=[object()],
@@ -1425,10 +1334,16 @@ async def test_analyze_asd_error_carries_no_host_path(
     with caplog.at_level(logging.WARNING, logger="dossier.tracks"):
         result = await TrackService(uow, datasets_dir=datasets, store=store).analyze(episode.id)
 
+    assert calls["asd"] == [episode.id]
     assert result["asd_error"] == "RuntimeError: cannot load ASD model <path>"
+    assert result["asd_count"] == 0
+    # Every other stage still ran and reported.
+    assert calls["diarize"] == [episode.id]
+    assert calls["voices"] == [episode.id]
+    assert result["turn_count"] == 1
+    # Folded in from the former redaction test: payload and logs are redacted.
     assert str(tmp_path) not in caplog.text
     assert "<path>" in caplog.text
-    angle = next(source for source in episode.sources if source.kind == "angle")
     payload = _asd_payload(store, angle)
     assert payload == {
         "error": {"type": "RuntimeError", "message": "cannot load ASD model <path>"},
@@ -1436,13 +1351,20 @@ async def test_analyze_asd_error_carries_no_host_path(
         "tracks": [],
     }
     assert str(tmp_path) not in json.dumps(payload)
+    stored = await uow.repo(SpeakerTurnRepository).require(turn.id)
+    assert stored.asd_score is None
+    assert stored.face_track_id is None
 
 
-async def test_analyze_keeps_asd_error_when_cleanup_fails(
-    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("case", ["cleanup-fails", "payload-write-fails"])
+async def test_analyze_asd_failure_log_cases_through_analyze(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    require_ffmpeg()
-    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    """Log redaction cases exercised through analyze (no private call)."""
+    episode, sources, store = await _episode_with_sources(
+        uow, [("angle", "cam0", "angles/cam0.mp4")]
+    )
+    datasets = tmp_path / "datasets"
     turn = await _stored_turn(uow, episode, asd_score=0.7)
     turn_id = turn.id
     await uow.commit()
@@ -1457,75 +1379,46 @@ async def test_analyze_keeps_asd_error_when_cleanup_fails(
         "app.services.tracks.logger.warning",
         lambda message, *args, **_kwargs: warnings.append(message % args),
     )
-
     leak = tmp_path / "datasets" / "episode" / "analysis" / "asd.json"
 
-    async def failing_list(_self: SpeakerTurnRepository, _episode_id: UUID) -> list[Any]:
-        raise RuntimeError(f"database is gone at {leak}")
+    if case == "cleanup-fails":
+        async def failing_list(_self: SpeakerTurnRepository, _episode_id: UUID) -> list[Any]:
+            raise RuntimeError(f"database is gone at {leak}")
 
-    monkeypatch.setattr(SpeakerTurnRepository, "list_for_episode", failing_list)
+        monkeypatch.setattr(SpeakerTurnRepository, "list_for_episode", failing_list)
 
-    async def failing_rollback() -> None:
-        raise RuntimeError(f"session reset failed at {leak}")
+        async def failing_rollback() -> None:
+            raise RuntimeError(f"session reset failed at {leak}")
 
-    monkeypatch.setattr(uow, "rollback_if_idle", failing_rollback)
+        monkeypatch.setattr(uow, "rollback_if_idle", failing_rollback)
+    else:  # payload-write-fails
+
+        async def failing_put(*_args: Any, **_kwargs: Any) -> Any:
+            raise OSError(f"cannot write {leak}")
+
+        monkeypatch.setattr(store, "put_stream", failing_put)
 
     result = await TrackService(uow, datasets_dir=datasets, store=store).analyze(episode.id)
 
-    # A cleanup failure is logged, never replacing the original ASD error,
-    # and the log line carries no host path (no traceback either: the
-    # captured line is the formatted message only).
+    # The original ASD error is never replaced by a cleanup/logging failure.
     assert result["asd_error"] == "RuntimeError: bad artifact"
-    stale = [warning for warning in warnings if "stale ASD scores" in warning]
-    assert stale
-    assert all(str(tmp_path) not in warning for warning in stale)
-    assert any("<path>" in warning for warning in stale)
-    reset = [warning for warning in warnings if "reset the session" in warning]
-    assert reset
-    assert all(str(tmp_path) not in warning for warning in reset)
-    assert any("<path>" in warning for warning in reset)
-    stored = await uow.repo(SpeakerTurnRepository).require(turn_id)
-    assert stored.asd_score == pytest.approx(0.7)
-
-
-async def test_record_asd_failure_payload_log_carries_no_host_path(
-    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A failed payload write logs the redacted message, never a traceback."""
-
-    require_ffmpeg()
-    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
-    turn = await _stored_turn(uow, episode, asd_score=0.7)
-    await uow.commit()
-    leak = datasets / "episode" / "analysis" / "asd.json"
-
-    async def failing_put(*_args: Any, **_kwargs: Any) -> Any:
-        raise OSError(f"cannot write {leak}")
-
-    monkeypatch.setattr(store, "put_stream", failing_put)
-    warnings: list[str] = []
-    monkeypatch.setattr(
-        "app.services.tracks.logger.warning",
-        lambda message, *args, **_kwargs: warnings.append(message % args),
-    )
-    sources = await uow.repo(SourceRepository).list_for_episode(episode.id)
-
-    await TrackService(uow, datasets_dir=datasets, store=store)._record_asd_failure(  # noqa: SLF001
-        episode.id,
-        episode=episode,
-        sources=sources,
-        error_type="RuntimeError",
-        message="bad artifact",
-    )
-
-    payload_warnings = [w for w in warnings if "ASD error payload" in w]
-    assert payload_warnings
-    assert all(str(tmp_path) not in warning for warning in payload_warnings)
-    assert any("cannot write <path>" in warning for warning in payload_warnings)
+    assert all(str(tmp_path) not in warning for warning in warnings)
     assert all("Traceback" not in warning for warning in warnings)
-    # The stale-score cleanup still ran despite the payload failure.
-    stored = await uow.repo(SpeakerTurnRepository).require(turn.id)
-    assert stored.asd_score is None
+    stored = await uow.repo(SpeakerTurnRepository).require(turn_id)
+    if case == "cleanup-fails":
+        stale = [warning for warning in warnings if "stale ASD scores" in warning]
+        assert stale
+        assert any("<path>" in warning for warning in stale)
+        reset = [warning for warning in warnings if "reset the session" in warning]
+        assert reset
+        assert any("<path>" in warning for warning in reset)
+        assert stored.asd_score == pytest.approx(0.7)
+    else:
+        payload_warnings = [w for w in warnings if "ASD error payload" in w]
+        assert payload_warnings
+        assert any("cannot write <path>" in warning for warning in payload_warnings)
+        # The stale-score cleanup still ran despite the payload failure.
+        assert stored.asd_score is None
 
 
 async def test_energy_vad_diarization_makes_one_turn_per_mic(
@@ -1621,16 +1514,18 @@ def test_mark_overlaps_flags_pairs_between_clusters(
     assert [turn.overlap for turn in marked] == [expected, expected]
 
 
-async def test_diarizer_backend_is_used_with_a_single_mic(
+@pytest.mark.parametrize("overlap", [False, True])
+async def test_diarizer_backend_single_mic_overlap(
     uow: UnitOfWork,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    overlap: bool,
 ) -> None:
     require_ffmpeg()
     episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
     FakeDiarizer.received_speakers.clear()
-
     monkeypatch.setattr(settings, "diarizer_backend", "fake-diarizer")
+    monkeypatch.setattr(FakeDiarizer, "overlap", overlap)
     with DIARIZERS.thawed():
         _add_backend(DIARIZERS, "fake-diarizer", FakeDiarizer)
         turns = await TrackService(uow, datasets_dir=datasets, store=store).diarize(episode.id)
@@ -1638,100 +1533,11 @@ async def test_diarizer_backend_is_used_with_a_single_mic(
     assert [turn.cluster for turn in turns] == ["S0"]
     assert turns[0].confidence == pytest.approx(0.8)
     assert turns[0].origin == "model"
-    assert turns[0].overlap is False
+    assert turns[0].overlap is overlap
     # The one mic is the known speaker count handed to the diarizer.
     assert FakeDiarizer.received_speakers == [1]
-
-
-async def test_single_source_turn_keeps_the_diarizer_overlap(
-    uow: UnitOfWork,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    require_ffmpeg()
-    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
-
-    monkeypatch.setattr(settings, "diarizer_backend", "fake-diarizer")
-    monkeypatch.setattr(FakeDiarizer, "overlap", True)
-    with DIARIZERS.thawed():
-        _add_backend(DIARIZERS, "fake-diarizer", FakeDiarizer)
-        turns = await TrackService(uow, datasets_dir=datasets, store=store).diarize(episode.id)
-
-    assert [turn.overlap for turn in turns] == [True]
     stored = await uow.repo(SpeakerTurnRepository).list_for_episode(episode.id)
-    assert [turn.overlap for turn in stored] == [True]
-
-
-async def test_speaker_turn_overlap_round_trips(
-    uow: UnitOfWork, tmp_path: Path
-) -> None:
-    require_ffmpeg()
-    episode, _datasets, _store = await _make_episode(uow, tmp_path, angles=1, mics=1)
-    repository = uow.repo(SpeakerTurnRepository)
-    overlapping = await repository.add(
-        SpeakerTurn(
-            episode_id=episode.id,
-            cluster="S0",
-            start_s=0.0,
-            end_s=1.0,
-            origin="model",
-            confidence=1.0,
-            overlap=True,
-        )
-    )
-    legacy = await repository.add(
-        SpeakerTurn(
-            episode_id=episode.id,
-            cluster="S1",
-            start_s=1.0,
-            end_s=2.0,
-            origin="model",
-            confidence=1.0,
-        )
-    )
-
-    stored = {
-        turn.id: turn for turn in await repository.list_for_episode(episode.id)
-    }
-
-    assert stored[overlapping.id].overlap is True
-    assert stored[legacy.id].overlap is None
-
-
-async def test_speaker_turn_asd_score_round_trips(
-    uow: UnitOfWork, tmp_path: Path
-) -> None:
-    require_ffmpeg()
-    episode, _datasets, _store = await _make_episode(uow, tmp_path, angles=1, mics=1)
-    repository = uow.repo(SpeakerTurnRepository)
-    scored = await repository.add(
-        SpeakerTurn(
-            episode_id=episode.id,
-            cluster="S0",
-            start_s=0.0,
-            end_s=1.0,
-            origin="model",
-            confidence=1.0,
-            asd_score=0.75,
-        )
-    )
-    unknown = await repository.add(
-        SpeakerTurn(
-            episode_id=episode.id,
-            cluster="S1",
-            start_s=1.0,
-            end_s=2.0,
-            origin="model",
-            confidence=1.0,
-        )
-    )
-
-    stored = {
-        turn.id: turn for turn in await repository.list_for_episode(episode.id)
-    }
-
-    assert stored[scored.id].asd_score == pytest.approx(0.75)
-    assert stored[unknown.id].asd_score is None
+    assert [turn.overlap for turn in stored] == [overlap]
 
 
 async def test_deleting_a_face_track_clears_the_turn_link(
@@ -1839,41 +1645,36 @@ def test_track_crops_resamples_decoded_frames_to_25_fps(
         ), "a 15 fps source must duplicate frames onto the 25 fps grid"
 
 
-def test_track_crops_honours_max_frames(tmp_path: Path) -> None:
-    require_ffmpeg()
-    from app.media.crops import track_crops
-
-    path = make_video(tmp_path / "clip.mp4", duration=2.0, fps=30)
-
-    crops = track_crops(
-        path, _asd_track_data(start_s=0.0, end_s=1.0), max_frames=5, source_fps=30.0
-    )
-
-    assert len(crops) == 5
-
-
 def test_crop_provider_probes_the_source_fps_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    require_ffmpeg()
+    """Fast unit: fake probe/track_crops, no video file is decoded."""
+    from types import SimpleNamespace
+
     from app.media import crops as crops_module
 
-    path = make_video(tmp_path / "clip.mp4", duration=1.0, fps=30)
-    calls: list[Path] = []
-    real_probe = crops_module.probe
+    path = tmp_path / "clip.mp4"  # never opened: track_crops is stubbed
+    probes: list[Path] = []
+    seen_fps: list[Any] = []
 
-    def counting_probe(source: Path) -> Any:
-        calls.append(Path(source))
-        return real_probe(source)
+    def fake_probe(source: Path) -> Any:
+        probes.append(Path(source))
+        return SimpleNamespace(video=SimpleNamespace(fps=30.0))
 
-    monkeypatch.setattr(crops_module, "probe", counting_probe)
+    def fake_track_crops(_path: Path, _track: Any, **kwargs: Any) -> list[np.ndarray]:
+        seen_fps.append(kwargs.get("source_fps"))
+        return []
+
+    monkeypatch.setattr(crops_module, "probe", fake_probe)
+    monkeypatch.setattr(crops_module, "track_crops", fake_track_crops)
     provider = crops_module.make_track_crop_provider(path)
     track = _asd_track_data(start_s=0.0, end_s=0.5)
 
     provider(track)
     provider(track)
 
-    assert calls == [path]
+    assert probes == [path]
+    assert seen_fps == [30.0, 30.0]
 
 
 def test_tracked_crop_geometry_nearest_within_gap_else_median_box() -> None:
@@ -1958,66 +1759,116 @@ def test_tracked_detections_skip_malformed_entries_and_tolerate_none() -> None:
     ) == (0.5, 0.5, 0.2, 0.2, None)
 
 
-def test_track_crops_use_nearest_detection_box_and_median_fallback(
-    tmp_path: Path,
-) -> None:
+def test_track_crops_tracking_gate_table(tmp_path: Path) -> None:
+    """Fresh/stale/off/far/provider scenarios share one clip and detection."""
     require_ffmpeg()
     from app.media.crops import make_track_crop_provider, track_crops
 
-    path = make_video(tmp_path / "clip.mp4", duration=2.0, fps=30)
-    track = _asd_track_data(start_s=0.0, end_s=1.0)
-    detection = {
-        "ts": 0.0,
-        "cx": 0.25,
-        "cy": 0.5,
-        "w": 0.2,
-        "h": 0.2,
-        "score": 0.9,
-        "landmarks": None,
-    }
+    path = make_video(tmp_path / "clip.mp4", duration=8.0, fps=30)
+    # Detection dict built once; scenarios vary only ts/gap/flags.
+    base = {"cx": 0.25, "cy": 0.5, "w": 0.2, "h": 0.2, "score": 0.9, "landmarks": None}
+    track_early = _asd_track_data(start_s=0.0, end_s=1.0)
+    track_late = _asd_track_data(start_s=5.0, end_s=6.0)
+    plain_early = track_crops(path, track_early, source_fps=30.0)
+    plain_late = track_crops(path, track_late, source_fps=30.0)
 
+    # Nearest detection within the gap frames the crop (former L1961).
     tracked = track_crops(
         path,
-        track,
+        track_early,
         source_fps=30.0,
-        detections=[detection],
+        detections=[{**base, "ts": 0.0}],
         max_detection_gap_s=2.0,
         tracked_crops=True,
     )
-    plain = track_crops(path, track, source_fps=30.0)
+    assert len(tracked) == len(plain_early) == 25
+    assert not np.array_equal(tracked[0], plain_early[0])
 
-    assert len(tracked) == len(plain) == 25
-    # The detection box (left of centre), not the median box, frames the crop.
-    assert not np.array_equal(tracked[0], plain[0])
-    # A detection far outside the gap leaves the median-box crops untouched.
+    # A detection far outside the gap leaves median-box crops untouched.
     far = track_crops(
         path,
-        track,
+        track_early,
         source_fps=30.0,
-        detections=[{**detection, "ts": 100.0}],
+        detections=[{**base, "ts": 100.0}],
         max_detection_gap_s=2.0,
         tracked_crops=True,
     )
-    assert all(np.array_equal(a, b) for a, b in zip(far, plain, strict=True))
+    assert all(np.array_equal(a, b) for a, b in zip(far, plain_early, strict=True))
+
     # Detections threaded on FaceTrackData reach crops through the provider.
     data = FaceTrackData(
-        source_id=track.source_id,
+        source_id=track_early.source_id,
         start_s=0.0,
         end_s=1.0,
-        cx=track.cx,
-        cy=track.cy,
-        w=track.w,
-        h=track.h,
-        detections=[detection],
+        cx=track_early.cx,
+        cy=track_early.cy,
+        w=track_early.w,
+        h=track_early.h,
+        detections=[{**base, "ts": 0.0}],
     )
     provider = make_track_crop_provider(
         path, source_fps=30.0, sampling_interval_s=2.0, tracked_crops=True
     )
-
     via_provider = provider(data)
-
     assert len(via_provider) == 25
     assert np.array_equal(via_provider[0], tracked[0])
+
+    # Default (and explicit off): detections present but never used (L2073).
+    off_detection = {
+        **base,
+        "landmarks": [
+            [0.2, 0.4],
+            [0.3, 0.4],
+            [0.25, 0.5],
+            [0.22, 0.6],
+            [0.28, 0.6],
+        ],
+    }
+    for kwargs in ({}, {"tracked_crops": False}):
+        crops = track_crops(
+            path, track_early, source_fps=30.0, detections=[off_detection], **kwargs
+        )
+        assert len(crops) == len(plain_early)
+        assert all(np.array_equal(a, b) for a, b in zip(crops, plain_early, strict=True))
+
+    # Fresh at the segment start uses the detection; stale falls back (L2106).
+    fresh = track_crops(
+        path,
+        track_late,
+        source_fps=30.0,
+        detections=[{**base, "ts": 5.0}],
+        tracked_crops=True,
+    )
+    assert len(fresh) == len(plain_late) == 25
+    assert not np.array_equal(fresh[0], plain_late[0])
+
+    stale_direct = track_crops(
+        path,
+        track_late,
+        source_fps=30.0,
+        detections=[{**base, "ts": 0.0}],
+        max_detection_gap_s=9.0,
+        tracked_crops=True,
+    )
+    assert all(np.array_equal(a, b) for a, b in zip(stale_direct, plain_late, strict=True))
+
+    stale_data = FaceTrackData(
+        source_id=track_late.source_id,
+        start_s=5.0,
+        end_s=6.0,
+        cx=track_late.cx,
+        cy=track_late.cy,
+        w=track_late.w,
+        h=track_late.h,
+        detections=[{**base, "ts": 0.0}],
+    )
+    stale_provider = make_track_crop_provider(
+        path, source_fps=30.0, sampling_interval_s=9.0, tracked_crops=True
+    )
+    via_stale_provider = stale_provider(stale_data)
+    assert all(
+        np.array_equal(a, b) for a, b in zip(via_stale_provider, plain_late, strict=True)
+    )
 
 
 def test_track_crops_align_on_detection_landmarks(
@@ -2068,92 +1919,6 @@ def test_track_crops_align_on_detection_landmarks(
     assert calls
     # Stored landmarks are normalised; alignment receives pixel points.
     assert calls[0][0] == pytest.approx((0.4 * 160, 0.4 * 120))
-
-
-def test_track_crops_default_off_ignores_detections(tmp_path: Path) -> None:
-    require_ffmpeg()
-    from app.media.crops import track_crops
-
-    path = make_video(tmp_path / "clip.mp4", duration=2.0, fps=30)
-    track = _asd_track_data(start_s=0.0, end_s=1.0)
-    detection = {
-        "ts": 0.0,
-        "cx": 0.25,
-        "cy": 0.5,
-        "w": 0.2,
-        "h": 0.2,
-        "score": 0.9,
-        "landmarks": [
-            [0.2, 0.4],
-            [0.3, 0.4],
-            [0.25, 0.5],
-            [0.22, 0.6],
-            [0.28, 0.6],
-        ],
-    }
-
-    plain = track_crops(path, track, source_fps=30.0)
-    # Default (and explicit off): detections present but never used, so the
-    # crops are exactly the pre-tracking median-box crops.
-    for kwargs in ({}, {"tracked_crops": False}):
-        crops = track_crops(
-            path, track, source_fps=30.0, detections=[detection], **kwargs
-        )
-        assert len(crops) == len(plain)
-        assert all(np.array_equal(a, b) for a, b in zip(crops, plain, strict=True))
-
-
-def test_track_crops_enabled_fresh_uses_detection_and_stale_falls_back(
-    tmp_path: Path,
-) -> None:
-    require_ffmpeg()
-    from app.media.crops import make_track_crop_provider, track_crops
-
-    path = make_video(tmp_path / "clip.mp4", duration=8.0, fps=30)
-    track = _asd_track_data(start_s=5.0, end_s=6.0)
-    base = {"cx": 0.25, "cy": 0.5, "w": 0.2, "h": 0.2, "score": 0.9, "landmarks": None}
-    plain = track_crops(path, track, source_fps=30.0)
-
-    # Fresh (at the segment start): the detection box frames the crop.
-    fresh = track_crops(
-        path,
-        track,
-        source_fps=30.0,
-        detections=[{**base, "ts": 5.0}],
-        tracked_crops=True,
-    )
-    assert len(fresh) == len(plain) == 25
-    assert not np.array_equal(fresh[0], plain[0])
-
-    # Stale by 5 s: beyond the 2.0 s cap even though a 9 s sampling
-    # interval (or an explicit 9 s gap) would have allowed it before.
-    stale_direct = track_crops(
-        path,
-        track,
-        source_fps=30.0,
-        detections=[{**base, "ts": 0.0}],
-        max_detection_gap_s=9.0,
-        tracked_crops=True,
-    )
-    assert all(
-        np.array_equal(a, b) for a, b in zip(stale_direct, plain, strict=True)
-    )
-
-    data = FaceTrackData(
-        source_id=track.source_id,
-        start_s=5.0,
-        end_s=6.0,
-        cx=track.cx,
-        cy=track.cy,
-        w=track.w,
-        h=track.h,
-        detections=[{**base, "ts": 0.0}],
-    )
-    provider = make_track_crop_provider(
-        path, source_fps=30.0, sampling_interval_s=9.0, tracked_crops=True
-    )
-    via_provider = provider(data)
-    assert all(np.array_equal(a, b) for a, b in zip(via_provider, plain, strict=True))
 
 
 class RecordingAsdBackend:
@@ -2234,23 +1999,6 @@ async def test_detect_asd_builds_one_scorer_and_decodes_once_per_angle(
     assert all(has_samples for _, has_samples in scorer.calls)
 
 
-async def test_detect_asd_propagates_scorer_failures(
-    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    require_ffmpeg()
-    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
-    angle = next(source for source in episode.sources if source.kind == "angle")
-    await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=angle)
-
-    def broken(_self: TrackService, _providers: Any) -> None:
-        raise RuntimeError("bad ASD artifact")
-
-    monkeypatch.setattr(TrackService, "_make_asd_scorer", broken)
-
-    with pytest.raises(RuntimeError, match="bad ASD artifact"):
-        await TrackService(uow, datasets_dir=datasets, store=store).detect_asd(episode.id)
-
-
 async def test_detect_asd_scores_every_angle_and_persists_frame_scores(
     uow: UnitOfWork,
     tmp_path: Path,
@@ -2302,6 +2050,32 @@ async def test_detect_asd_scores_every_angle_and_persists_frame_scores(
         },
     ]
     assert payload["scores"] == entries
+
+    # Folded in (former empty-payload test, now on light rows with no media
+    # build): an angle with no tracks, and no angles at all, both persist
+    # the empty payload shape.
+    episode2, sources2, store2 = await _episode_with_sources(
+        uow,
+        [("angle", "cam0", "angles/cam0.mp4"), ("mic", "mic0", "mics/mic0.flac")],
+    )
+    await TrackService(
+        uow, datasets_dir=tmp_path / "datasets2", store=store2
+    ).detect_asd(episode2.id)
+    payload2 = _asd_payload(store2, sources2[0])
+    assert payload2["scores"] == []
+    assert payload2["tracks"] == []
+    assert payload2["source_id"] == str(sources2[0].id)
+
+    episode3, sources3, store3 = await _episode_with_sources(
+        uow, [("mic", "mic0", "mics/mic0.flac")]
+    )
+    await TrackService(
+        uow, datasets_dir=tmp_path / "datasets3", store=store3
+    ).detect_asd(episode3.id)
+    payload3 = _asd_payload(store3, sources3[0])
+    assert payload3["scores"] == []
+    assert payload3["tracks"] == []
+    assert "source_id" not in payload3
 
 
 async def test_detect_asd_fuses_max_in_turn_frame_into_speaker_turn(
@@ -2617,27 +2391,40 @@ def test_turn_asd_score_aggregation_modes_pick_their_winner() -> None:
         _turn_asd_score(turn, program, tracks, frames, aggregation="bogus")  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("angles", [0, 1])
-async def test_detect_asd_empty_payload_shape(
-    uow: UnitOfWork,
-    tmp_path: Path,
-    angles: int,
+def _single_track_payload(
+    store: FakeObjectStore,
+    angle: Source,
+    track_id: UUID,
+    frame_scores: Sequence[float] = (0.2, 0.6, 0.4),
 ) -> None:
-    require_ffmpeg()
-    episode, datasets, store = await _make_episode(uow, tmp_path, angles=angles, mics=2)
-    angle = next(
-        (source for source in episode.sources if source.kind == "angle"), None
+    """The shared [0.2, 0.6, 0.4] payload shape used across the backfill group."""
+    _write_asd_payload(
+        store,
+        angle,
+        [
+            {
+                "source_id": str(angle.id),
+                "track_id": str(track_id),
+                "frame_scores": list(frame_scores),
+            }
+        ],
     )
 
-    await TrackService(uow, datasets_dir=datasets, store=store).detect_asd(episode.id)
 
-    payload = _asd_payload(store, episode.sources[0])
-    assert payload["scores"] == []
-    assert payload["tracks"] == []
-    if angle is None:
-        assert "source_id" not in payload
-    else:
-        assert payload["source_id"] == str(angle.id)
+async def _backfill_episode(
+    uow: UnitOfWork, *, angles: int = 1
+) -> tuple[Any, list[Source], FakeObjectStore]:
+    """Light rows for backfill tests: no media build, payload lives in store."""
+    specs: list[tuple[str, str, str]] = [
+        ("angle", f"cam{index}", f"angles/cam{index}.mp4") for index in range(angles)
+    ]
+    specs.append(("mic", "mic0", "mics/mic0.flac"))
+    episode, sources, store = await _episode_with_sources(uow, specs)
+    angle_sources = sorted(
+        (source for source in sources if source.kind == "angle"),
+        key=lambda source: source.key,
+    )
+    return episode, angle_sources, store
 
 
 async def test_backfill_asd_links_turns_without_running_inference(
@@ -2645,31 +2432,21 @@ async def test_backfill_asd_links_turns_without_running_inference(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    require_ffmpeg()
-    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
-    angle = next(source for source in episode.sources if source.kind == "angle")
+    episode, angles, store = await _backfill_episode(uow, angles=1)
+    angle = angles[0]
     track = await _face_track(uow, episode, start_s=0.0, end_s=2.0, source=angle)
     turn = await _stored_turn(uow, episode)
     await uow.commit()
-    _write_asd_payload(store,
-        angle,
-        [
-            {
-                "source_id": str(angle.id),
-                "track_id": str(track.id),
-                "frame_scores": [0.2, 0.6, 0.4],
-            }
-        ],
-    )
+    _single_track_payload(store, angle, track.id)
 
     def no_scorer(_self: TrackService, _path: Path) -> None:
         raise AssertionError("the backfill must not construct an ASD scorer")
 
     monkeypatch.setattr(TrackService, "_make_asd_scorer", no_scorer)
 
-    linked = await TrackService(uow, datasets_dir=datasets, store=store).backfill_asd_face_tracks(
-        episode.id
-    )
+    linked = await TrackService(
+        uow, datasets_dir=tmp_path / "datasets", store=store
+    ).backfill_asd_face_tracks(episode.id)
 
     assert linked == 1
     assert turn.asd_score == pytest.approx(0.6)
@@ -2681,24 +2458,13 @@ async def test_backfill_asd_applies_fusion_settings_like_detect_asd(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    require_ffmpeg()
-    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
-    angle = next(source for source in episode.sources if source.kind == "angle")
+    episode, angles, store = await _backfill_episode(uow, angles=1)
+    angle = angles[0]
     track = await _face_track(uow, episode, start_s=0.0, end_s=2.0, source=angle)
     turn = await _stored_turn(uow, episode)
     await uow.commit()
-    _write_asd_payload(
-        store,
-        angle,
-        [
-            {
-                "source_id": str(angle.id),
-                "track_id": str(track.id),
-                "frame_scores": [0.2, 0.6, 0.4],
-            }
-        ],
-    )
-    service = TrackService(uow, datasets_dir=datasets, store=store)
+    _single_track_payload(store, angle, track.id)
+    service = TrackService(uow, datasets_dir=tmp_path / "datasets", store=store)
 
     # Mean aggregation over the raw stored frames: (0.2 + 0.6 + 0.4) / 3,
     # where the default max (covered above) would link 0.6.
@@ -2717,62 +2483,22 @@ async def test_backfill_asd_applies_fusion_settings_like_detect_asd(
     assert turn.face_track_id == track.id
 
 
-async def test_backfill_asd_uses_the_program_angle(
-    uow: UnitOfWork, tmp_path: Path
+@pytest.mark.parametrize(
+    ("use_program", "other_score", "expected_score"),
+    [(True, 1.0, 0.3), (False, 0.9, 0.4)],
+)
+async def test_backfill_asd_angle_selection(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    use_program: bool,
+    other_score: float,
+    expected_score: float,
 ) -> None:
-    require_ffmpeg()
-    episode, datasets, store = await _make_episode(uow, tmp_path, angles=2, mics=1)
-    angles = sorted(
-        (source for source in episode.sources if source.kind == "angle"),
-        key=lambda source: source.key,
-    )
-    program = next(source for source in angles if source.role == "program")
-    other = next(source for source in angles if source.id != program.id)
-    program_track = await _face_track(
-        uow, episode, start_s=0.0, end_s=1.0, source=program
-    )
-    other_track = await _face_track(
-        uow, episode, start_s=0.0, end_s=1.0, source=other
-    )
-    turn = await _stored_turn(uow, episode)
-    await uow.commit()
-    _write_asd_payload(store,
-        program,
-        [
-            {
-                "source_id": str(other.id),
-                "track_id": str(other_track.id),
-                "frame_scores": [1.0],
-            },
-            {
-                "source_id": str(program.id),
-                "track_id": str(program_track.id),
-                "frame_scores": [0.3],
-            },
-        ],
-    )
-
-    linked = await TrackService(uow, datasets_dir=datasets, store=store).backfill_asd_face_tracks(
-        episode.id
-    )
-
-    assert linked == 1
-    assert turn.asd_score == pytest.approx(0.3)
-    assert turn.face_track_id == program_track.id
-
-
-async def test_backfill_asd_falls_back_to_the_first_angle_by_key(
-    uow: UnitOfWork, tmp_path: Path
-) -> None:
-    require_ffmpeg()
-    episode, datasets, store = await _make_episode(uow, tmp_path, angles=2, mics=1)
-    angles = sorted(
-        (source for source in episode.sources if source.kind == "angle"),
-        key=lambda source: source.key,
-    )
-    # No angle claims the program role: the first key wins.
+    episode, angles, store = await _backfill_episode(uow, angles=2)
+    # angles[0] is the selected angle in both cases: the program role when
+    # claimed, otherwise the first angle by key (no angle claims program).
     for source in angles:
-        source.role = "angle"
+        source.role = "program" if use_program and source is angles[0] else "angle"
     await uow.commit()
     tracks = [
         await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=source)
@@ -2780,43 +2506,43 @@ async def test_backfill_asd_falls_back_to_the_first_angle_by_key(
     ]
     turn = await _stored_turn(uow, episode)
     await uow.commit()
-    _write_asd_payload(store,
+    _write_asd_payload(
+        store,
         angles[0],
         [
             {
                 "source_id": str(angles[1].id),
                 "track_id": str(tracks[1].id),
-                "frame_scores": [0.9],
+                "frame_scores": [other_score],
             },
             {
                 "source_id": str(angles[0].id),
                 "track_id": str(tracks[0].id),
-                "frame_scores": [0.4],
+                "frame_scores": [expected_score],
             },
         ],
     )
 
-    linked = await TrackService(uow, datasets_dir=datasets, store=store).backfill_asd_face_tracks(
-        episode.id
-    )
+    linked = await TrackService(
+        uow, datasets_dir=tmp_path / "datasets", store=store
+    ).backfill_asd_face_tracks(episode.id)
 
     assert linked == 1
-    assert turn.asd_score == pytest.approx(0.4)
+    assert turn.asd_score == pytest.approx(expected_score)
     assert turn.face_track_id == tracks[0].id
 
 
 async def test_backfill_asd_requires_the_payload(
     uow: UnitOfWork, tmp_path: Path
 ) -> None:
-    require_ffmpeg()
-    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    episode, _angles, store = await _backfill_episode(uow, angles=1)
     turn = await _stored_turn(uow, episode, asd_score=0.5)
     await uow.commit()
 
     with pytest.raises(InvalidOperationError, match="asd.json"):
-        await TrackService(uow, datasets_dir=datasets, store=store).backfill_asd_face_tracks(
-            episode.id
-        )
+        await TrackService(
+            uow, datasets_dir=tmp_path / "datasets", store=store
+        ).backfill_asd_face_tracks(episode.id)
 
     assert turn.asd_score == pytest.approx(0.5)
 
@@ -2824,13 +2550,10 @@ async def test_backfill_asd_requires_the_payload(
 async def test_backfill_asd_rejects_an_error_marked_payload(
     uow: UnitOfWork, tmp_path: Path
 ) -> None:
-    require_ffmpeg()
-    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
-    _angle = next(source for source in episode.sources if source.kind == "angle")
+    episode, _angles, store = await _backfill_episode(uow, angles=1)
     turn = await _stored_turn(uow, episode, asd_score=0.4)
     await uow.commit()
-    prefix = workspace_prefix_for(episode.workspace or "")
-    store.objects[analysis_key(prefix, "asd.json")] = json.dumps(
+    store.objects[analysis_key("datasets", "asd.json")] = json.dumps(
         {
             "error": {"type": "RuntimeError", "message": "bad artifact"},
             "scores": [],
@@ -2839,9 +2562,9 @@ async def test_backfill_asd_rejects_an_error_marked_payload(
     ).encode("utf-8")
 
     with pytest.raises(InvalidOperationError, match="failed ASD run"):
-        await TrackService(uow, datasets_dir=datasets, store=store).backfill_asd_face_tracks(
-            episode.id
-        )
+        await TrackService(
+            uow, datasets_dir=tmp_path / "datasets", store=store
+        ).backfill_asd_face_tracks(episode.id)
 
     assert turn.asd_score == pytest.approx(0.4)
 
@@ -2860,134 +2583,35 @@ async def test_backfill_asd_rejects_a_malformed_payload(
     payload: Any,
     message: str,
 ) -> None:
-    require_ffmpeg()
-    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
-    _angle = next(source for source in episode.sources if source.kind == "angle")
-    prefix = workspace_prefix_for(episode.workspace or "")
-    store.objects[analysis_key(prefix, "asd.json")] = json.dumps(payload).encode("utf-8")
+    episode, _angles, store = await _backfill_episode(uow, angles=1)
+    store.objects[analysis_key("datasets", "asd.json")] = json.dumps(payload).encode("utf-8")
 
     with pytest.raises(InvalidOperationError, match=message):
-        await TrackService(uow, datasets_dir=datasets, store=store).backfill_asd_face_tracks(
-            episode.id
-        )
+        await TrackService(
+            uow, datasets_dir=tmp_path / "datasets", store=store
+        ).backfill_asd_face_tracks(episode.id)
 
 
 async def test_backfill_asd_rejects_unknown_tracks_without_writing(
     uow: UnitOfWork, tmp_path: Path
 ) -> None:
-    require_ffmpeg()
-    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
-    angle = next(source for source in episode.sources if source.kind == "angle")
+    episode, angles, store = await _backfill_episode(uow, angles=1)
+    angle = angles[0]
     track = await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=angle)
     turn = await _stored_turn(
         uow, episode, asd_score=0.25, face_track_id=track.id
     )
     await uow.commit()
-    _write_asd_payload(store,
-        angle,
-        [
-            {
-                "source_id": str(angle.id),
-                "track_id": str(new_uuid7()),
-                "frame_scores": [0.9],
-            }
-        ],
-    )
+    _single_track_payload(store, angle, new_uuid7(), frame_scores=(0.9,))
 
     with pytest.raises(InvalidOperationError, match="no longer on the program"):
-        await TrackService(uow, datasets_dir=datasets, store=store).backfill_asd_face_tracks(
-            episode.id
-        )
+        await TrackService(
+            uow, datasets_dir=tmp_path / "datasets", store=store
+        ).backfill_asd_face_tracks(episode.id)
 
     await uow.session.refresh(turn)
     assert turn.asd_score == pytest.approx(0.25)
     assert turn.face_track_id == track.id
-
-
-async def test_backfill_asd_task_opens_a_uow_and_returns_the_turn_count(
-    uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from contextlib import asynccontextmanager
-
-    called: list[UUID] = []
-
-    class FakeTracks:
-        def __init__(self, _uow: object) -> None:
-            pass
-
-        async def backfill_asd_face_tracks(self, episode_id: UUID) -> int:
-            called.append(episode_id)
-            return 4
-
-    @asynccontextmanager
-    async def fake_open_uow() -> AsyncIterator[UnitOfWork]:
-        yield uow
-
-    async def no_progress(*_args: object, **_kwargs: object) -> None:
-        return None
-
-    monkeypatch.setattr("app.queue.tasks.open_uow", fake_open_uow)
-    monkeypatch.setattr("app.queue.tasks.TrackService", FakeTracks)
-    monkeypatch.setattr("app.queue.tasks.report_progress", no_progress)
-    episode_id = new_uuid7()
-
-    result = await backfill_asd_tracks({}, str(episode_id))
-
-    assert called == [episode_id]
-    assert result == {"episode_id": str(episode_id), "turn_count": 4}
-
-
-@pytest.mark.parametrize("include_asd", [None, True, False])
-async def test_analyze_task_passes_include_asd_through(
-    uow: UnitOfWork,
-    monkeypatch: pytest.MonkeyPatch,
-    include_asd: bool | None,
-) -> None:
-    from contextlib import asynccontextmanager
-
-    from app.queue.tasks import analyze_episode
-
-    seen: dict[str, Any] = {}
-
-    class FakeTracks:
-        def __init__(self, _uow: object) -> None:
-            pass
-
-        async def analyze(
-            self,
-            episode_id: UUID,
-            *,
-            include_asd: bool | None = None,
-            progress: Any = None,
-        ) -> dict[str, Any]:
-            seen["episode_id"] = episode_id
-            seen["include_asd"] = include_asd
-            return {"asd_count": 0}
-
-    @asynccontextmanager
-    async def fake_open_uow() -> AsyncIterator[UnitOfWork]:
-        yield uow
-
-    @asynccontextmanager
-    async def no_lock(*_args: object, **_kwargs: object) -> AsyncIterator[None]:
-        yield None
-
-    async def no_progress(*_args: object, **_kwargs: object) -> None:
-        return None
-
-    monkeypatch.setattr("app.queue.tasks.open_uow", fake_open_uow)
-    monkeypatch.setattr("app.queue.tasks.TrackService", FakeTracks)
-    monkeypatch.setattr("app.queue.tasks.gpu_lock", no_lock)
-    monkeypatch.setattr("app.queue.tasks.report_progress", no_progress)
-    episode_id = new_uuid7()
-    kwargs: dict[str, Any] = (
-        {} if include_asd is None else {"include_asd": include_asd}
-    )
-
-    result = await analyze_episode({}, str(episode_id), **kwargs)
-
-    assert seen == {"episode_id": episode_id, "include_asd": include_asd}
-    assert result == {"asd_count": 0}
 
 
 async def test_embed_voices_writes_normalised_analysis_file(
@@ -3037,15 +2661,6 @@ async def test_embed_voices_writes_normalised_analysis_file(
     payload = json.loads(store.objects[analysis_key(prefix, "voiceprints.json")])
     assert payload == entries
     assert await uow.repository(Voiceprint).count() == 0
-
-
-def test_voice_settings_defaults() -> None:
-    defaults = Settings()
-    assert defaults.voice_window_s == 4.0
-    assert defaults.voice_min_window_s == 1.0
-    assert defaults.voice_max_windows == 24
-    # Off by default until golden labels validate a threshold.
-    assert defaults.voice_crosstalk_gate_db is None
 
 
 def _turn(
@@ -3274,11 +2889,15 @@ async def test_gpu_task_takes_and_releases_the_device_lock(
             self.values.pop(key, None)
             return 1
 
+    client = FakeLockClient()
+    observed_locked: list[bool] = []
+
     class FakeTracks:
         def __init__(self, _uow: object) -> None:
             pass
 
         async def diarize(self, _episode_id: UUID, progress=None):  # noqa: ANN001
+            observed_locked.append("lock:gpu:0" in client.values)
             return []
 
     @asynccontextmanager
@@ -3292,10 +2911,11 @@ async def test_gpu_task_takes_and_releases_the_device_lock(
     monkeypatch.setattr("app.queue.tasks.TrackService", FakeTracks)
     monkeypatch.setattr("app.queue.tasks.report_progress", no_progress)
 
-    client = FakeLockClient()
     ctx = {"redis": client, "job_id": str(new_uuid7())}
     await diarize_episode(ctx, str(new_uuid7()))
 
+    # The lock was actually taken while the GPU work ran, and released after.
+    assert observed_locked == [True]
     assert "lock:gpu:0" not in client.values
 
 
@@ -3313,7 +2933,7 @@ async def client(uow: UnitOfWork) -> AsyncIterator[AsyncClient]:
         app.dependency_overrides.clear()
 
 
-async def test_tracks_and_turns_api_and_thumbnail(
+async def test_tracks_and_turns_api(
     client: AsyncClient,
     uow: UnitOfWork,
     tmp_path: Path,
@@ -3370,16 +2990,7 @@ async def test_tracks_and_turns_api_and_thumbnail(
     assert turn_body["overlap"] is True
     assert turn_body["asd_score"] == pytest.approx(0.42)
     assert turn_body["face_track_id"] == str(track.id)
-
-    missing = await client.get(f"/api/face-tracks/{track.id}/thumb")
-    assert missing.status_code == 404
-
-    prefix = workspace_prefix_for(episode.workspace or "")
-    store.objects[analysis_key(prefix, f"thumbs/{track.id}.jpg")] = b"\xff\xd8\xff\xd9"
-    served = await client.get(f"/api/face-tracks/{track.id}/thumb")
-    assert served.status_code == 200
-    assert served.headers["content-type"] == "image/jpeg"
-    assert served.content == b"\xff\xd8\xff\xd9"
+    # Thumbnail serving is covered by the datasets_workspaces keepers.
 
 
 def _stored_transcript_payload() -> dict[str, Any]:

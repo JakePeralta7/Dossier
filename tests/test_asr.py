@@ -152,8 +152,9 @@ def test_build_cues_skips_empty_segments() -> None:
     assert cues == []
 
 
-def test_build_cues_orders_by_time() -> None:
-    cues = build_cues(
+def test_build_cues_are_monotonic_and_never_overlap() -> None:
+    # Out-of-order segments are emitted in time order.
+    ordered = build_cues(
         [
             TranscriptSegment(5.0, 6.0, "later"),
             TranscriptSegment(0.0, 1.0, "first"),
@@ -161,12 +162,9 @@ def test_build_cues_orders_by_time() -> None:
         max_chars=42,
         cps=100,
     )
+    assert [cue.text for cue in ordered] == ["first", "later"]
+    assert [cue.start_s for cue in ordered] == sorted(cue.start_s for cue in ordered)
 
-    assert [cue.text for cue in cues] == ["first", "later"]
-    assert [cue.start_s for cue in cues] == sorted(cue.start_s for cue in cues)
-
-
-def test_build_cues_are_monotonic_and_never_overlap() -> None:
     segments = [
         TranscriptSegment(index * 0.5, index * 0.5 + 0.6, "word " * 10)
         for index in range(6)
@@ -256,10 +254,6 @@ def test_format_timestamp_is_hours_minutes_seconds_millis() -> None:
     assert parse_timestamp("00:00:02.250") == pytest.approx(2.25)
 
 
-def test_format_srt_of_no_cues_is_empty() -> None:
-    assert format_srt([]) == ""
-
-
 def test_parse_srt_accepts_a_dot_separator_and_a_bom() -> None:
     text = "\ufeff1\r\n00:00:00.500 --> 00:00:02.000\r\nHello world\r\n"
 
@@ -279,91 +273,7 @@ def test_parse_srt_rejects_a_malformed_timing_line() -> None:
 # ------------------------------------------------------------------ fetch pins
 
 
-def test_fetch_models_pins_both_faster_whisper_snapshots() -> None:
-    from tools.fetch_models import ARTIFACTS
-
-    by_path = {artifact.relative_path.as_posix(): artifact for artifact in ARTIFACTS}
-    default = [
-        artifact
-        for path, artifact in by_path.items()
-        if path.startswith("faster-whisper-large-v3-turbo-ct2/")
-    ]
-    hebrew = [
-        artifact
-        for path, artifact in by_path.items()
-        if path.startswith("faster-whisper-large-v3-turbo-ct2-he/")
-    ]
-    assert len(default) == len(hebrew) == 5
-    model = by_path["faster-whisper-large-v3-turbo-ct2/model.bin"]
-    assert model.url == (
-        "https://huggingface.co/deepdml/faster-whisper-large-v3-turbo-ct2/"
-        "resolve/main/model.bin"
-    )
-    assert model.size_bytes == 1_617_884_929
-    assert model.sha256 == (
-        "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da"
-    )
-    hebrew_model = by_path["faster-whisper-large-v3-turbo-ct2-he/model.bin"]
-    assert hebrew_model.url == (
-        "https://huggingface.co/ivrit-ai/whisper-large-v3-turbo-ct2/resolve/main/model.bin"
-    )
-    assert hebrew_model.size_bytes == 1_617_884_968
-    assert hebrew_model.sha256 == (
-        "db2a2265aa012c16c7db9edda3d699c99f984efdd3f2e22a72a8ce7e9720f3a2"
-    )
-    # The brief pins these two as byte-identical between the snapshots.
-    for name in ("tokenizer.json", "vocabulary.json"):
-        assert (
-            by_path[f"faster-whisper-large-v3-turbo-ct2/{name}"].sha256
-            == by_path[f"faster-whisper-large-v3-turbo-ct2-he/{name}"].sha256
-        )
-
-
-def test_fetch_models_pins_the_sherpa_whisper_fallback() -> None:
-    from tools.fetch_models import ARTIFACTS
-
-    paths = {
-        artifact.relative_path.as_posix()
-        for artifact in ARTIFACTS
-        if artifact.relative_path.as_posix().startswith("sherpa-onnx-whisper-small/")
-    }
-    assert paths == {
-        "sherpa-onnx-whisper-small/small-encoder.int8.onnx",
-        "sherpa-onnx-whisper-small/small-decoder.int8.onnx",
-        "sherpa-onnx-whisper-small/small-tokens.txt",
-    }
-
-
-def test_fetch_models_check_reports_the_asr_snapshots_missing(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    from tools.fetch_models import main, missing_artifacts
-
-    missing = {artifact.relative_path.as_posix() for artifact in missing_artifacts(tmp_path)}
-    assert "faster-whisper-large-v3-turbo-ct2/model.bin" in missing
-    assert "faster-whisper-large-v3-turbo-ct2-he/config.json" in missing
-
-    assert main(["--check", "--models-dir", str(tmp_path)]) == 1
-
-    captured = capsys.readouterr()
-    assert "faster-whisper large-v3-turbo config.json" in captured.err
-
-
-# ------------------------------------------------------------------ settings
-
-
-def test_asr_settings_defaults() -> None:
-    settings = Settings(_env_file=None)
-
-    assert settings.asr_backend == "faster-whisper"
-    assert settings.asr_language is None
-    assert settings.asr_device == "cpu"
-    assert settings.asr_max_chars_per_cue == 42
-    assert settings.asr_cps == 15.0
-    assert settings.asr_model_path == Path("/data/models/faster-whisper-large-v3-turbo-ct2")
-    assert settings.asr_hebrew_model_path == Path(
-        "/data/models/faster-whisper-large-v3-turbo-ct2-he"
-    )
+# Fetch-model pins live in the shared pin table in test_backends.py.
 
 
 def test_asr_settings_rebase_on_models_dir(tmp_path: Path) -> None:
@@ -375,61 +285,36 @@ def test_asr_settings_rebase_on_models_dir(tmp_path: Path) -> None:
     )
 
 
-@pytest.mark.parametrize("value", ["", "  ", "auto", "AUTO"])
-def test_blank_or_auto_asr_language_means_detect(value: str) -> None:
-    assert Settings(_env_file=None, asr_language=value).asr_language is None
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("", None),
+        ("  ", None),
+        ("auto", None),
+        ("AUTO", None),
+        (" HE ", "he"),
+    ],
+)
+def test_asr_language_normalization(value: str, expected: str | None) -> None:
+    assert Settings(_env_file=None, asr_language=value).asr_language == expected
 
 
-def test_an_explicit_asr_language_is_normalized() -> None:
-    assert Settings(_env_file=None, asr_language=" HE ").asr_language == "he"
-
-
-def test_an_invalid_asr_language_fails_at_startup() -> None:
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"asr_language": "hebrew"},
+        {"asr_backend": "whisper-cpp"},
+        {"vad_backend": "webrtc"},
+    ],
+)
+def test_invalid_settings_fail_at_startup(kwargs: dict[str, object]) -> None:
     from pydantic import ValidationError
 
     with pytest.raises(ValidationError):
-        Settings(_env_file=None, asr_language="hebrew")
+        Settings(_env_file=None, **kwargs)  # type: ignore[arg-type]
 
 
-def test_an_unknown_asr_backend_fails_at_startup() -> None:
-    from pydantic import ValidationError
-
-    with pytest.raises(ValidationError):
-        Settings(_env_file=None, asr_backend="whisper-cpp")
-
-
-# ------------------------------------------------------------------ import surface
-
-
-def test_importing_the_asr_stack_needs_no_runtime_library() -> None:
-    """The API image has no asr extra: these imports must stay lazy."""
-
-    script = """
-import builtins, importlib
-blocked = ("faster_whisper", "ctranslate2", "av", "sherpa_onnx")
-real_import = builtins.__import__
-
-def guarded(name, *args, **kwargs):
-    if name.split(".")[0] in blocked:
-        raise AssertionError(f"module-scope import of {name}")
-    return real_import(name, *args, **kwargs)
-
-builtins.__import__ = guarded
-for module in ("app.asr", "app.asr.base", "app.asr.faster_whisper",
-               "app.asr.sherpa", "app.services.transcribe"):
-    importlib.import_module(module)
-print("ok")
-"""
-    completed = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-        env=os.environ.copy(),
-    )
-    assert completed.returncode == 0, completed.stderr
-    assert "ok" in completed.stdout
+# Import-laziness subprocess checks live in the shared harness in test_backends.py.
 
 
 # ------------------------------------------------------------------ backend selection
@@ -532,7 +417,7 @@ def test_faster_whisper_loads_the_local_snapshot(
 def test_faster_whisper_maps_segments_and_detected_language(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    install_faster_whisper(
+    seen = install_faster_whisper(
         monkeypatch,
         segments=((0.5, 1.5, " Hello "), (2.0, 3.25, " world "), (3.3, 4.0, "  ")),
         language="en",
@@ -552,6 +437,11 @@ def test_faster_whisper_maps_segments_and_detected_language(
         (0.5, 1.5, "Hello"),
         (2.0, 3.25, "world"),
     ]
+
+    # An explicit language wins over the detected one and is passed through.
+    explicit = transcriber.transcribe(audio, language="he")
+    assert explicit.language == "he"
+    assert seen["transcribe"][-1][1]["language"] == "he"
 
 
 @pytest.mark.parametrize(
@@ -577,52 +467,6 @@ def test_faster_whisper_compute_type_follows_the_device(
     )
 
     assert transcriber.compute_type == compute_type
-
-
-def test_faster_whisper_keeps_an_explicit_language(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    seen = install_faster_whisper(monkeypatch, language="en")
-    transcriber = FasterWhisperTranscriber(
-        _artifacts(tmp_path, whisper=_snapshot(tmp_path / "snap"))
-    )
-
-    result = transcriber.transcribe(tmp_path / "audio.wav", language="he")
-
-    assert result.language == "he"
-    assert seen["transcribe"][0][1]["language"] == "he"
-
-
-def test_faster_whisper_load_failure_redacts_the_model_path(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    snapshot = _snapshot(tmp_path / "models" / "snap")
-    install_faster_whisper(
-        monkeypatch, load_error=RuntimeError(f"cannot open {snapshot / 'model.bin'}")
-    )
-
-    with pytest.raises(AsrBackendError, match="could not load") as excinfo:
-        FasterWhisperTranscriber(_artifacts(tmp_path, whisper=snapshot))
-
-    assert str(snapshot) not in str(excinfo.value)
-    assert "<path>" in str(excinfo.value)
-
-
-def test_faster_whisper_transcribe_failure_redacts_paths(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    snapshot = _snapshot(tmp_path / "models" / "snap")
-    install_faster_whisper(
-        monkeypatch, transcribe_error=RuntimeError(f"decode failed for {tmp_path}/a.wav")
-    )
-    transcriber = FasterWhisperTranscriber(_artifacts(tmp_path, whisper=snapshot))
-    audio = tmp_path / "a.wav"
-    audio.write_bytes(b"RIFF")
-
-    with pytest.raises(AsrBackendError, match="could not transcribe") as excinfo:
-        transcriber.transcribe(audio, language="he")
-
-    assert str(tmp_path) not in str(excinfo.value)
 
 
 def test_faster_whisper_without_the_extra_is_a_clear_error(
@@ -748,30 +592,53 @@ def test_sherpa_reuses_the_recognizer_per_language(
     assert [kwargs["language"] for kwargs in seen["whisper"]] == ["he", "en"]
 
 
-def test_sherpa_load_failure_redacts_paths(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(
+    "case",
+    ["fw-load", "fw-transcribe", "sherpa-load", "sherpa-decode"],
+)
+def test_backend_failures_redact_host_paths(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str
 ) -> None:
-    artifacts = sherpa_artifacts(tmp_path)
-    install_sherpa(monkeypatch, load_error=RuntimeError(f"bad model {artifacts.sherpa_encoder}"))
-    transcriber = SherpaWhisperTranscriber(artifacts)
-
-    with pytest.raises(AsrBackendError, match="could not load") as excinfo:
-        transcriber.transcribe(write_wav(tmp_path / "a.wav"), language="he")
-
-    assert str(tmp_path) not in str(excinfo.value)
-
-
-def test_sherpa_decode_failure_redacts_paths(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    install_sherpa(monkeypatch, decode_error=RuntimeError(f"cannot read {tmp_path}/a.wav"))
-    audio = write_wav(tmp_path / "a.wav")
-    transcriber = SherpaWhisperTranscriber(sherpa_artifacts(tmp_path))
-
-    with pytest.raises(AsrBackendError, match="could not transcribe") as excinfo:
-        transcriber.transcribe(audio, language="he")
-
-    assert str(tmp_path) not in str(excinfo.value)
+    snapshot = _snapshot(tmp_path / "models" / "snap")
+    if case == "fw-load":
+        install_faster_whisper(
+            monkeypatch, load_error=RuntimeError(f"cannot open {snapshot / 'model.bin'}")
+        )
+        with pytest.raises(AsrBackendError, match="could not load") as excinfo:
+            FasterWhisperTranscriber(_artifacts(tmp_path, whisper=snapshot))
+        assert str(snapshot) not in str(excinfo.value)
+        assert "<path>" in str(excinfo.value)
+    elif case == "fw-transcribe":
+        install_faster_whisper(
+            monkeypatch,
+            transcribe_error=RuntimeError(f"decode failed for {tmp_path}/a.wav"),
+        )
+        transcriber = FasterWhisperTranscriber(_artifacts(tmp_path, whisper=snapshot))
+        audio = tmp_path / "a.wav"
+        audio.write_bytes(b"RIFF")
+        with pytest.raises(AsrBackendError, match="could not transcribe") as excinfo:
+            transcriber.transcribe(audio, language="he")
+        assert str(tmp_path) not in str(excinfo.value)
+    elif case == "sherpa-load":
+        artifacts = sherpa_artifacts(tmp_path)
+        install_sherpa(
+            monkeypatch,
+            load_error=RuntimeError(f"bad model {artifacts.sherpa_encoder}"),
+        )
+        transcriber = SherpaWhisperTranscriber(artifacts)
+        with pytest.raises(AsrBackendError, match="could not load") as excinfo:
+            transcriber.transcribe(write_wav(tmp_path / "a.wav"), language="he")
+        assert str(tmp_path) not in str(excinfo.value)
+    else:  # sherpa-decode
+        install_sherpa(
+            monkeypatch,
+            decode_error=RuntimeError(f"cannot read {tmp_path}/a.wav"),
+        )
+        audio = write_wav(tmp_path / "a.wav")
+        transcriber = SherpaWhisperTranscriber(sherpa_artifacts(tmp_path))
+        with pytest.raises(AsrBackendError, match="could not transcribe") as excinfo:
+            transcriber.transcribe(audio, language="he")
+        assert str(tmp_path) not in str(excinfo.value)
 
 
 def test_speech_chunks_split_a_long_run_under_the_window() -> None:

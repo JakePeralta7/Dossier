@@ -6,6 +6,7 @@ import io
 import shutil
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import app.media.bundle as bundle_module
@@ -118,8 +119,21 @@ def test_generic_track_title_falls_back_to_the_stream_index(tmp_path: Path) -> N
     assert [source.key for source in bundle.mics] == ["audio2", "shani"]
 
 
-def test_program_angle_prefers_default_disposition(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("first_index", "second_index", "second_disposition"),
+    [
+        # Default disposition wins even at a higher stream index.
+        (0, 5, frozenset({"default"})),
+        # No default: the lowest video index wins.
+        (3, 1, frozenset()),
+    ],
+)
+def test_program_angle_selection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    first_index: int,
+    second_index: int,
+    second_disposition: frozenset[str],
 ) -> None:
     root = tmp_path / "bundle"
     (root / "angles").mkdir(parents=True)
@@ -128,31 +142,8 @@ def test_program_angle_prefers_default_disposition(
     first.write_bytes(b"a")
     second.write_bytes(b"b")
     results = {
-        "a.mp4": _video_result(first, index=0),
-        "b.mp4": _video_result(
-            second, index=5, disposition=frozenset({"default"})
-        ),
-    }
-    monkeypatch.setattr(bundle_module, "probe", lambda path: results[path.name])
-
-    bundle = discover(root)
-
-    assert bundle.program is not None
-    assert bundle.program.path == second.resolve()
-
-
-def test_program_angle_falls_back_to_lowest_video_index(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = tmp_path / "bundle"
-    (root / "angles").mkdir(parents=True)
-    first = root / "angles" / "a.mp4"
-    second = root / "angles" / "b.mp4"
-    first.write_bytes(b"a")
-    second.write_bytes(b"b")
-    results = {
-        "a.mp4": _video_result(first, index=3),
-        "b.mp4": _video_result(second, index=1),
+        "a.mp4": _video_result(first, index=first_index),
+        "b.mp4": _video_result(second, index=second_index, disposition=second_disposition),
     }
     monkeypatch.setattr(bundle_module, "probe", lambda path: results[path.name])
 
@@ -192,7 +183,15 @@ def test_extract_stream_to_local_cache(tmp_path: Path) -> None:
     assert probe(cache).audio is not None
     samples = decode_audio(cache)
     assert samples.size > 0
-    assert decode_audio(video, stream_index=2).size > 0
+    # Speakers in make_multitrack_video are 300/340/380 Hz tones: stream 1
+    # (Illor, extracted above) dominates at ~300 Hz, stream 2 at ~340 Hz.
+    def dominant_hz(values: np.ndarray) -> float:
+        spectrum = np.abs(np.fft.rfft(values))
+        frequencies = np.fft.rfftfreq(values.size, 1 / 16_000)
+        return float(frequencies[int(np.argmax(spectrum))])
+
+    assert dominant_hz(samples) == pytest.approx(300, abs=5)
+    assert dominant_hz(decode_audio(video, stream_index=2)) == pytest.approx(340, abs=5)
 
 
 async def test_ingest_persists_stream_indexes(uow, tmp_path) -> None:  # type: ignore[no-untyped-def]
@@ -202,7 +201,8 @@ async def test_ingest_persists_stream_indexes(uow, tmp_path) -> None:  # type: i
     show = await ShowService(uow).create("Multitrack Show")
     season, _count = await SeasonService(uow).create(show.id, "Season 7")
 
-    episode = await _service(uow, tmp_path).create_from_upload(
+    service = _service(uow, tmp_path)
+    episode = await service.create_from_upload(
         show.id, "S7E10", _upload_items(source), season_id=season.id
     )
 
@@ -219,3 +219,6 @@ async def test_ingest_persists_stream_indexes(uow, tmp_path) -> None:  # type: i
     text = manifest.read_text(encoding="utf-8")
     assert "stream = 2" in text
     assert "stream = 3" in text
+    # Folded in from datasets_workspaces: the manifest is also the store object.
+    store = service.fake_store  # type: ignore[attr-defined]
+    assert store.objects[f"datasets/{episode.workspace}/episode.toml"] == manifest.read_bytes()

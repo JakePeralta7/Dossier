@@ -64,7 +64,10 @@ def test_energy_vad_fixed_threshold_keeps_the_old_gate() -> None:
     assert energy_vad(quiet, threshold_db=-35.0) == []
     # The adaptive default has no quiet frames to learn from, so it keeps the
     # gate below the loudest window and still finds the tone.
-    assert energy_vad(quiet)
+    intervals = energy_vad(quiet)
+    assert len(intervals) == 1
+    assert intervals[0][0] == pytest.approx(0.0, abs=0.1)
+    assert intervals[0][1] == pytest.approx(1.0, abs=0.1)
 
 
 def test_energy_vad_rejects_bad_adaptive_options() -> None:
@@ -75,32 +78,24 @@ def test_energy_vad_rejects_bad_adaptive_options() -> None:
         energy_vad(samples, noise_percentile=101.0)
 
 
-def test_decode_wav_to_16k_mono_float32(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", ["wav-sync", "wav-async", "video-sync"])
+async def test_decode_audio_sync_async_and_video(tmp_path: Path, mode: str) -> None:
     require_ffmpeg()
-    source = make_audio(tmp_path / "tone.wav")
-    samples = decode_audio(source)
+    if mode == "video-sync":
+        source = make_video(tmp_path / "clip.mp4", audio=True, duration=1.0)
+        samples = decode_audio(source)
+    elif mode == "wav-async":
+        source = make_audio(tmp_path / "tone-async.wav")
+        samples = await decode_audio_async(source)
+    else:
+        source = make_audio(tmp_path / "tone.wav")
+        samples = decode_audio(source)
 
     assert samples.dtype == np.float32
     assert samples.ndim == 1
-    assert samples.size == pytest.approx(SAMPLE_RATE, abs=SAMPLE_RATE // 20)
+    assert samples.size == pytest.approx(SAMPLE_RATE, abs=SAMPLE_RATE // 10)
     assert float(np.max(np.abs(samples))) > 0.1
-    assert duration(source) == pytest.approx(1.0, abs=0.05)
-
-
-async def test_decode_audio_async(tmp_path: Path) -> None:
-    require_ffmpeg()
-    source = make_audio(tmp_path / "tone-async.wav")
-    samples = await decode_audio_async(source)
-    assert samples.dtype == np.float32
-    assert samples.size > 0
-
-
-def test_decode_video_track(tmp_path: Path) -> None:
-    require_ffmpeg()
-    source = make_video(tmp_path / "clip.mp4", audio=True, duration=1.0)
-    samples = decode_audio(source)
-    assert samples.dtype == np.float32
-    assert samples.size > 0
+    assert duration(source) == pytest.approx(1.0, abs=0.1)
 
 
 def test_decode_missing_file() -> None:

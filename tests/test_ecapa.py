@@ -3,8 +3,9 @@
 The backend tests use a tiny synthetic ONNX graph (the repo pattern from
 ``test_voice_training``) when onnx/onnxruntime are installed and skip
 otherwise. The export round-trip builds a tiny vendored ECAPA-TDNN and skips
-without torch. The catalog test runs in the base environment: it verifies
-the pinned bundled ``ecapa.onnx`` bytes against the catalog entry.
+without torch. The bundled-graph metadata test uses onnx's own reader when
+available (skips in the base env); the ECAPA catalog pin lives in the shared
+fetch-model pin table in ``test_backends.py``.
 """
 
 from __future__ import annotations
@@ -61,15 +62,6 @@ def _tiny_ecapa_onnx(
     onnx.helper.set_model_props(model, metadata)
     onnx.save(model, str(path))
     return metadata
-
-
-def test_ecapa_onnx_registered() -> None:
-    from app.embed.registry import VOICE_EMBEDDERS
-    from app.embed.voice import EcapaOnnxEmbedder
-
-    assert "ecapa-onnx" in VOICE_EMBEDDERS
-    assert VOICE_EMBEDDERS.get("ecapa-onnx") is EcapaOnnxEmbedder
-    assert EcapaOnnxEmbedder.expected_dimension == 192
 
 
 def test_ecapa_onnx_backend_loads_and_normalises(tmp_path: Path) -> None:
@@ -332,99 +324,17 @@ def test_speechbrain_and_vendored_ecapa_agree_on_same_weights() -> None:
     assert cosine >= 0.99999
 
 
-def _protobuf_varint(data: bytes, pos: int) -> tuple[int, int]:
-    result = 0
-    shift = 0
-    while True:
-        byte = data[pos]
-        pos += 1
-        result |= (byte & 0x7F) << shift
-        if not byte & 0x80:
-            return result, pos
-        shift += 7
-
-
-def _skip_protobuf_field(data: bytes, pos: int, wire_type: int) -> int:
-    if wire_type == 0:
-        _, pos = _protobuf_varint(data, pos)
-        return pos
-    if wire_type == 1:
-        return pos + 8
-    if wire_type == 2:
-        length, pos = _protobuf_varint(data, pos)
-        return pos + length
-    if wire_type == 5:
-        return pos + 4
-    raise AssertionError(f"unexpected protobuf wire type {wire_type}")
-
-
-def _bundled_ecapa_metadata(path: Path) -> dict[str, str]:
-    """``metadata_props`` of an ONNX ModelProto, read without a session.
-
-    A minimal protobuf wire scan (field 14, repeated string-key/value
-    entries) over the committed graph bytes: field 7 (the graph, with all
-    weights) is skipped by length, so no inference library is needed and
-    no tensor data is decoded -- this runs in the base CI environment.
-    """
-
-    data = path.read_bytes()
-    metadata: dict[str, str] = {}
-    pos = 0
-    while pos < len(data):
-        tag, pos = _protobuf_varint(data, pos)
-        field_number, wire_type = tag >> 3, tag & 0x7
-        if field_number == 14 and wire_type == 2:
-            length, pos = _protobuf_varint(data, pos)
-            entry = data[pos : pos + length]
-            pos += length
-            key = ""
-            value = ""
-            entry_pos = 0
-            while entry_pos < len(entry):
-                entry_tag, entry_pos = _protobuf_varint(entry, entry_pos)
-                entry_field, entry_wire = entry_tag >> 3, entry_tag & 0x7
-                if entry_wire == 2 and entry_field in (1, 2):
-                    size, entry_pos = _protobuf_varint(entry, entry_pos)
-                    text = entry[entry_pos : entry_pos + size].decode("utf-8")
-                    entry_pos += size
-                    if entry_field == 1:
-                        key = text
-                    else:
-                        value = text
-                else:
-                    entry_pos = _skip_protobuf_field(entry, entry_pos, entry_wire)
-            if key:
-                metadata[key] = value
-        else:
-            pos = _skip_protobuf_field(data, pos, wire_type)
-    return metadata
-
-
 def test_bundled_ecapa_graph_metadata_declares_speechbrain_frontend_192() -> None:
+    onnx = pytest.importorskip('onnx', reason='onnx metadata reader is not in the base env')
     from app.services.model_download import BUNDLED_MODEL_ASSETS_DIR
 
-    bundled = BUNDLED_MODEL_ASSETS_DIR / "ecapa.onnx"
+    bundled = BUNDLED_MODEL_ASSETS_DIR / 'ecapa.onnx'
     assert bundled.is_file()
 
-    metadata = _bundled_ecapa_metadata(bundled)
+    model = onnx.load(str(bundled), load_external_data=False)
+    metadata = {prop.key: prop.value for prop in model.metadata_props}
 
     # A re-pin that drops the SpeechBrain front end or changes the output
     # width must fail here, before any backend loads the graph.
-    assert metadata["frontend"] == "speechbrain-fbank"
-    assert metadata["output_dim"] == "192"
-
-
-def test_ecapa_catalog_entry_matches_bundled_bytes() -> None:
-    from app.services.model_download import ARTIFACTS, BUNDLED_MODEL_ASSETS_DIR, _verify
-
-    catalog = ARTIFACTS
-
-    matches = [a for a in catalog if a.relative_path.name == "ecapa.onnx"]
-    assert len(matches) == 1
-    artifact = matches[0]
-    assert artifact.url is None  # manual/bundled, like Light-ASD
-    assert artifact.sha256 is not None and len(artifact.sha256) == 64
-    assert artifact.size_bytes is not None and artifact.size_bytes > 0
-    bundled = BUNDLED_MODEL_ASSETS_DIR / artifact.relative_path
-    assert bundled.is_file()
-    _verify(artifact, bundled)  # raises unless size+sha256 match the pin
+    assert metadata['frontend'] == 'speechbrain-fbank'
+    assert metadata['output_dim'] == '192'

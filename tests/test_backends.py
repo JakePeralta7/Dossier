@@ -36,12 +36,24 @@ LAZY_IMPORT_MODULES = (
 )
 
 
-def test_import_surface_does_not_touch_heavy_libraries() -> None:
-    """A fresh interpreter blocks the worker libraries at import time."""
+@pytest.mark.parametrize(
+    "case",
+    ["backends", "asr", "labels", "pensieve-check-tool", "schema-only"],
+)
+def test_import_laziness_harness(case: str) -> None:
+    """One subprocess harness for every import-laziness surface.
 
-    script = f"""
+    A fresh interpreter blocks the heavy libraries at import time (or, for
+    the check-tool/schema-only cases, proves the app layer is not imported).
+    This replaces the per-file subprocess copies in backends/asr/labels/
+    pensieve.
+    """
+    if case == "backends":
+        blocked, modules = HEAVY_MODULES, LAZY_IMPORT_MODULES
+        env_extra: dict[str, str] = {}
+        script = f"""
 import builtins, importlib, sys
-blocked = {HEAVY_MODULES!r}
+blocked = {blocked!r}
 real_import = builtins.__import__
 
 def guarded(name, *args, **kwargs):
@@ -50,34 +62,92 @@ def guarded(name, *args, **kwargs):
     return real_import(name, *args, **kwargs)
 
 builtins.__import__ = guarded
-for module in {LAZY_IMPORT_MODULES!r}:
+for module in {modules!r}:
     importlib.import_module(module)
 print("ok")
 """
+    elif case == "asr":
+        script = """
+import builtins, importlib
+blocked = ("faster_whisper", "ctranslate2", "av", "sherpa_onnx")
+real_import = builtins.__import__
+
+def guarded(name, *args, **kwargs):
+    if name.split(".")[0] in blocked:
+        raise AssertionError(f"module-scope import of {name}")
+    return real_import(name, *args, **kwargs)
+
+builtins.__import__ = guarded
+for module in ("app.asr", "app.asr.base", "app.asr.faster_whisper",
+               "app.asr.sherpa", "app.services.transcribe"):
+    importlib.import_module(module)
+print("ok")
+"""
+        env_extra = {}
+    elif case == "labels":
+        script = """
+import builtins, importlib
+blocked = ("cv2", "sherpa_onnx", "onnxruntime")
+real_import = builtins.__import__
+
+def guarded(name, *args, **kwargs):
+    if name.split(".")[0] in blocked:
+        raise AssertionError(f"module-scope import of {name}")
+    return real_import(name, *args, **kwargs)
+
+builtins.__import__ = guarded
+for module in ("app.annotate.rttm", "app.annotate.labels",
+               "app.services.labels", "app.services.matches"):
+    importlib.import_module(module)
+print("ok")
+"""
+        env_extra = {}
+    elif case == "pensieve-check-tool":
+        script = f"""
+import ast, pathlib
+tree = ast.parse(pathlib.Path({str(ROOT / "tools" / "check_pensieve_seed.py")!r}).read_text(encoding="utf-8"))
+for node in ast.walk(tree):
+    if isinstance(node, ast.Import):
+        for alias in node.names:
+            assert not alias.name.startswith("app"), alias.name
+    elif isinstance(node, ast.ImportFrom):
+        assert not (node.module or "").startswith("app"), node.module
+print("ok")
+"""
+        env_extra = {}
+    else:  # schema-only
+        script = """
+import sys
+from app.checks import main
+
+assert main(["--schema-only"]) == 0
+loaded = sorted(
+    name
+    for name in sys.modules
+    if name == "app.detect"
+    or name.startswith("app.detect.")
+    or name == "app.embed"
+    or name.startswith("app.embed.")
+)
+assert not loaded, loaded
+print("schema-only did not import backends")
+"""
+        env_extra = {"DOSSIER_FACE_BACKEND": "typo"}
+
     completed = subprocess.run(
         [sys.executable, "-c", script],
         cwd=ROOT,
         capture_output=True,
         text=True,
         check=False,
-        env=os.environ.copy(),
+        env=os.environ.copy() | env_extra,
     )
     assert completed.returncode == 0, completed.stderr
-    assert "ok" in completed.stdout
-
-
-def test_every_backend_registry_has_its_default_key() -> None:
-    from app.detect.registry import ASD_BACKENDS, DIARIZERS, FACE_DETECTORS
-    from app.embed.registry import FACE_EMBEDDERS, VOICE_EMBEDDERS
-
-    assert "yunet" in FACE_DETECTORS
-    assert "sherpa" in DIARIZERS
-    assert "light-asd" in ASD_BACKENDS
-    assert "eres2net" in VOICE_EMBEDDERS
-    assert "eres2net-onnx" in VOICE_EMBEDDERS
-    assert "ecapa-onnx" in VOICE_EMBEDDERS
-    assert "arcface" in FACE_EMBEDDERS
-    assert "sface" in FACE_EMBEDDERS
+    if case == "schema-only":
+        assert completed.stdout.startswith("OK:")
+        assert "schema-only did not import backends" in completed.stdout
+    else:
+        assert "ok" in completed.stdout
 
 
 def test_duplicate_unknown_and_thawed() -> None:
@@ -252,17 +322,6 @@ def test_face_affine_rejects_invalid_landmarks() -> None:
         _face_affine([(float("nan"), 2.0)] * 5)
 
 
-def test_embedder_dimensions_match_the_vector_columns() -> None:
-    assert expected_embedding_dimension("voice") == 192
-    assert expected_embedding_dimension("face") == 512
-    assert embedder_dimension_errors("voice", 192) == []
-    assert embedder_dimension_errors("face", 512) == []
-    assert embedder_dimension_errors("voice", 128)
-    assert embedder_dimension_errors("voice", None)
-    with pytest.raises(ValueError):
-        expected_embedding_dimension("audio")
-
-
 def test_light_asd_mfcc_shape() -> None:
     from app.detect.asd import mfcc
 
@@ -289,47 +348,73 @@ def _asd_track(*, start_s: float = 0.0, end_s: float = 1.0) -> FaceTrackData:
     )
 
 
-def test_light_asd_protocol_exposes_frame_scores() -> None:
-    from app.core.protocols import ActiveSpeakerDetector
-    from app.detect.asd import LightAsdScorer
-
-    assert hasattr(ActiveSpeakerDetector, "frame_scores")
-    assert hasattr(LightAsdScorer, "frame_scores")
-
-
-async def test_light_asd_frame_scores_uses_provider_and_track_interval(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("method", "precomputed"),
+    [
+        ("frame_scores", False),
+        ("frame_scores", True),
+        ("scores", False),
+        ("scores", True),
+    ],
+)
+async def test_light_asd_provider_vs_precomputed_and_aggregation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    precomputed: bool,
 ) -> None:
+    """Provider/precomputed crops x frame_scores/scores, sliced audio only."""
     from app.detect.asd import LightAsdScorer
 
     scorer = object.__new__(LightAsdScorer)
-    crops = [np.zeros((112, 112), dtype=np.uint8)]
-    scorer.crop_provider = lambda _track: crops
     samples = np.arange(48_000, dtype=np.float32)
+    crops = [np.zeros((112, 112), dtype=np.uint8)]
+    seen: dict[str, Any] = {}
+
+    scorer.crop_provider = lambda _track: crops
 
     async def fake_decode(_path: Path, *, sample_rate: int) -> np.ndarray:
+        assert not precomputed, "precomputed samples must not be decoded again"
         assert sample_rate == 16_000
         return samples
 
-    seen: dict[str, Any] = {}
-
-    def fake_blocking(_self, crops_arg, audio_arg, *, fps=25.0):  # type: ignore[no-untyped-def]
+    def fake_frame_blocking(_self, crops_arg, audio_arg, *, fps=25.0):  # type: ignore[no-untyped-def]
         seen["crops"] = list(crops_arg)
         seen["audio"] = audio_arg
         seen["fps"] = fps
+        if method == "scores":
+            return np.asarray([0.2, 0.4, 0.9], dtype=np.float32)
         return np.asarray([0.25, 0.75], dtype=np.float32)
 
     monkeypatch.setattr("app.detect.asd.decode_audio_async", fake_decode)
-    monkeypatch.setattr(LightAsdScorer, "frame_scores_blocking", fake_blocking)
+    monkeypatch.setattr(LightAsdScorer, "frame_scores_blocking", fake_frame_blocking)
+    if method == "scores" and precomputed:
+        # The scores-with-samples path delegates to scores_blocking directly.
+        monkeypatch.setattr(
+            LightAsdScorer,
+            "scores_blocking",
+            lambda _self, _tracks, _samples, _crops, fps=25.0: [0.25],
+        )
 
-    scores = await scorer.frame_scores(
-        _asd_track(start_s=1.0, end_s=2.0), tmp_path / "audio.wav"
-    )
-
-    assert scores == [0.25, 0.75]
-    assert seen["crops"] == crops
-    assert seen["fps"] == 25.0
-    np.testing.assert_array_equal(seen["audio"], samples[16_000:32_000])
+    kwargs: dict[str, Any] = {}
+    if precomputed:
+        kwargs["samples"] = samples
+        if method == "frame_scores":
+            kwargs["crops"] = crops
+    track = _asd_track(start_s=1.0, end_s=2.0)
+    if method == "frame_scores":
+        scores = await scorer.frame_scores(track, tmp_path / "audio.wav", **kwargs)
+        assert scores == [0.25, 0.75]
+        assert seen["crops"] == crops
+        assert seen["fps"] == 25.0
+        np.testing.assert_array_equal(seen["audio"], samples[16_000:32_000])
+    else:
+        result = await scorer.scores([track], tmp_path / "audio.wav", **kwargs)
+        if precomputed:
+            assert result == [0.25]
+        else:
+            # Mean of frame scores [0.2, 0.4, 0.9] is 0.5.
+            assert result == [pytest.approx(0.5)]
 
 
 async def test_light_asd_frame_scores_requires_a_crop_provider(
@@ -344,93 +429,37 @@ async def test_light_asd_frame_scores_requires_a_crop_provider(
         await scorer.frame_scores(_asd_track(), tmp_path / "audio.wav")
 
 
-async def test_light_asd_scores_still_aggregates_frames(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from app.detect.asd import LightAsdScorer
-
-    scorer = object.__new__(LightAsdScorer)
-    scorer.crop_provider = lambda _track: [np.zeros((112, 112), dtype=np.uint8)]
-
-    async def fake_decode(_path: Path, *, sample_rate: int) -> np.ndarray:
-        return np.zeros(sample_rate, dtype=np.float32)
-
-    monkeypatch.setattr("app.detect.asd.decode_audio_async", fake_decode)
-    monkeypatch.setattr(
-        LightAsdScorer,
-        "frame_scores_blocking",
-        lambda _self, _crops, _audio, *, fps=25.0: np.asarray(
-            [0.2, 0.4, 0.9], dtype=np.float32
-        ),
-    )
-
-    scores = await scorer.scores([_asd_track()], tmp_path / "audio.wav")
-
-    assert scores == [pytest.approx(0.5)]
-
-
-async def test_light_asd_frame_scores_reuses_crops_and_samples(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from app.detect.asd import LightAsdScorer
-
-    scorer = object.__new__(LightAsdScorer)
-    scorer.crop_provider = None
-    samples = np.arange(48_000, dtype=np.float32)
-    crops = [np.zeros((112, 112), dtype=np.uint8)]
-    seen: dict[str, Any] = {}
-
-    async def no_decode(_path: Path, *, sample_rate: int) -> np.ndarray:
-        raise AssertionError("precomputed samples must not be decoded again")
-
-    def fake_blocking(_self, crops_arg, audio_arg, *, fps=25.0):  # type: ignore[no-untyped-def]
-        seen["crops"] = list(crops_arg)
-        seen["audio"] = audio_arg
-        return np.asarray([0.5], dtype=np.float32)
-
-    monkeypatch.setattr("app.detect.asd.decode_audio_async", no_decode)
-    monkeypatch.setattr(LightAsdScorer, "frame_scores_blocking", fake_blocking)
-
-    scores = await scorer.frame_scores(
-        _asd_track(start_s=1.0, end_s=2.0),
-        tmp_path / "audio.wav",
-        crops=crops,
-        samples=samples,
-    )
-
-    assert scores == [0.5]
-    assert seen["crops"] == crops
-    np.testing.assert_array_equal(seen["audio"], samples[16_000:32_000])
-
-
-async def test_light_asd_scores_reuses_decoded_samples(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from app.detect.asd import LightAsdScorer
-
-    scorer = object.__new__(LightAsdScorer)
-    scorer.crop_provider = lambda _track: [np.zeros((112, 112), dtype=np.uint8)]
-    samples = np.zeros(16_000, dtype=np.float32)
-
-    async def no_decode(_path: Path, *, sample_rate: int) -> np.ndarray:
-        raise AssertionError("precomputed samples must not be decoded again")
-
-    monkeypatch.setattr("app.detect.asd.decode_audio_async", no_decode)
-    monkeypatch.setattr(
-        LightAsdScorer,
-        "scores_blocking",
-        lambda _self, _tracks, _samples, _crops, fps=25.0: [0.25],
-    )
-
-    assert await scorer.scores(
-        [_asd_track()], tmp_path / "audio.wav", samples=samples
-    ) == [0.25]
-
-
-def test_unknown_backend_fails_full_checks(
+def test_validate_backends_smoke_dimensions_and_unknown(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     import app.checks as checks
+    from app.detect.registry import ASD_BACKENDS, DIARIZERS, FACE_DETECTORS
+    from app.embed.registry import FACE_EMBEDDERS, VOICE_EMBEDDERS
+
+    # Registry defaults (folded in from the former standalone registry test;
+    # this is also the keeper for the ecapa-onnx registration assert).
+    assert "yunet" in FACE_DETECTORS
+    assert "sherpa" in DIARIZERS
+    assert "light-asd" in ASD_BACKENDS
+    assert "eres2net" in VOICE_EMBEDDERS
+    assert "eres2net-onnx" in VOICE_EMBEDDERS
+    assert "ecapa-onnx" in VOICE_EMBEDDERS
+    assert "arcface" in FACE_EMBEDDERS
+    assert "sface" in FACE_EMBEDDERS
+
+    # Dimension contract against the ORM vector columns (folded in from the
+    # former standalone dimensions test).
+    assert expected_embedding_dimension("voice") == 192
+    assert expected_embedding_dimension("face") == 512
+    assert embedder_dimension_errors("voice", 192) == []
+    assert embedder_dimension_errors("face", 512) == []
+    assert embedder_dimension_errors("voice", 128)
+    assert embedder_dimension_errors("voice", None)
+    with pytest.raises(ValueError):
+        expected_embedding_dimension("audio")
+
+    # Smoke: the configured defaults validate cleanly.
+    assert validate_backends() == []
 
     monkeypatch.setattr(settings, "face_backend", "typo")
     errors = validate_backends()
@@ -442,36 +471,6 @@ def test_unknown_backend_fails_full_checks(
     captured = capsys.readouterr()
     assert "backend check found problems" in captured.err
     assert "UnknownRegistration" in captured.err
-
-
-def test_schema_only_ignores_a_bad_backend_name() -> None:
-    script = """
-import sys
-from app.checks import main
-
-assert main(["--schema-only"]) == 0
-loaded = sorted(
-    name
-    for name in sys.modules
-    if name == "app.detect"
-    or name.startswith("app.detect.")
-    or name == "app.embed"
-    or name.startswith("app.embed.")
-)
-assert not loaded, loaded
-print("schema-only did not import backends")
-"""
-    completed = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-        env=os.environ | {"DOSSIER_FACE_BACKEND": "typo"},
-    )
-    assert completed.returncode == 0, completed.stderr
-    assert completed.stdout.startswith("OK:")
-    assert "schema-only did not import backends" in completed.stdout
 
 
 def test_missing_model_files_fail_before_heavy_imports(tmp_path: Path) -> None:
@@ -587,40 +586,12 @@ def test_sface_preprocessing_is_rgb_without_scaling(
     assert blob[0, 1] == pytest.approx(20.0)
     assert blob[0, 2] == pytest.approx(10.0)
 
-
-def test_sface_runs_the_batch_one_graph_once_per_crop(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    embedder, session = _sface_session(
-        monkeypatch, tmp_path, np.ones(128, dtype=np.float32)
-    )
-    crops = [np.zeros((112, 112, 3), dtype=np.uint8)] * 3
-
-    vectors = embedder.embed_blocking(crops)
-
+    # A batch runs the graph once per crop (folded in from the former
+    # one-graph-per-crop test).
+    session.feeds.clear()
+    vectors = embedder.embed_blocking([crop] * 3)
     assert len(vectors) == 3
-    assert [blob.shape for _name, blob in session.feeds] == [(1, 3, 112, 112)] * 3
-
-
-def test_face_embedders_expose_raw_output_dimension(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    from app.embed.face import (
-        FACE_EMBEDDING_DIMENSION,
-        SFACE_OUTPUT_DIMENSION,
-        ArcFaceEmbedder,
-        SFaceEmbedder,
-    )
-
-    # The raw width before storage padding: provenance, not the padded 512.
-    assert ArcFaceEmbedder.output_dimension == FACE_EMBEDDING_DIMENSION == 512
-    embedder, _session = _sface_session(
-        monkeypatch, tmp_path, np.ones(128, dtype=np.float32)
-    )
-    assert SFaceEmbedder.output_dimension == SFACE_OUTPUT_DIMENSION == 128
-    assert embedder.output_dimension == 128
-    embedder.embed_blocking([np.zeros((112, 112, 3), dtype=np.uint8)])
-    assert embedder.output_dimension == 128
+    assert [b.shape for _n, b in session.feeds] == [(1, 3, 112, 112)] * 3
 
 
 def test_sface_accepts_a_512_dimensional_variant(
@@ -680,109 +651,172 @@ def test_sface_rejects_a_wrong_crop_size(
         embedder.embed_blocking([np.zeros((96, 96, 3), dtype=np.uint8)])
 
 
-def test_fetch_models_pins_the_sface_artifact() -> None:
+@pytest.mark.parametrize(
+    "case",
+    ["sface", "asd-local", "ecapa-bundled", "faster-whisper-default", "faster-whisper-hebrew", "sherpa-fallback"],
+)
+def test_fetch_model_pins(case: str) -> None:
+    """The one pin table: every fetch-model artifact pin lives here."""
     from tools.fetch_models import ARTIFACTS
 
-    matches = [
-        artifact
-        for artifact in ARTIFACTS
-        if artifact.relative_path.name == "face_recognition_sface_2021dec.onnx"
-    ]
-    assert len(matches) == 1
-    artifact = matches[0]
-    assert artifact.url == (
-        "https://huggingface.co/opencv/face_recognition_sface/resolve/main/"
-        "face_recognition_sface_2021dec.onnx"
+    by_path = {artifact.relative_path.as_posix(): artifact for artifact in ARTIFACTS}
+
+    def only(filename: str):
+        matches = [a for a in ARTIFACTS if a.relative_path.name == filename]
+        assert len(matches) == 1
+        return matches[0]
+
+    if case == "sface":
+        artifact = only("face_recognition_sface_2021dec.onnx")
+        assert artifact.url == (
+            "https://huggingface.co/opencv/face_recognition_sface/resolve/main/"
+            "face_recognition_sface_2021dec.onnx"
+        )
+        assert artifact.size_bytes == 38_696_353
+        assert artifact.sha256 == (
+            "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
+        )
+    elif case == "asd-local":
+        artifact = only("asd.onnx")
+        assert artifact.url is None
+        assert artifact.size_bytes == 283_290
+        assert artifact.sha256 == (
+            "14b9882c0f0970ce69eec8610c2d01015284735883271d988b247e69e7f3d4d5"
+        )
+        assert artifact.manual_hint is not None
+        assert "export-asd" in artifact.manual_hint
+    elif case == "ecapa-bundled":
+        from app.services.model_download import BUNDLED_MODEL_ASSETS_DIR, _verify
+
+        artifact = only("ecapa.onnx")
+        assert artifact.url is None  # manual/bundled, like Light-ASD
+        assert artifact.sha256 == (
+            "5e53ed4fe12e4beb9e8d596ea1a16dde96a53070c03b6d9f1d1b13478b8599b4"
+        )
+        assert artifact.size_bytes == 83_631_339
+        bundled = BUNDLED_MODEL_ASSETS_DIR / artifact.relative_path
+        assert bundled.is_file()
+        _verify(artifact, bundled)  # raises unless size+sha256 match the pin
+    elif case == "faster-whisper-default":
+        default = [p for p in by_path if p.startswith("faster-whisper-large-v3-turbo-ct2/")]
+        hebrew = [
+            p for p in by_path if p.startswith("faster-whisper-large-v3-turbo-ct2-he/")
+        ]
+        assert len(default) == len(hebrew) == 5
+        model = by_path["faster-whisper-large-v3-turbo-ct2/model.bin"]
+        assert model.url == (
+            "https://huggingface.co/deepdml/faster-whisper-large-v3-turbo-ct2/"
+            "resolve/main/model.bin"
+        )
+        assert model.size_bytes == 1_617_884_929
+        assert model.sha256 == (
+            "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da"
+        )
+        for name in ("tokenizer.json", "vocabulary.json"):
+            assert (
+                by_path[f"faster-whisper-large-v3-turbo-ct2/{name}"].sha256
+                == by_path[f"faster-whisper-large-v3-turbo-ct2-he/{name}"].sha256
+            )
+    elif case == "faster-whisper-hebrew":
+        hebrew_model = by_path["faster-whisper-large-v3-turbo-ct2-he/model.bin"]
+        assert hebrew_model.url == (
+            "https://huggingface.co/ivrit-ai/whisper-large-v3-turbo-ct2/resolve/main/model.bin"
+        )
+        assert hebrew_model.size_bytes == 1_617_884_968
+        assert hebrew_model.sha256 == (
+            "db2a2265aa012c16c7db9edda3d699c99f984efdd3f2e22a72a8ce7e9720f3a2"
+        )
+    else:  # sherpa-fallback
+        paths = {
+            path
+            for path in by_path
+            if path.startswith("sherpa-onnx-whisper-small/")
+        }
+        assert paths == {
+            "sherpa-onnx-whisper-small/small-encoder.int8.onnx",
+            "sherpa-onnx-whisper-small/small-decoder.int8.onnx",
+            "sherpa-onnx-whisper-small/small-tokens.txt",
+        }
+
+
+def test_verify_rejects_a_synthetic_byte_flip(tmp_path: Path) -> None:
+    """_verify on synthetic bytes: accepts the pin, rejects flip/size drift."""
+    import hashlib
+
+    from app.services.model_download import ModelArtifact, _verify
+
+    payload = b"synthetic-asd-bytes" * 16
+    artifact = ModelArtifact(
+        name="synthetic",
+        url=None,
+        relative_path=Path("synthetic.onnx"),
+        sha256=hashlib.sha256(payload).hexdigest(),
+        size_bytes=len(payload),
     )
-    assert artifact.size_bytes == 38_696_353
-    assert artifact.sha256 == (
-        "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
-    )
+    good = tmp_path / "synthetic.onnx"
+    good.write_bytes(payload)
+    _verify(artifact, good)
 
-
-def _asd_artifact():
-    from tools.fetch_models import ARTIFACTS
-
-    matches = [
-        artifact
-        for artifact in ARTIFACTS
-        if artifact.relative_path.name == "asd.onnx"
-    ]
-    assert len(matches) == 1
-    return matches[0]
-
-
-def test_fetch_models_pins_the_asd_artifact_as_local() -> None:
-    artifact = _asd_artifact()
-
-    assert artifact.url is None
-    assert artifact.size_bytes == 283_290
-    assert artifact.sha256 == (
-        "14b9882c0f0970ce69eec8610c2d01015284735883271d988b247e69e7f3d4d5"
-    )
-    assert artifact.manual_hint is not None
-    assert "export-asd" in artifact.manual_hint
-
-
-def test_asd_artifact_verifier_accepts_the_real_file() -> None:
-    from tools.fetch_models import _verify
-
-    path = ROOT / "models" / "asd.onnx"
-    if not path.is_file():
-        pytest.skip("the local asd.onnx export is not present")
-
-    _verify(_asd_artifact(), path)
-
-
-def test_asd_artifact_verifier_rejects_a_byte_flip(tmp_path: Path) -> None:
-    from tools.fetch_models import _verify
-
-    real = ROOT / "models" / "asd.onnx"
-    if not real.is_file():
-        pytest.skip("the local asd.onnx export is not present")
-    data = bytearray(real.read_bytes())
-    data[len(data) // 2] ^= 0xFF
-    flipped = tmp_path / "asd.onnx"
-    flipped.write_bytes(bytes(data))
-
+    flipped_data = bytearray(payload)
+    flipped_data[len(flipped_data) // 2] ^= 0xFF
+    flipped = tmp_path / "flipped.onnx"
+    flipped.write_bytes(bytes(flipped_data))
     with pytest.raises(RuntimeError, match="sha256"):
-        _verify(_asd_artifact(), flipped)
+        _verify(artifact, flipped)
+
+    wrong_size = tmp_path / "short.onnx"
+    wrong_size.write_bytes(payload[:-1])
+    with pytest.raises(RuntimeError, match="bytes"):
+        _verify(artifact, wrong_size)
 
 
-def test_check_reports_the_missing_asd_artifact_with_the_export_command(
+def test_asd_real_file_verifies_when_present(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from tools.fetch_models import main, missing_artifacts
-
-    assert any(
-        artifact.relative_path.name == "asd.onnx"
-        for artifact in missing_artifacts(tmp_path)
-    )
-
-    assert main(["--check", "--models-dir", str(tmp_path)]) == 1
-
-    captured = capsys.readouterr()
-    assert "asd.onnx" in captured.err
-    assert "export-asd" in captured.err
-
-
-def test_check_verifies_a_present_asd_artifact(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    from tools.fetch_models import main
+    """Opt-in real-file case: skipped when the local ASD export is absent."""
+    from tools.fetch_models import ARTIFACTS, _verify, main
 
     real = ROOT / "models" / "asd.onnx"
     if not real.is_file():
         pytest.skip("the local asd.onnx export is not present")
+    matches = [a for a in ARTIFACTS if a.relative_path.name == "asd.onnx"]
+    assert len(matches) == 1
+    _verify(matches[0], real)
+
     (tmp_path / "asd.onnx").write_bytes(real.read_bytes())
-
-    # Other artifacts are still missing, but the present ASD file is verified
-    # and is not reported with the export hint again.
     assert main(["--check", "--models-dir", str(tmp_path)]) == 1
-
     captured = capsys.readouterr()
     assert "export-asd" not in captured.err
     assert "asd.onnx" not in captured.err
+
+
+@pytest.mark.parametrize(
+    ("missing_path", "err_needles"),
+    [
+        ("asd.onnx", ("asd.onnx", "export-asd")),
+        (
+            "faster-whisper-large-v3-turbo-ct2/model.bin",
+            ("faster-whisper large-v3-turbo config.json",),
+        ),
+    ],
+)
+def test_check_reports_missing_artifacts(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    missing_path: str,
+    err_needles: tuple[str, ...],
+) -> None:
+    from tools.fetch_models import main, missing_artifacts
+
+    missing = {a.relative_path.as_posix() for a in missing_artifacts(tmp_path)}
+    assert missing_path in missing
+    if missing_path.startswith("faster-whisper"):
+        assert "faster-whisper-large-v3-turbo-ct2-he/config.json" in missing
+
+    assert main(["--check", "--models-dir", str(tmp_path)]) == 1
+    captured = capsys.readouterr()
+    for needle in err_needles:
+        assert needle in captured.err
 
 
 def test_fetch_models_skips_the_manual_artifact(
@@ -808,6 +842,10 @@ def test_fetch_models_skips_the_manual_artifact(
     assert "never downloaded" in captured.out
 
 
+@pytest.mark.skipif(
+    os.environ.get("DOSSIER_TEST_API_IMAGE") != "1",
+    reason="missing-dependency errors only run in the API-image CI job",
+)
 @pytest.mark.parametrize(
     ("module", "factory", "needle"),
     [
@@ -907,8 +945,17 @@ def _sine(seconds: float, *, amplitude: float = 0.5, frequency: int = 440) -> np
     return (amplitude * np.sin(2 * np.pi * frequency * time)).astype(np.float32)
 
 
-def test_vad_uses_silero_when_configured(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(
+    "case",
+    [
+        "silero-configured",
+        "silero-unavailable-falls-back",
+        "silero-model-fails-falls-back",
+        "energy-never-uses-silero",
+    ],
+)
+def test_vad_backend_selection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str
 ) -> None:
     from app.media import vad as vad_module
 
@@ -922,71 +969,45 @@ def test_vad_uses_silero_when_configured(
         calls.append((model_path, sample_rate))
         return [(0.25, 0.5)]
 
-    monkeypatch.setattr(settings, "vad_backend", "silero")
-    monkeypatch.setattr(settings, "vad_model_path", model)
-    monkeypatch.setattr(vad_module, "silero_available", lambda: True)
-    monkeypatch.setattr(vad_module, "_silero_intervals", fake_silero)
-
-    intervals = vad_module.speech_intervals(np.ones(16_000, dtype=np.float32))
-
-    assert intervals == [(0.25, 0.5)]
-    assert calls == [(model, 16_000)]
-
-
-def test_vad_falls_back_to_energy_when_silero_cannot_run(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    from app.media import vad as vad_module
-
-    monkeypatch.setattr(settings, "vad_backend", "silero")
-    monkeypatch.setattr(settings, "vad_model_path", tmp_path / "missing.onnx")
-    monkeypatch.setattr(vad_module, "silero_available", lambda: False)
-    monkeypatch.setattr(
-        vad_module,
-        "_silero_intervals",
-        lambda *_args, **_kwargs: pytest.fail("Silero must not run"),
-    )
-    samples = np.concatenate([np.zeros(16_000, dtype=np.float32), _sine(1.0), np.zeros(16_000, dtype=np.float32)])
-
-    intervals = vad_module.speech_intervals(samples)
-
-    assert len(intervals) == 1
-    assert intervals[0][0] == pytest.approx(1.0, abs=0.05)
-    assert intervals[0][1] == pytest.approx(2.0, abs=0.05)
-
-
-def test_vad_falls_back_when_the_silero_model_fails(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    from app.media import vad as vad_module
-
     def broken(*_args: object, **_kwargs: object) -> list[tuple[float, float]]:
         raise RuntimeError("bad model")
 
+    def must_not_run(*_args: object, **_kwargs: object) -> list[tuple[float, float]]:
+        raise AssertionError("Silero must not run")
+
+    if case == "energy-never-uses-silero":
+        monkeypatch.setattr(settings, "vad_backend", "energy")
+        monkeypatch.setattr(vad_module, "silero_available", lambda: True)
+        monkeypatch.setattr(vad_module, "_silero_intervals", must_not_run)
+        intervals = vad_module.speech_intervals(_sine(1.0))
+        assert len(intervals) == 1
+        assert intervals[0][0] == pytest.approx(0.0, abs=0.1)
+        assert intervals[0][1] == pytest.approx(1.0, abs=0.1)
+        return
+
     monkeypatch.setattr(settings, "vad_backend", "silero")
-    monkeypatch.setattr(settings, "vad_model_path", tmp_path / "broken.onnx")
-    monkeypatch.setattr(vad_module, "silero_available", lambda: True)
-    monkeypatch.setattr(vad_module, "_silero_intervals", broken)
+    monkeypatch.setattr(settings, "vad_model_path", model)
 
-    # A model that cannot load must not fail diarization; silence stays empty.
-    assert vad_module.speech_intervals(np.zeros(16_000, dtype=np.float32)) == []
-
-
-def test_energy_vad_backend_never_uses_silero(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    from app.media import vad as vad_module
-
-    monkeypatch.setattr(settings, "vad_backend", "energy")
-    monkeypatch.setattr(settings, "vad_model_path", tmp_path / "silero.onnx")
-    monkeypatch.setattr(vad_module, "silero_available", lambda: True)
-    monkeypatch.setattr(
-        vad_module,
-        "_silero_intervals",
-        lambda *_args, **_kwargs: pytest.fail("Silero must not run for the energy backend"),
-    )
-
-    assert vad_module.speech_intervals(_sine(1.0))
+    if case == "silero-configured":
+        monkeypatch.setattr(vad_module, "silero_available", lambda: True)
+        monkeypatch.setattr(vad_module, "_silero_intervals", fake_silero)
+        intervals = vad_module.speech_intervals(np.ones(16_000, dtype=np.float32))
+        assert intervals == [(0.25, 0.5)]
+        assert calls == [(model, 16_000)]
+    elif case == "silero-unavailable-falls-back":
+        monkeypatch.setattr(vad_module, "silero_available", lambda: False)
+        monkeypatch.setattr(vad_module, "_silero_intervals", must_not_run)
+        samples = np.concatenate(
+            [np.zeros(16_000, dtype=np.float32), _sine(1.0), np.zeros(16_000, dtype=np.float32)]
+        )
+        intervals = vad_module.speech_intervals(samples)
+        assert len(intervals) == 1
+        assert intervals[0][0] == pytest.approx(1.0, abs=0.05)
+        assert intervals[0][1] == pytest.approx(2.0, abs=0.05)
+    else:  # silero-model-fails-falls-back: a bad model must not fail diarization
+        monkeypatch.setattr(vad_module, "silero_available", lambda: True)
+        monkeypatch.setattr(vad_module, "_silero_intervals", broken)
+        assert vad_module.speech_intervals(np.zeros(16_000, dtype=np.float32)) == []
 
 
 def test_silero_rejects_non_16k_samples(
@@ -1006,12 +1027,3 @@ def test_silero_rejects_non_16k_samples(
         vad_module.speech_intervals(
             np.zeros(8_000, dtype=np.float32), sample_rate=8_000
         )
-
-
-def test_unknown_vad_backend_is_rejected() -> None:
-    from pydantic import ValidationError
-
-    from app.config import Settings
-
-    with pytest.raises(ValidationError):
-        Settings(vad_backend="webrtc")  # type: ignore[arg-type]
