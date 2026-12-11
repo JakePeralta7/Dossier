@@ -266,6 +266,81 @@ describe('EditorPage stage', () => {
     expect(iframe).toHaveClass('w-full');
   });
 
+  it('fades in only after the current generation leaves waiting, and resets on reopen', async () => {
+    const session = makeSession({
+      state: 'waiting',
+      statusText: 'Waiting for the editor…',
+    });
+    const { rerenderEditor } = renderEditorPage({ session });
+
+    const iframe = await screen.findByTitle('FilmCraft editor — Pilot');
+    // Present but not animating: the editor has not signalled ready yet.
+    expect(iframe).not.toHaveClass('animate-fade-in');
+
+    // filmcraft:ready resolves the wait; the hook moves to importing.
+    session.state = 'importing';
+    session.statusText = 'Loading clip 1 of 3: a.mp4…';
+    rerenderEditor();
+    expect(screen.getByTitle('FilmCraft editor — Pilot')).toBe(iframe);
+    expect(iframe).toHaveClass('animate-fade-in');
+
+    session.state = 'editing';
+    session.statusText = 'Editing. Saving creates a new Dossier revision.';
+    rerenderEditor();
+    expect(iframe).toHaveClass('animate-fade-in');
+
+    // A failure after ready keeps the latch (no class removal/replay).
+    session.state = 'failed';
+    session.statusText = 'The editor failed.';
+    rerenderEditor();
+    expect(iframe).toHaveClass('animate-fade-in');
+
+    // Reopen: the hook bumps the generation key before its snapshot resets
+    // through opening/waiting, so the new iframe must not fade in on either
+    // the stale snapshot or the pre-ready states.
+    session.iframeKey = 1;
+    session.state = 'saved';
+    rerenderEditor();
+    const reopened = screen.getByTitle('FilmCraft editor — Pilot');
+    expect(reopened).not.toBe(iframe);
+    expect(reopened).not.toHaveClass('animate-fade-in');
+
+    session.state = 'opening';
+    session.statusText = 'Opening the editor…';
+    rerenderEditor();
+    expect(reopened).not.toHaveClass('animate-fade-in');
+
+    session.state = 'waiting';
+    session.statusText = 'Waiting for the editor…';
+    rerenderEditor();
+    expect(reopened).not.toHaveClass('animate-fade-in');
+
+    session.state = 'importing';
+    session.statusText = 'Loading clip 1 of 3: a.mp4…';
+    rerenderEditor();
+    expect(screen.getByTitle('FilmCraft editor — Pilot')).toBe(reopened);
+    expect(reopened).toHaveClass('animate-fade-in');
+  });
+
+  it('does not fade in when the editor fails before ready', async () => {
+    const session = makeSession({
+      state: 'waiting',
+      statusText: 'Waiting for the editor…',
+    });
+    const { rerenderEditor } = renderEditorPage({ session });
+
+    const iframe = await screen.findByTitle('FilmCraft editor — Pilot');
+    expect(iframe).not.toHaveClass('animate-fade-in');
+
+    session.state = 'failed';
+    session.statusText = 'Could not open the editor.';
+    session.error = 'The editor did not become ready in time.';
+    rerenderEditor();
+
+    expect(screen.getByTitle('FilmCraft editor — Pilot')).toBe(iframe);
+    expect(iframe).not.toHaveClass('animate-fade-in');
+  });
+
   it('remounts the iframe when the session generation changes', async () => {
     const session = makeSession({
       state: 'editing',

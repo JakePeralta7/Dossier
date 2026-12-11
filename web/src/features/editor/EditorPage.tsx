@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import { Alert, Button } from '@ui';
@@ -11,6 +11,21 @@ const INVALID_EPISODE_MESSAGE =
 
 const LEAVE_UNSAVED_MESSAGE =
   'Unsaved changes in the editor will be lost. Leave the editor anyway?';
+
+/**
+ * States reachable only after `filmcraft:ready`: the ready wait resolves
+ * into importing/opening-project, then editing and its downstream states.
+ * `failed` is deliberately excluded — it is reachable before ready (session
+ * creation, ready timeout) as well as after it.
+ */
+const READY_STATES: ReadonlySet<EditorSessionState> = new Set([
+  'importing',
+  'opening-project',
+  'editing',
+  'saved',
+  'stale',
+  'expired',
+]);
 
 function reopenLabel(state: EditorSessionState): string {
   switch (state) {
@@ -42,6 +57,33 @@ export function EditorPage() {
   // POSTs nothing for a missing id) and the label fetch below is skipped.
   const session = useEditorSession(isValidEpisodeId ? episodeId : null);
   const [episodeTitle, setEpisodeTitle] = useState<string | null>(null);
+
+  // Fade the iframe in once per generation, only after that generation's
+  // editor has signalled ready (the latch effect below). The latch is keyed
+  // by generation (episode + iframeKey), so reopening or changing episode
+  // mismatches until the new generation leaves `waiting`, while a later
+  // `failed` keeps the latch (and the class) instead of removing it. The
+  // reset effect is declared after the latch so that, on the commit where
+  // the generation changes, the reset wins over a latch read from the
+  // previous snapshot.
+  const generationKey = `${episodeId}:${session.iframeKey}`;
+  const [readyGeneration, setReadyGeneration] = useState<string | null>(null);
+  const previousGenerationRef = useRef(generationKey);
+
+  useEffect(() => {
+    if (READY_STATES.has(session.state)) {
+      setReadyGeneration(generationKey);
+    }
+  }, [generationKey, session.state]);
+
+  useEffect(() => {
+    if (previousGenerationRef.current !== generationKey) {
+      previousGenerationRef.current = generationKey;
+      setReadyGeneration(null);
+    }
+  }, [generationKey]);
+
+  const editorReady = readyGeneration === generationKey;
 
   useEffect(() => {
     if (!isValidEpisodeId) {
@@ -152,7 +194,7 @@ export function EditorPage() {
             title={episodeTitle ? `FilmCraft editor — ${episodeTitle}` : 'FilmCraft editor'}
             allow="fullscreen; clipboard-read; clipboard-write"
             allowFullScreen
-            className="h-full w-full animate-fade-in border-0"
+            className={`h-full w-full border-0${editorReady ? ' animate-fade-in' : ''}`}
           />
         ) : null}
       </main>
