@@ -55,12 +55,13 @@ export function isVideoSource(source: Source): boolean {
 
 /**
  * Friendly label for a face-detection cluster (`<source key>:c<n>`):
- * `Face {n + 1}`, with a generic fallback when the cluster carries no
- * trailing face number. Speaker clusters belong to {@link speakerLabel}.
+ * `Face {n}` (backend enumerates faces from c1), with a generic fallback
+ * when the cluster carries no trailing face number. Speaker clusters
+ * belong to {@link speakerLabel}.
  */
 export function faceLabel(cluster: string): string {
   const match = /:c(\d+)$/.exec(cluster);
-  if (match) return `Face ${Number(match[1]) + 1}`;
+  if (match) return `Face ${Number(match[1])}`;
   return 'Face track';
 }
 

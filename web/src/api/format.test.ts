@@ -91,9 +91,9 @@ describe('speakerLabel', () => {
 
 describe('faceLabel', () => {
   it('numbers face clusters from their trailing :c<n> index', () => {
-    expect(faceLabel('cam1:c0')).toBe('Face 1');
-    expect(faceLabel('cam1:c1')).toBe('Face 2');
-    expect(faceLabel('wide:c12')).toBe('Face 13');
+    expect(faceLabel('cam1:c1')).toBe('Face 1');
+    expect(faceLabel('cam1:c2')).toBe('Face 2');
+    expect(faceLabel('wide:c12')).toBe('Face 12');
   });
 
   it('falls back to Face track when the cluster has no face number', () => {

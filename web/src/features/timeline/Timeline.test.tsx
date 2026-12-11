@@ -11,7 +11,7 @@ function renderTimeline(onSeek = vi.fn()) {
     <Timeline
       duration={100}
       currentTime={25}
-      tracks={[makeTrack({ id: 'track-1', cluster: 'cam1:c0', start_s: 30, end_s: 40 })]}
+      tracks={[makeTrack({ id: 'track-1', cluster: 'cam1:c1', start_s: 30, end_s: 40 })]}
       turns={[makeTurn({ id: 'turn-1', cluster: 'SPEAKER_00', start_s: 10, end_s: 20 })]}
       sources={[source]}
       selectedSourceId={source.id}
@@ -62,7 +62,7 @@ describe('Timeline accessibility', () => {
   it('labels the face lane with the friendly face label, never the raw cluster', () => {
     renderTimeline();
     expect(screen.getByText('Face 1')).toBeInTheDocument();
-    expect(screen.queryByText('cam1:c0')).not.toBeInTheDocument();
+    expect(screen.queryByText('cam1:c1')).not.toBeInTheDocument();
     expect(screen.queryAllByText('Unknown speaker')).toHaveLength(1);
   });
 

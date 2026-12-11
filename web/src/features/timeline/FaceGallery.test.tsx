@@ -12,7 +12,7 @@ describe('FaceGallery', () => {
     const track = makeTrack({
       id: 'track-1',
       source_id: source.id,
-      cluster: 'cam1:c0',
+      cluster: 'cam1:c1',
       start_s: 30,
       end_s: 40,
     });
@@ -27,7 +27,7 @@ describe('FaceGallery', () => {
 
     expect(screen.getByText('Face 1')).toBeInTheDocument();
     expect(screen.getByText('0:30–0:40')).toBeInTheDocument();
-    expect(screen.queryByText('cam1:c0')).not.toBeInTheDocument();
+    expect(screen.queryByText('cam1:c1')).not.toBeInTheDocument();
     expect(screen.queryByText('Unknown speaker')).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /Face 1/ }));
