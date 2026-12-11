@@ -384,3 +384,24 @@ def test_stage_uploads_rejection_table(
         assert not uploads.exists()
     else:
         assert list(uploads.iterdir()) == []
+
+
+async def test_upload_quotas_come_from_settings(
+    uow, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    """The service passes the settings quotas into staging and maps the
+    staging ValueError onto InvalidOperationError (the table above only
+    proves an explicit max_files argument is enforced)."""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "upload_max_files", 1)
+    show = await ShowService(uow).create("Quota Upload Show")
+    items = [
+        UploadItem("a.mp4", io.BytesIO(b"a")),
+        UploadItem("b.mp4", io.BytesIO(b"b")),
+    ]
+
+    with pytest.raises(InvalidOperationError, match="upload quota"):
+        await _service(uow, tmp_path).create_from_upload(
+            show.id, "", items, season_id=await _season_id(uow, show.id)
+        )

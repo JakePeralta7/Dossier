@@ -171,6 +171,13 @@ async def test_person_and_episode_routes(client: AsyncClient) -> None:
     assert episode_detail.json()["sources"] == []
 
 
+async def test_storage_roots_routes_are_gone(client: AsyncClient) -> None:
+    # Storage-root ingest was removed (feat(storage)!): no roots list or
+    # browse endpoint — a re-added route answering 200 must fail here.
+    assert (await client.get('/api/storage/roots')).status_code == 404
+    assert (await client.get('/api/storage/roots/podcasts/browse')).status_code == 404
+
+
 async def test_create_and_ingest_reject_removed_path_fields(
     client: AsyncClient,
 ) -> None:

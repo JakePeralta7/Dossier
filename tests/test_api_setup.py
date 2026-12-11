@@ -1202,6 +1202,15 @@ async def test_operator_endpoint_shape_and_no_secrets(
     monkeypatch.setattr(settings, "face_match_floor", None)
     monkeypatch.setattr(settings, "face_match_margin", None)
     monkeypatch.setattr(settings, "asr_language", None)
+    # Representative effective values (one per field group) so the settings →
+    # operator-facts mapping stays pinned without echoing every field.
+    monkeypatch.setattr(settings, "queue_names", "cpu,gpu:0")
+    monkeypatch.setattr(settings, "models_dir", config_dir / "models")
+    monkeypatch.setattr(settings, "upload_max_bytes", 12345)
+    monkeypatch.setattr(settings, "upload_max_files", 7)
+    monkeypatch.setattr(settings, "asr_backend", "test-asr-backend")
+    monkeypatch.setattr(settings, "voice_backend", "test-voice-backend")
+    monkeypatch.setattr(settings, "face_backend", "test-face-backend")
 
     response = await client.get("/api/settings/operator")
 
@@ -1214,6 +1223,13 @@ async def test_operator_endpoint_shape_and_no_secrets(
     # Unset face settings inherit the legacy gates (settings layer only).
     assert body["face_floor"] == pytest.approx(0.71)
     assert body["face_margin"] == pytest.approx(0.09)
+    assert body["queue_names"] == "cpu,gpu:0"
+    assert body["models_dir"] == str(config_dir / "models")
+    assert body["upload_max_bytes"] == 12345
+    assert body["upload_max_files"] == 7
+    assert body["asr_backend"] == "test-asr-backend"
+    assert body["voice_backend"] == "test-voice-backend"
+    assert body["face_backend"] == "test-face-backend"
     # No secret material or secret-file plumbing anywhere in the payload.
     assert not any("secret" in key or "access_key" in key for key in body)
     _assert_secret_free(response.text)
