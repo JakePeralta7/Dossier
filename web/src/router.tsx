@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
+import { Loading } from '@ui';
 import { api } from './api/client';
 import { AppShell } from './components/AppShell';
 import { DashboardPage } from './pages/DashboardPage';
@@ -11,6 +12,12 @@ import { PeoplePage } from './pages/PeoplePage';
 import { SettingsPage } from './pages/SettingsPage';
 import { ShowPage } from './pages/ShowPage';
 import { ShowsPage } from './pages/ShowsPage';
+
+// Lazy so the editor bridge code stays out of the main bundle; the route
+// renders full-viewport outside AppShell.
+const EditorPage = lazy(() =>
+  import('./features/editor/EditorPage').then((module) => ({ default: module.EditorPage })),
+);
 
 /**
  * First-run redirect guard: while setup is incomplete, the only useful
@@ -48,6 +55,14 @@ export function AppRoutes() {
   return (
     <Routes>
       <Route element={<SetupGuard />}>
+        <Route
+          path="episodes/:id/editor"
+          element={
+            <Suspense fallback={<Loading fullPage label="Opening the editor…" />}>
+              <EditorPage />
+            </Suspense>
+          }
+        />
         <Route element={<AppShell />}>
           <Route index element={<DashboardPage />} />
           <Route path="shows" element={<ShowsPage />} />

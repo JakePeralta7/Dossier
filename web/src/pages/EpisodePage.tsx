@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, ExternalLink, Film, Scissors } from 'lucide-react';
+import { Clapperboard, Download, Film, Scissors } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import {
   Breadcrumbs,
@@ -29,7 +29,6 @@ import { FaceGallery } from '../features/timeline/FaceGallery';
 import { Timeline } from '../features/timeline/Timeline';
 import { TranscriptPanel } from '../features/timeline/TranscriptPanel';
 import { useEpisodeJobs } from '../features/timeline/useEpisodeJobs';
-import { editorUrl } from './ShowPage';
 
 const EPISODE_TONES: Record<string, BadgeVariant> = {
   pending: 'neutral',
@@ -212,13 +211,9 @@ export function EpisodePage() {
               </Button>
             ) : null}
             <Button asChild variant="secondary">
-              <a
-                href={editorUrl(id)}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <ExternalLink size={15} /> Open in editor
-              </a>
+              <Link to={`/episodes/${id}/editor`}>
+                <Clapperboard size={15} /> Open in editor
+              </Link>
             </Button>
             <Button
               variant="secondary"

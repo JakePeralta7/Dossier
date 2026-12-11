@@ -4,7 +4,7 @@ import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 import { ReactRouterUiProvider } from '@ui/adapters/react-router';
-import { ShowPage, editorUrl } from './ShowPage';
+import { ShowPage } from './ShowPage';
 import { serveShowResourcesApi } from '../test/resources-api';
 import { server } from '../test/server';
 import { EPISODE_ID, SHOW_ID, makeResource } from '../test/fixtures';
@@ -109,18 +109,15 @@ describe('ShowPage tabs', () => {
     ).toBeInTheDocument();
   });
 
-  it('links each episode to the FilmCraft host page on port 8001', async () => {
+  it('links each episode to the in-app editor route in the same tab', async () => {
     serveShowResourcesApi();
     renderShowPage();
     await screen.findByText('Pilot');
 
     const link = screen.getByRole('link', { name: /open in editor/i });
-    expect(link).toHaveAttribute(
-      'href',
-      `http://localhost:8001/host/?episode=${EPISODE_ID}`,
-    );
-    expect(link).toHaveAttribute('target', '_blank');
-    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(link).toHaveAttribute('href', `/episodes/${EPISODE_ID}/editor`);
+    expect(link).not.toHaveAttribute('target');
+    expect(link).not.toHaveAttribute('rel');
   });
 
   it('shows the upload cap hint in the new-episode dialog', async () => {
@@ -151,17 +148,5 @@ describe('ShowPage tabs', () => {
     await waitFor(() => expect(state.operatorRequested).toBe(true));
     expect(screen.getByRole('button', { name: /choose files/i })).toBeVisible();
     expect(screen.queryByText(/GiB/)).not.toBeInTheDocument();
-  });
-
-  it('brackets an IPv6 host exactly once', () => {
-    expect(editorUrl(EPISODE_ID, '[::1]')).toBe(
-      `http://[::1]:8001/host/?episode=${EPISODE_ID}`,
-    );
-    expect(editorUrl(EPISODE_ID, '::1')).toBe(
-      `http://[::1]:8001/host/?episode=${EPISODE_ID}`,
-    );
-    expect(editorUrl(EPISODE_ID, 'dossier.local')).toBe(
-      `http://dossier.local:8001/host/?episode=${EPISODE_ID}`,
-    );
   });
 });

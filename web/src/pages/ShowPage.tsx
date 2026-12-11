@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   Clapperboard,
   Download,
-  ExternalLink,
   FileUp,
   FolderOpen,
   Plus,
@@ -47,18 +46,6 @@ const EPISODE_TONES: Record<string, BadgeVariant> = {
   ready: 'success',
   failed: 'danger',
 };
-
-/**
- * The FilmCraft host page is published beside the API (compose maps it to
- * 8001). The host name comes from the page the operator is already on, so no
- * new setting is needed. `location.hostname` already brackets an IPv6 literal
- * (`[::1]`), so strip the brackets before deciding whether to add them back.
- */
-export function editorUrl(episodeId: string, hostname = window.location.hostname): string {
-  const bare = hostname.replace(/^\[|\]$/g, '');
-  const host = bare.includes(':') ? `[${bare}]` : bare;
-  return `http://${host}:8001/host/?episode=${encodeURIComponent(episodeId)}`;
-}
 
 export function ShowPage() {
   const { id = '' } = useParams<{ id: string }>();
@@ -306,13 +293,9 @@ export function ShowPage() {
                           <div className="flex shrink-0 items-center gap-3">
                             <StatusBadge status={episode.status} toneMap={EPISODE_TONES} />
                             <Button asChild variant="secondary" size="sm">
-                              <a
-                                href={editorUrl(episode.id)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                              >
-                                <ExternalLink size={15} /> Open in editor
-                              </a>
+                              <Link to={`/episodes/${episode.id}/editor`}>
+                                <Clapperboard size={15} /> Open in editor
+                              </Link>
                             </Button>
                           </div>
                         </div>

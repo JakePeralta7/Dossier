@@ -89,18 +89,15 @@ async function waitForEpisode() {
 }
 
 describe('EpisodePage header actions', () => {
-  it('links to the editor with the ShowPage href construction beside Review lineup', async () => {
+  it('links to the in-app editor route in the same tab beside Review lineup', async () => {
     serveEpisodeApi();
     renderEpisodePage();
     await waitForEpisode();
 
     const editor = screen.getByRole('link', { name: /open in editor/i });
-    expect(editor).toHaveAttribute(
-      'href',
-      `http://localhost:8001/host/?episode=${EPISODE_ID}`,
-    );
-    expect(editor).toHaveAttribute('target', '_blank');
-    expect(editor).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(editor).toHaveAttribute('href', `/episodes/${EPISODE_ID}/editor`);
+    expect(editor).not.toHaveAttribute('target');
+    expect(editor).not.toHaveAttribute('rel');
     expect(
       screen.getByRole('link', { name: /review lineup/i }),
     ).toBeInTheDocument();
