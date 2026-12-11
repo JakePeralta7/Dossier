@@ -176,11 +176,11 @@ export function PeoplePage() {
     setDeleteError(null);
     try {
       await api.deletePerson(target.id);
+      setPeople((current) => current.filter((person) => person.id !== target.id));
       setDeleteTarget(null);
       if (selected?.id === target.id) {
         setSelected(null);
       }
-      await load();
     } catch (err) {
       setDeleteError(err instanceof Error ? err.message : 'Could not delete the person.');
     } finally {

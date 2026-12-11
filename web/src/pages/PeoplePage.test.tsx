@@ -23,6 +23,7 @@ interface PeopleApiState {
   people: Person[];
   patches: Array<Record<string, unknown>>;
   deletes: string[];
+  listCalls: number;
 }
 
 function servePeopleApi({
@@ -34,20 +35,21 @@ function servePeopleApi({
   detail?: PersonDetail;
   deleteErrorDetail?: string;
 }): PeopleApiState {
-  const state: PeopleApiState = { people: [...people], patches: [], deletes: [] };
+  const state: PeopleApiState = { people: [...people], patches: [], deletes: [], listCalls: 0 };
   const personDetail =
     detail ?? makePersonDetail({ id: people[0]?.id ?? PERSON_ID, name: people[0]?.name ?? 'Moran' });
 
   server.use(
     http.get('/api/shows/:id', () => HttpResponse.json(makeShow())),
-    http.get('/api/people', () =>
-      HttpResponse.json({
+    http.get('/api/people', () => {
+      state.listCalls += 1;
+      return HttpResponse.json({
         items: state.people,
         total: state.people.length,
         limit: 500,
         offset: 0,
-      }),
-    ),
+      });
+    }),
     http.get('/api/people/:id', () => HttpResponse.json(personDetail)),
     http.patch('/api/people/:id', async ({ params, request }) => {
       const body = (await request.json()) as Record<string, unknown>;
@@ -122,7 +124,7 @@ describe('PeoplePage', () => {
     expect(state.patches[0]).not.toHaveProperty('consent');
   });
 
-  it('deletes a person after confirmation, reloads the roster and clears the selection', async () => {
+  it('deletes a person after confirmation, removes the row in place and clears the selection', async () => {
     const user = userEvent.setup();
     const state = servePeopleApi({
       people: [
@@ -153,6 +155,8 @@ describe('PeoplePage', () => {
       expect(screen.queryByText('Moran')).not.toBeInTheDocument();
     });
     expect(state.deletes).toEqual([PERSON_ID]);
+    // In-place removal: no roster reload (only the initial load fetched).
+    expect(state.listCalls).toBe(1);
     expect(screen.getByText('Dana')).toBeInTheDocument();
     expect(screen.getByText('Nothing selected')).toBeInTheDocument();
   });
