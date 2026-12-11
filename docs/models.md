@@ -394,10 +394,33 @@ max absolute score difference must be at most `1e-4` and the 0.5 decisions
 must agree. TorchScript is still written as a labelled legacy fallback, and
 `ExportResult.artifact` returns ONNX whenever it exists.
 
-## Licenses
+## License audit
 
-Read each upstream model card before redistribution. YuNet, SFace (Apache-2.0)
-and sherpa-onnx are open source; the 3D-Speaker ERes2Net weights and the
-pyannote segmentation weights carry their own terms. InsightFace/ArcFace
-weights are non-commercial. Keep weights out of git and out of published images
-unless the license allows it.
+Audit of the model code and weights Dossier fetches, vendors or may be offered.
+Status meanings: **verified** — the licence text/record was located (in-repo
+vendor `LICENSE`, upstream record cited, or `THIRD_PARTY_NOTICES.md`);
+**inferred** — the weights licence follows the vendored code/checkpoint licence
+but no separate weights licence was checked; **unverified** — not checked, so
+do not redistribute those weights; **excluded** — not used, vendored or
+downloaded by Dossier.
+
+| Model | Code licence | Weights licence | Status | Notes |
+|---|---|---|---|---|
+| YuNet face detection (OpenCV Zoo, 2023mar ONNX) | MIT | MIT | verified | Bundled default detector (`tools/fetch_models.py`). |
+| SFace face recognition (OpenCV Zoo, 2021dec ONNX) | Apache-2.0 | Apache-2.0 | verified | Bundled default face embedder. |
+| pyannote segmentation 3.0 via sherpa-onnx | Apache-2.0 (sherpa-onnx) | upstream pyannote terms, not checked | unverified | Weights carry their own terms; verify before any redistribution. |
+| ERes2Net speaker embeddings, 192-d (3D-Speaker via sherpa-onnx) | Apache-2.0 | **unverified** | unverified | Code is Apache-2.0 (in-tree 3D-Speaker `LICENSE`), but the pretrained weights licence was not independently verified. Keep out of git/images until checked. |
+| ECAPA-TDNN (3D-Speaker vendor recipe) | Apache-2.0 | cleared | verified | Cleared: Apache-2.0 upstream (the ECAPA block is SpeechBrain-derived under Apache-2.0, per the vendor header). |
+| Light-ASD active speaker (vendored checkpoint, pinned ONNX export) | MIT | **inferred** MIT | inferred | MIT vendored `LICENSE` covers the checkpoint it was exported from; no separate weights licence was verified. |
+| Silero VAD ONNX | MIT | MIT | verified | Used only when `DOSSIER_VAD_MODEL_PATH` is configured; otherwise the energy VAD runs. |
+| Whisper large-v3-turbo CT2 (`deepdml/faster-whisper-large-v3-turbo-ct2`) | MIT | MIT | verified | Default ASR snapshot; see `THIRD_PARTY_NOTICES.md`. |
+| Whisper large-v3-turbo CT2, Hebrew (`ivrit-ai/whisper-large-v3-turbo-ct2`) | Apache-2.0 | Apache-2.0 | verified | Hebrew-show ASR snapshot. |
+| sherpa-onnx Whisper small (int8 fallback) | Apache-2.0 (sherpa-onnx) | MIT (conversion of OpenAI Whisper weights) | verified | Recorded in `THIRD_PARTY_NOTICES.md`. |
+| InsightFace / ArcFace pretrained weights | none shipped | non-commercial | excluded | Never downloaded or shipped here; the `arcface` backend stays inert without an operator-supplied artifact whose licence the operator accepts. |
+| DiariZen | none vendored | none vendored | excluded | Not used, vendored or downloaded by Dossier. |
+
+Read each upstream model card before redistribution. Fine-tuned exports
+produced by Dossier training (e.g. `voice.onnx`, ASD re-exports) inherit the
+architecture licences above plus the operator's training-data terms, and are
+operator artifacts: keep weights out of git and out of published images unless
+the licence allows it.
