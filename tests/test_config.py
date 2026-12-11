@@ -184,6 +184,27 @@ def test_asd_fusion_settings_default_to_historical_behaviour() -> None:
         Settings(_env_file=None, asd_smoothing_frames=0)
 
 
+def test_voice_asnorm_and_qmf_settings_default_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    defaults = Settings(_env_file=None)
+
+    assert defaults.voice_asnorm is False
+    assert defaults.voice_qmf_k == 0.0
+    assert Settings(_env_file=None, voice_asnorm=True).voice_asnorm is True
+    assert Settings(_env_file=None, voice_qmf_k=0.25).voice_qmf_k == pytest.approx(0.25)
+    # The quality penalty is monotone by construction: a negative k would
+    # *lower* the gate for low-quality queries, so it is rejected.
+    with pytest.raises(ValueError, match="voice_qmf_k"):
+        Settings(_env_file=None, voice_qmf_k=-0.1)
+
+    monkeypatch.setenv("DOSSIER_VOICE_ASNORM", "true")
+    monkeypatch.setenv("DOSSIER_VOICE_QMF_K", "0.25")
+    from_env = Settings(_env_file=None)
+    assert from_env.voice_asnorm is True
+    assert from_env.voice_qmf_k == pytest.approx(0.25)
+
+
 def test_asd_model_path_rebases_on_models_dir(tmp_path: Path) -> None:
     rebased = Settings(_env_file=None, models_dir=tmp_path)
     assert rebased.asd_model_path == tmp_path / "asd.onnx"

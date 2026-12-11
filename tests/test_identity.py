@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+import numpy as np
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
@@ -39,6 +40,9 @@ from app.services.identity import (
     SKIP_TRACK_MODEL_MISMATCH,
     IdentityService,
     IdentitySuggestions,
+    _as_norm_score,
+    _effective_floor,
+    _rank,
 )
 from app.services.matches import MatchService
 from app.services.pensieve import PensieveExportService
@@ -60,6 +64,10 @@ def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "match_margin", 0.06)
     monkeypatch.setattr(settings, "face_match_floor", None)
     monkeypatch.setattr(settings, "face_match_margin", None)
+    # Voice calibration ships default-off; pin it so an ambient env cannot
+    # change the expectations of the raw-cosine tests.
+    monkeypatch.setattr(settings, "voice_asnorm", False)
+    monkeypatch.setattr(settings, "voice_qmf_k", 0.0)
 
 
 # --------------------------------------------------------------------------- builders
@@ -823,6 +831,252 @@ async def test_candidate_order_is_deterministic(
         "Amy",
         "Zed",
     ]
+
+
+# --------------------------------------------------------------------------- AS-norm / QMF
+#
+# Hand-computed AS-norm values (population std, ddof=0):
+# cohort cosines to the query are listed per test; the adjusted score is
+# ``0.5 * ((s - mu_q) / sigma_q + (s - mu_e) / sigma_e)``.
+
+
+def _vec2(x: float, y: float) -> np.ndarray:
+    return np.array([x, y], dtype=np.float64)
+
+
+def test_as_norm_matches_hand_computed_symmetric_cohort() -> None:
+    # Query (1,0) vs cohort {(1,0)x2, (0,1)x2, (0,-1)x2, (-1,0)x2}: cosines
+    # [1,1,0,0,0,0,-1,-1], mu_q = 0, sigma_q = sqrt(1/2). Enrollment
+    # (0.6,0.8) vs the cohort: [0.6,0.6,0.8,0.8,-0.8,-0.8,-0.6,-0.6], mu_e = 0,
+    # sigma_e = sqrt(1/2). Raw score 0.6, so adjusted = 0.6 / sqrt(1/2).
+    cohort = (
+        [_vec2(1.0, 0.0)] * 2
+        + [_vec2(0.0, 1.0)] * 2
+        + [_vec2(0.0, -1.0)] * 2
+        + [_vec2(-1.0, 0.0)] * 2
+    )
+
+    adjusted = _as_norm_score(0.6, _vec2(1.0, 0.0), _vec2(0.6, 0.8), cohort)
+
+    assert adjusted == pytest.approx(0.6 * math.sqrt(2.0))
+    assert adjusted != pytest.approx(0.6)
+
+
+def test_as_norm_matches_hand_computed_asymmetric_cohort() -> None:
+    # Cohort {(0.6,0.8)x4, (0.6,-0.8)x2, (-0.6,0.8)x2}, query (1,0),
+    # enrollment (0,1), raw score 0. Query cosines: six 0.6, two -0.6, so
+    # mu_q = 0.3 and sigma_q = sqrt(0.36 - 0.09) = sqrt(0.27). Enrollment
+    # cosines: six 0.8, two -0.8, so mu_e = 0.4 and sigma_e = sqrt(0.48).
+    # Adjusted = -0.5 * (0.3/sqrt(0.27) + 0.4/sqrt(0.48)) = -1/sqrt(3).
+    cohort = (
+        [_vec2(0.6, 0.8)] * 4 + [_vec2(0.6, -0.8)] * 2 + [_vec2(-0.6, 0.8)] * 2
+    )
+
+    adjusted = _as_norm_score(0.0, _vec2(1.0, 0.0), _vec2(0.0, 1.0), cohort)
+
+    assert adjusted == pytest.approx(
+        -0.5 * (0.3 / math.sqrt(0.27) + 0.4 / math.sqrt(0.48))
+    )
+    assert adjusted == pytest.approx(-1.0 / math.sqrt(3.0))
+
+
+def test_as_norm_small_or_flat_cohort_is_a_noop() -> None:
+    query = _vec2(1.0, 0.0)
+    enrollment = _vec2(0.6, 0.8)
+
+    # Seven vectors: below the minimum cohort size, raw cosine stands.
+    small = [_vec2(0.6, 0.8)] * 7
+    assert _as_norm_score(0.6, query, enrollment, small) == 0.6
+    assert _as_norm_score(0.6, query, enrollment, []) == 0.6
+    # Eight identical vectors: zero variance, nothing to normalise by.
+    flat = [_vec2(0.6, 0.8)] * 8
+    assert _as_norm_score(0.6, query, enrollment, flat) == 0.6
+
+
+def test_cohort_excluding_drops_only_the_target_person() -> None:
+    from app.services.identity import _cohort_excluding
+
+    dana = new_uuid7()
+    noa = new_uuid7()
+    samples = {
+        dana: [_vec2(1.0, 0.0), _vec2(0.0, 1.0)],
+        noa: [_vec2(0.6, 0.8)],
+    }
+
+    cohort = _cohort_excluding(samples, dana)
+
+    assert len(cohort) == 1
+    assert cohort[0] == pytest.approx(_vec2(0.6, 0.8))
+
+
+def test_rank_applies_asnorm_only_to_voice_evidence() -> None:
+    dana = new_uuid7()
+    centroids = {dana: ("Dana", _vec2(1.0, 0.0))}
+    # Query and enrollment are both (1,0); cohort cosines to both are six
+    # 0.6 and two -0.6 (mu 0.3, sigma sqrt(0.27)), raw score 1.0.
+    cohorts = {dana: [_vec2(0.6, 0.8)] * 6 + [_vec2(-0.6, 0.8)] * 2}
+
+    voice = _rank(_vec2(1.0, 0.0), centroids, 0.65, 0.06, "voice", cohorts)
+    face = _rank(_vec2(1.0, 0.0), centroids, 0.65, 0.06, "face", cohorts)
+
+    assert voice[0].score == pytest.approx((1.0 - 0.3) / math.sqrt(0.27))
+    # Face evidence is never adjusted, even if cohorts are handed in.
+    assert face[0].score == pytest.approx(1.0)
+
+
+def test_effective_floor_quality_penalty_is_monotone() -> None:
+    # k = 0.2 over floor 0.65: quality 1 -> 0.65, 0.5 -> 0.75, 0 -> 0.85.
+    floors = [_effective_floor(0.65, quality, 0.2) for quality in (1.0, 0.5, 0.0)]
+
+    assert floors == pytest.approx([0.65, 0.75, 0.85])
+    assert floors[0] < floors[1] < floors[2]
+    # Default k = 0 leaves every gate exactly at the resolved floor.
+    assert _effective_floor(0.65, 0.0, 0.0) == pytest.approx(0.65)
+    # Out-of-range qualities clamp to the same [0, 1] contract as _quality.
+    assert _effective_floor(0.65, 1.5, 0.2) == pytest.approx(0.65)
+    assert _effective_floor(0.65, -0.5, 0.2) == pytest.approx(0.85)
+
+
+async def _cohort_episode(
+    uow: UnitOfWork, tmp_path: Path, *, quality: float = 0.9
+) -> tuple[Episode, FakeObjectStore, Person]:
+    """Dana (two e1 samples) plus eight one-sample others on one show.
+
+    Dana's AS-norm cohort is exactly the eight other samples: six with
+    first coordinate 0.6 and two with -0.6, so for query and enrollment
+    both e1 the cohort cosines have mu 0.3 and sigma sqrt(0.27).
+    """
+
+    show, episode, _datasets, root, store = await _episode(uow, tmp_path)
+    await _turn(uow, episode.id, "S0")
+    dana = await _person(uow, show.id, "Dana")
+    await _voiceprint(uow, dana.id, _voice_vector(1.0, 0.0))
+    await _voiceprint(uow, dana.id, _voice_vector(1.0, 0.0))
+    for index in range(6):
+        other = await _person(uow, show.id, f"Other {index}")
+        await _voiceprint(uow, other.id, _voice_vector(0.6, 0.8))
+    for index in range(6, 8):
+        other = await _person(uow, show.id, f"Other {index}")
+        await _voiceprint(uow, other.id, _voice_vector(-0.6, 0.8))
+    _write_voiceprints(
+        store, root, [_entry("S0", _voice_vector(1.0, 0.0), quality=quality)]
+    )
+    return episode, store, dana
+
+
+async def test_asnorm_excludes_the_target_person_from_the_cohort(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "voice_asnorm", True)
+    episode, store, dana = await _cohort_episode(uow, tmp_path)
+
+    result = await _suggest(uow, episode.id, store)
+
+    best = result.clusters[0].voice_candidates[0]
+    assert best.person_id == dana.id
+    # (1 - 0.3) / sqrt(0.27) over the eight *other* samples only. Including
+    # Dana's own two e1 samples would give (1 - 0.44) / sqrt(0.2944) instead.
+    assert best.score == pytest.approx((1.0 - 0.3) / math.sqrt(0.27))
+    assert best.accepted is True
+
+
+async def test_asnorm_small_cohort_falls_back_to_raw_cosines_in_suggest(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "voice_asnorm", True)
+    show, episode, _datasets, root, store = await _episode(uow, tmp_path)
+    await _turn(uow, episode.id, "S0")
+    dana = await _person(uow, show.id, "Dana")
+    noa = await _person(uow, show.id, "Noa")
+    await _voiceprint(uow, dana.id, _voice_vector(1.0, 0.0))
+    await _voiceprint(uow, noa.id, _voice_vector(0.6, 0.8))
+    _write_voiceprints(store, root, [_entry("S0", _voice_vector(1.0, 0.0))])
+
+    result = await _suggest(uow, episode.id, store)
+
+    candidates = result.clusters[0].voice_candidates
+    assert [candidate.person_name for candidate in candidates] == ["Dana", "Noa"]
+    # Each candidate's cohort is the single other sample (< 8): raw cosines.
+    assert candidates[0].score == pytest.approx(1.0)
+    assert candidates[1].score == pytest.approx(0.6)
+    assert candidates[0].accepted is True
+
+
+async def test_asnorm_and_qmf_default_off_is_identical_to_raw_cosine(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    # The fixture pins voice_asnorm=False / voice_qmf_k=0.0. Even with a
+    # full cohort enrolled and a zero-quality query, scores and gates are
+    # today's raw cosines and floor.
+    episode, store, dana = await _cohort_episode(uow, tmp_path, quality=0.0)
+
+    result = await _suggest(uow, episode.id, store)
+
+    candidates = result.clusters[0].voice_candidates
+    assert candidates[0].person_id == dana.id
+    assert candidates[0].score == pytest.approx(1.0)
+    assert candidates[0].margin == pytest.approx(0.4)
+    assert candidates[0].accepted is True
+    assert sorted(candidate.score for candidate in candidates[1:]) == pytest.approx(
+        [-0.6, -0.6] + [0.6] * 6
+    )
+
+
+async def test_asnorm_leaves_face_evidence_unchanged_in_suggest(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "voice_asnorm", True)
+    episode, store, dana = await _cohort_episode(uow, tmp_path)
+    source_id = await _source(uow, episode.id)
+    await _faceprint(uow, dana.id, _face_vector(1.0, 0.0))
+    await _track(uow, episode.id, source_id, embedding=_face_vector(1.0, 0.0))
+
+    result = await _suggest(uow, episode.id, store)
+
+    cluster = result.clusters[0]
+    assert cluster.voice_candidates[0].person_id == dana.id
+    assert cluster.voice_candidates[0].score == pytest.approx(
+        (1.0 - 0.3) / math.sqrt(0.27)
+    )
+    face = cluster.face_suggestions[0].candidates[0]
+    assert face.person_id == dana.id
+    assert face.score == pytest.approx(1.0)
+    assert face.accepted is True
+
+
+async def test_qmf_raises_the_voice_gate_for_low_quality_queries(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "voice_qmf_k", 0.2)
+    show, episode, _datasets, root, store = await _episode(uow, tmp_path)
+    await _turn(uow, episode.id, "S0")
+    source_id = await _source(uow, episode.id)
+    dana = await _person(uow, show.id, "Dana")
+    await _voiceprint(uow, dana.id, _cosine_vector(0.8))
+    await _faceprint(uow, dana.id, _face_vector(0.8, 0.6))
+    await _track(uow, episode.id, source_id, embedding=_face_vector(1.0, 0.0))
+    _write_voiceprints(
+        store, root, [_entry("S0", _voice_vector(1.0, 0.0), quality=0.0)]
+    )
+
+    result = await _suggest(uow, episode.id, store)
+
+    cluster = result.clusters[0]
+    voice = cluster.voice_candidates[0]
+    # Effective floor 0.65 + 0.2 * (1 - 0) = 0.85 rejects the raw 0.8 score;
+    # the face gate is untouched and the same 0.8 face score still passes.
+    assert voice.score == pytest.approx(0.8)
+    assert voice.accepted is False
+    face = cluster.face_suggestions[0].candidates[0]
+    assert face.score == pytest.approx(0.8)
+    assert face.accepted is True
+
+    # The same episode with a perfect-quality query clears the plain floor.
+    _write_voiceprints(
+        store, root, [_entry("S0", _voice_vector(1.0, 0.0), quality=1.0)]
+    )
+    result = await _suggest(uow, episode.id, store)
+    assert result.clusters[0].voice_candidates[0].accepted is True
 
 
 # --------------------------------------------------------------------------- thresholds

@@ -420,6 +420,66 @@ stored on `face_track.detections` in timestamp order as
 (landmarks normalised per detection, NULL when unusable); rows detected
 before this column existed keep NULL.
 
+## Voice identity scoring: AS-norm cohorts and the quality gate
+
+The advisory suggester (`IdentityService`) scores a voice cluster against
+per-person centroids with raw cosine similarity by default. Two opt-in
+calibrations refine that scoring for voice evidence only; both ship
+default-off and leave the raw behaviour unchanged:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `DOSSIER_VOICE_ASNORM` | `false` | AS-norm score adjustment against an impostor cohort |
+| `DOSSIER_VOICE_QMF_K` | `0.0` (`>= 0`) | Quality penalty on the voice gate (see below) |
+
+AS-norm applies only inside the identity suggester's voice ranking: face
+evidence is never adjusted, and the Pensieve handoff keeps raw cosine
+scores and gates. Cohort math stays in-process; biometric vectors are
+never logged or exported (only the resulting scores leave the service).
+
+**Cohort construction.** For each candidate person, the cohort is the
+stored **sample** vectors of every *other* person on the show: the
+unit-normalised `Voiceprint` rows returned by
+`VoiceprintRepository.list_for_show` for the configured voice backend
+(the same rows the centroids are averaged from). The candidate's own
+samples are excluded, and the query cluster vector is never in the cohort
+(it comes from `analysis/voiceprints.json`, a separate artifact; the
+per-window vectors stored there are *query* windows, not enrollment
+samples, so they are not used as impostors and no cohort entries are
+fabricated from them). With `s = cos(query, enrollment_centroid)`, cohort
+cosines of the query and of the candidate centroid give population
+mean/std `(mu_q, sigma_q)` and `(mu_e, sigma_e)`, and the adjusted score
+is the standard s-norm combination
+`0.5 * ((s - mu_q) / sigma_q + (s - mu_e) / sigma_e)`. Ordering and gating
+use the adjusted score. A candidate whose cohort has fewer than 8 usable
+vectors — or zero variance on either side — keeps the raw cosine for that
+candidate. Adjusted scores are z-like and unbounded, not cosines:
+`match_floor`/`match_margin` were calibrated for cosine, so an operator
+enabling AS-norm owns re-validating those gates for the new scale.
+
+**Quality gate (QMF-lite).** With `voice_qmf_k > 0`, a cluster's voice
+gate becomes `effective_floor = floor + voice_qmf_k * (1 - query_quality)`,
+where the query quality is the voiceprint entry's `quality` clamped to
+`[0, 1]`. A perfect-quality query is gated at the resolved floor; a
+zero-quality query pays the full penalty. The reported top-level
+`match_floor` stays the resolved floor — the effective floor only gates
+that cluster's top-1 verdict. This is a monotone quality penalty, not a
+trained calibration: no golden labels exist yet to fit one.
+
+**Why not PLDA?** Dossier's in-repo scoring evidence is cosine
+throughout: the vendored 3D-Speaker speakerlab modules are adapted from
+WeSpeaker, the vendor `compute_score_metrics` ranks by `cosine_similarity`,
+and the training calibrator scores held-out clusters by cosine against
+leave-split-out centroids (`training/dossier_training/voice/calibrate.py`)
+and calibrates thresholds on those cosine scores. There is no PLDA
+backend, artifact, hyperparameters or large labelled impostor population
+in the repository to fit and validate one against, and a PLDA model is a
+training-pipeline artifact (within/between-speaker covariance estimation
+with held-out trials), not in-service math: `app/` must not import
+`training/`. AS-norm is the training-free alternative that reuses the
+enrollment samples already on the show, which is why it is implemented
+here (default-off) and PLDA is not.
+
 ## Training rigor: validation, calibration, lineage
 
 **Voice fine-tune.** `val.csv` (the held-out episodes) is evaluated after every

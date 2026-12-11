@@ -13,7 +13,11 @@ re-normalise. Voice candidates are gated by the shared voice resolver, so
 they use the same gates as the Pensieve handoff; face candidates are gated
 by the parallel face resolver. ``match_floor``/``match_margin``
 (and their face counterparts) are similarities: a cosine distance is never
-compared to them.
+compared to them. Two opt-in voice calibrations default off and leave that
+behaviour byte-identical: AS-norm against an impostor cohort of other
+people's enrolled samples (``voice_asnorm``) and a monotone
+quality penalty on the voice gate (``voice_qmf_k``); when both are off the
+scores below are exactly the raw cosines and the resolved floors.
 
 Only ids, names, scores, margins and booleans leave this module; biometric
 vectors never appear in a result or a log line.
@@ -62,6 +66,11 @@ SKIP_TRACK_MODEL_MISMATCH = "track embedding model mismatch"
 # backend, SFace, so they are accepted only while SFace remains the
 # configured backend; any other configured backend must re-embed.
 LEGACY_FACE_EMBED_MODEL = "sface"
+
+# Minimum AS-norm cohort size (usable impostor sample vectors for one
+# candidate). Below it the adjustment is a no-op and the raw cosine stands:
+# a handful of impostors cannot estimate a mean/std worth trusting.
+AS_NORM_MIN_COHORT = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,11 +179,20 @@ class IdentityService(BaseService):
             skipped.append(SKIP_NO_ENTRIES)
 
         voice_model = settings.voice_backend
-        voice_centroids = _centroids(
-            await self._uow.repo(VoiceprintRepository).list_for_show(
-                episode.show_id, voice_model
-            )
+        voice_rows = await self._uow.repo(VoiceprintRepository).list_for_show(
+            episode.show_id, voice_model
         )
+        voice_centroids = _centroids(voice_rows)
+        # AS-norm cohorts stay in-process (biometric vectors never leave
+        # this module) and exist only when the opt-in is on; the default
+        # path builds nothing and scores raw cosines exactly as before.
+        asnorm_cohorts: dict[UUID, Sequence[np.ndarray]] | None = None
+        if settings.voice_asnorm:
+            samples = _samples_by_person(voice_rows)
+            asnorm_cohorts = {
+                person_id: _cohort_excluding(samples, person_id)
+                for person_id in voice_centroids
+            }
         if not voice_centroids:
             skipped.append(SKIP_NO_SHOW_VOICEPRINTS)
 
@@ -228,12 +246,25 @@ class IdentityService(BaseService):
                     f"cluster {cluster!r}: voiceprint has no usable vector"
                 )
                 continue
+            query_quality = _quality(entry.get("quality"))
+            # QMF-lite: a low-quality query must clear a higher gate. The
+            # reported top-level ``match_floor`` stays the resolved floor;
+            # this effective floor only gates this cluster's voice verdict.
+            # With the default ``voice_qmf_k = 0`` it is the floor itself.
+            effective_floor = _effective_floor(
+                floor, query_quality, float(settings.voice_qmf_k)
+            )
             suggestions.append(
                 ClusterSuggestion(
                     cluster=cluster,
-                    voice_quality=_quality(entry.get("quality")),
+                    voice_quality=query_quality,
                     voice_candidates=_rank(
-                        query, voice_centroids, floor, margin, "voice"
+                        query,
+                        voice_centroids,
+                        effective_floor,
+                        margin,
+                        "voice",
+                        asnorm_cohorts=asnorm_cohorts,
                     ),
                     face_suggestions=_face_suggestions(
                         turns=[
@@ -372,12 +403,98 @@ def _centroids(
     return centroids
 
 
+def _samples_by_person(
+    rows: Sequence[tuple[UUID, str, list[float]]],
+) -> dict[UUID, list[np.ndarray]]:
+    """Usable stored sample vectors per person, unit-normalised.
+
+    Same row filter as :func:`_centroids` (wrong shape, non-finite or zero
+    vectors ignored), but the per-sample vectors are kept instead of being
+    averaged: they are the AS-norm cohort source.
+    """
+
+    samples: dict[UUID, list[np.ndarray]] = {}
+    for person_id, _person_name, embedding in rows:
+        vector = _unit(embedding)
+        if vector is None:
+            continue
+        samples.setdefault(person_id, []).append(vector)
+    return samples
+
+
+def _cohort_excluding(
+    samples_by_person: dict[UUID, list[np.ndarray]], excluded_person_id: UUID
+) -> list[np.ndarray]:
+    """Every other person's sample vectors, never the candidate's own."""
+
+    cohort: list[np.ndarray] = []
+    for person_id, vectors in samples_by_person.items():
+        if person_id != excluded_person_id:
+            cohort.extend(vectors)
+    return cohort
+
+
+def _as_norm_score(
+    score: float,
+    query: np.ndarray,
+    enrollment: np.ndarray,
+    cohort: Sequence[np.ndarray],
+) -> float:
+    """AS-norm (adaptive s-norm) of one cosine score against a cohort.
+
+    ``score`` is ``cos(query, enrollment)``; the cohort holds impostor unit
+    vectors. With population mean/std ``(mu_q, sigma_q)`` of the
+    query-vs-cohort cosines and ``(mu_e, sigma_e)`` of the
+    enrollment-vs-cohort cosines, the standard s-norm combination is
+    ``0.5 * ((score - mu_q) / sigma_q + (score - mu_e) / sigma_e)``.
+
+    Guards return the raw ``score`` unchanged: a cohort below
+    :data:`AS_NORM_MIN_COHORT` vectors, or a cohort with zero variance on
+    either side (no spread to normalise by). Inputs must be unit vectors
+    of one dimension, as produced by :func:`_unit`; the result is z-like
+    and unbounded, not a cosine.
+    """
+
+    if len(cohort) < AS_NORM_MIN_COHORT:
+        return score
+    matrix = np.vstack(cohort)
+    query_scores = matrix @ query
+    enrollment_scores = matrix @ enrollment
+    mu_q = float(np.mean(query_scores))
+    sigma_q = float(np.std(query_scores))
+    mu_e = float(np.mean(enrollment_scores))
+    sigma_e = float(np.std(enrollment_scores))
+    if (
+        sigma_q <= 0.0
+        or sigma_e <= 0.0
+        or not np.isfinite([mu_q, sigma_q, mu_e, sigma_e]).all()
+    ):
+        return score
+    return 0.5 * ((score - mu_q) / sigma_q + (score - mu_e) / sigma_e)
+
+
+def _effective_floor(floor: float, query_quality: float, qmf_k: float) -> float:
+    """Voice gate raised for a low-quality query (QMF-lite).
+
+    ``effective_floor = floor + qmf_k * (1 - query_quality)`` with the
+    quality clamped to ``[0, 1]`` (the caller already clamps via
+    :func:`_quality`). ``qmf_k`` is validated non-negative in settings, so
+    the penalty is monotone: worse quality, higher gate. ``qmf_k = 0``
+    (the default) returns the floor unchanged. This is a monotone penalty,
+    not a trained calibration.
+    """
+
+    quality = min(1.0, max(0.0, float(query_quality)))
+    return float(floor) + float(qmf_k) * (1.0 - quality)
+
+
 def _rank(
     query: np.ndarray,
     centroids: dict[UUID, tuple[str, np.ndarray]],
     floor: float,
     margin: float,
     evidence: Evidence,
+    asnorm_cohorts: dict[UUID, Sequence[np.ndarray]] | None = None,
 ) -> list[IdentityCandidate]:
     """Score every person by cosine similarity and gate the best one.
 
@@ -386,15 +503,27 @@ def _rank(
     two people it is satisfied by definition (``1.0``) and the floor alone
     decides. Only the top-1 candidate can be ``accepted``: a lower candidate
     passing the floor would still be contradicted by the better one.
+
+    When ``asnorm_cohorts`` is supplied for voice evidence, each person's
+    score is its AS-norm adjustment against that person's cohort (see
+    :func:`_as_norm_score`) and ordering/gating use the adjusted scores;
+    candidates without a usable cohort keep their raw cosine. Face
+    evidence never takes cohorts, so face scores are always raw cosines.
     """
 
     if not centroids:
         return []
+    scored_items: list[tuple[float, str, UUID]] = []
+    for person_id, (person_name, centroid) in centroids.items():
+        raw_score = float(np.dot(query, centroid))
+        score = raw_score
+        if evidence == "voice" and asnorm_cohorts is not None:
+            cohort = asnorm_cohorts.get(person_id)
+            if cohort is not None:
+                score = _as_norm_score(raw_score, query, centroid, cohort)
+        scored_items.append((score, person_name, person_id))
     scored = sorted(
-        (
-            (float(np.dot(query, centroid)), person_name, person_id)
-            for person_id, (person_name, centroid) in centroids.items()
-        ),
+        scored_items,
         key=lambda item: (-item[0], item[1], str(item[2])),
     )
     best = scored[0][0]

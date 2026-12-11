@@ -704,6 +704,19 @@ class Settings(BaseSettings):
     # ``None`` (the default) disables the gate entirely: no golden labels
     # exist yet to validate a default threshold.
     voice_crosstalk_gate_db: float | None = None
+    # Voice score calibration for the advisory identity suggester
+    # (``IdentityService`` only; the Pensieve handoff keeps raw cosine).
+    # ``voice_asnorm`` scores each voice candidate against an impostor
+    # cohort of other people's enrolled samples and ``voice_qmf_k`` raises
+    # that cluster's gate by ``k * (1 - query_quality)``. Both default off:
+    # with them off, every voice score and gate is byte-identical to the
+    # raw cosine and the resolved floor. AS-norm scores are z-like, not
+    # cosines, so enabling it changes the scale ``match_floor`` /
+    # ``match_margin`` gate against and the operator owns re-validating
+    # those gates. ``voice_qmf_k`` is a monotone quality penalty, not a
+    # trained calibration (no golden labels exist yet to fit one).
+    voice_asnorm: bool = False
+    voice_qmf_k: float = Field(default=0.0, ge=0.0)
     # SFace is bundled (permissive licence); set to None/blank to disable face
     # identity, or to "arcface" when non-commercial ArcFace weights are supplied.
     face_embed_backend: str | None = "sface"
