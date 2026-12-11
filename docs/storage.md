@@ -320,18 +320,25 @@ lives. Routes:
 
 - `GET /setup/status` - no token needed, loopback `Host` only while
   incomplete. Returns secret-free facts only: `setup_complete`, the live
-  endpoint/bucket/region/addressing when configured, and
-  `access_key_present`/`secret_key_present` booleans.
+  endpoint/bucket/region/addressing when configured,
+  `access_key_present`/`secret_key_present` booleans, and the model
+  download fields `models_state`/`models_total`/`models_done`/
+  `models_current`/`models_error_code`.
 - `POST /setup/test-s3` - read-only `HeadBucket` probe of the submitted
   values (blank key fields fall back to the stored volume secrets),
   persisting nothing. Returns `{ok, error_code}` with `error_code` in
   `unreachable|bucket_not_found|access_denied|invalid_request|not_configured`.
 - `POST /setup/complete` - same probe (skipped with `force: true`, the
-  save-anyway hatch), then writes, in order: the secret files
+  save-anyway hatch), then downloads, verifies, and uploads the pinned
+  model artifacts to the bucket's `models/` prefix, and only after that
+  succeeds writes, in order: the secret files
   `/config/secrets/s3_access_key|s3_secret_key` (0600, atomic), settings
   without the marker, settings with `setup_completed_at` (the marker is
-  what `setup_complete` reads), and finally deletes the setup token.
-  Blank key fields keep the stored secret; blank with nothing stored is
+  what `setup_complete` reads, written only after the model
+  download/upload succeeds), and finally deletes the setup token. If the
+  model download/upload fails, setup stays incomplete (no marker) with
+  the token still valid: retry completion from the wizard. Blank key
+  fields keep the stored secret; blank with nothing stored is
   an error on first setup.
 
 Both POSTs require the one-time token generated to `/config/setup.token`
@@ -342,7 +349,12 @@ sent as `X-Setup-Token`, plus a loopback-only `Host`
 After completion all of `/setup/*` returns 404: re-setup and S3 secret
 rotation are host-side operations (replace the volume secret files, or
 reset the volume), never web endpoints. The Settings page reads the
-same secret-free facts post-setup from `GET /api/settings/s3`.
+same secret-free facts post-setup from `GET /api/settings/s3`
+(including the `models_state`/`models_total`/`models_done`/
+`models_current`/`models_error_code` fields). For already-configured
+installs, `POST /api/settings/download-models` retries the same model
+download+upload: it returns status, or 422 when already running or
+failed.
 
 A `Host`-header allowlist (`DOSSIER_TRUSTED_HOSTS`, comma-separated,
 bootstrap/env-only - never persisted, never wizard-writable) rejects
@@ -862,11 +874,15 @@ build → export → GC) runs in tests.
 
 **Models.** Artifacts live under the `models/` prefix mirroring their
 `models_dir`-relative paths (ONNX files, sherpa trees, whole
-faster-whisper snapshot directories). `tools/fetch_models.py
---upload-to-s3` PUTs every present, verified artifact (including a
-locally exported `asd.onnx`) to its bucket key after the usual pin
-checks, verifying the streamed SHA-256 per object. Workers materialize
-the configured files and snapshot trees into `models_dir` at startup
+faster-whisper snapshot directories). Completing the setup wizard
+downloads, verifies, and uploads the pinned artifacts to their bucket
+keys after the usual pin checks, verifying the streamed SHA-256 per
+object; for already-configured installs,
+`POST /api/settings/download-models` retries the same download+upload.
+`tools/fetch_models.py --upload-to-s3` remains available to operators
+as a CLI wrapping the same app service and PUTs every present, verified
+artifact (including a locally exported `asd.onnx`) to its bucket key. Workers
+materialize the configured files and snapshot trees into `models_dir` at startup
 (`app/storage/models.py`, the Tier 2 cache rooted at `models_dir`:
 temp download, HEAD+SHA validity, `os.replace`); a missing bucket copy
 fails worker startup instead of the first job. Startup materialization
@@ -883,7 +899,8 @@ relative paths read under `models_dir` - and in `s3` mode a relative row
 the download cache, SHA-verified against `metrics["sha256"]` when the
 row records one (Pensieve weights use this; legacy absolute rows are
 unchanged and never looked up in the bucket). Paths pinned outside
-`models_dir` by an explicit `DOSSIER_*_MODEL_PATH` stay host files.
+`models_dir` by an explicit `DOSSIER_*_MODEL_PATH` stay host files and
+are never uploaded.
 
 **Runs + train.** Training stages locally, then PUTs the run tree to
 `runs/<kind>/<run>/…` and exported artifacts to `models/<filename>`
@@ -1037,9 +1054,14 @@ a. **Copy, with the pre-swap code still running** (or host-side from a
 
    Harvest the old endpoint/bucket/region/addressing/keys by hand from the
    retired configuration into the wizard fields in step (c) — entered there,
-   never committed or pasted into tracked files. Models additionally upload
-   with `tools/fetch_models.py --upload-to-s3` if the bucket model set is not
-   already complete (workers fail startup on a missing configured artifact).
+   never committed or pasted into tracked files. No separate manual model
+   upload is needed here: completing the wizard in step (c) downloads,
+   verifies, and uploads the pinned model artifacts to the bucket's
+   `models/` prefix before setup is marked complete; for
+   already-configured installs `POST /api/settings/download-models`
+   retries the same flow. `tools/fetch_models.py --upload-to-s3` remains
+   available to operators as a CLI wrapping the same app service (workers
+   still fail startup on a missing configured artifact).
 b. **Deploy the S3-only code.** Create `secrets/postgres_password` if absent,
    then `docker compose up`. First boot lands in setup mode (empty config
    volume) even though the bucket is already populated — that is expected.
@@ -1048,8 +1070,11 @@ c. **Complete the wizard against the populated bucket, then import the
    it lists and creates nothing, so it succeeds on the already-populated
    bucket exactly as it would on an empty one (the bucket itself must
    already exist). Enter the harvested fields from step (a) and complete
-   setup. Only now — with the new code serving and the bucket configured
-   in the persisted settings on the `config` volume — flip the reference
+   setup (completion downloads/verifies/uploads the pinned model
+   artifacts before marking setup complete; on failure setup stays
+   incomplete with the token valid for a retry from the wizard). Only now — with
+   the new code serving and the bucket configured in the persisted settings on
+   the `config` volume — flip the reference
    rows (never pre-swap, see step a). Reuse the `dev`-target image from
    step (a) (the runtime image does not copy `tools/`); the throwaway
    container joins the Compose network so `postgres` resolves, takes the

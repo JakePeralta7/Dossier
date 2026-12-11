@@ -97,11 +97,16 @@ docker compose exec api cat /config/setup.token
 ```
 
 The wizard collects the S3 endpoint, bucket, region, addressing style and the access/secret
-keys, probes the bucket read-only (`HeadBucket`), then persists `settings.json` and the
-mode-600 key files on the config volume and deletes the token; `/setup/*` answers 404 from
-then on. Jobs and newly constructed object stores pick the persisted config up live — the one
-exception is worker model materialization at startup, so if setup completes while a worker
-is already running, restart that worker so its models materialize from the bucket (see
+keys, probes the bucket read-only (`HeadBucket`), then downloads, verifies, and uploads the
+pinned model artifacts to the bucket's `models/` prefix and only after that succeeds persists
+`settings.json` and the mode-600 key files on the config volume and deletes the token;
+`/setup/*` answers 404 from then on. If the model download/upload fails, setup stays
+incomplete with the token valid for a retry from the wizard; already-configured installs
+can retry the same download+upload via `POST /api/settings/download-models` (returns
+status, 422 when already running or failed). Jobs and newly constructed object stores
+pick the persisted config up live — the one exception is worker model materialization at
+startup, so if setup completes while a worker is already running, restart that worker so
+its models materialize from the bucket (see
 [storage.md](storage.md#first-run-setup-wizard-phase-3b)). Requests with a missing or untrusted `Host`
 header are rejected fail-closed with 400 `InvalidHost`; the Compose healthcheck probes
 `/health` via `127.0.0.1`, so it always sends a trusted loopback `Host` and never flaps
@@ -223,7 +228,10 @@ Key runtime settings:
 
 Model paths default under `DOSSIER_MODELS_DIR`, but `x-app-env` passes them
 explicitly. An explicit path wins over `app/config.py`'s `models_dir` rebase, so
-change the model path variables too if you move `DOSSIER_MODELS_DIR`.
+change the model path variables too if you move `DOSSIER_MODELS_DIR`. A host-pinned
+path set via `DOSSIER_*_MODEL_PATH` is a host file and is never uploaded — not by
+wizard completion, not by `POST /api/settings/download-models`, and not by the
+operator `tools/fetch_models.py` CLI.
 
 ### Secrets
 
