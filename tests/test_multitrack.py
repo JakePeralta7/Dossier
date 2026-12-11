@@ -19,6 +19,7 @@ from app.media.bundle import (
 from app.media.probe import ProbeResult, VideoInfo, probe
 from app.media.storage import UploadItem
 from app.services.ingest import IngestService
+from app.services.seasons import SeasonService
 from app.services.shows import ShowService
 from tests.fakes import FakeObjectStore
 from tests.media_fixtures import (
@@ -199,9 +200,10 @@ async def test_ingest_persists_stream_indexes(uow, tmp_path) -> None:  # type: i
     source = datasets / "incoming" / "E10"
     make_multitrack_video(source / "all.mp4", speakers=("Illor", "Vered", "Moran"))
     show = await ShowService(uow).create("Multitrack Show")
+    season, _count = await SeasonService(uow).create(show.id, "Season 7")
 
     episode = await _service(uow, tmp_path).create_from_upload(
-        show.id, "S7E10", _upload_items(source)
+        show.id, "S7E10", _upload_items(source), season_id=season.id
     )
 
     assert episode.status == "ready"

@@ -75,6 +75,7 @@ from app.services.paths import (
     workspace_prefix_for,
     workspace_relative,
 )
+from app.services.seasons import SeasonService
 from app.services.workcache import (
     pinned_source_paths,
     working_set_cache,
@@ -132,10 +133,15 @@ class IngestService(BaseService):
         show_id: UUID,
         title: str,
         uploads: Sequence[UploadItem],
+        *,
+        season_id: UUID,
     ) -> Episode:
         """Stage multipart files under ``upload_dir``, ingest, then clean up."""
 
         show = await self._uow.repository(Show).require(show_id)
+        # Validate the season before staging anything: a bad target must
+        # never leave staged files or a half-created episode behind.
+        await SeasonService(self._uow).require_for_show(show_id, season_id)
         try:
             temp_root, root = await anyio.to_thread.run_sync(
                 partial(
@@ -151,7 +157,9 @@ class IngestService(BaseService):
 
         try:
             bundle = await self._discover(root)
-            return await self._create_episode(show, title, bundle, move=True)
+            return await self._create_episode(
+                show, title, bundle, move=True, season_id=season_id
+            )
         finally:
             await anyio.to_thread.run_sync(shutil.rmtree, temp_root, True)
 
@@ -205,6 +213,7 @@ class IngestService(BaseService):
         bundle: Bundle,
         *,
         move: bool,
+        season_id: UUID,
     ) -> Episode:
         source_hash = await self._program_hash(bundle)
         existing = await self._uow.repo(EpisodeRepository).get_by_source_hash(
@@ -218,6 +227,7 @@ class IngestService(BaseService):
             episode = await self._uow.repository(Episode).add(
                 Episode(
                     show_id=show.id,
+                    season_id=season_id,
                     title=episode_title,
                     status=EpisodeStatus.PENDING.value,
                 )

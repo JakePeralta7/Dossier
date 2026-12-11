@@ -28,6 +28,7 @@ from app.queue.client import JobQueue
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.episodes import EpisodeService
 from app.services.people import PersonService
+from app.services.seasons import SeasonService
 from app.services.shows import ShowService
 from tests.fakes import FakeObjectStore
 
@@ -293,7 +294,10 @@ async def test_object_failure_keeps_the_row_and_retry_succeeds(uow) -> None:  # 
 
 async def test_delete_without_workspace_or_sources_touches_no_objects(uow) -> None:  # type: ignore[no-untyped-def]
     show = await ShowService(uow).create("Bare Show")
-    episode = await EpisodeService(uow).create(show.id, "Bare Episode")
+    season, _count = await SeasonService(uow).create(show.id, "Season 1")
+    episode = await EpisodeService(uow).create(
+        show.id, "Bare Episode", season_id=season.id
+    )
     assert episode.workspace == ""
 
     class NoTouchStore(FakeObjectStore):

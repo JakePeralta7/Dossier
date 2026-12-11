@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 from pathlib import Path
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -14,9 +15,17 @@ from app.models.show import Show
 from app.repositories.episode import EpisodeRepository, SourceRepository
 from app.services.episodes import EpisodeService
 from app.services.ingest import IngestService
+from app.services.seasons import SeasonService
 from app.services.shows import ShowService
 from tests.fakes import FakeObjectStore
 from tests.media_fixtures import make_bundle, make_video
+
+
+async def _season_id(uow, show_id: UUID) -> UUID:  # type: ignore[no-untyped-def]
+    season, _count = await SeasonService(uow).create(
+        show_id, f"Season {uuid4().hex[:8]}"
+    )
+    return season.id
 
 
 def _service(uow, tmp_path: Path) -> IngestService:  # type: ignore[no-untyped-def]
@@ -51,7 +60,9 @@ async def test_ingest_bundle_creates_ready_episode(uow, tmp_path) -> None:  # ty
     show = await ShowService(uow).create("Ingest Show")
 
     service = _service(uow, tmp_path)
-    episode = await service.create_from_upload(show.id, "Episode 12", _upload_items(source))
+    episode = await service.create_from_upload(
+        show.id, "Episode 12", _upload_items(source), season_id=await _season_id(uow, show.id)
+    )
     fake_store = service.fake_store  # type: ignore[attr-defined]
 
     assert episode.status == "ready"
@@ -91,9 +102,14 @@ async def test_duplicate_program_hash_is_a_noop(uow, tmp_path) -> None:  # type:
     show = await ShowService(uow).create("Dedupe Show")
     service = _service(uow, tmp_path)
 
-    first = await service.create_from_upload(show.id, "Episode 12", _upload_items(source))
+    first = await service.create_from_upload(
+        show.id, "Episode 12", _upload_items(source), season_id=await _season_id(uow, show.id)
+    )
     second = await service.create_from_upload(
-        show.id, "A different title", _upload_items(source)
+        show.id,
+        "A different title",
+        _upload_items(source),
+        season_id=await _season_id(uow, show.id),
     )
 
     assert second.id == first.id
@@ -117,7 +133,12 @@ async def test_failure_marks_failed_and_can_be_reingested(
 
     monkeypatch.setattr(service.fake_store, "put_stream", boom)  # type: ignore[attr-defined]
     with pytest.raises(InvalidMediaError):
-        await service.create_from_upload(show.id, "Episode 12", _upload_items(source))
+        await service.create_from_upload(
+            show.id,
+            "Episode 12",
+            _upload_items(source),
+            season_id=await _season_id(uow, show.id),
+        )
 
     episodes = await uow.repo(EpisodeRepository).list_for_show(show.id)
     assert len(episodes) == 1
@@ -129,7 +150,10 @@ async def test_failure_marks_failed_and_can_be_reingested(
     # The failed episode has no stored sources, so recovery is a fresh
     # upload (the bare server-path re-ingest mode was removed).
     recovered = await service.create_from_upload(
-        show.id, "Episode 12", _upload_items(source)
+        show.id,
+        "Episode 12",
+        _upload_items(source),
+        season_id=await _season_id(uow, show.id),
     )
 
     assert recovered.status == "ready"
@@ -166,7 +190,10 @@ async def test_ingest_integrity_error_keeps_the_outer_unit_usable(
     async with uow.transaction():
         await ShowService(uow).create("Marker Show")
         episode = await service.create_from_upload(
-            show.id, "Racer", _upload_items(source)
+            show.id,
+            "Racer",
+            _upload_items(source),
+            season_id=await _season_id(uow, show.id),
         )
 
         # The IntegrityError path returned the winner instead of killing the
@@ -190,7 +217,9 @@ async def test_upload_stages_and_moves_files(uow, tmp_path) -> None:  # type: ig
     ]
 
     service = _service(uow, tmp_path)
-    episode = await service.create_from_upload(show.id, "Uploaded", items)
+    episode = await service.create_from_upload(
+        show.id, "Uploaded", items, season_id=await _season_id(uow, show.id)
+    )
     fake_store = service.fake_store  # type: ignore[attr-defined]
 
     assert episode.status == "ready"
@@ -208,6 +237,7 @@ async def test_upload_path_escape_is_rejected(uow, tmp_path) -> None:  # type: i
             show.id,
             "",
             [UploadItem(filename="../evil.mp4", stream=io.BytesIO(b"not media"))],
+            season_id=await _season_id(uow, show.id),
         )
 
     assert await uow.repo(EpisodeRepository).count_for_show(show.id) == 0
@@ -219,7 +249,9 @@ async def test_single_file_creates_angle_and_mixed(uow, tmp_path) -> None:  # ty
     show = await ShowService(uow).create("Single File Show")
 
     service = _service(uow, tmp_path)
-    episode = await service.create_from_upload(show.id, "clip", _upload_items(clip))
+    episode = await service.create_from_upload(
+        show.id, "clip", _upload_items(clip), season_id=await _season_id(uow, show.id)
+    )
     fake_store = service.fake_store  # type: ignore[attr-defined]
 
     assert episode.title == "clip"
@@ -234,7 +266,9 @@ async def test_reingest_in_place_uses_stored_manifest(uow, tmp_path) -> None:  #
     show = await ShowService(uow).create("In Place Show")
     service = _service(uow, tmp_path)
 
-    episode = await service.create_from_upload(show.id, "Episode 12", _upload_items(source))
+    episode = await service.create_from_upload(
+        show.id, "Episode 12", _upload_items(source), season_id=await _season_id(uow, show.id)
+    )
     before = {item.id: item.path for item in episode.sources}
     await EpisodeService(uow).update(episode.id, status="failed")
 
@@ -254,7 +288,9 @@ async def test_reingest_missing_bucket_object_is_invalid_operation(uow, tmp_path
     show = await ShowService(uow).create("Missing Object Show")
     service = _service(uow, tmp_path)
 
-    episode = await service.create_from_upload(show.id, "Episode 12", _upload_items(source))
+    episode = await service.create_from_upload(
+        show.id, "Episode 12", _upload_items(source), season_id=await _season_id(uow, show.id)
+    )
     await EpisodeService(uow).update(episode.id, status="failed")
     fake_store = service.fake_store  # type: ignore[attr-defined]
     fake_store.objects.clear()  # masters + episode.toml gone from the bucket
@@ -361,4 +397,6 @@ async def test_upload_quotas_come_from_settings(
     ]
 
     with pytest.raises(InvalidOperationError, match="upload quota"):
-        await _service(uow, tmp_path).create_from_upload(show.id, "", items)
+        await _service(uow, tmp_path).create_from_upload(
+            show.id, "", items, season_id=await _season_id(uow, show.id)
+        )

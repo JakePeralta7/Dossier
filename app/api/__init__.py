@@ -10,6 +10,7 @@ from app.api.jobs import router as jobs_router
 from app.api.matches import router as matches_router
 from app.api.people import router as people_router
 from app.api.resources import router as resources_router
+from app.api.seasons import router as seasons_router
 from app.api.setup import router as setup_router
 from app.api.shows import router as shows_router
 from app.api.tracks import router as tracks_router
@@ -23,6 +24,7 @@ api_router.include_router(shows_router)
 api_router.include_router(episodes_router)
 api_router.include_router(edits_router)
 api_router.include_router(resources_router)
+api_router.include_router(seasons_router)
 api_router.include_router(people_router)
 api_router.include_router(matches_router)
 api_router.include_router(exports_router)
@@ -41,6 +43,7 @@ __all__ = [
     "matches_router",
     "people_router",
     "resources_router",
+    "seasons_router",
     "setup_router",
     "shows_router",
     "tracks_router",

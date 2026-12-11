@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -64,6 +64,15 @@ async def _show(client: AsyncClient, name: str = "Media Show") -> dict[str, obje
     return response.json()
 
 
+async def _season_id(client: AsyncClient, show_id: object) -> str:
+    response = await client.post(
+        f"/api/shows/{show_id}/seasons",
+        json={"name": f"Season {uuid4().hex[:8]}"},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
 async def _ingest(
     client: AsyncClient, show_id: object, source: Path
 ) -> dict[str, object]:
@@ -77,7 +86,11 @@ async def _ingest(
             )
     response = await client.post(
         f"/api/shows/{show_id}/episodes/upload",
-        data={"title": "Media Episode", "paths": json.dumps(paths)},
+        data={
+            "title": "Media Episode",
+            "season_id": await _season_id(client, show_id),
+            "paths": json.dumps(paths),
+        },
         files=files,
     )
     assert response.status_code == 201, response.text
@@ -286,7 +299,11 @@ async def test_media_rejects_wrong_episode_and_missing_source(
 
     other = (
         await client.post(
-            f"/api/shows/{show['id']}/episodes", json={"title": "No media"}
+            f"/api/shows/{show['id']}/episodes",
+            json={
+                "title": "No media",
+                "season_id": await _season_id(client, show["id"]),
+            },
         )
     ).json()
 
@@ -346,7 +363,11 @@ async def test_multipart_upload_route(client: AsyncClient, datasets: Path,
 
     response = await client.post(
         f"/api/shows/{show['id']}/episodes/upload",
-        data={"title": "Uploaded Episode", "paths": json.dumps(relatives)},
+        data={
+            "title": "Uploaded Episode",
+            "season_id": await _season_id(client, show["id"]),
+            "paths": json.dumps(relatives),
+        },
         files=files,
     )
 
@@ -368,7 +389,11 @@ async def test_multipart_upload_rejects_path_escape(
 
     response = await client.post(
         f"/api/shows/{show['id']}/episodes/upload",
-        data={"title": "Evil", "paths": json.dumps(["../evil.mp4"])},
+        data={
+            "title": "Evil",
+            "season_id": await _season_id(client, show["id"]),
+            "paths": json.dumps(["../evil.mp4"]),
+        },
         files=[("files", ("../evil.mp4", b"not media", "video/mp4"))],
     )
 
@@ -385,7 +410,11 @@ async def test_ingest_route_rejects_source_path_for_managed_episode(
     show = await _show(client, "Reingest Show")
 
     created = await client.post(
-        f"/api/shows/{show['id']}/episodes", json={"title": "Pending"}
+        f"/api/shows/{show['id']}/episodes",
+        json={
+            "title": "Pending",
+            "season_id": await _season_id(client, show["id"]),
+        },
     )
     assert created.status_code == 201
     pending = created.json()
@@ -410,15 +439,24 @@ async def test_create_rejects_bare_source_path_and_unknown_keys(
     client: AsyncClient, datasets: Path
 ) -> None:
     show = await _show(client, "Bare Path Show")
+    season_id = await _season_id(client, show["id"])
 
     bare = await client.post(
         f"/api/shows/{show['id']}/episodes",
-        json={"title": "Bare", "source_path": "shows/bare/episode-1"},
+        json={
+            "title": "Bare",
+            "season_id": season_id,
+            "source_path": "shows/bare/episode-1",
+        },
     )
     assert bare.status_code == 422
 
     legacy = await client.post(
         f"/api/shows/{show['id']}/episodes",
-        json={"title": "Legacy", "server_path": "shows/bare/episode-1"},
+        json={
+            "title": "Legacy",
+            "season_id": season_id,
+            "server_path": "shows/bare/episode-1",
+        },
     )
     assert legacy.status_code == 422

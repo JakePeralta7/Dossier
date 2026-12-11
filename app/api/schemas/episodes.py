@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from pydantic import Field
@@ -10,9 +11,13 @@ from pydantic import Field
 from app.api.schemas.common import APIModel
 from app.core.enums import EpisodeStatus
 
+if TYPE_CHECKING:
+    from app.models.episode import Episode
+
 
 class EpisodeCreate(APIModel):
     title: str = Field(default="", max_length=500)
+    season_id: UUID
 
 
 class EpisodeIngest(APIModel):
@@ -20,6 +25,12 @@ class EpisodeIngest(APIModel):
     # The base model forbids unknown keys, so a stale ``source_path`` fails
     # loudly (422) instead of being silently ignored.
     pass
+
+
+class EpisodeSeasonUpdate(APIModel):
+    # The field must be present: null unassigns the episode ("Needs season"),
+    # a UUID assigns it. A missing key is a 422, never a silent unassign.
+    season_id: UUID | None
 
 
 class SourceOut(APIModel):
@@ -40,6 +51,9 @@ class SourceOut(APIModel):
 class EpisodeOut(APIModel):
     id: UUID
     show_id: UUID
+    show_name: str
+    season_id: UUID | None = None
+    season_name: str | None = None
     title: str
     source_hash: str | None = None
     duration_s: float | None = None
@@ -47,6 +61,41 @@ class EpisodeOut(APIModel):
     created_at: datetime
     updated_at: datetime
 
+    @classmethod
+    def from_row(cls, row: Episode) -> EpisodeOut:
+        """Build from an episode whose ``show``/``season`` are eager-loaded."""
+
+        return cls(
+            id=row.id,
+            show_id=row.show_id,
+            show_name=row.show.name,
+            season_id=row.season_id,
+            season_name=row.season.name if row.season is not None else None,
+            title=row.title,
+            source_hash=row.source_hash,
+            duration_s=row.duration_s,
+            status=row.status,
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+        )
+
 
 class EpisodeDetailOut(EpisodeOut):
     sources: list[SourceOut]
+
+    @classmethod
+    def from_row(cls, row: Episode) -> EpisodeDetailOut:
+        return cls(
+            id=row.id,
+            show_id=row.show_id,
+            show_name=row.show.name,
+            season_id=row.season_id,
+            season_name=row.season.name if row.season is not None else None,
+            title=row.title,
+            source_hash=row.source_hash,
+            duration_s=row.duration_s,
+            status=row.status,
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+            sources=[SourceOut.model_validate(source) for source in row.sources],
+        )

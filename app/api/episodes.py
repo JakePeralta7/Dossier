@@ -26,6 +26,7 @@ from app.api.schemas.episodes import (
     EpisodeDetailOut,
     EpisodeIngest,
     EpisodeOut,
+    EpisodeSeasonUpdate,
 )
 from app.api.schemas.errors import errors
 from app.api.schemas.jobs import JobOut
@@ -50,7 +51,7 @@ async def list_episodes(
 ) -> Page[EpisodeOut]:
     result = await service.list_for_show(show_id, limit=limit, offset=offset)
     return Page(
-        items=[EpisodeOut.model_validate(episode) for episode in result.items],
+        items=[EpisodeOut.from_row(episode) for episode in result.items],
         total=result.total,
         limit=limit,
         offset=offset,
@@ -70,9 +71,11 @@ async def create_episode(
     jobs: JobServiceDep,
     request: Request,
 ) -> EpisodeDetailOut:
-    episode = await service.create(show_id, payload.title)
+    episode = await service.create(
+        show_id, payload.title, season_id=payload.season_id
+    )
     await _enqueue_analysis(request, jobs, episode)
-    return EpisodeDetailOut.model_validate(episode)
+    return EpisodeDetailOut.from_row(episode)
 
 
 @router.post(
@@ -87,6 +90,7 @@ async def upload_episode(
     jobs: JobServiceDep,
     request: Request,
     files: Annotated[list[UploadFile], File()],
+    season_id: Annotated[UUID, Form()],
     title: Annotated[str, Form()] = "",
     paths: Annotated[str | None, Form()] = None,
 ) -> EpisodeDetailOut:
@@ -104,12 +108,14 @@ async def upload_episode(
         for relative, file in zip(relative_paths, files, strict=True)
     ]
     try:
-        episode = await service.create_from_upload(show_id, title, uploads)
+        episode = await service.create_from_upload(
+            show_id, title, uploads, season_id=season_id
+        )
     finally:
         for file in files:
             await file.close()
     await _enqueue_analysis(request, jobs, episode)
-    return EpisodeDetailOut.model_validate(episode)
+    return EpisodeDetailOut.from_row(episode)
 
 
 @router.get(
@@ -121,7 +127,21 @@ async def get_episode(
     episode_id: UUID, service: EpisodeServiceDep
 ) -> EpisodeDetailOut:
     episode = await service.detail(episode_id)
-    return EpisodeDetailOut.model_validate(episode)
+    return EpisodeDetailOut.from_row(episode)
+
+
+@router.patch(
+    "/api/episodes/{episode_id}/season",
+    response_model=EpisodeDetailOut,
+    responses=errors(404, 422),
+)
+async def move_episode_to_season(
+    episode_id: UUID, payload: EpisodeSeasonUpdate, service: EpisodeServiceDep
+) -> EpisodeDetailOut:
+    """Assign the episode to a season of its show, or unassign it (null)."""
+
+    episode = await service.move_to_season(episode_id, payload.season_id)
+    return EpisodeDetailOut.from_row(episode)
 
 
 @router.delete(
@@ -153,7 +173,7 @@ async def ingest_episode(
     episode_id: UUID, payload: EpisodeIngest, service: EpisodeServiceDep
 ) -> EpisodeDetailOut:
     episode = await service.ingest(episode_id)
-    return EpisodeDetailOut.model_validate(episode)
+    return EpisodeDetailOut.from_row(episode)
 
 
 @router.post(

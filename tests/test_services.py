@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import func, select
@@ -35,8 +35,18 @@ from app.services.base import BaseService
 from app.services.episodes import EpisodeService
 from app.services.matches import MatchService
 from app.services.people import PersonService
+from app.services.seasons import SeasonService
 from app.services.shows import ShowService
 from tests.fakes import FakeObjectStore
+
+
+async def _episode(uow, show_id, title=""):  # type: ignore[no-untyped-def]
+    """Create an episode the required-season way, for service fixtures."""
+
+    season, _count = await SeasonService(uow).create(
+        show_id, f"Season {uuid4().hex[:8]}"
+    )
+    return await EpisodeService(uow).create(show_id, title, season_id=season.id)
 
 
 async def test_show_create_and_conflict(uow) -> None:  # type: ignore[no-untyped-def]
@@ -64,7 +74,7 @@ async def test_missing_entities_raise_not_found(uow) -> None:  # type: ignore[no
     with pytest.raises(NotFoundError):
         await ShowService(uow).detail(missing)
     with pytest.raises(NotFoundError):
-        await EpisodeService(uow).create(missing)
+        await EpisodeService(uow).create(missing, season_id=new_uuid7())
     with pytest.raises(NotFoundError):
         await PersonService(uow).detail(missing)
     with pytest.raises(NotFoundError):
@@ -73,7 +83,7 @@ async def test_missing_entities_raise_not_found(uow) -> None:  # type: ignore[no
 
 async def test_episode_status_validation(uow) -> None:  # type: ignore[no-untyped-def]
     show = await ShowService(uow).create("Episode Show")
-    episode = await EpisodeService(uow).create(show.id, "Pilot")
+    episode = await _episode(uow, show.id, "Pilot")
 
     updated = await EpisodeService(uow).update(
         episode.id, status="ready", duration_s=12.5
@@ -216,7 +226,7 @@ async def test_person_consent_is_normalized_and_validated(uow) -> None:  # type:
 
 async def test_merge_clusters_moves_turns_and_match(uow) -> None:  # type: ignore[no-untyped-def]
     show = await ShowService(uow).create("Merge Show")
-    episode = await EpisodeService(uow).create(show.id, "Merge Episode")
+    episode = await _episode(uow, show.id, "Merge Episode")
     person = await PersonService(uow).create(show.id, "Merge Person")
     uow.session.add_all(
         [
@@ -259,7 +269,7 @@ async def test_merge_clusters_moves_turns_and_match(uow) -> None:  # type: ignor
 
 async def test_delete_person_cascades_matches_and_biometrics(uow) -> None:  # type: ignore[no-untyped-def]
     show = await ShowService(uow).create("Cascade Show")
-    episode = await EpisodeService(uow).create(show.id, "Cascade Episode")
+    episode = await _episode(uow, show.id, "Cascade Episode")
     person = await PersonService(uow).create(show.id, "Cascade Person")
     uow.session.add(
         SpeakerTurn(
@@ -319,7 +329,7 @@ async def test_delete_person_cascades_matches_and_biometrics(uow) -> None:  # ty
 
 async def test_merge_and_split_record_audit_events(uow) -> None:  # type: ignore[no-untyped-def]
     show = await ShowService(uow).create("Audit Show")
-    episode = await EpisodeService(uow).create(show.id, "Audit Episode")
+    episode = await _episode(uow, show.id, "Audit Episode")
     person = await PersonService(uow).create(show.id, "Audit Person")
     first = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0)
     second = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=1.0, end_s=2.0)
@@ -392,7 +402,7 @@ async def test_merge_and_split_record_audit_events(uow) -> None:  # type: ignore
 
 async def test_split_rejects_foreign_turns_and_moves_nothing(uow) -> None:  # type: ignore[no-untyped-def]
     show = await ShowService(uow).create("Split Guard Show")
-    episode = await EpisodeService(uow).create(show.id, "Split Guard Episode")
+    episode = await _episode(uow, show.id, "Split Guard Episode")
     source = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0)
     other = SpeakerTurn(episode_id=episode.id, cluster="S1", start_s=1.0, end_s=2.0)
     async with uow.transaction():
@@ -422,7 +432,7 @@ async def test_split_rejects_foreign_turns_and_moves_nothing(uow) -> None:  # ty
 
 async def test_split_emptying_an_unconfirmed_cluster_deletes_its_match(uow) -> None:  # type: ignore[no-untyped-def]
     show = await ShowService(uow).create("Empty Unconfirmed Show")
-    episode = await EpisodeService(uow).create(show.id, "Empty Unconfirmed Episode")
+    episode = await _episode(uow, show.id, "Empty Unconfirmed Episode")
     person = await PersonService(uow).create(show.id, "Solo Person")
     turn = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0)
     uow.session.add(turn)
@@ -453,7 +463,7 @@ async def test_split_emptying_an_unconfirmed_cluster_deletes_its_match(uow) -> N
 
 async def test_split_emptying_a_confirmed_cluster_is_refused(uow) -> None:  # type: ignore[no-untyped-def]
     show = await ShowService(uow).create("Empty Confirmed Show")
-    episode = await EpisodeService(uow).create(show.id, "Empty Confirmed Episode")
+    episode = await _episode(uow, show.id, "Empty Confirmed Episode")
     person = await PersonService(uow).create(show.id, "Cleared Person")
     turn = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0)
     async with uow.transaction():
@@ -498,7 +508,7 @@ async def test_split_emptying_a_confirmed_cluster_is_refused(uow) -> None:  # ty
 
 async def test_split_into_an_existing_cluster_is_refused(uow) -> None:  # type: ignore[no-untyped-def]
     show = await ShowService(uow).create("Split Collision Show")
-    episode = await EpisodeService(uow).create(show.id, "Split Collision Episode")
+    episode = await _episode(uow, show.id, "Split Collision Episode")
     person = await PersonService(uow).create(show.id, "Collision Person")
     first = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0)
     second = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=1.0, end_s=2.0)
@@ -544,7 +554,7 @@ async def test_split_into_an_existing_cluster_is_refused(uow) -> None:  # type: 
 
 async def test_merge_and_split_of_a_vanished_cluster_conflict(uow) -> None:  # type: ignore[no-untyped-def]
     show = await ShowService(uow).create("Vanished Show")
-    episode = await EpisodeService(uow).create(show.id, "Vanished Episode")
+    episode = await _episode(uow, show.id, "Vanished Episode")
     turn = SpeakerTurn(episode_id=episode.id, cluster="S1", start_s=0.0, end_s=1.0)
     async with uow.transaction():
         uow.session.add(turn)
@@ -563,7 +573,7 @@ async def test_identity_write_maps_deadlock_to_conflict(uow, monkeypatch) -> Non
     from sqlalchemy.exc import OperationalError
 
     show = await ShowService(uow).create("Deadlock Show")
-    episode = await EpisodeService(uow).create(show.id, "Deadlock Episode")
+    episode = await _episode(uow, show.id, "Deadlock Episode")
     uow.session.add(
         SpeakerTurn(
             episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0
@@ -586,7 +596,7 @@ async def test_identity_write_maps_integrity_error_to_conflict(uow, monkeypatch)
     from sqlalchemy.exc import IntegrityError
 
     show = await ShowService(uow).create("Integrity Show")
-    episode = await EpisodeService(uow).create(show.id, "Integrity Episode")
+    episode = await _episode(uow, show.id, "Integrity Episode")
     uow.session.add(
         SpeakerTurn(
             episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0
@@ -719,7 +729,7 @@ async def _faceprint_fixture(
 ) -> tuple[Episode, Person, FaceTrack]:
     monkeypatch.setattr(settings, "face_embed_backend", "arcface")
     show = await ShowService(uow).create(f"Faceprint Show {new_uuid7().hex[:8]}")
-    episode = await EpisodeService(uow).create(show.id, "Faceprint Episode")
+    episode = await _episode(uow, show.id, "Faceprint Episode")
     person = await PersonService(uow).create(show.id, "Faceprint Person")
     source = Source(episode_id=episode.id, kind="angle", key="cam0", path="cam0.mp4")
     turn = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0)

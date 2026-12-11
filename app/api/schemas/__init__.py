@@ -6,6 +6,7 @@ from app.api.schemas.episodes import (
     EpisodeCreate,
     EpisodeDetailOut,
     EpisodeOut,
+    EpisodeSeasonUpdate,
     SourceOut,
 )
 from app.api.schemas.exports import PensieveExportRequest
@@ -20,6 +21,7 @@ from app.api.schemas.people import (
     VoiceprintOut,
 )
 from app.api.schemas.resources import ResourceOut, ResourceUpdate
+from app.api.schemas.seasons import SeasonCreate, SeasonOut, SeasonUpdate
 from app.api.schemas.shows import ShowCreate, ShowDetailOut, ShowOut
 
 __all__ = [
@@ -28,6 +30,7 @@ __all__ = [
     "EpisodeCreate",
     "EpisodeDetailOut",
     "EpisodeOut",
+    "EpisodeSeasonUpdate",
     "FaceprintOut",
     "MicOut",
     "Page",
@@ -39,6 +42,9 @@ __all__ = [
     "ResourceOut",
     "ResourceUpdate",
     "SeatOut",
+    "SeasonCreate",
+    "SeasonOut",
+    "SeasonUpdate",
     "ShowCreate",
     "ShowDetailOut",
     "ShowOut",

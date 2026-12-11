@@ -51,6 +51,7 @@ from app.services.paths import (
     proxy_media_key,
     workspace_prefix_for,
 )
+from app.services.seasons import SeasonService
 from app.services.shows import ShowService
 from app.services.tracks import TrackService, _SourceRef
 from app.storage.base import StreamedObject
@@ -282,6 +283,13 @@ async def test_unpin_on_cancellation(bucket: CountingStore, cache: WorkingSetCac
 # ------------------------------------------------------------ ingest on the store
 
 
+async def _season_id(uow: UnitOfWork, show_id: Any) -> Any:
+    season, _count = await SeasonService(uow).create(
+        show_id, f"Season {uuid4().hex[:8]}"
+    )
+    return season.id
+
+
 async def test_managed_upload_puts_masters_to_bucket_only(
     uow: UnitOfWork, tmp_path: Path, bucket: CountingStore, cache: WorkingSetCache
 ) -> None:
@@ -310,6 +318,7 @@ async def test_managed_upload_puts_masters_to_bucket_only(
         show.id,
         "Uploaded",
         [UploadItem(item["filename"], io.BytesIO(item["data"])) for item in items],
+        season_id=await _season_id(uow, show.id),
     )
 
     assert episode.status == "ready"
@@ -362,11 +371,21 @@ async def test_managed_ingest_dedupe_and_slug_collision(
         cache=cache,
     )
     first_bundle = make_bundle(datasets_dir / "incoming-one" / "bundle", spec=True)
-    first = await service.create_from_upload(show.id, "Same Title", _upload_items(first_bundle))
+    first = await service.create_from_upload(
+        show.id,
+        "Same Title",
+        _upload_items(first_bundle),
+        season_id=await _season_id(uow, show.id),
+    )
     keys_after_first = await list_keys(bucket, "datasets/shows/")
 
     # The identical bundle dedupes to the same episode without new objects.
-    again = await service.create_from_upload(show.id, "Same Title", _upload_items(first_bundle))
+    again = await service.create_from_upload(
+        show.id,
+        "Same Title",
+        _upload_items(first_bundle),
+        season_id=await _season_id(uow, show.id),
+    )
     assert again.id == first.id
     keys_after_again = await list_keys(bucket, "datasets/shows/")
     assert keys_after_again == keys_after_first
@@ -374,7 +393,12 @@ async def test_managed_ingest_dedupe_and_slug_collision(
     # A different bundle under the same slug lands in its own UUID prefix.
     second_bundle = make_bundle(datasets_dir / "incoming-two" / "bundle", spec=True)
     make_video(second_bundle / "angles" / "cam0.mp4", size=(176, 120))
-    second = await service.create_from_upload(show.id, "Same Title", _upload_items(second_bundle))
+    second = await service.create_from_upload(
+        show.id,
+        "Same Title",
+        _upload_items(second_bundle),
+        season_id=await _season_id(uow, show.id),
+    )
     assert second.id != first.id
     assert second.workspace != first.workspace
     assert second.workspace.startswith(first.workspace.rsplit("-", 1)[0] + "-")
@@ -399,7 +423,12 @@ async def test_mid_put_failure_leaves_no_visible_episode(
     )
 
     with pytest.raises(StorageError):
-        await service.create_from_upload(show.id, "Boom", _upload_items(source_bundle))
+        await service.create_from_upload(
+            show.id,
+            "Boom",
+            _upload_items(source_bundle),
+            season_id=await _season_id(uow, show.id),
+        )
 
     episodes = await uow.repo(EpisodeRepository).list_for_show(show.id)
     assert len(episodes) == 1

@@ -40,6 +40,7 @@ from app.repositories.unit_of_work import UnitOfWork
 from app.services.episodes import EpisodeService
 from app.services.ingest import IngestService
 from app.services.paths import analysis_key, captions_key, transcript_key, workspace_prefix_for
+from app.services.seasons import SeasonService
 from app.services.shows import ShowService
 from app.services.tracks import (
     TrackService,
@@ -456,10 +457,13 @@ async def _make_episode(
     datasets = tmp_path / "datasets"
     bundle = make_bundle(datasets / "incoming" / "bundle", angles=angles, mics=mics)
     show = await ShowService(uow).create(f"Analysis {new_uuid7().hex[:8]}")
+    season, _count = await SeasonService(uow).create(show.id, "Season 1")
     store = FakeObjectStore()
     episode = await IngestService(
         uow, datasets_dir=datasets, upload_dir=tmp_path / "uploads", store=store
-    ).create_from_upload(show.id, "Analysis Episode", _upload_items(bundle))
+    ).create_from_upload(
+        show.id, "Analysis Episode", _upload_items(bundle), season_id=season.id
+    )
     return episode, datasets, store
 
 
@@ -1119,7 +1123,10 @@ async def _analyze_episode(uow: UnitOfWork) -> Any:
     """An episode with one angle source but no media, for stubbed pipelines."""
 
     show = await ShowService(uow).create(f"Analyze {new_uuid7().hex[:8]}")
-    episode = await EpisodeService(uow).create(show.id, "Analyze Episode")
+    season, _count = await SeasonService(uow).create(show.id, "Season 1")
+    episode = await EpisodeService(uow).create(
+        show.id, "Analyze Episode", season_id=season.id
+    )
     uow.session.add(
         Source(episode_id=episode.id, kind="angle", key="cam0", path="cam0.mp4")
     )

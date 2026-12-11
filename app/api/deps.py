@@ -28,6 +28,7 @@ from app.services.models import TrainingRunService
 from app.services.pensieve import PensieveExportService
 from app.services.people import PersonService
 from app.services.resources import ResourceService
+from app.services.seasons import SeasonService
 from app.services.shows import ShowService
 from app.services.tracks import TrackService
 
@@ -57,6 +58,10 @@ UoWDep = Annotated[UnitOfWork, Depends(get_uow)]
 
 def get_show_service(uow: UoWDep) -> ShowService:
     return ShowService(uow)
+
+
+def get_season_service(uow: UoWDep) -> SeasonService:
+    return SeasonService(uow)
 
 
 def get_episode_service(uow: UoWDep) -> EpisodeService:
@@ -125,6 +130,7 @@ async def get_job_queue(request: Request) -> JobQueue:
 
 
 ShowServiceDep = Annotated[ShowService, Depends(get_show_service)]
+SeasonServiceDep = Annotated[SeasonService, Depends(get_season_service)]
 EpisodeServiceDep = Annotated[EpisodeService, Depends(get_episode_service)]
 PersonServiceDep = Annotated[PersonService, Depends(get_person_service)]
 MediaServiceDep = Annotated[MediaService, Depends(get_media_service)]

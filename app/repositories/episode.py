@@ -31,6 +31,7 @@ class EpisodeRepository(BaseRepository[Episode]):
     ) -> list[Episode]:
         stmt = (
             self._for_show(show_id)
+            .options(selectinload(Episode.show), selectinload(Episode.season))
             .order_by(*self._order_by())
             .limit(limit)
             .offset(offset)
@@ -85,7 +86,11 @@ class EpisodeRepository(BaseRepository[Episode]):
     async def with_sources(self, episode_id: UUID) -> Episode | None:
         stmt = (
             self._select()
-            .options(selectinload(Episode.sources))
+            .options(
+                selectinload(Episode.sources),
+                selectinload(Episode.show),
+                selectinload(Episode.season),
+            )
             .where(Episode.id == episode_id)
         )
         return await self._session.scalar(stmt)

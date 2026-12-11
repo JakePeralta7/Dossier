@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -24,6 +24,7 @@ from app.repositories.unit_of_work import UnitOfWork
 from app.services.episodes import EpisodeService
 from app.services.matches import MatchService
 from app.services.media import MediaService
+from app.services.seasons import SeasonService
 from app.services.shows import ShowService
 from tests.fakes import FakeObjectStore
 
@@ -40,6 +41,15 @@ def assert_error(
     if code is not None:
         assert error.code == code
     return error
+
+
+async def _season_id(client: AsyncClient, show_id: object) -> str:
+    response = await client.post(
+        f"/api/shows/{show_id}/seasons",
+        json={"name": f"Season {uuid4().hex[:8]}"},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
 
 
 @pytest.fixture
@@ -140,7 +150,11 @@ async def test_person_and_episode_routes(client: AsyncClient) -> None:
     assert (await client.get(f"/api/people/{person_id}")).status_code == 404
 
     episode = await client.post(
-        f"/api/shows/{show['id']}/episodes", json={"title": "Episode One"}
+        f"/api/shows/{show['id']}/episodes",
+        json={
+            "title": "Episode One",
+            "season_id": await _season_id(client, show["id"]),
+        },
     )
     assert episode.status_code == 201
     episode_id = episode.json()["id"]
@@ -171,15 +185,22 @@ async def test_create_and_ingest_reject_removed_path_fields(
     # silently ignored: creation is upload-only, re-ingest takes no path.
     show = (await client.post("/api/shows", json={"name": "Path Rejection"})).json()
 
+    season_id = await _season_id(client, show["id"])
     created = await client.post(
         f"/api/shows/{show['id']}/episodes",
-        json={"title": "Old", "storage_root": "podcasts", "source_path": "E10"},
+        json={
+            "title": "Old",
+            "season_id": season_id,
+            "storage_root": "podcasts",
+            "source_path": "E10",
+        },
     )
     assert created.status_code == 422
 
     episode = (
         await client.post(
-            f"/api/shows/{show['id']}/episodes", json={"title": "Episode One"}
+            f"/api/shows/{show['id']}/episodes",
+            json={"title": "Episode One", "season_id": season_id},
         )
     ).json()
     ingested = await client.post(
@@ -190,7 +211,10 @@ async def test_create_and_ingest_reject_removed_path_fields(
 
 async def test_split_route(client: AsyncClient, uow: UnitOfWork) -> None:
     show = await ShowService(uow).create("Split API Show")
-    episode = await EpisodeService(uow).create(show.id, "Split API Episode")
+    season, _count = await SeasonService(uow).create(show.id, "Season 1")
+    episode = await EpisodeService(uow).create(
+        show.id, "Split API Episode", season_id=season.id
+    )
     first = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0)
     second = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=1.0, end_s=2.0)
     third = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=2.0, end_s=3.0)
@@ -302,7 +326,11 @@ async def test_unsatisfiable_range_uses_the_error_contract(
     show = (await client.post("/api/shows", json={"name": "Range Show"})).json()
     episode = (
         await client.post(
-            f"/api/shows/{show['id']}/episodes", json={"title": "Range Episode"}
+            f"/api/shows/{show['id']}/episodes",
+            json={
+                "title": "Range Episode",
+                "season_id": await _season_id(client, show["id"]),
+            },
         )
     ).json()
     media = tmp_path / "clip.mp4"

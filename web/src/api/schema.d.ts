@@ -298,6 +298,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/episodes/{episode_id}/season": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Move Episode To Season
+         * @description Assign the episode to a season of its show, or unassign it (null).
+         */
+        patch: operations["move_episode_to_season_api_episodes__episode_id__season_patch"];
+        trace?: never;
+    };
     "/api/episodes/{episode_id}/ingest": {
         parameters: {
             query?: never;
@@ -665,6 +685,45 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/shows/{show_id}/seasons": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Seasons */
+        get: operations["list_seasons_api_shows__show_id__seasons_get"];
+        put?: never;
+        /** Create Season */
+        post: operations["create_season_api_shows__show_id__seasons_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/shows/{show_id}/seasons/{season_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Season
+         * @description Delete a season; its episodes become unseasoned, never deleted.
+         */
+        delete: operations["delete_season_api_shows__show_id__seasons__season_id__delete"];
+        options?: never;
+        head?: never;
+        /** Rename Season */
+        patch: operations["rename_season_api_shows__show_id__seasons__season_id__patch"];
         trace?: never;
     };
     "/api/people": {
@@ -1110,6 +1169,11 @@ export interface components {
             /** Files */
             files: string[];
             /**
+             * Season Id
+             * Format: uuid
+             */
+            season_id: string;
+            /**
              * Title
              * @default
              */
@@ -1260,6 +1324,11 @@ export interface components {
              * @default
              */
             title: string;
+            /**
+             * Season Id
+             * Format: uuid
+             */
+            season_id: string;
         };
         /** EpisodeDetailOut */
         EpisodeDetailOut: {
@@ -1273,6 +1342,12 @@ export interface components {
              * Format: uuid
              */
             show_id: string;
+            /** Show Name */
+            show_name: string;
+            /** Season Id */
+            season_id?: string | null;
+            /** Season Name */
+            season_name?: string | null;
             /** Title */
             title: string;
             /** Source Hash */
@@ -1307,6 +1382,12 @@ export interface components {
              * Format: uuid
              */
             show_id: string;
+            /** Show Name */
+            show_name: string;
+            /** Season Id */
+            season_id?: string | null;
+            /** Season Name */
+            season_name?: string | null;
             /** Title */
             title: string;
             /** Source Hash */
@@ -1324,6 +1405,11 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+        };
+        /** EpisodeSeasonUpdate */
+        EpisodeSeasonUpdate: {
+            /** Season Id */
+            season_id: string | null;
         };
         /**
          * EpisodeStatus
@@ -2072,6 +2158,43 @@ export interface components {
             ok: boolean;
             /** Error Code */
             error_code?: ("unreachable" | "bucket_not_found" | "access_denied" | "invalid_request" | "not_configured") | null;
+        };
+        /** SeasonCreate */
+        SeasonCreate: {
+            /** Name */
+            name: string;
+        };
+        /** SeasonOut */
+        SeasonOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Show Id
+             * Format: uuid
+             */
+            show_id: string;
+            /** Name */
+            name: string;
+            /** Episode Count */
+            episode_count: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** SeasonUpdate */
+        SeasonUpdate: {
+            /** Name */
+            name: string;
         };
         /** SeatOut */
         SeatOut: {
@@ -3178,6 +3301,50 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    move_episode_to_season_api_episodes__episode_id__season_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EpisodeSeasonUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EpisodeDetailOut"];
+                };
             };
             /** @description Resource not found */
             404: {
@@ -4407,6 +4574,192 @@ export interface operations {
             };
             /** @description Unsupported media type or content */
             415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    list_seasons_api_shows__show_id__seasons_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                show_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeasonOut"][];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    create_season_api_shows__show_id__seasons_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                show_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeasonCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeasonOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    delete_season_api_shows__show_id__seasons__season_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                show_id: string;
+                season_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    rename_season_api_shows__show_id__seasons__season_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                show_id: string;
+                season_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeasonUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeasonOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicting state */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

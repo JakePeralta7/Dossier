@@ -19,6 +19,7 @@ from app.services.base import BaseService, PageResult
 from app.services.ingest import IngestService
 from app.services.jobs import JobService
 from app.services.paths import resolve_workspace_prefix, workspace_prefix_for
+from app.services.seasons import SeasonService
 from app.storage import datasets_store
 
 if TYPE_CHECKING:
@@ -39,12 +40,17 @@ class EpisodeService(BaseService):
         self,
         show_id: UUID,
         title: str = "",
+        *,
+        season_id: UUID,
     ) -> Episode:
         await self._uow.repository(Show).require(show_id)
+        await SeasonService(self._uow).require_for_show(show_id, season_id)
 
         episodes = self._uow.repository(Episode)
         async with self._uow.transaction():
-            episode = await episodes.add(Episode(show_id=show_id, title=title))
+            episode = await episodes.add(
+                Episode(show_id=show_id, season_id=season_id, title=title)
+            )
         return await self.detail(episode.id)
 
     async def create_from_upload(
@@ -52,10 +58,37 @@ class EpisodeService(BaseService):
         show_id: UUID,
         title: str,
         uploads: Sequence[UploadItem],
+        *,
+        season_id: UUID,
     ) -> Episode:
         return await IngestService(self._uow, store=self._store).create_from_upload(
-            show_id, title, uploads
+            show_id, title, uploads, season_id=season_id
         )
+
+    async def move_to_season(
+        self, episode_id: UUID, season_id: UUID | None
+    ) -> Episode:
+        """Assign an episode to a season of its show, or unassign it.
+
+        ``None`` returns the episode to "Needs season" (allowed here even
+        though creation requires a season). A non-null target must exist
+        (404) and belong to the episode's show (422).
+        """
+
+        episode = await self._uow.repository(Episode).require(episode_id)
+        season = None
+        if season_id is not None:
+            season = await SeasonService(self._uow).require_for_show(
+                episode.show_id, season_id
+            )
+        async with self._uow.transaction():
+            current = await self._uow.repository(Episode).require(episode_id)
+            # Assign the relationship (not just the FK) so the in-session
+            # ``season`` cache matches the column when detail re-reads it.
+            current.season = season
+            current.season_id = season_id
+            await self._uow.session.flush()
+        return await self.detail(episode_id)
 
     async def ingest(self, episode_id: UUID) -> Episode:
         return await IngestService(self._uow, store=self._store).ingest(episode_id)

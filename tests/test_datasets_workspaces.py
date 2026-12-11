@@ -75,6 +75,7 @@ from app.services.paths import (
     transcript_key,
     workspace_prefix_for,
 )
+from app.services.seasons import SeasonService
 from app.services.shows import ShowService
 from app.services.tracks import ThumbnailHandle, TrackService, _SourceRef, _TrackDraft
 from app.services.transcribe import TranscribeService
@@ -1292,9 +1293,12 @@ async def test_ingest_also_puts_episode_toml_object(
 ) -> None:
     bundle = make_bundle(datasets_dir / "incoming" / "bundle", angles=1, mics=1)
     show = await ShowService(uow).create(f"Toml {uuid4().hex[:8]}")
+    season, _count = await SeasonService(uow).create(show.id, "Season 1")
     episode = await IngestService(
         uow, datasets_dir=datasets_dir, upload_dir=tmp_path / "uploads", store=store
-    ).create_from_upload(show.id, "Toml Episode", _upload_items(bundle))
+    ).create_from_upload(
+        show.id, "Toml Episode", _upload_items(bundle), season_id=season.id
+    )
 
     prefix = workspace_prefix_for(episode.workspace)
     local_toml = (datasets_dir / episode.workspace / "episode.toml").read_bytes()
