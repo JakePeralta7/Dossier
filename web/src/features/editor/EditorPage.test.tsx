@@ -153,7 +153,7 @@ describe('EditorPage rail', () => {
     expect(screen.queryByRole('button', { name: /reopen editor/i })).not.toBeInTheDocument();
   });
 
-  it('shows the accent dirty bar and Unsaved changes text beside the status while dirty', async () => {
+  it('shows the accent dirty bar beside the status while dirty, with no separate Unsaved badge', async () => {
     renderEditorPage({
       session: makeSession({
         state: 'editing',
@@ -163,7 +163,8 @@ describe('EditorPage rail', () => {
     });
     await screen.findByRole('link', { name: /back to pilot/i });
 
-    expect(screen.getByText('Unsaved changes')).toBeVisible();
+    expect(screen.getByText('Editing. Unsaved changes in the editor.')).toBeVisible();
+    expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
     expect(
       screen.getByRole('banner').querySelector('[aria-hidden="true"].bg-accent-500'),
     ).toBeInTheDocument();
@@ -190,7 +191,7 @@ describe('EditorPage rail', () => {
     expect(reopen).toHaveBeenCalledTimes(1);
   });
 
-  it('renders the stale error as a flush strip with an inline reopen action', async () => {
+  it('renders the stale error as a flush strip, with reopen only in the rail', async () => {
     const user = userEvent.setup();
     const reopen = vi.fn();
     renderEditorPage({
@@ -212,17 +213,18 @@ describe('EditorPage rail', () => {
     expect(classes).toContain('px-page-x');
     expect(classes).not.toContain('rounded-md');
 
+    expect(within(alert).queryByRole('button', { name: /reopen editor/i })).not.toBeInTheDocument();
     await user.click(
-      within(alert).getByRole('button', { name: /reopen editor to load the newest revision/i }),
+      screen.getByRole('button', { name: /reopen editor to load the newest revision/i }),
     );
     expect(reopen).toHaveBeenCalledTimes(1);
-    // The rail carries the same action at its right edge.
-    expect(screen.getAllByRole('button', { name: /reopen editor/i })).toHaveLength(2);
+    // The rail alone carries the action, at its right edge.
+    expect(screen.getAllByRole('button', { name: /reopen editor/i })).toHaveLength(1);
   });
 
   it.each([
-    ['expired', 'This editor session has expired. Nothing was written. Reopen to try again.'],
-    ['failed', 'The editor failed: boom'],
+    ['expired', 'Nothing was written. Reopen to try again.'],
+    ['failed', 'boom'],
   ] as const)('offers reopen in the %s state with its error strip', async (state, error) => {
     renderEditorPage({
       session: makeSession({
@@ -235,7 +237,7 @@ describe('EditorPage rail', () => {
     await screen.findByRole('link', { name: /back to pilot/i });
 
     expect(screen.getByRole('alert')).toHaveTextContent(error);
-    expect(screen.getAllByRole('button', { name: /reopen editor/i })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: /reopen editor/i })).toHaveLength(1);
   });
 
   it('renders hook warnings as flush warning strips under the rail', async () => {
@@ -436,7 +438,7 @@ describe('EditorPage leaving', () => {
 
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Unsaved changes'));
     expect(screen.queryByText('Episode page')).not.toBeInTheDocument();
-    expect(screen.getByText('Unsaved changes')).toBeVisible();
+    expect(screen.getByText('Editing. Unsaved changes in the editor.')).toBeVisible();
   });
 
   it('leaves while dirty after confirmation', async () => {
@@ -549,7 +551,7 @@ describe('EditorPage leaving', () => {
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Unsaved changes'));
     expect(back).not.toHaveBeenCalled();
-    expect(screen.getByText('Unsaved changes')).toBeVisible();
+    expect(screen.getByText('Editing. Unsaved changes in the editor.')).toBeVisible();
     expect(screen.queryByText('Episode page')).not.toBeInTheDocument();
   });
 

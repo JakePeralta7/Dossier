@@ -139,7 +139,7 @@ export function SubjectSheet({
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card variant="bordered" padding="none">
-          <CardHeader title="Face exhibit" description="Photo line-up and track selection." />
+          <CardHeader title="Face exhibit" />
           <CardBody>
             <FaceEvidence
               key={subject.cluster}
@@ -171,10 +171,7 @@ export function SubjectSheet({
         </Card>
 
         <Card variant="bordered" padding="none" className="lg:col-span-2">
-          <CardHeader
-            title="Identity & stamp"
-            description="Assign the person, check the evidence, then stamp the file."
-          />
+          <CardHeader title="Identity & stamp" />
           <CardBody>
             <div className="grid gap-6 lg:grid-cols-2">
               <IdentityPanel
@@ -212,10 +209,7 @@ export function SubjectSheet({
         </Card>
 
         <Card variant="bordered" padding="none" className="lg:col-span-2">
-          <CardHeader
-            title="Evidence ledger"
-            description="What the clustering and matching recorded for this subject."
-          />
+          <CardHeader title="Evidence ledger" />
           <CardBody>
             <dl className="case-ledger grid gap-x-8 sm:grid-cols-2">
               <div>
@@ -225,14 +219,6 @@ export function SubjectSheet({
               <div>
                 <dt className="case-meta">Speaking time</dt>
                 <dd>{formatDuration(subject.durationS)}</dd>
-              </div>
-              <div>
-                <dt className="case-meta">First heard</dt>
-                <dd>{timestamp(subject.firstS)}</dd>
-              </div>
-              <div>
-                <dt className="case-meta">Last heard</dt>
-                <dd>{timestamp(subject.lastS)}</dd>
               </div>
               <div>
                 <dt className="case-meta">Score</dt>

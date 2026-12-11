@@ -77,9 +77,7 @@ export function Timeline({
               />
 
               <LaneLabel label="Speaker turns" count={turns.length} />
-              {turnLanes.length === 0 ? (
-                <p className="text-xs text-fg-muted">No speaker turns yet.</p>
-              ) : (
+              {turnLanes.length === 0 ? null : (
                 turnLanes.map((lane, index) => (
                   <div key={lane.cluster} className="relative h-7">
                     <span className="absolute -top-4 left-0 truncate text-[10px] uppercase tracking-wide text-fg-subtle">
@@ -104,11 +102,7 @@ export function Timeline({
               )}
 
               <LaneLabel label="Face tracks" count={lanes.reduce((sum, lane) => sum + lane.items.length, 0)} />
-              {lanes.length === 0 ? (
-                <p className="text-xs text-fg-muted">
-                  No face tracks for the selected angle.
-                </p>
-              ) : (
+              {lanes.length === 0 ? null : (
                 lanes.map((lane, index) => (
                   <div key={lane.cluster} className="relative h-7">
                     <span className="absolute -top-4 left-0 truncate text-[10px] uppercase tracking-wide text-fg-subtle">

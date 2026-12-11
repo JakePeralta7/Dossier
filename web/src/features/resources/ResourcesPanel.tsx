@@ -113,7 +113,7 @@ export function ResourcesPanel({ showId }: { showId: string }) {
     <Card variant="bordered" padding="none">
       <CardHeader
         title="Resources"
-        description="Fonts, end cards, brand images and SFX this show can use. Nothing is bundled: upload what you use."
+        description="Nothing is bundled: upload what you use."
         actions={addResourceButton}
       />
       <CardBody className="space-y-4">
@@ -158,7 +158,7 @@ export function ResourcesPanel({ showId }: { showId: string }) {
             });
           }}
           title="Drop a file to add a resource"
-          hint="Fonts, end cards, brand images and SFX. Nothing uploads until you confirm."
+          hint="Nothing uploads until you confirm."
         />
 
         {loading && resources.length === 0 ? (
@@ -174,7 +174,7 @@ export function ResourcesPanel({ showId }: { showId: string }) {
             }
             description={
               resources.length === 0
-                ? 'Dossier ships no default fonts, end cards, brand images or SFX. Upload your own and they become available to the editor and its pickers.'
+                ? 'Upload your own and they become available to the editor and its pickers.'
                 : 'Upload a resource to add one here.'
             }
             action={addResourceButton}

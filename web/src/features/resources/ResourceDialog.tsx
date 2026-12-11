@@ -52,14 +52,14 @@ function MetadataFields({
 }) {
   return (
     <>
-      <Field label="Attribution" hint="Who made this resource.">
+      <Field label="Attribution">
         <Input
           value={draft.attribution}
           disabled={disabled}
           onChange={(event) => onChange({ ...draft, attribution: event.target.value })}
         />
       </Field>
-      <Field label="Licence" hint="How others may reuse it.">
+      <Field label="Licence">
         <Input
           value={draft.license}
           disabled={disabled}
@@ -197,11 +197,7 @@ export function ResourceUploadDialog({
       open={open}
       onOpenChange={close}
       title={replacing ? 'Replace resource file' : 'Add resource'}
-      description={
-        replacing
-          ? 'The current file is archived.'
-          : 'Upload a font, end card, brand image or SFX. Dossier ships no default catalog.'
-      }
+      description={replacing ? 'The current file is archived.' : undefined}
       maxWidth="max-w-xl"
       footer={
         <>
@@ -222,7 +218,7 @@ export function ResourceUploadDialog({
             Name <span className="font-medium text-fg">{name}</span>
           </p>
         ) : (
-          <Field label="Kind" hint="The server validates the file against the kind.">
+          <Field label="Kind">
             <Select
               value={kind}
               disabled={busy}
@@ -337,7 +333,6 @@ export function ResourceEditDialog({
       open={resource !== null}
       onOpenChange={onOpenChange}
       title="Edit resource"
-      description="Rename the entry or update its attribution, licence and tags."
       footer={
         <>
           <Button variant="secondary" onClick={() => onOpenChange(false)} disabled={busy}>
@@ -425,10 +420,7 @@ export function ResourceArchiveDialog({
       <div className="space-y-3">
         {resource ? (
           <p className="text-sm text-fg">
-            <span className="font-medium">{resource.name}</span>{' '}
-            <span className="text-fg-muted">
-              ({resource.filename} · {kindLabel(resource.kind)})
-            </span>
+            <span className="font-medium">{resource.name}</span>
           </p>
         ) : null}
         {formError ? (

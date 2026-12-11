@@ -253,9 +253,6 @@ function SetupWizard({ status }: { status: SetupStatus }) {
         subtitle="Object storage is configured"
         icon={<Cog className="text-fg-muted" size={22} />}
       >
-        <Alert variant="success" role="status">
-          Setup is complete. The API is now available; continue into Dossier.
-        </Alert>
         <div className="mt-4">
           <Button
             onClick={() => {
@@ -380,7 +377,7 @@ function SetupWizard({ status }: { status: SetupStatus }) {
               hint={
                 status.access_key_present
                   ? 'A stored access key is already on the config volume. Leave blank to keep it.'
-                  : 'Stored on the config volume; never returned by the API.'
+                  : undefined
               }
             />
             <FormField
@@ -394,7 +391,7 @@ function SetupWizard({ status }: { status: SetupStatus }) {
               hint={
                 status.secret_key_present
                   ? 'A stored secret key is already on the config volume. Leave blank to keep it.'
-                  : 'Stored on the config volume; never returned by the API.'
+                  : undefined
               }
             />
             <FormField
@@ -406,7 +403,7 @@ function SetupWizard({ status }: { status: SetupStatus }) {
               required
               disabled={formDisabled}
               autoComplete="off"
-              hint="One-time token from /config/setup.token on the host (deleted after completion)."
+              hint="One-time; deleted after setup."
             />
             <CheckboxField
               id="setup-force"
@@ -560,7 +557,6 @@ function s3Rows(status: SetupStatus | null): SettingRow[] {
     {
       label: 'Endpoint',
       value: status?.s3_endpoint_url ?? 'not configured',
-      hint: 'External S3-compatible endpoint',
     },
     { label: 'Bucket', value: status?.s3_bucket ?? 'not configured' },
     { label: 'Region', value: status?.s3_region ?? 'not configured' },
@@ -589,7 +585,6 @@ function OperatorCard({
     <Card variant="bordered">
       <CardHeader title={title} description={description} />
       <CardBody>
-        <p className="mb-2 text-xs text-fg-subtle">{OPERATOR_HINT}</p>
         <SettingTable rows={rows} />
       </CardBody>
     </Card>
@@ -640,7 +635,6 @@ function pathLimitRows(facts: OperatorSettings): SettingRow[] {
     {
       label: 'Upload size cap',
       value: formatBytes(facts.upload_max_bytes),
-      hint: `${facts.upload_max_bytes} bytes per upload`,
     },
     { label: 'Upload file cap', value: String(facts.upload_max_files) },
     { label: 'Queues', value: facts.queue_names },
@@ -731,11 +725,6 @@ export function SettingsPage() {
       subtitle="Object storage and read-only operator settings"
       icon={<Cog className="text-fg-muted" size={22} />}
     >
-      <p className="mb-4 text-sm text-fg-muted">
-        Operator S3 settings persist server-side on the config volume. Credential values are
-        never shown here; only whether they are stored.
-      </p>
-
       {loadError ? (
         <div className="mb-4">
           <Alert variant="error" role="alert">
@@ -759,7 +748,7 @@ export function SettingsPage() {
         <Card variant="bordered">
           <CardHeader
             title="Object storage (S3)"
-            description="Configured by the first-run wizard; values are read live, secrets never leave the host."
+            description="Configured by the first-run wizard; credential values are never shown."
           />
           <CardBody>
             <SettingTable rows={s3Rows(status)} />
@@ -778,9 +767,9 @@ export function SettingsPage() {
 
       {operator ? (
         <div className="mt-4 space-y-4">
+          <p className="text-xs text-fg-subtle">{OPERATOR_HINT}</p>
           <OperatorCard
             title="Language & speech"
-            description="Speech recognition settings for transcription."
             rows={languageRows(operator)}
           />
           <OperatorCard
@@ -790,7 +779,6 @@ export function SettingsPage() {
           />
           <OperatorCard
             title="Backends"
-            description="Detector, diarization, voice, face and active-speaker processing."
             rows={backendRows(operator)}
           />
           <OperatorCard

@@ -117,8 +117,8 @@ describe('SettingsPage operator facts', () => {
     expect(screen.getByText('Matching thresholds')).toBeVisible();
     expect(screen.getByText('Backends')).toBeVisible();
     expect(screen.getByText('Limits & queues')).toBeVisible();
-    // One environment-variable hint per operator card.
-    expect(screen.getAllByText(OPERATOR_HINT)).toHaveLength(4);
+    // One environment-variable hint at page level, not per operator card.
+    expect(screen.getByText(OPERATOR_HINT)).toBeVisible();
 
     // Language & speech (null language renders as auto).
     expect(screen.getByText('faster-whisper')).toBeVisible();
@@ -146,7 +146,7 @@ describe('SettingsPage operator facts', () => {
     expect(screen.queryByText('Voice AS-norm')).not.toBeInTheDocument();
     expect(screen.queryByText('Voice QMF k')).not.toBeInTheDocument();
     expect(screen.getByText('12 KB')).toBeVisible();
-    expect(screen.getByText('12345 bytes per upload')).toBeVisible();
+    expect(screen.queryByText('12345 bytes per upload')).not.toBeInTheDocument();
     expect(screen.getByText('cpu,gpu:0')).toBeVisible();
   });
 

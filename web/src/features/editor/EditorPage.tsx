@@ -187,7 +187,9 @@ export function EditorPage() {
       </Button>
     ) : null;
 
-  const statusText = isValidEpisodeId ? session.statusText : INVALID_EPISODE_MESSAGE;
+  // The invalid-episode Alert below carries the message; the rail status
+  // line stays empty so the sentence is not rendered twice.
+  const statusText = isValidEpisodeId ? session.statusText : '';
 
   return (
     <div className="flex h-dvh flex-col bg-bg-app text-fg">
@@ -209,9 +211,6 @@ export function EditorPage() {
         <p aria-live="polite" className="min-w-0 flex-1 truncate text-sm text-fg-muted">
           {statusText}
         </p>
-        {isValidEpisodeId && session.dirty ? (
-          <span className="shrink-0 text-sm font-medium text-accent-600">Unsaved changes</span>
-        ) : null}
         {canReopen ? <span className="shrink-0">{renderReopenButton()}</span> : null}
       </header>
 
@@ -223,10 +222,7 @@ export function EditorPage() {
         <>
           {session.error ? (
             <Alert flush variant="error" role="alert">
-              <span className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                <span>{session.error}</span>
-                {renderReopenButton()}
-              </span>
+              {session.error}
             </Alert>
           ) : null}
           {session.warnings.map((warning, index) => (

@@ -246,7 +246,7 @@ export function EpisodePage() {
         <>
           <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
             <Card variant="bordered" padding="none">
-              <CardHeader title="Playback" description="The selected angle or microphone." />
+              <CardHeader title="Playback" />
               <CardBody>
                 {selected ? (
                   <div className="space-y-3">
@@ -302,7 +302,7 @@ export function EpisodePage() {
             </Card>
 
             <Card variant="bordered" padding="none">
-              <CardHeader title="Sources" description="Angles and microphones in this episode." />
+              <CardHeader title="Sources" />
               <CardBody>
                 {episode.sources.length === 0 ? (
                   <EmptyState

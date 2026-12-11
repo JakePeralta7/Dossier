@@ -180,7 +180,7 @@ describe('PeoplePage', () => {
     expect(within(dialog).getByText('Delete Moran?')).toBeInTheDocument();
   });
 
-  it('renders latest faceprints and seat/microphone labels in the detail panel', async () => {
+  it('renders latest faceprints and seat/microphone lists in the detail panel', async () => {
     const user = userEvent.setup();
     servePeopleApi({
       people: [makePerson()],
@@ -205,5 +205,8 @@ describe('PeoplePage', () => {
     expect(screen.getByText('0.95')).toBeInTheDocument();
     expect(screen.getByText('Host mic')).toBeInTheDocument();
     expect(screen.getByText('-2 dB')).toBeInTheDocument();
+    // The count rows are the only Seats/Microphones labels (no list headings).
+    expect(screen.getAllByText('Seats')).toHaveLength(1);
+    expect(screen.getAllByText('Microphones')).toHaveLength(1);
   });
 });

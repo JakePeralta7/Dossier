@@ -255,19 +255,8 @@ export function JobsPage() {
                         onClick={(event) => event.stopPropagation()}
                       >
                         <div className="space-y-1 text-xs text-fg-muted">
-                          <p>Created: {formatDateTime(job.created_at) ?? '—'}</p>
                           <p>Started: {formatDateTime(job.started_at) ?? '—'}</p>
                           <p>Finished: {formatDateTime(job.finished_at) ?? '—'}</p>
-                          {job.episode_id ? (
-                            <p>
-                              <Link
-                                to={`/episodes/${job.episode_id}`}
-                                className="hover:text-accent-500"
-                              >
-                                Open episode
-                              </Link>
-                            </p>
-                          ) : null}
                         </div>
                       </div>
                     ) : null}

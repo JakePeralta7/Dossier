@@ -191,9 +191,7 @@ export function FaceEvidence({
           ) : null}
         </div>
 
-        {candidates.length === 0 ? (
-          <p className="text-sm text-fg-muted">No face tracks on file for this episode.</p>
-        ) : (
+        {candidates.length === 0 ? null : (
           <div
             id="face-candidate-grid"
             role="group"

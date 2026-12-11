@@ -330,7 +330,6 @@ export function ModelsPage() {
           {!loading && !error && runs.length === 0 ? (
             <EmptyState
               title="No model runs"
-              description="Start a run with New run above — eval the held-out episode or train a voice or ASD model — and the train worker writes the report here. Datasets, runs and artifacts live in the S3 bucket."
               icon={<Boxes size={28} />}
               action={
                 <Button onClick={openNewRun}>
@@ -363,7 +362,6 @@ export function ModelsPage() {
         open={dialogOpen}
         onOpenChange={closeDialog}
         title="Start a run"
-        description="Queue an eval or training run. Eval needs an episode ID or params.dataset_dir; training writes a new model run."
         footer={
           <div className="flex justify-end gap-2">
             <Button
@@ -427,7 +425,7 @@ export function ModelsPage() {
           </div>
           <Field
             label="Episode ID"
-            hint="Optional. For eval, provide an episode ID or params.dataset_dir (a bucket-relative prefix)."
+            hint="Optional; or set params.dataset_dir (a bucket-relative prefix)."
             error={episodeError ?? undefined}
           >
             <Input
@@ -442,7 +440,7 @@ export function ModelsPage() {
           </Field>
           <Field
             label="Params (JSON)"
-            hint="Optional JSON object passed to the worker unchanged. Leave empty for {}. For eval without an episode ID, set dataset_dir here."
+            hint="Optional JSON object passed to the worker unchanged."
             error={paramsError ?? undefined}
           >
             <Textarea

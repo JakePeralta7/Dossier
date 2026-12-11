@@ -85,11 +85,7 @@ export function CaseHeader({
           showValue
           tone={allCleared ? 'success' : 'warning'}
         />
-        <dl className="grid grid-cols-3 gap-2">
-          <div className="case-stat">
-            <dt className="case-meta">Cleared</dt>
-            <dd className="case-stat-value">{clearedCount}</dd>
-          </div>
+        <dl className="grid grid-cols-2 gap-2">
           <div className="case-stat">
             <dt className="case-meta">Faces</dt>
             <dd className="case-stat-value">{faceCount}</dd>

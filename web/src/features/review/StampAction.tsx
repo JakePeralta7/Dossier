@@ -37,7 +37,7 @@ function EvidenceItem({
 }: {
   label: string;
   state: EvidenceState;
-  detail: string;
+  detail?: string;
 }) {
   const Icon = evidenceIcon[state];
   const badge = evidenceBadge[state];
@@ -60,7 +60,7 @@ function EvidenceItem({
           {label}
           <Badge variant={badge.variant}>{badge.label}</Badge>
         </span>
-        <span className="block text-xs text-fg-muted">{detail}</span>
+        {detail ? <span className="block text-xs text-fg-muted">{detail}</span> : null}
       </span>
     </li>
   );
@@ -143,13 +143,6 @@ export function StampAction({
         <EvidenceItem
           label="Voice"
           state={voiceOnFile ? 'ready' : canEnroll ? 'pending' : 'missing'}
-          detail={
-            voiceOnFile
-              ? 'A show-scoped voiceprint is on file.'
-              : canEnroll
-                ? 'No sample on file; this episode will be enrolled before confirming.'
-                : 'No mic source for this subject, so no voiceprint can be enrolled.'
-          }
         />
       </ul>
 
@@ -189,12 +182,6 @@ export function StampAction({
           ) : null}
         </div>
       )}
-
-      {!canStamp && !saving && !showVerdict ? (
-        <p className="text-xs text-fg-muted">
-          Stamping needs a person, a face track and voice evidence.
-        </p>
-      ) : null}
 
       {error ? (
         <Alert variant="danger">{error}</Alert>

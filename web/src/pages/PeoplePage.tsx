@@ -282,14 +282,7 @@ export function PeoplePage() {
           </Card>
 
           <Card variant="bordered" padding="none">
-            <CardHeader
-              title={selected ? selected.name : 'Person detail'}
-              description={
-                selected
-                  ? 'Voiceprints, faceprints, seats and microphones already enrolled.'
-                  : 'Select a person to inspect their biometric samples.'
-              }
-            />
+            <CardHeader title={selected ? selected.name : 'Person detail'} />
             <CardBody>
               {!selected ? (
                 <EmptyState
@@ -356,9 +349,6 @@ export function PeoplePage() {
                   ) : null}
                   {selected.seats.length > 0 ? (
                     <div className="border-t border-border pt-3">
-                      <p className="mb-2 text-xs uppercase tracking-wide text-fg-faint">
-                        Seats
-                      </p>
                       <ul className="space-y-1">
                         {selected.seats.slice(0, 6).map((seat) => (
                           <li
@@ -374,9 +364,6 @@ export function PeoplePage() {
                   ) : null}
                   {selected.mics.length > 0 ? (
                     <div className="border-t border-border pt-3">
-                      <p className="mb-2 text-xs uppercase tracking-wide text-fg-faint">
-                        Microphones
-                      </p>
                       <ul className="space-y-1">
                         {selected.mics.slice(0, 6).map((mic) => (
                           <li
@@ -405,7 +392,7 @@ export function PeoplePage() {
         title={editing ? 'Edit person' : 'Add person'}
         description={
           editing
-            ? 'Update the roster entry. Consent stays on the Grant/Revoke action in the roster.'
+            ? 'Consent stays on the Grant/Revoke action in the roster.'
             : "The roster is the show's ground truth; a cluster is only exported once a human confirms it."
         }
         footer={

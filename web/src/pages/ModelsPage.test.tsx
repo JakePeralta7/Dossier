@@ -134,8 +134,9 @@ describe('ModelsPage start-a-run dialog', () => {
     render(<ModelsPage />);
 
     expect(
-      await screen.findByText(/Start a run with New run above/),
+      await screen.findByRole('button', { name: /Start the first run/ }),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/Start a run with New run above/)).not.toBeInTheDocument();
     expect(screen.queryByText(/started via the API/)).not.toBeInTheDocument();
     await waitFor(() => expect(state.listCalls).toBeGreaterThanOrEqual(1));
 

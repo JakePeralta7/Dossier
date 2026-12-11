@@ -322,11 +322,6 @@ export function VoiceEvidence({
 
       <div className="space-y-2 border-t border-border pt-3">
         <p className="case-meta">Voiceprint</p>
-        {!personId ? (
-          <p className="text-sm text-fg-muted">
-            Assign a person to this subject to check for a voiceprint.
-          </p>
-        ) : null}
 
         {personId && voiceprints === undefined ? (
           fetchError ? (
@@ -385,7 +380,6 @@ export function VoiceEvidence({
 
         {personId && voiceprints && voiceprints.length > 0 ? (
           <div className="space-y-1">
-            <p className="text-sm font-medium text-fg">Voice on file</p>
             {latest ? (
               <p className="case-meta">
                 Newest sample {sampleDate(latest.print.created_at)} ·{' '}

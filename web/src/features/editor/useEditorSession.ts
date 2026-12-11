@@ -19,7 +19,6 @@ const READY_TIMEOUT_MS = 2 * 60 * 1000;
 const DOWNLOAD_REVOKE_MS = 60_000;
 
 const OPENING_TEXT = 'Opening the editor…';
-const WAITING_TEXT = 'Waiting for the editor…';
 const OPENING_PROJECT_TEXT = 'Opening the project…';
 const EDITING_CLEAN_TEXT = 'Editing. Saving creates a new Dossier revision.';
 const EDITING_DIRTY_TEXT = 'Editing. Unsaved changes in the editor.';
@@ -390,7 +389,7 @@ export function useEditorSession(
       control.projectUrl = session.project.url;
       control.stale = false;
 
-      update(control, { state: 'waiting', statusText: WAITING_TEXT });
+      update(control, { state: 'waiting', statusText: OPENING_TEXT });
       await waitForReady(control);
       if (!isCurrent(control)) return;
 
@@ -472,7 +471,7 @@ export function useEditorSession(
       control.saving = false;
       update(control, {
         statusText: 'Save failed.',
-        error: scrubToken(`Save failed. ${messageOf(error)}`),
+        error: scrubToken(messageOf(error)),
       });
       return;
     }
@@ -511,7 +510,7 @@ export function useEditorSession(
       update(control, {
         state: 'expired',
         statusText: 'This editor session has expired.',
-        error: 'This editor session has expired. Nothing was written. Reopen to try again.',
+        error: 'Nothing was written. Reopen to try again.',
       });
       return;
     }
@@ -533,7 +532,7 @@ export function useEditorSession(
     }
     update(control, {
       statusText: 'Save failed.',
-      error: `Save failed. ${detail}`,
+      error: detail,
     });
   };
 
@@ -642,7 +641,7 @@ export function useEditorSession(
           update(current, {
             state: 'failed',
             statusText: 'The editor failed.',
-            error: scrubToken(`The editor failed: ${reason}`),
+            error: scrubToken(reason),
           });
           break;
         }

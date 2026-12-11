@@ -104,7 +104,7 @@ describe('ShowPage tabs', () => {
 
     expect(await screen.findByText('No resources yet')).toBeInTheDocument();
     expect(
-      screen.getByText(/Dossier ships no default fonts, end cards, brand images or SFX/),
+      screen.getByText(/Upload your own and they become available to the editor and its pickers/),
     ).toBeInTheDocument();
   });
 

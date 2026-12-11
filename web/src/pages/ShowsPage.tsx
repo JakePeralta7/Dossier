@@ -64,7 +64,6 @@ export function ShowsPage() {
   return (
     <PageLayout
       title="Shows"
-      subtitle="One roster per show: people, seats, mics and episodes."
       icon={<Clapperboard className="text-fg-muted" size={22} />}
       actions={
         <Button onClick={() => setOpen(true)}>
@@ -79,7 +78,6 @@ export function ShowsPage() {
       ) : shows.length === 0 ? (
         <EmptyState
           title="No shows yet"
-          description="Create a show to hold its episodes and roster."
           icon={<Clapperboard size={28} />}
           action={
             <Button onClick={() => setOpen(true)}>
@@ -98,9 +96,6 @@ export function ShowsPage() {
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <h2 className="truncate text-section-title text-fg">{show.name}</h2>
-                    <p className="mt-1 text-sm text-fg-muted">
-                      Language {show.language.toUpperCase()}
-                    </p>
                   </div>
                   <Clapperboard className="shrink-0 text-fg-subtle" size={20} />
                 </div>
@@ -117,7 +112,6 @@ export function ShowsPage() {
         open={open}
         onOpenChange={setOpen}
         title="New show"
-        description="A show groups episodes, people and the mics in the room."
         footer={
           <>
             <Button variant="secondary" onClick={() => setOpen(false)}>
@@ -137,7 +131,6 @@ export function ShowsPage() {
           <Input
             value={name}
             onChange={(event) => setName(event.target.value)}
-            placeholder="Morning Show"
             autoFocus
           />
         </Field>

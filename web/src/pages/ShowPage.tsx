@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
-  ArrowLeft,
   Clapperboard,
   Download,
   FileUp,
@@ -204,7 +203,6 @@ export function ShowPage() {
               <Card variant="bordered" padding="none" className="lg:col-span-2">
                 <CardHeader
                   title="Episodes"
-                  description="Masters ingested into this show."
                   actions={<span className="text-sm text-fg-muted">{episodeTotal} total</span>}
                 />
                 <CardBody>
@@ -258,11 +256,6 @@ export function ShowPage() {
                     </Link>
                   }
                 />
-                <CardBody>
-                  <p className="text-sm text-fg-muted">
-                    People, voiceprints, seats and consent are managed in the roster.
-                  </p>
-                </CardBody>
               </Card>
             </div>
           </TabPanel>
@@ -309,7 +302,6 @@ export function ShowPage() {
             <Input
               value={title}
               onChange={(event) => setTitle(event.target.value)}
-              placeholder="Episode 12"
             />
           </Field>
 
@@ -374,12 +366,6 @@ export function ShowPage() {
         </p>
       ) : null}
 
-      <Link
-        className="mt-6 inline-flex items-center gap-1.5 text-sm text-fg-muted hover:text-fg"
-        to="/shows"
-      >
-        <ArrowLeft size={15} /> Back to shows
-      </Link>
     </PageLayout>
   );
 }

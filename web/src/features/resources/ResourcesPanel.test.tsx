@@ -65,13 +65,13 @@ describe('ResourcesPanel catalog', () => {
     expect(state.listRequests.at(-1)?.get('include_archived')).toBe('true');
   });
 
-  it('teaches the no-defaults model in the empty state', async () => {
+  it('gives the upload next step in the empty state', async () => {
     serveResourcesApi();
     renderPanel();
 
     expect(await screen.findByText('No resources yet')).toBeInTheDocument();
     expect(
-      screen.getByText(/Dossier ships no default fonts, end cards, brand images or SFX/),
+      screen.getByText(/Upload your own and they become available to the editor and its pickers/),
     ).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: /Add resource/ }).length).toBeGreaterThan(0);
   });

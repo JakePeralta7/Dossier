@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Mic, ScanFace } from 'lucide-react';
-import { Link, useParams } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import {
   Alert,
   Breadcrumbs,
@@ -27,7 +27,6 @@ import {
   clearedSubject,
   isDraftDirty,
   micSourceFor,
-  missingEvidence,
   nextSelectedCluster,
 } from '../features/review/review';
 import type { ReviewDraft, Subject } from '../features/review/types';
@@ -264,12 +263,11 @@ export function MappingPage() {
     if (hasVoice) voiceCount += 1;
   }
 
+  const incompleteSubjects = subjects.filter((subject) => !clearedSubject(subject));
   const blockers: string[] = [];
-  for (const subject of subjects) {
-    if (clearedSubject(subject)) continue;
-    const missing = missingEvidence(subject);
+  if (incompleteSubjects.length > 0) {
     blockers.push(
-      `${subjectName(subject)} has ${missing.length > 0 ? missing.join(', ') : 'incomplete evidence'}`,
+      `${incompleteSubjects.length} of ${subjects.length} subjects not cleared (${incompleteSubjects.map(subjectName).join(', ')})`,
     );
   }
   if (dirtySubjects.length > 0) {
@@ -420,11 +418,6 @@ export function MappingPage() {
             { label: 'Identity review' },
           ]}
         />
-      }
-      actions={
-        <Link className="text-sm text-accent-600 hover:underline" to={`/episodes/${id}`}>
-          Timeline
-        </Link>
       }
     >
       <div

@@ -105,7 +105,7 @@ export function DashboardPage() {
 
   if (loading) {
     return (
-      <PageLayout title="Dashboard" subtitle="Shows, running jobs and recent episodes">
+      <PageLayout title="Dashboard">
         <Loading label="Loading dashboard…" />
       </PageLayout>
     );
@@ -113,7 +113,7 @@ export function DashboardPage() {
 
   if (error || !data) {
     return (
-      <PageLayout title="Dashboard" subtitle="Shows, running jobs and recent episodes">
+      <PageLayout title="Dashboard">
         <ErrorState error={error} onRetry={() => void load()} />
       </PageLayout>
     );
@@ -129,7 +129,6 @@ export function DashboardPage() {
   return (
     <PageLayout
       title="Dashboard"
-      subtitle="Shows, running jobs and recent episodes"
       icon={<Activity className="text-fg-muted" size={22} />}
     >
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -167,10 +166,7 @@ export function DashboardPage() {
 
       <div className="mt-6 grid gap-4 lg:grid-cols-2">
         <Card variant="bordered" padding="none">
-          <CardHeader
-            title="Recent episodes"
-            description="Newest masters across every show."
-          />
+          <CardHeader title="Recent episodes" />
           <CardBody>
             {data.episodes.length === 0 ? (
               <EmptyState

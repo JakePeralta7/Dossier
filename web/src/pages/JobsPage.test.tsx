@@ -148,9 +148,8 @@ describe('JobsPage row expansion', () => {
     expect(screen.queryByText(/dataset_dir/)).not.toBeInTheDocument();
     expect(screen.queryByText(/threshold/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Params/)).not.toBeInTheDocument();
-    expect(screen.getByText(/Created:/).textContent).toContain(
-      new Date('2026-01-01T00:00:00Z').toLocaleString(),
-    );
+    // The collapsed row already shows the created date; it is not repeated.
+    expect(screen.queryByText(/Created:/)).not.toBeInTheDocument();
     expect(screen.getByText(/Started:/).textContent).toContain(
       new Date(STARTED_AT).toLocaleString(),
     );

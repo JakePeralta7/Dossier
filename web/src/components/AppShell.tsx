@@ -78,7 +78,6 @@ export function AppShell() {
       items={items}
       brand={<BrandMark />}
       title="Dossier"
-      subtitle="Show roster workshop"
       storageKey="dossier:sidebar-collapsed"
       paletteItems={paletteItems}
       footerLinks={footerLinks}

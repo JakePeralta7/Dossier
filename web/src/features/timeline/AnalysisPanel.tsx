@@ -88,7 +88,7 @@ export function AnalysisPanel({ jobs, onEnqueue, outputs = {} }: AnalysisPanelPr
     <Card variant="bordered" padding="none">
       <CardHeader
         title="Analysis"
-        description="Jobs run on the queue; this panel polls progress and reloads the lanes when they finish."
+        description="Run a step to update the timeline."
       />
       <CardBody>
         <div className="grid gap-3 md:grid-cols-2">

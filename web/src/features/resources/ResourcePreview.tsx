@@ -43,12 +43,8 @@ function FontPreview({ resource, url }: { resource: Resource; url: string }) {
       >
         The quick brown fox · שלום עולם 0123
       </p>
-      {state === 'loading' ? (
-        <p className="mt-1 text-xs text-fg-faint">Loading font preview…</p>
-      ) : state === 'failed' ? (
-        <p className="mt-1 text-xs text-fg-faint">
-          Preview unavailable; open the file to inspect it.
-        </p>
+      {state === 'failed' ? (
+        <p className="mt-1 text-xs text-fg-faint">Preview unavailable.</p>
       ) : null}
     </div>
   );
