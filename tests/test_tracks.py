@@ -17,7 +17,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app.api.deps import get_uow
-from app.config import settings
+from app.config import Settings, settings
 from app.core.exceptions import InvalidOperationError
 from app.core.ids import new_uuid7
 from app.core.protocols import FaceDetection, FaceTrackData, Frame, SpeakerTurnData
@@ -42,12 +42,18 @@ from app.services.shows import ShowService
 from app.services.tracks import (
     TrackService,
     _agglomerate,
+    _apply_crosstalk_gate,
     _face_sampling,
     _mark_overlaps,
     _NormalisedDetection,
+    _pool_voice_windows,
     _Tracklet,
     _TrackRef,
     _turn_asd_score,
+    _voice_window_quality,
+    _voice_windows,
+    _VoiceWindow,
+    _window_dbfs,
 )
 from tests.fakes import FakeObjectStore
 from tests.media_fixtures import make_bundle, make_video, require_ffmpeg
@@ -2390,6 +2396,9 @@ async def test_embed_voices_writes_normalised_analysis_file(
     await service.diarize(episode.id)
 
     monkeypatch.setattr(settings, "voice_backend", "fake-voice")
+    # The bundle's 1 s tones VAD to a 0.99 s interval, below the 1.0 s
+    # production minimum; relax it here so the synthetic turns survive.
+    monkeypatch.setattr(settings, "voice_min_window_s", 0.5)
     with VOICE_EMBEDDERS.thawed():
         _add_backend(VOICE_EMBEDDERS, "fake-voice", FakeVoiceEmbedder)
         entries = await service.embed_voices(episode.id)
@@ -2400,11 +2409,200 @@ async def test_embed_voices_writes_normalised_analysis_file(
         assert entry["model"] == "fake-voice"
         assert entry["dim"] == 192
         assert np.linalg.norm(entry["vector"]) == pytest.approx(1.0, abs=1e-5)
+        # Back-compat centroid fields keep names/types; ``windows`` is additive.
+        assert set(entry) == {"cluster", "model", "dim", "quality", "vector", "windows"}
+        assert 0.0 <= entry["quality"] <= 1.0
+        assert entry["windows"]
+        for window in entry["windows"]:
+            assert set(window) == {
+                "start_s",
+                "end_s",
+                "duration_s",
+                "quality",
+                "vector",
+            }
+            assert window["duration_s"] == pytest.approx(
+                window["end_s"] - window["start_s"], abs=2e-4
+            )
+            assert 0.0 <= window["quality"] <= 1.0
+            assert len(window["vector"]) == 192
+            assert np.linalg.norm(window["vector"]) == pytest.approx(1.0, abs=1e-5)
 
     prefix = workspace_prefix_for(episode.workspace or "")
     payload = json.loads(store.objects[analysis_key(prefix, "voiceprints.json")])
     assert payload == entries
     assert await uow.repository(Voiceprint).count() == 0
+
+
+def test_voice_settings_defaults() -> None:
+    defaults = Settings()
+    assert defaults.voice_window_s == 4.0
+    assert defaults.voice_min_window_s == 1.0
+    assert defaults.voice_max_windows == 24
+    # Off by default until golden labels validate a threshold.
+    assert defaults.voice_crosstalk_gate_db is None
+
+
+def _turn(
+    cluster: str, start_s: float, end_s: float, *, overlap: bool = False
+) -> SpeakerTurnData:
+    return SpeakerTurnData(
+        cluster=cluster, start_s=start_s, end_s=end_s, overlap=overlap
+    )
+
+
+def test_voice_windows_cut_flag_drop_and_spread_over_speech_timeline() -> None:
+    turns = [
+        _turn("mic:a", 0.0, 10.0),
+        _turn("mic:a", 100.0, 112.0),
+        _turn("mic:a", 200.0, 200.5),
+    ]
+    others = [_turn("mic:b", 4.0, 6.0)]
+    windows = _voice_windows(
+        turns, window_s=4.0, min_window_s=1.0, max_windows=24, other_turns=others
+    )
+    # Cut 0-4, 4-8, 8-10 | 100-104, 104-108, 108-112; the 0.5 s tail drops.
+    assert [(w.start_s, w.end_s) for w in windows] == [
+        (0.0, 4.0),
+        (4.0, 8.0),
+        (8.0, 10.0),
+        (100.0, 104.0),
+        (104.0, 108.0),
+        (108.0, 112.0),
+    ]
+    # Only the 4-8 s window shares >0.05 s with the other cluster's turn.
+    assert [w.overlap for w in windows] == [False, True, False, False, False, False]
+
+    # Quantile selection over the speech timeline (22 s of speech, gaps
+    # excluded): targets 0, 11, 22 land on the first, fourth and last cuts
+    # even though wall-clock time would look for speech near 56 s/112 s.
+    spread = _voice_windows(
+        turns, window_s=4.0, min_window_s=1.0, max_windows=3, other_turns=others
+    )
+    assert [(w.start_s, w.end_s) for w in spread] == [
+        (0.0, 4.0),
+        (100.0, 104.0),
+        (108.0, 112.0),
+    ]
+    assert [w.overlap for w in spread] == [False, False, False]
+
+
+def test_voice_windows_turn_flag_and_min_duration_boundary() -> None:
+    turns = [
+        _turn("S0", 0.0, 4.0, overlap=True),
+        _turn("S0", 10.0, 11.0),
+        _turn("S0", 20.0, 20.999999),
+    ]
+    windows = _voice_windows(turns, window_s=4.0, min_window_s=1.0, max_windows=24)
+    # The flagged turn taints its only window; exactly-minimum survives,
+    # just-below-minimum (outside the float tolerance) drops.
+    assert [(w.start_s, w.overlap) for w in windows] == [(0.0, True), (10.0, False)]
+
+
+def test_voice_window_quality_weights() -> None:
+    assert _voice_window_quality(_VoiceWindow(0.0, 4.0), 4.0) == 1.0
+    assert _voice_window_quality(_VoiceWindow(0.0, 2.0), 4.0) == 0.5
+    assert _voice_window_quality(_VoiceWindow(0.0, 4.0, overlap=True), 4.0) == 0.35
+    assert _voice_window_quality(_VoiceWindow(0.0, 2.0, overlap=True), 4.0) == 0.175
+
+
+def test_pool_voice_windows_trims_lowest_quartile_and_renormalises() -> None:
+    windows = [
+        _VoiceWindow(0.0, 4.0),
+        _VoiceWindow(4.0, 8.0),
+        _VoiceWindow(8.0, 10.0),
+        _VoiceWindow(12.0, 13.0),
+    ]
+    vectors = [
+        np.array([1.0, 0.0]),
+        np.array([2.0, 0.0]),
+        np.array([0.8, 0.6]),
+        np.array([0.0, 1.0]),
+    ]
+    pooled = _pool_voice_windows(vectors, windows, window_s=4.0)
+    # 4 windows: the lowest-quartile cosine to the median vector (the
+    # orthogonal outlier) is trimmed; weights 1, 1, 0.5 remain.
+    assert pooled.kept_indices == (0, 1, 2)
+    expected_mean = np.array([0.96, 0.12])
+    expected_mean /= np.linalg.norm(expected_mean)
+    assert pooled.vector == pytest.approx(expected_mean, abs=1e-6)
+    assert float(np.linalg.norm(pooled.vector)) == pytest.approx(1.0, abs=1e-6)
+    # Weighted mean of quality factors: (1 + 1 + 0.5*0.5) / 2.5.
+    assert pooled.quality == pytest.approx(0.9)
+    for unit in pooled.unit_vectors:
+        assert float(np.linalg.norm(unit)) == pytest.approx(1.0, abs=1e-6)
+
+
+def test_pool_voice_windows_overlap_weight_and_no_trim_below_four() -> None:
+    windows = [_VoiceWindow(0.0, 4.0), _VoiceWindow(4.0, 8.0, overlap=True)]
+    pooled = _pool_voice_windows(
+        [np.array([1.0, 0.0]), np.array([0.0, 1.0])], windows, window_s=4.0
+    )
+    assert pooled.kept_indices == (0, 1)
+    expected_mean = np.array([1.0, 0.35])
+    expected_mean /= np.linalg.norm(expected_mean)
+    assert pooled.vector == pytest.approx(expected_mean, abs=1e-6)
+    # (1*1 + 0.35*0.35) / 1.35
+    assert pooled.quality == pytest.approx(1.1225 / 1.35)
+
+
+def test_crosstalk_gate_keeps_only_dominant_windows() -> None:
+    rate = 1000
+    own = np.concatenate(
+        [
+            np.full(rate, 0.1),
+            np.full(rate, 0.01),
+            np.full(rate, 0.05),
+        ]
+    ).astype(np.float32)
+    other = np.concatenate(
+        [
+            np.full(rate, 0.01),
+            np.full(rate, 0.1),
+            np.full(rate, 0.05),
+        ]
+    ).astype(np.float32)
+    windows = [_VoiceWindow(0.0, 1.0), _VoiceWindow(1.0, 2.0), _VoiceWindow(2.0, 3.0)]
+
+    # +6 dB: only the first window (own 20 dB above the other mic) survives;
+    # the equal-level third window is not dominance.
+    assert _apply_crosstalk_gate(windows, own, [other], 6.0, sample_rate=rate) == [
+        windows[0]
+    ]
+    # 0 dB keeps own >= loudest other, including the equal-level window.
+    assert _apply_crosstalk_gate(windows, own, [other], 0.0, sample_rate=rate) == [
+        windows[0],
+        windows[2],
+    ]
+    # A negative gate relaxes below the other mic (-20 dB window now passes).
+    assert _apply_crosstalk_gate(windows, own, [other], -30.0, sample_rate=rate) == windows
+    # Silence floors finite instead of -inf.
+    assert _window_dbfs(np.zeros(rate, dtype=np.float32), 0.0, 1.0, sample_rate=rate) == pytest.approx(-240.0)
+    # No competing mic decoded: the gate cannot judge and passes everything.
+    assert _apply_crosstalk_gate(windows, own, [], 6.0, sample_rate=rate) == windows
+
+
+async def test_embed_voices_crosstalk_gate_uses_already_decoded_mics(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=2)
+    service = TrackService(uow, datasets_dir=datasets, store=store)
+    await service.diarize(episode.id)
+
+    monkeypatch.setattr(settings, "voice_backend", "fake-voice")
+    monkeypatch.setattr(settings, "voice_min_window_s", 0.5)
+    # Both bundle tones have the same level, so at +6 dB the second cluster
+    # (processed after the first mic is decoded) has no dominant window and
+    # drops out; the first cluster is judged before any other mic is decoded.
+    monkeypatch.setattr(settings, "voice_crosstalk_gate_db", 6.0)
+    with VOICE_EMBEDDERS.thawed():
+        _add_backend(VOICE_EMBEDDERS, "fake-voice", FakeVoiceEmbedder)
+        entries = await service.embed_voices(episode.id)
+    # Counts/ids only in logs; here the surviving entry is the first mic.
+    assert [entry["cluster"] for entry in entries] == ["mic:mic0"]
 
 
 async def test_gpu_task_takes_and_releases_the_device_lock(

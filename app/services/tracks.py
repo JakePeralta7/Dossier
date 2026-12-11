@@ -117,8 +117,9 @@ TRACKLET_MAX_COST = 0.6
 # Average-linkage distance below which two non-overlapping tracklets merge.
 AGGLOMERATION_MAX_DISTANCE = 0.20
 
-VOICE_UTTERANCE_S = 8.0
-VOICE_MAX_UTTERANCES = 12
+# Pooling weight for a window cut from a turn another cluster speaks over
+# (cross-mic bleed): such a window still counts, at this fraction.
+VOICE_OVERLAP_WEIGHT = 0.35
 FACE_SAMPLE_COUNT = 5
 # ASD frame timeline: Light-ASD scores 25 fps crops, so frame ``i`` of a track
 # sits at ``track.start_s + i / ASD_FPS``. Turn boundaries compare with a
@@ -781,7 +782,27 @@ class TrackService(BaseService):
     async def embed_voices(
         self, episode_id: UUID, progress: Progress | None = None
     ) -> list[dict[str, Any]]:
-        """Average up to 12 unit-normalised utterances per cluster."""
+        """Embed per-window voiceprints per cluster and pool each centroid.
+
+        Each cluster's turns (in time order) are cut into
+        ``settings.voice_window_s`` windows; windows shorter than
+        ``settings.voice_min_window_s`` are dropped and at most
+        ``settings.voice_max_windows`` windows spread evenly over the
+        cluster's speech timeline are kept (see :func:`_voice_windows`).
+        When ``settings.voice_crosstalk_gate_db`` is set, a mic cluster's
+        windows must additionally dominate the other already-decoded mic
+        sources at the same timestamps (see :func:`_apply_crosstalk_gate`).
+        Surviving windows are embedded, unit-normalised and pooled with a
+        robust trimmed quality-weighted mean (see :func:`_pool_voice_windows`).
+
+        ``analysis/voiceprints.json`` entries keep ``cluster``/``model``/
+        ``dim``/``quality``/``vector`` for the existing consumers and add
+        ``windows``: one ``{start_s, end_s, duration_s, quality, vector}``
+        per window that contributed to the pooled centroid. The entry
+        ``quality`` is the weighted mean of the surviving windows' quality
+        factors (see :func:`_voice_window_quality`), clamped to [0, 1];
+        it supersedes the former ``total_speech / 8`` definition.
+        """
 
         report = progress or _noop_progress
         episode = await self._episode(episode_id)
@@ -793,6 +814,8 @@ class TrackService(BaseService):
                 cluster=turn.cluster,
                 start_s=float(cast(Any, turn.start_s)),
                 end_s=float(cast(Any, turn.end_s)),
+                confidence=float(cast(Any, turn.confidence)),
+                overlap=bool(turn.overlap),
             )
             for turn in turns
         ]
@@ -849,22 +872,63 @@ class TrackService(BaseService):
                 logger.warning("cannot decode audio for cluster %s: %s", cluster, exc)
                 continue
 
+            windows = _voice_windows(
+                cluster_turns,
+                window_s=settings.voice_window_s,
+                min_window_s=settings.voice_min_window_s,
+                max_windows=settings.voice_max_windows,
+                other_turns=[turn for turn in turn_data if turn.cluster != cluster],
+            )
+            gate_db = settings.voice_crosstalk_gate_db
+            if gate_db is not None and source.kind == "mic":
+                mic_kinds = {
+                    ref.id: ref.kind == "mic" for ref in source_refs
+                }
+                others = [
+                    decoded_samples
+                    for source_id, decoded_samples in decoded.items()
+                    if source_id != source.id and mic_kinds.get(source_id, False)
+                ]
+                if others:
+                    kept_windows = _apply_crosstalk_gate(
+                        windows, samples, others, gate_db
+                    )
+                    logger.info(
+                        "voice crosstalk gate for cluster %s: kept %d of %d windows",
+                        cluster,
+                        len(kept_windows),
+                        len(windows),
+                    )
+                    windows = kept_windows
+            # Slice each window out of the decoded samples; a window running
+            # past the decoded tail (or rounding to nothing) is dropped here
+            # so ``windows`` stays aligned with the embedded utterances.
             utterances: list[np.ndarray] = []
-            total_speech = 0.0
-            for turn in sorted(cluster_turns, key=lambda item: item.start_s):
-                cursor = turn.start_s
-                end = turn.end_s
-                while cursor < end and len(utterances) < VOICE_MAX_UTTERANCES:
-                    end_s = min(cursor + VOICE_UTTERANCE_S, end)
-                    start_index = max(0, int(round(cursor * 16_000)))
-                    end_index = min(samples.size, int(round(end_s * 16_000)))
-                    if end_index - start_index >= 3_200:
-                        utterances.append(samples[start_index:end_index].copy())
-                        total_speech += (end_index - start_index) / 16_000
-                    cursor = end_s
-                if len(utterances) >= VOICE_MAX_UTTERANCES:
-                    break
+            sliced_windows: list[_VoiceWindow] = []
+            for window in windows:
+                start_index = max(
+                    0, int(round(window.start_s * DEFAULT_SAMPLE_RATE))
+                )
+                end_index = min(
+                    samples.size, int(round(window.end_s * DEFAULT_SAMPLE_RATE))
+                )
+                # One sample of slack absorbs index rounding at the minimum.
+                if end_index - start_index < max(
+                    1,
+                    int(round(settings.voice_min_window_s * DEFAULT_SAMPLE_RATE)) - 1,
+                ):
+                    continue
+                utterances.append(samples[start_index:end_index].copy())
+                if end_index < int(round(window.end_s * DEFAULT_SAMPLE_RATE)):
+                    window = replace(window, end_s=end_index / DEFAULT_SAMPLE_RATE)
+                sliced_windows.append(window)
             if not utterances:
+                logger.info(
+                    "no usable voice windows for cluster %s: turns=%d windows=%d",
+                    cluster,
+                    len(cluster_turns),
+                    len(windows),
+                )
                 continue
 
             vectors = [np.asarray(vector, dtype=np.float32) for vector in await embedder.embed(utterances)]
@@ -872,17 +936,32 @@ class TrackService(BaseService):
                 raise InvalidOperationError(
                     f"{model} returned vectors that do not match dimension {dimension}"
                 )
-            mean = np.mean(
-                [vector / _norm(vector) for vector in vectors], axis=0
-            ).astype(np.float32)
-            mean /= _norm(mean)
+            pooled = _pool_voice_windows(
+                vectors, sliced_windows, window_s=settings.voice_window_s
+            )
+            window_entries = [
+                {
+                    "start_s": round(sliced_windows[index].start_s, 4),
+                    "end_s": round(sliced_windows[index].end_s, 4),
+                    "duration_s": round(sliced_windows[index].duration_s, 4),
+                    "quality": round(
+                        _voice_window_quality(
+                            sliced_windows[index], settings.voice_window_s
+                        ),
+                        4,
+                    ),
+                    "vector": pooled.unit_vectors[index].tolist(),
+                }
+                for index in pooled.kept_indices
+            ]
             entries.append(
                 {
                     "cluster": cluster,
                     "model": model,
                     "dim": dimension,
-                    "quality": round(min(1.0, total_speech / VOICE_UTTERANCE_S), 4),
-                    "vector": mean.tolist(),
+                    "quality": round(pooled.quality, 4),
+                    "vector": pooled.vector.tolist(),
+                    "windows": window_entries,
                 }
             )
             await report(
@@ -1724,6 +1803,249 @@ def _mark_overlaps(turns: Sequence[SpeakerTurnData]) -> list[SpeakerTurnData]:
         replace(turn, overlap=True) if flag else turn
         for turn, flag in zip(turns, flags, strict=True)
     ]
+
+
+@dataclass(frozen=True, slots=True)
+class _VoiceWindow:
+    """One cut of a cluster's speech, before embedding.
+
+    ``overlap`` is True when the source turn was flagged overlapped or the
+    window itself shares more than ``OVERLAP_MIN_S`` with another cluster's
+    turn (cross-mic bleed made visible at window granularity).
+    """
+
+    start_s: float
+    end_s: float
+    overlap: bool = False
+
+    @property
+    def duration_s(self) -> float:
+        return self.end_s - self.start_s
+
+
+def _voice_window_quality(window: _VoiceWindow, window_s: float) -> float:
+    """Per-window quality factor in [0, 1]; also its pooling weight.
+
+    ``min(1, duration / window_s) * (VOICE_OVERLAP_WEIGHT if overlap else 1)``:
+    a full-length clean window scores 1.0, a half-length one 0.5, and any
+    overlapped window is scaled by ``VOICE_OVERLAP_WEIGHT``.
+    """
+
+    if window_s <= 0:
+        raise ValueError("voice window length must be positive")
+    factor = min(1.0, max(0.0, window.duration_s) / window_s)
+    if window.overlap:
+        factor *= VOICE_OVERLAP_WEIGHT
+    return min(1.0, max(0.0, factor))
+
+
+def _voice_windows(
+    turns: Sequence[SpeakerTurnData],
+    *,
+    window_s: float,
+    min_window_s: float,
+    max_windows: int,
+    other_turns: Sequence[SpeakerTurnData] = (),
+) -> list[_VoiceWindow]:
+    """Cut, flag, filter and spread-select voice windows for one cluster.
+
+    Pipeline, in order:
+
+    1. Walk ``turns`` in time order and cut successive ``window_s`` windows
+       from each turn (the last cut of a turn may be shorter).
+    2. Flag a window overlapped when its source turn is flagged or it
+       shares more than ``OVERLAP_MIN_S`` with a turn in ``other_turns``.
+    3. Drop windows shorter than ``min_window_s`` (with a 1e-9 s tolerance
+       for float boundaries at exactly the minimum).
+    4. When more than ``max_windows`` survive, select up to ``max_windows``
+       spread evenly across the cluster's *speech* timeline: each window's
+       coordinate is its start on the concatenated speech axis (turn gaps
+       excluded), targets sit at the quantiles ``k / (max_windows - 1)`` of
+       that axis, and the nearest window to each target wins (ties go to
+       the earlier window; duplicates collapse, so the result holds *up
+       to* ``max_windows`` windows, in time order).
+    """
+
+    if window_s <= 0:
+        raise ValueError("voice window length must be positive")
+    if max_windows < 1:
+        raise ValueError("voice window cap must be at least 1")
+    candidates: list[_VoiceWindow] = []
+    for turn in sorted(turns, key=lambda item: (item.start_s, item.end_s)):
+        if turn.end_s <= turn.start_s:
+            continue
+        cursor = float(turn.start_s)
+        end = float(turn.end_s)
+        while cursor < end:
+            window_end = min(cursor + window_s, end)
+            overlap = bool(turn.overlap) or any(
+                other.cluster != turn.cluster
+                and min(window_end, other.end_s) - max(cursor, other.start_s)
+                > OVERLAP_MIN_S
+                for other in other_turns
+            )
+            candidates.append(
+                _VoiceWindow(start_s=cursor, end_s=window_end, overlap=overlap)
+            )
+            cursor = window_end
+    candidates = [
+        window
+        for window in candidates
+        if window.duration_s >= min_window_s - 1e-9
+    ]
+    if len(candidates) <= max_windows:
+        return candidates
+    # Speech-timeline coordinates: cumulative duration of preceding windows.
+    coordinates: list[float] = []
+    cursor_s = 0.0
+    for window in candidates:
+        coordinates.append(cursor_s)
+        cursor_s += max(0.0, window.duration_s)
+    total_s = cursor_s
+    selected: list[int] = []
+    for step in range(max_windows):
+        fraction = step / (max_windows - 1) if max_windows > 1 else 0.5
+        target = fraction * total_s
+        nearest = min(
+            range(len(candidates)),
+            key=lambda index: (abs(coordinates[index] - target), index),
+        )
+        if nearest not in selected:
+            selected.append(nearest)
+    return [candidates[index] for index in sorted(selected)]
+
+
+def _window_dbfs(
+    samples: np.ndarray, start_s: float, end_s: float, *, sample_rate: int
+) -> float:
+    """RMS level of one window in dBFS (silence floors at 1e-12 RMS)."""
+
+    wave = np.asarray(samples).reshape(-1)
+    start = max(0, int(round(start_s * sample_rate)))
+    end = min(wave.size, int(round(end_s * sample_rate)))
+    if end <= start:
+        return 20.0 * math.log10(1e-12)
+    segment = wave[start:end].astype(np.float64, copy=False)
+    rms = float(np.sqrt(np.mean(np.square(segment))))
+    return 20.0 * math.log10(max(rms, 1e-12))
+
+
+def _apply_crosstalk_gate(
+    windows: Sequence[_VoiceWindow],
+    own_samples: np.ndarray,
+    other_samples: Sequence[np.ndarray],
+    gate_db: float,
+    *,
+    sample_rate: int = DEFAULT_SAMPLE_RATE,
+) -> list[_VoiceWindow]:
+    """Keep only windows where the own mic dominates every other mic.
+
+    A window survives when ``own_dbfs >= max_other_dbfs + gate_db``, with
+    all levels measured at the window's own timestamps. ``gate_db`` follows
+    the sign convention documented on
+    ``Settings.voice_crosstalk_gate_db``: positive requires the own mic to
+    be louder than the loudest competing mic by at least that many dB.
+    With no competing samples the gate cannot judge, so every window
+    passes (the caller only invokes this with at least one other mic).
+    """
+
+    others = [np.asarray(samples) for samples in other_samples]
+    if not others:
+        return list(windows)
+    kept: list[_VoiceWindow] = []
+    for window in windows:
+        own_dbfs = _window_dbfs(
+            own_samples, window.start_s, window.end_s, sample_rate=sample_rate
+        )
+        max_other_dbfs = max(
+            _window_dbfs(other, window.start_s, window.end_s, sample_rate=sample_rate)
+            for other in others
+        )
+        if own_dbfs >= max_other_dbfs + gate_db:
+            kept.append(window)
+    return kept
+
+
+@dataclass(frozen=True, slots=True)
+class _PooledVoice:
+    """Result of pooling per-window vectors into one centroid.
+
+    ``unit_vectors`` aligns with the input windows; ``kept_indices`` are
+    the windows that survived trimming and contributed to ``vector``.
+    ``quality`` is the weighted mean of the kept windows' quality factors
+    (weights are those same factors), clamped to [0, 1].
+    """
+
+    vector: np.ndarray
+    quality: float
+    kept_indices: tuple[int, ...]
+    unit_vectors: tuple[np.ndarray, ...]
+
+
+def _pool_voice_windows(
+    vectors: Sequence[np.ndarray],
+    windows: Sequence[_VoiceWindow],
+    *,
+    window_s: float,
+) -> _PooledVoice:
+    """Robust trimmed quality-weighted mean of per-window unit vectors.
+
+    Each vector is unit-normalised first (weights are the per-window
+    quality factors from :func:`_voice_window_quality`). With at least
+    four windows, the ``floor(n / 4)`` windows whose cosine to the
+    (re-normalised) component-wise median vector is lowest are trimmed
+    (ties drop the earlier window first); a degenerate median (zero norm)
+    skips trimming rather than discarding the pool. The surviving weighted
+    mean is re-normalised to unit length; ``quality`` is the weighted mean
+    of the surviving quality factors, clamped to [0, 1].
+    """
+
+    if len(vectors) != len(windows) or not vectors:
+        raise ValueError("vectors and windows must be non-empty and aligned")
+    units = tuple(_unit_array(vector) for vector in vectors)
+    weights = [_voice_window_quality(window, window_s) for window in windows]
+    kept = list(range(len(units)))
+    if len(units) >= 4:
+        median = np.asarray(np.median(np.stack(units), axis=0), dtype=np.float64)
+        median_norm = float(np.linalg.norm(median))
+        if median_norm > 0.0 and math.isfinite(median_norm):
+            median_unit = median / median_norm
+            cosines = [float(unit @ median_unit) for unit in units]
+            drop_count = len(units) // 4
+            lowest = sorted(range(len(units)), key=lambda i: (cosines[i], i))[
+                :drop_count
+            ]
+            kept = [index for index in kept if index not in set(lowest)]
+    total_weight = sum(weights[index] for index in kept)
+    if total_weight <= 0.0:
+        # Every kept window scored 0 (e.g. zero-duration at a 0 minimum);
+        # fall back to a plain mean so the centroid stays defined.
+        mean = np.asarray(
+            np.mean([units[index] for index in kept], axis=0), dtype=np.float32
+        )
+        quality = 0.0
+    else:
+        mean = np.asarray(
+            sum(weights[index] * units[index] for index in kept) / total_weight,
+            dtype=np.float32,
+        )
+        quality = (
+            sum(weights[index] * weights[index] for index in kept) / total_weight
+        )
+    mean = (mean / _norm(mean)).astype(np.float32)
+    return _PooledVoice(
+        vector=mean,
+        quality=min(1.0, max(0.0, float(quality))),
+        kept_indices=tuple(kept),
+        unit_vectors=units,
+    )
+
+
+def _unit_array(vector: Sequence[float] | np.ndarray) -> np.ndarray:
+    """One vector as a float32 unit array (zero vectors raise via ``_norm``)."""
+
+    array = np.asarray(vector, dtype=np.float32).reshape(-1)
+    return (array / _norm(array)).astype(np.float32)
 
 
 def _turn_asd_score(

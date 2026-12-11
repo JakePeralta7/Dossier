@@ -669,6 +669,23 @@ class Settings(BaseSettings):
     # the published Pensieve model; use ``eres2net-onnx`` with
     # ``DOSSIER_VOICE_MODEL_PATH=/data/models/voice.onnx`` for M7's fine-tune.
     voice_backend: str = "eres2net"
+    # Voice per-window embedding (``TrackService.embed_voices``): each
+    # cluster's turns are cut into ``voice_window_s`` windows, windows
+    # shorter than ``voice_min_window_s`` are dropped, and at most
+    # ``voice_max_windows`` windows spread evenly over the cluster's speech
+    # timeline are embedded and pooled into the centroid.
+    voice_window_s: float = Field(default=4.0, gt=0)
+    voice_min_window_s: float = Field(default=1.0, ge=0)
+    voice_max_windows: int = Field(default=24, ge=1)
+    # Crosstalk gate, in dBFS relative to the loudest competing mic.
+    # Sign convention: a window is kept only when
+    # ``own_dbfs >= max_other_dbfs + voice_crosstalk_gate_db`` at the same
+    # timestamps, so a positive value (e.g. 6.0) requires the cluster's own
+    # mic to be at least that many dB louder than every other decoded mic;
+    # 0.0 requires own >= loudest other; a negative value relaxes that.
+    # ``None`` (the default) disables the gate entirely: no golden labels
+    # exist yet to validate a default threshold.
+    voice_crosstalk_gate_db: float | None = None
     # SFace is bundled (permissive licence); set to None/blank to disable face
     # identity, or to "arcface" when non-commercial ArcFace weights are supplied.
     face_embed_backend: str | None = "sface"
