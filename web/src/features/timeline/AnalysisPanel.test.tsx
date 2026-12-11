@@ -60,15 +60,28 @@ describe('AnalysisPanel step states', () => {
     },
   );
 
-  it('shows Done via Analyze episode without a time when no analyze job is found', () => {
+  it('shows neutral done wording when outputs exist but no analyze job is recorded', () => {
     const card = renderPanel({ outputs: { detect_faces: true } });
     const step = card('Detect faces');
-    expect(within(step).getByText('Done via Analyze episode')).toBeInTheDocument();
+    expect(within(step).getByText('Done — no separate run recorded')).toBeInTheDocument();
+    expect(within(step).queryByText('Done via Analyze episode')).not.toBeInTheDocument();
     expect(within(step).queryByText(/·/)).not.toBeInTheDocument();
     // Steps without outputs stay Never run.
     expect(within(card('Diarize')).getByText('Never run.')).toBeInTheDocument();
     expect(within(card('Embed voices')).getByText('Never run.')).toBeInTheDocument();
     expect(within(card('Active speaker')).getByText('Never run.')).toBeInTheDocument();
+  });
+
+  it('shows neutral done wording when the only analyze job did not succeed', () => {
+    const failedAnalyze = makeJob({
+      kind: 'analyze_episode',
+      status: 'failed',
+      progress: 0.2,
+    });
+    const card = renderPanel({ jobs: [failedAnalyze], outputs: { diarize_episode: true } });
+    const step = card('Diarize');
+    expect(within(step).getByText('Done — no separate run recorded')).toBeInTheDocument();
+    expect(within(step).queryByText('Done via Analyze episode')).not.toBeInTheDocument();
   });
 
   it('never shows Done via Analyze episode for the analyze step itself', () => {

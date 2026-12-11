@@ -49,10 +49,10 @@ export interface AnalysisPanelProps {
   onEnqueue: (kind: AnalysisJobKind) => Promise<unknown>;
   /**
    * Whether each sub-step's outputs already exist for the episode, derived by
-   * the caller from loaded data (tracks/turns). `analyze_episode` runs the
-   * sub-steps internally without separate job rows, so a step with outputs
-   * but no separate job is shown as done via Analyze episode. The
-   * `analyze_episode` entry itself ignores this.
+   * the caller from loaded data (tracks/turns). A step with outputs but no
+   * separate job is shown as done: attributed to Analyze episode (with its
+   * time) only when a succeeded analyze job is recorded, otherwise with
+   * neutral wording. The `analyze_episode` entry itself ignores this.
    */
   outputs?: Partial<Record<AnalysisJobKind, boolean>>;
 }
@@ -97,12 +97,12 @@ export function AnalysisPanel({ jobs, onEnqueue, outputs = {} }: AnalysisPanelPr
             const running = job?.status === 'queued' || job?.status === 'running';
             const Icon = entry.icon;
             // Precedence: running > failed > succeeded (separate job) >
-            // done-via-analyze (outputs exist) > cancelled job > never.
-            // A failed separate job therefore still surfaces its error even
-            // when stale outputs from an earlier run are present.
+            // done from outputs > cancelled job > never. A failed separate
+            // job therefore still surfaces its error even when stale outputs
+            // from an earlier run are present.
             const hasOutputs =
               entry.kind !== 'analyze_episode' && outputs[entry.kind] === true;
-            const showViaAnalyze =
+            const showDone =
               hasOutputs &&
               !running &&
               job?.status !== 'failed' &&
@@ -131,12 +131,14 @@ export function AnalysisPanel({ jobs, onEnqueue, outputs = {} }: AnalysisPanelPr
                     Run
                   </Button>
                 </div>
-                {showViaAnalyze ? (
+                {showDone ? (
                   <p className="mt-3 text-[11px] text-fg-subtle">
                     <span className="font-medium text-success-700">
-                      Done via Analyze episode
+                      {analyzeJob
+                        ? 'Done via Analyze episode'
+                        : 'Done — no separate run recorded'}
                     </span>
-                    {analyzeTime ? <span> · {analyzeTime}</span> : null}
+                    {analyzeJob && analyzeTime ? <span> · {analyzeTime}</span> : null}
                   </p>
                 ) : job ? (
                   <div className="mt-3 space-y-1">
