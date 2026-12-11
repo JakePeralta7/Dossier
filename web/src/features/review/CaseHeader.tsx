@@ -16,12 +16,6 @@ export interface CaseHeaderProps {
   onExport: () => void;
 }
 
-/** Short, stable case number derived from the episode id. */
-function caseNumber(episodeId: string): string {
-  const compact = episodeId.replace(/[^0-9a-z]/gi, '').slice(0, 8).toUpperCase();
-  return compact || 'UNFILED';
-}
-
 function filedDate(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return 'unknown';
@@ -56,9 +50,7 @@ export function CaseHeader({
     <header className="case-jacket">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
-          <p className="case-meta">
-            {showName} · case file {caseNumber(episode.id)}
-          </p>
+          <p className="case-meta">{showName}</p>
           <h2 className="mt-1 truncate text-section-title text-fg">
             {episode.title || 'Untitled episode'}
           </h2>

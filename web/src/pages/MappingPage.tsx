@@ -408,13 +408,7 @@ export function MappingPage() {
   return (
     <PageLayout
       title="Identity review"
-      subtitle={
-        episode ? (
-          episode.title || 'Episode'
-        ) : (
-          id || 'Unknown episode'
-        )
-      }
+      subtitle={episode ? episode.title || 'Episode' : 'Episode'}
       maxWidth="xl"
       icon={<ScanFace className="text-fg-muted" size={22} />}
       breadcrumbs={
@@ -422,7 +416,7 @@ export function MappingPage() {
           items={[
             { label: 'Shows', to: '/shows' },
             { label: 'Show', to: episode ? `/shows/${episode.show_id}` : '/shows' },
-            { label: episode?.title || id || 'Episode', to: `/episodes/${id}` },
+            { label: episode?.title || 'Episode', to: `/episodes/${id}` },
             { label: 'Identity review' },
           ]}
         />

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Dialog, Field, FileDropZone, Input, Meter, Select } from '@ui';
 import { api } from '../../api/client';
 import type { Resource, ResourceKind } from '../../api/types';
-import { RESOURCE_KINDS, acceptForKind, kindLabel } from './kinds';
+import { RESOURCE_KINDS, acceptForKind, acceptHintForKind, kindLabel } from './kinds';
 
 interface MetadataDraft {
   attribution: string;
@@ -253,7 +253,7 @@ export function ResourceUploadDialog({
           accept={acceptForKind(kind)}
           disabled={busy}
           title={file ? file.name : 'Drop the resource file here or click to browse'}
-          hint={`Accepted: ${acceptForKind(kind)}`}
+          hint={acceptHintForKind(kind)}
         />
 
         {busy ? (

@@ -13,21 +13,31 @@ import {
   StatCard,
 } from '@ui';
 import { api } from '../api/client';
+import { jobKindLabel } from '../api/format';
 import type { Episode, Job, Page, Ready, Show } from '../api/types';
 
-const CHECK_LABELS: ReadonlyArray<readonly [keyof Ready['checks'], string]> = [
+const CHECK_SUBJECTS: ReadonlyArray<readonly [keyof Ready['checks'], string]> = [
   ['database', 'database'],
-  ['valkey', 'queue'],
+  ['valkey', 'job queue'],
 ];
 
-/** "API ok · database ok · queue ok" from a `/readyz` payload. */
-function healthLine(ready: Ready): string {
-  if (!ready.checks) return 'Status unavailable';
-  const parts = [`API ${ready.status}`];
-  for (const [key, label] of CHECK_LABELS) {
-    parts.push(`${label} ${ready.checks[key]}`);
+/**
+ * A plain sentence naming what is degraded from a `/readyz` payload, or
+ * null when everything is healthy (no status line is shown then).
+ */
+function degradedSentence(ready: Ready): string | null {
+  if (!ready.checks) return 'Service status unavailable.';
+  const problems = CHECK_SUBJECTS.filter(
+    ([key]) => ready.checks[key] !== 'ok',
+  ).map(([key, subject]) =>
+    ready.checks[key] === 'not_configured'
+      ? `${subject} is not configured`
+      : `${subject} is unavailable`,
+  );
+  if (problems.length === 0) {
+    return ready.status === 'ok' ? null : 'Some services are unavailable.';
   }
-  return parts.join(' · ');
+  return `${problems.map((problem) => `The ${problem}`).join(' and ')}.`;
 }
 
 interface DashboardData {
@@ -110,6 +120,11 @@ export function DashboardPage() {
   }
 
   const showsById = new Map(data.shows.items.map((show) => [show.id, show.name]));
+  const healthText = ready
+    ? degradedSentence(ready)
+    : readyUnavailable
+      ? 'Service status unavailable.'
+      : null;
 
   return (
     <PageLayout
@@ -144,9 +159,9 @@ export function DashboardPage() {
         />
       </div>
 
-      {ready || readyUnavailable ? (
+      {healthText ? (
         <p role="status" className="mt-3 text-xs text-fg-muted">
-          {ready ? healthLine(ready) : 'Status unavailable'}
+          {healthText}
         </p>
       ) : null}
 
@@ -202,7 +217,7 @@ export function DashboardPage() {
                 {data.jobs.items.map((job) => (
                   <li key={job.id}>
                     <div className="flex items-center justify-between gap-3">
-                      <span className="truncate font-medium text-fg">{job.kind}</span>
+                      <span className="truncate font-medium text-fg">{jobKindLabel(job.kind)}</span>
                       <span className="text-xs text-fg-muted">
                         {Math.round(job.progress * 100)}%
                       </span>

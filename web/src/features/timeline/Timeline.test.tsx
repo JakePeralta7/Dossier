@@ -51,10 +51,10 @@ describe('Timeline accessibility', () => {
 
   it('gives each block an accessible name and a 24x24 minimum target', () => {
     renderTimeline();
-    const turn = screen.getByRole('button', { name: 'SPEAKER_00 from 0:10 to 0:20' });
+    const turn = screen.getByRole('button', { name: 'Unknown speaker from 0:10 to 0:20' });
     expect(turn.className).toContain('h-6');
     expect(turn.className).toContain('min-w-6');
-    const face = screen.getByRole('button', { name: 'FACE_00 face from 0:30 to 0:40' });
+    const face = screen.getByRole('button', { name: 'Unknown speaker face from 0:30 to 0:40' });
     expect(face.className).toContain('min-w-6');
   });
 
@@ -62,7 +62,7 @@ describe('Timeline accessibility', () => {
     const user = userEvent.setup();
     const onSeek = renderTimeline();
     await user.click(
-      screen.getByRole('button', { name: 'SPEAKER_00 from 0:10 to 0:20' }),
+      screen.getByRole('button', { name: 'Unknown speaker from 0:10 to 0:20' }),
     );
     expect(onSeek).toHaveBeenCalledWith(15);
   });

@@ -39,7 +39,7 @@ export function ResourceCard({
     <Card variant="bordered" padding="none" className="flex flex-col">
       <CardHeader
         title={resource.name}
-        description={`${resource.filename} · ${resource.mime} · ${formatBytes(resource.size_bytes)}`}
+        description={`${resource.filename} · ${formatBytes(resource.size_bytes)}`}
         actions={
           <>
             <Badge variant="info">{kindLabel(resource.kind)}</Badge>

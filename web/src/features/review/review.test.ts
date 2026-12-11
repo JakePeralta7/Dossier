@@ -305,12 +305,12 @@ describe('faceCandidates', () => {
     expect(candidates[1].angleKey).toBe('cam2');
   });
 
-  it('falls back to the source id when the angle is unknown', () => {
+  it('falls back to Unknown camera when the angle is unknown', () => {
     const [candidate] = faceCandidates(
       [makeTrack({ id: 't', source_id: 'missing-source' })],
       [],
     );
-    expect(candidate.angleKey).toBe('missing-source');
+    expect(candidate.angleKey).toBe('Unknown camera');
   });
 });
 

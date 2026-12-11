@@ -142,7 +142,7 @@ export function MergeDialog({
                         : subject.code}
                     </span>
                     <span className="block truncate text-xs text-fg-muted">
-                      {subject.code} · {subject.cluster} · {subject.turnCount}{' '}
+                      {subject.code} · {subject.turnCount}{' '}
                       {subject.turnCount === 1 ? 'turn' : 'turns'}
                     </span>
                   </span>

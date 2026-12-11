@@ -384,10 +384,13 @@ describe('MappingPage split', () => {
       { cluster: 'SPEAKER_00', turn_ids: ['turn-b'] },
     ]);
     // The reloaded case file contains the new cluster and it is selected:
-    // its sheet header names it and its queue row (now SUBJECT 02) is active.
-    expect(
-      await screen.findByText(/SUBJECT 02 · SPEAKER_00:s1/),
-    ).toBeInTheDocument();
+    // its sheet header names the subject code (not the raw cluster) and
+    // its queue row (now SUBJECT 02) is active.
+    const sheet = await screen.findByRole('region', {
+      name: 'SUBJECT 02 case file',
+    });
+    expect(within(sheet).getByText('SUBJECT 02')).toBeInTheDocument();
+    expect(within(sheet).queryByText(/SPEAKER_00:s1/)).not.toBeInTheDocument();
     await waitFor(() =>
       expect(
         within(queue()).getByRole('option', { name: /SUBJECT 02/ }),

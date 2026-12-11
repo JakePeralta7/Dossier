@@ -33,11 +33,20 @@ export function kindOption(kind: string): ResourceKindOption | undefined {
 }
 
 export function kindLabel(kind: string): string {
-  return kindOption(kind)?.label ?? kind;
+  return kindOption(kind)?.label ?? 'Resource';
 }
 
 export function acceptForKind(kind: string): string {
   return kindOption(kind)?.accept.join(',') ?? ALL_RESOURCE_ACCEPT;
+}
+
+/** Friendly hint for the file picker, e.g. "TTF, OTF or TTC files." */
+export function acceptHintForKind(kind: string): string {
+  const option = kindOption(kind);
+  if (!option) return 'Supported files only.';
+  const names = option.accept.map((extension) => extension.slice(1).toUpperCase());
+  if (names.length === 1) return `${names[0]} files.`;
+  return `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]} files.`;
 }
 
 function extensionOf(filename: string): string {
@@ -106,7 +115,9 @@ export function resourceFacts(resource: Resource): string[] {
     facts.push(`${(metadata.sample_rate / 1000).toFixed(1)} kHz`);
   }
   if (typeof metadata.channels === 'number') {
-    facts.push(`${metadata.channels} ch`);
+    facts.push(
+      metadata.channels === 1 ? '1 channel' : `${metadata.channels} channels`,
+    );
   }
   const attribution = stringValue(metadata.attribution);
   if (attribution) facts.push(`by ${attribution}`);

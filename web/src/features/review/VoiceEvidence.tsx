@@ -316,9 +316,7 @@ export function VoiceEvidence({
               />
             ))}
           </div>
-          <p className="case-meta">
-            Full runtime {runtimeLabel ?? 'unknown'} · {bins.length} bins
-          </p>
+          <p className="case-meta">Full runtime {runtimeLabel ?? 'unknown'}</p>
         </div>
       </div>
 

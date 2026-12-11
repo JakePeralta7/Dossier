@@ -5,7 +5,7 @@ import {
   CardHeader,
   type BadgeVariant,
 } from '@ui';
-import { formatDuration, speakerLabel } from '../../api/format';
+import { formatDuration } from '../../api/format';
 import type {
   FaceTrack,
   IdentitySuggestions,
@@ -118,9 +118,7 @@ export function SubjectSheet({
     <section className="case-sheet" aria-label={`${subject.code} case file`}>
       <header className="case-sheet-header flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="case-meta">
-            {subject.code} · {subject.cluster}
-          </p>
+          <p className="case-meta">{subject.code}</p>
           <h2 className="mt-1 flex items-center gap-2 text-section-title text-fg">
             {subject.personName ? (
               <span className="truncate">{subject.personName}</span>
@@ -247,10 +245,6 @@ export function SubjectSheet({
               <div>
                 <dt className="case-meta">Method</dt>
                 <dd>{subject.method || 'none'}</dd>
-              </div>
-              <div>
-                <dt className="case-meta">Microphone</dt>
-                <dd>{subject.micSourceId ? speakerLabel(subject.cluster) : 'Mixed'}</dd>
               </div>
             </dl>
           </CardBody>

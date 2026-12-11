@@ -74,28 +74,28 @@ describe('JobsPage episode filter', () => {
       makeJob({ id: 'job-other', kind: 'diarize_episode', status: 'queued', episode_id: OTHER_EPISODE_ID }),
     ]);
     renderJobsPage();
-    expect(await screen.findByText('detect_faces')).toBeInTheDocument();
-    expect(screen.getByText('analyze_episode')).toBeInTheDocument();
-    expect(screen.getByText('diarize_episode')).toBeInTheDocument();
+    expect(await screen.findByText('Detect faces')).toBeInTheDocument();
+    expect(screen.getByText('Analyze episode')).toBeInTheDocument();
+    expect(screen.getByText('Diarize episode')).toBeInTheDocument();
 
-    const input = screen.getByLabelText('Episode ID');
+    const input = screen.getByLabelText('Episode');
     await user.type(input, `${EPISODE_ID}{Enter}`);
 
     await waitFor(() => {
       expect(state.listRequests.at(-1)).toEqual({ episodeId: EPISODE_ID, status: null });
     });
-    expect(screen.getByText('detect_faces')).toBeInTheDocument();
-    expect(screen.queryByText('diarize_episode')).not.toBeInTheDocument();
+    expect(screen.getByText('Detect faces')).toBeInTheDocument();
+    expect(screen.queryByText('Diarize episode')).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Succeeded' }));
+    await user.click(screen.getByRole('button', { name: 'Done' }));
     await waitFor(() => {
       expect(state.listRequests.at(-1)).toEqual({
         episodeId: EPISODE_ID,
         status: 'succeeded',
       });
     });
-    expect(await screen.findByText('analyze_episode')).toBeInTheDocument();
-    expect(screen.queryByText('detect_faces')).not.toBeInTheDocument();
+    expect(await screen.findByText('Analyze episode')).toBeInTheDocument();
+    expect(screen.queryByText('Detect faces')).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Clear' }));
     expect((input as HTMLInputElement).value).toBe('');
@@ -110,19 +110,19 @@ describe('JobsPage episode filter', () => {
       makeJob({ id: 'job-1', kind: 'detect_faces', status: 'queued', episode_id: EPISODE_ID }),
     ]);
     renderJobsPage();
-    expect(await screen.findByText('detect_faces')).toBeInTheDocument();
+    expect(await screen.findByText('Detect faces')).toBeInTheDocument();
 
-    await user.type(screen.getByLabelText('Episode ID'), 'not-a-uuid');
+    await user.type(screen.getByLabelText('Episode'), 'not-a-uuid');
     await user.click(screen.getByRole('button', { name: 'Filter' }));
 
-    expect(await screen.findByText('Enter a valid episode UUID.')).toBeInTheDocument();
+    expect(await screen.findByText('Enter a valid episode ID.')).toBeInTheDocument();
     expect(state.listRequests.some((call) => call.episodeId === 'not-a-uuid')).toBe(false);
-    expect(screen.getByText('detect_faces')).toBeInTheDocument();
+    expect(screen.getByText('Detect faces')).toBeInTheDocument();
   });
 });
 
 describe('JobsPage row expansion', () => {
-  it('renders params and times on row click and collapses on a second click', async () => {
+  it('renders times on row click and collapses on a second click', async () => {
     const user = userEvent.setup();
     serveJobsApi([
       makeJob({
@@ -138,14 +138,16 @@ describe('JobsPage row expansion', () => {
       }),
     ]);
     renderJobsPage();
-    expect(await screen.findByText('detect_faces')).toBeInTheDocument();
+    expect(await screen.findByText('Detect faces')).toBeInTheDocument();
     expect(screen.queryByText(/dataset_dir/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Started:/)).not.toBeInTheDocument();
 
-    await user.click(screen.getByText('detect_faces'));
+    await user.click(screen.getByText('Detect faces'));
 
-    expect(screen.getByText(/dataset_dir/)).toBeInTheDocument();
-    expect(screen.getByText(/threshold/)).toBeInTheDocument();
+    // Raw job params are never dumped into the expanded detail.
+    expect(screen.queryByText(/dataset_dir/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/threshold/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Params/)).not.toBeInTheDocument();
     expect(screen.getByText(/Created:/).textContent).toContain(
       new Date('2026-01-01T00:00:00Z').toLocaleString(),
     );
@@ -155,10 +157,14 @@ describe('JobsPage row expansion', () => {
     expect(screen.getByText(/Finished:/).textContent).toContain(
       new Date(FINISHED_AT).toLocaleString(),
     );
-    const episodeLink = screen.getByRole('link', { name: EPISODE_ID });
-    expect(episodeLink).toHaveAttribute('href', `/episodes/${EPISODE_ID}`);
+    const episodeLinks = screen.getAllByRole('link', { name: 'Open episode' });
+    expect(episodeLinks.length).toBeGreaterThan(0);
+    for (const episodeLink of episodeLinks) {
+      expect(episodeLink).toHaveAttribute('href', `/episodes/${EPISODE_ID}`);
+    }
+    expect(screen.queryByRole('link', { name: EPISODE_ID })).not.toBeInTheDocument();
 
-    await user.click(screen.getByText('detect_faces'));
+    await user.click(screen.getByText('Detect faces'));
     expect(screen.queryByText(/dataset_dir/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Started:/)).not.toBeInTheDocument();
   });
@@ -178,13 +184,13 @@ describe('JobsPage row expansion', () => {
       }),
     ]);
     renderJobsPage();
-    expect(await screen.findByText('detect_faces')).toBeInTheDocument();
+    expect(await screen.findByText('Detect faces')).toBeInTheDocument();
 
-    const disclosure = screen.getByRole('button', { name: /detect_faces/ });
+    const disclosure = screen.getByRole('button', { name: /Detect faces/ });
     expect(disclosure).toHaveAttribute('aria-expanded', 'false');
     expect(disclosure).toHaveAttribute(
       'aria-label',
-      `detect_faces, created ${new Date('2026-01-01T00:00:00Z').toLocaleString()}`,
+      `Detect faces, created ${new Date('2026-01-01T00:00:00Z').toLocaleString()}`,
     );
     // Collapsed: the detail node is absent, so aria-controls must be omitted.
     expect(disclosure).not.toHaveAttribute('aria-controls');
@@ -194,9 +200,9 @@ describe('JobsPage row expansion', () => {
     expect(disclosure).toHaveFocus();
     await user.keyboard('{Enter}');
 
-    const expandedDisclosure = screen.getByRole('button', { name: /detect_faces/ });
+    const expandedDisclosure = screen.getByRole('button', { name: /Detect faces/ });
     expect(expandedDisclosure).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByText(/dataset_dir/)).toBeInTheDocument();
+    expect(screen.queryByText(/dataset_dir/)).not.toBeInTheDocument();
     expect(screen.getByText(/Started:/)).toBeInTheDocument();
     const detail = document.getElementById('job-detail-job-1');
     expect(detail).toBeInTheDocument();
@@ -204,7 +210,7 @@ describe('JobsPage row expansion', () => {
 
     await user.keyboard(' ');
     expect(
-      screen.getByRole('button', { name: /detect_faces/ }),
+      screen.getByRole('button', { name: /Detect faces/ }),
     ).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByText(/dataset_dir/)).not.toBeInTheDocument();
   });
@@ -223,16 +229,16 @@ describe('JobsPage row expansion', () => {
       }),
     ]);
     renderJobsPage();
-    expect(await screen.findByText('diarize_episode')).toBeInTheDocument();
+    expect(await screen.findByText('Diarize episode')).toBeInTheDocument();
 
-    await user.click(screen.getByText('diarize_episode'));
+    await user.click(screen.getByText('Diarize episode'));
 
     expect(screen.getByText(/Started:/).textContent).toContain('—');
     expect(screen.getByText(/Finished:/).textContent).toContain('—');
     expect(screen.queryByRole('link', { name: /episode/i })).not.toBeInTheDocument();
   });
 
-  it('truncates very long params in the expanded detail', async () => {
+  it('never renders raw params in the expanded detail', async () => {
     const user = userEvent.setup();
     const longValue = 'x'.repeat(5000);
     serveJobsApi([
@@ -244,16 +250,14 @@ describe('JobsPage row expansion', () => {
       }),
     ]);
     const { container } = renderJobsPage();
-    expect(await screen.findByText('analyze_episode')).toBeInTheDocument();
+    expect(await screen.findByText('Analyze episode')).toBeInTheDocument();
     expect(container.querySelector('pre')).toBeNull();
 
-    await user.click(screen.getByText('analyze_episode'));
+    await user.click(screen.getByText('Analyze episode'));
 
-    const pre = container.querySelector('pre');
-    expect(pre).not.toBeNull();
-    expect(pre?.textContent?.length).toBeLessThan(3000);
-    expect(pre?.textContent?.endsWith('…')).toBe(true);
-    expect(pre?.textContent).not.toContain(longValue);
+    expect(container.querySelector('pre')).toBeNull();
+    expect(container.textContent).not.toContain(longValue);
+    expect(screen.queryByText(/Params/)).not.toBeInTheDocument();
   });
 });
 
@@ -271,12 +275,13 @@ describe('JobsPage cancel action', () => {
       }),
     ]);
     renderJobsPage();
-    expect(await screen.findByText('detect_faces')).toBeInTheDocument();
+    expect(await screen.findByText('Detect faces')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
     await waitFor(() => expect(state.cancels).toEqual(['job-1']));
-    expect(await screen.findByText('cancelled')).toBeInTheDocument();
+    // The filter chip and the job badge both read Cancelled once it lands.
+    await waitFor(() => expect(screen.getAllByText('Cancelled').length).toBeGreaterThanOrEqual(2));
     expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument();
     // Clicking Cancel must not have expanded the row.
     expect(screen.queryByText(/dataset_dir/)).not.toBeInTheDocument();

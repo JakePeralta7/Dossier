@@ -1,4 +1,5 @@
 import type { FaceTrack, Source, SpeakerTurn } from '../../api/types';
+import { speakerLabel } from '../../api/format';
 import { Card, CardBody, CardHeader, EmptyState, cn } from '@ui';
 
 export interface TimelineProps {
@@ -82,23 +83,21 @@ export function Timeline({
                 turnLanes.map((lane, index) => (
                   <div key={lane.cluster} className="relative h-7">
                     <span className="absolute -top-4 left-0 truncate text-[10px] uppercase tracking-wide text-fg-subtle">
-                      {lane.cluster}
+                      {speakerLabel(lane.cluster)}
                     </span>
                     {lane.items.map((turn) => (
                       <button
                         key={turn.id}
                         type="button"
-                        title={`${lane.cluster} · ${formatTime(turn.start_s)}–${formatTime(turn.end_s)}`}
-                        aria-label={`${lane.cluster} from ${formatTime(turn.start_s)} to ${formatTime(turn.end_s)}`}
+                        title={`${speakerLabel(lane.cluster)} · ${formatTime(turn.start_s)}–${formatTime(turn.end_s)}`}
+                        aria-label={`${speakerLabel(lane.cluster)} from ${formatTime(turn.start_s)} to ${formatTime(turn.end_s)}`}
                         onClick={() => onSeek((turn.start_s + turn.end_s) / 2)}
                         className={cn(
                           'focus-ring absolute top-0 h-6 min-w-6 rounded-sm border text-[10px] text-fg transition-opacity hover:opacity-80',
                           TURN_TONES[index % TURN_TONES.length],
                         )}
                         style={blockStyle(turn.start_s, turn.end_s, safeDuration)}
-                      >
-                        {lane.cluster}
-                      </button>
+                      />
                     ))}
                   </div>
                 ))
@@ -113,23 +112,21 @@ export function Timeline({
                 lanes.map((lane, index) => (
                   <div key={lane.cluster} className="relative h-7">
                     <span className="absolute -top-4 left-0 truncate text-[10px] uppercase tracking-wide text-fg-subtle">
-                      {lane.cluster}
+                      {speakerLabel(lane.cluster)}
                     </span>
                     {lane.items.map((track) => (
                       <button
                         key={track.id}
                         type="button"
-                        title={`${lane.cluster} · ${formatTime(track.start_s)}–${formatTime(track.end_s)} · ${Math.round(track.quality * 100)}%`}
-                        aria-label={`${lane.cluster} face from ${formatTime(track.start_s)} to ${formatTime(track.end_s)}`}
+                        title={`${speakerLabel(lane.cluster)} · ${formatTime(track.start_s)}–${formatTime(track.end_s)} · ${Math.round(track.quality * 100)}%`}
+                        aria-label={`${speakerLabel(lane.cluster)} face from ${formatTime(track.start_s)} to ${formatTime(track.end_s)}`}
                         onClick={() => onSeek((track.start_s + track.end_s) / 2)}
                         className={cn(
                           'focus-ring absolute top-0 h-6 min-w-6 rounded-sm border text-[10px] text-fg transition-opacity hover:opacity-80',
                           TRACK_TONES[index % TRACK_TONES.length],
                         )}
                         style={blockStyle(track.start_s, track.end_s, safeDuration)}
-                      >
-                        {lane.cluster}
-                      </button>
+                      />
                     ))}
                   </div>
                 ))

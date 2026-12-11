@@ -11,6 +11,7 @@ import {
   type ComboboxOption,
 } from '@ui';
 import { api } from '../../api/client';
+import { operatorMessage } from '../../api/errors';
 import type {
   FaceSuggestion,
   IdentityCandidate,
@@ -54,6 +55,24 @@ function clock(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '--:--';
   const total = Math.floor(seconds);
   return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+}
+
+/**
+ * Short plain source for a backend threshold string: a calibrated model
+ * sentence names the model and its metrics blob, so only the kind of
+ * source is shown. Returns null for sources that say neither.
+ */
+function thresholdSourceLabel(source: string): string | null {
+  const trimmed = source.trim();
+  // Calibrated sources start with the model name (`model '…' version '…'`).
+  // The settings fallback also mentions a model ("no calibrated … model
+  // thresholds on record"), so it must be recognised by its settings lead.
+  if (/^model\b/i.test(trimmed) || /metrics\["thresholds"\]/i.test(trimmed)) {
+    return 'a calibrated model';
+  }
+  if (/setting/i.test(trimmed)) return 'settings';
+  if (/model/i.test(trimmed)) return 'a calibrated model';
+  return null;
 }
 
 /** The skip reason most relevant to one cluster: its own, else the first. */
@@ -160,6 +179,12 @@ function SuggestionsBlock({
   const reason = suggestions
     ? skipReason(suggestions.skipped, subject.cluster)
     : null;
+  const voiceSource = suggestions
+    ? thresholdSourceLabel(suggestions.threshold_source)
+    : null;
+  const faceSource = suggestions
+    ? thresholdSourceLabel(suggestions.face_threshold_source)
+    : null;
   const empty = voice.length === 0 && faces.length === 0;
 
   return (
@@ -174,13 +199,13 @@ function SuggestionsBlock({
           {suggestions ? (
             <>
               <p className="mt-1 text-xs text-fg-muted">
-                Thresholds from {suggestions.threshold_source} · floor{' '}
+                Voice thresholds{voiceSource ? ` from ${voiceSource}` : ''} · floor{' '}
                 {metric(suggestions.match_floor)} · margin{' '}
                 {metric(suggestions.match_margin)}
               </p>
               {faces.length > 0 ? (
                 <p className="mt-1 text-xs text-fg-muted">
-                  Face thresholds from {suggestions.face_threshold_source} ·
+                  Face thresholds{faceSource ? ` from ${faceSource}` : ''} ·
                   floor {metric(suggestions.face_match_floor)} · margin{' '}
                   {metric(suggestions.face_match_margin)}
                 </p>
@@ -207,7 +232,7 @@ function SuggestionsBlock({
       ) : empty ? (
         <p className="mt-2 text-sm text-fg-muted">
           No suggestions
-          {reason ? <span> · {reason}</span> : null}
+          {reason ? <span> · {operatorMessage(reason)}</span> : null}
         </p>
       ) : (
         <>

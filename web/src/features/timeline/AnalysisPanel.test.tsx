@@ -53,7 +53,7 @@ describe('AnalysisPanel step states', () => {
         within(step).getByText(`· ${new Date('2026-01-02T03:04:05Z').toLocaleString()}`),
       ).toBeInTheDocument();
       // The analyze step itself keeps its separate-job state.
-      expect(within(card('Analyze episode')).getByText('succeeded')).toBeInTheDocument();
+      expect(within(card('Analyze episode')).getByText('Done')).toBeInTheDocument();
       expect(
         within(card('Analyze episode')).queryByText('Ran via Analyze episode'),
       ).not.toBeInTheDocument();
@@ -101,7 +101,7 @@ describe('AnalysisPanel step states', () => {
       });
       const card = renderPanel({ jobs: [failed], outputs: { [kind]: true } });
       const step = card(label);
-      expect(within(step).getByText('failed')).toBeInTheDocument();
+      expect(within(step).getByText('Failed')).toBeInTheDocument();
       expect(within(step).getByText(/boom: detector exploded/)).toBeInTheDocument();
       expect(
         within(step).queryByText('Ran via Analyze episode'),
@@ -112,10 +112,17 @@ describe('AnalysisPanel step states', () => {
   it.each(SUB_STEPS)(
     'shows a running separate job for %s ahead of outputs',
     (label, kind) => {
-      const running = makeJob({ kind, status: 'running', progress: 0.25 });
+      const running = makeJob({
+        kind,
+        status: 'running',
+        progress: 0.25,
+        message: 'vad on host',
+      });
       const card = renderPanel({ jobs: [running], outputs: { [kind]: true } });
       const step = card(label);
-      expect(within(step).getByText('running')).toBeInTheDocument();
+      expect(within(step).getByText('Running')).toBeInTheDocument();
+      // Progress messages are only shown for failed jobs.
+      expect(within(step).queryByText(/vad on host/)).not.toBeInTheDocument();
       expect(within(step).getByText('25%')).toBeInTheDocument();
       expect(
         within(step).queryByText('Ran via Analyze episode'),
@@ -130,7 +137,7 @@ describe('AnalysisPanel step states', () => {
       const succeeded = makeJob({ kind, status: 'succeeded', progress: 1 });
       const card = renderPanel({ jobs: [succeeded], outputs: { [kind]: true } });
       const step = card(label);
-      expect(within(step).getByText('succeeded')).toBeInTheDocument();
+      expect(within(step).getByText('Done')).toBeInTheDocument();
       expect(
         within(step).queryByText('Ran via Analyze episode'),
       ).not.toBeInTheDocument();

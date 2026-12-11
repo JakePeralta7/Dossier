@@ -116,7 +116,7 @@ describe('SettingsPage operator facts', () => {
     expect(await screen.findByText('Language & speech')).toBeVisible();
     expect(screen.getByText('Matching thresholds')).toBeVisible();
     expect(screen.getByText('Backends')).toBeVisible();
-    expect(screen.getByText('Paths & limits')).toBeVisible();
+    expect(screen.getByText('Limits & queues')).toBeVisible();
     // One environment-variable hint per operator card.
     expect(screen.getAllByText(OPERATOR_HINT)).toHaveLength(4);
 
@@ -126,7 +126,9 @@ describe('SettingsPage operator facts', () => {
     // Matching thresholds.
     expect(screen.getByText('0.65')).toBeVisible();
     expect(screen.getByText('0.8')).toBeVisible();
-    expect(screen.getByText('0.25')).toBeVisible();
+    expect(screen.getByText('0.1')).toBeVisible();
+    // The deleted Voice QMF k row would have shown 0.25.
+    expect(screen.queryByText('0.25')).not.toBeInTheDocument();
     expect(
       screen.getByText(/Calibrated model thresholds, when present, override/),
     ).toBeVisible();
@@ -138,8 +140,11 @@ describe('SettingsPage operator facts', () => {
     expect(screen.getByText('sface-embed')).toBeVisible();
     expect(screen.getByText('energy-vad')).toBeVisible();
     expect(screen.getByText('mean')).toBeVisible();
-    // Paths & limits.
-    expect(screen.getByText('/data/models')).toBeVisible();
+    // Limits & queues (the local models directory is not shown).
+    expect(screen.queryByText('/data/models')).not.toBeInTheDocument();
+    expect(screen.queryByText('Models directory')).not.toBeInTheDocument();
+    expect(screen.queryByText('Voice AS-norm')).not.toBeInTheDocument();
+    expect(screen.queryByText('Voice QMF k')).not.toBeInTheDocument();
     expect(screen.getByText('12 KB')).toBeVisible();
     expect(screen.getByText('12345 bytes per upload')).toBeVisible();
     expect(screen.getByText('cpu,gpu:0')).toBeVisible();
@@ -154,7 +159,7 @@ describe('SettingsPage operator facts', () => {
 
     expect(await screen.findByText('3 of 19 artifacts in bucket')).toBeVisible();
     expect(
-      screen.queryByText('Model artifacts have not been downloaded to the bucket yet.'),
+      screen.queryByText('No model artifacts detected in the bucket yet.'),
     ).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Download models' }));

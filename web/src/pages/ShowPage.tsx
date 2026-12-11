@@ -94,8 +94,8 @@ export function ShowPage() {
     setExportNote(null);
     setExporting(true);
     try {
-      const job = await api.exportShowPensieve(id);
-      setExportNote(`Pensieve export queued (job ${job.id.slice(0, 8)}).`);
+      await api.exportShowPensieve(id);
+      setExportNote('Pensieve export queued.');
     } catch (err) {
       setExportNote(err instanceof Error ? err.message : 'Export failed.');
     } finally {
@@ -164,13 +164,13 @@ export function ShowPage() {
   return (
     <PageLayout
       title={show?.name ?? 'Show'}
-      subtitle={show ? `Language ${show.language.toUpperCase()}` : id || 'Unknown show'}
+      subtitle={show ? `Language ${show.language.toUpperCase()}` : 'Show'}
       icon={<Clapperboard className="text-fg-muted" size={22} />}
       breadcrumbs={
         <Breadcrumbs
           items={[
             { label: 'Shows', to: '/shows' },
-            { label: show?.name ?? id ?? 'Show' },
+            { label: show?.name ?? 'Show' },
           ]}
         />
       }

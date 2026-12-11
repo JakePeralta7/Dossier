@@ -44,14 +44,18 @@ describe('IdentityPanel suggestions', () => {
   it('shows the thresholds once in the header and the advisory note', () => {
     renderPanel({
       suggestions: makeIdentitySuggestions({
-        threshold_source: 'model metrics',
+        threshold_source: `model 'voice-base' version '1' (metrics["thresholds"])`,
         match_floor: 0.6532,
         match_margin: 0.1049,
       }),
     });
 
     const group = suggestionGroup();
-    expect(within(group).getByText(/model metrics/)).toBeInTheDocument();
+    expect(
+      within(group).getByText(/Voice thresholds from a calibrated model/),
+    ).toBeInTheDocument();
+    expect(within(group).queryByText(/model metrics/)).not.toBeInTheDocument();
+    expect(within(group).queryByText(/voice-base|metrics\["thresholds"\]/)).not.toBeInTheDocument();
     expect(within(group).getByText(/floor 0\.653/)).toBeInTheDocument();
     // The margin is a cluster-level top-1/top-2 gap: exactly one display.
     expect(within(group).getAllByText(/0\.105/)).toHaveLength(1);
@@ -63,10 +67,11 @@ describe('IdentityPanel suggestions', () => {
   it('shows the face thresholds line when the subject has face suggestions', () => {
     renderPanel({
       suggestions: makeIdentitySuggestions({
-        threshold_source: 'settings',
+        threshold_source:
+          'settings (no calibrated voice model thresholds on record)',
         match_floor: 0.65,
         match_margin: 0.06,
-        face_threshold_source: 'face model metrics',
+        face_threshold_source: `model 'face-base' version '2' (metrics["thresholds"])`,
         face_match_floor: 0.7123,
         face_match_margin: 0.0876,
         clusters: [
@@ -79,10 +84,14 @@ describe('IdentityPanel suggestions', () => {
     });
 
     const group = suggestionGroup();
-    expect(within(group).getByText(/Thresholds from settings/)).toBeInTheDocument();
     expect(
-      within(group).getByText(/Face thresholds from face model metrics/),
+      within(group).getByText(/Voice thresholds from settings/),
     ).toBeInTheDocument();
+    expect(
+      within(group).getByText(/Face thresholds from a calibrated model/),
+    ).toBeInTheDocument();
+    expect(within(group).queryByText(/face model metrics/)).not.toBeInTheDocument();
+    expect(within(group).queryByText(/no calibrated/)).not.toBeInTheDocument();
     expect(within(group).getByText(/floor 0\.712/)).toBeInTheDocument();
     expect(within(group).getAllByText(/0\.088/)).toHaveLength(1);
   });
@@ -103,7 +112,9 @@ describe('IdentityPanel suggestions', () => {
     });
 
     const group = suggestionGroup();
-    expect(within(group).getByText(/Thresholds from settings/)).toBeInTheDocument();
+    expect(
+      within(group).getByText(/Voice thresholds from settings/),
+    ).toBeInTheDocument();
     expect(
       within(group).queryByText(/Face thresholds/),
     ).not.toBeInTheDocument();
@@ -115,7 +126,7 @@ describe('IdentityPanel suggestions', () => {
 
     const group = suggestionGroup();
     expect(within(group).getByText('Suggestions unavailable')).toBeInTheDocument();
-    expect(within(group).queryByText(/Thresholds from/)).not.toBeInTheDocument();
+    expect(within(group).queryByText(/Voice thresholds/)).not.toBeInTheDocument();
     expect(within(group).queryByText(/Face thresholds/)).not.toBeInTheDocument();
   });
 
@@ -277,7 +288,10 @@ describe('IdentityPanel suggestions', () => {
 
     const group = suggestionGroup();
     expect(within(group).getByText(/No suggestions/)).toBeInTheDocument();
-    expect(within(group).getByText(/stale cluster/)).toBeInTheDocument();
+    expect(
+      within(group).getByText(/No speaker turns are available for this speaker yet/),
+    ).toBeInTheDocument();
+    expect(within(group).queryByText(/stale cluster/)).not.toBeInTheDocument();
     expect(
       within(group).queryByText(/missing voiceprints/),
     ).not.toBeInTheDocument();
@@ -291,8 +305,11 @@ describe('IdentityPanel suggestions', () => {
       }),
     });
     expect(
-      within(suggestionGroup()).getByText(/missing voiceprints\.json/),
+      within(suggestionGroup()).getByText(/Voice analysis has not run yet/),
     ).toBeInTheDocument();
+    expect(
+      within(suggestionGroup()).queryByText(/missing voiceprints\.json/),
+    ).not.toBeInTheDocument();
   });
 
   it('caps voice rows at three and counts the rest', () => {

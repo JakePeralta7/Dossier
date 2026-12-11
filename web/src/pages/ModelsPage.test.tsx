@@ -247,3 +247,20 @@ describe('ModelsPage start-a-run dialog', () => {
     expect(state.listCalls).toBe(1);
   });
 });
+
+describe('ModelsPage expanded run row', () => {
+  it('shows only the artifact path, not the id or the raw metrics', async () => {
+    const user = userEvent.setup();
+    serveModelsApi({
+      runs: [makeModel({ metrics: { secret_metric: 123 } })],
+    });
+    render(<ModelsPage />);
+
+    await user.click(await screen.findByText('voice-base'));
+
+    expect(await screen.findByText('Artifact models/voice/v1')).toBeInTheDocument();
+    expect(screen.queryByText(new RegExp(MODEL_ID))).not.toBeInTheDocument();
+    expect(screen.queryByText(/secret_metric/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/normalized/)).not.toBeInTheDocument();
+  });
+});

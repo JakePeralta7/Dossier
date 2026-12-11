@@ -23,7 +23,12 @@ import type {
   Source,
   SpeakerTurn,
 } from '../api/types';
-import { formatDuration, isVideoSource, sourceDetail } from '../api/format';
+import {
+  formatDuration,
+  isVideoSource,
+  sourceDetail,
+  sourceKindLabel,
+} from '../api/format';
 import { AnalysisPanel } from '../features/timeline/AnalysisPanel';
 import { FaceGallery } from '../features/timeline/FaceGallery';
 import { Timeline } from '../features/timeline/Timeline';
@@ -187,7 +192,7 @@ export function EpisodePage() {
             <span>·</span>
             <span>{episode.sources.length} source(s)</span>
           </span>
-        ) : id || 'Unknown episode'
+        ) : 'Episode'
       }
       maxWidth="xl"
       icon={<Film className="text-fg-muted" size={22} />}
@@ -196,7 +201,7 @@ export function EpisodePage() {
           items={[
             { label: 'Shows', to: '/shows' },
             { label: 'Show', to: episode ? `/shows/${episode.show_id}` : '/shows' },
-            { label: episode?.title || id || 'Episode' },
+            { label: episode?.title || 'Episode' },
           ]}
         />
       }
@@ -281,7 +286,8 @@ export function EpisodePage() {
                       </div>
                     )}
                     <div className="text-sm text-fg-muted">
-                      <span className="font-medium text-fg">{selected.key}</span> · {selected.kind} ·{' '}
+                      <span className="font-medium text-fg">{selected.key}</span> ·{' '}
+                      {sourceKindLabel(selected.kind)} ·{' '}
                       {sourceDetail(selected)}
                     </div>
                   </div>
@@ -301,7 +307,7 @@ export function EpisodePage() {
                 {episode.sources.length === 0 ? (
                   <EmptyState
                     title="No sources"
-                    description="Re-ingest the episode to probe and register its files."
+                    description="Re-ingest the episode."
                   />
                 ) : (
                   <div className="space-y-2">
@@ -365,7 +371,7 @@ export function EpisodePage() {
           }
         }}
         title="Re-ingest episode"
-        description="Probe and hash the bundle again from the stored sources."
+        description="Re-ingest the episode."
         footer={
           <>
             <Button variant="secondary" onClick={() => setOpen(false)}>
@@ -410,7 +416,11 @@ function SourceButton({ source, selected, onSelect }: SourceButtonProps) {
     >
       <div className="flex items-center justify-between gap-2">
         <span className="truncate text-sm font-medium text-fg">{source.key}</span>
-        <StatusBadge status={source.kind} toneMap={{ angle: 'info', mic: 'neutral', mixed: 'warning' }} />
+        <StatusBadge
+          status={source.kind}
+          label={sourceKindLabel(source.kind)}
+          toneMap={{ angle: 'info', mic: 'neutral', mixed: 'warning' }}
+        />
       </div>
       <p className="mt-0.5 text-xs text-fg-muted">{sourceDetail(source)}</p>
     </button>

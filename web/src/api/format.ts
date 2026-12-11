@@ -43,20 +43,72 @@ export function isVideoSource(source: Source): boolean {
 export function speakerLabel(cluster: string): string {
   if (cluster.startsWith('mic:')) {
     const key = cluster.slice(4).replace(/[-_]+/g, ' ').trim();
-    return key
+    const label = key
       .split(/\s+/)
+      .filter(Boolean)
       .map((part) => part.charAt(0).toLocaleUpperCase() + part.slice(1))
       .join(' ');
+    return label || 'Unknown speaker';
   }
   const generic = /^S(\d+)$/.exec(cluster);
   if (generic) return `Speaker ${Number(generic[1]) + 1}`;
-  return cluster;
+  return 'Unknown speaker';
+}
+
+/** Display labels for the backend job kinds (mirrors the queue registry). */
+const JOB_KIND_LABELS: Readonly<Record<string, string>> = {
+  analyze_episode: 'Analyze episode',
+  detect_faces: 'Detect faces',
+  diarize_episode: 'Diarize episode',
+  embed_voices: 'Embed voices',
+  embed_faces: 'Embed faces',
+  detect_asd: 'Detect active speaker',
+  backfill_asd_tracks: 'Relink face tracks',
+  filmcraft_build: 'Build edit project',
+  filmcraft_render: 'Render edit stills',
+  filmcraft_export: 'Export edited video',
+  filmcraft_proxy: 'Prepare editor proxies',
+  transcribe: 'Transcribe episode',
+  export_labels: 'Export labels',
+  export_pensieve: 'Export to Pensieve',
+  gc_resources: 'Clean up unused resources',
+  gc_exports: 'Clean up old exports',
+  reconcile_jobs: 'Repair stuck jobs',
+  eval_run: 'Evaluate model',
+  train_voice: 'Train voice model',
+  train_asd: 'Train active-speaker model',
+};
+
+export function jobKindLabel(kind: string): string {
+  return JOB_KIND_LABELS[kind] ?? 'Job';
+}
+
+const JOB_STATUS_LABELS: Readonly<Record<string, string>> = {
+  queued: 'Queued',
+  running: 'Running',
+  succeeded: 'Done',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+};
+
+export function jobStatusLabel(status: string): string {
+  return JOB_STATUS_LABELS[status] ?? 'Unknown';
+}
+
+/** Display labels for episode source kinds. */
+const SOURCE_KIND_LABELS: Readonly<Record<string, string>> = {
+  angle: 'Angle',
+  mic: 'Microphone',
+  mixed: 'Mixed',
+};
+
+export function sourceKindLabel(kind: string): string {
+  return SOURCE_KIND_LABELS[kind] ?? 'Source';
 }
 
 export function sourceDetail(source: Source): string {
   if (source.kind === 'mic' && source.sample_rate) {
-    const stream = source.stream_index != null ? ` · stream ${source.stream_index}` : '';
-    return `${(source.sample_rate / 1000).toFixed(1)} kHz · ${source.channels ?? 1} ch${stream}`;
+    return `${(source.sample_rate / 1000).toFixed(1)} kHz · ${source.channels ?? 1} ch`;
   }
   if (source.width && source.height) {
     return `${source.width}×${source.height}${source.fps ? ` · ${source.fps.toFixed(2)} fps` : ''}`;
@@ -64,5 +116,5 @@ export function sourceDetail(source: Source): string {
   if (source.sample_rate) {
     return `${(source.sample_rate / 1000).toFixed(1)} kHz · ${source.channels ?? 1} ch`;
   }
-  return source.kind;
+  return sourceKindLabel(source.kind);
 }

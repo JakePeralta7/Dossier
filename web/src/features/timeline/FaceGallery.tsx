@@ -18,7 +18,6 @@ export function FaceGallery({
   onSelect,
 }: FaceGalleryProps) {
   const [failed, setFailed] = useState<Record<string, boolean>>({});
-  const sourceById = new Map(sources.map((source) => [source.id, source]));
   const visible = tracks
     .filter((track) => track.source_id === selectedSourceId)
     .sort((left, right) => left.start_s - right.start_s);
@@ -27,7 +26,7 @@ export function FaceGallery({
     <Card variant="bordered" padding="none">
       <CardHeader
         title="Face gallery"
-        description="Thumbnails are written by the CPU detection job; a missing file is shown as a placeholder."
+        description="Faces found for the selected angle."
       />
       <CardBody>
         {visible.length === 0 ? (
@@ -67,8 +66,7 @@ export function FaceGallery({
                 <div className="space-y-0.5 p-2">
                   <p className="truncate text-xs font-medium text-fg">{track.cluster}</p>
                   <p className="text-[11px] text-fg-muted">
-                    {formatTime(track.start_s)}–{formatTime(track.end_s)} ·{' '}
-                    {sourceById.get(track.source_id)?.key ?? 'angle'}
+                    {formatTime(track.start_s)}–{formatTime(track.end_s)}
                   </p>
                 </div>
               </button>

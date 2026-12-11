@@ -191,7 +191,7 @@ export function faceCandidates(
     .map((track) => ({
       trackId: track.id,
       cluster: track.cluster,
-      angleKey: sourceById.get(track.source_id)?.key ?? track.source_id,
+      angleKey: sourceById.get(track.source_id)?.key ?? 'Unknown camera',
       startS: track.start_s,
       endS: track.end_s,
       quality: track.quality,

@@ -348,18 +348,11 @@ export function ModelsPage() {
               onRetry={() => setReload((current) => current + 1)}
               onRowClick={toggle}
               isRowExpanded={(model) => expanded === model.id}
-              renderExpandedRow={(model) => (
-                <div className="space-y-2">
-                  <p className="text-xs text-fg-muted">
-                    id {model.id} · artifact{' '}
-                    {model.path ? `models/${model.path}` : '—'} · dim{' '}
-                    {model.dim ?? '—'} · normalized {model.normalized ? 'yes' : 'no'}
-                  </p>
-                  <pre className="max-h-80 overflow-auto rounded-lg bg-bg-inset p-3 text-xs text-fg">
-                    {JSON.stringify(model.metrics, null, 2)}
-                  </pre>
-                </div>
-              )}
+              renderExpandedRow={(model) =>
+                model.path ? (
+                  <p className="text-xs text-fg-muted">Artifact models/{model.path}</p>
+                ) : null
+              }
               pageSize={25}
             />
           )}

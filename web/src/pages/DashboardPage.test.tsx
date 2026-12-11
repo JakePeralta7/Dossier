@@ -47,15 +47,16 @@ function renderDashboard() {
 }
 
 describe('DashboardPage health strip', () => {
-  it('renders API, database and queue state from /readyz', async () => {
+  it('shows no health line when every check is ok', async () => {
     serveDashboard();
     renderDashboard();
 
-    expect(await screen.findByText('API ok · database ok · queue ok')).toBeVisible();
     expect(await screen.findByText('Pilot')).toBeVisible();
+    expect(screen.queryByText(/database ok|queue ok|API ok/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/unavailable/)).not.toBeInTheDocument();
   });
 
-  it('names the failing check when readiness is degraded', async () => {
+  it('names the failing check in a plain sentence when readiness is degraded', async () => {
     serveDashboard({
       readyStatus: 503,
       readyBody: {
@@ -66,19 +67,20 @@ describe('DashboardPage health strip', () => {
     renderDashboard();
 
     expect(
-      await screen.findByText('API degraded · database ok · queue unavailable'),
+      await screen.findByText('The job queue is unavailable.'),
     ).toBeVisible();
+    expect(screen.queryByText(/API degraded/)).not.toBeInTheDocument();
     expect(await screen.findByText('Pilot')).toBeVisible();
   });
 
-  it('shows status unavailable muted without breaking dashboard data', async () => {
+  it('shows service status unavailable without breaking dashboard data', async () => {
     serveDashboard({
       readyStatus: 503,
       readyBody: { setup_complete: false },
     });
     renderDashboard();
 
-    expect(await screen.findByText('Status unavailable')).toBeVisible();
+    expect(await screen.findByText('Service status unavailable.')).toBeVisible();
     // Dashboard data still loads independently of the health fetch.
     expect(await screen.findByText('Pilot')).toBeVisible();
     expect(screen.getByText(/Late Night/)).toBeVisible();

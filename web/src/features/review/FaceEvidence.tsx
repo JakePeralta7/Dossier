@@ -87,7 +87,7 @@ function candidateForTrack(
   return {
     trackId: track.id,
     cluster: track.cluster,
-    angleKey: sourceById.get(track.source_id)?.key ?? track.source_id,
+    angleKey: sourceById.get(track.source_id)?.key ?? 'Unknown camera',
     startS: track.start_s,
     endS: track.end_s,
     quality: track.quality,
@@ -113,7 +113,7 @@ export function FaceEvidence({
   const assignedTrackId = draft.faceTrackId;
   const assignedTrack = tracks.find((track) => track.id === assignedTrackId) ?? null;
   const assignedAngle = assignedTrack
-    ? (sourceById.get(assignedTrack.source_id)?.key ?? assignedTrack.source_id)
+    ? (sourceById.get(assignedTrack.source_id)?.key ?? 'Unknown camera')
     : null;
 
   const baseCandidates = faceCandidates(tracks, sources);
@@ -151,7 +151,7 @@ export function FaceEvidence({
             <>
               <p className="text-sm font-medium text-fg">Assigned face</p>
               <p className="case-meta">
-                {assignedAngle ?? 'unknown angle'} · start{' '}
+                {assignedAngle ?? 'Unknown camera'} · start{' '}
                 {timestamp(assignedTrack?.start_s ?? Number.NaN)} · quality{' '}
                 {quality(assignedTrack?.quality ?? Number.NaN)}
               </p>

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Activity, Mic, ScanFace, Sparkles, Volume2 } from 'lucide-react';
 import type { AnalysisJobKind } from '../../api/client';
-import { formatDateTime } from '../../api/format';
+import { formatDateTime, jobStatusLabel } from '../../api/format';
 import type { Job } from '../../api/types';
 import { Button, Card, CardBody, CardHeader, cn } from '@ui';
 
@@ -21,25 +21,25 @@ const KINDS: {
   {
     kind: 'detect_faces',
     label: 'Detect faces',
-    description: 'Sample the angles, cluster faces and write thumbnails on CPU.',
+    description: 'Sample the angles, find and group faces, and save face thumbnails.',
     icon: ScanFace,
   },
   {
     kind: 'diarize_episode',
     label: 'Diarize',
-    description: 'Speaker turns from per-mic VAD or the diarizer.',
+    description: 'Find who speaks when, using each microphone recording.',
     icon: Mic,
   },
   {
     kind: 'embed_voices',
     label: 'Embed voices',
-    description: 'Write per-cluster voiceprints (analysis/voiceprints.json in the bucket).',
+    description: 'Save a voice sample for each speaker.',
     icon: Volume2,
   },
   {
     kind: 'detect_asd',
     label: 'Active speaker',
-    description: 'Score face tracks with the configured Light-ASD artifact.',
+    description: 'Work out which face is speaking at each moment.',
     icon: Activity,
   },
 ];
@@ -143,7 +143,9 @@ export function AnalysisPanel({ jobs, onEnqueue, outputs = {} }: AnalysisPanelPr
                 ) : job ? (
                   <div className="mt-3 space-y-1">
                     <div className="flex items-center justify-between text-[11px] text-fg-muted">
-                      <span className={statusClass(job.status)}>{job.status}</span>
+                      <span className={statusClass(job.status)}>
+                        {jobStatusLabel(job.status)}
+                      </span>
                       {jobTime ? <span className="text-fg-subtle">{jobTime}</span> : null}
                       <span>{Math.round(job.progress * 100)}%</span>
                     </div>
@@ -156,7 +158,7 @@ export function AnalysisPanel({ jobs, onEnqueue, outputs = {} }: AnalysisPanelPr
                         style={{ width: `${Math.max(0, Math.min(100, job.progress * 100))}%` }}
                       />
                     </div>
-                    {job.message ? (
+                    {job.status === 'failed' && job.message ? (
                       <p className="truncate text-[11px] text-fg-subtle">{job.message}</p>
                     ) : null}
                   </div>

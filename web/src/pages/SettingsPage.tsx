@@ -365,7 +365,7 @@ function SetupWizard({ status }: { status: SetupStatus }) {
                 options={[
                   { value: 'path', label: 'Path style' },
                   { value: 'virtual', label: 'Virtual-hosted style' },
-                  { value: 'auto', label: 'Auto (client decides)' },
+                  { value: 'auto', label: 'Automatic' },
                 ]}
               />
             </div>
@@ -533,7 +533,7 @@ function ModelArtifacts({
       ) : null}
       {modelsState === 'not_started' && !downloading && !directError ? (
         <p className="text-sm text-fg-muted">
-          Model artifacts have not been downloaded to the bucket yet.
+          No model artifacts detected in the bucket yet.
         </p>
       ) : null}
       {downloading ? <ModelsProgress status={status} /> : null}
@@ -613,8 +613,6 @@ function thresholdRows(facts: OperatorSettings): SettingRow[] {
     { label: 'Voice margin', value: String(facts.voice_margin) },
     { label: 'Face floor', value: String(facts.face_floor) },
     { label: 'Face margin', value: String(facts.face_margin) },
-    { label: 'Voice AS-norm', value: onOff(facts.voice_asnorm) },
-    { label: 'Voice QMF k', value: String(facts.voice_qmf_k) },
   ];
 }
 
@@ -639,7 +637,6 @@ function backendRows(facts: OperatorSettings): SettingRow[] {
 
 function pathLimitRows(facts: OperatorSettings): SettingRow[] {
   return [
-    { label: 'Models directory', value: facts.models_dir },
     {
       label: 'Upload size cap',
       value: formatBytes(facts.upload_max_bytes),
@@ -731,7 +728,7 @@ export function SettingsPage() {
   return (
     <PageLayout
       title="Settings"
-      subtitle="Language, thresholds, paths and backend selection"
+      subtitle="Object storage and read-only operator settings"
       icon={<Cog className="text-fg-muted" size={22} />}
     >
       <p className="mb-4 text-sm text-fg-muted">
@@ -797,8 +794,8 @@ export function SettingsPage() {
             rows={backendRows(operator)}
           />
           <OperatorCard
-            title="Paths & limits"
-            description="Model storage, upload caps and worker queues."
+            title="Limits & queues"
+            description="Upload caps and worker queues."
             rows={pathLimitRows(operator)}
           />
         </div>

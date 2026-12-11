@@ -15,7 +15,7 @@ import {
   PageLayout,
 } from '@ui';
 import { api } from '../api/client';
-import { formatDateTime, isEpisodeUuid } from '../api/format';
+import { formatDateTime, isEpisodeUuid, jobKindLabel, jobStatusLabel } from '../api/format';
 import type { Job, JobStatus } from '../api/types';
 
 const STATUS_VARIANT: Record<JobStatus, 'neutral' | 'info' | 'success' | 'warning' | 'danger'> = {
@@ -28,21 +28,12 @@ const STATUS_VARIANT: Record<JobStatus, 'neutral' | 'info' | 'success' | 'warnin
 
 const STATUS_FILTERS: Array<{ label: string; value: JobStatus | '' }> = [
   { label: 'All', value: '' },
-  { label: 'Queued', value: 'queued' },
-  { label: 'Running', value: 'running' },
-  { label: 'Succeeded', value: 'succeeded' },
-  { label: 'Failed', value: 'failed' },
-  { label: 'Cancelled', value: 'cancelled' },
+  { label: jobStatusLabel('queued'), value: 'queued' },
+  { label: jobStatusLabel('running'), value: 'running' },
+  { label: jobStatusLabel('succeeded'), value: 'succeeded' },
+  { label: jobStatusLabel('failed'), value: 'failed' },
+  { label: jobStatusLabel('cancelled'), value: 'cancelled' },
 ];
-
-const PARAMS_PREVIEW_LIMIT = 2000;
-
-function previewParams(params: Job['params']): string {
-  const text = JSON.stringify(params, null, 2);
-  return text.length > PARAMS_PREVIEW_LIMIT
-    ? `${text.slice(0, PARAMS_PREVIEW_LIMIT)}…`
-    : text;
-}
 
 export function JobsPage() {
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -89,7 +80,7 @@ export function JobsPage() {
     event.preventDefault();
     const trimmed = episodeInput.trim();
     if (trimmed && !isEpisodeUuid(trimmed)) {
-      setEpisodeError('Enter a valid episode UUID.');
+      setEpisodeError('Enter a valid episode ID.');
       return;
     }
     setEpisodeError(null);
@@ -139,10 +130,9 @@ export function JobsPage() {
 
       <form onSubmit={applyEpisodeFilter} className="mb-4 flex flex-wrap items-end gap-2">
         <div className="w-full sm:w-80">
-          <Field label="Episode ID" error={episodeError ?? undefined}>
+          <Field label="Episode" error={episodeError ?? undefined}>
             <Input
               value={episodeInput}
-              placeholder="123e4567-e89b-12d3-a456-426614174000"
               onChange={(event) => {
                 setEpisodeInput(event.target.value);
                 setEpisodeError(null);
@@ -194,7 +184,7 @@ export function JobsPage() {
                             type="button"
                             aria-expanded={isExpanded}
                             aria-controls={isExpanded ? detailId : undefined}
-                            aria-label={`${job.kind}, created ${formatDateTime(job.created_at) ?? '—'}`}
+                            aria-label={`${jobKindLabel(job.kind)}, created ${formatDateTime(job.created_at) ?? '—'}`}
                             className="flex cursor-pointer items-center gap-2 text-start focus:outline-none focus:ring-1 focus:ring-accent-500/40"
                             onClick={(event) => {
                               event.stopPropagation();
@@ -206,9 +196,11 @@ export function JobsPage() {
                             ) : (
                               <ChevronRight size={14} className="text-fg-subtle" />
                             )}
-                            <span className="font-medium text-fg">{job.kind}</span>
+                            <span className="font-medium text-fg">{jobKindLabel(job.kind)}</span>
                           </button>
-                          <Badge variant={STATUS_VARIANT[job.status]}>{job.status}</Badge>
+                          <Badge variant={STATUS_VARIANT[job.status]}>
+                            {jobStatusLabel(job.status)}
+                          </Badge>
                         </div>
                         <p className="mt-1 text-xs text-fg-muted">
                           {formatDateTime(job.created_at) ?? '—'}
@@ -220,7 +212,7 @@ export function JobsPage() {
                                 className="hover:text-accent-500"
                                 onClick={(event) => event.stopPropagation()}
                               >
-                                episode
+                                Open episode
                               </Link>
                             </>
                           ) : null}
@@ -268,21 +260,14 @@ export function JobsPage() {
                           <p>Finished: {formatDateTime(job.finished_at) ?? '—'}</p>
                           {job.episode_id ? (
                             <p>
-                              Episode:{' '}
                               <Link
                                 to={`/episodes/${job.episode_id}`}
                                 className="hover:text-accent-500"
                               >
-                                {job.episode_id}
+                                Open episode
                               </Link>
                             </p>
                           ) : null}
-                        </div>
-                        <div>
-                          <p className="mb-1 text-xs font-medium text-fg-muted">Params</p>
-                          <pre className="max-h-80 overflow-auto rounded-lg bg-bg-inset p-3 text-xs text-fg">
-                            {previewParams(job.params)}
-                          </pre>
                         </div>
                       </div>
                     ) : null}
