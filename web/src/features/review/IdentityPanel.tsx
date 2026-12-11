@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Combine, UserPlus, X } from 'lucide-react';
+import { Combine, Split, UserPlus, X } from 'lucide-react';
 import {
   Badge,
   Button,
@@ -37,6 +37,7 @@ export interface IdentityPanelProps {
   onFaceChange: (trackId: string) => void;
   onDismiss: () => void;
   onOpenMerge: () => void;
+  onOpenSplit: () => void;
 }
 
 /** Voice rows shown before the rest are summarized. */
@@ -259,7 +260,8 @@ function identityState(
 /**
  * Identity half of the subject sheet: the roster picker, an inline
  * create-person flow, the recorded suggestion's provenance and the merge
- * entry point. It only edits the review draft; the stamp action persists it.
+ * and split entry points. It only edits the review draft; the stamp action
+ * persists it.
  */
 export function IdentityPanel({
   subject,
@@ -275,6 +277,7 @@ export function IdentityPanel({
   onFaceChange,
   onDismiss,
   onOpenMerge,
+  onOpenSplit,
 }: IdentityPanelProps) {
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
@@ -372,7 +375,10 @@ export function IdentityPanel({
             <UserPlus size={14} /> Create person
           </Button>
           <Button variant="secondary" size="sm" onClick={onOpenMerge}>
-            <Combine size={14} /> Same person as…
+            <Combine size={14} /> Merge with…
+          </Button>
+          <Button variant="secondary" size="sm" onClick={onOpenSplit}>
+            <Split size={14} /> Split subject…
           </Button>
         </div>
       </div>

@@ -34,7 +34,7 @@ function MiniFace({ trackId }: { trackId: string | null }) {
 }
 
 /**
- * "Same person as…": merge the current subject into another one. The list is
+ * "Merge with…": merge the current subject into another one. The list is
  * the episode's other subjects with their face and tentative name, so the
  * choice is made on evidence rather than raw cluster ids. The server still
  * refuses to merge two clusters confirmed to different people; its detail is
@@ -86,7 +86,7 @@ export function MergeDialog({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      title="Same person as…"
+      title="Merge with…"
       description={
         current
           ? `${current.code} and its turns are merged into the subject you choose; that subject keeps the resulting match.`

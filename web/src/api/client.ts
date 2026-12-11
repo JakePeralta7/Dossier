@@ -269,6 +269,21 @@ export const api = {
       'POST',
       { from_cluster: fromCluster, into_cluster: intoCluster },
     ),
+  splitCluster: (
+    episodeId: string,
+    cluster: string,
+    turnIds: string[],
+    newCluster?: string,
+  ) => {
+    const trimmed = newCluster?.trim();
+    return jsonRequest<{ cluster: string; moved: number }>(
+      `/api/episodes/${episodeId}/matches/${encodeURIComponent(cluster)}/split`,
+      'POST',
+      trimmed
+        ? { turn_ids: turnIds, new_cluster: trimmed }
+        : { turn_ids: turnIds },
+    );
+  },
   upsertMatch: (episodeId: string, input: MatchUpsertInput) =>
     jsonRequest<PersonMatch>(`/api/episodes/${episodeId}/match`, 'POST', input),
   enrollVoice: (personId: string, episodeId: string, cluster: string) =>

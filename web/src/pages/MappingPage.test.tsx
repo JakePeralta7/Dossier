@@ -353,3 +353,44 @@ describe('MappingPage suggestions', () => {
     ).toBeInTheDocument();
   });
 });
+
+describe('MappingPage split', () => {
+  it('splits a turn into a new subject, selects it and announces the outcome', async () => {
+    const user = userEvent.setup();
+    const api = serveReviewApi({
+      matches: [
+        makeMatch({ cluster: 'SPEAKER_00', turn_count: 2, duration_s: 20 }),
+      ],
+      turns: [
+        makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 }),
+        makeTurn({ id: 'turn-b', cluster: 'SPEAKER_00', start_s: 20, end_s: 30 }),
+        makeTurn({ id: 'turn-c', cluster: 'SPEAKER_01', start_s: 40, end_s: 50 }),
+      ],
+    });
+    renderReviewPage();
+    await waitForCase();
+
+    await user.click(screen.getByRole('button', { name: /Split subject/ }));
+    await user.click(screen.getByRole('checkbox', { name: /00:20/ }));
+    await user.click(screen.getByRole('button', { name: 'Split subject' }));
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole('status', { name: 'Review updates' }),
+      ).toHaveTextContent('Subject split into SPEAKER_00:s1.'),
+    );
+    expect(api.splits).toEqual([
+      { cluster: 'SPEAKER_00', turn_ids: ['turn-b'] },
+    ]);
+    // The reloaded case file contains the new cluster and it is selected:
+    // its sheet header names it and its queue row (now SUBJECT 02) is active.
+    expect(
+      await screen.findByText(/SUBJECT 02 · SPEAKER_00:s1/),
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        within(queue()).getByRole('option', { name: /SUBJECT 02/ }),
+      ).toHaveAttribute('aria-selected', 'true'),
+    );
+  });
+});

@@ -43,6 +43,7 @@ export interface SubjectSheetProps {
   onFaceChange: (trackId: string) => void;
   onDismissSuggestions: () => void;
   onOpenMerge: () => void;
+  onOpenSplit: () => void;
   onStamp: () => void;
   onWithdraw: () => void;
   onVoiceprintsChange: (personId: string, prints: Voiceprint[]) => void;
@@ -101,6 +102,7 @@ export function SubjectSheet({
   onFaceChange,
   onDismissSuggestions,
   onOpenMerge,
+  onOpenSplit,
   onStamp,
   onWithdraw,
   onVoiceprintsChange,
@@ -191,6 +193,7 @@ export function SubjectSheet({
                 onFaceChange={onFaceChange}
                 onDismiss={onDismissSuggestions}
                 onOpenMerge={onOpenMerge}
+                onOpenSplit={onOpenSplit}
               />
               <div className="lg:border-l lg:border-border lg:pl-6">
                 <StampAction

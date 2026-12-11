@@ -6,6 +6,7 @@ import { ReactRouterUiProvider } from '@ui/adapters/react-router';
 import { MappingPage } from '../../pages/MappingPage';
 import { IdentityPanel } from './IdentityPanel';
 import { MergeDialog } from './MergeDialog';
+import { SplitDialog } from './SplitDialog';
 import { expectNoSeriousAxeViolations } from '../../test/axe';
 import { serveReviewApi, CLEARED_MATCH } from '../../test/review-api';
 import {
@@ -78,6 +79,42 @@ describe('axe', () => {
     await expectNoSeriousAxeViolations(dialog);
   });
 
+  it('finds none in the split dialog', async () => {
+    render(
+      <SplitDialog
+        open
+        episodeId={EPISODE_ID}
+        subject={makeSubject({
+          cluster: 'SPEAKER_00',
+          code: 'SUBJECT 01',
+          turns: [
+            makeTurn({
+              id: 'turn-a',
+              cluster: 'SPEAKER_00',
+              start_s: 0,
+              end_s: 10,
+            }),
+            makeTurn({
+              id: 'turn-b',
+              cluster: 'SPEAKER_00',
+              start_s: 65,
+              end_s: 75,
+            }),
+          ],
+        })}
+        onOpenChange={() => {}}
+        onSplit={() => {}}
+      />,
+    );
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Split subject…',
+    });
+    expect(
+      screen.getByRole('checkbox', { name: '00:00–00:10 · 10s' }),
+    ).toBeInTheDocument();
+    await expectNoSeriousAxeViolations(dialog);
+  });
+
   it('finds none in the create-person dialog', async () => {
     const user = userEvent.setup();
     render(
@@ -95,6 +132,7 @@ describe('axe', () => {
         onFaceChange={() => {}}
         onDismiss={() => {}}
         onOpenMerge={() => {}}
+        onOpenSplit={() => {}}
       />,
     );
     await user.click(screen.getByRole('button', { name: /Create person/ }));

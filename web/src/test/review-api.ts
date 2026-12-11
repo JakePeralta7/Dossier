@@ -46,10 +46,18 @@ export interface MatchWrite {
   confirmed: boolean;
 }
 
+/** The last cluster-split body a test wrote through the split endpoint. */
+export interface SplitWrite {
+  cluster: string;
+  turn_ids: string[];
+  new_cluster?: string;
+}
+
 export interface ReviewApiState {
   matches: MatchOverview[];
   writes: number;
   lastWrite: MatchWrite | null;
+  splits: SplitWrite[];
 }
 
 /**
@@ -76,7 +84,9 @@ export function serveReviewApi({
     matches: [...matches],
     writes: 0,
     lastWrite: null,
+    splits: [],
   };
+  let liveTurns = [...turns];
 
   server.use(
     http.get('/api/episodes/:id', () =>
@@ -111,8 +121,8 @@ export function serveReviewApi({
     ),
     http.get('/api/episodes/:id/turns', () =>
       HttpResponse.json({
-        items: turns,
-        total: turns.length,
+        items: liveTurns,
+        total: liveTurns.length,
         limit: 500,
         offset: 0,
       }),
@@ -163,6 +173,60 @@ export function serveReviewApi({
         method: 'voice',
         confirmed: body.confirmed,
       });
+    }),
+    http.post('/api/episodes/:id/matches/:cluster/split', async ({ params, request }) => {
+      const body = (await request.json()) as {
+        turn_ids?: string[];
+        new_cluster?: string;
+      };
+      const rawCluster = String(params.cluster);
+      let source = rawCluster;
+      try {
+        source = decodeURIComponent(rawCluster);
+      } catch {
+        source = rawCluster;
+      }
+      const turnIds = body.turn_ids ?? [];
+      const selected = liveTurns.filter((turn) => turnIds.includes(turn.id));
+      let target = body.new_cluster?.trim();
+      if (!target) {
+        const known = new Set([
+          ...liveTurns.map((turn) => turn.cluster),
+          ...state.matches.map((row) => row.cluster),
+        ]);
+        let index = 1;
+        while (known.has(`${source}:s${index}`)) index += 1;
+        target = `${source}:s${index}`;
+      }
+      state.splits.push({ cluster: source, turn_ids: turnIds, new_cluster: body.new_cluster });
+      const movedIds = new Set(turnIds);
+      const movedDuration = selected.reduce(
+        (sum, turn) => sum + Math.max(0, turn.end_s - turn.start_s),
+        0,
+      );
+      liveTurns = liveTurns.map((turn) =>
+        movedIds.has(turn.id) ? { ...turn, cluster: target } : turn,
+      );
+      state.matches = state.matches
+        .map((row) =>
+          row.cluster === source
+            ? {
+                ...row,
+                turn_count: Math.max(0, row.turn_count - selected.length),
+                duration_s: Math.max(0, row.duration_s - movedDuration),
+              }
+            : row,
+        )
+        .filter((row) => row.cluster !== source || row.turn_count > 0);
+      state.matches = [
+        ...state.matches,
+        makeMatch({
+          cluster: target,
+          turn_count: selected.length,
+          duration_s: movedDuration,
+        }),
+      ];
+      return HttpResponse.json({ cluster: target, moved: selected.length });
     }),
   );
 

@@ -33,6 +33,7 @@ import {
 import type { ReviewDraft, Subject } from '../features/review/types';
 import { CaseHeader } from '../features/review/CaseHeader';
 import { MergeDialog } from '../features/review/MergeDialog';
+import { SplitDialog } from '../features/review/SplitDialog';
 import { SubjectQueue } from '../features/review/SubjectQueue';
 import { SubjectSheet } from '../features/review/SubjectSheet';
 import '../features/review/case-file.css';
@@ -87,6 +88,7 @@ export function MappingPage() {
     message: string;
   } | null>(null);
   const [mergeOpen, setMergeOpen] = useState(false);
+  const [splitOpen, setSplitOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const [exporting, setExporting] = useState(false);
@@ -396,6 +398,13 @@ export function MappingPage() {
     setSelectedCluster(intoCluster);
   };
 
+  const handleSplit = async (newCluster: string) => {
+    setSplitOpen(false);
+    await load({ preserveDrafts: true, quiet: true });
+    setSelectedCluster(newCluster);
+    announce(`Subject split into ${newCluster}.`);
+  };
+
   return (
     <PageLayout
       title="Identity review"
@@ -543,6 +552,7 @@ export function MappingPage() {
                         )
                       }
                       onOpenMerge={() => setMergeOpen(true)}
+                      onOpenSplit={() => setSplitOpen(true)}
                       onStamp={() => void stamp()}
                       onWithdraw={() => void withdraw()}
                       onVoiceprintsChange={handleVoiceprintsChange}
@@ -559,6 +569,15 @@ export function MappingPage() {
                   currentCluster={selected.cluster}
                   onOpenChange={setMergeOpen}
                   onMerged={(intoCluster) => void handleMerged(intoCluster)}
+                />
+              ) : null}
+              {selected ? (
+                <SplitDialog
+                  open={splitOpen}
+                  episodeId={id}
+                  subject={selected}
+                  onOpenChange={setSplitOpen}
+                  onSplit={(newCluster) => void handleSplit(newCluster)}
                 />
               ) : null}
             </div>

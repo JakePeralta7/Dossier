@@ -29,6 +29,7 @@ function renderPanel(overrides: Partial<IdentityPanelProps> = {}) {
     onFaceChange: vi.fn(),
     onDismiss: vi.fn(),
     onOpenMerge: vi.fn(),
+    onOpenSplit: vi.fn(),
     ...overrides,
   };
   render(<IdentityPanel {...props} />);
@@ -282,5 +283,19 @@ describe('IdentityPanel suggestions', () => {
     const group = suggestionGroup();
     expect(within(group).getByText('Suggestions unavailable')).toBeInTheDocument();
     expect(within(group).queryByText(/No suggestions/)).not.toBeInTheDocument();
+  });
+});
+
+describe('IdentityPanel cluster actions', () => {
+  it('offers Merge with… and Split subject… beside each other', async () => {
+    const user = userEvent.setup();
+    const props = renderPanel();
+
+    await user.click(screen.getByRole('button', { name: /Merge with/ }));
+    expect(props.onOpenMerge).toHaveBeenCalledTimes(1);
+    expect(props.onOpenSplit).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: /Split subject/ }));
+    expect(props.onOpenSplit).toHaveBeenCalledTimes(1);
   });
 });
