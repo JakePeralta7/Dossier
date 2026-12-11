@@ -113,7 +113,7 @@ export function TranscriptPanel({ episodeId, onSeek }: TranscriptPanelProps) {
                       <button
                         type="button"
                         onClick={() => onSeek(segment.start_s)}
-                        aria-label={`Seek to ${formatClock(segment.start_s)}: ${segment.text}`}
+                        aria-label={`Seek to ${formatClock(segment.start_s)} to ${formatClock(segment.end_s)}${segment.speaker ? `, ${speakerLabel(segment.speaker)}` : ''}: ${segment.text}`}
                         className={cn(
                           'flex w-full items-baseline gap-3 px-3 py-2 text-left transition-colors',
                           'hover:bg-bg-muted focus:outline-none focus:ring-1 focus:ring-accent-500/40',

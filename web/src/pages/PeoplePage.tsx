@@ -225,7 +225,7 @@ export function PeoplePage() {
       ) : people.length === 0 ? (
         <EmptyState
           title="No people yet"
-          description="Add the hosts and guests, then map diarization clusters to them on an episode."
+          description="Add the hosts and guests, then name each speaker on an episode."
           icon={<Users size={28} />}
           action={
             <Button onClick={openCreate}>
@@ -391,9 +391,7 @@ export function PeoplePage() {
         onOpenChange={closeDialog}
         title={editing ? 'Edit person' : 'Add person'}
         description={
-          editing
-            ? 'Consent stays on the Grant/Revoke action in the roster.'
-            : "The roster is the show's ground truth; a cluster is only exported once a human confirms it."
+          editing ? 'Consent stays on the Grant/Revoke action in the roster.' : undefined
         }
         footer={
           <div className="flex justify-end gap-2">
@@ -438,7 +436,7 @@ export function PeoplePage() {
         title={deleteTarget ? `Delete ${deleteTarget.name}?` : 'Delete person?'}
         description={
           deleteTarget
-            ? `This removes ${deleteTarget.name} from the roster permanently, along with their voiceprints and faceprints (enrollments), seats and microphones. Episode matches that name them are deleted too.`
+            ? `This removes ${deleteTarget.name} from the roster permanently, along with their voiceprints and faceprints, seats and microphones. Episode matches that name them are deleted too.`
             : undefined
         }
         error={

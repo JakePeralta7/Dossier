@@ -286,9 +286,14 @@ function identityState(
 ): { label: string; variant: BadgeVariant } {
   if (dirty) return { label: 'Unsaved changes', variant: 'warning' };
   if (clearedSubject(subject)) return { label: 'Cleared', variant: 'success' };
-  if (subject.confirmed) return { label: 'Confirmed', variant: 'info' };
-  if (draft.personId) return { label: 'Person selected', variant: 'warning' };
-  return { label: 'Unassigned', variant: 'neutral' };
+  if (draft.personId) {
+    const confirmedMatch = subject.confirmed && draft.personId === (subject.personId ?? '');
+    return {
+      label: confirmedMatch ? 'Assigned' : 'Assigned (unconfirmed)',
+      variant: 'warning',
+    };
+  }
+  return { label: 'Unreviewed', variant: 'neutral' };
 }
 
 /**

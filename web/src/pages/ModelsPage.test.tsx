@@ -76,7 +76,7 @@ function serveModelsApi({
 }
 
 async function openNewRunDialog(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByRole('button', { name: 'New run' }));
+  await user.click(screen.getAllByRole('button', { name: 'New run' })[0]!);
   return screen.findByRole('dialog');
 }
 
@@ -134,8 +134,8 @@ describe('ModelsPage start-a-run dialog', () => {
     render(<ModelsPage />);
 
     expect(
-      await screen.findByRole('button', { name: /Start the first run/ }),
-    ).toBeInTheDocument();
+      (await screen.findAllByRole('button', { name: 'New run' })).length,
+    ).toBeGreaterThan(0);
     expect(screen.queryByText(/Start a run with New run above/)).not.toBeInTheDocument();
     expect(screen.queryByText(/started via the API/)).not.toBeInTheDocument();
     await waitFor(() => expect(state.listCalls).toBeGreaterThanOrEqual(1));

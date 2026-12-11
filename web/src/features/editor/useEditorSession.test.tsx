@@ -207,7 +207,7 @@ describe('useEditorSession', () => {
     expect(latest().warnings.join('\n')).toContain(
       'Duplicate file names were skipped. The first file was kept.',
     );
-    expect(latest().warnings.join('\n')).toContain('1 file(s) without a name or URL');
+    expect(latest().warnings.join('\n')).toContain('1 file was skipped.');
   });
 
   it('surfaces a missing-media warning and count after opening the project', async () => {
@@ -218,7 +218,7 @@ describe('useEditorSession', () => {
 
     expect(latest().state).toBe('editing');
     expect(latest().missingMediaCount).toBe(2);
-    expect(latest().warnings.join('\n')).toContain('2 missing media file(s)');
+    expect(latest().warnings.join('\n')).toContain('2 missing media files');
   });
 
   it('saves a project under If-Match and lands in saved with the revision copy', async () => {
@@ -244,6 +244,29 @@ describe('useEditorSession', () => {
       'If-Match': '"rev-3"',
       'X-Dossier-Edit-Token': 'test-token',
     });
+  });
+
+  it('refuses a second save after a successful save with can-no-longer-save wording', async () => {
+    const editor = makeEditor();
+    const { fakeWindow } = await renderToEditing(makeEditSession(), editor);
+    stubFetch(async () => saveResponse(200, { revision: 7 }));
+
+    dispatchEditorMessage(
+      { type: 'filmcraft:save', name: 'project', bytes: PROJECT_BYTES() },
+      fakeWindow,
+    );
+    await waitFor(() => expect(latest().state).toBe('saved'));
+
+    dispatchEditorMessage(
+      { type: 'filmcraft:save', name: 'project', bytes: PROJECT_BYTES() },
+      fakeWindow,
+    );
+    await waitFor(() =>
+      expect(latest().error).toBe(
+        'This session can no longer save. Reopen before saving. Nothing was written.',
+      ),
+    );
+    expect(latest().state).toBe('saved');
   });
 
   it('maps a 409 save to stale with the nothing-written consequence', async () => {
@@ -274,6 +297,29 @@ describe('useEditorSession', () => {
 
     expect(latest().error).toContain('Nothing was written');
     expect(latest().canReopen).toBe(true);
+  });
+
+  it('keeps an expired session expired on a later save instead of relabelling it stale', async () => {
+    const editor = makeEditor();
+    const { fakeWindow } = await renderToEditing(makeEditSession(), editor);
+    stubFetch(async () => saveResponse(401));
+
+    dispatchEditorMessage(
+      { type: 'filmcraft:save', name: 'project', bytes: PROJECT_BYTES() },
+      fakeWindow,
+    );
+    await waitFor(() => expect(latest().state).toBe('expired'));
+
+    dispatchEditorMessage(
+      { type: 'filmcraft:save', name: 'project', bytes: PROJECT_BYTES() },
+      fakeWindow,
+    );
+    await waitFor(() =>
+      expect(latest().error).toBe('Nothing was written. Reopen to try again.'),
+    );
+    expect(latest().state).toBe('expired');
+    expect(latest().statusText).toBe('This editor session has expired.');
+    expect(latest().error).not.toContain('can no longer save');
   });
 
   it('keeps editing on a 422 save and includes the server detail', async () => {

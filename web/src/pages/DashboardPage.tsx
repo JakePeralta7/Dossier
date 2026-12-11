@@ -13,7 +13,7 @@ import {
   StatCard,
 } from '@ui';
 import { api } from '../api/client';
-import { jobKindLabel } from '../api/format';
+import { formatDuration, jobKindLabel } from '../api/format';
 import type { Episode, Job, Page, Ready, Show } from '../api/types';
 
 const CHECK_SUBJECTS: ReadonlyArray<readonly [keyof Ready['checks'], string]> = [
@@ -187,9 +187,7 @@ export function DashboardPage() {
                         </span>
                         <span className="block truncate text-xs text-fg-muted">
                           {showsById.get(episode.show_id) ?? 'Unknown show'}
-                          {episode.duration_s
-                            ? ` · ${Math.round(episode.duration_s)}s`
-                            : ''}
+                          {episode.duration_s ? ` · ${formatDuration(episode.duration_s)}` : ''}
                         </span>
                       </span>
                       <Badge variant={episode.status === 'ready' ? 'success' : 'neutral'}>

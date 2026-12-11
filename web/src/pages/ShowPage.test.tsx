@@ -84,7 +84,7 @@ describe('ShowPage tabs', () => {
     await user.click(screen.getByRole('tab', { name: 'Resources' }));
     expect(await screen.findByText('Brand Serif')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('tab', { name: 'Brand (1)' }));
+    await user.click(screen.getByRole('tab', { name: 'Brand image (1)' }));
     expect(screen.getByText('Logo')).toBeInTheDocument();
 
     await user.click(screen.getByRole('tab', { name: 'SFX (0)' }));

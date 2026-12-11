@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   formatClock,
   formatDateTime,
+  formatDuration,
   isEpisodeUuid,
   jobKindLabel,
   jobStatusLabel,
@@ -40,6 +41,31 @@ describe('formatClock', () => {
     expect(formatClock(-1)).toBe('--:--');
     expect(formatClock(Number.NaN)).toBe('--:--');
     expect(formatClock(Number.POSITIVE_INFINITY)).toBe('--:--');
+  });
+});
+
+describe('formatDuration', () => {
+  it('formats sub-minute, minute and hour durations', () => {
+    expect(formatDuration(5)).toBe('5s');
+    expect(formatDuration(59)).toBe('59s');
+    expect(formatDuration(65)).toBe('1:05');
+    expect(formatDuration(3600)).toBe('1:00:00');
+    expect(formatDuration(3661)).toBe('1:01:01');
+    expect(formatDuration(7325)).toBe('2:02:05');
+  });
+
+  it('rounds fractional seconds before formatting', () => {
+    expect(formatDuration(59.6)).toBe('1:00');
+    expect(formatDuration(3599.6)).toBe('1:00:00');
+  });
+
+  it('renders absent or invalid input as an em dash', () => {
+    expect(formatDuration(null)).toBe('—');
+    expect(formatDuration(undefined)).toBe('—');
+    expect(formatDuration(0)).toBe('—');
+    expect(formatDuration(-5)).toBe('—');
+    expect(formatDuration(Number.NaN)).toBe('—');
+    expect(formatDuration(Number.POSITIVE_INFINITY)).toBe('—');
   });
 });
 

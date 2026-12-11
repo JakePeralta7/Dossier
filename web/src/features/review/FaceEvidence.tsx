@@ -219,7 +219,7 @@ export function FaceEvidence({
                     <span className="block text-xs text-fg-muted">
                       {timestamp(candidate.startS)}
                     </span>
-                    <span className="case-meta block">Q {quality(candidate.quality)}</span>
+                    <span className="case-meta block">quality {quality(candidate.quality)}</span>
                   </span>
                 </button>
               );

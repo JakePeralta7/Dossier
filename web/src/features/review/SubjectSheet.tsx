@@ -65,13 +65,20 @@ function metric(value: number): string {
 }
 
 function statusFor(
-  cleared: boolean,
-  identified: boolean,
+  subject: Subject,
+  draftPersonId: string,
   dirty: boolean,
 ): { label: string; variant: BadgeVariant } {
-  if (dirty) return { label: 'Unsaved', variant: 'warning' };
-  if (cleared) return { label: 'Cleared', variant: 'success' };
-  if (identified) return { label: 'Identified', variant: 'warning' };
+  if (dirty) return { label: 'Unsaved changes', variant: 'warning' };
+  if (clearedSubject(subject)) return { label: 'Cleared', variant: 'success' };
+  const personId = draftPersonId.trim();
+  if (personId) {
+    const confirmedMatch = subject.confirmed && personId === (subject.personId ?? '');
+    return {
+      label: confirmedMatch ? 'Assigned' : 'Assigned (unconfirmed)',
+      variant: 'warning',
+    };
+  }
   return { label: 'Unreviewed', variant: 'neutral' };
 }
 
@@ -108,11 +115,7 @@ export function SubjectSheet({
   onVoiceprintsChange,
 }: SubjectSheetProps) {
   const micSource = micSourceFor(sources, subject.cluster);
-  const status = statusFor(
-    clearedSubject(subject),
-    draft.personId.trim().length > 0,
-    dirty,
-  );
+  const status = statusFor(subject, draft.personId, dirty);
 
   return (
     <section className="case-sheet" aria-label={`${subject.code} case file`}>

@@ -245,7 +245,7 @@ describe('EditorPage rail', () => {
       session: makeSession({
         state: 'editing',
         statusText: 'Editing. Saving creates a new Dossier revision.',
-        warnings: ['The project opened with 2 missing media file(s).'],
+        warnings: ['The project opened with 2 missing media files.'],
         missingMediaCount: 2,
       }),
     });
@@ -253,7 +253,7 @@ describe('EditorPage rail', () => {
 
     const warning = screen.getByRole('status');
     expect(warning).toHaveAttribute('data-tone', 'warning');
-    expect(warning).toHaveTextContent('2 missing media file(s)');
+    expect(warning).toHaveTextContent('2 missing media files');
     const classes = warning.className.split(' ');
     expect(classes).toContain('px-page-x');
     expect(classes).toContain('border-b');
@@ -496,7 +496,9 @@ describe('EditorPage leaving', () => {
     await screen.findByRole('link', { name: /back to pilot/i });
 
     await user.click(
-      screen.getByRole('button', { name: 'Reopen editor to load the newest revision' }),
+      screen.getByRole('button', {
+        name: 'Reopen editor to load the newest revision. Unsaved changes in the editor will be discarded.',
+      }),
     );
 
     expect(confirm).toHaveBeenCalledTimes(1);
@@ -522,7 +524,9 @@ describe('EditorPage leaving', () => {
     await screen.findByRole('link', { name: /back to pilot/i });
 
     await user.click(
-      screen.getByRole('button', { name: 'Reopen editor to load the newest revision' }),
+      screen.getByRole('button', {
+        name: 'Reopen editor to load the newest revision. Unsaved changes in the editor will be discarded.',
+      }),
     );
 
     expect(confirm).toHaveBeenCalledTimes(1);

@@ -163,8 +163,8 @@ export function SplitDialog({
         )}
 
         <Field
-          label="New cluster name (optional)"
-          hint={`Leave blank for an automatic name such as ${subject.cluster}:s1.`}
+          label="New subject name (optional)"
+          hint="Leave blank for an automatic name."
         >
           <Input
             value={newClusterName}

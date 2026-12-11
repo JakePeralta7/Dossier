@@ -48,11 +48,11 @@ describe('ResourcesPanel catalog', () => {
 
     expect(await screen.findByText('Brand Serif')).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Font (1)' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Brand (1)' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Brand image (1)' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'SFX (0)' })).toBeInTheDocument();
     expect(screen.queryByText('Logo')).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('tab', { name: 'Brand (1)' }));
+    await user.click(screen.getByRole('tab', { name: 'Brand image (1)' }));
     expect(screen.getByText('Logo')).toBeInTheDocument();
     expect(screen.queryByText('Brand Serif')).not.toBeInTheDocument();
 

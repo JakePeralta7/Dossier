@@ -62,9 +62,13 @@ describe('ResourcePreview', () => {
   });
 
   it('renders an image from the file endpoint', () => {
-    render(<ResourcePreview resource={makeResource({ mime: 'image/png', filename: 'logo.png' })} />);
+    const { container } = render(
+      <ResourcePreview resource={makeResource({ mime: 'image/png', filename: 'logo.png' })} />,
+    );
 
-    const image = screen.getByRole('img', { name: 'Brand Serif preview' });
+    const image = container.querySelector('img');
+    expect(image).not.toBeNull();
+    expect(image).toHaveAttribute('alt', '');
     expect(image).toHaveAttribute('src', fileUrl);
   });
 

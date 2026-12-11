@@ -108,7 +108,7 @@ describe('SplitDialog', () => {
 
     await user.click(screen.getByRole('checkbox', { name: /02:00/ }));
     await user.type(
-      screen.getByLabelText(/New cluster name/),
+      screen.getByLabelText(/New subject name/),
       '  SPEAKER_00:guest  ',
     );
     await user.click(screen.getByRole('button', { name: 'Split subject' }));

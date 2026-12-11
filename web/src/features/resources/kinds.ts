@@ -16,7 +16,7 @@ export const RESOURCE_KINDS: readonly ResourceKindOption[] = [
     label: 'End card',
     accept: ['.png', '.jpg', '.jpeg', '.webp', '.mp4', '.mov', '.webm'],
   },
-  { id: 'brand', label: 'Brand', accept: ['.png', '.jpg', '.jpeg', '.webp'] },
+  { id: 'brand', label: 'Brand image', accept: ['.png', '.jpg', '.jpeg', '.webp'] },
   {
     id: 'sfx',
     label: 'SFX',

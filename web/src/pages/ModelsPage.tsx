@@ -294,7 +294,7 @@ export function ModelsPage() {
   return (
     <PageLayout
       title="Models"
-      subtitle="Training runs and metrics"
+      subtitle="Runs and metrics"
       icon={<Boxes className="text-fg-muted" size={22} />}
       actions={
         <Button onClick={openNewRun}>
@@ -307,7 +307,7 @@ export function ModelsPage() {
       </p>
       <Card variant="bordered" padding="none">
         <CardHeader
-          title="Training runs"
+          title="Models"
           description="Eval runs store DER and identification metrics from the held-out episode; the train profile writes them."
           actions={
             <div className="w-40">
@@ -333,7 +333,7 @@ export function ModelsPage() {
               icon={<Boxes size={28} />}
               action={
                 <Button onClick={openNewRun}>
-                  <Plus size={16} /> Start the first run
+                  <Plus size={16} /> New run
                 </Button>
               }
             />

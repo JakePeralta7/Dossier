@@ -335,7 +335,9 @@ export function ShowPage() {
             ) : null}
             {files.length > 0 ? (
               <div className="rounded-md border border-border bg-bg-inset p-3 text-xs text-fg-muted">
-                <p className="font-medium text-fg">{files.length} file(s) selected</p>
+                <p className="font-medium text-fg">
+                  {files.length} file{files.length === 1 ? '' : 's'} selected
+                </p>
                 <ul className="mt-1 space-y-0.5">
                   {files.slice(0, 6).map((file) => (
                     <li key={`${file.webkitRelativePath}-${file.name}`} className="truncate">

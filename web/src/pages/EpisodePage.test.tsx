@@ -89,7 +89,7 @@ async function waitForEpisode() {
 }
 
 describe('EpisodePage header actions', () => {
-  it('links to the in-app editor route in the same tab beside Review lineup', async () => {
+  it('links to the in-app editor route in the same tab beside Identity review', async () => {
     serveEpisodeApi();
     renderEpisodePage();
     await waitForEpisode();
@@ -99,7 +99,7 @@ describe('EpisodePage header actions', () => {
     expect(editor).not.toHaveAttribute('target');
     expect(editor).not.toHaveAttribute('rel');
     expect(
-      screen.getByRole('link', { name: /review lineup/i }),
+      screen.getByRole('link', { name: /identity review/i }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole('button', { name: /export labels/i }),

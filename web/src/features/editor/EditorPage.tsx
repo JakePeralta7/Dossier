@@ -30,10 +30,12 @@ const READY_STATES: ReadonlySet<EditorSessionState> = new Set([
   'expired',
 ]);
 
-function reopenLabel(state: EditorSessionState): string {
+function reopenLabel(state: EditorSessionState, dirty: boolean): string {
   switch (state) {
     case 'saved':
-      return 'Reopen editor to load the newest revision';
+      return dirty
+        ? 'Reopen editor to load the newest revision. Unsaved changes in the editor will be discarded.'
+        : 'Reopen editor to load the newest revision';
     case 'stale':
       return 'Reopen editor to load the newest revision. Unsaved changes in the editor will be discarded.';
     case 'expired':
@@ -181,7 +183,7 @@ export function EditorPage() {
         variant="secondary"
         size="sm"
         onClick={handleReopenClick}
-        aria-label={reopenLabel(session.state)}
+        aria-label={reopenLabel(session.state, session.dirty)}
       >
         Reopen editor
       </Button>

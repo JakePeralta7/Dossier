@@ -31,9 +31,9 @@ const items: NavItem[] = [
 const paletteItems: PaletteItem[] = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/shows', label: 'Shows', icon: Clapperboard, parentLabel: 'Shows' },
-  { to: '/jobs', label: 'Job queue', icon: ListChecks, parentLabel: 'Jobs' },
-  { to: '/models', label: 'Models and runs', icon: Boxes, parentLabel: 'Models' },
-  { to: '/settings', label: 'Application settings', icon: Cog, parentLabel: 'Settings' },
+  { to: '/jobs', label: 'Jobs', icon: ListChecks, parentLabel: 'Jobs' },
+  { to: '/models', label: 'Models', icon: Boxes, parentLabel: 'Models' },
+  { to: '/settings', label: 'Settings', icon: Cog, parentLabel: 'Settings' },
 ];
 
 const footerLinks: NavFooterLink[] = [

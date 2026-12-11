@@ -114,6 +114,7 @@ interface SessionControl {
   baseRevision: number;
   projectUrl: string | null;
   stale: boolean;
+  expired: boolean;
   saving: boolean;
   saveChain: Promise<void>;
   iframeReady: boolean;
@@ -310,9 +311,7 @@ export function useEditorSession(
     const { imports, conflicts, invalid } = collectImports(session);
     const warnings: string[] = [];
     if (invalid > 0) {
-      warnings.push(
-        `The session listed ${invalid} file(s) without a name or URL; they were skipped.`,
-      );
+      warnings.push(invalid === 1 ? '1 file was skipped.' : `${invalid} files were skipped.`);
     }
     if (conflicts.length > 0) {
       warnings.push('Duplicate file names were skipped. The first file was kept.');
@@ -363,7 +362,7 @@ export function useEditorSession(
       updateWith(control, (prev) => ({
         warnings: [
           ...prev.warnings,
-          `The project opened with ${missing} missing media file(s); the session may not cover every clip in it.`,
+          `The project opened with ${missing} missing media file${missing === 1 ? '' : 's'}; the session may not cover every clip in it.`,
         ],
         missingMediaCount: missing,
       }));
@@ -388,6 +387,7 @@ export function useEditorSession(
       control.baseRevision = session.base_revision;
       control.projectUrl = session.project.url;
       control.stale = false;
+      control.expired = false;
 
       update(control, { state: 'waiting', statusText: OPENING_TEXT });
       await waitForReady(control);
@@ -444,9 +444,16 @@ export function useEditorSession(
       });
       return;
     }
+    if (control.expired) {
+      update(control, {
+        statusText: 'This editor session has expired.',
+        error: 'Nothing was written. Reopen to try again.',
+      });
+      return;
+    }
     if (control.stale) {
       update(control, {
-        error: 'This session is outdated. Reopen before saving. Nothing was written.',
+        error: 'This session can no longer save. Reopen before saving. Nothing was written.',
       });
       return;
     }
@@ -507,6 +514,7 @@ export function useEditorSession(
     }
     if (response.status === 401) {
       control.stale = true;
+      control.expired = true;
       update(control, {
         state: 'expired',
         statusText: 'This editor session has expired.',
@@ -580,6 +588,7 @@ export function useEditorSession(
         baseRevision: 0,
         projectUrl: null,
         stale: false,
+        expired: false,
         saving: false,
         saveChain: Promise.resolve(),
         iframeReady: false,

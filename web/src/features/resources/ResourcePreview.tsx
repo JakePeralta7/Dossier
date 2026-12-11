@@ -64,7 +64,7 @@ export function ResourcePreview({ resource }: { resource: Resource }) {
     return (
       <img
         src={url}
-        alt={`${resource.name} preview`}
+        alt=""
         className="max-h-40 w-full rounded-md border border-border object-contain"
       />
     );

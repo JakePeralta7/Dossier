@@ -190,7 +190,9 @@ export function EpisodePage() {
             <StatusBadge status={episode.status} toneMap={EPISODE_TONES} />
             <span>{formatDuration(episode.duration_s)}</span>
             <span>·</span>
-            <span>{episode.sources.length} source(s)</span>
+            <span>
+              {episode.sources.length} source{episode.sources.length === 1 ? '' : 's'}
+            </span>
           </span>
         ) : 'Episode'
       }
@@ -227,7 +229,7 @@ export function EpisodePage() {
               <Download size={16} /> Export labels
             </Button>
             <Link className="text-sm text-accent-600 hover:underline" to={`/episodes/${id}/mapping`}>
-              <Scissors className="mr-1 inline" size={15} /> Review lineup
+              <Scissors className="mr-1 inline" size={15} /> Identity review
             </Link>
           </div>
           {exportError ? (

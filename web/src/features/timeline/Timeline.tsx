@@ -88,7 +88,7 @@ export function Timeline({
                         key={turn.id}
                         type="button"
                         title={`${speakerLabel(lane.cluster)} · ${formatTime(turn.start_s)}–${formatTime(turn.end_s)}`}
-                        aria-label={`${speakerLabel(lane.cluster)} from ${formatTime(turn.start_s)} to ${formatTime(turn.end_s)}`}
+                        aria-label={`${speakerLabel(lane.cluster)} speaker turn from ${formatTime(turn.start_s)} to ${formatTime(turn.end_s)}`}
                         onClick={() => onSeek((turn.start_s + turn.end_s) / 2)}
                         className={cn(
                           'focus-ring absolute top-0 h-6 min-w-6 rounded-sm border text-[10px] text-fg transition-opacity hover:opacity-80',

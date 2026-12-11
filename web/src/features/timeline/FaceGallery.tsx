@@ -54,7 +54,7 @@ export function FaceGallery({
                   ) : (
                     <img
                       src={api.faceThumbUrl(track.id)}
-                      alt={`Face cluster ${track.cluster}`}
+                      alt=""
                       loading="lazy"
                       className="h-full w-full object-cover"
                       onError={() =>

@@ -81,7 +81,7 @@ export function ShowsPage() {
           icon={<Clapperboard size={28} />}
           action={
             <Button onClick={() => setOpen(true)}>
-              <Plus size={16} /> Create the first show
+              <Plus size={16} /> New show
             </Button>
           }
         />

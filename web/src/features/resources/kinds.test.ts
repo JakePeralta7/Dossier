@@ -6,6 +6,7 @@ describe('kindLabel', () => {
   it('labels known kinds', () => {
     expect(kindLabel('font')).toBe('Font');
     expect(kindLabel('end_card')).toBe('End card');
+    expect(kindLabel('brand')).toBe('Brand image');
   });
 
   it('falls back to Resource instead of leaking the raw kind', () => {

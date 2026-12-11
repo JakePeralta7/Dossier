@@ -310,7 +310,7 @@ function SetupWizard({ status }: { status: SetupStatus }) {
       <Card variant="bordered">
         <CardHeader
           title="S3 object storage"
-          description="Test the connection first; completion saves the same values and downloads the model artifacts."
+          description="Completion saves these values and downloads the model artifacts."
         />
         <CardBody>
           {formDisabled ? (
@@ -736,11 +736,8 @@ export function SettingsPage() {
       <div className="mb-4">
         <Alert variant="warn" role="status">
           Storage credentials are rotated host-side only: replace the files under{' '}
-          <code className="text-xs">/config/secrets/</code> on the config volume (or re-run setup
-          on a fresh volume), then restart workers. Workers pick up new S3 settings for newly
-          constructed jobs without an API restart, but startup model materialization runs only
-          at worker startup, so restart workers after rotating credentials or completing a
-          first-run setup while they were already running.
+          <code className="text-xs">/config/secrets/</code>, then restart workers — also after a
+          first-run setup if workers were already running.
         </Alert>
       </div>
 

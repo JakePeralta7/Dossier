@@ -15,7 +15,7 @@ const KINDS: {
     kind: 'analyze_episode',
     label: 'Analyze episode',
     description:
-      'Faces, speaker turns and voiceprints in one pass, plus face matching and active-speaker detection when configured. Review the lineup when it finishes.',
+      'Faces, speaker turns and voiceprints in one pass, plus face matching and active-speaker detection when configured. Review in Identity review when it finishes.',
     icon: Sparkles,
   },
   {
@@ -78,7 +78,7 @@ export function AnalysisPanel({ jobs, onEnqueue, outputs = {} }: AnalysisPanelPr
     try {
       await onEnqueue(kind);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not enqueue the job.');
+      setError(err instanceof Error ? err.message : 'Could not start the job.');
     } finally {
       setBusy(null);
     }
