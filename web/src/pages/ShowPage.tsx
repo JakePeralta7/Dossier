@@ -179,6 +179,11 @@ export function ShowPage() {
       if (uploadSeason === '__new__') {
         const created = await api.createSeason(id, uploadNewSeasonName.trim());
         seasonId = created.id;
+        // Keep the created season selected so a retry after an upload
+        // failure uploads directly instead of re-creating it (409 trap).
+        setSeasons((current) => [...current, created]);
+        setUploadSeason(created.id);
+        setUploadNewSeasonName('');
       }
       const episode = await api.uploadEpisode(id, {
         title: title.trim(),

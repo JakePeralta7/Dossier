@@ -263,12 +263,14 @@ export function serveShowResourcesApi({
   show = makeShow(),
   seasons = [],
   uploadFails = false,
+  uploadFailsOnce = false,
 }: {
   resources?: Resource[];
   episodes?: Episode[];
   show?: ShowDetail;
   seasons?: Season[];
   uploadFails?: boolean;
+  uploadFailsOnce?: boolean;
 } = {}): ShowApiState {
   const base = serveResourcesApi({ resources });
   const seasonList: Season[] = seasons.map((season) => ({ ...season }));
@@ -287,6 +289,7 @@ export function serveShowResourcesApi({
         season.id !== exceptId &&
         season.name.trim().toLowerCase() === name.trim().toLowerCase(),
     );
+  let uploadAttempts = 0;
   server.use(
     http.get('/api/shows/:showId', () => HttpResponse.json(show)),
     http.get('/api/shows/:showId/episodes', () =>
@@ -354,7 +357,9 @@ export function serveShowResourcesApi({
         season_id: seasonId,
         title: typeof titleValue === 'string' ? titleValue : null,
       });
-      if (uploadFails) {
+      const shouldFailUpload = uploadFails || (uploadFailsOnce && uploadAttempts === 0);
+      uploadAttempts += 1;
+      if (shouldFailUpload) {
         return errorResponse(500, 'StorageError', 'upload exploded');
       }
       const season = seasonList.find((row) => row.id === seasonId);

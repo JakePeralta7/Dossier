@@ -400,4 +400,41 @@ describe('ShowPage seasons', () => {
     expect(state.requestOrder).toEqual(['createSeason', 'uploadEpisode']);
     expect(state.seasons.map((season) => season.name)).toContain('Season 12');
   });
+
+  it('retry after an upload failure reuses the just-created season instead of creating it again', async () => {
+    const user = userEvent.setup();
+    const state = serveShowResourcesApi({
+      seasons: [season7],
+      episodes: [delta()],
+      uploadFailsOnce: true,
+    });
+    useFetchCompatibleFormData();
+    const { container } = renderShowPage();
+    await screen.findByText('Delta');
+
+    await user.click(screen.getByRole('button', { name: /new episode/i }));
+    const dialog = await screen.findByRole('dialog');
+    await user.selectOptions(within(dialog).getByLabelText('Season'), '__new__');
+    await user.type(within(dialog).getByLabelText('New season name'), 'Season 12');
+    const fileInput = container.querySelector('input[type="file"]');
+    fireEvent.change(fileInput as HTMLInputElement, {
+      target: { files: [new File(['audio'], 'ep.wav', { type: 'audio/wav' })] },
+    });
+    await user.click(within(dialog).getByRole('button', { name: /ingest episode/i }));
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('upload exploded');
+    const created = state.seasons.find((season) => season.name === 'Season 12');
+    expect(created).toBeDefined();
+    const seasonSelect = within(dialog).getByLabelText('Season');
+    expect(within(seasonSelect).getByRole('option', { name: 'Season 12' })).toBeInTheDocument();
+    expect(seasonSelect).toHaveValue(created?.id);
+
+    await user.click(within(dialog).getByRole('button', { name: /ingest episode/i }));
+
+    await waitFor(() => expect(state.uploads).toHaveLength(2));
+    expect(state.seasonCreations).toEqual(['Season 12']);
+    expect(state.requestOrder).toEqual(['createSeason', 'uploadEpisode', 'uploadEpisode']);
+    expect(state.uploads[0].season_id).toBe(created?.id);
+    expect(state.uploads[1].season_id).toBe(created?.id);
+  });
 });
