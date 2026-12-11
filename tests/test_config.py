@@ -119,6 +119,13 @@ def test_face_embed_backend_defaults_to_sface() -> None:
     assert Settings(face_embed_backend=None).face_embed_backend is None
 
 
+def test_face_embed_samples_defaults_to_ten_and_must_be_positive() -> None:
+    assert Settings(_env_file=None).face_embed_samples == 10
+    assert Settings(face_embed_samples=3).face_embed_samples == 3
+    with pytest.raises(ValueError, match="face_embed_samples"):
+        Settings(face_embed_samples=0)
+
+
 def test_face_embed_model_path_defaults_and_rebases_on_models_dir(
     tmp_path: Path,
 ) -> None:

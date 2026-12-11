@@ -35,7 +35,11 @@ from app.repositories.episode import SourceRepository
 from app.repositories.person import FaceprintRepository, VoiceprintRepository
 from app.repositories.track import FaceTrackRepository, SpeakerTurnRepository
 from app.repositories.unit_of_work import UnitOfWork
-from app.services.identity import IdentityService, IdentitySuggestions
+from app.services.identity import (
+    SKIP_TRACK_MODEL_MISMATCH,
+    IdentityService,
+    IdentitySuggestions,
+)
 from app.services.matches import MatchService
 from app.services.pensieve import PensieveExportService
 from app.services.thresholds import resolve_match_thresholds
@@ -130,6 +134,7 @@ async def _track(
     cluster: str = "wide:c1",
     quality: float = 0.8,
     embedding: list[float] | None = None,
+    embedding_model: str | None = FACE_MODEL,
 ) -> FaceTrack:
     return await uow.repo(FaceTrackRepository).add(
         FaceTrack(
@@ -144,6 +149,7 @@ async def _track(
             cluster=cluster,
             quality=quality,
             embedding=embedding,
+            embedding_model=embedding_model,
         )
     )
 
@@ -594,6 +600,77 @@ async def test_track_without_embedding_is_skipped(
 
     assert result.clusters[0].face_suggestions == []
     assert "track without embedding" in result.skipped
+
+
+async def test_track_from_another_face_model_is_skipped(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    show, episode, datasets, _root, source_id, store = await _face_episode(uow, tmp_path)
+    dana = await _person(uow, show.id, "Dana")
+    await _voiceprint(uow, dana.id, _voice_vector(1.0, 0.0))
+    await _faceprint(uow, dana.id, _face_vector(1.0, 0.0))
+    # Provenance says another backend produced this embedding; its vector is
+    # not comparable to faceprints enrolled under the configured model.
+    await _track(
+        uow,
+        episode.id,
+        source_id,
+        embedding=_face_vector(1.0, 0.0),
+        embedding_model="arcface",
+    )
+
+    result = await _suggest(uow, episode.id, store)
+
+    assert result.clusters[0].face_suggestions == []
+    assert SKIP_TRACK_MODEL_MISMATCH in result.skipped
+    assert "track without embedding" not in result.skipped
+
+
+async def test_legacy_track_without_provenance_is_skipped_for_other_backends(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    show, episode, datasets, _root, source_id, store = await _face_episode(uow, tmp_path)
+    dana = await _person(uow, show.id, "Dana")
+    await _voiceprint(uow, dana.id, _voice_vector(1.0, 0.0))
+    await _faceprint(uow, dana.id, _face_vector(1.0, 0.0))
+    # NULL provenance is a legacy (pre-provenance) embedding: accepted only
+    # for the historical default backend, not the configured test model.
+    await _track(
+        uow,
+        episode.id,
+        source_id,
+        embedding=_face_vector(1.0, 0.0),
+        embedding_model=None,
+    )
+
+    result = await _suggest(uow, episode.id, store)
+
+    assert result.clusters[0].face_suggestions == []
+    assert SKIP_TRACK_MODEL_MISMATCH in result.skipped
+
+
+async def test_legacy_track_without_provenance_is_accepted_for_sface(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    show, episode, datasets, _root, source_id, store = await _face_episode(uow, tmp_path)
+    monkeypatch.setattr(settings, "face_embed_backend", "sface")
+    dana = await _person(uow, show.id, "Dana")
+    await _voiceprint(uow, dana.id, _voice_vector(1.0, 0.0))
+    await _faceprint(uow, dana.id, _face_vector(1.0, 0.0), model="sface")
+    track = await _track(
+        uow,
+        episode.id,
+        source_id,
+        embedding=_face_vector(1.0, 0.0),
+        embedding_model=None,
+    )
+
+    result = await _suggest(uow, episode.id, store)
+
+    suggestions = result.clusters[0].face_suggestions
+    assert [suggestion.face_track_id for suggestion in suggestions] == [track.id]
+    assert suggestions[0].candidates[0].accepted is True
+    assert SKIP_TRACK_MODEL_MISMATCH not in result.skipped
 
 
 async def test_no_faceprints_is_a_skip(uow: UnitOfWork, tmp_path: Path) -> None:

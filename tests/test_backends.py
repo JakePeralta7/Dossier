@@ -599,6 +599,27 @@ def test_sface_runs_the_batch_one_graph_once_per_crop(
     assert [blob.shape for _name, blob in session.feeds] == [(1, 3, 112, 112)] * 3
 
 
+def test_face_embedders_expose_raw_output_dimension(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from app.embed.face import (
+        FACE_EMBEDDING_DIMENSION,
+        SFACE_OUTPUT_DIMENSION,
+        ArcFaceEmbedder,
+        SFaceEmbedder,
+    )
+
+    # The raw width before storage padding: provenance, not the padded 512.
+    assert ArcFaceEmbedder.output_dimension == FACE_EMBEDDING_DIMENSION == 512
+    embedder, _session = _sface_session(
+        monkeypatch, tmp_path, np.ones(128, dtype=np.float32)
+    )
+    assert SFaceEmbedder.output_dimension == SFACE_OUTPUT_DIMENSION == 128
+    assert embedder.output_dimension == 128
+    embedder.embed_blocking([np.zeros((112, 112, 3), dtype=np.uint8)])
+    assert embedder.output_dimension == 128
+
+
 def test_sface_accepts_a_512_dimensional_variant(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -609,6 +630,8 @@ def test_sface_accepts_a_512_dimensional_variant(
 
     assert len(vector) == 512
     assert np.linalg.norm(vector) == pytest.approx(1.0)
+    # A 512-d variant reports its true raw width, not the 128 default.
+    assert embedder.output_dimension == 512
 
 
 @pytest.mark.parametrize(

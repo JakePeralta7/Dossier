@@ -83,6 +83,18 @@ a backend is configured and its artifact exists. A failure there is recorded as
 `face_embed_error` in the result and logged as a warning; it never aborts the
 rest of the analysis. Explicit `embed_faces` runs stay fail-fast.
 
+Each embedded track records its provenance on `face_track`: `embedding_model`
+is the configured `DOSSIER_FACE_EMBED_BACKEND` and `embedding_dim` is that
+backend's raw output width before storage padding (128 for SFace, 512 for
+ArcFace). The advisory identity suggester (`IdentityService`) skips tracks
+whose stored model differs from the configured backend — their vectors are
+not comparable to faceprints enrolled under the configured backend. Tracks
+embedded before provenance was recorded carry NULL in both columns; those
+legacy embeddings came from the historical default (SFace), so they are
+accepted only while `DOSSIER_FACE_EMBED_BACKEND=sface` remains configured.
+Switching backends therefore requires re-embedding legacy tracks; there is
+no migration backfill.
+
 ## Voice activity detection and speaker turns
 
 `app.media.vad.speech_intervals()` is the single VAD entry point used by
@@ -265,21 +277,28 @@ layout):
   112x112 crops: the cosine similarity is 1.0 for this normalization and clearly
   lower for the ArcFace-style one, so the two must not be shared.
 
-`TrackService.embed_faces()` samples at most five timestamps per track
-(`np.linspace(start_s, end_s, 5)`, clamped to >= 0; a zero-length track yields
-one timestamp). On each frame it re-detects faces, keeps the detection with the
-highest IoU against the track box (ties by score), and rejects the sample when:
+`TrackService.embed_faces()` samples up to `DOSSIER_FACE_EMBED_SAMPLES`
+timestamps per track (default 10; `np.linspace(start_s, end_s, samples)`,
+clamped to >= 0; a zero-length track yields one timestamp). On each frame it
+re-detects faces, keeps the detection with the highest IoU against the track
+box (ties by score), and rejects the sample when:
 
 - its score is below `DOSSIER_FACE_SCORE_FLOOR` (default 0.8), or
 - the grayscale Laplacian variance of the aligned crop is below
   `DOSSIER_FACE_BLUR_MIN_VARIANCE` (default 30, i.e. motion blur).
 
-Accepted vectors (already 512-d: ArcFace native, SFace zero-padded from 128) are
-L2-normalised, averaged and normalised again into `face_track.embedding`; a
-track with no accepted sample keeps a NULL embedding. The track quality is the
-maximum detection score of its cluster. Face suggestions and faceprints are
-backend-agnostic; the stored model name is whatever `DOSSIER_FACE_EMBED_BACKEND`
-selects.
+Each accepted sample carries a composite quality in [0, 1]: detector score x
+blur factor `min(1, laplacian / DOSSIER_FACE_BLUR_MIN_VARIANCE)` (1 when that
+floor is 0) x size factor (the detection's short side in px relative to the
+112 px aligned crop, capped at 1). Accepted vectors (already 512-d: ArcFace
+native, SFace zero-padded from 128) are pooled with the same robust trimmed
+quality-weighted mean as voice windows — unit-normalise, trim the
+`floor(n / 4)` samples furthest (lowest cosine) from the median vector when
+at least four samples survive, average the rest weighted by quality, and
+re-normalise — into `face_track.embedding`, recording
+`embedding_model`/`embedding_dim` provenance (see above) in the same write.
+A track with no accepted sample keeps its stored embedding untouched. The
+track quality is the maximum detection score of its cluster.
 
 On a confirmed match that references a face track with an embedding,
 `MatchService.upsert()` keeps one Faceprint per `(person, model, episode)`.
@@ -322,7 +341,11 @@ support rule. Track start/end are the first/last member timestamps, `cx/cy/w/h`
 are medians over all members, quality is the maximum detection score clamped
 to `[0, 1]`, and landmarks plus frame size come from the highest-score
 detection (ties by earliest timestamp). Names remain `{source.key}:c{n}`,
-numbered by ascending median `cx`.
+numbered by ascending median `cx`. Every accepted cluster member is also
+stored on `face_track.detections` in timestamp order as
+`{ts, cx, cy, w, h, score, landmarks}` in the same normalised coordinates
+(landmarks normalised per detection, NULL when unusable); rows detected
+before this column existed keep NULL.
 
 ## Training rigor: validation, calibration, lineage
 

@@ -49,6 +49,8 @@ class ArcFaceEmbedder:
 
     name = "arcface"
     dimension = FACE_EMBEDDING_DIMENSION
+    # Raw output width before storage; ArcFace is already 512-d.
+    output_dimension = FACE_EMBEDDING_DIMENSION
 
     def __init__(
         self,
@@ -125,6 +127,9 @@ class SFaceEmbedder:
 
     name = "sface"
     dimension = FACE_EMBEDDING_DIMENSION
+    # Raw output width before zero-padding to ``dimension``. A 512-d variant
+    # artifact replaces this with its true width in ``embed_blocking``.
+    output_dimension = SFACE_OUTPUT_DIMENSION
 
     def __init__(
         self,
@@ -175,6 +180,7 @@ class SFaceEmbedder:
                     f"SFace returned {raw.size} dimensions, expected "
                     f"{SFACE_OUTPUT_DIMENSION} (or {FACE_EMBEDDING_DIMENSION})"
                 )
+            self.output_dimension = int(raw.size)
             if not np.all(np.isfinite(raw)):
                 raise RuntimeError("SFace returned a non-finite vector")
             norm = float(np.linalg.norm(raw))

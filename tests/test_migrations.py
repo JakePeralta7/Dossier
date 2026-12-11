@@ -245,6 +245,25 @@ def test_upgrade_check_downgrade_upgrade() -> None:
                 "captions_sha256": ("text", "NO", "''::text"),
             }
 
+            # 0016: face-track provenance/detections, all nullable, no defaults.
+            provenance_columns = {
+                row[0]: (row[1], row[2], row[3])
+                for row in connection.execute(
+                    text(
+                        "SELECT column_name, data_type, is_nullable, column_default "
+                        "FROM information_schema.columns "
+                        "WHERE table_schema = 'public' AND table_name = 'face_track' "
+                        "AND column_name IN ('embedding_model', "
+                        "'embedding_dim', 'detections')"
+                    )
+                )
+            }
+            assert provenance_columns == {
+                "embedding_model": ("text", "YES", None),
+                "embedding_dim": ("integer", "YES", None),
+                "detections": ("jsonb", "YES", None),
+            }
+
             # job.params: JSONB, NOT NULL and defaulted so pre-0012 rows stay
             # valid after the upgrade.
             job_params_type, job_params_nullable, job_params_default = (
@@ -461,6 +480,87 @@ def test_transcript_pointer_columns_on_a_populated_database() -> None:
             # The populated row itself survives the downgrade.
             assert connection.execute(
                 text("SELECT count(*) FROM episode WHERE title = 'populated'")
+            ).scalar_one() == 1
+    finally:
+        engine.dispose()
+
+    command.upgrade(config, "head")
+    command.check(config)
+
+
+def test_face_track_provenance_columns_on_a_populated_database() -> None:
+    """0016 adds nullable provenance columns without backfilling legacy rows."""
+    _ensure_database(MIGRATIONS_DB)
+    url = _migration_url()
+    config = alembic_config(url)
+
+    command.downgrade(config, "base")
+    command.upgrade(config, "0015")
+    engine = create_engine(url, poolclass=NullPool)
+    try:
+        with engine.begin() as connection:
+            show_id = connection.execute(
+                text("INSERT INTO show (name) VALUES ('provenance-show') RETURNING id")
+            ).scalar_one()
+            episode_id = connection.execute(
+                text(
+                    "INSERT INTO episode (show_id, title) "
+                    "VALUES (:show_id, 'populated') RETURNING id"
+                ),
+                {"show_id": show_id},
+            ).scalar_one()
+            source_id = connection.execute(
+                text(
+                    "INSERT INTO source (episode_id, kind, key, path) "
+                    "VALUES (:episode_id, 'angle', 'cam0', 'cam0.mp4') RETURNING id"
+                ),
+                {"episode_id": episode_id},
+            ).scalar_one()
+            connection.execute(
+                text(
+                    "INSERT INTO face_track "
+                    "(episode_id, source_id, start_s, end_s, cx, cy, w, h) "
+                    "VALUES (:episode_id, :source_id, 0, 1, 0.5, 0.4, 0.2, 0.2)"
+                ),
+                {"episode_id": episode_id, "source_id": source_id},
+            )
+    finally:
+        engine.dispose()
+
+    command.upgrade(config, "head")
+    command.check(config)
+    engine = create_engine(url, poolclass=NullPool)
+    try:
+        with engine.connect() as connection:
+            row = connection.execute(
+                text(
+                    "SELECT embedding_model, embedding_dim, detections "
+                    "FROM face_track"
+                )
+            ).one()
+            # No backfill: the pre-0016 row reads as legacy (all NULL).
+            assert tuple(row) == (None, None, None)
+    finally:
+        engine.dispose()
+
+    command.downgrade(config, "0015")
+    engine = create_engine(url, poolclass=NullPool)
+    try:
+        with engine.connect() as connection:
+            columns = {
+                row[0]
+                for row in connection.execute(
+                    text(
+                        "SELECT column_name FROM information_schema.columns "
+                        "WHERE table_schema = 'public' AND table_name = 'face_track'"
+                    )
+                )
+            }
+            assert "embedding_model" not in columns
+            assert "embedding_dim" not in columns
+            assert "detections" not in columns
+            assert connection.execute(
+                text("SELECT count(*) FROM face_track")
             ).scalar_one() == 1
     finally:
         engine.dispose()

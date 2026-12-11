@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import wave
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
@@ -43,9 +44,11 @@ from app.services.tracks import (
     TrackService,
     _agglomerate,
     _apply_crosstalk_gate,
+    _face_sample_quality,
     _face_sampling,
     _mark_overlaps,
     _NormalisedDetection,
+    _pool_face_vectors,
     _pool_voice_windows,
     _Tracklet,
     _TrackRef,
@@ -519,6 +522,13 @@ async def test_detect_faces_clusters_replaces_rows_and_writes_thumbnails(
     assert all(0.0 <= track.cx <= 1.0 and 0.0 <= track.w <= 1.0 for track in tracks)
     stored = await uow.repo(FaceTrackRepository).list_for_episode(episode.id)
     assert {track.id for track in stored} == {track.id for track in tracks}
+    for track in stored:
+        assert track.detections is not None
+        assert len(track.detections) >= 2
+        timestamps = [entry["ts"] for entry in track.detections]
+        assert timestamps == sorted(timestamps)
+        for entry in track.detections:
+            assert set(entry) == {"ts", "cx", "cy", "w", "h", "score", "landmarks"}
 
     prefix = workspace_prefix_for(episode.workspace or "")
     for track in tracks:
@@ -760,6 +770,18 @@ async def test_cluster_source_track_fields_use_documented_statistics(
     assert draft.quality == pytest.approx(0.95)
     assert draft.landmarks == [[0.5, 0.2]] * 5
     assert (draft.frame_width, draft.frame_height) == (200, 150)
+    # Stored detections keep every member in timestamp order, normalised,
+    # with each detection's own landmarks (frame 0: (80, 60) on 160x120).
+    assert draft.detections is not None
+    assert [entry["ts"] for entry in draft.detections] == pytest.approx([0.0, 0.2, 0.4])
+    assert [entry["cx"] for entry in draft.detections] == pytest.approx(
+        [0.50, 0.51, 0.52]
+    )
+    assert [entry["score"] for entry in draft.detections] == pytest.approx(
+        [0.80, 0.95, 0.90]
+    )
+    assert draft.detections[0]["landmarks"] == [[0.5, 0.5]] * 5
+    assert draft.detections[1]["landmarks"] == [[0.5, 0.2]] * 5
 
 
 async def test_cluster_source_keeps_a_single_detection_source(
@@ -798,11 +820,11 @@ async def test_cluster_source_drops_a_lone_detection_among_many(
 @pytest.mark.parametrize(
     ("start_s", "end_s", "expected"),
     [
-        (0.0, 10.0, [0.0, 2.5, 5.0, 7.5, 10.0]),
+        (0.0, 10.0, [index * 10.0 / 9 for index in range(10)]),
         (3.0, 3.0, [3.0]),
     ],
 )
-async def test_embed_faces_samples_at_most_five_timestamps(
+async def test_embed_faces_samples_at_most_ten_timestamps_by_default(
     uow: UnitOfWork,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -826,6 +848,9 @@ async def test_embed_faces_samples_at_most_five_timestamps(
     assert track.embedding is not None
     assert len(track.embedding) == 512
     assert np.linalg.norm(np.asarray(track.embedding)) == pytest.approx(1.0, abs=1e-5)
+    # Provenance: the fake reports no raw width, so the storage width stands.
+    assert track.embedding_model == "fake-face"
+    assert track.embedding_dim == 512
 
 
 async def test_embed_faces_skips_low_score_and_blurred_samples(
@@ -846,6 +871,7 @@ async def test_embed_faces_skips_low_score_and_blurred_samples(
 
     _patch_face_pipeline(monkeypatch, detector, embedder, variance=variance)
     monkeypatch.setattr(settings, "face_blur_min_variance", 30.0)
+    monkeypatch.setattr(settings, "face_embed_samples", 5)
 
     updated = await TrackService(uow, datasets_dir=datasets, store=store).embed_faces(episode.id)
 
@@ -865,12 +891,121 @@ async def test_embed_faces_leaves_a_track_without_accepted_samples_empty(
     detector = SamplingFaceDetector(scores=[0.2] * 5)
     embedder = FakeFaceEmbedder()
     _patch_face_pipeline(monkeypatch, detector, embedder)
+    monkeypatch.setattr(settings, "face_embed_samples", 5)
 
     updated = await TrackService(uow, datasets_dir=datasets, store=store).embed_faces(episode.id)
 
     assert updated == []
     assert track.embedding is None
+    assert track.embedding_model is None
+    assert track.embedding_dim is None
     assert embedder.batches == []
+
+
+def test_face_sample_quality_is_the_product_of_capped_factors() -> None:
+    # Saturated blur (100 >= 30) and size (>= 112 px short side) leave the score.
+    assert _face_sample_quality(
+        score=0.9, laplacian=100.0, blur_min_variance=30.0, width_px=200.0, height_px=200.0
+    ) == pytest.approx(0.9)
+    # Half the blur floor halves the factor; a 56 px short side halves it too.
+    assert _face_sample_quality(
+        score=0.9, laplacian=15.0, blur_min_variance=30.0, width_px=200.0, height_px=200.0
+    ) == pytest.approx(0.45)
+    assert _face_sample_quality(
+        score=0.9, laplacian=100.0, blur_min_variance=30.0, width_px=56.0, height_px=200.0
+    ) == pytest.approx(0.45)
+    # Oversized inputs stay capped: score 1.5 and huge faces still clamp to 1.
+    assert _face_sample_quality(
+        score=1.5, laplacian=10_000.0, blur_min_variance=30.0, width_px=2_000.0, height_px=2_000.0
+    ) == pytest.approx(1.0)
+    # A disabled blur floor (0) must not divide by zero.
+    assert _face_sample_quality(
+        score=0.8, laplacian=0.0, blur_min_variance=0.0, width_px=200.0, height_px=200.0
+    ) == pytest.approx(0.8)
+    # Non-finite inputs score nothing rather than poisoning the pool.
+    assert (
+        _face_sample_quality(
+            score=float("nan"),
+            laplacian=100.0,
+            blur_min_variance=30.0,
+            width_px=200.0,
+            height_px=200.0,
+        )
+        == 0.0
+    )
+
+
+def test_pool_face_vectors_weights_by_quality() -> None:
+    pooled = _pool_face_vectors(
+        [np.array([3.0, 0.0], dtype=np.float32), np.array([0.0, 5.0], dtype=np.float32)],
+        [1.0, 1.0 / 3.0],
+    )
+
+    # Unit vectors weighted 1 : 1/3, re-normalised.
+    assert pooled == pytest.approx([3.0 / math.sqrt(10.0), 1.0 / math.sqrt(10.0)])
+
+
+def test_pool_face_vectors_trims_the_outlier_of_four() -> None:
+    east = np.array([1.0, 0.0], dtype=np.float32)
+    west = np.array([-1.0, 0.0], dtype=np.float32)
+
+    pooled = _pool_face_vectors([east, east, east, west], [1.0, 1.0, 1.0, 1.0])
+
+    assert pooled == pytest.approx([1.0, 0.0])
+
+
+def test_pool_face_vectors_falls_back_when_all_qualities_are_zero() -> None:
+    pooled = _pool_face_vectors(
+        [np.array([1.0, 0.0], dtype=np.float32), np.array([0.0, 1.0], dtype=np.float32)],
+        [0.0, 0.0],
+    )
+
+    assert pooled == pytest.approx([1.0 / math.sqrt(2.0), 1.0 / math.sqrt(2.0)])
+
+
+def test_pool_face_vectors_rejects_misaligned_inputs() -> None:
+    with pytest.raises(ValueError, match="aligned"):
+        _pool_face_vectors([np.ones(2, dtype=np.float32)], [1.0, 1.0])
+
+
+async def test_embed_faces_pools_by_quality_and_stores_provenance(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    track = await _face_track(uow, episode, start_s=0.0, end_s=1.0)
+    detector = SamplingFaceDetector(scores=[1.0, 0.8])
+
+    class BasisEmbedder(FakeFaceEmbedder):
+        async def embed(self, samples: Sequence[np.ndarray]) -> list[list[float]]:
+            batch = list(samples)
+            self.batches.append(batch)
+            vectors = []
+            for index in range(len(batch)):
+                vector = np.zeros(self.dimension, dtype=np.float32)
+                vector[index] = 1.0
+                vectors.append(vector.tolist())
+            return vectors
+
+    embedder = BasisEmbedder()
+    # Raw width before padding, as a real SFace-like backend would report.
+    embedder.output_dimension = 128  # type: ignore[attr-defined]
+    _patch_face_pipeline(monkeypatch, detector, embedder)
+    monkeypatch.setattr(settings, "face_embed_samples", 2)
+
+    updated = await TrackService(uow, datasets_dir=datasets, store=store).embed_faces(episode.id)
+
+    assert updated == [track.id]
+    assert len(embedder.batches[0]) == 2
+    # Scores 1.0 vs 0.8 (same size/blur factors) weight the basis vectors.
+    assert track.embedding is not None
+    assert track.embedding[0] == pytest.approx(1.0 / math.sqrt(1.64))
+    assert track.embedding[1] == pytest.approx(0.8 / math.sqrt(1.64))
+    assert track.embedding[2:] == pytest.approx([0.0] * 510)
+    assert track.embedding_model == "fake-face"
+    assert track.embedding_dim == 128
 
 
 async def test_embed_faces_requires_face_identity(

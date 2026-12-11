@@ -765,6 +765,9 @@ class Settings(BaseSettings):
     asr_cps: float = Field(default=15.0, gt=0)
 
     # Face sampling and the Â§9.1 acceptance filters.
+    # ``face_embed_samples`` caps how many evenly spaced crops per track
+    # ``embed_faces`` embeds and quality-pools into the stored embedding.
+    face_embed_samples: int = Field(default=10, ge=1)
     face_sample_every_s: float = Field(default=2.0, gt=0)
     face_max_frames: int = Field(default=40, ge=1)
     # Long episodes widen the interval instead of stopping after the intro;

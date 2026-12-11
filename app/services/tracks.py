@@ -120,7 +120,6 @@ AGGLOMERATION_MAX_DISTANCE = 0.20
 # Pooling weight for a window cut from a turn another cluster speaks over
 # (cross-mic bleed): such a window still counts, at this fraction.
 VOICE_OVERLAP_WEIGHT = 0.35
-FACE_SAMPLE_COUNT = 5
 # ASD frame timeline: Light-ASD scores 25 fps crops, so frame ``i`` of a track
 # sits at ``track.start_s + i / ASD_FPS``. Turn boundaries compare with a
 # small tolerance so an endpoint frame is not dropped by float noise.
@@ -270,6 +269,7 @@ class _TrackDraft:
     frame_width: int
     frame_height: int
     landmarks: list[list[float]] | None = None
+    detections: list[dict[str, Any]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -549,6 +549,7 @@ class TrackService(BaseService):
                     cluster=draft.cluster,
                     quality=draft.quality,
                     landmarks=draft.landmarks,
+                    detections=draft.detections,
                 )
                 rows.append(await tracks.add(row))
         await report(0.99, f"stored {len(rows)} tracks")
@@ -593,6 +594,7 @@ class TrackService(BaseService):
             # Score picks the representative; ties go to the earliest frame so
             # landmarks and frame size are deterministic.
             representative = max(members, key=lambda d: (d.score, -d.ts))
+            ordered = sorted(members, key=lambda d: d.ts)
             drafts.append(
                 _TrackDraft(
                     id=new_uuid7(),
@@ -608,6 +610,18 @@ class TrackService(BaseService):
                     frame_width=representative.frame_width,
                     frame_height=representative.frame_height,
                     landmarks=representative.landmarks,
+                    detections=[
+                        {
+                            "ts": float(d.ts),
+                            "cx": float(d.cx),
+                            "cy": float(d.cy),
+                            "w": float(d.w),
+                            "h": float(d.h),
+                            "score": float(d.score),
+                            "landmarks": d.landmarks,
+                        }
+                        for d in ordered
+                    ],
                 )
             )
         return drafts
@@ -1233,14 +1247,21 @@ class TrackService(BaseService):
     async def embed_faces(
         self, episode_id: UUID, progress: Progress | None = None
     ) -> list[UUID]:
-        """Populate ``face_track.embedding`` from up to five quality-gated crops.
+        """Populate ``face_track.embedding`` from quality-gated crops.
 
-        Each track is sampled at five evenly spaced timestamps (one for a
-        zero-length track). Every sample is detected again, the detection with
-        the best IoU against the track box is kept when its score clears the
-        floor and its aligned crop is sharp enough, and the accepted crops are
-        L2-normalised, averaged and normalised once more. A track without an
-        accepted sample keeps a NULL embedding.
+        Each track is sampled at up to ``settings.face_embed_samples``
+        evenly spaced timestamps (one for a zero-length track). Every
+        sample is detected again, the detection with the best IoU against
+        the track box is kept when its score clears the floor and its
+        aligned crop is sharp enough, and the accepted crops are pooled
+        with the same robust trimmed quality-weighted mean as voice
+        windows (see :func:`_pool_face_vectors`): each accepted sample's
+        weight is its composite quality (detector score x blur factor x
+        size factor, :func:`_face_sample_quality`). The stored row also
+        records provenance: ``embedding_model`` is the configured backend
+        and ``embedding_dim`` its raw output width before storage padding
+        (128 for SFace, 512 for ArcFace). A track without an accepted
+        sample keeps its stored embedding untouched.
         """
 
         report = progress or _noop_progress
@@ -1265,7 +1286,7 @@ class TrackService(BaseService):
         detector = self._make_detector()
         total = max(1, len(track_refs))
 
-        updates: list[tuple[UUID, list[float]]] = []
+        updates: list[tuple[UUID, list[float], str, int]] = []
         async with pinned_source_paths(
             self._store, self._cache, source_refs
         ) as source_paths:
@@ -1274,8 +1295,13 @@ class TrackService(BaseService):
                 if path is None:
                     logger.warning("no source media for face track %s", track.id)
                     continue
-                timestamps = _sample_timestamps(track.start_s, track.end_s)
+                timestamps = _sample_timestamps(
+                    track.start_s,
+                    track.end_s,
+                    settings.face_embed_samples,
+                )
                 crops: list[np.ndarray] = []
+                qualities: list[float] = []
                 detected = 0
                 for timestamp_s in timestamps:
                     image = await anyio.to_thread.run_sync(
@@ -1304,6 +1330,15 @@ class TrackService(BaseService):
                     if variance < settings.face_blur_min_variance:
                         continue
                     crops.append(crop)
+                    qualities.append(
+                        _face_sample_quality(
+                            score=float(best.score),
+                            laplacian=float(variance),
+                            blur_min_variance=settings.face_blur_min_variance,
+                            width_px=float(best.w),
+                            height_px=float(best.h),
+                        )
+                    )
 
                 if not crops:
                     # Counts only: never log vectors or other biometric values.
@@ -1323,11 +1358,21 @@ class TrackService(BaseService):
                             "the face embedder returned vectors that do not match "
                             f"dimension {dimension}"
                         )
-                    mean = np.mean(
-                        [vector / _norm(vector) for vector in vectors], axis=0
-                    ).astype(np.float32)
-                    mean /= _norm(mean)
-                    updates.append((track.id, mean.tolist()))
+                    pooled = _pool_face_vectors(vectors, qualities)
+                    # Raw width before any storage padding, as exposed by
+                    # the embedder (128 SFace / 512 ArcFace); embedders
+                    # that only report the storage width fall back to it.
+                    raw_dimension = int(
+                        getattr(embedder, "output_dimension", 0) or dimension
+                    )
+                    updates.append(
+                        (
+                            track.id,
+                            pooled.tolist(),
+                            settings.face_embed_backend,
+                            raw_dimension,
+                        )
+                    )
                 await report(
                     0.05 + 0.9 * (index + 1) / total,
                     f"embedded {track.id}" if crops else f"skipped {track.id}",
@@ -1337,10 +1382,12 @@ class TrackService(BaseService):
         # untouched. Embeddings are only applied in the write phase.
         async with self._uow.transaction():
             repository = self._uow.repo(FaceTrackRepository)
-            for track_id, embedding in updates:
+            for track_id, embedding, embedding_model, embedding_dim in updates:
                 row = await repository.require(track_id)
                 row.embedding = embedding
-        return [track_id for track_id, _ in updates]
+                row.embedding_model = embedding_model
+                row.embedding_dim = embedding_dim
+        return [track_id for track_id, _, _, _ in updates]
 
     # ------------------------------------------------------------------ reads
 
@@ -2417,8 +2464,91 @@ def _median(values: Iterable[float]) -> float:
     return float(statistics.median(values))
 
 
+def _face_sample_quality(
+    *,
+    score: float,
+    laplacian: float,
+    blur_min_variance: float,
+    width_px: float,
+    height_px: float,
+) -> float:
+    """Composite quality factor in [0, 1] for one accepted face sample.
+
+    ``score`` is the detector confidence clamped to [0, 1]; the blur
+    factor is ``min(1, laplacian / blur_min_variance)`` (1.0 when the
+    blur floor is disabled at 0, so no division by zero); the size
+    factor is ``min(width_px, height_px)`` relative to the 112 px aligned
+    crop, capped at 1.0 - a face whose short side reaches the native
+    crop size saturates, smaller faces are down-weighted in proportion
+    to the detail their upsampled crop actually carries. The composite
+    is the product of the three factors, clamped to [0, 1]; non-finite
+    inputs score 0.
+    """
+
+    def _clamped(value: float) -> float:
+        return min(1.0, max(0.0, value)) if math.isfinite(value) else 0.0
+
+    score_factor = _clamped(float(score))
+    if blur_min_variance > 0:
+        blur_factor = _clamped(float(laplacian) / float(blur_min_variance))
+    else:
+        blur_factor = 1.0 if math.isfinite(float(laplacian)) else 0.0
+    short_side = min(float(width_px), float(height_px))
+    size_factor = (
+        _clamped(short_side / min(FACE_SIZE)) if math.isfinite(short_side) else 0.0
+    )
+    return _clamped(score_factor * blur_factor * size_factor)
+
+
+def _pool_face_vectors(
+    vectors: Sequence[np.ndarray], qualities: Sequence[float]
+) -> np.ndarray:
+    """Robust trimmed quality-weighted mean of per-sample unit vectors.
+
+    Mirrors :func:`_pool_voice_windows`: each vector is unit-normalised
+    first (weights are the per-sample composite qualities), and with at
+    least four samples the ``floor(n / 4)`` samples whose cosine to the
+    (re-normalised) component-wise median vector is lowest are trimmed
+    (ties drop the earlier sample first; a degenerate median skips
+    trimming). The surviving weighted mean is re-normalised to unit
+    length; when every surviving quality is 0 the plain mean is used so
+    the centroid stays defined.
+    """
+
+    if len(vectors) != len(qualities) or not vectors:
+        raise ValueError("vectors and qualities must be non-empty and aligned")
+    units = tuple(_unit_array(vector) for vector in vectors)
+    weights = [
+        min(1.0, max(0.0, float(q))) if math.isfinite(float(q)) else 0.0
+        for q in qualities
+    ]
+    kept = list(range(len(units)))
+    if len(units) >= 4:
+        median = np.asarray(np.median(np.stack(units), axis=0), dtype=np.float64)
+        median_norm = float(np.linalg.norm(median))
+        if median_norm > 0.0 and math.isfinite(median_norm):
+            median_unit = median / median_norm
+            cosines = [float(unit @ median_unit) for unit in units]
+            drop_count = len(units) // 4
+            lowest = sorted(range(len(units)), key=lambda i: (cosines[i], i))[
+                :drop_count
+            ]
+            kept = [index for index in kept if index not in set(lowest)]
+    total_weight = sum(weights[index] for index in kept)
+    if total_weight <= 0.0:
+        mean = np.asarray(
+            np.mean([units[index] for index in kept], axis=0), dtype=np.float32
+        )
+    else:
+        mean = np.asarray(
+            sum(weights[index] * units[index] for index in kept) / total_weight,
+            dtype=np.float32,
+        )
+    return (mean / _norm(mean)).astype(np.float32)
+
+
 def _sample_timestamps(
-    start_s: float, end_s: float, count: int = FACE_SAMPLE_COUNT
+    start_s: float, end_s: float, count: int
 ) -> list[float]:
     """Evenly spaced timestamps across a track, clamped to >= 0.
 

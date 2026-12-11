@@ -53,6 +53,13 @@ SKIP_NO_SHOW_VOICEPRINTS = "no show voiceprints"
 SKIP_FACE_NOT_CONFIGURED = "face identity not configured"
 SKIP_NO_FACEPRINTS = "no faceprints"
 SKIP_TRACK_WITHOUT_EMBEDDING = "track without embedding"
+SKIP_TRACK_MODEL_MISMATCH = "track embedding model mismatch"
+
+# Legacy tracks (embedded before provenance was recorded) carry no
+# ``embedding_model``. They were produced by the historical default
+# backend, SFace, so they are accepted only while SFace remains the
+# configured backend; any other configured backend must re-embed.
+LEGACY_FACE_EMBED_MODEL = "sface"
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,6 +236,7 @@ class IdentityService(BaseService):
                         floor=floor,
                         margin=margin,
                         skipped=skipped,
+                        face_model=face_model,
                     ),
                 )
             )
@@ -251,12 +259,21 @@ def _face_suggestions(
     floor: float,
     margin: float,
     skipped: list[str],
+    face_model: str | None,
 ) -> list[FaceSuggestion]:
     """Face candidates for the tracks that overlap one cluster's turns.
 
     A track can be on screen across several clusters; each cluster gets its
     own advisory entry. Without enrolled faceprints there is nothing to rank,
     so no suggestion is produced at all.
+
+    Provenance gate: a track whose stored ``embedding_model`` is set and
+    differs from the configured ``face_model`` was embedded by another
+    backend, so its vector is not comparable to the enrolled faceprints
+    and the track is skipped. A ``None`` model is a legacy row from before
+    provenance was recorded; those embeddings came from the historical
+    default (SFace), so they are accepted only while ``sface`` is the
+    configured backend and skipped (same reason) otherwise.
     """
 
     if not centroids:
@@ -269,6 +286,9 @@ def _face_suggestions(
         if not any(_overlaps(track, turn) for turn in turns):
             continue
         seen.add(track.id)
+        if not _face_provenance_accepted(track.embedding_model, face_model):
+            skipped.append(SKIP_TRACK_MODEL_MISMATCH)
+            continue
         query = (
             None
             if track.embedding is None
@@ -291,6 +311,22 @@ def _face_suggestions(
         key=lambda suggestion: (suggestion.start_s, str(suggestion.face_track_id))
     )
     return suggestions
+
+
+def _face_provenance_accepted(
+    track_model: str | None, configured_model: str | None
+) -> bool:
+    """Whether a track embedding may be compared to ``configured_model`` prints.
+
+    A set model must match the configured backend exactly. ``None`` marks
+    a legacy row embedded before provenance existed: those vectors came
+    from the historical default backend, so they are accepted only when
+    that backend is still the configured one.
+    """
+
+    if track_model is not None:
+        return track_model == configured_model
+    return configured_model == LEGACY_FACE_EMBED_MODEL
 
 
 def _overlaps(track: FaceTrack, turn: SpeakerTurn) -> bool:
