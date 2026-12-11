@@ -32,6 +32,18 @@ class JobRepository(BaseRepository[Job]):
         )
         return list((await self._session.scalars(stmt)).all())
 
+    async def active_for_episode(self, episode_id: UUID) -> list[Job]:
+        """Queued/running rows for one episode (episode deletion cancels these)."""
+        stmt = (
+            self._select()
+            .where(
+                Job.episode_id == episode_id,
+                Job.status.in_(("queued", "running")),
+            )
+            .order_by(*self._order_by())
+        )
+        return list((await self._session.scalars(stmt)).all())
+
     async def by_input(
         self, episode_id: UUID | None, kind: str, input_hash: str
     ) -> Job | None:

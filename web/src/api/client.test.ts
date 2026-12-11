@@ -169,3 +169,37 @@ describe('api.splitCluster', () => {
     );
   });
 });
+
+describe('api.deleteEpisode', () => {
+  it('sends DELETE to the episode path and resolves on 204', async () => {
+    let method = '';
+    let path = '';
+    server.use(
+      http.delete('/api/episodes/:id', ({ request }) => {
+        method = request.method;
+        path = new URL(request.url).pathname;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    await expect(api.deleteEpisode(EPISODE_ID)).resolves.toBeNull();
+    expect(method).toBe('DELETE');
+    expect(path).toBe(`/api/episodes/${EPISODE_ID}`);
+  });
+
+  it('rejects with the API error message on failure', async () => {
+    server.use(
+      http.delete('/api/episodes/:id', () =>
+        HttpResponse.json(
+          { code: 'StorageError', detail: 'object storage is unavailable' },
+          { status: 500 },
+        ),
+      ),
+    );
+
+    const error = await api.deleteEpisode(EPISODE_ID).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(500);
+    expect((error as Error).message).toBe('object storage is unavailable');
+  });
+});

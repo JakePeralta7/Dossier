@@ -215,6 +215,8 @@ export const api = {
   },
   getEpisode: (episodeId: string) =>
     request<EpisodeDetail>(`/api/episodes/${episodeId}`),
+  deleteEpisode: (episodeId: string) =>
+    request<void>(`/api/episodes/${episodeId}`, { method: 'DELETE' }),
   ingestEpisode: (episodeId: string) =>
     jsonRequest<EpisodeDetail>(`/api/episodes/${episodeId}/ingest`, 'POST', {}),
   // Creates (replacing) the episode's browser-editor capability session. The

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -17,10 +17,17 @@ interface ExportCall {
 function serveEpisodeApi({
   jobs = [],
   exportFails = false,
+  deleteFails = false,
   turns = [],
-}: { jobs?: Job[]; exportFails?: boolean; turns?: SpeakerTurn[] } = {}) {
+}: {
+  jobs?: Job[];
+  exportFails?: boolean;
+  deleteFails?: boolean;
+  turns?: SpeakerTurn[];
+} = {}) {
   const liveJobs = [...jobs];
   const exports: ExportCall[] = [];
+  const deletes: string[] = [];
 
   server.use(
     http.get('/api/episodes/:id', () => HttpResponse.json(makeEpisode())),
@@ -67,9 +74,19 @@ function serveEpisodeApi({
       liveJobs.unshift(job);
       return HttpResponse.json(job);
     }),
+    http.delete('/api/episodes/:id', ({ params }) => {
+      deletes.push(String(params.id));
+      if (deleteFails) {
+        return HttpResponse.json(
+          { code: 'StorageError', detail: 'object storage is unavailable' },
+          { status: 500 },
+        );
+      }
+      return new HttpResponse(null, { status: 204 });
+    }),
   );
 
-  return { exports };
+  return { exports, deletes };
 }
 
 function renderEpisodePage() {
@@ -78,6 +95,7 @@ function renderEpisodePage() {
       <ReactRouterUiProvider>
         <Routes>
           <Route path="/episodes/:id" element={<EpisodePage />} />
+          <Route path="/shows/:id" element={<div>Show overview</div>} />
         </Routes>
       </ReactRouterUiProvider>
     </MemoryRouter>,
@@ -196,6 +214,66 @@ describe('EpisodePage header actions', () => {
     expect(state.exports).toEqual([{ episodeId: EPISODE_ID, body: {} }]);
     expect(
       screen.getByRole('button', { name: /export labels/i }),
+    ).toBeEnabled();
+  });
+
+  it('confirms deletion with truthful copy, deletes, and navigates to the show', async () => {
+    const user = userEvent.setup();
+    const state = serveEpisodeApi();
+    renderEpisodePage();
+    await waitForEpisode();
+
+    await user.click(screen.getByRole('button', { name: /delete episode/i }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Delete Pilot?')).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/master files and analysis are removed from storage/i),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(
+        /face tracks, speaker turns, identity matches, match history, labels and edit project are deleted/i,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(
+        /Voiceprints and faceprints enrolled from this episode stay on the show/i,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(
+        /job history is kept without the link to this episode/i,
+      ),
+    ).toBeInTheDocument();
+    expect(state.deletes).toEqual([]);
+
+    await user.click(within(dialog).getByRole('button', { name: 'Delete episode' }));
+
+    expect(await screen.findByText('Show overview')).toBeInTheDocument();
+    expect(state.deletes).toEqual([EPISODE_ID]);
+    expect(screen.queryByRole('heading', { name: 'Pilot' })).not.toBeInTheDocument();
+  });
+
+  it('shows a delete failure in the dialog and stays on the episode', async () => {
+    const user = userEvent.setup();
+    const state = serveEpisodeApi({ deleteFails: true });
+    renderEpisodePage();
+    await waitForEpisode();
+
+    await user.click(screen.getByRole('button', { name: /delete episode/i }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Delete episode' }));
+
+    expect(
+      await within(dialog).findByText('object storage is unavailable'),
+    ).toBeInTheDocument();
+    expect(state.deletes).toEqual([EPISODE_ID]);
+    // Radix aria-hides the page behind the open dialog.
+    expect(
+      screen.getByRole('heading', { name: 'Pilot', hidden: true }),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole('button', { name: 'Delete episode' }),
     ).toBeEnabled();
   });
 });

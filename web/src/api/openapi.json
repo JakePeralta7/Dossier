@@ -936,6 +936,51 @@
             }
           }
         }
+      },
+      "delete": {
+        "tags": [
+          "episodes"
+        ],
+        "summary": "Delete Episode",
+        "description": "Hard-delete an episode and every object under its workspace prefix.\n\nJobs are cancelled DB-first and aborted best-effort (the pool may be\nabsent in tests without the lifespan, exactly like ``_enqueue_analysis``);\nthe row is deleted last, after the bucket cleanup succeeds.",
+        "operationId": "delete_episode_api_episodes__episode_id__delete",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/episodes/{episode_id}/ingest": {

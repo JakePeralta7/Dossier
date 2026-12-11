@@ -284,7 +284,15 @@ export interface paths {
         get: operations["get_episode_api_episodes__episode_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete Episode
+         * @description Hard-delete an episode and every object under its workspace prefix.
+         *
+         *     Jobs are cancelled DB-first and aborted best-effort (the pool may be
+         *     absent in tests without the lifespan, exactly like ``_enqueue_analysis``);
+         *     the row is deleted last, after the bucket cleanup succeeds.
+         */
+        delete: operations["delete_episode_api_episodes__episode_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3132,6 +3140,44 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["EpisodeDetailOut"];
                 };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    delete_episode_api_episodes__episode_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Resource not found */
             404: {

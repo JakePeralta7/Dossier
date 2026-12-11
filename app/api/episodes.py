@@ -6,7 +6,16 @@ import json
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import (
+    APIRouter,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    status,
+)
 from fastapi.responses import Response
 
 from app.api.deps import EpisodeServiceDep, JobServiceDep, MediaServiceDep
@@ -115,6 +124,26 @@ async def get_episode(
     return EpisodeDetailOut.model_validate(episode)
 
 
+@router.delete(
+    "/api/episodes/{episode_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+    responses=errors(404, 422),
+)
+async def delete_episode(
+    episode_id: UUID, service: EpisodeServiceDep, request: Request
+) -> Response:
+    """Hard-delete an episode and every object under its workspace prefix.
+
+    Jobs are cancelled DB-first and aborted best-effort (the pool may be
+    absent in tests without the lifespan, exactly like ``_enqueue_analysis``);
+    the row is deleted last, after the bucket cleanup succeeds.
+    """
+
+    await service.delete(episode_id, queue=_job_queue(request))
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.post(
     "/api/episodes/{episode_id}/ingest",
     response_model=EpisodeDetailOut,
@@ -198,6 +227,17 @@ async def probe_source(
     assert handle.path is not None  # noqa: S101 - store handles returned above
     file = file_response(handle.path, handle.content_type)
     return Response(status_code=200, headers=dict(file.headers))
+
+
+def _job_queue(request: Request) -> JobQueue | None:
+    """The lifespan's arq pool as a queue, or None when there is no pool.
+
+    Mirrors ``_enqueue_analysis``: API tests run without the lifespan, so the
+    pool is absent and callers fall back to DB-only behaviour.
+    """
+
+    pool = getattr(request.app.state, "arq_pool", None)
+    return JobQueue(pool) if pool is not None else None
 
 
 async def _enqueue_analysis(

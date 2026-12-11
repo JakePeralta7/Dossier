@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { Clapperboard, Download, Film, Scissors } from 'lucide-react';
-import { Link, useParams } from 'react-router-dom';
+import { Clapperboard, Download, Film, Scissors, Trash2 } from 'lucide-react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   Breadcrumbs,
   Button,
   Card,
   CardBody,
   CardHeader,
+  ConfirmDialog,
   Dialog,
   EmptyState,
   ErrorState,
@@ -44,6 +45,7 @@ const EPISODE_TONES: Record<string, BadgeVariant> = {
 
 export function EpisodePage() {
   const { id = '' } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const [episode, setEpisode] = useState<EpisodeDetail | null>(null);
   const [selectedId, setSelectedId] = useState('');
   const [loading, setLoading] = useState(true);
@@ -61,6 +63,9 @@ export function EpisodePage() {
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const load = async () => {
     if (!id) return;
@@ -181,6 +186,34 @@ export function EpisodePage() {
     }
   };
 
+  const openDelete = () => {
+    setDeleteError(null);
+    setDeleteOpen(true);
+  };
+
+  const closeDelete = (nextOpen: boolean) => {
+    if (!nextOpen && !deleting) {
+      setDeleteOpen(false);
+      setDeleteError(null);
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!episode) return;
+    const showId = episode.show_id;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await api.deleteEpisode(id);
+      setDeleteOpen(false);
+      void navigate(`/shows/${showId}`);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Could not delete the episode.');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   return (
     <PageLayout
       title={episode?.title || 'Episode'}
@@ -227,6 +260,13 @@ export function EpisodePage() {
               onClick={() => void exportLabels()}
             >
               <Download size={16} /> Export labels
+            </Button>
+            <Button
+              variant="danger-outline"
+              disabled={!episode || deleting}
+              onClick={openDelete}
+            >
+              <Trash2 size={16} /> Delete episode
             </Button>
             <Link className="text-sm text-accent-600 hover:underline" to={`/episodes/${id}/mapping`}>
               <Scissors className="mr-1 inline" size={15} /> Identity review
@@ -394,6 +434,19 @@ export function EpisodePage() {
           ) : null}
         </div>
       </Dialog>
+
+      <ConfirmDialog
+        open={deleteOpen}
+        onOpenChange={closeDelete}
+        title={episode ? `Delete ${episode.title}?` : 'Delete episode?'}
+        description="This permanently deletes the episode. Its master files and analysis are removed from storage, and its face tracks, speaker turns, identity matches, match history, labels and edit project are deleted. Voiceprints and faceprints enrolled from this episode stay on the show, and job history is kept without the link to this episode."
+        error={
+          deleteError ? <p className="text-sm text-danger">{deleteError}</p> : undefined
+        }
+        confirmLabel="Delete episode"
+        loading={deleting}
+        onConfirm={() => void confirmDelete()}
+      />
     </PageLayout>
   );
 }
