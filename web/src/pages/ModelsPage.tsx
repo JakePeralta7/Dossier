@@ -19,12 +19,11 @@ import {
   type Column,
 } from '@ui';
 import { api } from '../api/client';
+import { isEpisodeUuid } from '../api/format';
 import type { Model, ModelKind, TrainingRunCreate } from '../api/types';
 
 type KindFilter = '' | ModelKind;
 type RunTask = TrainingRunCreate['task'];
-
-const EPISODE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 interface MetricSummary {
   der: number | null;
@@ -245,7 +244,7 @@ export function ModelsPage() {
     }
 
     const trimmedEpisode = episodeId.trim();
-    if (trimmedEpisode && !EPISODE_UUID.test(trimmedEpisode)) {
+    if (trimmedEpisode && !isEpisodeUuid(trimmedEpisode)) {
       setEpisodeError(
         'Enter a valid episode UUID, or leave this blank and set params.dataset_dir.',
       );

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ChevronDown, ChevronRight, Download } from 'lucide-react';
 import { api } from '../../api/client';
-import { speakerLabel } from '../../api/format';
+import { formatClock, speakerLabel } from '../../api/format';
 import type { Transcript } from '../../api/types';
 import { Button, Card, CardBody, CardHeader, EmptyState, Loading, cn } from '@ui';
 
@@ -114,14 +114,14 @@ export function TranscriptPanel({ episodeId, onSeek }: TranscriptPanelProps) {
                       <button
                         type="button"
                         onClick={() => onSeek(segment.start_s)}
-                        aria-label={`Seek to ${formatTime(segment.start_s)}: ${segment.text}`}
+                        aria-label={`Seek to ${formatClock(segment.start_s)}: ${segment.text}`}
                         className={cn(
                           'flex w-full items-baseline gap-3 px-3 py-2 text-left transition-colors',
                           'hover:bg-bg-muted focus:outline-none focus:ring-1 focus:ring-accent-500/40',
                         )}
                       >
                         <span className="shrink-0 text-xs tabular-nums text-fg-subtle">
-                          {formatTime(segment.start_s)}–{formatTime(segment.end_s)}
+                          {formatClock(segment.start_s)}–{formatClock(segment.end_s)}
                         </span>
                         {segment.speaker ? (
                           <span className="shrink-0 text-xs font-medium text-fg">
@@ -148,11 +148,4 @@ export function TranscriptPanel({ episodeId, onSeek }: TranscriptPanelProps) {
       ) : null}
     </Card>
   );
-}
-
-function formatTime(seconds: number): string {
-  const total = Math.max(0, Math.round(seconds));
-  const minutes = Math.floor(total / 60);
-  const remainder = total % 60;
-  return `${minutes}:${String(remainder).padStart(2, '0')}`;
 }

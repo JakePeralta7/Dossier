@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { Button, CheckboxField, Dialog, Field, Input } from '@ui';
 import { api } from '../../api/client';
-import { formatDuration } from '../../api/format';
+import { formatClock, formatDuration } from '../../api/format';
 import type { Subject } from './types';
 
 export interface SplitDialogProps {
@@ -17,13 +17,6 @@ export interface SplitDialogProps {
  * many rows, so every turn stays reachable without rendering them all upfront.
  */
 const PAGE_SIZE = 100;
-
-/** Episode time as `mm:ss` (minutes keep counting past an hour). */
-function clock(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return '--:--';
-  const total = Math.floor(seconds);
-  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
-}
 
 /**
  * "Split subject…": move chosen turns of the current subject into a new
@@ -133,7 +126,7 @@ export function SplitDialog({
               className="max-h-64 space-y-2 overflow-y-auto rounded-sm border border-border bg-bg-muted p-3"
             >
               {visibleTurns.map((turn, index) => {
-                const range = `${clock(turn.start_s)}–${clock(turn.end_s)}`;
+                const range = `${formatClock(turn.start_s)}–${formatClock(turn.end_s)}`;
                 const duration = formatDuration(
                   Math.max(0, turn.end_s - turn.start_s),
                 );

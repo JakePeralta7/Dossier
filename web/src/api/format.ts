@@ -11,6 +11,28 @@ export function formatDuration(seconds: number | null | undefined): string {
   return `${minutes}:${String(remainder).padStart(2, '0')}`;
 }
 
+const EPISODE_UUID =
+  /^(?:\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})$/i;
+
+/** Accepts the UUID spellings the API accepts: hyphenated, braced, or dashless. */
+export function isEpisodeUuid(value: string): boolean {
+  return EPISODE_UUID.test(value);
+}
+
+/** Episode time as `mm:ss` (minutes keep counting past an hour); invalid input is `--:--`. */
+export function formatClock(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '--:--';
+  const total = Math.floor(seconds);
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+}
+
+/** Locale date-time for an ISO value, or null when absent or invalid. */
+export function formatDateTime(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toLocaleString();
+}
+
 export function isVideoSource(source: Source): boolean {
   if (source.kind === 'mic') return false;
   if (source.width != null && source.width > 0) return true;

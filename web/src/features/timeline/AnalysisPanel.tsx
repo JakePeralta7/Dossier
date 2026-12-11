@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Activity, Mic, ScanFace, Sparkles, Volume2 } from 'lucide-react';
 import type { AnalysisJobKind } from '../../api/client';
+import { formatDateTime } from '../../api/format';
 import type { Job } from '../../api/types';
 import { Button, Card, CardBody, CardHeader, cn } from '@ui';
 
@@ -175,10 +176,7 @@ export function AnalysisPanel({ jobs, onEnqueue, outputs = {} }: AnalysisPanelPr
 }
 
 function formatJobTime(job: Job): string | null {
-  const raw = job.finished_at ?? job.started_at ?? job.created_at;
-  if (!raw) return null;
-  const date = new Date(raw);
-  return Number.isNaN(date.getTime()) ? null : date.toLocaleString();
+  return formatDateTime(job.finished_at ?? job.started_at ?? job.created_at);
 }
 
 function statusClass(status: Job['status']): string {

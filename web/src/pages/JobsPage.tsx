@@ -15,6 +15,7 @@ import {
   PageLayout,
 } from '@ui';
 import { api } from '../api/client';
+import { formatDateTime, isEpisodeUuid } from '../api/format';
 import type { Job, JobStatus } from '../api/types';
 
 const STATUS_VARIANT: Record<JobStatus, 'neutral' | 'info' | 'success' | 'warning' | 'danger'> = {
@@ -34,13 +35,7 @@ const STATUS_FILTERS: Array<{ label: string; value: JobStatus | '' }> = [
   { label: 'Cancelled', value: 'cancelled' },
 ];
 
-const EPISODE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 const PARAMS_PREVIEW_LIMIT = 2000;
-
-function formatTime(value: string | null | undefined): string {
-  return value ? new Date(value).toLocaleString() : '—';
-}
 
 function previewParams(params: Job['params']): string {
   const text = JSON.stringify(params, null, 2);
@@ -93,7 +88,7 @@ export function JobsPage() {
   const applyEpisodeFilter = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmed = episodeInput.trim();
-    if (trimmed && !EPISODE_UUID.test(trimmed)) {
+    if (trimmed && !isEpisodeUuid(trimmed)) {
       setEpisodeError('Enter a valid episode UUID.');
       return;
     }
@@ -215,7 +210,7 @@ export function JobsPage() {
                           <Badge variant={STATUS_VARIANT[job.status]}>{job.status}</Badge>
                         </div>
                         <p className="mt-1 text-xs text-fg-muted">
-                          {formatTime(job.created_at)}
+                          {formatDateTime(job.created_at) ?? '—'}
                           {job.episode_id ? (
                             <>
                               {' · '}
@@ -267,9 +262,9 @@ export function JobsPage() {
                         onClick={(event) => event.stopPropagation()}
                       >
                         <div className="space-y-1 text-xs text-fg-muted">
-                          <p>Created: {formatTime(job.created_at)}</p>
-                          <p>Started: {formatTime(job.started_at)}</p>
-                          <p>Finished: {formatTime(job.finished_at)}</p>
+                          <p>Created: {formatDateTime(job.created_at) ?? '—'}</p>
+                          <p>Started: {formatDateTime(job.started_at) ?? '—'}</p>
+                          <p>Finished: {formatDateTime(job.finished_at) ?? '—'}</p>
                           {job.episode_id ? (
                             <p>
                               Episode:{' '}

@@ -72,7 +72,7 @@ describe('TranscriptPanel', () => {
       `/api/episodes/${EPISODE_ID}/captions.srt`,
     );
 
-    await user.click(screen.getByRole('button', { name: /seek to 0:02: segment 1/i }));
+    await user.click(screen.getByRole('button', { name: /seek to 00:02: segment 1/i }));
     expect(onSeek).toHaveBeenCalledWith(2);
   });
 
