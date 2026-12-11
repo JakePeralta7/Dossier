@@ -69,6 +69,7 @@ SKIP_NO_SHOW_VOICEPRINTS = "no show voiceprints"
 SKIP_FACE_NOT_CONFIGURED = "face identity not configured"
 SKIP_NO_FACEPRINTS = "no faceprints"
 SKIP_TRACK_WITHOUT_EMBEDDING = "track without embedding"
+SKIP_TRACK_MODEL_MISMATCH = "track embedding model mismatch"
 SKIP_UNLABELED = "unlabeled: no confirmed person_match labels and no --labels entries"
 
 
@@ -88,6 +89,8 @@ class FaceTrackRow:
     id: str
     cluster: str
     embedding: tuple[float, ...] | None = None
+    embedding_model: str | None = None
+    embedding_dim: int | None = None
 
 
 def load_labels_file(path: Path) -> LabelMaps:
@@ -165,6 +168,7 @@ def build_report(
     face_labels_by_track: Mapping[str, str] | None = None,
     voice_model: str | None = None,
     voice_dimension: int | None = None,
+    face_model: str | None = None,
     face_configured: bool = True,
     asd_present: bool = False,
     asd_error: str | None = None,
@@ -266,6 +270,18 @@ def build_report(
     def face_label(track: FaceTrackRow) -> str | None:
         return by_track.get(track.id) or labels.face.get(track.cluster)
 
+    # Face provenance mirrors IdentityService exactly (including the legacy
+    # None-model rule and the raw-width dimension check): reuse its helper
+    # rather than re-deriving the rule here. A ``face_model`` of None means
+    # the caller supplied no configured backend, so no gate is applied
+    # (the loader always passes the configured backend; the not-configured
+    # case is already an explicit skip reason above).
+    provenance_accepted = None
+    if face_model is not None:
+        from app.services.identity import face_provenance_accepted
+
+        provenance_accepted = face_provenance_accepted
+
     face_queries: list[tuple[str, Sequence[float]]] = []
     face_assignments: list[tuple[str, str]] = []
     for track in face_tracks:
@@ -273,6 +289,11 @@ def build_report(
         if true_label is None:
             continue
         face_assignments.append((track.cluster, true_label))
+        if provenance_accepted is not None and not provenance_accepted(
+            track.embedding_model, face_model, track.embedding_dim
+        ):
+            _add_reason(face_skipped, SKIP_TRACK_MODEL_MISMATCH)
+            continue
         if track.embedding is None:
             _add_reason(face_skipped, SKIP_TRACK_WITHOUT_EMBEDDING)
             continue
@@ -481,6 +502,8 @@ async def _load_report(
                 embedding=tuple(float(v) for v in track.embedding)
                 if track.embedding is not None
                 else None,
+                embedding_model=track.embedding_model,
+                embedding_dim=track.embedding_dim,
             )
             for track in track_models
         ]
@@ -551,6 +574,7 @@ async def _load_report(
             face_labels_by_track=face_by_track,
             voice_model=settings.voice_backend,
             voice_dimension=expected_embedding_dimension("voice"),
+            face_model=settings.face_embed_backend,
             face_configured=face_configured,
             asd_present=asd_present,
             asd_error=asd_error,

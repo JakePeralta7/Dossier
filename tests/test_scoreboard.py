@@ -406,6 +406,71 @@ def test_build_report_missing_voiceprints_artifact() -> None:
     assert "missing voiceprints.json" in report["voice"]["skipped"]
 
 
+def test_build_report_face_skips_mismatched_embedding_model() -> None:
+    report = _report(
+        face_tracks=[
+            eval_episode.FaceTrackRow(
+                id="track-1",
+                cluster="angle:c1",
+                embedding=(1.0, 0.0),
+                embedding_model="arcface",
+                embedding_dim=512,
+            ),
+            eval_episode.FaceTrackRow(
+                id="track-2",
+                cluster="angle:c2",
+                embedding=(0.0, 1.0),
+                embedding_model="sface",
+                embedding_dim=128,
+            ),
+        ],
+        face_model="sface",
+    )
+    face = report["face"]
+    assert face["n_queries"] == 1
+    assert "track embedding model mismatch" in face["skipped"]
+
+
+def test_build_report_face_legacy_none_model_accepted_only_for_sface() -> None:
+    tracks = [
+        eval_episode.FaceTrackRow(id="track-1", cluster="angle:c1", embedding=(1.0, 0.0)),
+        eval_episode.FaceTrackRow(id="track-2", cluster="angle:c2", embedding=(0.0, 1.0)),
+    ]
+    accepted = _report(face_tracks=tracks, face_model="sface")
+    assert accepted["face"]["status"] == "ok"
+    assert "track embedding model mismatch" not in accepted["face"]["skipped"]
+
+    rejected = _report(face_tracks=tracks, face_model="arcface")
+    assert rejected["face"]["status"] == "skipped"
+    assert rejected["face"]["n_queries"] == 0
+    assert "track embedding model mismatch" in rejected["face"]["skipped"]
+
+
+def test_build_report_face_skips_wrong_raw_embedding_dim() -> None:
+    report = _report(
+        face_tracks=[
+            eval_episode.FaceTrackRow(
+                id="track-1",
+                cluster="angle:c1",
+                embedding=(1.0, 0.0),
+                embedding_model="sface",
+                embedding_dim=512,
+            ),
+            eval_episode.FaceTrackRow(
+                id="track-2",
+                cluster="angle:c2",
+                embedding=(0.0, 1.0),
+                embedding_model="sface",
+                embedding_dim=128,
+            ),
+        ],
+        face_model="sface",
+    )
+    face = report["face"]
+    assert face["n_queries"] == 1
+    assert "track embedding model mismatch" in face["skipped"]
+
+
 def test_build_report_never_echoes_vectors() -> None:
     rendered = json.dumps(_report())
     assert "1.0, 0.0" not in rendered
