@@ -5,9 +5,9 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 import { ReactRouterUiProvider } from '@ui/adapters/react-router';
 import { EpisodePage } from './EpisodePage';
-import { EPISODE_ID, makeEpisode, makeJob } from '../test/fixtures';
+import { EPISODE_ID, makeEpisode, makeJob, makeTurn } from '../test/fixtures';
 import { server } from '../test/server';
-import type { Job } from '../api/types';
+import type { Job, SpeakerTurn } from '../api/types';
 
 interface ExportCall {
   episodeId: string;
@@ -17,7 +17,8 @@ interface ExportCall {
 function serveEpisodeApi({
   jobs = [],
   exportFails = false,
-}: { jobs?: Job[]; exportFails?: boolean } = {}) {
+  turns = [],
+}: { jobs?: Job[]; exportFails?: boolean; turns?: SpeakerTurn[] } = {}) {
   const liveJobs = [...jobs];
   const exports: ExportCall[] = [];
 
@@ -26,9 +27,17 @@ function serveEpisodeApi({
     http.get('/api/episodes/:id/tracks', () =>
       HttpResponse.json({ items: [], total: 0, limit: 500, offset: 0 }),
     ),
-    http.get('/api/episodes/:id/turns', () =>
-      HttpResponse.json({ items: [], total: 0, limit: 500, offset: 0 }),
-    ),
+    http.get('/api/episodes/:id/turns', ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      const limit = Number(params.get('limit') ?? 500);
+      const offset = Number(params.get('offset') ?? 0);
+      return HttpResponse.json({
+        items: turns.slice(offset, offset + limit),
+        total: turns.length,
+        limit,
+        offset,
+      });
+    }),
     http.get('/api/jobs', () =>
       HttpResponse.json({
         items: liveJobs,
@@ -155,6 +164,25 @@ describe('EpisodePage header actions', () => {
     expect(
       screen.getByRole('button', { name: /export labels/i }),
     ).toBeEnabled();
+  });
+
+  it('scans every turns page for the ASD output signal', async () => {
+    const turns = Array.from({ length: 501 }, (_, index) =>
+      makeTurn({
+        id: `turn-${index}`,
+        start_s: index * 2,
+        end_s: index * 2 + 1,
+        asd_score: index === 500 ? 0.9 : null,
+      }),
+    );
+    serveEpisodeApi({ turns });
+    renderEpisodePage();
+    await waitForEpisode();
+
+    // Diarize (turns exist) and Active speaker (asd_score only on the second
+    // page) both resolve to the outputs-based done state; a first-page-only
+    // load would leave Active speaker at Never run.
+    expect(await screen.findAllByText('Done — no separate run recorded')).toHaveLength(2);
   });
 
   it('shows the export failure inline', async () => {

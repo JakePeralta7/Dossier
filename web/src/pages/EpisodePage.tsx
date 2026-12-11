@@ -80,12 +80,12 @@ export function EpisodePage() {
   const loadAnalysis = async () => {
     if (!id) return;
     try {
-      const [trackPage, turnPage] = await Promise.all([
+      const [trackPage, allTurns] = await Promise.all([
         api.listTracks(id),
-        api.listTurns(id),
+        api.listAllTurns(id),
       ]);
       setTracks(trackPage.items);
-      setTurns(turnPage.items);
+      setTurns(allTurns);
       setAnalysisError(null);
     } catch (err) {
       setAnalysisError(err);
