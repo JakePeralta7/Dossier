@@ -370,7 +370,7 @@ async def test_s3_resources_unresolved_episode_aborts_all(
     )
     await uow.repository(Source).add(
         SourceFactory.build(
-            episode_id=legacy.id, path="shows/gone/episode/angles/a.mp4", root=""
+            episode_id=legacy.id, path="shows/gone/episode/angles/a.mp4"
         )
     )
     await uow.commit()

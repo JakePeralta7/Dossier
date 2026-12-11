@@ -43,10 +43,7 @@ class EpisodeFactory(SQLAlchemyFactory[Episode]):
     title = Use(lambda: f"Episode {new_uuid7().hex[:8]}")
     source_hash = None
     status = "pending"
-    storage = "managed"
     workspace = ""
-    media_root = ""
-    media_path = ""
     transcript_generation = 0
     transcript_sha256 = ""
     captions_sha256 = ""
@@ -65,7 +62,6 @@ class SourceFactory(SQLAlchemyFactory[Source]):
     path = Use(lambda: f"angles/{new_uuid7().hex[:8]}.mp4")
     sha256 = ""
     stream_index = None
-    root = ""
     role = ""
 
 

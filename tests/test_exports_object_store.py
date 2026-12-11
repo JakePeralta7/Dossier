@@ -442,7 +442,6 @@ async def add_source(
             key=key,
             path=path,
             sha256="",
-            root="",
             stream_index=stream_index,
         )
     )

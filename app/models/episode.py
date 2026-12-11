@@ -31,10 +31,6 @@ class Episode(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
             "status IN ('pending','ingesting','ready','failed')",
             name="ck_episode_status",
         ),
-        CheckConstraint(
-            "storage IN ('managed','reference')",
-            name="ck_episode_storage",
-        ),
         Index("ix_episode_show_id", "show_id"),
         Index(
             "uq_episode_show_source_hash",
@@ -54,20 +50,8 @@ class Episode(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
     status: Mapped[str] = mapped_column(
         Text, nullable=False, server_default=text("'pending'")
     )
-    # ``managed`` copies media under datasets_dir; ``reference`` reads it from a
-    # configured read-only media root and keeps only the workspace locally.
-    storage: Mapped[str] = mapped_column(
-        Text, nullable=False, server_default=text("'managed'")
-    )
     # POSIX path, relative to datasets_dir, for the writable episode directory.
     workspace: Mapped[str] = mapped_column(
-        Text, nullable=False, server_default=text("''")
-    )
-    # External bundle location for reference episodes (root name + relative path).
-    media_root: Mapped[str] = mapped_column(
-        Text, nullable=False, server_default=text("''")
-    )
-    media_path: Mapped[str] = mapped_column(
         Text, nullable=False, server_default=text("''")
     )
     # Transcript/SRT generation pointer for the object-store backend (Phase 2):

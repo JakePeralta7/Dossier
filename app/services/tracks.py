@@ -203,7 +203,6 @@ class _SourceRef:
     key: str
     kind: str
     role: str
-    root: str
     path: str
     stream_index: int | None
     sample_rate: int | None
@@ -219,7 +218,6 @@ class _SourceRef:
             key=source.key,
             kind=source.kind,
             role=source.role,
-            root=source.root,
             path=source.path,
             stream_index=source.stream_index,
             sample_rate=source.sample_rate,

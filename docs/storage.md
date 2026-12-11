@@ -6,82 +6,10 @@ Dossier keeps two things separate:
 - **Workspace** — `episode.toml`, `analysis/`, thumbnails, labels and the speaker
   audio cache.
 
-A *managed* episode PUTs its media into the bucket under the workspace prefix
-`datasets/<episode.workspace>/angles|audio/<file>`. A *reference* episode
-(legacy, not yet converted) still has its masters only on a configured
-read-only **media root**: the app no longer reads them in place — playback
-and job paths fail visibly on the missing bucket object until the masters
-are imported into the bucket (see "Importing reference masters" below; the
-importer and re-ingest are the two paths that still read the root), after
-which the episode is managed and the root is only its import
-source/archive. Episodes created from a media root in the current code are
-imported the same way at creation. Media roots are import-only: nothing
-ever writes to them.
-
-## Media roots
-
-A media root is a directory already mounted into the API and worker containers:
-
-```toml
-# DOSSIER_MEDIA_ROOTS (JSON)
-[
-  {"name": "podcasts", "kind": "smb", "path": "/media/podcasts"},
-  {"name": "archive", "kind": "s3", "path": "/media/s3"}
-]
-```
-
-Use the persisted `media_roots_file` setting (or its `DOSSIER_MEDIA_ROOTS_FILE`
-env override, e.g. `/run/config/media-roots.json`) for a file instead.
-Names are lowercase letters, digits, `-` and `_`. Paths must be absolute inside
-the container. Never put credentials in this file.
-
-The UI lists roots from `GET /api/storage/roots`, browses them through
-`GET /api/storage/roots/{name}/browse`, and creates a reference episode by
-posting `storage_root` and a root-relative `source_path`.
-
-In the New episode dialog: choose the root, open the episode folder, then press
-**Ingest episode**. Dossier creates the local workspace, detects angles and
-speaker tracks, and starts `analyze_episode`. When the job finishes, **Review
-lineup** shows one row per speaker; create people, assign faces, merge splits and
-confirm. Re-ingesting a ready reference episode is allowed: it re-reads the
-bundle on the mount and PUTs the masters into the bucket from the root (so
-changed files on the mount are picked up at that moment), registering the
-episode managed; the root is then only the import source it came from, and
-later changes on the mount are not seen until another import/re-ingest.
-
-## Importing reference masters into the bucket
-
-Media roots are **import-only** in object-store mode: they are where masters
-arrive from (SMB/S3 archive), never where Dossier reads them from once
-converted, and never written to. Existing reference episodes convert with:
-
-```bash
-uv run python tools/import_reference_masters.py --check-config
-uv run python tools/import_reference_masters.py --dry-run
-uv run python tools/import_reference_masters.py [--episode-id <uuid>]
-```
-
-Per distinct master file the tool stream-copies from the media root to the
-managed key `datasets/<episode.workspace>/angles|audio/<file>` (the layout a
-managed ingest writes), verifies the HEAD size and the SHA-256 - against the
-row digest when one exists, against the hashed bytes otherwise, recording the
-computed digest on non-stream rows - and only then flips the row(s) to
-managed in one episode-locked transaction; the episode flips to `managed`
-(and forgets its media root) when its last source converts. Re-runs are
-idempotent: an object that already verifies is skipped and only flipped. A
-missing file, a digest/size mismatch, or an existing bucket object with
-different content fails that file closed and leaves its rows untouched -
-fix the cause and re-run. `--dry-run` writes nothing and flips nothing.
-Exit codes: 0 clean, 1 a file failed, 2 missing
-configuration (endpoint/bucket/credential files/database URL, by variable
-name only). Because converted masters live under the episode workspace
-prefix, deleting the episode makes them GC-eligible under the datasets
-orphan sweep like any managed master's. Every reference row must be
-converted before cutover completes: until a row converts, its masters exist
-only on the media root, so playback and job paths resolve the (missing)
-bucket master and fail visibly — nothing is read in place from the root and
-nothing is pinned into the working-set cache for it. Conversion (creation,
-re-ingest, or this tool) is the only way back.
+An episode PUTs its media into the bucket under the workspace prefix
+`datasets/<episode.workspace>/angles|audio/<file>`. Episodes are created only
+by uploading files through the UI or the upload endpoint; the masters are PUT
+into the bucket at ingest and the bucket copy is authoritative.
 
 ## Keeping Docker off C:
 
@@ -190,71 +118,9 @@ uses the ephemeral workcache scratch (`/data`) the app services mount. Editor
 sessions bind the canonical resources path for translation while streaming
 bucket blobs through the session resource route (Phase 3).
 
-## SMB
-
-`compose.smb.yaml` runs one `rclone mount` sidecar and shares `/media/podcasts`
-with the API and workers. SMB credentials live in
-`docker/rclone/rclone.conf` (gitignored), never in the Compose file: Docker
-volume options only accept inline `o=username=,password=` values, which would be
-visible in `docker inspect`.
-
-```bash
-# docker/rclone/rclone.conf (gitignored)
-# [smb]
-# type = smb
-# host = truenas.elad.net
-# user = dossier-ro
-# pass = ...            # rclone obscure <password>
-
-SMB_REMOTE=smb:Media/Podcasts \
-docker compose -f compose.yaml -f compose.dev.yaml -f compose.smb.yaml up -d
-```
-
-Set `DOSSIER_RCLONE_SMB_CACHE` to a directory on `D:`. The VFS cache is bounded
-by `RCLONE_CACHE_SIZE` (default `50G`). The sidecar needs `/dev/fuse` and
-`SYS_ADMIN`; that is already in the override. The API and workers mount the
-shared volume read-only with `rslave` propagation: they see the FUSE mount the
-sidecar creates after they start, but cannot write to it.
-
-The container path is `/media/podcasts`; a bundle below the share is selected in
-the UI as `Pottercast/S7/E10`.
-
-The rclone mount uses a fresh `podcasts-media` volume. The old CIFS-backed
-`podcasts` volume still carries the SMB credentials in its driver options, so
-remove it after recreating the stack (nothing may reference it):
-
-```bash
-docker volume rm dossier_podcasts
-```
-
-Directly bind-mounting a Windows mapped drive (`-v Z:\...`) does **not** work in
-Docker Desktop Linux containers; the container sees an empty directory.
-
-## S3
-
-`compose.s3.yaml` runs one `rclone mount` sidecar and shares `/media/s3` with the
-API and workers:
-
-```bash
-# docker/rclone/rclone.conf (gitignored)
-# [s3]
-# type = s3
-# provider = Other
-# access_key_id = ...
-# secret_access_key = ...
-# endpoint = https://truenas.elad.net:9000
-
-S3_REMOTE=s3:podcast-media \
-docker compose -f compose.yaml -f compose.dev.yaml -f compose.s3.yaml up -d
-```
-
-Set `DOSSIER_RCLONE_CACHE` to a directory on `D:`. The VFS cache is bounded by
-`RCLONE_CACHE_SIZE` (default `50G`). The sidecar needs `/dev/fuse` and
-`SYS_ADMIN`; that is already in the override.
-
 ## Persisted operator settings (`settings.json`)
 
-Operator S3/media-root settings persist in `<config_dir>/settings.json`
+Operator S3 settings persist in `<config_dir>/settings.json`
 (`DOSSIER_CONFIG_DIR`, default `/config` - the `config` compose volume:
 read-write in `api`, read-only in `worker`/`worker-gpu`/`filmcraft`/`train`)
 instead of an env file, which the app does not read at all. Precedence
@@ -271,16 +137,13 @@ contract it implements against is:
   "s3_region": "us-east-1",
   "s3_addressing_style": "path",
   "s3_access_key_file": "/config/secrets/s3_access_key",
-  "s3_secret_key_file": "/config/secrets/s3_secret_key",
-  "media_roots": "[{\"name\": \"podcasts\", \"kind\": \"smb\", \"path\": \"/media/podcasts\"}]",
-  "media_roots_file": "/media-roots.json"
+  "s3_secret_key_file": "/config/secrets/s3_secret_key"
 }
 ```
 
-Only the eight operator keys above may carry into settings - bootstrap
+Only the six operator keys above may carry into settings - bootstrap
 fields (database/queue/`*_dir` paths, backend switches) in the file are
 ignored, so the file can never redirect the database or code paths.
-`media_roots` accepts the env JSON string form or a JSON array.
 `s3_addressing_style` is `path` (default) | `virtual` | `auto` and is wired
 into the boto3 client (`auto` omits the knob, letting botocore decide).
 
@@ -418,8 +281,8 @@ and deletes that many small keys). The gated tests skip cleanly with no
 endpoint env, mirroring the real-model ASR pattern.
 
 **Status on 2026-12-10: the configured endpoint has NOT been tested.** This
-host had no `DOSSIER_S3_*` env set and no `docker/rclone/rclone.conf`
-(gitignored; only the README example exists), so no credentials were
+host had no `DOSSIER_S3_*` env set and no local credential file
+(gitignored), so no credentials were
 available for `https://truenas.elad.net:9000` or any other endpoint. Every
 "configured endpoint" cell below is therefore **UNVERIFIED** — the deliverable
 of this phase is the harness, the gated tests, and this record. Do not
@@ -756,8 +619,7 @@ face-track thumbnails and export/editor-session media are Last-Modified-only**
 (no `ETag`, no 304 — `If-Range` falls back to the date). Provider ETags are
 never sent to clients on any route. Episode playback prefers
 the bucket speaker-FLAC cache object (sidecar HEAD-gated, bucket-master
-fallback; an unconverted reference master has no bucket object and fails
-visibly), editor-session media serves bucket proxies with
+fallback), editor-session media serves bucket proxies with
 master fallback, editor-session resources stream bucket blobs (closing
 the Phase 2 omission - sessions bind the canonical resources-dir path
 while the bytes come from the store), and export downloads resolve
@@ -780,13 +642,7 @@ exists before any PUT, so the prefix is unique per episode by construction
 - same-slug concurrent ingests get different rows and can never interleave
 into one prefix (the local mkdir-loop arbitration is unchanged in local
 mode). `episode.toml` is PUT as an object and mirrored locally for
-training-discovery parity, as in Phase 2. Reference-episode masters enter
-the bucket too once imported: at creation (PUT from the read-only root,
-registered managed), via re-ingest of a ready reference episode, or
-afterwards via `tools/import_reference_masters.py` (see "Importing
-reference masters" above); until converted they exist only on their
-read-only media roots and app paths fail visibly on the missing bucket
-object.
+training-discovery parity, as in Phase 2.
 
 Subprocess consumers cannot read bucket objects, so jobs materialize their
 pin set into the bounded working-set cache (`app/storage/cache.py`,
@@ -800,9 +656,7 @@ revision. Fills download to a sibling temp, fsync, verify, then
 `os.replace`. **Validity is HEAD (size + etag/last-modified) plus SHA-256
 where the row has one - never existence-only**; a corrupt or replaced
 entry is refetched or rejected. Managed masters are immutable
-post-ingest by construction, and unconverted reference masters never
-enter the cache (converted ones are managed masters now), so no
-stale-master path exists for either regime.
+post-ingest by construction, so no stale-master path exists.
 
 Jobs pin their working set for their duration: services share one
 process-wide cache instance per `(root, cap)`, so concurrent jobs in a
@@ -844,10 +698,8 @@ Build resource pinning is likewise narrowed to what selection can pick
 cache under `/data/workcache` there; `train` uses the volume only for its
 staging scratch, separately bounded) and also in `api`, which uses the volume only as
 ephemeral scratch and streams bucket objects itself — it operates no
-working-set cache: episode playback prefers the bucket speaker-FLAC object, falls back to
-the bucket master, and an unconverted reference source fails visibly on
-its missing bucket object (converted ones stream their bucket master like
-any managed source);
+working-set cache: episode playback prefers the bucket speaker-FLAC object and
+falls back to the bucket master;
 editor-session master fallback streams the bucket master the same way
 (its proxy gate reconstructs source facts from the proxy sidecar
 instead of probing a master the API cannot materialize). The cache is
@@ -1044,13 +896,8 @@ a. **Copy, with the pre-swap code still running** (or host-side from a
    uv run python tools/copy_to_s3.py --root runs
    ```
 
-   Do **not** run `tools/import_reference_masters.py` here: it flips
-   reference rows to managed, and while the pre-swap code is still serving
-   those episodes it would read masters from the local volume that no
-   longer holds them — every such episode would be unreadable for the
-   rest of the window. The reference import runs post-swap in step (c),
-   after the wizard has configured the bucket. (Only `copy_to_s3.py` —
-   the data copy, which writes no rows — belongs pre-swap.)
+   (Only `copy_to_s3.py` — the data copy, which writes no rows — belongs
+   pre-swap.)
 
    Harvest the old endpoint/bucket/region/addressing/keys by hand from the
    retired configuration into the wizard fields in step (c) — entered there,
@@ -1065,50 +912,16 @@ a. **Copy, with the pre-swap code still running** (or host-side from a
 b. **Deploy the S3-only code.** Create `secrets/postgres_password` if absent,
    then `docker compose up`. First boot lands in setup mode (empty config
    volume) even though the bucket is already populated — that is expected.
-c. **Complete the wizard against the populated bucket, then import the
-   reference masters.** The wizard probe is a read-only `HeadBucket` only:
-   it lists and creates nothing, so it succeeds on the already-populated
-   bucket exactly as it would on an empty one (the bucket itself must
-   already exist). Enter the harvested fields from step (a) and complete
-   setup (completion downloads/verifies/uploads the pinned model
-   artifacts before marking setup complete; on failure setup stays
-   incomplete with the token valid for a retry from the wizard). Only now — with
-   the new code serving and the bucket configured in the persisted settings on
-   the `config` volume — flip the reference
-   rows (never pre-swap, see step a). Reuse the `dev`-target image from
-   step (a) (the runtime image does not copy `tools/`); the throwaway
-   container joins the Compose network so `postgres` resolves, takes the
-   passwordless DSN plus the password *file* (the same pair `compose.yaml`
-   injects into the app services), mounts the `config` volume read-only
-   at `DOSSIER_CONFIG_DIR=/config` (the wizard-written settings and key
-   files), and mounts each media root read-only at the path its persisted
-   `media_roots` entry names (the `podcasts-media` volume and
-   `/media/podcasts` below are the `compose.smb.yaml` shape — adjust the
-   volume/host path and mount target per root):
-
-   ```bash
-   docker run --rm --network dossier_default \
-     -v dossier_config:/config:ro \
-     -v /path/to/secrets/postgres_password:/run/secrets/postgres_password:ro \
-     -v dossier_podcasts-media:/media/podcasts:ro \
-     -e DOSSIER_CONFIG_DIR=/config \
-     -e DOSSIER_DATABASE_URL=postgresql+psycopg://dossier@postgres:5432/dossier \
-     -e DOSSIER_DATABASE_PASSWORD_FILE=/run/secrets/postgres_password \
-     dossier-api-dev uv run python tools/import_reference_masters.py --check-config
-   docker run --rm --network dossier_default \
-     -v dossier_config:/config:ro \
-     -v /path/to/secrets/postgres_password:/run/secrets/postgres_password:ro \
-     -v dossier_podcasts-media:/media/podcasts:ro \
-     -e DOSSIER_CONFIG_DIR=/config \
-     -e DOSSIER_DATABASE_URL=postgresql+psycopg://dossier@postgres:5432/dossier \
-     -e DOSSIER_DATABASE_PASSWORD_FILE=/run/secrets/postgres_password \
-     dossier-api-dev uv run python tools/import_reference_masters.py --dry-run
-   # then the real run (drop --dry-run); project prefix per your Compose project name
-   ```
-
-   After completion and the import, restart any worker that was already
-   running so its startup model materialization runs against the bucket
-   (jobs/stores otherwise pick the config up live).
+c. **Complete the wizard against the populated bucket.** The wizard probe is
+   a read-only `HeadBucket` only: it lists and creates nothing, so it succeeds
+   on the already-populated bucket exactly as it would on an empty one (the
+   bucket itself must already exist). Enter the harvested fields from step (a)
+   and complete setup (completion downloads/verifies/uploads the pinned model
+   artifacts before marking setup complete; on failure setup stays incomplete
+   with the token valid for a retry from the wizard). After completion,
+   restart any worker that was already running so its startup model
+   materialization runs against the bucket (jobs/stores otherwise pick the
+   config up live).
 d. **Verify the lifecycle end to end:** ingest → analyze → transcribe →
    build → export → GC (`gc_resources`/`gc_exports` counts sane, export
    downloads resolve through their markers, playback streams masters).
@@ -1128,11 +941,7 @@ key pair, so `up` needs no dummy secret files and there is no opt-in
 backend overlay. The former datasets/models/runs/exports/resources
 volumes are deleted; the remaining `workcache` volume (mounted at `/data`)
 holds only ephemeral scratch and caches (`models` download cache, `runs`
-training staging, datasets/exports/resources staging). Reference-episode
-masters are import-only on their read-only media roots and enter the
-bucket on conversion (at creation, or via
-`tools/import_reference_masters.py` after the fact); unconverted
-reference rows fail visibly instead of reading from the root.
+training staging, datasets/exports/resources staging).
 
 ## Multi-track recordings
 
@@ -1160,7 +969,7 @@ cache is derived data and can be deleted; the next analysis recreates it.
 longer required for normal UI ingest.
 
 Training (M6/M7) still discovers local episodes by scanning `episode.toml` and
-audio paths. Reference episodes and embedded speaker streams need the local
-speaker cache or an extracted FLAC before a fine-tuning run; app analysis and
-playback already handle them through the cache. This is a training follow-up,
-not an ingest limitation.
+audio paths. Embedded speaker streams need the local speaker cache or an
+extracted FLAC before a fine-tuning run; app analysis and playback already
+handle them through the cache. This is a training follow-up, not an ingest
+limitation.

@@ -23,8 +23,6 @@ import type {
   Show,
   ShowDetail,
   SpeakerTurn,
-  StorageEntry,
-  StorageRoot,
   TrainingRun,
   TrainingRunCreate,
   Transcript,
@@ -67,10 +65,6 @@ function jsonRequest<T>(path: string, method: string, body: unknown): Promise<T>
 
 export interface CreateEpisodeInput {
   title?: string;
-  /** Folder relative to `storage_root` (required together with it). */
-  source_path?: string | null;
-  /** Read-only media root name; masters are imported into the bucket. */
-  storage_root?: string | null;
 }
 
 export interface UploadEpisodeInput {
@@ -206,14 +200,6 @@ export const api = {
   createShow: (name: string, language = 'he') =>
     jsonRequest<Show>('/api/shows', 'POST', { name, language }),
   getShow: (showId: string) => request<ShowDetail>(`/api/shows/${showId}`),
-  listStorageRoots: () => request<StorageRoot[]>('/api/storage/roots'),
-  browseStorageRoot: (name: string, path = '') => {
-    const query = new URLSearchParams();
-    if (path) query.set('path', path);
-    return request<StorageEntry[]>(
-      `/api/storage/roots/${encodeURIComponent(name)}/browse?${query.toString()}`,
-    );
-  },
 
   listEpisodes: (showId: string, limit = 100, offset = 0) =>
     request<Page<Episode>>(

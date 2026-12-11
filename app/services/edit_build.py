@@ -128,17 +128,12 @@ class BuildOutcome:
 
 @dataclass(frozen=True, slots=True)
 class _SourceRef:
-    """The plain copy of a source row kept after the read phase.
-
-    It carries ``root``/``path`` so :func:`source_file` accepts it like the ORM
-    row, without holding a session-bound instance across the CLI run.
-    """
+    """The plain copy of a source row kept after the read phase."""
 
     id: UUID
     kind: str
     key: str
     path: str
-    root: str
     role: str
     sha256: str
 
@@ -149,7 +144,6 @@ class _SourceRef:
             kind=source.kind,
             key=source.key,
             path=source.path,
-            root=source.root,
             role=source.role,
             sha256=source.sha256,
         )

@@ -7,10 +7,7 @@ FLAC cache object - gated by its ``<file>.flac.json`` sidecar (HEAD size
 must agree, mirroring the tracks service's validity pre-check; downloaded
 bytes are digest-verified on the decode paths) - and otherwise streams its
 bucket master at the managed key derived from its stored path. A missing
-bucket object fails visibly, and an unconverted reference source
-(``source.root`` non-empty) is refused even when an object happens to sit
-at that key; the API never materializes masters and never reads SMB
-media roots.
+bucket object fails visibly; the API never materializes masters.
 """
 
 from __future__ import annotations
@@ -92,23 +89,13 @@ class MediaService(BaseService):
         return handle
 
     async def _bucket_master_handle(self, source: Source) -> MediaHandle | None:
-        """The bucket master handle for a source, else None when absent.
+        """The bucket master handle for a source, else None when absent."""
 
-        An unconverted reference source (``source.root`` non-empty) is
-        refused outright: a bucket object at the derived
-        ``datasets/<stored path>`` key may be an unrelated collision, and
-        HEAD existence alone must never serve it as this row's master.
-        Returning None makes :meth:`resolve` fail visibly (404), like the
-        digest-pinned tracks/edit paths refuse an unverified master.
-        """
-
-        if source.root:
-            return None
         store = self._store
         key = managed_source_key(source.path)
         if key is None:
             raise InvalidOperationError(
-                f"source path is outside its media root: {source.path}"
+                f"source path is not a valid object key: {source.path}"
             )
         try:
             head = await store.head(key)

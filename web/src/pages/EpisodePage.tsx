@@ -146,9 +146,7 @@ export function EpisodePage() {
 
   const selected = episode?.sources.find((source) => source.id === selectedId) ?? null;
   const canReingest =
-    episode?.status === 'pending' ||
-    episode?.status === 'failed' ||
-    (episode?.status === 'ready' && episode.storage === 'reference');
+    episode?.status === 'pending' || episode?.status === 'failed';
 
   const seek = (seconds: number) => {
     const media = mediaRef.current;
@@ -380,11 +378,7 @@ export function EpisodePage() {
         }
       >
         <div className="space-y-3">
-          <p className="text-sm text-fg-muted">
-            Managed episodes are re-probed from the bucket copy. Reference
-            episodes re-read their folder on the storage root and copy any
-            changes into the bucket.
-          </p>
+          <p className="text-sm text-fg-muted">The stored files will be checked again.</p>
           {formError ? (
             <p role="alert" className="text-sm text-danger-700">
               {formError}

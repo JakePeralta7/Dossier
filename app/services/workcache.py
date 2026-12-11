@@ -5,10 +5,7 @@ ffprobe or OpenCV ask here for a real local path. S3 is the only store of
 record, so a source's bucket object at its managed key is materialized
 into the working-set cache and pinned for the job's duration; a missing
 bucket object fails visibly (``StorageNotFoundError`` from the cache fill)
-instead of falling back to any local file. Converted reference masters
-carry ``root == ""`` with their workspace-relative path, so they pin
-exactly like managed masters. SMB media roots are import-only (see
-``app/services/reference_import.py``) and are never read here.
+instead of falling back to any local file.
 
 Validity is the cache's HEAD + SHA rule (see :mod:`app.storage.cache`): the
 expected digest is the row's recorded SHA-256 (shared by every row naming
@@ -41,13 +38,10 @@ from app.storage.cache import CacheRequest, WorkingSetCache
 
 
 class CacheSourceLike(Protocol):
-    """Anything carrying a media root, a stored path and its row digest."""
+    """Anything carrying a stored path and its row digest."""
 
     @property
     def id(self) -> UUID: ...
-
-    @property
-    def root(self) -> str: ...
 
     @property
     def path(self) -> str: ...

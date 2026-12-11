@@ -29,8 +29,7 @@ Named volumes: `pgdata`, `valkeydata`, `uploads`, `workcache`, `config`. Every d
 (resources, datasets, exports, models, runs) lives in the one external S3 bucket; the former
 per-root volumes are gone. `uploads` is the API/worker staging area
 (`DOSSIER_UPLOAD_DIR=/data/uploads`), separate from masters so large multipart bodies never
-land on the image filesystem. The `filmcraft` worker mounts no uploads volume (plus configured
-media roots read-only when the storage overlays are used). The browser
+land on the image filesystem. The `filmcraft` worker mounts no uploads volume. The browser
 editor mounts no volume at all: its assets are embedded in the `api`
 image and served from there.
 The `workcache` volume (derived/ephemeral - safe to wipe, never backed up) mounts read-write at
@@ -48,15 +47,8 @@ the persisted operator settings (`settings.json`) and the wizard-written S3 key 
 read-write in `api` only, read-only in the workers/train. Back it up together with `pgdata`.
 
 `compose.storage.yaml` can bind the mutable volumes (`pgdata`, `valkeydata`, `uploads`,
-`workcache`) under `DOSSIER_DATA_HOST` (default `D:/Dossier`) when C: is small. Read-only
-SMB/S3 media roots are added by `compose.smb.yaml` and `compose.s3.yaml`; they are mounted at
-`/media/...` and listed through the persisted `media_roots` setting (or its env override).
-See [storage.md](storage.md). Snapshot boundary: unlike the S3 fields (which the storage
-factories re-resolve live on every construction), the persisted `media_roots` /
-`media_roots_file` values are read once from the settings singleton at boot, so editing
-them in `settings.json` after boot takes effect only after a restart. Editing the
-*contents* of an already-configured `media_roots_file` is picked up live, because that
-file is re-read on each request.
+`workcache`) under `DOSSIER_DATA_HOST` (default `D:/Dossier`) when C: is small.
+See [storage.md](storage.md).
 
 **Upload staging:** the API can ingest synchronously and stage uploads, so `api` mounts
 `uploads` **read-write**; re-ingest runs synchronously through the API endpoint.
@@ -142,8 +134,8 @@ processes read the same variables directly. It never forwards `POSTGRES_PASSWORD
 no such variable; the password is a file secret), `DOSSIER_TEST_DATABASE_URL` or
 `DOSSIER_MIGRATION_DATABASE_URL` — the migration URL, when a production override sets one,
 reaches only the `migrate` service (see [Database roles](#database-roles)). The operator
-S3/media-root settings are the exception: they normally live in the wizard-written persisted
-file on the config volume, and the corresponding `DOSSIER_S3_*` / `DOSSIER_MEDIA_ROOTS*`
+S3 settings are the exception: they normally live in the wizard-written persisted
+file on the config volume, and the corresponding `DOSSIER_S3_*`
 environment variables are an override layer on top of it (env > persisted > defaults), set
 in a local Compose override's `environment:` or the host shell — never via a file the
 repository ships.
@@ -256,9 +248,6 @@ The Postgres password is a Compose file secret, not an environment value:
   `DOSSIER_S3_ACCESS_KEY_FILE` / `DOSSIER_S3_SECRET_KEY_FILE` (the persisted settings);
   the values are never environment variables and never logged. Host runs may instead
   point those variables at local key files.
-- SMB/S3 *media-root mount* credentials live in `docker/rclone/rclone.conf`
-  (gitignored; see [storage.md](storage.md)). That rclone sidecar pair is unrelated
-  to the object-store key above.
 
 The secret path is overridable with `POSTGRES_PASSWORD_FILE=/path/to/file`.
 
@@ -359,11 +348,8 @@ environment must either `docker compose -f compose.yaml -f compose.dev.yaml down
 lines above once. The runtime services use
 `init: true`, `cap_drop: [ALL]`, `no-new-privileges`, and for `api`/`worker`/`filmcraft`/`migrate` a
 read-only root filesystem with a `/tmp` tmpfs. `postgres` keeps its default capabilities because its
-entrypoint chowns the data directory; `media-s3`/`media-smb` keep `SYS_ADMIN` for FUSE; `train`
-and `worker-gpu` keep a writable filesystem for model/training caches. The FUSE sidecars have no
-healthcheck (`rclone mount` has no cheap self-check and a NAS blip would flap them) and do not set
-`no-new-privileges`: `fusermount` is a setuid helper and that combination must be verified against
-a real FUSE mount first.
+entrypoint chowns the data directory; `train` and `worker-gpu` keep a writable filesystem for
+model/training caches.
 
 Documented limits (CPU services only):
 
@@ -603,8 +589,6 @@ cd web && npm run gen:api && npm run check:api
 docker compose -f compose.yaml -f compose.dev.yaml config
 docker compose -f compose.yaml -f compose.dev.yaml -f compose.test.yaml config
 docker compose -f compose.yaml -f compose.dev.yaml -f compose.storage.yaml config
-docker compose -f compose.yaml -f compose.dev.yaml -f compose.s3.yaml config   # S3_REMOTE set
-docker compose -f compose.yaml -f compose.dev.yaml -f compose.smb.yaml config  # SMB_REMOTE set
 docker compose -f compose.yaml -f compose.dev.yaml build
 docker run --rm dossier-api id -u      # must not print 0
 docker run --rm dossier-worker id -u   # must not print 0

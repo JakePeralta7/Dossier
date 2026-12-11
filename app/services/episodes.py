@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -33,27 +32,8 @@ class EpisodeService(BaseService):
         self,
         show_id: UUID,
         title: str = "",
-        *,
-        source_path: str | Path | None = None,
-        storage_root: str | None = None,
     ) -> Episode:
         await self._uow.repository(Show).require(show_id)
-        if storage_root:
-            if not source_path:
-                raise InvalidOperationError(
-                    "source_path is required when storage_root is set"
-                )
-            return await IngestService(self._uow, store=self._store).create_reference(
-                show_id,
-                title,
-                root_name=storage_root,
-                source_path=source_path,
-            )
-        if source_path:
-            raise InvalidOperationError(
-                "source_path requires storage_root; upload the files or "
-                "choose a media root instead"
-            )
 
         episodes = self._uow.repository(Episode)
         async with self._uow.transaction():
@@ -70,15 +50,8 @@ class EpisodeService(BaseService):
             show_id, title, uploads
         )
 
-    async def ingest(
-        self,
-        episode_id: UUID,
-        *,
-        source_path: str | Path | None = None,
-    ) -> Episode:
-        return await IngestService(self._uow, store=self._store).ingest(
-            episode_id, source_path=source_path
-        )
+    async def ingest(self, episode_id: UUID) -> Episode:
+        return await IngestService(self._uow, store=self._store).ingest(episode_id)
 
     async def list_for_show(
         self, show_id: UUID, *, limit: int = 100, offset: int = 0

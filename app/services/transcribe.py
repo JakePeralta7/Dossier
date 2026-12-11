@@ -106,7 +106,6 @@ class _SourceRef:
     kind: str
     key: str
     path: str
-    root: str
     role: str
     stream_index: int | None
     sha256: str = ""
@@ -118,7 +117,6 @@ class _SourceRef:
             kind=source.kind,
             key=source.key,
             path=source.path,
-            root=source.root,
             role=source.role,
             stream_index=source.stream_index,
             sha256=str(getattr(source, "sha256", "") or ""),

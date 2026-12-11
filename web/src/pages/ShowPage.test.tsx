@@ -9,11 +9,10 @@ import { serveShowResourcesApi } from '../test/resources-api';
 import { server } from '../test/server';
 import { EPISODE_ID, SHOW_ID, makeResource } from '../test/fixtures';
 
-/** Mock the dialog's best-effort operator fetch plus the storage-root list. */
+/** Mock the dialog's best-effort operator fetch. */
 function serveUploadCap({ operatorFails = false }: { operatorFails?: boolean } = {}) {
   const state = { operatorRequested: false };
   server.use(
-    http.get('/api/storage/roots', () => HttpResponse.json([])),
     http.get('/api/settings/operator', () => {
       state.operatorRequested = true;
       if (operatorFails) {

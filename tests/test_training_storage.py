@@ -533,7 +533,6 @@ def test_training_reader_env_beats_persisted_file(tmp_path: Path, monkeypatch: p
                 "s3_secret_key_file": str(secret),
                 # Bootstrap keys in the file are never training config.
                 "database_url": "postgresql://evil",
-                "media_roots": "[]",
             }
         ),
         encoding="utf-8",

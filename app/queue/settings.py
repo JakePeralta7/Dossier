@@ -168,14 +168,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
         if run_checks() != 0:
             raise RuntimeError("worker startup checks failed")
     else:
-        from app.media.roots import validate_media_roots
-
-        errors = (
-            validate_registries()
-            + validate_tasks()
-            + validate_backends()
-            + validate_media_roots()
-        )
+        errors = validate_registries() + validate_tasks() + validate_backends()
         if errors:
             raise RuntimeError("worker registry check failed: " + "; ".join(errors))
 

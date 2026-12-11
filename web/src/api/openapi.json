@@ -664,102 +664,6 @@
         }
       }
     },
-    "/api/storage/roots": {
-      "get": {
-        "tags": [
-          "storage"
-        ],
-        "summary": "Storage Roots",
-        "description": "The read-only media roots the UI may offer in the add-episode dialog.",
-        "operationId": "storage_roots_api_storage_roots_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "additionalProperties": true,
-                    "type": "object"
-                  },
-                  "type": "array",
-                  "title": "Response Storage Roots Api Storage Roots Get"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Request validation or domain rule failed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorOut"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/storage/roots/{name}/browse": {
-      "get": {
-        "tags": [
-          "storage"
-        ],
-        "summary": "Browse Root",
-        "description": "List one directory under a root. Only directories and media are shown.",
-        "operationId": "browse_root_api_storage_roots__name__browse_get",
-        "parameters": [
-          {
-            "name": "name",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Name"
-            }
-          },
-          {
-            "name": "path",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "maxLength": 4096,
-              "default": "",
-              "title": "Path"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": true
-                  },
-                  "title": "Response Browse Root Api Storage Roots  Name  Browse Get"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Request validation or domain rule failed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorOut"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/shows/{show_id}/episodes": {
       "get": {
         "tags": [
@@ -4972,30 +4876,6 @@
             "maxLength": 500,
             "title": "Title",
             "default": ""
-          },
-          "source_path": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 4096
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Source Path"
-          },
-          "storage_root": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 64
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Storage Root"
           }
         },
         "additionalProperties": false,
@@ -5043,16 +4923,6 @@
           "status": {
             "$ref": "#/components/schemas/EpisodeStatus"
           },
-          "storage": {
-            "type": "string",
-            "title": "Storage",
-            "default": "managed"
-          },
-          "media_root": {
-            "type": "string",
-            "title": "Media Root",
-            "default": ""
-          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -5085,20 +4955,7 @@
         "title": "EpisodeDetailOut"
       },
       "EpisodeIngest": {
-        "properties": {
-          "source_path": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 4096
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Source Path"
-          }
-        },
+        "properties": {},
         "additionalProperties": false,
         "type": "object",
         "title": "EpisodeIngest"
@@ -5143,16 +5000,6 @@
           },
           "status": {
             "$ref": "#/components/schemas/EpisodeStatus"
-          },
-          "storage": {
-            "type": "string",
-            "title": "Storage",
-            "default": "managed"
-          },
-          "media_root": {
-            "type": "string",
-            "title": "Media Root",
-            "default": ""
           },
           "created_at": {
             "type": "string",
@@ -7434,11 +7281,6 @@
           "path": {
             "type": "string",
             "title": "Path"
-          },
-          "root": {
-            "type": "string",
-            "title": "Root",
-            "default": ""
           },
           "role": {
             "type": "string",

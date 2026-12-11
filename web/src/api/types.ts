@@ -74,19 +74,6 @@ export interface Page<T> {
 /** The single error envelope every failing API response uses. */
 export type ApiErrorBody = Schemas['ErrorOut'];
 
-export interface StorageRoot {
-  name: string;
-  kind: string;
-}
-
-export interface StorageEntry {
-  name: string;
-  path: string;
-  is_dir: boolean;
-  size: number;
-  media_type: string;
-}
-
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 export type JobKind =
   | 'analyze_episode'

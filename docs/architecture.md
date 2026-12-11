@@ -251,8 +251,7 @@ M0 through M8 are implemented. M0 installed the scaffold, security headers, DB b
 the generic registry, Compose topology and the SPA shell. M1 added `app/db/session.py`,
 `app/repositories/unit_of_work.py`, the 14 ORM models and repositories, `app/checks.py`, and
 revision `0001_initial`; `0002` indexes the biometric foreign keys, `0003` makes the job input
-index null-safe so show-scoped jobs are also idempotent, and `0004` adds per-stream sources,
-reference-episode workspaces and external media roots.
+index null-safe so show-scoped jobs are also idempotent, and `0004` adds per-stream sources.
 
 M2 added bundle discovery, probing, hashing, `IngestService`, range media playback and the
 show/episode pages. M3 made the queue real (arq, Postgres job rows, `/api/jobs`, `/ws/jobs`,
@@ -271,11 +270,9 @@ overlap and atomically publishes the transcript and the SRT the build's caption 
 Post-M8 ingest is UI-first: multiple video files are angles, and named audio streams in a
 multi-track container become one `source` per speaker with a `stream_index`. Creating an episode
 automatically enqueues `analyze_episode` (faces, turns, voiceprints); the review page lets a human
-create people, assign faces and confirm mappings. A *reference* episode created from a
-read-only SMB/S3 root has its masters PUT into the bucket at creation and registers managed
-(the root is only the import source); legacy unconverted reference rows exist only on the
-root and fail visibly in app paths until `tools/import_reference_masters.py` (or a
-re-ingest) converts them. Speaker audio is published to the bucket workspace with a local
+create people, assign faces and confirm mappings. Episodes are created only by
+uploading files, whose masters are PUT into the bucket at ingest. Speaker audio
+is published to the bucket workspace with a local
 validated working copy for VAD, voiceprints and playback. `episode.toml` is an optional import
 format rather than the normal path.
 
@@ -303,7 +300,7 @@ and run/model uploads.
 
 Operator configuration is not an env file: there is none, and the app never reads one.
 Background knobs arrive as environment variables (host shell / Compose interpolation into
-`x-app-env`, with `app/config.py` defaults). The operator S3/media-root settings persist in
+`x-app-env`, with `app/config.py` defaults). The operator S3 settings persist in
 `settings.json` on the `config` volume (env vars override the file when set), written by the
 first-run setup wizard: with no completion marker the API boots into setup mode — `/health`
 200, `/readyz` 503 `{"setup_complete": false}`, every other API route 503 `setup_required` —

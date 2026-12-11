@@ -43,8 +43,8 @@ Changing it later does not change an already-initialized database password; use 
 Background knobs (backends, thresholds, pool sizes) are **environment variables**, not a
 file: set them in the host shell and Compose interpolates them into `x-app-env` with the
 defaults from `app/config.py`, or set them per service in a local Compose override. The
-operator S3/media-root settings normally come from the wizard-written persisted file;
-`DOSSIER_S3_*` / `DOSSIER_MEDIA_ROOTS*` environment variables override it when set
+operator S3 settings normally come from the wizard-written persisted file;
+`DOSSIER_S3_*` environment variables override it when set
 (env > persisted > defaults). See [docs/infra.md](docs/infra.md#configuration).
 
 If C: is small, keep Docker's volumes on another drive:
@@ -54,11 +54,9 @@ DOSSIER_DATA_HOST=D:/Dossier \
 docker compose -f compose.yaml -f compose.dev.yaml -f compose.storage.yaml up -d --build
 ```
 
-To import masters from SMB or S3 media roots instead of uploading them, see
-[docs/storage.md](docs/storage.md). The UI exposes the configured roots and browses them
-(root browsing itself still works); masters are PUT into the bucket on conversion
-(unconverted reference rows fail visibly on the missing bucket object until imported or
-re-ingested), while analysis and labels live in the bucket workspace.
+Episodes are created by uploading files; masters are PUT into the bucket on
+ingest, while analysis and labels live in the bucket workspace. See
+[docs/storage.md](docs/storage.md).
 
 ## Develop
 
@@ -121,9 +119,8 @@ All milestones are implemented end to end:
 - **Data foundation** — 14 typed ORM models, repositories, UnitOfWork, services, registries,
   Alembic revisions (including biometric FK indexes and null-safe job idempotency).
 - **Ingest and playback** — bundle discovery, ffprobe, hashing, dedupe, dataset storage, range
-  media streaming, multi-track speaker detection, and show/episode pages. Masters created from
-  read-only SMB/S3 roots are imported into the bucket at creation; not-yet-converted reference
-  rows fail visibly until imported/re-ingested.
+  media streaming, multi-track speaker detection, and show/episode pages. Uploaded masters
+  are PUT into the bucket at creation.
 - **Detection** — YuNet face tracks and thumbnails, per-mic VAD + sherpa diarization,
   ERes2Net voiceprints, Light-ASD scoring, GPU locks, jobs, `/ws/jobs`, and the episode timeline.
 - **Mapping and labels** — cluster ↔ person ↔ face-track mapping, confirmation, voiceprint

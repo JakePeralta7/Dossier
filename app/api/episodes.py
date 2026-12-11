@@ -61,12 +61,7 @@ async def create_episode(
     jobs: JobServiceDep,
     request: Request,
 ) -> EpisodeDetailOut:
-    episode = await service.create(
-        show_id,
-        payload.title,
-        source_path=payload.source_path,
-        storage_root=payload.storage_root,
-    )
+    episode = await service.create(show_id, payload.title)
     await _enqueue_analysis(request, jobs, episode)
     return EpisodeDetailOut.model_validate(episode)
 
@@ -128,7 +123,7 @@ async def get_episode(
 async def ingest_episode(
     episode_id: UUID, payload: EpisodeIngest, service: EpisodeServiceDep
 ) -> EpisodeDetailOut:
-    episode = await service.ingest(episode_id, source_path=payload.source_path)
+    episode = await service.ingest(episode_id)
     return EpisodeDetailOut.model_validate(episode)
 
 

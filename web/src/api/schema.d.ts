@@ -230,46 +230,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/storage/roots": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Storage Roots
-         * @description The read-only media roots the UI may offer in the add-episode dialog.
-         */
-        get: operations["storage_roots_api_storage_roots_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/storage/roots/{name}/browse": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Browse Root
-         * @description List one directory under a root. Only directories and media are shown.
-         */
-        get: operations["browse_root_api_storage_roots__name__browse_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/shows/{show_id}/episodes": {
         parameters: {
             query?: never;
@@ -1292,10 +1252,6 @@ export interface components {
              * @default
              */
             title: string;
-            /** Source Path */
-            source_path?: string | null;
-            /** Storage Root */
-            storage_root?: string | null;
         };
         /** EpisodeDetailOut */
         EpisodeDetailOut: {
@@ -1317,16 +1273,6 @@ export interface components {
             duration_s?: number | null;
             status: components["schemas"]["EpisodeStatus"];
             /**
-             * Storage
-             * @default managed
-             */
-            storage: string;
-            /**
-             * Media Root
-             * @default
-             */
-            media_root: string;
-            /**
              * Created At
              * Format: date-time
              */
@@ -1340,10 +1286,7 @@ export interface components {
             sources: components["schemas"]["SourceOut"][];
         };
         /** EpisodeIngest */
-        EpisodeIngest: {
-            /** Source Path */
-            source_path?: string | null;
-        };
+        EpisodeIngest: Record<string, never>;
         /** EpisodeOut */
         EpisodeOut: {
             /**
@@ -1363,16 +1306,6 @@ export interface components {
             /** Duration S */
             duration_s?: number | null;
             status: components["schemas"]["EpisodeStatus"];
-            /**
-             * Storage
-             * @default managed
-             */
-            storage: string;
-            /**
-             * Media Root
-             * @default
-             */
-            media_root: string;
             /**
              * Created At
              * Format: date-time
@@ -2391,11 +2324,6 @@ export interface components {
             /** Path */
             path: string;
             /**
-             * Root
-             * @default
-             */
-            root: string;
-            /**
              * Role
              * @default
              */
@@ -3023,72 +2951,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorOut"];
-                };
-            };
-            /** @description Request validation or domain rule failed */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorOut"];
-                };
-            };
-        };
-    };
-    storage_roots_api_storage_roots_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
-                };
-            };
-            /** @description Request validation or domain rule failed */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorOut"];
-                };
-            };
-        };
-    };
-    browse_root_api_storage_roots__name__browse_get: {
-        parameters: {
-            query?: {
-                path?: string;
-            };
-            header?: never;
-            path: {
-                name: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[];
                 };
             };
             /** @description Request validation or domain rule failed */

@@ -30,7 +30,7 @@ x-hardening: &hardening
 # (the app no longer reads any env *file*; Compose interpolation from the
 # host shell still works for the `${...:-default}` values below). Every
 # non-optional runtime setting is listed here with its app/config.py default.
-# Operator settings (S3 endpoint/bucket/region/addressing/keys, media roots)
+# Operator settings (S3 endpoint/bucket/region/addressing/keys)
 # are NOT passed here: they live in the persisted settings.json on the config
 # volume (resolved env > persisted file > defaults in app/config.py), so a
 # blank/default env value can never shadow the wizard-written file. Set a
@@ -122,9 +122,6 @@ x-app-env: &app-env
   DOSSIER_RESOURCES_MAX_PER_SHOW: "${DOSSIER_RESOURCES_MAX_PER_SHOW:-200}"
   DOSSIER_RESOURCES_GC_GRACE_DAYS: "${DOSSIER_RESOURCES_GC_GRACE_DAYS:-7}"
   DOSSIER_EXPORTS_RETENTION_DAYS: "${DOSSIER_EXPORTS_RETENTION_DAYS:-30}"
-  # DOSSIER_MEDIA_ROOTS / DOSSIER_MEDIA_ROOTS_FILE are persisted-file settings
-  # (see the x-app-env note above); an env override belongs in a local
-  # Compose override, not here.
   DOSSIER_AUDIO_CACHE: "${DOSSIER_AUDIO_CACHE:-true}"
 
   # Queue, locks, upload bounds. DOSSIER_QUEUE_NAME is set per service.
@@ -377,8 +374,7 @@ services:
 
   filmcraft:
     # The dedicated `edit` worker: one FilmCraft CLI at a time, no GPU and no
-    # model or upload volumes. Media roots are added read-only by
-    # compose.smb.yaml / compose.s3.yaml when they are configured.
+    # model or upload volumes.
     build:
       context: .
       dockerfile: docker/filmcraft.Dockerfile

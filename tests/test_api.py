@@ -145,6 +145,9 @@ async def test_person_and_episode_routes(client: AsyncClient) -> None:
     assert episode.status_code == 201
     episode_id = episode.json()["id"]
     assert episode.json()["status"] == "pending"
+    # The removed storage discriminators are no longer echoed.
+    assert "storage" not in episode.json()
+    assert "media_root" not in episode.json()
 
     episodes = await client.get(f"/api/shows/{show['id']}/episodes")
     assert episodes.status_code == 200
@@ -155,54 +158,34 @@ async def test_person_and_episode_routes(client: AsyncClient) -> None:
     assert episode_detail.json()["sources"] == []
 
 
-async def test_storage_roots_and_browse(
-    client: AsyncClient, monkeypatch, tmp_path
-) -> None:  # type: ignore[no-untyped-def]
-    import json
+async def test_storage_roots_routes_are_gone(client: AsyncClient) -> None:
+    # Storage-root ingest was removed: no roots list or browse endpoint.
+    assert (await client.get('/api/storage/roots')).status_code == 404
+    assert (await client.get('/api/storage/roots/podcasts/browse')).status_code == 404
 
-    from app.config import settings
 
-    root = tmp_path / "podcasts"
-    (root / "Pottercast" / "S7" / "E10").mkdir(parents=True)
-    (root / "Pottercast" / "S7" / "E10" / "all.mov").write_bytes(b"x")
-    monkeypatch.setattr(settings, "media_roots_file", None)
-    monkeypatch.setattr(
-        settings,
-        "media_roots",
-        json.dumps(
-            [
-                {
-                    "name": "podcasts",
-                    "kind": "smb",
-                    "path": root.as_posix(),
-                }
-            ]
-        ),
+async def test_create_and_ingest_reject_removed_path_fields(
+    client: AsyncClient,
+) -> None:
+    # The removed fields fail loudly (extra="forbid") instead of being
+    # silently ignored: creation is upload-only, re-ingest takes no path.
+    show = (await client.post("/api/shows", json={"name": "Path Rejection"})).json()
+
+    created = await client.post(
+        f"/api/shows/{show['id']}/episodes",
+        json={"title": "Old", "storage_root": "podcasts", "source_path": "E10"},
     )
+    assert created.status_code == 422
 
-    roots = await client.get("/api/storage/roots")
-    assert roots.status_code == 200
-    assert roots.json()[0]["name"] == "podcasts"
-    assert roots.json()[0]["kind"] == "smb"
-    # The host mount path never leaves the server.
-    assert "path" not in roots.json()[0]
-
-    browsed = await client.get("/api/storage/roots/podcasts/browse")
-    assert browsed.status_code == 200
-    assert [row["name"] for row in browsed.json()] == ["Pottercast"]
-
-    nested = await client.get(
-        "/api/storage/roots/podcasts/browse",
-        params={"path": "Pottercast/S7/E10"},
+    episode = (
+        await client.post(
+            f"/api/shows/{show['id']}/episodes", json={"title": "Episode One"}
+        )
+    ).json()
+    ingested = await client.post(
+        f"/api/episodes/{episode['id']}/ingest", json={"source_path": "E10"}
     )
-    assert nested.status_code == 200
-    assert nested.json()[0]["name"] == "all.mov"
-    assert nested.json()[0]["is_dir"] is False
-
-    escaped = await client.get(
-        "/api/storage/roots/podcasts/browse", params={"path": "../"}
-    )
-    assert escaped.status_code == 422
+    assert ingested.status_code == 422
 
 
 async def test_split_route(client: AsyncClient, uow: UnitOfWork) -> None:

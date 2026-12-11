@@ -57,19 +57,12 @@ Voiceprints and faceprints are biometric templates:
   both volumes are gitignored by construction and never part of an image or a release artifact.
   Back up `pgdata`, the `config` volume and the bucket together, consistently.
 - The release terms of the podcast masters govern the dataset. Do not publish them.
-- A **reference** episode points at masters on a read-only SMB/S3 media root, which is an
-  import source and archive only: Dossier never writes the source. The conversion tool
-  (`tools/import_reference_masters.py`) copies each master into the bucket under the episode
-  workspace prefix, verifies HEAD size and SHA-256, and flips the row to managed - after
-  conversion the bucket copy is authoritative and the media-root original is no longer read.
-  New episodes created from a media root in object-store mode are imported the same way at
-  creation. Deleting an episode removes its database rows and workspace, and its bucketed
-  masters then become GC-eligible under the datasets orphan sweep (see `docs/storage.md`).
-  Until conversion runs, an unconverted reference master exists only on its root: root
-  browsing in the UI still works, but playback and job paths resolve the missing bucket
-  master and fail visibly — conversion (via the tool above or a re-ingest) is required
-  before the episode works again. The speaker audio cache under `analysis/audio/` is
-  derived data.
+- Episodes are created only by uploading files; Dossier PUTs each master into
+  the bucket under the episode workspace prefix at ingest, and the bucket copy
+  is authoritative. Deleting an episode removes its database rows and workspace,
+  and its bucketed masters then become GC-eligible under the datasets orphan
+  sweep (see `docs/storage.md`). The speaker audio cache under `analysis/audio/`
+  is derived data.
 - `app/ui/` is a build artifact and is gitignored. `web/dist/` is a build artifact.
 
 ## Retention

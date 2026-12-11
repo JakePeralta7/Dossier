@@ -429,15 +429,6 @@ def run(*, schema_only: bool = False) -> int:
             print(f"  - {error}", file=sys.stderr)
         return 1
 
-    from app.media.roots import validate_media_roots
-
-    storage_errors = validate_media_roots()
-    if storage_errors:
-        print("FAIL: media root check found problems:", file=sys.stderr)
-        for error in storage_errors:
-            print(f"  - {error}", file=sys.stderr)
-        return 1
-
     from app.queue.registry import TASK_REGISTRY
 
     print(

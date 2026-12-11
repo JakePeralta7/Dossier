@@ -54,8 +54,6 @@ class Source(UUIDPrimaryKeyMixin, Base):
     # Named audio stream inside a multi-track container. ``None`` means the
     # source is a whole file (an angle, a separate microphone file or a mix).
     stream_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    # Configured external media root; the empty string means ``datasets_dir``.
-    root: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
     # ``program`` for the editorial angle, otherwise the bundle role.
     role: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
     sha256: Mapped[str] = mapped_column(

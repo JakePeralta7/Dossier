@@ -84,8 +84,8 @@ class SessionMedia:
     # The H.264/AAC browser proxy; None when it vanished since the session
     # (in object-store mode the bucket marker is re-resolved per request).
     proxy: Path | None
-    # The master file in local/reference mode; None when the managed master
-    # lives only in the bucket (Phase 4), served via master_key instead.
+    # The local master file when one resolves; None when the master lives
+    # only in the bucket, served via master_key instead.
     master: Path | None
     master_type: str
     source_id: UUID

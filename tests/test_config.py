@@ -308,8 +308,6 @@ def _clear_operator_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "DOSSIER_S3_ADDRESSING_STYLE",
         "DOSSIER_S3_ACCESS_KEY_FILE",
         "DOSSIER_S3_SECRET_KEY_FILE",
-        "DOSSIER_MEDIA_ROOTS",
-        "DOSSIER_MEDIA_ROOTS_FILE",
         "DOSSIER_CONFIG_DIR",
     ):
         monkeypatch.delenv(variable, raising=False)
@@ -351,7 +349,6 @@ def test_persisted_file_overrides_defaults(tmp_path: Path, monkeypatch: pytest.M
             "s3_addressing_style": "virtual",
             "s3_access_key_file": str(access),
             "s3_secret_key_file": str(secret),
-            "media_roots": '[{"name":"podcasts","kind":"smb","path":"/media/podcasts"}]',
         },
     )
 
@@ -363,13 +360,36 @@ def test_persisted_file_overrides_defaults(tmp_path: Path, monkeypatch: pytest.M
     assert settings.s3_addressing_style == "virtual"
     assert settings.s3_access_key_file == access
     assert settings.s3_secret_key_file == secret
-    assert json.loads(settings.media_roots)[0]["name"] == "podcasts"
     assert resolve_s3_config(settings).configured is True
     assert settings.setup_complete is False  # no completion marker yet
 
 
-def test_persisted_media_roots_array_form(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_persisted_legacy_media_roots_keys_are_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A settings.json written by a version that still carried the removed
+    # media-roots settings must load gracefully: the keys are no longer in
+    # the persisted whitelist, so they are filtered out like any other
+    # non-operator key (string and array forms alike).
     _clear_operator_env(monkeypatch)
+    _write_persisted(
+        tmp_path,
+        {
+            "schema_version": 1,
+            "setup_completed_at": "2026-12-10T12:00:00Z",
+            "s3_bucket": "file-bucket",
+            "media_roots": '[{"name":"podcasts","kind":"smb","path":"/media/podcasts"}]',
+            "media_roots_file": "/run/config/media-roots.json",
+        },
+    )
+
+    settings = Settings(config_dir=tmp_path)
+
+    assert settings.s3_bucket == "file-bucket"
+    assert settings.setup_complete is True
+    assert not hasattr(settings, "media_roots")
+    assert not hasattr(settings, "media_roots_file")
+
     _write_persisted(
         tmp_path,
         {
@@ -379,10 +399,14 @@ def test_persisted_media_roots_array_form(tmp_path: Path, monkeypatch: pytest.Mo
     )
 
     settings = Settings(config_dir=tmp_path)
+    assert not hasattr(settings, "media_roots")
 
-    assert json.loads(settings.media_roots) == [
-        {"name": "archive", "kind": "smb", "path": "/media/archive"}
-    ]
+    # The removed env vars are likewise inert (no such settings field).
+    monkeypatch.setenv("DOSSIER_MEDIA_ROOTS", "[]")
+    monkeypatch.setenv("DOSSIER_MEDIA_ROOTS_FILE", "/run/config/media-roots.json")
+    settings = Settings(config_dir=tmp_path)
+    assert not hasattr(settings, "media_roots")
+    assert not hasattr(settings, "media_roots_file")
 
 
 def test_env_overrides_persisted_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

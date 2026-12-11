@@ -18,7 +18,6 @@ from app.media.bundle import (
 )
 from app.media.probe import ProbeResult, VideoInfo, probe
 from app.media.storage import UploadItem
-from app.repositories.episode import EpisodeRepository
 from app.services.ingest import IngestService
 from app.services.shows import ShowService
 from tests.fakes import FakeObjectStore
@@ -206,7 +205,6 @@ async def test_ingest_persists_stream_indexes(uow, tmp_path) -> None:  # type: i
     )
 
     assert episode.status == "ready"
-    assert episode.storage == "managed"
     mics = [item for item in episode.sources if item.kind == KIND_MIC]
     assert [item.key for item in mics] == ["vered", "moran"]
     assert [item.stream_index for item in mics] == [2, 3]
@@ -219,60 +217,3 @@ async def test_ingest_persists_stream_indexes(uow, tmp_path) -> None:  # type: i
     text = manifest.read_text(encoding="utf-8")
     assert "stream = 2" in text
     assert "stream = 3" in text
-
-
-async def test_reference_ingest_keeps_media_outside_dataset(
-    uow, tmp_path, monkeypatch
-) -> None:  # type: ignore[no-untyped-def]
-    media = tmp_path / "media"
-    make_multitrack_video(media / "E10" / "all.mp4", speakers=("Illor", "Vered"))
-    make_multitrack_video(
-        media / "E10" / "girls.mp4", speakers=("Dana", "Amit")
-    )
-    datasets = tmp_path / "datasets"
-    show = await ShowService(uow).create("Reference Show")
-    from app.config import settings
-
-    monkeypatch.setattr(settings, "media_roots_file", None)
-    monkeypatch.setattr(
-        settings,
-        "media_roots",
-        f'[{{"name":"podcasts","kind":"smb","path":"{media.as_posix()}"}}]',
-    )
-
-    service = _service(uow, tmp_path)
-    episode = await service.create_reference(
-        show.id,
-        "S7E10",
-        root_name="podcasts",
-        source_path="E10",
-    )
-    fake_store = service.fake_store  # type: ignore[attr-defined]
-
-    assert episode.status == "ready"
-    # Masters are imported into the bucket at creation and register managed.
-    assert episode.storage == "managed"
-    assert episode.workspace
-    assert (datasets / episode.workspace).is_dir()
-    angles = [item for item in episode.sources if item.kind == KIND_ANGLE]
-    mics = [item for item in episode.sources if item.kind == KIND_MIC]
-    assert len(angles) == 2
-    assert [item.stream_index for item in mics] == [2]
-    assert all(item.root == "" for item in episode.sources)
-    assert all(f"datasets/{item.path}" in fake_store.objects for item in episode.sources)
-    assert all(not (datasets / item.path).exists() for item in episode.sources)
-    assert await uow.repo(EpisodeRepository).count_for_show(show.id) == 1
-
-    refresh_service = _service(uow, tmp_path)
-    refresh_service.fake_store = fake_store  # type: ignore[attr-defined]
-    refresh_service._store = fake_store  # noqa: SLF001
-    from app.services.episodes import EpisodeService
-
-    await EpisodeService(uow).update(episode.id, status="failed")
-    refreshed = await refresh_service.ingest(episode.id)
-    assert refreshed.status == "ready"
-    assert refreshed.workspace == episode.workspace
-    workspaces = [path for path in (datasets / "shows").glob("*/*") if path.is_dir()]
-    assert len(workspaces) == 1
-    assert len([item for item in refreshed.sources if item.kind == KIND_ANGLE]) == 2
-    assert len([item for item in refreshed.sources if item.kind == KIND_MIC]) == 1

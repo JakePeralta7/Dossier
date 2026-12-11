@@ -177,16 +177,6 @@ async def test_ingest_integrity_error_keeps_the_outer_unit_usable(
     assert await uow.repo(EpisodeRepository).count_for_show(show.id) == 2
 
 
-async def test_bare_source_path_create_is_rejected(uow, tmp_path) -> None:  # type: ignore[no-untyped-def]
-    source = make_bundle(tmp_path / "outside" / "bundle", spec=True)
-    show = await ShowService(uow).create("Outside Show")
-
-    with pytest.raises(InvalidOperationError):
-        await EpisodeService(uow).create(show.id, "", source_path=str(source))
-
-    assert await uow.repo(EpisodeRepository).count_for_show(show.id) == 0
-
-
 async def test_upload_stages_and_moves_files(uow, tmp_path) -> None:  # type: ignore[no-untyped-def]
     source = make_bundle(tmp_path / "source", spec=True)
     show = await ShowService(uow).create("Upload Show")

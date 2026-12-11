@@ -190,12 +190,8 @@ def test_upgrade_check_downgrade_upgrade() -> None:
             assert {
                 ("job", "params"),
                 ("source", "stream_index"),
-                ("source", "root"),
                 ("source", "role"),
-                ("episode", "storage"),
                 ("episode", "workspace"),
-                ("episode", "media_root"),
-                ("episode", "media_path"),
                 ("episode", "transcript_generation"),
                 ("episode", "transcript_sha256"),
                 ("episode", "captions_sha256"),
@@ -215,6 +211,22 @@ def test_upgrade_check_downgrade_upgrade() -> None:
                 ("show_resource", "updated_at"),
             } <= columns
             assert ("show_resource", "details") not in columns
+
+            # 0017: storage-root columns and the storage check are gone
+            # (storage is S3 upload only; the columns had no readers left).
+            assert {
+                ("source", "root"),
+                ("episode", "storage"),
+                ("episode", "media_root"),
+                ("episode", "media_path"),
+            }.isdisjoint(columns)
+            storage_check = connection.execute(
+                text(
+                    "SELECT count(*) FROM pg_constraint "
+                    "WHERE conname = 'ck_episode_storage'"
+                )
+            ).scalar_one()
+            assert storage_check == 0
 
             resource_metadata_default = connection.execute(
                 text(

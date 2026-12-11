@@ -24,9 +24,7 @@ Path: ``<config_dir>/settings.json`` where ``config_dir`` is the
       "s3_region": "us-east-1",
       "s3_addressing_style": "path",                  // "path" | "virtual" | "auto"
       "s3_access_key_file": "/config/secrets/s3_access_key",
-      "s3_secret_key_file": "/config/secrets/s3_secret_key",
-      "media_roots": "[{\\"name\\": \\"podcasts\\", \\"kind\\": \\"smb\\", \\"path\\": \\"/media/podcasts\\"}]",
-      "media_roots_file": "/run/config/media-roots.json"
+      "s3_secret_key_file": "/config/secrets/s3_secret_key"
     }
 
 Only the keys in :data:`PERSISTED_FIELDS` (plus the ``schema_version`` /
@@ -121,8 +119,6 @@ PERSISTED_FIELDS: frozenset[str] = frozenset(
         "s3_addressing_style",
         "s3_access_key_file",
         "s3_secret_key_file",
-        "media_roots",
-        "media_roots_file",
     }
 )
 
@@ -742,15 +738,6 @@ class Settings(BaseSettings):
             return value.strip() or None
         return value
 
-    @field_validator("media_roots", mode="before")
-    @classmethod
-    def _media_roots_may_be_a_json_array(cls, value: object) -> object:
-        """The persisted file may carry the roots as a JSON array; the field stays a string."""
-
-        if isinstance(value, (list, tuple)):
-            return json.dumps(list(value))
-        return value
-
     @field_validator("asr_language", mode="before")
     @classmethod
     def _auto_asr_language(cls, value: object) -> object:
@@ -1025,12 +1012,6 @@ class Settings(BaseSettings):
     # Published exports (media + sidecar) older than this are removed by the
     # gc_exports sweep. 0 keeps every export.
     exports_retention_days: int = Field(default=30, ge=0)
-    # Read-only external media roots (SMB/S3 mounts). JSON array, e.g.
-    # [{"name":"podcasts","kind":"smb","path":"/media/podcasts"}]. The file form
-    # keeps large configurations out of the environment.
-    media_roots: str = ""
-    media_roots_file: Path | None = None
-    # The workspace for reference episodes still lives under datasets_dir.
     # Speaker audio is cached here because the original container may be on a
     # slow or metered network mount.
     audio_cache: bool = True

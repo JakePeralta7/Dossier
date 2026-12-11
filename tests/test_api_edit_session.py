@@ -259,7 +259,6 @@ async def add_source(
             key=key,
             path=relative,
             sha256="",
-            root="",
         )
     )
     # The session service releases its read transaction before probing; a
@@ -468,7 +467,6 @@ async def test_virtual_media_names_never_carry_a_host_path(
             key="../..\\C:\\evil name\x1f",
             path=relative,
             sha256="",
-            root="",
         )
     )
     await uow.commit()

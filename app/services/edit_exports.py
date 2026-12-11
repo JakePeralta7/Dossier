@@ -186,7 +186,6 @@ class _SourceRef:
     id: UUID
     key: str
     path: str
-    root: str
     sha256: str = ""
 
     @classmethod
@@ -195,7 +194,6 @@ class _SourceRef:
             id=source.id,
             key=source.key,
             path=source.path,
-            root=source.root,
             sha256=source.sha256 or "",
         )
 
@@ -739,8 +737,7 @@ class EditExportService(BaseService):
         Finally every embedded *absolute* path is verified to exist -
         missing media fails here with a domain error naming counts and
         file names only, before any CLI launch. Relative embedded paths
-        (fixtures) are not verified; reference-root paths verify by
-        existence and need no pin. Returns ``(pinned, created_exact)``.
+        (fixtures) are not verified. Returns ``(pinned, created_exact)``.
         """
 
         embedded = _embedded_media_paths(stored.content)
