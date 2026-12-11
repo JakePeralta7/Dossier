@@ -94,7 +94,9 @@ describe('SubjectQueue shortcuts', () => {
         />
       </>,
     );
-    await user.click(screen.getByRole('combobox'));
+    // Closed searchable combobox trigger is a button (input takes
+    // role="combobox" once the popup opens).
+    await user.click(screen.getByRole('button', { name: 'Person' }));
     // The popup owns the keyboard even if focus is moved back to the queue.
     queue().focus();
     await user.keyboard('j');

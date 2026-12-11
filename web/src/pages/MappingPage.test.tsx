@@ -51,7 +51,9 @@ function queue(): HTMLElement {
 }
 
 function personPicker(): HTMLElement {
-  return screen.getByRole('combobox', { name: 'Person' });
+  // ui-components APG focus carrier: the closed searchable trigger is a
+  // button; the input carries role="combobox" only while the popup is open.
+  return screen.getByRole('button', { name: 'Person' });
 }
 
 async function selectPerson(user: ReturnType<typeof userEvent.setup>, name: string) {
