@@ -4,7 +4,9 @@ import {
   Download,
   FileUp,
   FolderOpen,
+  Pencil,
   Plus,
+  Trash2,
 } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
@@ -13,6 +15,7 @@ import {
   Card,
   CardBody,
   CardHeader,
+  ConfirmDialog,
   Dialog,
   EmptyState,
   ErrorState,
@@ -20,6 +23,7 @@ import {
   Input,
   Loading,
   PageLayout,
+  Select,
   StatusBadge,
   TabItem,
   TabList,
@@ -28,7 +32,7 @@ import {
   type BadgeVariant,
 } from '@ui';
 import { api } from '../api/client';
-import type { Episode, OperatorSettings, ShowDetail } from '../api/types';
+import type { Episode, OperatorSettings, Season, ShowDetail } from '../api/types';
 import { formatDuration } from '../api/format';
 import { ResourcesPanel } from '../features/resources/ResourcesPanel';
 
@@ -44,12 +48,26 @@ export function ShowPage() {
   const navigate = useNavigate();
   const [show, setShow] = useState<ShowDetail | null>(null);
   const [episodes, setEpisodes] = useState<Episode[]>([]);
+  const [seasons, setSeasons] = useState<Season[]>([]);
   const [episodeTotal, setEpisodeTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
 
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState('');
+  const [uploadSeason, setUploadSeason] = useState('');
+  const [uploadNewSeasonName, setUploadNewSeasonName] = useState('');
+  const [newSeasonOpen, setNewSeasonOpen] = useState(false);
+  const [newSeasonName, setNewSeasonName] = useState('');
+  const [newSeasonError, setNewSeasonError] = useState<string | null>(null);
+  const [creatingSeason, setCreatingSeason] = useState(false);
+  const [seasonToRename, setSeasonToRename] = useState<Season | null>(null);
+  const [renameName, setRenameName] = useState('');
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  const [seasonToDelete, setSeasonToDelete] = useState<Season | null>(null);
+  const [deletingSeason, setDeletingSeason] = useState(false);
+  const [deleteSeasonError, setDeleteSeasonError] = useState<string | null>(null);
   const [files, setFiles] = useState<File[]>([]);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -66,13 +84,15 @@ export function ShowPage() {
     setLoading(true);
     setError(null);
     try {
-      const [detail, page] = await Promise.all([
+      const [detail, page, seasonList] = await Promise.all([
         api.getShow(id),
         api.listEpisodes(id),
+        api.listSeasons(id),
       ]);
       setShow(detail);
       setEpisodes(page.items);
       setEpisodeTotal(page.total);
+      setSeasons(seasonList);
     } catch (err) {
       setError(err);
     } finally {
@@ -108,6 +128,8 @@ export function ShowPage() {
       setTitle('');
       setFiles([]);
       setFormError(null);
+      setUploadSeason('');
+      setUploadNewSeasonName('');
     }
   };
 
@@ -139,14 +161,28 @@ export function ShowPage() {
 
   const submit = async () => {
     setFormError(null);
+    if (!uploadSeason) {
+      setFormError('Choose a season for this episode.');
+      return;
+    }
+    if (uploadSeason === '__new__' && !uploadNewSeasonName.trim()) {
+      setFormError('Enter a name for the new season.');
+      return;
+    }
     if (files.length === 0) {
       setFormError('Choose files or a folder to upload.');
       return;
     }
     setSaving(true);
     try {
+      let seasonId = uploadSeason;
+      if (uploadSeason === '__new__') {
+        const created = await api.createSeason(id, uploadNewSeasonName.trim());
+        seasonId = created.id;
+      }
       const episode = await api.uploadEpisode(id, {
         title: title.trim(),
+        seasonId,
         files,
         paths: files.map((file) => file.webkitRelativePath || file.name),
       });
@@ -159,6 +195,132 @@ export function ShowPage() {
       setSaving(false);
     }
   };
+
+  const openNewSeason = () => {
+    setNewSeasonName('');
+    setNewSeasonError(null);
+    setNewSeasonOpen(true);
+  };
+
+  const closeNewSeason = (next: boolean) => {
+    if (!next && !creatingSeason) {
+      setNewSeasonOpen(false);
+      setNewSeasonName('');
+      setNewSeasonError(null);
+    }
+  };
+
+  const submitNewSeason = async () => {
+    const name = newSeasonName.trim();
+    if (!name) {
+      setNewSeasonError('Enter a season name.');
+      return;
+    }
+    setCreatingSeason(true);
+    setNewSeasonError(null);
+    try {
+      await api.createSeason(id, name);
+      setNewSeasonOpen(false);
+      setNewSeasonName('');
+      await load();
+    } catch (err) {
+      setNewSeasonError(err instanceof Error ? err.message : 'Could not create the season.');
+    } finally {
+      setCreatingSeason(false);
+    }
+  };
+
+  const openRenameSeason = (season: Season) => {
+    setSeasonToRename(season);
+    setRenameName(season.name);
+    setRenameError(null);
+  };
+
+  const closeRenameSeason = (next: boolean) => {
+    if (!next && !renaming) {
+      setSeasonToRename(null);
+      setRenameName('');
+      setRenameError(null);
+    }
+  };
+
+  const submitRenameSeason = async () => {
+    if (!seasonToRename) return;
+    const name = renameName.trim();
+    if (!name) {
+      setRenameError('Enter a season name.');
+      return;
+    }
+    setRenaming(true);
+    setRenameError(null);
+    try {
+      await api.renameSeason(id, seasonToRename.id, name);
+      setSeasonToRename(null);
+      setRenameName('');
+      await load();
+    } catch (err) {
+      setRenameError(err instanceof Error ? err.message : 'Could not rename the season.');
+    } finally {
+      setRenaming(false);
+    }
+  };
+
+  const closeDeleteSeason = (next: boolean) => {
+    if (!next && !deletingSeason) {
+      setSeasonToDelete(null);
+      setDeleteSeasonError(null);
+    }
+  };
+
+  const confirmDeleteSeason = async () => {
+    if (!seasonToDelete) return;
+    setDeletingSeason(true);
+    setDeleteSeasonError(null);
+    try {
+      await api.deleteSeason(id, seasonToDelete.id);
+      setSeasonToDelete(null);
+      await load();
+    } catch (err) {
+      setDeleteSeasonError(
+        err instanceof Error ? err.message : 'Could not delete the season.',
+      );
+    } finally {
+      setDeletingSeason(false);
+    }
+  };
+
+  const seasonGroups = seasons.map((season) => ({
+    season,
+    items: episodes.filter((episode) => episode.season_id === season.id),
+  }));
+  const knownSeasonIds = new Set(seasons.map((season) => season.id));
+  const unseasonedEpisodes = episodes.filter(
+    (episode) => !episode.season_id || !knownSeasonIds.has(episode.season_id),
+  );
+
+  const episodeRow = (episode: Episode) => (
+    <div
+      key={episode.id}
+      className="flex items-center justify-between gap-3 rounded-lg border border-border px-4 py-3 transition-colors hover:border-accent-500"
+    >
+      <Link to={`/episodes/${episode.id}`} className="min-w-0 flex-1">
+        <p className="truncate font-medium text-fg">
+          {episode.title || 'Untitled episode'}
+        </p>
+        <p className="text-xs text-fg-muted">
+          {formatDuration(episode.duration_s)}
+        </p>
+      </Link>
+      <div className="flex shrink-0 items-center gap-3">
+        <StatusBadge status={episode.status} toneMap={EPISODE_TONES} />
+        <Button asChild variant="secondary" size="sm">
+          <Link to={`/episodes/${episode.id}/editor`}>
+            <Clapperboard size={15} /> Open in editor
+          </Link>
+        </Button>
+      </div>
+    </div>
+  );
 
   return (
     <PageLayout
@@ -203,10 +365,17 @@ export function ShowPage() {
               <Card variant="bordered" padding="none" className="lg:col-span-2">
                 <CardHeader
                   title="Episodes"
-                  actions={<span className="text-sm text-fg-muted">{episodeTotal} total</span>}
+                  actions={
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm text-fg-muted">{episodeTotal} total</span>
+                      <Button variant="secondary" size="sm" onClick={openNewSeason}>
+                        <Plus size={15} /> New season
+                      </Button>
+                    </div>
+                  }
                 />
                 <CardBody>
-                  {episodes.length === 0 ? (
+                  {episodes.length === 0 && seasons.length === 0 ? (
                     <EmptyState
                       title="No episodes"
                       description="Upload a bundle of angles and microphones."
@@ -217,30 +386,56 @@ export function ShowPage() {
                       }
                     />
                   ) : (
-                    <div className="space-y-2">
-                      {episodes.map((episode) => (
-                        <div
-                          key={episode.id}
-                          className="flex items-center justify-between gap-3 rounded-lg border border-border px-4 py-3 transition-colors hover:border-accent-500"
-                        >
-                          <Link to={`/episodes/${episode.id}`} className="min-w-0 flex-1">
-                            <p className="truncate font-medium text-fg">
-                              {episode.title || 'Untitled episode'}
-                            </p>
-                            <p className="text-xs text-fg-muted">
-                              {formatDuration(episode.duration_s)}
-                            </p>
-                          </Link>
-                          <div className="flex shrink-0 items-center gap-3">
-                            <StatusBadge status={episode.status} toneMap={EPISODE_TONES} />
-                            <Button asChild variant="secondary" size="sm">
-                              <Link to={`/episodes/${episode.id}/editor`}>
-                                <Clapperboard size={15} /> Open in editor
-                              </Link>
-                            </Button>
+                    <div className="space-y-6">
+                      {seasonGroups.map(({ season, items }) => (
+                        <section key={season.id} aria-label={season.name}>
+                          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                            <h3 className="text-sm font-semibold text-fg">
+                              {season.name}{' '}
+                              <span className="font-normal text-fg-muted">
+                                ({season.episode_count} episode{season.episode_count === 1 ? '' : 's'})
+                              </span>
+                            </h3>
+                            <div className="flex items-center gap-2">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => openRenameSeason(season)}
+                              >
+                                <Pencil size={14} /> Rename
+                              </Button>
+                              <Button
+                                variant="danger-outline"
+                                size="sm"
+                                onClick={() => {
+                                  setDeleteSeasonError(null);
+                                  setSeasonToDelete(season);
+                                }}
+                              >
+                                <Trash2 size={14} /> Delete
+                              </Button>
+                            </div>
                           </div>
-                        </div>
+                          {items.length > 0 ? (
+                            <div className="space-y-2">{items.map(episodeRow)}</div>
+                          ) : (
+                            <p className="text-sm text-fg-muted">No episodes in this season yet.</p>
+                          )}
+                        </section>
                       ))}
+                      {unseasonedEpisodes.length > 0 ? (
+                        <section aria-label="Needs season">
+                          <div className="mb-2">
+                            <h3 className="text-sm font-semibold text-fg">
+                              Needs season{' '}
+                              <span className="font-normal text-fg-muted">
+                                ({unseasonedEpisodes.length} episode{unseasonedEpisodes.length === 1 ? '' : 's'})
+                              </span>
+                            </h3>
+                          </div>
+                          <div className="space-y-2">{unseasonedEpisodes.map(episodeRow)}</div>
+                        </section>
+                      ) : null}
                     </div>
                   )}
                 </CardBody>
@@ -305,6 +500,31 @@ export function ShowPage() {
             />
           </Field>
 
+          <Field label="Season" hint="New episodes must belong to a season.">
+            <Select
+              value={uploadSeason}
+              onChange={(event) => setUploadSeason(event.target.value)}
+            >
+              <option value="">Select a season</option>
+              {seasons.map((season) => (
+                <option key={season.id} value={season.id}>
+                  {season.name}
+                </option>
+              ))}
+              <option value="__new__">New season…</option>
+            </Select>
+          </Field>
+
+          {uploadSeason === '__new__' ? (
+            <Field label="New season name">
+              <Input
+                value={uploadNewSeasonName}
+                onChange={(event) => setUploadNewSeasonName(event.target.value)}
+                placeholder="Season 7"
+              />
+            </Field>
+          ) : null}
+
           <div className="space-y-2">
             <p className="text-sm font-medium text-fg">Upload</p>
             <div className="flex flex-wrap gap-2">
@@ -361,6 +581,83 @@ export function ShowPage() {
           ) : null}
         </div>
       </Dialog>
+
+      <Dialog
+        open={newSeasonOpen}
+        onOpenChange={closeNewSeason}
+        title="New season"
+        description="Season names are unique per show."
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => closeNewSeason(false)}>
+              Cancel
+            </Button>
+            <Button onClick={() => void submitNewSeason()} loading={creatingSeason}>
+              Create season
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <Field label="Season name">
+            <Input
+              value={newSeasonName}
+              onChange={(event) => setNewSeasonName(event.target.value)}
+              placeholder="Season 7"
+              autoFocus
+            />
+          </Field>
+          {newSeasonError ? (
+            <p role="alert" className="text-sm text-danger-700">
+              {newSeasonError}
+            </p>
+          ) : null}
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={seasonToRename !== null}
+        onOpenChange={closeRenameSeason}
+        title="Rename season"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => closeRenameSeason(false)}>
+              Cancel
+            </Button>
+            <Button onClick={() => void submitRenameSeason()} loading={renaming}>
+              Rename season
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <Field label="Season name">
+            <Input
+              value={renameName}
+              onChange={(event) => setRenameName(event.target.value)}
+              autoFocus
+            />
+          </Field>
+          {renameError ? (
+            <p role="alert" className="text-sm text-danger-700">
+              {renameError}
+            </p>
+          ) : null}
+        </div>
+      </Dialog>
+
+      <ConfirmDialog
+        open={seasonToDelete !== null}
+        onOpenChange={closeDeleteSeason}
+        title={seasonToDelete ? `Delete ${seasonToDelete.name}?` : 'Delete season?'}
+        description="Episodes in this season become unseasoned and are not deleted."
+        error={
+          deleteSeasonError ? <p className="text-sm text-danger">{deleteSeasonError}</p> : undefined
+        }
+        confirmLabel="Delete season"
+        loading={deletingSeason}
+        onConfirm={() => void confirmDeleteSeason()}
+      />
 
       {exportNote ? (
         <p role="status" className="mt-4 text-sm text-fg-muted">

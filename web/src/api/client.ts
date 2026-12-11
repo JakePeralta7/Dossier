@@ -17,6 +17,7 @@ import type {
   PersonMatch,
   Ready,
   Resource,
+  Season,
   S3AddressingStyle,
   S3ConnectionTest,
   SetupStatus,
@@ -65,6 +66,7 @@ function jsonRequest<T>(path: string, method: string, body: unknown): Promise<T>
 
 export interface UploadEpisodeInput {
   title?: string;
+  seasonId: string;
   files: File[];
   /** Relative paths matching `files`; folder uploads keep their root prefix. */
   paths: string[];
@@ -201,8 +203,21 @@ export const api = {
     request<Page<Episode>>(
       `/api/shows/${showId}/episodes?limit=${limit}&offset=${offset}`,
     ),
+  listSeasons: (showId: string) =>
+    request<Season[]>(`/api/shows/${showId}/seasons`),
+  createSeason: (showId: string, name: string) =>
+    jsonRequest<Season>(`/api/shows/${showId}/seasons`, 'POST', { name }),
+  renameSeason: (showId: string, seasonId: string, name: string) =>
+    jsonRequest<Season>(`/api/shows/${showId}/seasons/${seasonId}`, 'PATCH', { name }),
+  deleteSeason: (showId: string, seasonId: string) =>
+    request<void>(`/api/shows/${showId}/seasons/${seasonId}`, { method: 'DELETE' }),
+  assignSeason: (episodeId: string, seasonId: string | null) =>
+    jsonRequest<EpisodeDetail>(`/api/episodes/${episodeId}/season`, 'PATCH', {
+      season_id: seasonId,
+    }),
   uploadEpisode: (showId: string, input: UploadEpisodeInput) => {
     const form = new FormData();
+    form.set('season_id', input.seasonId);
     form.set('title', input.title ?? '');
     form.set('paths', JSON.stringify(input.paths));
     for (const file of input.files) {

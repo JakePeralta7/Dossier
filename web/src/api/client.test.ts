@@ -1,8 +1,8 @@
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ApiError, api, isProxiesPreparingBody } from './client';
-import { EPISODE_ID } from '../test/fixtures';
-import { server } from '../test/server';
+import { EPISODE_ID, SEASON_ID, SHOW_ID, makeSeason } from '../test/fixtures';
+import { server, useFetchFormDataSerializer } from '../test/server';
 
 describe('api.readyz', () => {
   it('returns the ok payload from the root /readyz path', async () => {
@@ -201,5 +201,89 @@ describe('api.deleteEpisode', () => {
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).status).toBe(500);
     expect((error as Error).message).toBe('object storage is unavailable');
+  });
+});
+
+describe('api seasons', () => {
+  it('lists seasons for a show', async () => {
+    const season = makeSeason({ name: 'Season 7', episode_count: 3 });
+    let path = '';
+    server.use(
+      http.get('/api/shows/:showId/seasons', ({ request }) => {
+        path = new URL(request.url).pathname;
+        return HttpResponse.json([season]);
+      }),
+    );
+    await expect(api.listSeasons(SHOW_ID)).resolves.toEqual([season]);
+    expect(path).toBe(`/api/shows/${SHOW_ID}/seasons`);
+  });
+
+  it('creates and renames a season with a name body', async () => {
+    const season = makeSeason({ name: 'Season 7' });
+    const bodies: unknown[] = [];
+    server.use(
+      http.post('/api/shows/:showId/seasons', async ({ request }) => {
+        bodies.push(await request.json());
+        return HttpResponse.json(season, { status: 201 });
+      }),
+      http.patch('/api/shows/:showId/seasons/:seasonId', async ({ request }) => {
+        bodies.push(await request.json());
+        return HttpResponse.json(season);
+      }),
+    );
+    await expect(api.createSeason(SHOW_ID, 'Season 7')).resolves.toEqual(season);
+    await expect(api.renameSeason(SHOW_ID, SEASON_ID, 'Season 8')).resolves.toEqual(season);
+    expect(bodies).toEqual([{ name: 'Season 7' }, { name: 'Season 8' }]);
+  });
+
+  it('deletes a season', async () => {
+    let method = '';
+    let path = '';
+    server.use(
+      http.delete('/api/shows/:showId/seasons/:seasonId', ({ request }) => {
+        method = request.method;
+        path = new URL(request.url).pathname;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    await expect(api.deleteSeason(SHOW_ID, SEASON_ID)).resolves.toBeNull();
+    expect(method).toBe('DELETE');
+    expect(path).toBe(`/api/shows/${SHOW_ID}/seasons/${SEASON_ID}`);
+  });
+
+  it('assigns a season and unassigns with null', async () => {
+    const bodies: unknown[] = [];
+    server.use(
+      http.patch('/api/episodes/:id/season', async ({ request }) => {
+        bodies.push(await request.json());
+        return HttpResponse.json({ id: EPISODE_ID });
+      }),
+    );
+    await api.assignSeason(EPISODE_ID, SEASON_ID);
+    await api.assignSeason(EPISODE_ID, null);
+    expect(bodies).toEqual([{ season_id: SEASON_ID }, { season_id: null }]);
+  });
+
+  it('sends season_id on episode upload', async () => {
+    // jsdom FormData is not serializable by Node fetch (see test/server).
+    useFetchFormDataSerializer();
+    try {
+      let seasonId: FormDataEntryValue | null = null;
+      server.use(
+        http.post('/api/shows/:showId/episodes/upload', async ({ request }) => {
+          const rawBody = await request.text();
+          seasonId = /name="season_id"\r\n\r\n([^\r\n]+)/.exec(rawBody)?.[1] ?? null;
+          return HttpResponse.json({ id: EPISODE_ID });
+        }),
+      );
+      await api.uploadEpisode(SHOW_ID, {
+        seasonId: SEASON_ID,
+        files: [new File(['x'], 'ep.wav')],
+        paths: ['ep.wav'],
+      });
+      expect(seasonId).toBe(SEASON_ID);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

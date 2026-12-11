@@ -11,8 +11,10 @@ import {
   Dialog,
   EmptyState,
   ErrorState,
+  Field,
   Loading,
   PageLayout,
+  Select,
   StatusBadge,
   cn,
   type BadgeVariant,
@@ -21,6 +23,7 @@ import { api } from '../api/client';
 import type {
   EpisodeDetail,
   FaceTrack,
+  Season,
   Source,
   SpeakerTurn,
 } from '../api/types';
@@ -66,6 +69,9 @@ export function EpisodePage() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [seasons, setSeasons] = useState<Season[]>([]);
+  const [movingSeason, setMovingSeason] = useState(false);
+  const [seasonError, setSeasonError] = useState<string | null>(null);
 
   const load = async () => {
     if (!id) return;
@@ -105,6 +111,23 @@ export function EpisodePage() {
     void load();
     void loadAnalysis();
   }, [id]);
+
+  useEffect(() => {
+    const showId = episode?.show_id;
+    if (!showId) return;
+    let alive = true;
+    api
+      .listSeasons(showId)
+      .then((list) => {
+        if (alive) setSeasons(list);
+      })
+      .catch(() => {
+        if (alive) setSeasons([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [episode?.show_id]);
 
   const completedJobs = jobs
     .filter((job) => job.status === 'succeeded')
@@ -198,6 +221,22 @@ export function EpisodePage() {
     }
   };
 
+  const moveSeason = async (value: string) => {
+    if (!episode) return;
+    const seasonId = value || null;
+    if ((episode.season_id ?? null) === seasonId) return;
+    setMovingSeason(true);
+    setSeasonError(null);
+    try {
+      const updated = await api.assignSeason(episode.id, seasonId);
+      setEpisode(updated);
+    } catch (err) {
+      setSeasonError(err instanceof Error ? err.message : 'Could not update the season.');
+    } finally {
+      setMovingSeason(false);
+    }
+  };
+
   const confirmDelete = async () => {
     if (!episode) return;
     const showId = episode.show_id;
@@ -235,7 +274,14 @@ export function EpisodePage() {
         <Breadcrumbs
           items={[
             { label: 'Shows', to: '/shows' },
-            { label: 'Show', to: episode ? `/shows/${episode.show_id}` : '/shows' },
+            {
+              label: episode?.show_name ?? 'Show',
+              to: episode ? `/shows/${episode.show_id}` : '/shows',
+            },
+            {
+              label: episode?.season_name ?? 'Needs season',
+              to: episode ? `/shows/${episode.show_id}` : '/shows',
+            },
             { label: episode?.title || 'Episode' },
           ]}
         />
@@ -286,6 +332,34 @@ export function EpisodePage() {
         <ErrorState error={error} onRetry={() => void load()} />
       ) : episode ? (
         <>
+          <div className="mb-4 max-w-sm space-y-2">
+            <Field label="Season">
+              <Select
+                value={episode.season_id ?? ''}
+                disabled={movingSeason}
+                onChange={(event) => void moveSeason(event.target.value)}
+              >
+                <option value="">No season</option>
+                {episode.season_id &&
+                !seasons.some((season) => season.id === episode.season_id) ? (
+                  <option value={episode.season_id}>
+                    {episode.season_name ?? 'Season'}
+                  </option>
+                ) : null}
+                {seasons.map((season) => (
+                  <option key={season.id} value={season.id}>
+                    {season.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            {seasonError ? (
+              <p role="alert" className="text-sm text-danger-700">
+                {seasonError}
+              </p>
+            ) : null}
+          </div>
+
           <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
             <Card variant="bordered" padding="none">
               <CardHeader title="Playback" />

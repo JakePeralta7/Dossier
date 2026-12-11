@@ -1,8 +1,8 @@
 import { http, HttpResponse } from 'msw';
 import { vi } from 'vitest';
-import type { Episode, Resource, ShowDetail } from '../api/types';
+import type { Episode, Resource, Season, ShowDetail } from '../api/types';
 import { server } from './server';
-import { makeEpisode, makeResource, makeShow } from './fixtures';
+import { NEW_EPISODE_ID, makeEpisode, makeResource, makeSeason, makeShow } from './fixtures';
 
 const MIME_BY_EXTENSION: Record<string, string> = {
   '.ttf': 'font/ttf',
@@ -241,17 +241,52 @@ export function serveResourcesApi({
   return state;
 }
 
-/** Serve a whole ShowPage: show, episode list and the resource catalog. */
+export interface EpisodeUploadRecord {
+  season_id: string | null;
+  title: string | null;
+}
+
+export interface ShowApiState extends ResourcesApiState {
+  seasons: Season[];
+  episodes: Episode[];
+  uploads: EpisodeUploadRecord[];
+  seasonCreations: string[];
+  seasonRenames: Array<{ seasonId: string; name: string }>;
+  seasonDeletes: string[];
+  requestOrder: string[];
+}
+
+/** Serve a whole ShowPage: show, episode list, seasons, upload and resources. */
 export function serveShowResourcesApi({
   resources = [],
   episodes = [makeEpisode()],
   show = makeShow(),
+  seasons = [],
+  uploadFails = false,
 }: {
   resources?: Resource[];
   episodes?: Episode[];
   show?: ShowDetail;
-} = {}): ResourcesApiState {
-  const state = serveResourcesApi({ resources });
+  seasons?: Season[];
+  uploadFails?: boolean;
+} = {}): ShowApiState {
+  const base = serveResourcesApi({ resources });
+  const seasonList: Season[] = seasons.map((season) => ({ ...season }));
+  let seasonCounter = 0;
+  const state = base as ShowApiState;
+  state.seasons = seasonList;
+  state.episodes = episodes;
+  state.uploads = [];
+  state.seasonCreations = [];
+  state.seasonRenames = [];
+  state.seasonDeletes = [];
+  state.requestOrder = [];
+  const duplicateOf = (name: string, exceptId?: string) =>
+    seasonList.find(
+      (season) =>
+        season.id !== exceptId &&
+        season.name.trim().toLowerCase() === name.trim().toLowerCase(),
+    );
   server.use(
     http.get('/api/shows/:showId', () => HttpResponse.json(show)),
     http.get('/api/shows/:showId/episodes', () =>
@@ -262,6 +297,77 @@ export function serveShowResourcesApi({
         offset: 0,
       }),
     ),
+    http.get('/api/shows/:showId/seasons', () => HttpResponse.json(seasonList)),
+    http.post('/api/shows/:showId/seasons', async ({ request }) => {
+      const body = (await request.json()) as { name: string };
+      state.requestOrder.push('createSeason');
+      state.seasonCreations.push(body.name);
+      if (duplicateOf(body.name)) {
+        return errorResponse(409, 'ConflictError', `season '${body.name}' already exists for this show`);
+      }
+      seasonCounter += 1;
+      const created = makeSeason({
+        id: `99999999-9999-4999-8999-${String(seasonCounter).padStart(12, '0')}`,
+        name: body.name.trim(),
+        episode_count: 0,
+      });
+      seasonList.push(created);
+      return HttpResponse.json(created, { status: 201 });
+    }),
+    http.patch('/api/shows/:showId/seasons/:seasonId', async ({ params, request }) => {
+      const body = (await request.json()) as { name: string };
+      const seasonId = String(params.seasonId);
+      const row = seasonList.find((season) => season.id === seasonId);
+      if (!row) return errorResponse(404, 'NotFoundError', 'season not found');
+      if (duplicateOf(body.name, seasonId)) {
+        return errorResponse(409, 'ConflictError', `season '${body.name}' already exists for this show`);
+      }
+      row.name = body.name.trim();
+      state.seasonRenames.push({ seasonId, name: row.name });
+      episodes.forEach((episode) => {
+        if (episode.season_id === seasonId) episode.season_name = row.name;
+      });
+      return HttpResponse.json(row);
+    }),
+    http.delete('/api/shows/:showId/seasons/:seasonId', ({ params }) => {
+      const seasonId = String(params.seasonId);
+      const index = seasonList.findIndex((season) => season.id === seasonId);
+      if (index === -1) return errorResponse(404, 'NotFoundError', 'season not found');
+      seasonList.splice(index, 1);
+      state.seasonDeletes.push(seasonId);
+      episodes.forEach((episode) => {
+        if (episode.season_id === seasonId) {
+          episode.season_id = null;
+          episode.season_name = null;
+        }
+      });
+      return new HttpResponse(null, { status: 204 });
+    }),
+    http.post('/api/shows/:showId/episodes/upload', async ({ request }) => {
+      // Parse the multipart text directly: undici's formData() parser
+      // rejects jsdom File values in this test environment.
+      const rawBody = await request.text();
+      const seasonId = /name="season_id"\r\n\r\n([^\r\n]+)/.exec(rawBody)?.[1] ?? null;
+      const titleValue = /name="title"\r\n\r\n([^\r\n]*)/.exec(rawBody)?.[1] ?? null;
+      state.requestOrder.push('uploadEpisode');
+      state.uploads.push({
+        season_id: seasonId,
+        title: typeof titleValue === 'string' ? titleValue : null,
+      });
+      if (uploadFails) {
+        return errorResponse(500, 'StorageError', 'upload exploded');
+      }
+      const season = seasonList.find((row) => row.id === seasonId);
+      if (season) season.episode_count += 1;
+      const created = makeEpisode({
+        id: NEW_EPISODE_ID,
+        title: typeof titleValue === 'string' && titleValue ? titleValue : 'Uploaded episode',
+        season_id: seasonId,
+        season_name: season?.name ?? null,
+      });
+      episodes.push(created);
+      return HttpResponse.json(created, { status: 201 });
+    }),
   );
   return state;
 }

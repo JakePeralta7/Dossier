@@ -30,6 +30,7 @@ export type SetupStatus = Schemas['SetupStatusOut'] & {
 export type S3ConnectionTest = Schemas['S3ConnectionTestOut'];
 export type S3AddressingStyle = Schemas['SetupCompleteRequest']['s3_addressing_style'];
 
+export type Season = Schemas['SeasonOut'];
 export type Show = Schemas['ShowOut'];
 export type ShowDetail = Schemas['ShowDetailOut'];
 export type Episode = Schemas['EpisodeOut'];

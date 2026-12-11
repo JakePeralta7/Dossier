@@ -12,6 +12,7 @@ import type {
   Person,
   PersonDetail,
   Resource,
+  Season,
   ShowDetail,
   Source,
   SpeakerTurn,
@@ -24,6 +25,9 @@ export const SHOW_ID = '22222222-2222-4222-8222-222222222222';
 export const PERSON_ID = '33333333-3333-4333-8333-333333333333';
 export const FACE_ID = '44444444-4444-4444-8444-444444444444';
 export const RESOURCE_ID = '66666666-6666-4666-8666-666666666666';
+export const SEASON_ID = '55555555-5555-4555-8555-555555555555';
+export const SEASON2_ID = '77777777-7777-4777-8777-777777777777';
+export const NEW_EPISODE_ID = '88888888-8888-4888-8888-888888888888';
 
 export function makeSource(overrides: Partial<Source> = {}): Source {
   return {
@@ -47,6 +51,9 @@ export function makeEpisode(overrides: Partial<EpisodeDetail> = {}): EpisodeDeta
   return {
     id: EPISODE_ID,
     show_id: SHOW_ID,
+    show_name: 'Late Night',
+    season_id: null,
+    season_name: null,
     title: 'Pilot',
     source_hash: null,
     duration_s: 600,
@@ -54,6 +61,18 @@ export function makeEpisode(overrides: Partial<EpisodeDetail> = {}): EpisodeDeta
     created_at: '2026-01-01T00:00:00Z',
     updated_at: '2026-01-02T00:00:00Z',
     sources: [makeSource()],
+    ...overrides,
+  };
+}
+
+export function makeSeason(overrides: Partial<Season> = {}): Season {
+  return {
+    id: SEASON_ID,
+    show_id: SHOW_ID,
+    name: 'Season 1',
+    episode_count: 0,
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
     ...overrides,
   };
 }

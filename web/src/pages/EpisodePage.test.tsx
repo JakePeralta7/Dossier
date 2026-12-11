@@ -5,9 +5,23 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 import { ReactRouterUiProvider } from '@ui/adapters/react-router';
 import { EpisodePage } from './EpisodePage';
-import { EPISODE_ID, makeEpisode, makeJob, makeTurn } from '../test/fixtures';
+import {
+  EPISODE_ID,
+  SEASON2_ID,
+  SEASON_ID,
+  SHOW_ID,
+  makeEpisode,
+  makeJob,
+  makeSeason,
+  makeTurn,
+} from '../test/fixtures';
 import { server } from '../test/server';
-import type { Job, SpeakerTurn } from '../api/types';
+import type { EpisodeDetail, Job, Season, SpeakerTurn } from '../api/types';
+
+interface MoveCall {
+  episodeId: string;
+  body: unknown;
+}
 
 interface ExportCall {
   episodeId: string;
@@ -19,18 +33,42 @@ function serveEpisodeApi({
   exportFails = false,
   deleteFails = false,
   turns = [],
+  episode = makeEpisode(),
+  seasons = [],
+  moveFails = false,
 }: {
   jobs?: Job[];
   exportFails?: boolean;
   deleteFails?: boolean;
   turns?: SpeakerTurn[];
+  episode?: EpisodeDetail;
+  seasons?: Season[];
+  moveFails?: boolean;
 } = {}) {
   const liveJobs = [...jobs];
   const exports: ExportCall[] = [];
   const deletes: string[] = [];
+  const moves: MoveCall[] = [];
 
   server.use(
-    http.get('/api/episodes/:id', () => HttpResponse.json(makeEpisode())),
+    http.get('/api/episodes/:id', () => HttpResponse.json(episode)),
+    http.get('/api/shows/:showId/seasons', () => HttpResponse.json(seasons)),
+    http.patch('/api/episodes/:id/season', async ({ params, request }) => {
+      const body = (await request.json()) as { season_id: string | null };
+      moves.push({ episodeId: String(params.id), body });
+      if (moveFails) {
+        return HttpResponse.json(
+          { code: 'InvalidOperationError', detail: 'move exploded' },
+          { status: 422 },
+        );
+      }
+      const season = seasons.find((row) => row.id === body.season_id);
+      return HttpResponse.json({
+        ...episode,
+        season_id: body.season_id,
+        season_name: season?.name ?? null,
+      });
+    }),
     http.get('/api/episodes/:id/tracks', () =>
       HttpResponse.json({ items: [], total: 0, limit: 500, offset: 0 }),
     ),
@@ -86,7 +124,7 @@ function serveEpisodeApi({
     }),
   );
 
-  return { exports, deletes };
+  return { exports, deletes, moves };
 }
 
 function renderEpisodePage() {
@@ -275,5 +313,91 @@ describe('EpisodePage header actions', () => {
     expect(
       within(dialog).getByRole('button', { name: 'Delete episode' }),
     ).toBeEnabled();
+  });
+});
+
+describe('EpisodePage season breadcrumb and assignment', () => {
+  it('shows real show and season names in the breadcrumb, both linking to the show', async () => {
+    serveEpisodeApi({
+      episode: makeEpisode({ season_id: SEASON_ID, season_name: 'Season 7' }),
+      seasons: [makeSeason({ name: 'Season 7' })],
+    });
+    renderEpisodePage();
+    await waitForEpisode();
+
+    const shows = screen.getByRole('link', { name: 'Shows' });
+    const show = screen.getByRole('link', { name: 'Late Night' });
+    const season = screen.getByRole('link', { name: 'Season 7' });
+    expect(shows).toHaveAttribute('href', '/shows');
+    expect(show).toHaveAttribute('href', `/shows/${SHOW_ID}`);
+    expect(season).toHaveAttribute('href', `/shows/${SHOW_ID}`);
+    const links = screen.getAllByRole('link');
+    expect(links.indexOf(show)).toBeLessThan(links.indexOf(season));
+  });
+
+  it('shows Needs season in the breadcrumb for an unseasoned episode', async () => {
+    serveEpisodeApi({ seasons: [makeSeason({ name: 'Season 7' })] });
+    renderEpisodePage();
+    await waitForEpisode();
+
+    expect(screen.getByRole('link', { name: 'Late Night' })).toHaveAttribute(
+      'href',
+      `/shows/${SHOW_ID}`,
+    );
+    expect(screen.getByRole('link', { name: 'Needs season' })).toHaveAttribute(
+      'href',
+      `/shows/${SHOW_ID}`,
+    );
+  });
+
+  it('moves the episode to a season and back to No season via the select', async () => {
+    const user = userEvent.setup();
+    const state = serveEpisodeApi({
+      seasons: [
+        makeSeason({ name: 'Season 7' }),
+        makeSeason({ id: SEASON2_ID, name: 'Season 8' }),
+      ],
+    });
+    renderEpisodePage();
+    await waitForEpisode();
+
+    const select = await screen.findByLabelText('Season');
+    expect(select).toHaveValue('');
+    await user.selectOptions(select, SEASON_ID);
+
+    await waitFor(() => expect(state.moves).toHaveLength(1));
+    expect(state.moves).toEqual([
+      { episodeId: EPISODE_ID, body: { season_id: SEASON_ID } },
+    ]);
+    expect(await screen.findByRole('link', { name: 'Season 7' })).toBeInTheDocument();
+    expect(select).toHaveValue(SEASON_ID);
+
+    await user.selectOptions(select, '');
+    await waitFor(() => expect(state.moves).toHaveLength(2));
+    expect(state.moves[1]).toEqual({
+      episodeId: EPISODE_ID,
+      body: { season_id: null },
+    });
+    expect(await screen.findByRole('link', { name: 'Needs season' })).toBeInTheDocument();
+    expect(select).toHaveValue('');
+  });
+
+  it('shows a move failure inline and keeps the current season', async () => {
+    const user = userEvent.setup();
+    const state = serveEpisodeApi({
+      seasons: [makeSeason({ name: 'Season 7' })],
+      moveFails: true,
+    });
+    renderEpisodePage();
+    await waitForEpisode();
+
+    const select = await screen.findByLabelText('Season');
+    await user.selectOptions(select, SEASON_ID);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('move exploded');
+    expect(state.moves).toEqual([
+      { episodeId: EPISODE_ID, body: { season_id: SEASON_ID } },
+    ]);
+    expect(select).toHaveValue('');
   });
 });
