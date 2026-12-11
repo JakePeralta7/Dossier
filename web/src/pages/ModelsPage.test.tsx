@@ -40,11 +40,15 @@ function serveModelsApi({
   const state: ModelsApiState = { runs: [...runs], posts: [], listCalls: 0 };
 
   server.use(
-    http.get('/api/training/runs', () => {
+    http.get('/api/training/runs', ({ request }) => {
       state.listCalls += 1;
+      const kindFilter = new URL(request.url).searchParams.get('kind');
+      const items = kindFilter
+        ? state.runs.filter((run) => run.kind === kindFilter)
+        : state.runs;
       return HttpResponse.json({
-        items: state.runs,
-        total: state.runs.length,
+        items,
+        total: items.length,
         limit: 100,
         offset: 0,
       });
@@ -189,6 +193,34 @@ describe('ModelsPage start-a-run dialog', () => {
       params: {},
     });
     expect(state.posts[0]).not.toHaveProperty('episode_id');
+  });
+
+  it('switches the kind filter to the created run kind so the new run is visible', async () => {
+    const user = userEvent.setup();
+    const state = serveModelsApi({ runs: [makeModel()] });
+    render(<ModelsPage />);
+    await screen.findByText('voice-base');
+
+    // Active filter is voice; the dialog Kind is changed to asd before submit,
+    // so a reload under the unchanged voice filter would hide the new run.
+    await user.selectOptions(screen.getByLabelText('Kind'), 'voice');
+    expect(screen.getByText('voice-base')).toBeInTheDocument();
+    expect(screen.queryByText('asd-filtered')).not.toBeInTheDocument();
+
+    const dialog = await openNewRunDialog(user);
+    await user.selectOptions(within(dialog).getByLabelText('Kind'), 'asd');
+    await user.type(within(dialog).getByLabelText('Name'), 'asd-filtered');
+    await user.type(within(dialog).getByLabelText('Version'), '1');
+
+    await user.click(within(dialog).getByRole('button', { name: 'Start run' }));
+
+    expect(await screen.findByText('asd-filtered')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect((screen.getByLabelText('Kind') as HTMLSelectElement).value).toBe('asd');
+    expect(state.posts).toHaveLength(1);
+    expect(state.posts[0]).toMatchObject({ kind: 'asd', name: 'asd-filtered' });
   });
 
   it('surfaces a server error inline in the dialog and keeps it open', async () => {

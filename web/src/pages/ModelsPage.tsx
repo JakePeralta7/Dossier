@@ -283,6 +283,7 @@ export function ModelsPage() {
       const result = await api.createTrainingRun(payload);
       setDialogOpen(false);
       setAnnouncement(`Run started: ${result.model.name} v${result.model.version}.`);
+      setKind(result.model.kind);
       setReload((current) => current + 1);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Could not start the run.');
