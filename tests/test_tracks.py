@@ -43,13 +43,17 @@ from app.services.shows import ShowService
 from app.services.tracks import (
     TrackService,
     _agglomerate,
+    _aggregate_asd_scores,
     _apply_crosstalk_gate,
+    _compete_asd_scores,
     _face_sample_quality,
     _face_sampling,
     _mark_overlaps,
     _NormalisedDetection,
     _pool_face_vectors,
     _pool_voice_windows,
+    _prepare_asd_frames,
+    _smooth_asd_scores,
     _Tracklet,
     _TrackRef,
     _turn_asd_score,
@@ -1864,6 +1868,193 @@ def test_crop_provider_probes_the_source_fps_once(
     assert calls == [path]
 
 
+def test_tracked_crop_geometry_nearest_within_gap_else_median_box() -> None:
+    from app.media.crops import _tracked_crop_geometry, _tracked_detections
+
+    landmarks = [[0.45, 0.45], [0.55, 0.45], [0.5, 0.55], [0.47, 0.65], [0.53, 0.65]]
+    # Deliberately unsorted, as stored detections need not be trusted.
+    tracked = _tracked_detections(
+        [
+            {"ts": 4.0, "cx": 0.6, "cy": 0.4, "w": 0.2, "h": 0.2, "landmarks": None},
+            {
+                "ts": 0.0,
+                "cx": 0.2,
+                "cy": 0.4,
+                "w": 0.2,
+                "h": 0.2,
+                "landmarks": landmarks,
+            },
+            {"ts": 2.0, "cx": 0.4, "cy": 0.4, "w": 0.2, "h": 0.2, "landmarks": None},
+        ]
+    )
+    fallback = (0.5, 0.5, 0.2, 0.2)
+
+    # Nearest detection wins, with its landmarks.
+    cx, cy, w, h, found = _tracked_crop_geometry(
+        tracked, 0.5, fallback=fallback, max_gap_s=2.0
+    )
+    assert (cx, cy, w, h) == (0.2, 0.4, 0.2, 0.2)
+    assert found == tuple(tuple(point) for point in landmarks)
+    # Equidistant at 3.0 s prefers the earlier detection (2.0 s).
+    assert _tracked_crop_geometry(tracked, 3.0, fallback=fallback, max_gap_s=2.0)[:4] == (
+        0.4,
+        0.4,
+        0.2,
+        0.2,
+    )
+    # The gap boundary is inclusive; just past it the median box returns.
+    assert _tracked_crop_geometry(tracked, 6.0, fallback=fallback, max_gap_s=2.0)[:4] == (
+        0.6,
+        0.4,
+        0.2,
+        0.2,
+    )
+    assert _tracked_crop_geometry(
+        tracked, 6.01, fallback=fallback, max_gap_s=2.0
+    ) == (*fallback, None)
+    # A tighter (sampling-interval) gap rejects the same detections sooner.
+    assert _tracked_crop_geometry(
+        tracked, 0.6, fallback=fallback, max_gap_s=0.5
+    ) == (*fallback, None)
+
+
+def test_tracked_detections_skip_malformed_entries_and_tolerate_none() -> None:
+    from app.media.crops import _tracked_crop_geometry, _tracked_detections
+
+    assert _tracked_detections(None) == []
+    assert _tracked_detections([]) == []
+    malformed: list[Any] = [
+        "not-a-detection",
+        {"ts": 0.0, "cx": 0.2, "cy": 0.4, "w": 0.2},  # missing h
+        {"ts": float("nan"), "cx": 0.2, "cy": 0.4, "w": 0.2, "h": 0.2},
+        {"ts": 0.0, "cx": 0.2, "cy": 0.4, "w": 0.0, "h": 0.2},
+        {"ts": "0.0", "cx": 0.2, "cy": 0.4, "w": 0.2, "h": 0.2},
+        # Bad landmarks degrade this entry to its box, not to nothing.
+        {
+            "ts": 1.0,
+            "cx": 0.3,
+            "cy": 0.4,
+            "w": 0.2,
+            "h": 0.2,
+            "landmarks": [[0.1, 0.1], [0.2, 0.2]],
+        },
+    ]
+    tracked = _tracked_detections(malformed)
+
+    assert _tracked_crop_geometry(
+        tracked, 1.0, fallback=(0.5, 0.5, 0.2, 0.2), max_gap_s=2.0
+    ) == (0.3, 0.4, 0.2, 0.2, None)
+    # No usable detections at all (the legacy NULL case) is the median box.
+    assert _tracked_crop_geometry(
+        [], 1.0, fallback=(0.5, 0.5, 0.2, 0.2), max_gap_s=2.0
+    ) == (0.5, 0.5, 0.2, 0.2, None)
+
+
+def test_track_crops_use_nearest_detection_box_and_median_fallback(
+    tmp_path: Path,
+) -> None:
+    require_ffmpeg()
+    from app.media.crops import make_track_crop_provider, track_crops
+
+    path = make_video(tmp_path / "clip.mp4", duration=2.0, fps=30)
+    track = _asd_track_data(start_s=0.0, end_s=1.0)
+    detection = {
+        "ts": 0.0,
+        "cx": 0.25,
+        "cy": 0.5,
+        "w": 0.2,
+        "h": 0.2,
+        "score": 0.9,
+        "landmarks": None,
+    }
+
+    tracked = track_crops(
+        path, track, source_fps=30.0, detections=[detection], max_detection_gap_s=2.0
+    )
+    plain = track_crops(path, track, source_fps=30.0)
+
+    assert len(tracked) == len(plain) == 25
+    # The detection box (left of centre), not the median box, frames the crop.
+    assert not np.array_equal(tracked[0], plain[0])
+    # A detection far outside the gap leaves the median-box crops untouched.
+    far = track_crops(
+        path,
+        track,
+        source_fps=30.0,
+        detections=[{**detection, "ts": 100.0}],
+        max_detection_gap_s=2.0,
+    )
+    assert all(np.array_equal(a, b) for a, b in zip(far, plain, strict=True))
+    # Detections threaded on FaceTrackData reach crops through the provider.
+    data = FaceTrackData(
+        source_id=track.source_id,
+        start_s=0.0,
+        end_s=1.0,
+        cx=track.cx,
+        cy=track.cy,
+        w=track.w,
+        h=track.h,
+        detections=[detection],
+    )
+    provider = make_track_crop_provider(
+        path, source_fps=30.0, sampling_interval_s=2.0
+    )
+
+    via_provider = provider(data)
+
+    assert len(via_provider) == 25
+    assert np.array_equal(via_provider[0], tracked[0])
+
+
+def test_track_crops_align_on_detection_landmarks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    require_ffmpeg()
+    from app.media import crops as crops_module
+    from app.media.crops import track_crops
+
+    path = make_video(tmp_path / "clip.mp4", duration=2.0, fps=30)
+    calls: list[Any] = []
+    real_align = crops_module.align_face
+
+    def counting_align(
+        image: np.ndarray,
+        landmarks: Sequence[tuple[float, float]],
+        size: tuple[int, int] = crops_module.FACE_SIZE,
+    ) -> np.ndarray:
+        calls.append(landmarks)
+        return real_align(image, landmarks, size=size)
+
+    monkeypatch.setattr(crops_module, "align_face", counting_align)
+    detection = {
+        "ts": 0.0,
+        "cx": 0.5,
+        "cy": 0.5,
+        "w": 0.2,
+        "h": 0.2,
+        "score": 0.9,
+        "landmarks": [
+            [0.4, 0.4],
+            [0.6, 0.4],
+            [0.5, 0.5],
+            [0.45, 0.6],
+            [0.55, 0.6],
+        ],
+    }
+
+    crops = track_crops(
+        path,
+        _asd_track_data(start_s=0.0, end_s=1.0),
+        source_fps=30.0,
+        detections=[detection],
+    )
+
+    assert len(crops) == 25
+    assert calls
+    # Stored landmarks are normalised; alignment receives pixel points.
+    assert calls[0][0] == pytest.approx((0.4 * 160, 0.4 * 120))
+
+
 class RecordingAsdBackend:
     """A fake ASD backend that records construction and frame calls."""
 
@@ -2188,6 +2379,143 @@ def test_turn_asd_score_returns_none_without_a_candidate() -> None:
     ) == (None, None)
 
 
+def test_aggregate_asd_scores_modes_hand_computed() -> None:
+    scores = [0.1, 0.2, 0.3, 0.4, 0.9]
+
+    assert _aggregate_asd_scores(scores, "max") == pytest.approx(0.9)
+    assert _aggregate_asd_scores(scores, "mean") == pytest.approx(0.38)
+    assert _aggregate_asd_scores(scores, "median") == pytest.approx(0.3)
+    # Top quartile of five is the top ceil(5/4) = 2 scores: (0.9 + 0.4) / 2.
+    assert _aggregate_asd_scores(scores, "top_quartile") == pytest.approx(0.65)
+    # Even counts: median averages the middle two; top quartile keeps one.
+    even = [0.1, 0.2, 0.3, 0.4]
+    assert _aggregate_asd_scores(even, "median") == pytest.approx(0.25)
+    assert _aggregate_asd_scores(even, "top_quartile") == pytest.approx(0.4)
+    assert _aggregate_asd_scores([0.7], "top_quartile") == pytest.approx(0.7)
+
+    with pytest.raises(ValueError, match="empty"):
+        _aggregate_asd_scores([], "max")
+    with pytest.raises(ValueError, match="unknown ASD aggregation"):
+        _aggregate_asd_scores(scores, "bogus")  # type: ignore[arg-type]
+
+
+def test_smooth_asd_scores_median_window_edges_and_even_counts() -> None:
+    scores = [0.0, 10.0, 0.0, 10.0, 0.0]
+
+    # Window 1 is off and returns a copy, never the caller's list.
+    smoothed = _smooth_asd_scores(scores, 1)
+    assert smoothed == scores
+    assert smoothed is not scores
+    # Centred window 3; edges shrink (median of the two available values).
+    assert _smooth_asd_scores(scores, 3) == [5.0, 0.0, 10.0, 0.0, 5.0]
+    # Even window 4 reaches one further left than right; edge windows shrink.
+    assert _smooth_asd_scores([0.0, 0.0, 10.0, 0.0, 100.0], 4) == [
+        0.0,
+        0.0,
+        0.0,
+        5.0,
+        10.0,
+    ]
+    # A window wider than the sequence medians the whole sequence throughout.
+    assert _smooth_asd_scores([1.0, 100.0, 2.0], 5) == [2.0, 2.0, 2.0]
+    assert _smooth_asd_scores([], 3) == []
+    assert _smooth_asd_scores([0.5], 3) == [0.5]
+    with pytest.raises(ValueError, match="at least 1"):
+        _smooth_asd_scores(scores, 0)
+
+
+def test_compete_asd_scores_divides_by_timestamp_max_same_source_only() -> None:
+    source = new_uuid7()
+    other_source = new_uuid7()
+    first = _track_ref(source_id=source, start_s=0.0)
+    second = _track_ref(source_id=source, start_s=0.0)
+    outsider = _track_ref(source_id=other_source, start_s=0.0)
+    frames = {
+        first.id: [0.2, 0.8, 0.0],
+        second.id: [0.4, 0.4, 0.0],
+        outsider.id: [0.9, 0.9, 0.9],
+    }
+
+    competed = _compete_asd_scores(frames, [first, second, outsider])
+
+    # Same-source timestamps divide by their max; the all-zero timestamp
+    # (max 0) and the other source's frames are left unchanged.
+    assert competed[first.id] == pytest.approx([0.5, 1.0, 0.0])
+    assert competed[second.id] == pytest.approx([1.0, 0.5, 0.0])
+    assert competed[outsider.id] == pytest.approx([0.9, 0.9, 0.9])
+    # The input is not mutated.
+    assert frames[first.id] == [0.2, 0.8, 0.0]
+
+
+def test_compete_asd_scores_aligns_by_timestamp_and_leaves_solitary_frames() -> None:
+    source = new_uuid7()
+    first = _track_ref(source_id=source, start_s=0.0)
+    # Starts one ASD frame later, so its only frame competes with first's
+    # second frame (both at 0.04 s) while first's first frame stands alone.
+    second = _track_ref(source_id=source, start_s=0.04)
+
+    competed = _compete_asd_scores(
+        {first.id: [0.2, 0.8], second.id: [0.4]}, [first, second]
+    )
+
+    assert competed[first.id] == pytest.approx([0.2, 1.0])
+    assert competed[second.id] == pytest.approx([0.5])
+
+
+def test_prepare_asd_frames_applies_smoothing_before_competition() -> None:
+    source = new_uuid7()
+    first = _track_ref(source_id=source, start_s=0.0)
+    second = _track_ref(source_id=source, start_s=0.0)
+    frames = {first.id: [0.0, 1.0, 0.0], second.id: [0.4, 0.4, 0.4]}
+
+    # Defaults are plain copies; window 1 / no competition changes nothing.
+    prepared = _prepare_asd_frames(frames, [first, second])
+    assert prepared == frames
+    assert prepared[first.id] is not frames[first.id]
+
+    # Smoothing first: first -> [0.5, 0, 0.5], second -> [0.4, 0.4, 0.4];
+    # competition then divides each timestamp by its max. Competing first
+    # would leave second's middle frame at 0.4/1.0 smoothed to 1.0, not 1.0
+    # by division, and its edges at 0.7 -- a different result.
+    prepared = _prepare_asd_frames(
+        frames, [first, second], smoothing_frames=3, competition=True
+    )
+
+    assert prepared[first.id] == pytest.approx([1.0, 0.0, 1.0])
+    assert prepared[second.id] == pytest.approx([0.8, 1.0, 0.8])
+    assert frames[first.id] == [0.0, 1.0, 0.0]
+
+
+def test_turn_asd_score_aggregation_modes_pick_their_winner() -> None:
+    program = new_uuid7()
+    spiky = _track_ref(source_id=program, start_s=0.0, end_s=1.0)
+    steady = _track_ref(source_id=program, start_s=0.0, end_s=1.0)
+    frames = {
+        spiky.id: [0.1, 0.2, 0.3, 0.4, 0.9],
+        steady.id: [0.5, 0.5],
+    }
+    turn = _speaker_turn(0.0, 1.0)
+    tracks = [spiky, steady]
+
+    # Default max: the historical fusion (spiky's 0.9 frame beats steady).
+    assert _turn_asd_score(turn, program, tracks, frames) == (pytest.approx(0.9), spiky.id)
+    # Mean (0.38 vs 0.5) and median (0.3 vs 0.5) favour the steady track.
+    assert _turn_asd_score(turn, program, tracks, frames, aggregation="mean") == (
+        pytest.approx(0.5),
+        steady.id,
+    )
+    assert _turn_asd_score(turn, program, tracks, frames, aggregation="median") == (
+        pytest.approx(0.5),
+        steady.id,
+    )
+    # Top quartile: spiky's top two average 0.65, beating steady's 0.5.
+    assert _turn_asd_score(
+        turn, program, tracks, frames, aggregation="top_quartile"
+    ) == (pytest.approx(0.65), spiky.id)
+    with pytest.raises(ValueError, match="unknown ASD aggregation"):
+        _turn_asd_score(turn, program, tracks, frames, aggregation="bogus")  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize("angles", [0, 1])
 async def test_detect_asd_empty_payload_shape(
     uow: UnitOfWork,
@@ -2244,6 +2572,47 @@ async def test_backfill_asd_links_turns_without_running_inference(
 
     assert linked == 1
     assert turn.asd_score == pytest.approx(0.6)
+    assert turn.face_track_id == track.id
+
+
+async def test_backfill_asd_applies_fusion_settings_like_detect_asd(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    angle = next(source for source in episode.sources if source.kind == "angle")
+    track = await _face_track(uow, episode, start_s=0.0, end_s=2.0, source=angle)
+    turn = await _stored_turn(uow, episode)
+    await uow.commit()
+    _write_asd_payload(
+        store,
+        angle,
+        [
+            {
+                "source_id": str(angle.id),
+                "track_id": str(track.id),
+                "frame_scores": [0.2, 0.6, 0.4],
+            }
+        ],
+    )
+    service = TrackService(uow, datasets_dir=datasets, store=store)
+
+    # Mean aggregation over the raw stored frames: (0.2 + 0.6 + 0.4) / 3,
+    # where the default max (covered above) would link 0.6.
+    monkeypatch.setattr(settings, "asd_aggregation", "mean")
+    monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
+    monkeypatch.setattr(settings, "asd_competition", False)
+    assert await service.backfill_asd_face_tracks(episode.id) == 1
+    assert turn.asd_score == pytest.approx(0.4)
+    assert turn.face_track_id == track.id
+
+    # Smoothing applies in the same shared path, over the raw frames each
+    # time: [0.2, 0.6, 0.4] medians to [0.4, 0.4, 0.5], mean 1.3 / 3.
+    monkeypatch.setattr(settings, "asd_smoothing_frames", 3)
+    assert await service.backfill_asd_face_tracks(episode.id) == 1
+    assert turn.asd_score == pytest.approx(1.3 / 3)
     assert turn.face_track_id == track.id
 
 

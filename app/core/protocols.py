@@ -7,7 +7,7 @@ the rest of the app never imports them directly (see section 9.0 of the plan).
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -68,7 +68,14 @@ class SpeakerTurnData:
 
 @dataclass(frozen=True, slots=True)
 class FaceTrackData:
-    """A clustered face track, optionally carrying an ArcFace embedding."""
+    """A clustered face track, optionally carrying an ArcFace embedding.
+
+    ``detections`` mirrors ``face_track.detections``: the track's accepted
+    detections as ``{ts, cx, cy, w, h, score, landmarks}`` mappings in
+    normalised coordinates and timestamp order. ``None`` (the default, and
+    legacy tracks) means no per-frame boxes are known, so crop providers
+    fall back to the track's median ``(cx, cy, w, h)`` box.
+    """
 
     source_id: UUID
     start_s: float
@@ -79,6 +86,7 @@ class FaceTrackData:
     h: float
     quality: float = 0.0
     embedding: np.ndarray | None = field(default=None)
+    detections: Sequence[Mapping[str, object]] | None = field(default=None)
 
 
 class FaceDetector(Protocol):

@@ -660,6 +660,17 @@ class Settings(BaseSettings):
     # worker's onnxruntime build has one.
     include_asd: bool = True
     asd_device: str = "cpu"
+    # Turn fusion over per-frame ASD scores (see ``TrackService._fuse_asd``):
+    # ``asd_smoothing_frames`` median-smooths each track's frame scores
+    # (1 keeps them as-is), ``asd_competition`` divides each contested
+    # timestamp's scores by that timestamp's max across the program angle's
+    # tracks, and ``asd_aggregation`` reduces a track's in-turn frames to
+    # its turn score. The defaults reproduce the historical fusion exactly
+    # (no smoothing, no competition, max frame); no golden labels exist yet
+    # to validate anything else.
+    asd_aggregation: Literal["max", "mean", "top_quartile", "median"] = "max"
+    asd_smoothing_frames: int = Field(default=1, ge=1)
+    asd_competition: bool = False
     # ``silero`` uses the Silero VAD ONNX model through sherpa-onnx when
     # ``vad_model_path`` is set and the worker extra is installed; it falls
     # back to the energy VAD otherwise. ``energy`` always uses the energy VAD.

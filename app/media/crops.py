@@ -8,7 +8,9 @@ The helpers work in normalised coordinates, matching ``face_track``.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+from bisect import bisect_left
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +33,11 @@ ARCFACE_TEMPLATE = np.array(
     dtype=np.float32,
 )
 FACE_SIZE = (112, 112)
+# How far a target timestamp may sit from a stored detection before the
+# track's median box wins instead. Callers that know the face sampling
+# interval (the ASD service passes the episode's effective interval) pass
+# it explicitly; this is the fallback when they do not.
+DEFAULT_MAX_DETECTION_GAP_S = 2.0
 
 
 def _cv2() -> Any:
@@ -213,6 +220,152 @@ def _source_fps(path: Path) -> float | None:
     return info.video.fps
 
 
+@dataclass(frozen=True, slots=True)
+class _TrackedDetection:
+    """One stored per-track detection in normalised coordinates."""
+
+    ts: float
+    cx: float
+    cy: float
+    w: float
+    h: float
+    landmarks: tuple[tuple[float, float], ...] | None = None
+
+
+def _finite_float(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _normalised_landmarks(
+    raw: object,
+) -> tuple[tuple[float, float], ...] | None:
+    """Five finite normalised landmark points, or ``None`` when unusable."""
+
+    if raw is None or isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence):
+        return None
+    points = list(raw)
+    if len(points) != 5:
+        return None
+    landmarks: list[tuple[float, float]] = []
+    for point in points:
+        if isinstance(point, (str, bytes)) or not isinstance(point, Sequence):
+            return None
+        if len(point) != 2:
+            return None
+        x = _finite_float(point[0])
+        y = _finite_float(point[1])
+        if x is None or y is None:
+            return None
+        landmarks.append((x, y))
+    return tuple(landmarks)
+
+
+def _tracked_detections(
+    detections: Sequence[Mapping[str, object]] | None,
+) -> list[_TrackedDetection]:
+    """Validate stored detections and return them in timestamp order.
+
+    ``face_track.detections`` rows are trusted JSON written by the face
+    pipeline, but a malformed entry (missing or non-finite box fields, a
+    non-positive size) is skipped rather than failing crops: the median
+    box remains usable. Unusable landmarks degrade a detection to its
+    box instead of discarding the box.
+    """
+
+    if not detections:
+        return []
+    tracked: list[_TrackedDetection] = []
+    for entry in detections:
+        if not isinstance(entry, Mapping):
+            continue
+        ts = _finite_float(entry.get("ts"))
+        cx = _finite_float(entry.get("cx"))
+        cy = _finite_float(entry.get("cy"))
+        w = _finite_float(entry.get("w"))
+        h = _finite_float(entry.get("h"))
+        if ts is None or cx is None or cy is None or w is None or h is None:
+            continue
+        if w <= 0 or h <= 0:
+            continue
+        tracked.append(
+            _TrackedDetection(
+                ts=ts,
+                cx=cx,
+                cy=cy,
+                w=w,
+                h=h,
+                landmarks=_normalised_landmarks(entry.get("landmarks")),
+            )
+        )
+    tracked.sort(key=lambda detection: detection.ts)
+    return tracked
+
+
+def _nearest_tracked_detection(
+    tracked: Sequence[_TrackedDetection],
+    timestamp_s: float,
+    *,
+    max_gap_s: float,
+) -> _TrackedDetection | None:
+    """The detection nearest ``timestamp_s`` within ``max_gap_s`` (inclusive).
+
+    Equidistant neighbours prefer the earlier detection. ``tracked`` must
+    be timestamp-sorted (see :func:`_tracked_detections`).
+    """
+
+    if max_gap_s < 0 or not math.isfinite(max_gap_s):
+        raise ValueError("max_gap_s must be finite and non-negative")
+    if not tracked:
+        return None
+    index = bisect_left(tracked, timestamp_s, key=lambda detection: detection.ts)
+    before = tracked[index - 1] if index > 0 else None
+    after = tracked[index] if index < len(tracked) else None
+    nearest: _TrackedDetection | None
+    if before is not None and after is not None:
+        nearest = (
+            before
+            if timestamp_s - before.ts <= after.ts - timestamp_s
+            else after
+        )
+    else:
+        nearest = before if before is not None else after
+    if nearest is None or abs(nearest.ts - timestamp_s) > max_gap_s + 1e-9:
+        return None
+    return nearest
+
+
+def _tracked_crop_geometry(
+    tracked: Sequence[_TrackedDetection],
+    timestamp_s: float,
+    *,
+    fallback: tuple[float, float, float, float],
+    max_gap_s: float,
+) -> tuple[float, float, float, float, tuple[tuple[float, float], ...] | None]:
+    """Box/geometric choice for one target timestamp.
+
+    Returns the nearest detection's ``(cx, cy, w, h)`` and its normalised
+    landmarks within ``max_gap_s`` of ``timestamp_s``, else the track's
+    median ``fallback`` box with no landmarks -- exactly the pre-tracking
+    behaviour.
+    """
+
+    detection = _nearest_tracked_detection(
+        tracked, timestamp_s, max_gap_s=max_gap_s
+    )
+    if detection is None:
+        return (*fallback, None)
+    return (
+        detection.cx,
+        detection.cy,
+        detection.w,
+        detection.h,
+        detection.landmarks,
+    )
+
+
 def track_crops(
     path: Path,
     track: FaceTrackData,
@@ -221,6 +374,8 @@ def track_crops(
     size: tuple[int, int] = FACE_SIZE,
     max_frames: int = 750,
     source_fps: float | None = None,
+    detections: Sequence[Mapping[str, object]] | None = None,
+    max_detection_gap_s: float | None = None,
 ) -> list[np.ndarray]:
     """Crops on the ``fps`` grid over one track's interval for Light-ASD.
 
@@ -229,10 +384,33 @@ def track_crops(
     a 30 fps source drops frames, a 15 fps source repeats one. ``source_fps``
     lets a provider probe once per angle instead of once per track; without it
     the open capture's rate is used.
+
+    Per-track detections (``face_track.detections`` shape) come from the
+    ``detections`` argument when given, else from ``track.detections``.
+    Each target timestamp uses the nearest detection within
+    ``max_detection_gap_s`` -- the face sampling interval when the caller
+    knows it, else ``DEFAULT_MAX_DETECTION_GAP_S`` (2.0 s): its box expands
+    the resized crop exactly like the median box does today, and its
+    landmarks align the crop like :func:`crop_at` when five finite points
+    are stored. No detection within the gap (including ``None``/empty
+    detections on legacy tracks) keeps the track's median box.
     """
 
     if fps <= 0:
         raise ValueError("fps must be positive")
+    max_gap_s = (
+        DEFAULT_MAX_DETECTION_GAP_S
+        if max_detection_gap_s is None
+        else float(max_detection_gap_s)
+    )
+    if not math.isfinite(max_gap_s) or max_gap_s < 0:
+        raise ValueError("max_detection_gap_s must be finite and non-negative")
+    tracked = _tracked_detections(
+        detections
+        if detections is not None
+        else getattr(track, "detections", None)
+    )
+    fallback = (track.cx, track.cy, track.w, track.h)
     targets = _target_times(track.start_s, track.end_s, fps=fps, max_frames=max_frames)
     if not targets:
         return []
@@ -267,17 +445,36 @@ def track_crops(
                 next_target < len(targets)
                 and targets[next_target] < frame_end - 1e-9
             ):
-                crops.append(
-                    _crop(
+                cx, cy, w, h, landmarks = _tracked_crop_geometry(
+                    tracked,
+                    targets[next_target],
+                    fallback=fallback,
+                    max_gap_s=max_gap_s,
+                )
+                crop: np.ndarray | None = None
+                if landmarks is not None:
+                    height, width = image.shape[:2]
+                    try:
+                        crop = align_face(
+                            image,
+                            [(x * width, y * height) for x, y in landmarks],
+                            size=size,
+                        )
+                    except (RuntimeError, ValueError):
+                        # Degenerate landmarks: the detection's box crop
+                        # below is still the tracked crop for this target.
+                        crop = None
+                if crop is None:
+                    crop = _crop(
                         image,
-                        cx=track.cx,
-                        cy=track.cy,
-                        w=track.w,
-                        h=track.h,
+                        cx=cx,
+                        cy=cy,
+                        w=w,
+                        h=h,
                         size=size,
                         scale=1.5,
                     )
-                )
+                crops.append(crop)
                 next_target += 1
     finally:
         capture.release()
@@ -290,11 +487,17 @@ def make_track_crop_provider(
     fps: float = 25.0,
     size: tuple[int, int] = FACE_SIZE,
     source_fps: float | None = None,
+    sampling_interval_s: float | None = None,
 ) -> Callable[[FaceTrackData], list[np.ndarray]]:
     """The ``crop_provider`` Light-ASD expects.
 
     One provider exists per angle, so the source frame rate is read once and
-    reused for every track of that angle.
+    reused for every track of that angle. ``sampling_interval_s`` is the
+    face sampling interval the caller knows (the episode's effective
+    interval); a target uses a stored detection only within one interval
+    of it. Without it, :func:`track_crops` falls back to the 2.0 s default.
+    Per-track detections ride on each ``FaceTrackData`` (see
+    :func:`track_crops`).
     """
 
     resolved = source_fps
@@ -311,6 +514,7 @@ def make_track_crop_provider(
             fps=fps,
             size=size,
             source_fps=resolved,
+            max_detection_gap_s=sampling_interval_s,
         )
 
     return provider
@@ -318,6 +522,7 @@ def make_track_crop_provider(
 
 __all__ = [
     "ARCFACE_TEMPLATE",
+    "DEFAULT_MAX_DETECTION_GAP_S",
     "FACE_SIZE",
     "align_face",
     "crop_at",

@@ -155,6 +155,21 @@ def test_asd_defaults() -> None:
     assert settings.asd_device == "cpu"
 
 
+def test_asd_fusion_settings_default_to_historical_behaviour() -> None:
+    defaults = Settings(_env_file=None)
+
+    assert defaults.asd_aggregation == "max"
+    assert defaults.asd_smoothing_frames == 1
+    assert defaults.asd_competition is False
+    assert Settings(_env_file=None, asd_aggregation="top_quartile").asd_aggregation == (
+        "top_quartile"
+    )
+    with pytest.raises(ValueError, match="asd_aggregation"):
+        Settings(_env_file=None, asd_aggregation="loudest")
+    with pytest.raises(ValueError, match="asd_smoothing_frames"):
+        Settings(_env_file=None, asd_smoothing_frames=0)
+
+
 def test_asd_model_path_rebases_on_models_dir(tmp_path: Path) -> None:
     rebased = Settings(_env_file=None, models_dir=tmp_path)
     assert rebased.asd_model_path == tmp_path / "asd.onnx"

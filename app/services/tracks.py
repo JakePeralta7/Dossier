@@ -24,7 +24,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from typing import Any, BinaryIO, cast
+from typing import Any, BinaryIO, Literal, cast
 from uuid import UUID, uuid4
 
 import anyio
@@ -238,9 +238,13 @@ class _TrackRef:
     w: float
     h: float
     quality: float
+    # ``face_track.detections`` (normalised, timestamp order); ``None`` on
+    # legacy rows, where tracked crops fall back to the median box above.
+    detections: list[dict[str, Any]] | None = None
 
     @classmethod
     def of(cls, track: FaceTrack) -> _TrackRef:
+        detections = getattr(track, "detections", None)
         return cls(
             id=track.id,
             source_id=track.source_id,
@@ -251,6 +255,7 @@ class _TrackRef:
             w=track.w,
             h=track.h,
             quality=track.quality,
+            detections=list(detections) if detections else None,
         )
 
 
@@ -1028,8 +1033,10 @@ class TrackService(BaseService):
         ``analysis/asd.json`` carries per-frame scores for every angle source
         (sorted by ``key``) plus the aggregate per-track means the review code
         already reads. The program angle's frames then set
-        ``speaker_turn.asd_score`` and ``face_track_id`` from the maximum
-        in-turn frame score.
+        ``speaker_turn.asd_score`` and ``face_track_id`` through
+        :meth:`_fuse_asd` (smoothing, competition and aggregation per the
+        ``asd_*`` settings; the defaults keep the historical maximum
+        in-turn frame score).
         """
 
         report = progress or _noop_progress
@@ -1068,12 +1075,18 @@ class TrackService(BaseService):
             self._store, self._cache, scored_angles
         ) as paths:
             providers: dict[UUID, Callable[[FaceTrackData], Sequence[np.ndarray]]] = {}
+            # Tracked crops may use a stored detection only within one
+            # effective face-sampling interval of the target timestamp.
+            sampling_every_s, _ = _face_sampling(episode.duration_s)
             for source in scored_angles:
                 path = paths[source.id]
                 info = await probe_async(path)
                 source_fps = info.video.fps if info.video is not None else 0.0
                 providers[source.id] = make_track_crop_provider(
-                    path, fps=ASD_FPS, source_fps=source_fps
+                    path,
+                    fps=ASD_FPS,
+                    source_fps=source_fps,
+                    sampling_interval_s=sampling_every_s,
                 )
             scorer = self._make_asd_scorer(providers) if providers else None
 
@@ -1096,6 +1109,7 @@ class TrackService(BaseService):
                         w=track.w,
                         h=track.h,
                         quality=track.quality,
+                        detections=track.detections,
                     )
                     frame_scores = [
                         float(score)
@@ -1173,15 +1187,31 @@ class TrackService(BaseService):
         turn with no overlapping track (or no frame inside it) gets ``None``
         for both. The turns are loaded inside the write transaction, not before
         it. Returns the number of turns linked to a face track.
+
+        This is the single fusion path for :meth:`detect_asd` and
+        :meth:`backfill_asd_face_tracks`: per-track scores are smoothed,
+        competed and aggregated exactly as configured in the ``asd_*``
+        settings (defaults reproduce the historical max-in-turn fusion).
+        The stored ``asd.json`` frame scores stay raw, so a backfill
+        re-applies the current settings exactly once.
         """
 
+        prepared = _prepare_asd_frames(
+            frames,
+            tracks,
+            smoothing_frames=settings.asd_smoothing_frames,
+            competition=settings.asd_competition,
+        )
+        aggregation = settings.asd_aggregation
         linked = 0
         async with self._uow.transaction():
             turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(
                 episode_id
             )
             for turn in turns:
-                score, track_id = _turn_asd_score(turn, program_id, tracks, frames)
+                score, track_id = _turn_asd_score(
+                    turn, program_id, tracks, prepared, aggregation=aggregation
+                )
                 turn.asd_score = score
                 turn.face_track_id = track_id
                 if track_id is not None:
@@ -2124,24 +2154,161 @@ def _unit_array(vector: Sequence[float] | np.ndarray) -> np.ndarray:
     return (array / _norm(array)).astype(np.float32)
 
 
+AsdAggregation = Literal["max", "mean", "top_quartile", "median"]
+_ASD_AGGREGATIONS: tuple[AsdAggregation, ...] = (
+    "max",
+    "mean",
+    "top_quartile",
+    "median",
+)
+
+
+def _aggregate_asd_scores(
+    frame_scores: Sequence[float], mode: AsdAggregation
+) -> float:
+    """Reduce one track's frame scores to a single score.
+
+    ``max`` is the historical fusion; ``mean`` and ``median`` are the plain
+    statistics (an even count medians to the mean of the middle two);
+    ``top_quartile`` means the top ``ceil(n / 4)`` scores (at least one),
+    averaged. Values are aggregated as given -- turn fusion clamps to
+    ``[0, 1]`` first. An empty sequence or an unknown mode raises
+    ``ValueError``.
+    """
+
+    values = list(frame_scores)
+    if not values:
+        raise ValueError("cannot aggregate an empty ASD score sequence")
+    if mode == "max":
+        return float(max(values))
+    if mode == "mean":
+        return float(statistics.fmean(values))
+    if mode == "median":
+        return float(statistics.median(values))
+    if mode == "top_quartile":
+        count = max(1, math.ceil(len(values) / 4))
+        return float(statistics.fmean(sorted(values, reverse=True)[:count]))
+    raise ValueError(f"unknown ASD aggregation mode: {mode!r}")
+
+
+def _smooth_asd_scores(scores: Sequence[float], window: int) -> list[float]:
+    """Median-smooth ``scores`` over a centred ``window`` of frames.
+
+    Window 1 is off (a copy is returned); a zero or negative window raises
+    ``ValueError``. The window is centred on each frame -- for an even
+    window it reaches one frame further left than right -- and shrinks at
+    the edges instead of padding, so an edge frame medians fewer values.
+    """
+
+    if window < 1:
+        raise ValueError("ASD smoothing window must be at least 1")
+    values = [float(score) for score in scores]
+    if window == 1 or len(values) <= 1:
+        return values
+    half = window // 2
+    smoothed: list[float] = []
+    for index in range(len(values)):
+        start = max(0, index - half)
+        end = min(len(values), index - half + window)
+        smoothed.append(float(statistics.median(values[start:end])))
+    return smoothed
+
+
+def _compete_asd_scores(
+    frames_by_track: dict[UUID, list[float]],
+    tracks: Sequence[_TrackRef],
+) -> dict[UUID, list[float]]:
+    """Divide contested timestamps by their max score, per source angle.
+
+    Frame ``i`` of a track sits at ``start_s + i / ASD_FPS``; frames from
+    different tracks of the same source sharing a timestamp (to microsecond
+    rounding, matching the frame-timestamp matching used elsewhere)
+    compete: each score is divided by the largest score at that timestamp,
+    so the leader becomes 1.0 and the rest shrink towards it. Tracks on
+    other sources never compete with these, a timestamp with a single
+    active track is left unchanged (dividing a lone score by itself would
+    erase its magnitude), and a contested timestamp whose max is not
+    positive is left unchanged. The input is not mutated.
+    """
+
+    result = {track_id: list(scores) for track_id, scores in frames_by_track.items()}
+    by_track: dict[UUID, _TrackRef] = {}
+    for track in tracks:
+        by_track.setdefault(track.id, track)
+    groups: dict[tuple[UUID, float], list[tuple[UUID, int]]] = defaultdict(list)
+    for track_id, track in by_track.items():
+        for index in range(len(result.get(track_id, []))):
+            timestamp_s = track.start_s + index / ASD_FPS
+            groups[(track.source_id, round(timestamp_s, 6))].append((track_id, index))
+    for entries in groups.values():
+        if len({track_id for track_id, _index in entries}) < 2:
+            continue
+        peak = max(result[track_id][index] for track_id, index in entries)
+        if not math.isfinite(peak) or peak <= 0:
+            continue
+        for track_id, index in entries:
+            result[track_id][index] = result[track_id][index] / peak
+    return result
+
+
+def _prepare_asd_frames(
+    frames: dict[UUID, list[float]],
+    tracks: Sequence[_TrackRef],
+    *,
+    smoothing_frames: int = 1,
+    competition: bool = False,
+) -> dict[UUID, list[float]]:
+    """Apply the configured smoothing then competition to fusion frames.
+
+    Only the given tracks' scores are transformed (turn fusion ignores any
+    other entries); window 1 and no competition return plain copies, which
+    is the behaviour-preserving default.
+    """
+
+    prepared: dict[UUID, list[float]] = {}
+    seen: set[UUID] = set()
+    for track in tracks:
+        if track.id in seen:
+            continue
+        seen.add(track.id)
+        scores = frames.get(track.id)
+        if scores is not None:
+            prepared[track.id] = _smooth_asd_scores(scores, smoothing_frames)
+    for track_id, scores in frames.items():
+        prepared.setdefault(track_id, list(scores))
+    if competition:
+        prepared = _compete_asd_scores(prepared, tracks)
+    return prepared
+
+
 def _turn_asd_score(
     turn: SpeakerTurn,
     program_id: UUID | None,
     tracks: Sequence[_TrackRef],
     frames: dict[UUID, list[float]],
+    *,
+    aggregation: AsdAggregation = "max",
 ) -> tuple[float | None, UUID | None]:
-    """Max in-turn frame score over the program angle's overlapping tracks.
+    """Aggregated in-turn score over the program angle's overlapping tracks.
 
     Frame ``i`` of a track sits at ``track.start_s + i / ASD_FPS``. A track
     contributes only when its interval positively overlaps the turn
     (``max(starts) < min(ends)``), and a frame only when its timestamp is
-    inside ``[turn.start_s, turn.end_s]`` up to ``ASD_TIME_EPSILON``. Scores
-    are clamped to ``[0, 1]``; with no candidate both results are ``None``.
+    inside ``[turn.start_s, turn.end_s]`` up to ``ASD_TIME_EPSILON``. Each
+    contributing track's in-turn frames are clamped to ``[0, 1]`` and
+    reduced with :func:`_aggregate_asd_scores`; with no candidate both
+    results are ``None``. The default ``max`` aggregation reproduces the
+    historical maximum-in-turn-frame fusion exactly.
 
-    Ties are deterministic: the highest score wins, then the earliest frame
-    timestamp, then the lexicographically smallest ``str(track.id)``.
+    Ties are deterministic: the highest aggregated score wins, then the
+    earliest representative timestamp (for ``max``, the earliest frame
+    attaining the track's score; for the other modes, the track's earliest
+    contributing frame), then the lexicographically smallest
+    ``str(track.id)``.
     """
 
+    if aggregation not in _ASD_AGGREGATIONS:
+        raise ValueError(f"unknown ASD aggregation mode: {aggregation!r}")
     if program_id is None:
         return None, None
     turn_start = float(cast(Any, turn.start_s))
@@ -2156,6 +2323,7 @@ def _turn_asd_score(
         frame_scores = frames.get(track.id)
         if not frame_scores:
             continue
+        in_turn: list[tuple[float, float]] = []
         for index, score in enumerate(frame_scores):
             timestamp_s = track.start_s + index / ASD_FPS
             if not (
@@ -2164,11 +2332,18 @@ def _turn_asd_score(
                 <= turn_end + ASD_TIME_EPSILON
             ):
                 continue
-            value = min(1.0, max(0.0, float(score)))
-            candidate = (value, timestamp_s, str(track.id))
-            if _asd_frame_better(candidate, best):
-                best = candidate
-                best_track_id = track.id
+            in_turn.append((timestamp_s, min(1.0, max(0.0, float(score)))))
+        if not in_turn:
+            continue
+        value = _aggregate_asd_scores([score for _ts, score in in_turn], aggregation)
+        if aggregation == "max":
+            representative_ts = min(ts for ts, score in in_turn if score == value)
+        else:
+            representative_ts = in_turn[0][0]
+        candidate = (value, representative_ts, str(track.id))
+        if _asd_frame_better(candidate, best):
+            best = candidate
+            best_track_id = track.id
     if best is None:
         return None, None
     return best[0], best_track_id
@@ -2177,7 +2352,7 @@ def _turn_asd_score(
 def _asd_frame_better(
     candidate: tuple[float, float, str], best: tuple[float, float, str] | None
 ) -> bool:
-    """Rank frames by highest score, then earliest timestamp, then smallest id."""
+    """Rank candidates by highest score, then earliest timestamp, then smallest id."""
 
     if best is None:
         return True
