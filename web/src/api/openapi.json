@@ -5316,6 +5316,18 @@
             "type": "string",
             "title": "Threshold Source"
           },
+          "face_match_floor": {
+            "type": "number",
+            "title": "Face Match Floor"
+          },
+          "face_match_margin": {
+            "type": "number",
+            "title": "Face Match Margin"
+          },
+          "face_threshold_source": {
+            "type": "string",
+            "title": "Face Threshold Source"
+          },
           "clusters": {
             "items": {
               "$ref": "#/components/schemas/ClusterSuggestionOut"
@@ -5338,6 +5350,9 @@
           "match_floor",
           "match_margin",
           "threshold_source",
+          "face_match_floor",
+          "face_match_margin",
+          "face_threshold_source",
           "clusters",
           "skipped"
         ],

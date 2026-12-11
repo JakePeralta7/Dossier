@@ -42,7 +42,7 @@ from app.services.identity import (
 )
 from app.services.matches import MatchService
 from app.services.pensieve import PensieveExportService
-from app.services.thresholds import resolve_match_thresholds
+from app.services.thresholds import resolve_face_thresholds, resolve_match_thresholds
 from tests.fakes import FakeObjectStore
 
 MODEL = "test-voice"
@@ -58,6 +58,8 @@ def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "face_embed_backend", FACE_MODEL)
     monkeypatch.setattr(settings, "match_floor", 0.65)
     monkeypatch.setattr(settings, "match_margin", 0.06)
+    monkeypatch.setattr(settings, "face_match_floor", None)
+    monkeypatch.setattr(settings, "face_match_margin", None)
 
 
 # --------------------------------------------------------------------------- builders
@@ -243,6 +245,13 @@ async def test_voice_candidates_rank_show_prints_by_cosine(
     assert result.match_floor == pytest.approx(0.65)
     assert result.match_margin == pytest.approx(0.06)
     assert result.threshold_source.startswith("settings")
+    # No face settings and no calibrated face model: the temporary legacy
+    # fallback pair, with its own source string.
+    assert result.face_match_floor == pytest.approx(0.65)
+    assert result.face_match_margin == pytest.approx(0.06)
+    assert result.face_threshold_source == (
+        "settings (no calibrated face model thresholds on record)"
+    )
     assert result.skipped == ["no faceprints"]
     assert [cluster.cluster for cluster in result.clusters] == ["S0"]
     cluster = result.clusters[0]
@@ -485,6 +494,10 @@ async def test_suggestions_use_calibrated_thresholds(
     assert result.match_floor == pytest.approx(0.95)
     assert result.match_margin == pytest.approx(0.5)
     assert "calibrated" in result.threshold_source
+    # The calibrated voice pair must not leak into the face gates.
+    assert result.face_match_floor == pytest.approx(0.65)
+    assert result.face_match_margin == pytest.approx(0.06)
+    assert "voice" not in result.face_threshold_source
     best = result.clusters[0].voice_candidates[0]
     assert best.score == pytest.approx(1.0)
     assert best.margin == pytest.approx(0.1)
@@ -502,6 +515,108 @@ async def _face_episode(
     source_id = await _source(uow, episode.id)
     _write_voiceprints(store, root, [_entry("S0", _voice_vector(1.0, 0.0))])
     return show, episode, datasets, root, source_id, store
+
+
+async def _single_person_score_episode(
+    uow: UnitOfWork, tmp_path: Path, cosine: float
+) -> tuple[Episode, FakeObjectStore]:
+    """One enrolled person matching both the voice query and a face track.
+
+    The voice query and the track embedding are both ``[1, 0, ...]``, so the
+    voice and face scores are both exactly ``cosine`` (single person, margin
+    ``1.0``) and only the floors can differ in the verdict.
+    """
+
+    show, episode, _datasets, _root, source_id, store = await _face_episode(
+        uow, tmp_path
+    )
+    dana = await _person(uow, show.id, "Dana")
+    other = math.sqrt(1.0 - cosine * cosine)
+    await _voiceprint(uow, dana.id, _voice_vector(cosine, other))
+    await _faceprint(uow, dana.id, _face_vector(cosine, other))
+    await _track(uow, episode.id, source_id, embedding=_face_vector(1.0, 0.0))
+    return episode, store
+
+
+async def test_face_floor_gates_face_candidates_but_not_voice(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "face_match_floor", 0.9)
+    monkeypatch.setattr(settings, "face_match_margin", 0.06)
+    episode, store = await _single_person_score_episode(uow, tmp_path, 0.8)
+
+    result = await _suggest(uow, episode.id, store)
+
+    assert result.match_floor == pytest.approx(0.65)
+    assert result.face_match_floor == pytest.approx(0.9)
+    assert result.face_match_margin == pytest.approx(0.06)
+    assert result.face_threshold_source == (
+        "settings (face_match_floor/face_match_margin; "
+        "no calibrated face model thresholds on record)"
+    )
+    cluster = result.clusters[0]
+    voice = cluster.voice_candidates[0]
+    assert voice.score == pytest.approx(0.8)
+    assert voice.accepted is True
+    face = cluster.face_suggestions[0].candidates[0]
+    assert face.score == pytest.approx(0.8)
+    assert face.evidence == "face"
+    assert face.accepted is False
+
+
+async def test_voice_floor_gates_voice_candidates_but_not_face(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "match_floor", 0.9)
+    monkeypatch.setattr(settings, "face_match_floor", 0.5)
+    monkeypatch.setattr(settings, "face_match_margin", 0.06)
+    episode, store = await _single_person_score_episode(uow, tmp_path, 0.8)
+
+    result = await _suggest(uow, episode.id, store)
+
+    assert result.match_floor == pytest.approx(0.9)
+    assert result.face_match_floor == pytest.approx(0.5)
+    cluster = result.clusters[0]
+    voice = cluster.voice_candidates[0]
+    assert voice.score == pytest.approx(0.8)
+    assert voice.accepted is False
+    face = cluster.face_suggestions[0].candidates[0]
+    assert face.score == pytest.approx(0.8)
+    assert face.accepted is True
+
+
+async def test_face_margin_gates_face_candidates_but_not_voice(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Same top-1 score and same top-1/top-2 margin (0.1) for both modalities;
+    # only the face margin gate (0.5, not the voice 0.06) rejects the face.
+    monkeypatch.setattr(settings, "face_match_floor", 0.65)
+    monkeypatch.setattr(settings, "face_match_margin", 0.5)
+    show, episode, _datasets, _root, source_id, store = await _face_episode(
+        uow, tmp_path
+    )
+    dana = await _person(uow, show.id, "Dana")
+    noa = await _person(uow, show.id, "Noa")
+    rival = math.sqrt(0.19)
+    await _voiceprint(uow, dana.id, _voice_vector(1.0, 0.0))
+    await _voiceprint(uow, noa.id, _voice_vector(0.9, rival))
+    await _faceprint(uow, dana.id, _face_vector(1.0, 0.0))
+    await _faceprint(uow, noa.id, _face_vector(0.9, rival))
+    await _track(uow, episode.id, source_id, embedding=_face_vector(1.0, 0.0))
+
+    result = await _suggest(uow, episode.id, store)
+
+    assert result.match_margin == pytest.approx(0.06)
+    assert result.face_match_margin == pytest.approx(0.5)
+    cluster = result.clusters[0]
+    voice = cluster.voice_candidates[0]
+    assert voice.score == pytest.approx(1.0)
+    assert voice.margin == pytest.approx(0.1)
+    assert voice.accepted is True
+    face = cluster.face_suggestions[0].candidates[0]
+    assert face.score == pytest.approx(1.0)
+    assert face.margin == pytest.approx(0.1)
+    assert face.accepted is False
 
 
 async def test_face_suggestions_rank_show_faceprints(
@@ -770,6 +885,130 @@ async def test_threshold_resolver_rejects_a_non_voice_model(
         await resolve_match_thresholds(uow, asd.id)
 
 
+async def test_face_threshold_resolver_precedence(
+    uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Legacy fallback: no face model on record, no face settings.
+    fallback = await resolve_face_thresholds(uow, None)
+    assert fallback == (
+        0.65,
+        0.06,
+        "settings (no calibrated face model thresholds on record)",
+    )
+    # Face settings win over the legacy pair.
+    monkeypatch.setattr(settings, "face_match_floor", 0.81)
+    monkeypatch.setattr(settings, "face_match_margin", 0.21)
+    configured = await resolve_face_thresholds(uow, None)
+    assert configured == (
+        0.81,
+        0.21,
+        "settings (face_match_floor/face_match_margin; "
+        "no calibrated face model thresholds on record)",
+    )
+    # A calibrated face model wins over the face settings as a pair.
+    model = await uow.repository(Model).add(
+        Model(
+            kind="face",
+            name="calibrated-face",
+            version="v2",
+            path="",
+            metrics={"thresholds": {"match_floor": 0.91, "match_margin": 0.07}},
+        )
+    )
+
+    measured = await resolve_face_thresholds(uow, None)
+    explicit = await resolve_face_thresholds(uow, model.id)
+
+    assert measured == explicit
+    assert measured[:2] == (pytest.approx(0.91), pytest.approx(0.07))
+    assert "calibrated-face" in measured[2] and "v2" in measured[2]
+    assert measured[2].endswith('(metrics["thresholds"])')
+
+
+async def test_face_threshold_resolver_falls_back_on_partial_metrics(
+    uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "face_match_floor", 0.81)
+    monkeypatch.setattr(settings, "face_match_margin", 0.21)
+    partial = await uow.repository(Model).add(
+        Model(
+            kind="face",
+            name="partial-face",
+            version="v1",
+            path="",
+            metrics={"thresholds": {"match_floor": 0.99}},
+        )
+    )
+    boolean = await uow.repository(Model).add(
+        Model(
+            kind="face",
+            name="boolean-face",
+            version="v1",
+            path="",
+            metrics={"thresholds": {"match_floor": 0.99, "match_margin": True}},
+        )
+    )
+
+    # A partial (or boolean) model object never mixes with the settings
+    # layer: the whole settings pair applies.
+    for model_id in (None, partial.id, boolean.id):
+        floor, margin, source = await resolve_face_thresholds(uow, model_id)
+        assert (floor, margin) == (pytest.approx(0.81), pytest.approx(0.21))
+        assert "face_match_floor/face_match_margin" in source
+
+
+async def test_face_threshold_resolver_inherits_legacy_per_setting(
+    uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "face_match_floor", 0.81)
+    floor, margin, source = await resolve_face_thresholds(uow, None)
+    assert (floor, margin) == (pytest.approx(0.81), pytest.approx(0.06))
+    assert "face_match_floor + legacy match_margin" in source
+
+    monkeypatch.setattr(settings, "face_match_floor", None)
+    monkeypatch.setattr(settings, "face_match_margin", 0.21)
+    floor, margin, source = await resolve_face_thresholds(uow, None)
+    assert (floor, margin) == (pytest.approx(0.65), pytest.approx(0.21))
+    assert "legacy match_floor + face_match_margin" in source
+
+
+async def test_face_threshold_resolver_rejects_a_non_face_model(
+    uow: UnitOfWork,
+) -> None:
+    voice = await uow.repository(Model).add(
+        Model(kind="voice", name="voice", version="v1", path="")
+    )
+
+    with pytest.raises(InvalidOperationError, match="not a face model"):
+        await resolve_face_thresholds(uow, voice.id)
+
+
+async def test_pensieve_thresholds_ignore_face_thresholds(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Pensieve keeps the voice gates even when face gates are configured
+    # and a calibrated face model is on record.
+    monkeypatch.setattr(settings, "face_match_floor", 0.81)
+    monkeypatch.setattr(settings, "face_match_margin", 0.21)
+    await uow.repository(Model).add(
+        Model(
+            kind="face",
+            name="calibrated-face",
+            version="v2",
+            path="",
+            metrics={"thresholds": {"match_floor": 0.91, "match_margin": 0.07}},
+        )
+    )
+    service = PensieveExportService(
+        uow, exports_dir=tmp_path / "exports", exports_store=FakeObjectStore()
+    )
+
+    assert await service._thresholds(None) == await resolve_match_thresholds(
+        uow, None
+    )
+    assert (await service._thresholds(None))[:2] == (0.65, 0.06)
+
+
 async def test_pensieve_thresholds_delegate_to_the_shared_resolver(
     uow: UnitOfWork, tmp_path: Path
 ) -> None:
@@ -870,6 +1109,11 @@ async def test_suggestions_endpoint_returns_200_and_404(
     assert body["episode_id"] == str(episode.id)
     assert body["match_floor"] == pytest.approx(0.65)
     assert body["threshold_source"].startswith("settings")
+    assert body["face_match_floor"] == pytest.approx(0.65)
+    assert body["face_match_margin"] == pytest.approx(0.06)
+    assert body["face_threshold_source"] == (
+        "settings (no calibrated face model thresholds on record)"
+    )
     assert [cluster["cluster"] for cluster in body["clusters"]] == ["S0"]
     assert body["clusters"][0]["voice_candidates"][0]["person_id"] == str(dana.id)
     assert body["clusters"][0]["voice_candidates"][0]["accepted"] is True

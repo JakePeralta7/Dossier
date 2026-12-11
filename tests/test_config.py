@@ -119,6 +119,20 @@ def test_face_embed_backend_defaults_to_sface() -> None:
     assert Settings(face_embed_backend=None).face_embed_backend is None
 
 
+def test_face_match_thresholds_default_to_none_and_validate_range() -> None:
+    # ``None`` means "inherit the legacy match_floor/match_margin" (temporary
+    # fallback until a calibrated face model exists).
+    defaults = Settings(_env_file=None)
+    assert defaults.face_match_floor is None
+    assert defaults.face_match_margin is None
+    assert Settings(face_match_floor=0.9).face_match_floor == pytest.approx(0.9)
+    assert Settings(face_match_margin=0.2).face_match_margin == pytest.approx(0.2)
+    with pytest.raises(ValueError, match="face_match_floor"):
+        Settings(face_match_floor=1.5)
+    with pytest.raises(ValueError, match="face_match_margin"):
+        Settings(face_match_margin=-0.1)
+
+
 def test_face_embed_samples_defaults_to_ten_and_must_be_positive() -> None:
     assert Settings(_env_file=None).face_embed_samples == 10
     assert Settings(face_embed_samples=3).face_embed_samples == 3

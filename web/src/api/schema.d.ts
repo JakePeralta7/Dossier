@@ -1466,6 +1466,12 @@ export interface components {
             match_margin: number;
             /** Threshold Source */
             threshold_source: string;
+            /** Face Match Floor */
+            face_match_floor: number;
+            /** Face Match Margin */
+            face_match_margin: number;
+            /** Face Threshold Source */
+            face_threshold_source: string;
             /** Clusters */
             clusters: components["schemas"]["ClusterSuggestionOut"][];
             /** Skipped */

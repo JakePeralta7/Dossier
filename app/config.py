@@ -913,6 +913,12 @@ class Settings(BaseSettings):
     # Matching gates. A wrong name is worse than a missed one.
     match_floor: float = Field(default=0.65, ge=0.0, le=1.0)
     match_margin: float = Field(default=0.06, ge=0.0, le=1.0)
+    # Face-specific matching gates. ``None`` (the default) inherits the
+    # legacy ``match_floor`` / ``match_margin`` above; that fallback is
+    # temporary until a calibrated face model supplies its own measured
+    # pair (and no golden labels exist yet to calibrate one).
+    face_match_floor: float | None = Field(default=None, ge=0.0, le=1.0)
+    face_match_margin: float | None = Field(default=None, ge=0.0, le=1.0)
 
     # Active-speaker hysteresis.
     asd_floor: float = Field(default=0.5, ge=0.0, le=1.0)

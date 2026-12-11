@@ -112,6 +112,9 @@ class IdentitySuggestionsOut(APIModel):
     match_floor: float
     match_margin: float
     threshold_source: str
+    face_match_floor: float
+    face_match_margin: float
+    face_threshold_source: str
     clusters: list[ClusterSuggestionOut]
     skipped: list[str]
 

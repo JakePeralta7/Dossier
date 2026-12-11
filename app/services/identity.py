@@ -9,9 +9,11 @@ human decision; accepting one in the UI still goes through
 Scores are cosine *similarities* between one diarization cluster (or face
 track) and a per-person centroid, built exactly like the voice calibrator
 builds its centroids: unit-normalise every stored sample, average,
-re-normalise. The thresholds come from the shared resolver, so a suggestion
-uses the same gates as the Pensieve handoff. ``match_floor``/``match_margin``
-are similarities: a cosine distance is never compared to them.
+re-normalise. Voice candidates are gated by the shared voice resolver, so
+they use the same gates as the Pensieve handoff; face candidates are gated
+by the parallel face resolver. ``match_floor``/``match_margin``
+(and their face counterparts) are similarities: a cosine distance is never
+compared to them.
 
 Only ids, names, scores, margins and booleans leave this module; biometric
 vectors never appear in a result or a log line.
@@ -38,7 +40,7 @@ from app.repositories.track import FaceTrackRepository, SpeakerTurnRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.paths import resolve_workspace_prefix
-from app.services.thresholds import resolve_match_thresholds
+from app.services.thresholds import resolve_face_thresholds, resolve_match_thresholds
 from app.services.voiceprints import load_voiceprint_entries_from_store
 from app.storage import datasets_store
 from app.storage.base import ObjectStore
@@ -108,6 +110,9 @@ class IdentitySuggestions:
     match_floor: float
     match_margin: float
     threshold_source: str
+    face_match_floor: float
+    face_match_margin: float
+    face_threshold_source: str
     clusters: list[ClusterSuggestion]
     skipped: list[str]
 
@@ -137,6 +142,9 @@ class IdentityService(BaseService):
         )
         floor, margin, threshold_source = await resolve_match_thresholds(
             self._uow, None
+        )
+        face_floor, face_margin, face_threshold_source = (
+            await resolve_face_thresholds(self._uow, None)
         )
         skipped: list[str] = []
 
@@ -233,8 +241,8 @@ class IdentityService(BaseService):
                         ],
                         tracks=tracks,
                         centroids=face_centroids,
-                        floor=floor,
-                        margin=margin,
+                        face_floor=face_floor,
+                        face_margin=face_margin,
                         skipped=skipped,
                         face_model=face_model,
                     ),
@@ -246,6 +254,9 @@ class IdentityService(BaseService):
             match_floor=floor,
             match_margin=margin,
             threshold_source=threshold_source,
+            face_match_floor=face_floor,
+            face_match_margin=face_margin,
+            face_threshold_source=face_threshold_source,
             clusters=suggestions,
             skipped=list(dict.fromkeys(skipped)),
         )
@@ -256,8 +267,8 @@ def _face_suggestions(
     turns: Sequence[SpeakerTurn],
     tracks: Sequence[FaceTrack],
     centroids: dict[UUID, tuple[str, np.ndarray]],
-    floor: float,
-    margin: float,
+    face_floor: float,
+    face_margin: float,
     skipped: list[str],
     face_model: str | None,
 ) -> list[FaceSuggestion]:
@@ -304,7 +315,7 @@ def _face_suggestions(
                 start_s=float(track.start_s),
                 end_s=float(track.end_s),
                 quality=float(track.quality),
-                candidates=_rank(query, centroids, floor, margin, "face"),
+                candidates=_rank(query, centroids, face_floor, face_margin, "face"),
             )
         )
     suggestions.sort(
