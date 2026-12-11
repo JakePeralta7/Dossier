@@ -105,6 +105,18 @@ export function EpisodePage() {
     setCurrentTime(0);
   }, [selectedId]);
 
+  // Output-derived sub-step states for AnalysisPanel. Embed voices has no
+  // truthful per-turn/per-cluster flag in the loaded data: SpeakerTurnOut
+  // carries none, and MatchOverview.voiceprint is the show-scoped
+  // enrolled-person flag, not this episode's embed output.
+  // analyze_episode runs embed_voices unconditionally after diarization and
+  // a failure aborts the job, so a succeeded analyze job plus existing
+  // turns proves the step ran via Analyze episode (but not that
+  // voiceprints.json is non-empty).
+  const analyzeSucceeded = jobs.some(
+    (job) => job.kind === 'analyze_episode' && job.status === 'succeeded',
+  );
+
   const selected = episode?.sources.find((source) => source.id === selectedId) ?? null;
   const canReingest =
     episode?.status === 'pending' ||
@@ -263,7 +275,16 @@ export function EpisodePage() {
           </div>
 
           <div className="mt-4 space-y-4">
-            <AnalysisPanel jobs={jobs} onEnqueue={(kind) => enqueue(kind)} />
+            <AnalysisPanel
+              jobs={jobs}
+              outputs={{
+                detect_faces: tracks.length > 0,
+                diarize_episode: turns.length > 0,
+                embed_voices: analyzeSucceeded && turns.length > 0,
+                detect_asd: turns.some((turn) => turn.asd_score != null),
+              }}
+              onEnqueue={(kind) => enqueue(kind)}
+            />
             <Timeline
               duration={duration}
               currentTime={currentTime}

@@ -46,9 +46,17 @@ const KINDS: {
 export interface AnalysisPanelProps {
   jobs: Job[];
   onEnqueue: (kind: AnalysisJobKind) => Promise<unknown>;
+  /**
+   * Whether each sub-step's outputs already exist for the episode, derived by
+   * the caller from loaded data (tracks/turns). `analyze_episode` runs the
+   * sub-steps internally without separate job rows, so a step with outputs
+   * but no separate job is shown as done via Analyze episode. The
+   * `analyze_episode` entry itself ignores this.
+   */
+  outputs?: Partial<Record<AnalysisJobKind, boolean>>;
 }
 
-export function AnalysisPanel({ jobs, onEnqueue }: AnalysisPanelProps) {
+export function AnalysisPanel({ jobs, onEnqueue, outputs = {} }: AnalysisPanelProps) {
   const [busy, setBusy] = useState<AnalysisJobKind | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -56,6 +64,12 @@ export function AnalysisPanel({ jobs, onEnqueue }: AnalysisPanelProps) {
   for (const job of jobs) {
     if (!latest.has(job.kind)) latest.set(job.kind, job);
   }
+  // Attribution for outputs produced by the combined pipeline: the most
+  // recent succeeded analyze job (jobs arrive newest-first).
+  const analyzeJob = jobs.find(
+    (job) => job.kind === 'analyze_episode' && job.status === 'succeeded',
+  );
+  const analyzeTime = analyzeJob ? formatJobTime(analyzeJob) : null;
 
   const run = async (kind: AnalysisJobKind) => {
     setBusy(kind);
@@ -81,6 +95,18 @@ export function AnalysisPanel({ jobs, onEnqueue }: AnalysisPanelProps) {
             const job = latest.get(entry.kind);
             const running = job?.status === 'queued' || job?.status === 'running';
             const Icon = entry.icon;
+            // Precedence: running > failed > succeeded (separate job) >
+            // done-via-analyze (outputs exist) > cancelled job > never.
+            // A failed separate job therefore still surfaces its error even
+            // when stale outputs from an earlier run are present.
+            const hasOutputs =
+              entry.kind !== 'analyze_episode' && outputs[entry.kind] === true;
+            const showViaAnalyze =
+              hasOutputs &&
+              !running &&
+              job?.status !== 'failed' &&
+              job?.status !== 'succeeded';
+            const jobTime = job ? formatJobTime(job) : null;
             return (
               <div
                 key={entry.kind}
@@ -104,10 +130,18 @@ export function AnalysisPanel({ jobs, onEnqueue }: AnalysisPanelProps) {
                     Run
                   </Button>
                 </div>
-                {job ? (
+                {showViaAnalyze ? (
+                  <p className="mt-3 text-[11px] text-fg-subtle">
+                    <span className="font-medium text-success-700">
+                      Done via Analyze episode
+                    </span>
+                    {analyzeTime ? <span> · {analyzeTime}</span> : null}
+                  </p>
+                ) : job ? (
                   <div className="mt-3 space-y-1">
                     <div className="flex items-center justify-between text-[11px] text-fg-muted">
                       <span className={statusClass(job.status)}>{job.status}</span>
+                      {jobTime ? <span className="text-fg-subtle">{jobTime}</span> : null}
                       <span>{Math.round(job.progress * 100)}%</span>
                     </div>
                     <div className="h-1.5 overflow-hidden rounded-full bg-bg-muted">
@@ -138,6 +172,13 @@ export function AnalysisPanel({ jobs, onEnqueue }: AnalysisPanelProps) {
       </CardBody>
     </Card>
   );
+}
+
+function formatJobTime(job: Job): string | null {
+  const raw = job.finished_at ?? job.started_at ?? job.created_at;
+  if (!raw) return null;
+  const date = new Date(raw);
+  return Number.isNaN(date.getTime()) ? null : date.toLocaleString();
 }
 
 function statusClass(status: Job['status']): string {
