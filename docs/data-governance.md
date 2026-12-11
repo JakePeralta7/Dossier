@@ -95,6 +95,11 @@ Voiceprints and faceprints are biometric templates:
 - Only the `api` container publishes a port (loopback-bound by default; it
   also serves the browser editor at `/editor/`). Postgres and Valkey stay
   on the internal network.
+- The pinned third-party editor JavaScript now runs same-origin with full
+  Dossier origin reach, unlike the former credential-less confined container.
+  That exposure is bounded by the localhost/no-auth model above and the sha256
+  pin on the editor build, and the iframe is deliberately unsandboxed because
+  the bridge needs DOM and `postMessage` access to it.
 - The `migrate` service uses a DDL-capable role. `api` and both workers use a runtime role with no
   `CREATE`/`ALTER` rights. Keep `DOSSIER_MIGRATION_DATABASE_URL` out of the API environment.
 - Take a `pg_dump` before applying a migration to a non-empty database. Store backups with the same
