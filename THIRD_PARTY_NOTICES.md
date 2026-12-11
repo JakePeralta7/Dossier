@@ -39,3 +39,9 @@ they are fetched into the `models` volume with `tools/fetch_models.py`:
 The worker and FilmCraft images also install `ffmpeg` from the distribution;
 ffmpeg is a runtime dependency, not vendored code, and its build's licence
 (LGPL or GPL depending on the enabled components) is unchanged by Dossier.
+
+Model weights bundled in `app/model_assets/`:
+
+| Model | Licence | Notes |
+|---|---|---|
+| `ecapa.onnx` (SpeechBrain ECAPA-TDNN export of `speechbrain/spkrec-ecapa-voxceleb` @ `0f99f2d0ebe89ac095bcc5903c4dd8f72b367286`) | Apache-2.0 | Weights licence per the upstream model card; SpeechBrain code is Apache-2.0. The exporter (`training/dossier_training/voice/ecapa.py`) converts the sha256-pinned upstream checkpoint using the vendored Apache-2.0 3D-Speaker ECAPA-TDNN implementation (see `training/dossier_training/voice/vendor/3d_speaker/NOTICE.md`). |
