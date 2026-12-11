@@ -203,6 +203,7 @@ describe('IdentityPanel suggestions', () => {
                   makeIdentityCandidate({
                     person_name: 'Dana',
                     score: 0.77,
+                    accepted: true,
                     evidence: 'face',
                   }),
                 ],

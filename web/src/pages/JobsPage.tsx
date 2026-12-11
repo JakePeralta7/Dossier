@@ -121,7 +121,7 @@ export function JobsPage() {
   return (
     <PageLayout
       title="Jobs"
-      subtitle="Queue, progress and logs"
+      subtitle="Queue and progress"
       icon={<ListChecks className="text-fg-muted" size={22} />}
     >
       <div className="mb-4 flex flex-wrap gap-2">
@@ -173,7 +173,7 @@ export function JobsPage() {
           ) : jobs.length === 0 ? (
             <EmptyState
               title="No jobs"
-              description="Run detection, diarization, exports or training from an episode or the models page."
+              description="Run detection, diarization, exports or training (train worker required) from an episode or the models page."
               icon={<ListChecks size={28} />}
             />
           ) : (

@@ -131,6 +131,16 @@ export function missingMediaCount(result: unknown): number {
   return value ? 1 : 0;
 }
 
+/**
+ * The operator-facing name for a virtual editor file: the minted
+ * `ds-{session}-{n}-{stem}` prefix (see `app/services/edit_sessions.py`)
+ * stripped, leaving the friendly stem and suffix. Names without that prefix
+ * (plain files) are returned unchanged.
+ */
+export function friendlyEditorFileName(name: string): string {
+  return name.replace(/^ds-[^-\s]+-\d+-/, '');
+}
+
 /** Remove capability tokens from text that is about to be shown in the DOM. */
 export function scrubToken(text: unknown): string {
   // Tokens are URL-safe base64: stop at a separator so the message around the

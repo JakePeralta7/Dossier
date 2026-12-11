@@ -89,8 +89,8 @@ export function MergeDialog({
       title="Merge with…"
       description={
         current
-          ? `${current.code} and its turns are merged into the subject you choose; that subject keeps the resulting match.`
-          : 'Merge this subject into another one.'
+          ? `${current.code} and its turns are merged into the subject you choose; that subject keeps the resulting match. Merge is refused if both are confirmed to different people.`
+          : 'Merge this subject into another one. Merge is refused if both are confirmed to different people.'
       }
       footer={
         <div className="flex justify-end gap-2">
@@ -137,7 +137,9 @@ export function MergeDialog({
                   <MiniFace trackId={subject.faceTrackId} />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium text-fg">
-                      {subject.personName ?? subject.code}
+                      {subject.personName
+                        ? `${subject.personName}${subject.confirmed ? '' : ' (unconfirmed)'}`
+                        : subject.code}
                     </span>
                     <span className="block truncate text-xs text-fg-muted">
                       {subject.code} · {subject.cluster} · {subject.turnCount}{' '}

@@ -490,7 +490,7 @@ export function MappingPage() {
               <CardBody>
                 <EmptyState
                   title="No subjects yet"
-                  description="Analysis creates one subject per detected speaker. Run diarization, then name each subject and attach its face and voice evidence."
+                  description="Run diarization on the episode to create subjects."
                   icon={<Mic size={28} />}
                 />
               </CardBody>

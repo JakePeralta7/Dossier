@@ -4,6 +4,7 @@ import { isEpisodeUuid } from '../../api/format';
 import type { EditSession } from '../../api/types';
 import {
   collectImports,
+  friendlyEditorFileName,
   isProjectSave,
   missingMediaCount,
   scrubToken,
@@ -260,7 +261,7 @@ export function useEditorSession(
       typeof candidate.importUrl !== 'function' ||
       typeof candidate.openProject !== 'function'
     ) {
-      throw new Error('The editor did not expose its file API.');
+      throw new Error('The editor could not be opened.');
     }
     return candidate as FilmCraftEditorApi;
   };
@@ -315,20 +316,17 @@ export function useEditorSession(
       );
     }
     if (conflicts.length > 0) {
-      warnings.push(
-        scrubToken(
-          `Duplicate virtual file names were skipped: ${conflicts.join(', ')}. The first file was kept.`,
-        ),
-      );
+      warnings.push('Duplicate file names were skipped. The first file was kept.');
     }
     appendWarnings(control, warnings);
     for (let index = 0; index < imports.length; index += 1) {
       if (!isCurrent(control)) return;
       const item = imports[index];
+      const friendlyName = friendlyEditorFileName(item.name);
       update(control, {
         state: 'importing',
         statusText: scrubToken(
-          `Loading clip ${index + 1} of ${imports.length}: ${item.name}…`,
+          `Loading file ${index + 1} of ${imports.length}: ${friendlyName}…`,
         ),
         error: null,
       });
@@ -338,21 +336,15 @@ export function useEditorSession(
           withToken(item.url, control.capabilityToken ?? ''),
           item.name,
         );
-      } catch (error) {
-        throw new Error(
-          `Importing ${item.name} failed: ${scrubToken(messageOf(error))}`,
-        );
+      } catch {
+        throw new Error(`Importing ${friendlyName} failed.`);
       }
       if (result && Array.isArray(result.errors) && result.errors.length > 0) {
-        throw new Error(scrubToken(`Importing ${item.name} failed: ${result.errors.join('; ')}`));
+        throw new Error(`Importing ${friendlyName} failed.`);
       }
       const expected = `/files/${item.name}`;
       if (result && Array.isArray(result.paths) && !result.paths.includes(expected)) {
-        throw new Error(
-          scrubToken(
-            `Importing ${item.name} landed at ${result.paths.join(', ') || 'nothing'}, expected ${expected}.`,
-          ),
-        );
+        throw new Error(`Importing ${friendlyName} failed.`);
       }
     }
   };
@@ -550,7 +542,7 @@ export function useEditorSession(
     if (!(bytes instanceof ArrayBuffer || ArrayBuffer.isView(bytes))) {
       update(control, {
         statusText: 'Save failed.',
-        error: 'The editor sent a save without file bytes. Nothing was written.',
+        error: 'The editor sent an empty save. Nothing was written.',
       });
       return;
     }

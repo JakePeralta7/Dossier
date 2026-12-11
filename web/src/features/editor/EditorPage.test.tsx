@@ -290,7 +290,7 @@ describe('EditorPage stage', () => {
 
     // filmcraft:ready resolves the wait; the hook moves to importing.
     session.state = 'importing';
-    session.statusText = 'Loading clip 1 of 3: a.mp4…';
+    session.statusText = 'Loading file 1 of 3: a.mp4…';
     rerenderEditor();
     expect(screen.getByTitle('FilmCraft editor — Pilot')).toBe(iframe);
     expect(iframe).toHaveClass('animate-fade-in');
@@ -327,7 +327,7 @@ describe('EditorPage stage', () => {
     expect(reopened).not.toHaveClass('animate-fade-in');
 
     session.state = 'importing';
-    session.statusText = 'Loading clip 1 of 3: a.mp4…';
+    session.statusText = 'Loading file 1 of 3: a.mp4…';
     rerenderEditor();
     expect(screen.getByTitle('FilmCraft editor — Pilot')).toBe(reopened);
     expect(reopened).toHaveClass('animate-fade-in');

@@ -51,8 +51,8 @@ export function Timeline({
         title="Timeline"
         description={
           selected
-            ? `Speaker turns and face lanes for ${selected.key}. Click a block to seek.`
-            : 'Select an angle to see its face lanes.'
+            ? `Speaker lanes cover the whole episode; face lanes are for ${selected.key}. Click a block to seek.`
+            : 'Speaker lanes cover the whole episode. Select an angle to see its face lanes.'
         }
       />
       <CardBody>
@@ -75,7 +75,7 @@ export function Timeline({
                 style={{ left: `${percent(currentTime, safeDuration)}%` }}
               />
 
-              <LaneLabel label="Speakers" count={turns.length} />
+              <LaneLabel label="Speaker turns" count={turns.length} />
               {turnLanes.length === 0 ? (
                 <p className="text-xs text-fg-muted">No speaker turns yet.</p>
               ) : (
@@ -104,7 +104,7 @@ export function Timeline({
                 ))
               )}
 
-              <LaneLabel label="Faces" count={lanes.reduce((sum, lane) => sum + lane.items.length, 0)} />
+              <LaneLabel label="Face tracks" count={lanes.reduce((sum, lane) => sum + lane.items.length, 0)} />
               {lanes.length === 0 ? (
                 <p className="text-xs text-fg-muted">
                   No face tracks for the selected angle.

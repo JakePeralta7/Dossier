@@ -55,7 +55,12 @@ function isBlockedTarget(target: EventTarget | null, queue: HTMLElement | null):
 /** Persisted file status; draft edits belong to the sheet, not the queue. */
 function statusFor(subject: Subject): { label: string; variant: BadgeVariant } {
   if (clearedSubject(subject)) return { label: 'Cleared', variant: 'success' };
-  if (subject.personId) return { label: 'Identified', variant: 'warning' };
+  if (subject.personId) {
+    return {
+      label: subject.confirmed ? 'Assigned' : 'Assigned (unconfirmed)',
+      variant: 'warning',
+    };
+  }
   return { label: 'Unreviewed', variant: 'neutral' };
 }
 

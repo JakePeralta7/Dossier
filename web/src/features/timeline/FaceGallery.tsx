@@ -33,7 +33,7 @@ export function FaceGallery({
         {visible.length === 0 ? (
           <EmptyState
             title="No face tracks"
-            description="Run Detect faces to cluster this angle's faces."
+            description="No faces were found for the selected source."
             icon={<ScanFace size={26} />}
           />
         ) : (

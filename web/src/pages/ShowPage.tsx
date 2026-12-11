@@ -45,6 +45,7 @@ export function ShowPage() {
   const navigate = useNavigate();
   const [show, setShow] = useState<ShowDetail | null>(null);
   const [episodes, setEpisodes] = useState<Episode[]>([]);
+  const [episodeTotal, setEpisodeTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
 
@@ -72,6 +73,7 @@ export function ShowPage() {
       ]);
       setShow(detail);
       setEpisodes(page.items);
+      setEpisodeTotal(page.total);
     } catch (err) {
       setError(err);
     } finally {
@@ -203,7 +205,7 @@ export function ShowPage() {
                 <CardHeader
                   title="Episodes"
                   description="Masters ingested into this show."
-                  actions={<span className="text-sm text-fg-muted">{episodes.length} total</span>}
+                  actions={<span className="text-sm text-fg-muted">{episodeTotal} total</span>}
                 />
                 <CardBody>
                   {episodes.length === 0 ? (

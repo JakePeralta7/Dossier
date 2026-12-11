@@ -116,7 +116,7 @@ function FaceSuggestionRow({
         <p className="text-sm text-fg">{range}</p>
         <p className="case-meta">
           quality {metric(suggestion.quality)}
-          {top ? ` · ${top.person_name} ${metric(top.score)}` : ''}
+          {top?.accepted ? ` · ${top.person_name} ${metric(top.score)}` : ''}
         </p>
       </div>
       <Button
@@ -297,7 +297,6 @@ export function IdentityPanel({
   const selectedPerson =
     people.find((person) => person.id === draft.personId) ?? null;
   const state = identityState(subject, draft, dirty);
-  const method = subject.method || 'none';
 
   // A create dialog opened for one subject must never create a person for a
   // different subject the user has since selected.
@@ -310,7 +309,7 @@ export function IdentityPanel({
     {
       value: '',
       label: 'Unassigned',
-      description: 'Clear the person from this subject',
+      description: 'Clear the draft selection',
     },
     ...people.map((person) => ({
       value: person.id,
@@ -406,27 +405,15 @@ export function IdentityPanel({
       </dl>
 
       <div className="rounded-sm border border-border bg-bg-muted p-3">
-        <p className="case-meta">Suggestion</p>
+        <p className="case-meta">Recorded match</p>
         {subject.personId ? (
           <p className="mt-1 text-sm text-fg">
             <span className="font-medium">
               {subject.personName ?? 'Unknown person'}
             </span>
-            <span className="text-fg-muted">
-              {' '}
-              · score {metric(subject.score)} · margin {metric(subject.margin)} ·
-              method {method}
-            </span>
           </p>
         ) : (
-          <p className="mt-1 text-sm text-fg">
-            No match
-            <span className="text-fg-muted">
-              {' '}
-              · score {metric(subject.score)} · margin {metric(subject.margin)} ·
-              method {method}
-            </span>
-          </p>
+          <p className="mt-1 text-sm text-fg">No match</p>
         )}
         {draft.personId && draft.personId !== (subject.personId ?? '') ? (
           <p className="mt-1 text-xs text-fg-muted">

@@ -15,7 +15,7 @@ const KINDS: {
     kind: 'analyze_episode',
     label: 'Analyze episode',
     description:
-      'Faces, speaker turns and voiceprints in one pass. Review the lineup when it finishes.',
+      'Faces, speaker turns and voiceprints in one pass, plus face matching and active-speaker detection when configured. Review the lineup when it finishes.',
     icon: Sparkles,
   },
   {
@@ -135,7 +135,7 @@ export function AnalysisPanel({ jobs, onEnqueue, outputs = {} }: AnalysisPanelPr
                   <p className="mt-3 text-[11px] text-fg-subtle">
                     <span className="font-medium text-success-700">
                       {analyzeJob
-                        ? 'Done via Analyze episode'
+                        ? 'Ran via Analyze episode'
                         : 'Done — no separate run recorded'}
                     </span>
                     {analyzeJob && analyzeTime ? <span> · {analyzeTime}</span> : null}
@@ -161,7 +161,7 @@ export function AnalysisPanel({ jobs, onEnqueue, outputs = {} }: AnalysisPanelPr
                     ) : null}
                   </div>
                 ) : (
-                  <p className="mt-3 text-[11px] text-fg-subtle">Never run.</p>
+                  <p className="mt-3 text-[11px] text-fg-subtle">No results yet.</p>
                 )}
               </div>
             );

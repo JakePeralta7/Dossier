@@ -66,7 +66,7 @@ function MetadataFields({
           onChange={(event) => onChange({ ...draft, license: event.target.value })}
         />
       </Field>
-      <Field label="Tags" hint="Comma separated; pickers can search them.">
+      <Field label="Tags" hint="Comma-separated.">
         <Input
           value={draft.tags}
           disabled={disabled}
@@ -199,7 +199,7 @@ export function ResourceUploadDialog({
       title={replacing ? 'Replace resource file' : 'Add resource'}
       description={
         replacing
-          ? 'The current file is archived and stays resolvable by existing references.'
+          ? 'The current file is archived.'
           : 'Upload a font, end card, brand image or SFX. Dossier ships no default catalog.'
       }
       maxWidth="max-w-xl"
@@ -238,7 +238,7 @@ export function ResourceUploadDialog({
         )}
 
         {replacing ? null : (
-          <Field label="Name" hint="Shown in pickers; unique per kind for this show.">
+          <Field label="Name" hint="Unique per kind for this show.">
             <Input
               value={name}
               disabled={busy}
@@ -410,7 +410,7 @@ export function ResourceArchiveDialog({
       open={resource !== null}
       onOpenChange={onOpenChange}
       title="Archive resource"
-      description="Archived resources leave editor pickers, but existing references still resolve their files. Restore it any time from Include archived."
+      description="Archived resources leave editor pickers. Restore it any time from Include archived."
       footer={
         <>
           <Button variant="secondary" onClick={() => onOpenChange(false)} disabled={busy}>

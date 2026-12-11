@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { collectImports, isProjectSave, missingMediaCount, scrubToken, withToken } from './hostLogic';
+import {
+  collectImports,
+  friendlyEditorFileName,
+  isProjectSave,
+  missingMediaCount,
+  scrubToken,
+  withToken,
+} from './hostLogic';
 
 const PROJECT_JSON = '{"format":"filmcraft.project","schema_version":19,"project":{}}';
 // Copy into a fresh Uint8Array so the buffer belongs to the jsdom realm:
@@ -109,6 +116,19 @@ describe('missingMediaCount', () => {
     expect(missingMediaCount({ missingMedia: { a: 1, b: 2 } })).toBe(2);
     expect(missingMediaCount({ missingMedia: true })).toBe(1);
     expect(missingMediaCount({ missingMedia: '2 files' })).toBe(1);
+  });
+});
+
+describe('friendlyEditorFileName', () => {
+  it('strips the minted ds-{session}-{n}- prefix', () => {
+    expect(friendlyEditorFileName('ds-0123abcd4567ef89-1-my-clip.mp4')).toBe('my-clip.mp4');
+    expect(friendlyEditorFileName('ds-0123abcd4567ef89-12-logo.png')).toBe('logo.png');
+    expect(friendlyEditorFileName('ds-0123abcd4567ef89-3-brand-serif')).toBe('brand-serif');
+  });
+
+  it('leaves plain names unchanged', () => {
+    expect(friendlyEditorFileName('a.mp4')).toBe('a.mp4');
+    expect(friendlyEditorFileName('ds-not-a-virtual-name.mp4')).toBe('ds-not-a-virtual-name.mp4');
   });
 });
 

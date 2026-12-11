@@ -16,8 +16,8 @@ const MAX_RENDERED_ROWS = 200;
 /**
  * Collapsible transcript under the timeline. The stored transcript loads
  * lazily on first expand (never on page load), renders at most
- * {@link MAX_RENDERED_ROWS} segments with a count note pointing at the SRT
- * download for the rest, and seeks playback when a row is clicked.
+ * {@link MAX_RENDERED_ROWS} segments with a count note, and seeks playback
+ * when a row is clicked.
  */
 export function TranscriptPanel({ episodeId, onSeek }: TranscriptPanelProps) {
   const [open, setOpen] = useState(false);
@@ -52,7 +52,7 @@ export function TranscriptPanel({ episodeId, onSeek }: TranscriptPanelProps) {
     <Card variant="bordered" padding="none">
       <CardHeader
         title="Transcript"
-        description="Captions from the transcription job. Expand to read segments; click one to seek."
+        description="Stored transcript. Click a segment to seek."
         actions={
           <button
             type="button"
@@ -75,17 +75,19 @@ export function TranscriptPanel({ episodeId, onSeek }: TranscriptPanelProps) {
         <CardBody>
           <div id="episode-transcript-body" className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-sm text-fg-muted">
-                {transcript
-                  ? `${segments.length} segment${segments.length === 1 ? '' : 's'}`
-                  : 'Segments appear here once loaded.'}
-              </p>
-              <a
-                href={api.captionsUrl(episodeId)}
-                className="flex items-center gap-1.5 text-sm font-medium text-accent-600 hover:underline"
-              >
-                <Download size={14} /> Download SRT
-              </a>
+              {transcript ? (
+                <p className="text-sm text-fg-muted">
+                  {`${segments.length} segment${segments.length === 1 ? '' : 's'}`}
+                </p>
+              ) : null}
+              {segments.length > 0 ? (
+                <a
+                  href={api.captionsUrl(episodeId)}
+                  className="flex items-center gap-1.5 text-sm font-medium text-accent-600 hover:underline"
+                >
+                  <Download size={14} /> Download SRT
+                </a>
+              ) : null}
             </div>
             {loading ? (
               <Loading label="Loading transcript…" />
@@ -99,10 +101,7 @@ export function TranscriptPanel({ episodeId, onSeek }: TranscriptPanelProps) {
                 </Button>
               </div>
             ) : transcript && segments.length === 0 ? (
-              <EmptyState
-                title="No transcript segments"
-                description="The stored transcript has no segments yet. Run transcription to create captions."
-              />
+              <EmptyState title="No transcript segments" />
             ) : transcript ? (
               <div className="space-y-2">
                 <ul className="max-h-96 divide-y divide-border overflow-y-auto rounded-lg border border-border bg-bg-inset">
@@ -137,8 +136,7 @@ export function TranscriptPanel({ episodeId, onSeek }: TranscriptPanelProps) {
                 </ul>
                 {segments.length > MAX_RENDERED_ROWS ? (
                   <p className="text-xs text-fg-muted">
-                    Showing {MAX_RENDERED_ROWS} of {segments.length} — download SRT
-                    for full transcript.
+                    Showing {MAX_RENDERED_ROWS} of {segments.length} segments.
                   </p>
                 ) : null}
               </div>

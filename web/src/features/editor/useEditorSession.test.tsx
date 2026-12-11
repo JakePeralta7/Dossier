@@ -204,7 +204,9 @@ describe('useEditorSession', () => {
     for (const [url] of editor.importUrl.mock.calls) {
       expect(url).toContain('token=test-token');
     }
-    expect(latest().warnings.join('\n')).toContain('a.mp4');
+    expect(latest().warnings.join('\n')).toContain(
+      'Duplicate file names were skipped. The first file was kept.',
+    );
     expect(latest().warnings.join('\n')).toContain('1 file(s) without a name or URL');
   });
 

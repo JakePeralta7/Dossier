@@ -155,7 +155,7 @@ export function ModelsPage() {
             summary.f1 != null ||
             summary.asdF1 != null;
           if (!hasMetrics) {
-            return <span className="text-xs text-fg-muted">No metrics yet</span>;
+            return <span className="text-xs text-fg-muted">No metrics</span>;
           }
           return (
             <div className="space-y-1">
@@ -401,7 +401,7 @@ export function ModelsPage() {
             </Field>
             <Field
               label="Task"
-              hint="Training is supported for voice and ASD only; face training returns a server error."
+              hint="Training is supported for voice and ASD only."
             >
               <Select
                 value={runTask}

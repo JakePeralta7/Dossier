@@ -87,9 +87,7 @@ describe('TranscriptPanel', () => {
     await user.click(screen.getByRole('button', { name: /show transcript/i }));
     expect(await screen.findByText('Segment 199')).toBeInTheDocument();
 
-    expect(
-      screen.getByText(/Showing 200 of 205 — download SRT for full/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/Showing 200 of 205 segments\./)).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: /^Seek to / })).toHaveLength(200);
     expect(screen.queryByText('Segment 204')).not.toBeInTheDocument();
   });
@@ -102,9 +100,6 @@ describe('TranscriptPanel', () => {
     await user.click(screen.getByRole('button', { name: /show transcript/i }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('was not found');
-    expect(screen.getByRole('link', { name: /download srt/i })).toHaveAttribute(
-      'href',
-      `/api/episodes/${EPISODE_ID}/captions.srt`,
-    );
+    expect(screen.queryByRole('link', { name: /download srt/i })).not.toBeInTheDocument();
   });
 });

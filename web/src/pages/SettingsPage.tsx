@@ -276,7 +276,7 @@ function SetupWizard({ status }: { status: SetupStatus }) {
       icon={<Cog className="text-fg-muted" size={22} />}
     >
       <p className="mb-4 text-sm text-fg-muted">
-        Dossier stores everything in one external S3 bucket. Enter the endpoint and credentials
+        Dossier stores media and model artifacts in an external S3 bucket. Enter the endpoint and credentials
         below; the keys are written to the config volume with restrictive file permissions and
         are never sent back by the API. Retrieve the one-time setup token on the host with{' '}
         <code className="text-xs">docker compose exec api cat /config/setup.token</code>, and open
@@ -413,7 +413,7 @@ function SetupWizard({ status }: { status: SetupStatus }) {
               label="Save anyway without a successful connection test"
               checked={force}
               onChange={setForce}
-              hint="Applies when completing setup; Test connection always probes. Use when the bucket is temporarily unreachable; misconfiguration then surfaces in readiness instead. Model artifacts are still downloaded and required to finish setup."
+              hint="Skips the connection test when completing setup. Models must still download to finish."
             />
             <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
               <Button

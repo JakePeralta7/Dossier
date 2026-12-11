@@ -161,7 +161,7 @@ export function FaceEvidence({
                 onClick={() => onFaceChange('')}
                 startIcon={<X size={14} />}
               >
-                Clear face
+                Remove from draft
               </Button>
             </>
           ) : (

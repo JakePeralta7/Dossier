@@ -31,15 +31,15 @@ function renderPanel(props: Partial<AnalysisPanelProps> = {}) {
 }
 
 describe('AnalysisPanel step states', () => {
-  it('shows Never run for every step with no job and no outputs', () => {
+  it('shows No results yet for every step with no job and no outputs', () => {
     const card = renderPanel();
     for (const [label] of [['Analyze episode'], ...SUB_STEPS]) {
-      expect(within(card(label)).getByText('Never run.')).toBeInTheDocument();
+      expect(within(card(label)).getByText('No results yet.')).toBeInTheDocument();
     }
   });
 
   it.each(SUB_STEPS)(
-    'shows Done via Analyze episode with the analyze time for %s when outputs exist and no separate job ran',
+    'shows Ran via Analyze episode with the analyze time for %s when outputs exist and no separate job ran',
     (label, kind) => {
       const analyze = makeJob({
         kind: 'analyze_episode',
@@ -48,14 +48,14 @@ describe('AnalysisPanel step states', () => {
       });
       const card = renderPanel({ jobs: [analyze], outputs: { [kind]: true } });
       const step = card(label);
-      expect(within(step).getByText('Done via Analyze episode')).toBeInTheDocument();
+      expect(within(step).getByText('Ran via Analyze episode')).toBeInTheDocument();
       expect(
         within(step).getByText(`· ${new Date('2026-01-02T03:04:05Z').toLocaleString()}`),
       ).toBeInTheDocument();
       // The analyze step itself keeps its separate-job state.
       expect(within(card('Analyze episode')).getByText('succeeded')).toBeInTheDocument();
       expect(
-        within(card('Analyze episode')).queryByText('Done via Analyze episode'),
+        within(card('Analyze episode')).queryByText('Ran via Analyze episode'),
       ).not.toBeInTheDocument();
     },
   );
@@ -64,12 +64,12 @@ describe('AnalysisPanel step states', () => {
     const card = renderPanel({ outputs: { detect_faces: true } });
     const step = card('Detect faces');
     expect(within(step).getByText('Done — no separate run recorded')).toBeInTheDocument();
-    expect(within(step).queryByText('Done via Analyze episode')).not.toBeInTheDocument();
+    expect(within(step).queryByText('Ran via Analyze episode')).not.toBeInTheDocument();
     expect(within(step).queryByText(/·/)).not.toBeInTheDocument();
-    // Steps without outputs stay Never run.
-    expect(within(card('Diarize')).getByText('Never run.')).toBeInTheDocument();
-    expect(within(card('Embed voices')).getByText('Never run.')).toBeInTheDocument();
-    expect(within(card('Active speaker')).getByText('Never run.')).toBeInTheDocument();
+    // Steps without outputs stay No results yet.
+    expect(within(card('Diarize')).getByText('No results yet.')).toBeInTheDocument();
+    expect(within(card('Embed voices')).getByText('No results yet.')).toBeInTheDocument();
+    expect(within(card('Active speaker')).getByText('No results yet.')).toBeInTheDocument();
   });
 
   it('shows neutral done wording when the only analyze job did not succeed', () => {
@@ -81,12 +81,12 @@ describe('AnalysisPanel step states', () => {
     const card = renderPanel({ jobs: [failedAnalyze], outputs: { diarize_episode: true } });
     const step = card('Diarize');
     expect(within(step).getByText('Done — no separate run recorded')).toBeInTheDocument();
-    expect(within(step).queryByText('Done via Analyze episode')).not.toBeInTheDocument();
+    expect(within(step).queryByText('Ran via Analyze episode')).not.toBeInTheDocument();
   });
 
-  it('never shows Done via Analyze episode for the analyze step itself', () => {
+  it('never shows Ran via Analyze episode for the analyze step itself', () => {
     const card = renderPanel({ outputs: { analyze_episode: true } });
-    expect(within(card('Analyze episode')).getByText('Never run.')).toBeInTheDocument();
+    expect(within(card('Analyze episode')).getByText('No results yet.')).toBeInTheDocument();
   });
 
   it.each(SUB_STEPS)(
@@ -104,7 +104,7 @@ describe('AnalysisPanel step states', () => {
       expect(within(step).getByText('failed')).toBeInTheDocument();
       expect(within(step).getByText(/boom: detector exploded/)).toBeInTheDocument();
       expect(
-        within(step).queryByText('Done via Analyze episode'),
+        within(step).queryByText('Ran via Analyze episode'),
       ).not.toBeInTheDocument();
     },
   );
@@ -118,7 +118,7 @@ describe('AnalysisPanel step states', () => {
       expect(within(step).getByText('running')).toBeInTheDocument();
       expect(within(step).getByText('25%')).toBeInTheDocument();
       expect(
-        within(step).queryByText('Done via Analyze episode'),
+        within(step).queryByText('Ran via Analyze episode'),
       ).not.toBeInTheDocument();
       expect(screen.getAllByRole('button', { name: 'Run' })[STEP_INDEX[label]]).toBeDisabled();
     },
@@ -132,7 +132,7 @@ describe('AnalysisPanel step states', () => {
       const step = card(label);
       expect(within(step).getByText('succeeded')).toBeInTheDocument();
       expect(
-        within(step).queryByText('Done via Analyze episode'),
+        within(step).queryByText('Ran via Analyze episode'),
       ).not.toBeInTheDocument();
     },
   );

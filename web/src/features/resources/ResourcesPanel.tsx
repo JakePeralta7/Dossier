@@ -172,7 +172,11 @@ export function ResourcesPanel({ showId }: { showId: string }) {
                 ? 'No resources yet'
                 : `No ${kindLabel(kind)} resources`
             }
-            description="Dossier ships no default fonts, end cards, brand images or SFX. Upload your own and they become available to the editor and its pickers."
+            description={
+              resources.length === 0
+                ? 'Dossier ships no default fonts, end cards, brand images or SFX. Upload your own and they become available to the editor and its pickers.'
+                : 'Upload a resource to add one here.'
+            }
             action={addResourceButton}
           />
         ) : (

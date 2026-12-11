@@ -155,7 +155,7 @@ export function SubjectSheet({
         </Card>
 
         <Card variant="bordered" padding="none">
-          <CardHeader title="Voice exhibit" description="Voiceprint comparison and playback." />
+          <CardHeader title="Voice exhibit" description="Playback and voiceprint status." />
           <CardBody>
             <VoiceEvidence
               subjectCode={subject.code}

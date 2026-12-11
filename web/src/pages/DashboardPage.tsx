@@ -193,13 +193,10 @@ export function DashboardPage() {
         </Card>
 
         <Card variant="bordered" padding="none">
-          <CardHeader title="Running jobs" description="CPU and GPU queues." />
+          <CardHeader title="Running jobs" />
           <CardBody>
             {data.jobs.items.length === 0 ? (
-              <EmptyState
-                title="No jobs running"
-                description="Probe, detection, diarization, embedding and export jobs appear here while they run."
-              />
+              <EmptyState title="No jobs running" />
             ) : (
               <ul className="space-y-3">
                 {data.jobs.items.map((job) => (

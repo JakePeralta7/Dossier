@@ -178,7 +178,7 @@ describe('EpisodePage header actions', () => {
 
     // Diarize (turns exist) and Active speaker (asd_score only on the second
     // page) both resolve to the outputs-based done state; a first-page-only
-    // load would leave Active speaker at Never run.
+    // load would leave Active speaker at No results yet.
     expect(await screen.findAllByText('Done — no separate run recorded')).toHaveLength(2);
   });
 
