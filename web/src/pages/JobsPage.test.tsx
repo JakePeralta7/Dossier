@@ -1,0 +1,239 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
+import { MemoryRouter } from 'react-router-dom';
+import { describe, expect, it } from 'vitest';
+import { JobsPage } from './JobsPage';
+import { server } from '../test/server';
+import { EPISODE_ID, makeJob } from '../test/fixtures';
+import type { Job } from '../api/types';
+
+const OTHER_EPISODE_ID = '55555555-5555-4555-8555-555555555555';
+const STARTED_AT = '2026-01-01T00:01:00Z';
+const FINISHED_AT = '2026-01-01T00:02:00Z';
+
+interface JobsApiState {
+  jobs: Job[];
+  listRequests: Array<{ episodeId: string | null; status: string | null }>;
+  cancels: string[];
+}
+
+function serveJobsApi(jobs: Job[]): JobsApiState {
+  const state: JobsApiState = {
+    jobs: jobs.map((job) => ({ ...job })),
+    listRequests: [],
+    cancels: [],
+  };
+
+  server.use(
+    http.get('/api/jobs', ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      const episodeId = params.get('episode_id');
+      const status = params.get('status');
+      state.listRequests.push({ episodeId, status });
+      const items = state.jobs.filter(
+        (job) =>
+          (!episodeId || job.episode_id === episodeId) &&
+          (!status || job.status === status),
+      );
+      return HttpResponse.json({
+        items,
+        total: items.length,
+        limit: 100,
+        offset: 0,
+      });
+    }),
+    http.post('/api/jobs/:jobId/cancel', ({ params }) => {
+      const jobId = String(params.jobId);
+      state.cancels.push(jobId);
+      const job = state.jobs.find((item) => item.id === jobId);
+      if (!job) {
+        return HttpResponse.json({ detail: 'job not found' }, { status: 404 });
+      }
+      job.status = 'cancelled';
+      return HttpResponse.json(job);
+    }),
+  );
+  return state;
+}
+
+function renderJobsPage() {
+  return render(
+    <MemoryRouter initialEntries={['/jobs']}>
+      <JobsPage />
+    </MemoryRouter>,
+  );
+}
+
+describe('JobsPage episode filter', () => {
+  it('applies the episode ID on Enter, combines it with the status chip, and clears it', async () => {
+    const user = userEvent.setup();
+    const state = serveJobsApi([
+      makeJob({ id: 'job-queued', kind: 'detect_faces', status: 'queued', episode_id: EPISODE_ID }),
+      makeJob({ id: 'job-done', kind: 'analyze_episode', status: 'succeeded', episode_id: EPISODE_ID }),
+      makeJob({ id: 'job-other', kind: 'diarize_episode', status: 'queued', episode_id: OTHER_EPISODE_ID }),
+    ]);
+    renderJobsPage();
+    expect(await screen.findByText('detect_faces')).toBeInTheDocument();
+    expect(screen.getByText('analyze_episode')).toBeInTheDocument();
+    expect(screen.getByText('diarize_episode')).toBeInTheDocument();
+
+    const input = screen.getByLabelText('Episode ID');
+    await user.type(input, `${EPISODE_ID}{Enter}`);
+
+    await waitFor(() => {
+      expect(state.listRequests.at(-1)).toEqual({ episodeId: EPISODE_ID, status: null });
+    });
+    expect(screen.getByText('detect_faces')).toBeInTheDocument();
+    expect(screen.queryByText('diarize_episode')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Succeeded' }));
+    await waitFor(() => {
+      expect(state.listRequests.at(-1)).toEqual({
+        episodeId: EPISODE_ID,
+        status: 'succeeded',
+      });
+    });
+    expect(await screen.findByText('analyze_episode')).toBeInTheDocument();
+    expect(screen.queryByText('detect_faces')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Clear' }));
+    expect((input as HTMLInputElement).value).toBe('');
+    await waitFor(() => {
+      expect(state.listRequests.at(-1)).toEqual({ episodeId: null, status: 'succeeded' });
+    });
+  });
+
+  it('rejects a non-UUID episode ID with an inline hint and does not apply it', async () => {
+    const user = userEvent.setup();
+    const state = serveJobsApi([
+      makeJob({ id: 'job-1', kind: 'detect_faces', status: 'queued', episode_id: EPISODE_ID }),
+    ]);
+    renderJobsPage();
+    expect(await screen.findByText('detect_faces')).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('Episode ID'), 'not-a-uuid');
+    await user.click(screen.getByRole('button', { name: 'Filter' }));
+
+    expect(await screen.findByText('Enter a valid episode UUID.')).toBeInTheDocument();
+    expect(state.listRequests.some((call) => call.episodeId === 'not-a-uuid')).toBe(false);
+    expect(screen.getByText('detect_faces')).toBeInTheDocument();
+  });
+});
+
+describe('JobsPage row expansion', () => {
+  it('renders params and times on row click and collapses on a second click', async () => {
+    const user = userEvent.setup();
+    serveJobsApi([
+      makeJob({
+        id: 'job-1',
+        kind: 'detect_faces',
+        status: 'succeeded',
+        progress: 1,
+        episode_id: EPISODE_ID,
+        params: { dataset_dir: 'shows/s/ep1', threshold: 0.7 },
+        created_at: '2026-01-01T00:00:00Z',
+        started_at: STARTED_AT,
+        finished_at: FINISHED_AT,
+      }),
+    ]);
+    renderJobsPage();
+    expect(await screen.findByText('detect_faces')).toBeInTheDocument();
+    expect(screen.queryByText(/dataset_dir/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Started:/)).not.toBeInTheDocument();
+
+    await user.click(screen.getByText('detect_faces'));
+
+    expect(screen.getByText(/dataset_dir/)).toBeInTheDocument();
+    expect(screen.getByText(/threshold/)).toBeInTheDocument();
+    expect(screen.getByText(/Created:/).textContent).toContain(
+      new Date('2026-01-01T00:00:00Z').toLocaleString(),
+    );
+    expect(screen.getByText(/Started:/).textContent).toContain(
+      new Date(STARTED_AT).toLocaleString(),
+    );
+    expect(screen.getByText(/Finished:/).textContent).toContain(
+      new Date(FINISHED_AT).toLocaleString(),
+    );
+    const episodeLink = screen.getByRole('link', { name: EPISODE_ID });
+    expect(episodeLink).toHaveAttribute('href', `/episodes/${EPISODE_ID}`);
+
+    await user.click(screen.getByText('detect_faces'));
+    expect(screen.queryByText(/dataset_dir/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Started:/)).not.toBeInTheDocument();
+  });
+
+  it('shows a dash for missing started/finished times', async () => {
+    const user = userEvent.setup();
+    serveJobsApi([
+      makeJob({
+        id: 'job-1',
+        kind: 'diarize_episode',
+        status: 'queued',
+        episode_id: null,
+        params: {},
+        started_at: null,
+        finished_at: null,
+      }),
+    ]);
+    renderJobsPage();
+    expect(await screen.findByText('diarize_episode')).toBeInTheDocument();
+
+    await user.click(screen.getByText('diarize_episode'));
+
+    expect(screen.getByText(/Started:/).textContent).toContain('—');
+    expect(screen.getByText(/Finished:/).textContent).toContain('—');
+    expect(screen.queryByRole('link', { name: /episode/i })).not.toBeInTheDocument();
+  });
+
+  it('truncates very long params in the expanded detail', async () => {
+    const user = userEvent.setup();
+    const longValue = 'x'.repeat(5000);
+    serveJobsApi([
+      makeJob({
+        id: 'job-1',
+        kind: 'analyze_episode',
+        status: 'succeeded',
+        params: { blob: longValue },
+      }),
+    ]);
+    const { container } = renderJobsPage();
+    expect(await screen.findByText('analyze_episode')).toBeInTheDocument();
+    expect(container.querySelector('pre')).toBeNull();
+
+    await user.click(screen.getByText('analyze_episode'));
+
+    const pre = container.querySelector('pre');
+    expect(pre).not.toBeNull();
+    expect(pre?.textContent?.length).toBeLessThan(3000);
+    expect(pre?.textContent?.endsWith('…')).toBe(true);
+    expect(pre?.textContent).not.toContain(longValue);
+  });
+});
+
+describe('JobsPage cancel action', () => {
+  it('still cancels an active job and does not toggle the row expansion', async () => {
+    const user = userEvent.setup();
+    const state = serveJobsApi([
+      makeJob({
+        id: 'job-1',
+        kind: 'detect_faces',
+        status: 'queued',
+        progress: 0.5,
+        episode_id: EPISODE_ID,
+        params: { dataset_dir: 'shows/s/ep1' },
+      }),
+    ]);
+    renderJobsPage();
+    expect(await screen.findByText('detect_faces')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    await waitFor(() => expect(state.cancels).toEqual(['job-1']));
+    expect(await screen.findByText('cancelled')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument();
+    // Clicking Cancel must not have expanded the row.
+    expect(screen.queryByText(/dataset_dir/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Started:/)).not.toBeInTheDocument();
+  });
+});

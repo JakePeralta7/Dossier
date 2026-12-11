@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { ListChecks, X } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { ChevronDown, ChevronRight, ListChecks, X } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import {
   Badge,
@@ -9,6 +9,8 @@ import {
   CardHeader,
   EmptyState,
   ErrorState,
+  Field,
+  Input,
   Loading,
   PageLayout,
 } from '@ui';
@@ -32,10 +34,29 @@ const STATUS_FILTERS: Array<{ label: string; value: JobStatus | '' }> = [
   { label: 'Cancelled', value: 'cancelled' },
 ];
 
+const EPISODE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const PARAMS_PREVIEW_LIMIT = 2000;
+
+function formatTime(value: string | null | undefined): string {
+  return value ? new Date(value).toLocaleString() : '—';
+}
+
+function previewParams(params: Job['params']): string {
+  const text = JSON.stringify(params, null, 2);
+  return text.length > PARAMS_PREVIEW_LIMIT
+    ? `${text.slice(0, PARAMS_PREVIEW_LIMIT)}…`
+    : text;
+}
+
 export function JobsPage() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [total, setTotal] = useState(0);
   const [status, setStatus] = useState<JobStatus | ''>('');
+  const [episodeInput, setEpisodeInput] = useState('');
+  const [episodeFilter, setEpisodeFilter] = useState('');
+  const [episodeError, setEpisodeError] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const [cancelling, setCancelling] = useState<string | null>(null);
@@ -44,7 +65,11 @@ export function JobsPage() {
     if (!quiet) setLoading(true);
     setError(null);
     try {
-      const page = await api.listJobs({ status: status || undefined, limit: 100 });
+      const page = await api.listJobs({
+        episodeId: episodeFilter || undefined,
+        status: status || undefined,
+        limit: 100,
+      });
       setJobs(page.items);
       setTotal(page.total);
     } catch (err) {
@@ -56,14 +81,35 @@ export function JobsPage() {
 
   useEffect(() => {
     void load();
-  }, [status]);
+  }, [status, episodeFilter]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
       void load(true);
     }, 4000);
     return () => window.clearInterval(timer);
-  }, [status]);
+  }, [status, episodeFilter]);
+
+  const applyEpisodeFilter = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const trimmed = episodeInput.trim();
+    if (trimmed && !EPISODE_UUID.test(trimmed)) {
+      setEpisodeError('Enter a valid episode UUID.');
+      return;
+    }
+    setEpisodeError(null);
+    setEpisodeFilter(trimmed);
+  };
+
+  const clearEpisodeFilter = () => {
+    setEpisodeInput('');
+    setEpisodeFilter('');
+    setEpisodeError(null);
+  };
+
+  const toggleJob = (job: Job) => {
+    setExpandedId((current) => (current === job.id ? null : job.id));
+  };
 
   const cancel = async (job: Job) => {
     setCancelling(job.id);
@@ -96,6 +142,29 @@ export function JobsPage() {
         ))}
       </div>
 
+      <form onSubmit={applyEpisodeFilter} className="mb-4 flex flex-wrap items-end gap-2">
+        <div className="w-full sm:w-80">
+          <Field label="Episode ID" error={episodeError ?? undefined}>
+            <Input
+              value={episodeInput}
+              placeholder="123e4567-e89b-12d3-a456-426614174000"
+              onChange={(event) => {
+                setEpisodeInput(event.target.value);
+                setEpisodeError(null);
+              }}
+            />
+          </Field>
+        </div>
+        <Button type="submit" variant="secondary" size="sm">
+          Filter
+        </Button>
+        {episodeInput || episodeFilter ? (
+          <Button type="button" variant="ghost" size="sm" onClick={clearEpisodeFilter}>
+            Clear
+          </Button>
+        ) : null}
+      </form>
+
       <Card variant="bordered" padding="none">
         <CardHeader
           title="Queue"
@@ -114,58 +183,103 @@ export function JobsPage() {
             />
           ) : (
             <ul className="divide-y divide-border">
-              {jobs.map((job) => (
-                <li key={job.id} className="py-4 first:pt-0 last:pb-0">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="font-medium text-fg">{job.kind}</span>
-                        <Badge variant={STATUS_VARIANT[job.status]}>{job.status}</Badge>
+              {jobs.map((job) => {
+                const isExpanded = expandedId === job.id;
+                return (
+                  <li
+                    key={job.id}
+                    className="cursor-pointer py-4 first:pt-0 last:pb-0"
+                    onClick={() => toggleJob(job)}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          {isExpanded ? (
+                            <ChevronDown size={14} className="text-fg-subtle" />
+                          ) : (
+                            <ChevronRight size={14} className="text-fg-subtle" />
+                          )}
+                          <span className="font-medium text-fg">{job.kind}</span>
+                          <Badge variant={STATUS_VARIANT[job.status]}>{job.status}</Badge>
+                        </div>
+                        <p className="mt-1 text-xs text-fg-muted">
+                          {formatTime(job.created_at)}
+                          {job.episode_id ? (
+                            <>
+                              {' · '}
+                              <Link
+                                to={`/episodes/${job.episode_id}`}
+                                className="hover:text-accent-500"
+                                onClick={(event) => event.stopPropagation()}
+                              >
+                                episode
+                              </Link>
+                            </>
+                          ) : null}
+                        </p>
                       </div>
-                      <p className="mt-1 text-xs text-fg-muted">
-                        {new Date(job.created_at).toLocaleString()}
-                        {job.episode_id ? (
-                          <>
-                            {' · '}
-                            <Link
-                              to={`/episodes/${job.episode_id}`}
-                              className="hover:text-accent-500"
-                            >
-                              episode
-                            </Link>
-                          </>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs tabular-nums text-fg-muted">
+                          {Math.round(job.progress * 100)}%
+                        </span>
+                        {job.status === 'queued' || job.status === 'running' ? (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            loading={cancelling === job.id}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              void cancel(job);
+                            }}
+                          >
+                            <X size={14} /> Cancel
+                          </Button>
                         ) : null}
-                      </p>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs tabular-nums text-fg-muted">
-                        {Math.round(job.progress * 100)}%
-                      </span>
-                      {job.status === 'queued' || job.status === 'running' ? (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          loading={cancelling === job.id}
-                          onClick={() => void cancel(job)}
-                        >
-                          <X size={14} /> Cancel
-                        </Button>
-                      ) : null}
+                    <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-bg-muted">
+                      <div
+                        className={`h-full rounded-full ${
+                          job.status === 'failed' ? 'bg-danger' : 'bg-accent-500'
+                        }`}
+                        style={{ width: `${Math.max(2, job.progress * 100)}%` }}
+                      />
                     </div>
-                  </div>
-                  <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-bg-muted">
-                    <div
-                      className={`h-full rounded-full ${
-                        job.status === 'failed' ? 'bg-danger' : 'bg-accent-500'
-                      }`}
-                      style={{ width: `${Math.max(2, job.progress * 100)}%` }}
-                    />
-                  </div>
-                  {job.message ? (
-                    <p className="mt-2 break-words text-xs text-fg-muted">{job.message}</p>
-                  ) : null}
-                </li>
-              ))}
+                    {job.message ? (
+                      <p className="mt-2 break-words text-xs text-fg-muted">{job.message}</p>
+                    ) : null}
+                    {isExpanded ? (
+                      <div
+                        className="mt-3 space-y-2"
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        <div className="space-y-1 text-xs text-fg-muted">
+                          <p>Created: {formatTime(job.created_at)}</p>
+                          <p>Started: {formatTime(job.started_at)}</p>
+                          <p>Finished: {formatTime(job.finished_at)}</p>
+                          {job.episode_id ? (
+                            <p>
+                              Episode:{' '}
+                              <Link
+                                to={`/episodes/${job.episode_id}`}
+                                className="hover:text-accent-500"
+                              >
+                                {job.episode_id}
+                              </Link>
+                            </p>
+                          ) : null}
+                        </div>
+                        <div>
+                          <p className="mb-1 text-xs font-medium text-fg-muted">Params</p>
+                          <pre className="max-h-80 overflow-auto rounded-lg bg-bg-inset p-3 text-xs text-fg">
+                            {previewParams(job.params)}
+                          </pre>
+                        </div>
+                      </div>
+                    ) : null}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </CardBody>
