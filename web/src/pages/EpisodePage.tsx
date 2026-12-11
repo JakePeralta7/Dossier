@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Film, Scissors } from 'lucide-react';
+import { Download, ExternalLink, Film, Scissors } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import {
   Breadcrumbs,
@@ -28,6 +28,7 @@ import { AnalysisPanel } from '../features/timeline/AnalysisPanel';
 import { FaceGallery } from '../features/timeline/FaceGallery';
 import { Timeline } from '../features/timeline/Timeline';
 import { useEpisodeJobs } from '../features/timeline/useEpisodeJobs';
+import { editorUrl } from './ShowPage';
 
 const EPISODE_TONES: Record<string, BadgeVariant> = {
   pending: 'neutral',
@@ -48,7 +49,9 @@ export function EpisodePage() {
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const mediaRef = useRef<HTMLMediaElement | null>(null);
-  const { jobs, enqueue } = useEpisodeJobs(id);
+  const { jobs, enqueue, refresh: refreshJobs } = useEpisodeJobs(id);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -117,6 +120,30 @@ export function EpisodePage() {
     (job) => job.kind === 'analyze_episode' && job.status === 'succeeded',
   );
 
+  // The jobs hook polls this episode only; a missing episode_id is tolerated
+  // for jobs the API returns without one.
+  const exportRunning = jobs.some(
+    (job) =>
+      job.kind === 'export_labels' &&
+      (job.status === 'queued' || job.status === 'running') &&
+      (!job.episode_id || job.episode_id === id),
+  );
+
+  const exportLabels = async () => {
+    setExporting(true);
+    setExportError(null);
+    try {
+      await api.exportEpisode(id);
+      await refreshJobs();
+    } catch (err) {
+      setExportError(
+        err instanceof Error ? err.message : 'Could not start the export.',
+      );
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const selected = episode?.sources.find((source) => source.id === selectedId) ?? null;
   const canReingest =
     episode?.status === 'pending' ||
@@ -176,16 +203,40 @@ export function EpisodePage() {
         />
       }
       actions={
-        <>
-          {canReingest ? (
-            <Button variant="secondary" onClick={() => setOpen(true)}>
-              Re-ingest
+        <div className="flex flex-col items-end gap-1">
+          <div className="flex flex-wrap items-center gap-2">
+            {canReingest ? (
+              <Button variant="secondary" onClick={() => setOpen(true)}>
+                Re-ingest
+              </Button>
+            ) : null}
+            <Button asChild variant="secondary">
+              <a
+                href={editorUrl(id)}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <ExternalLink size={15} /> Open in editor
+              </a>
             </Button>
+            <Button
+              variant="secondary"
+              loading={exporting}
+              disabled={exportRunning}
+              onClick={() => void exportLabels()}
+            >
+              <Download size={16} /> Export labels
+            </Button>
+            <Link className="text-sm text-accent-600 hover:underline" to={`/episodes/${id}/mapping`}>
+              <Scissors className="mr-1 inline" size={15} /> Review lineup
+            </Link>
+          </div>
+          {exportError ? (
+            <p role="alert" className="text-sm text-danger-700">
+              {exportError}
+            </p>
           ) : null}
-          <Link className="text-sm text-accent-600 hover:underline" to={`/episodes/${id}/mapping`}>
-            <Scissors className="mr-1 inline" size={15} /> Review lineup
-          </Link>
-        </>
+        </div>
       }
     >
       {loading ? (
