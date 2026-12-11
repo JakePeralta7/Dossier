@@ -27,6 +27,7 @@ import { formatDuration, isVideoSource, sourceDetail } from '../api/format';
 import { AnalysisPanel } from '../features/timeline/AnalysisPanel';
 import { FaceGallery } from '../features/timeline/FaceGallery';
 import { Timeline } from '../features/timeline/Timeline';
+import { TranscriptPanel } from '../features/timeline/TranscriptPanel';
 import { useEpisodeJobs } from '../features/timeline/useEpisodeJobs';
 import { editorUrl } from './ShowPage';
 
@@ -345,6 +346,7 @@ export function EpisodePage() {
               selectedSourceId={selectedId}
               onSeek={seek}
             />
+            <TranscriptPanel key={episode.id} episodeId={episode.id} onSeek={seek} />
             <FaceGallery
               tracks={tracks}
               sources={episode.sources}

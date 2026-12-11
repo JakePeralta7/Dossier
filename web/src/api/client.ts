@@ -24,6 +24,7 @@ import type {
   StorageRoot,
   TrainingRun,
   TrainingRunCreate,
+  Transcript,
   Voiceprint,
 } from './types';
 import { ApiError, errorMessage } from './errors';
@@ -226,6 +227,11 @@ export const api = {
     return turns;
   },
   faceThumbUrl: (trackId: string) => `/api/face-tracks/${trackId}/thumb`,
+
+  getTranscript: (episodeId: string) =>
+    request<Transcript>(`/api/episodes/${episodeId}/transcript`),
+  captionsUrl: (episodeId: string) =>
+    `/api/episodes/${episodeId}/captions.srt`,
 
   listPeople: (showId: string, search = '', limit = 500) => {
     const query = new URLSearchParams({ show_id: showId, limit: String(limit) });
