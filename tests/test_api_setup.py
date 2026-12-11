@@ -30,7 +30,7 @@ from app.config import Settings, settings
 from app.main import app
 from app.services import setup as setup_service
 from app.services.model_download import ARTIFACTS, ModelDownloadError
-from app.storage import resolve_s3_config
+from app.storage import ObjectHead, resolve_s3_config
 
 ACCESS_SENTINEL = "AKIA-SENTINEL-ACCESS-VALUE"
 SECRET_SENTINEL = "SECRET-SENTINEL-VALUE-xyz"
@@ -1066,3 +1066,313 @@ async def test_download_models_endpoint_already_running_is_422(
     assert first.status_code == 200, first.text
     assert first.json()["models_state"] == "complete"
     _assert_secret_free(first.text)
+
+
+# ------------------------------------------- bucket-derived model status
+
+_MODEL_KEYS = [f"models/{a.relative_path.as_posix()}" for a in ARTIFACTS]
+
+OPERATOR_FIELDS = {
+    "asr_backend",
+    "asr_language",
+    "diarizer_backend",
+    "face_backend",
+    "face_embed_backend",
+    "voice_backend",
+    "asd_backend",
+    "include_asd",
+    "vad_backend",
+    "voice_floor",
+    "voice_margin",
+    "face_floor",
+    "face_margin",
+    "voice_asnorm",
+    "voice_qmf_k",
+    "asd_aggregation",
+    "asd_smoothing_frames",
+    "asd_competition",
+    "asd_tracked_crops",
+    "voice_window_s",
+    "voice_min_window_s",
+    "voice_max_windows",
+    "upload_max_bytes",
+    "upload_max_files",
+    "queue_names",
+    "models_dir",
+}
+
+
+class FakeModelStore:
+    """Fake bucket for the model-status probe: HEADs only, no network."""
+
+    def __init__(self, present: set[str], *, fail: bool = False) -> None:
+        self.present = present
+        self.fail = fail
+        self.head_calls: list[str] = []
+
+    async def head(self, key: str) -> ObjectHead | None:
+        self.head_calls.append(key)
+        if self.fail:
+            raise RuntimeError(f"probe exploded {SECRET_SENTINEL}")
+        if key in self.present:
+            return ObjectHead(key=key, size_bytes=1)
+        return None
+
+
+async def test_bucket_probe_all_present_derives_complete(tmp_path: Path) -> None:
+    config = Settings(config_dir=tmp_path)
+    fake = FakeModelStore(set(_MODEL_KEYS))
+
+    status = await setup_service.build_status_async(config, model_store=fake)
+
+    assert status["models_state"] == "complete"
+    assert status["models_done"] == len(ARTIFACTS)
+    assert status["models_total"] == len(ARTIFACTS)
+    assert status["models_current"] is None
+    assert status["models_error_code"] is None
+    assert fake.head_calls == _MODEL_KEYS
+    _assert_secret_free(str(status))
+
+
+async def test_bucket_probe_some_present_derives_partial(tmp_path: Path) -> None:
+    config = Settings(config_dir=tmp_path)
+    fake = FakeModelStore(set(_MODEL_KEYS[:2]))
+
+    status = await setup_service.build_status_async(config, model_store=fake)
+
+    assert status["models_state"] == "partial"
+    assert status["models_done"] == 2
+    assert status["models_total"] == len(ARTIFACTS)
+    assert fake.head_calls == _MODEL_KEYS
+    _assert_secret_free(str(status))
+
+
+async def test_bucket_probe_none_present_stays_not_started(tmp_path: Path) -> None:
+    config = Settings(config_dir=tmp_path)
+    fake = FakeModelStore(set())
+
+    status = await setup_service.build_status_async(config, model_store=fake)
+
+    assert status["models_state"] == "not_started"
+    assert status["models_done"] == 0
+    assert status["models_total"] == 0
+    assert fake.head_calls == _MODEL_KEYS
+
+
+async def test_bucket_probe_head_failure_falls_back_to_not_started(
+    tmp_path: Path,
+) -> None:
+    config = Settings(config_dir=tmp_path)
+    fake = FakeModelStore(set(_MODEL_KEYS), fail=True)
+
+    status = await setup_service.build_status_async(config, model_store=fake)
+
+    assert status["models_state"] == "not_started"
+    assert status["models_done"] == 0
+    assert status["models_total"] == 0
+    _assert_secret_free(str(status))
+
+
+@pytest.mark.parametrize(
+    ("state", "total", "done", "current", "error_code"),
+    [
+        ("downloading", 5, 2, "YuNet face detector", None),
+        ("failed", len(ARTIFACTS), 1, None, "download_failed"),
+        ("complete", len(ARTIFACTS), len(ARTIFACTS), None, None),
+    ],
+)
+async def test_bucket_probe_in_memory_states_keep_precedence(
+    tmp_path: Path,
+    state: str,
+    total: int,
+    done: int,
+    current: str | None,
+    error_code: str | None,
+) -> None:
+    config = Settings(config_dir=tmp_path)
+    memory = setup_service._model_download_state  # noqa: SLF001 - test seam
+    memory.status = state  # type: ignore[assignment]
+    memory.total = total
+    memory.done = done
+    memory.current = current
+    memory.error_code = error_code
+    # Even a fully populated bucket must not override the in-memory state,
+    # and the probe must not run at all.
+    fake = FakeModelStore(set(_MODEL_KEYS))
+
+    status = await setup_service.build_status_async(config, model_store=fake)
+
+    assert status["models_state"] == state
+    assert status["models_total"] == total
+    assert status["models_done"] == done
+    assert status["models_current"] == current
+    assert status["models_error_code"] == error_code
+    assert fake.head_calls == []
+
+
+@pytest.mark.parametrize(
+    ("present_count", "expected_state"),
+    [(len(ARTIFACTS), "complete"), (3, "partial"), (0, "not_started")],
+)
+async def test_s3_settings_derives_model_status_from_bucket(
+    client: AsyncClient,
+    config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    present_count: int,
+    expected_state: str,
+) -> None:
+    completed = await _complete(client, config_dir, force=True)
+    assert completed.status_code == 200, completed.text
+
+    # Simulate a fresh API process: in-memory state reset, bucket populated.
+    setup_service.reset_model_download_state()
+    fake = FakeModelStore(set(_MODEL_KEYS[:present_count]))
+    monkeypatch.setattr(setup_service, "models_store", lambda _config: fake)
+
+    response = await client.get("/api/settings/s3")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["models_state"] == expected_state
+    if present_count:
+        assert body["models_done"] == present_count
+        assert body["models_total"] == len(ARTIFACTS)
+    else:
+        assert body["models_done"] == 0
+        assert body["models_total"] == 0
+    assert fake.head_calls == _MODEL_KEYS
+    _assert_secret_free(response.text)
+
+
+async def test_s3_settings_store_failure_falls_back_secret_free(
+    client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    completed = await _complete(client, config_dir, force=True)
+    assert completed.status_code == 200, completed.text
+    setup_service.reset_model_download_state()
+
+    def broken_factory(_config: Any) -> Any:
+        raise RuntimeError(f"factory exploded {SECRET_SENTINEL}")
+
+    monkeypatch.setattr(setup_service, "models_store", broken_factory)
+
+    response = await client.get("/api/settings/s3")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["models_state"] == "not_started"
+    assert body["models_done"] == 0
+    assert body["models_total"] == 0
+    _assert_secret_free(response.text)
+
+
+# --------------------------------------------------------- operator facts
+
+
+def test_build_operator_facts_effective_values(tmp_path: Path) -> None:
+    config = Settings(
+        config_dir=tmp_path,
+        match_floor=0.71,
+        match_margin=0.09,
+        face_match_floor=None,
+        face_match_margin=0.12,
+        queue_names="cpu,gpu:0",
+        models_dir=tmp_path / "models",
+        upload_max_bytes=12345,
+        upload_max_files=7,
+    )
+
+    facts = setup_service.build_operator_facts(config)
+
+    assert set(facts) == OPERATOR_FIELDS
+    assert facts["voice_floor"] == pytest.approx(0.71)
+    assert facts["voice_margin"] == pytest.approx(0.09)
+    # Face floor unset inherits the legacy floor; face margin is explicit.
+    assert facts["face_floor"] == pytest.approx(0.71)
+    assert facts["face_margin"] == pytest.approx(0.12)
+    assert facts["queue_names"] == "cpu,gpu:0"
+    assert facts["models_dir"] == str(tmp_path / "models")
+    assert facts["upload_max_bytes"] == 12345
+    assert facts["upload_max_files"] == 7
+    assert facts["asr_language"] == config.asr_language
+    _assert_secret_free(str(facts))
+
+
+async def test_operator_endpoint_shape_and_no_secrets(
+    client: AsyncClient,
+    config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _complete(client, config_dir, force=True)
+    monkeypatch.setattr(settings, "match_floor", 0.71)
+    monkeypatch.setattr(settings, "match_margin", 0.09)
+    monkeypatch.setattr(settings, "face_match_floor", None)
+    monkeypatch.setattr(settings, "face_match_margin", None)
+    monkeypatch.setattr(settings, "asr_language", None)
+
+    response = await client.get("/api/settings/operator")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert set(body) == OPERATOR_FIELDS
+    assert body["asr_language"] is None  # null = auto
+    assert body["voice_floor"] == pytest.approx(0.71)
+    assert body["voice_margin"] == pytest.approx(0.09)
+    # Unset face settings inherit the legacy gates (settings layer only).
+    assert body["face_floor"] == pytest.approx(0.71)
+    assert body["face_margin"] == pytest.approx(0.09)
+    assert body["asr_backend"] == settings.asr_backend
+    assert body["diarizer_backend"] == settings.diarizer_backend
+    assert body["face_backend"] == settings.face_backend
+    assert body["face_embed_backend"] == settings.face_embed_backend
+    assert body["voice_backend"] == settings.voice_backend
+    assert body["asd_backend"] == settings.asd_backend
+    assert body["include_asd"] == settings.include_asd
+    assert body["vad_backend"] == settings.vad_backend
+    assert body["voice_asnorm"] == settings.voice_asnorm
+    assert body["voice_qmf_k"] == pytest.approx(settings.voice_qmf_k)
+    assert body["asd_aggregation"] == settings.asd_aggregation
+    assert body["asd_smoothing_frames"] == settings.asd_smoothing_frames
+    assert body["asd_competition"] == settings.asd_competition
+    assert body["asd_tracked_crops"] == settings.asd_tracked_crops
+    assert body["voice_window_s"] == pytest.approx(settings.voice_window_s)
+    assert body["voice_min_window_s"] == pytest.approx(settings.voice_min_window_s)
+    assert body["voice_max_windows"] == settings.voice_max_windows
+    assert body["upload_max_bytes"] == settings.upload_max_bytes
+    assert body["upload_max_files"] == settings.upload_max_files
+    assert body["queue_names"] == settings.queue_names
+    assert body["models_dir"] == str(settings.models_dir)
+    # No secret material or secret-file plumbing anywhere in the payload.
+    assert not any("secret" in key or "access_key" in key for key in body)
+    _assert_secret_free(response.text)
+
+
+async def test_operator_endpoint_face_specific_overrides_legacy(
+    client: AsyncClient,
+    config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _complete(client, config_dir, force=True)
+    monkeypatch.setattr(settings, "match_floor", 0.71)
+    monkeypatch.setattr(settings, "match_margin", 0.09)
+    monkeypatch.setattr(settings, "face_match_floor", 0.81)
+    monkeypatch.setattr(settings, "face_match_margin", 0.12)
+
+    response = await client.get("/api/settings/operator")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["voice_floor"] == pytest.approx(0.71)
+    assert body["voice_margin"] == pytest.approx(0.09)
+    assert body["face_floor"] == pytest.approx(0.81)
+    assert body["face_margin"] == pytest.approx(0.12)
+    _assert_secret_free(response.text)
+
+
+async def test_operator_endpoint_gated_pre_setup(
+    client: AsyncClient, config_dir: Path
+) -> None:
+    response = await client.get("/api/settings/operator")
+
+    assert response.status_code == 503, response.text
+    _assert_secret_free(response.text)

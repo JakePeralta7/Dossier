@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 
 from app.api.schemas.errors import errors
 from app.api.schemas.setup import (
+    OperatorSettingsOut,
     S3ConnectionTestOut,
     SetupCompleteOut,
     SetupCompleteRequest,
@@ -76,9 +77,9 @@ def _require_token(request: Request, provided: str | None) -> None:
         raise HTTPException(status_code=403, detail="invalid setup token")
 
 
-def _status_payload() -> dict:
+async def _status_payload() -> dict:
     try:
-        return setup_service.build_status(settings)
+        return await setup_service.build_status_async(settings)
     except ValueError:
         raise HTTPException(
             status_code=503, detail="setup configuration is unavailable"
@@ -110,7 +111,7 @@ async def setup_status(request: Request) -> SetupStatusOut:
     # loopback-Host-only like the rest of the bootstrap.
     _require_loopback(request)
     setup_service.ensure_token_when_incomplete(settings)
-    return SetupStatusOut.model_validate(_status_payload())
+    return SetupStatusOut.model_validate(await _status_payload())
 
 
 @router.get(
@@ -131,7 +132,32 @@ async def s3_settings() -> SetupStatusOut:
             status_code=503,
             detail="initial setup is required before the API is available",
         )
-    return SetupStatusOut.model_validate(_status_payload())
+    return SetupStatusOut.model_validate(await _status_payload())
+
+
+@router.get(
+    "/api/settings/operator",
+    response_model=OperatorSettingsOut,
+    responses={**errors(503)},
+)
+async def operator_settings() -> OperatorSettingsOut:
+    """Post-setup read-only operator facts for the Settings page.
+
+    Backend selection, effective matching thresholds, ASD/voice tuning and
+    path/limit facts from the live settings. Secret-free by construction:
+    no credential values, no secret-file paths or contents. Calibrated
+    model thresholds, when present, override the settings-layer values
+    shown here at match time and are surfaced in Identity review.
+    """
+
+    if not _complete_live():
+        raise HTTPException(
+            status_code=503,
+            detail="initial setup is required before the API is available",
+        )
+    return OperatorSettingsOut.model_validate(
+        setup_service.build_operator_facts(settings)
+    )
 
 
 @router.post(
@@ -149,7 +175,7 @@ async def download_models() -> SetupStatusOut | JSONResponse:
     """
 
     if setup_service.model_download_snapshot()["models_state"] == "complete":
-        return SetupStatusOut.model_validate(_status_payload())
+        return SetupStatusOut.model_validate(await _status_payload())
     try:
         await setup_service.run_model_download()
     except InvalidOperationError:
@@ -164,7 +190,7 @@ async def download_models() -> SetupStatusOut | JSONResponse:
                 error_code=exc.code,
             )
         )
-    return SetupStatusOut.model_validate(_status_payload())
+    return SetupStatusOut.model_validate(await _status_payload())
 
 
 @router.post(

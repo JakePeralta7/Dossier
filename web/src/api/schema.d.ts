@@ -93,6 +93,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/operator": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Operator Settings
+         * @description Post-setup read-only operator facts for the Settings page.
+         *
+         *     Backend selection, effective matching thresholds, ASD/voice tuning and
+         *     path/limit facts from the live settings. Secret-free by construction:
+         *     no credential values, no secret-file paths or contents. Calibrated
+         *     model thresholds, when present, override the settings-layer values
+         *     shown here at match time and are surfaced in Identity review.
+         */
+        get: operations["operator_settings_api_settings_operator_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/download-models": {
         parameters: {
             query?: never;
@@ -1681,6 +1707,72 @@ export interface components {
              */
             created_at: string;
         };
+        /**
+         * OperatorSettingsOut
+         * @description Read-only operator facts for the Settings page (no secrets).
+         *
+         *     Effective values from the live ``Settings``: ``voice_*`` gates are the
+         *     legacy ``match_floor`` / ``match_margin`` settings, and each ``face_*``
+         *     gate is its face-specific setting when set, else the legacy counterpart
+         *     (the settings layer of the face-threshold resolver; a calibrated face
+         *     model's measured thresholds, when present, override these and are shown
+         *     in Identity review). ``asr_language=None`` means auto (detect per
+         *     episode). No credential values or file contents appear here.
+         */
+        OperatorSettingsOut: {
+            /** Asr Backend */
+            asr_backend: string;
+            /** Asr Language */
+            asr_language: string | null;
+            /** Diarizer Backend */
+            diarizer_backend: string;
+            /** Face Backend */
+            face_backend: string;
+            /** Face Embed Backend */
+            face_embed_backend: string | null;
+            /** Voice Backend */
+            voice_backend: string;
+            /** Asd Backend */
+            asd_backend: string;
+            /** Include Asd */
+            include_asd: boolean;
+            /** Vad Backend */
+            vad_backend: string;
+            /** Voice Floor */
+            voice_floor: number;
+            /** Voice Margin */
+            voice_margin: number;
+            /** Face Floor */
+            face_floor: number;
+            /** Face Margin */
+            face_margin: number;
+            /** Voice Asnorm */
+            voice_asnorm: boolean;
+            /** Voice Qmf K */
+            voice_qmf_k: number;
+            /** Asd Aggregation */
+            asd_aggregation: string;
+            /** Asd Smoothing Frames */
+            asd_smoothing_frames: number;
+            /** Asd Competition */
+            asd_competition: boolean;
+            /** Asd Tracked Crops */
+            asd_tracked_crops: boolean;
+            /** Voice Window S */
+            voice_window_s: number;
+            /** Voice Min Window S */
+            voice_min_window_s: number;
+            /** Voice Max Windows */
+            voice_max_windows: number;
+            /** Upload Max Bytes */
+            upload_max_bytes: number;
+            /** Upload Max Files */
+            upload_max_files: number;
+            /** Queue Names */
+            queue_names: string;
+            /** Models Dir */
+            models_dir: string;
+        };
         /** Page[EditRevisionOut] */
         Page_EditRevisionOut_: {
             /** Items */
@@ -2052,7 +2144,7 @@ export interface components {
              * @default not_started
              * @enum {string}
              */
-            models_state: "not_started" | "downloading" | "complete" | "failed";
+            models_state: "not_started" | "downloading" | "complete" | "failed" | "partial";
             /**
              * Models Total
              * @default 0
@@ -2148,7 +2240,7 @@ export interface components {
              * @default not_started
              * @enum {string}
              */
-            models_state: "not_started" | "downloading" | "complete" | "failed";
+            models_state: "not_started" | "downloading" | "complete" | "failed" | "partial";
             /**
              * Models Total
              * @default 0
@@ -2509,6 +2601,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description A required service is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    operator_settings_api_settings_operator_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorSettingsOut"];
                 };
             };
             /** @description A required service is unavailable */

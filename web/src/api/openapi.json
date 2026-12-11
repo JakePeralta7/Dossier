@@ -151,6 +151,38 @@
         }
       }
     },
+    "/api/settings/operator": {
+      "get": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Operator Settings",
+        "description": "Post-setup read-only operator facts for the Settings page.\n\nBackend selection, effective matching thresholds, ASD/voice tuning and\npath/limit facts from the live settings. Secret-free by construction:\nno credential values, no secret-file paths or contents. Calibrated\nmodel thresholds, when present, override the settings-layer values\nshown here at match time and are surfaced in Identity review.",
+        "operationId": "operator_settings_api_settings_operator_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorSettingsOut"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A required service is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/settings/download-models": {
       "post": {
         "tags": [
@@ -5888,6 +5920,160 @@
         "title": "ModelOut",
         "description": "A model/run row. Metrics are the train worker's report, verbatim."
       },
+      "OperatorSettingsOut": {
+        "properties": {
+          "asr_backend": {
+            "type": "string",
+            "title": "Asr Backend"
+          },
+          "asr_language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asr Language"
+          },
+          "diarizer_backend": {
+            "type": "string",
+            "title": "Diarizer Backend"
+          },
+          "face_backend": {
+            "type": "string",
+            "title": "Face Backend"
+          },
+          "face_embed_backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Face Embed Backend"
+          },
+          "voice_backend": {
+            "type": "string",
+            "title": "Voice Backend"
+          },
+          "asd_backend": {
+            "type": "string",
+            "title": "Asd Backend"
+          },
+          "include_asd": {
+            "type": "boolean",
+            "title": "Include Asd"
+          },
+          "vad_backend": {
+            "type": "string",
+            "title": "Vad Backend"
+          },
+          "voice_floor": {
+            "type": "number",
+            "title": "Voice Floor"
+          },
+          "voice_margin": {
+            "type": "number",
+            "title": "Voice Margin"
+          },
+          "face_floor": {
+            "type": "number",
+            "title": "Face Floor"
+          },
+          "face_margin": {
+            "type": "number",
+            "title": "Face Margin"
+          },
+          "voice_asnorm": {
+            "type": "boolean",
+            "title": "Voice Asnorm"
+          },
+          "voice_qmf_k": {
+            "type": "number",
+            "title": "Voice Qmf K"
+          },
+          "asd_aggregation": {
+            "type": "string",
+            "title": "Asd Aggregation"
+          },
+          "asd_smoothing_frames": {
+            "type": "integer",
+            "title": "Asd Smoothing Frames"
+          },
+          "asd_competition": {
+            "type": "boolean",
+            "title": "Asd Competition"
+          },
+          "asd_tracked_crops": {
+            "type": "boolean",
+            "title": "Asd Tracked Crops"
+          },
+          "voice_window_s": {
+            "type": "number",
+            "title": "Voice Window S"
+          },
+          "voice_min_window_s": {
+            "type": "number",
+            "title": "Voice Min Window S"
+          },
+          "voice_max_windows": {
+            "type": "integer",
+            "title": "Voice Max Windows"
+          },
+          "upload_max_bytes": {
+            "type": "integer",
+            "title": "Upload Max Bytes"
+          },
+          "upload_max_files": {
+            "type": "integer",
+            "title": "Upload Max Files"
+          },
+          "queue_names": {
+            "type": "string",
+            "title": "Queue Names"
+          },
+          "models_dir": {
+            "type": "string",
+            "title": "Models Dir"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "asr_backend",
+          "asr_language",
+          "diarizer_backend",
+          "face_backend",
+          "face_embed_backend",
+          "voice_backend",
+          "asd_backend",
+          "include_asd",
+          "vad_backend",
+          "voice_floor",
+          "voice_margin",
+          "face_floor",
+          "face_margin",
+          "voice_asnorm",
+          "voice_qmf_k",
+          "asd_aggregation",
+          "asd_smoothing_frames",
+          "asd_competition",
+          "asd_tracked_crops",
+          "voice_window_s",
+          "voice_min_window_s",
+          "voice_max_windows",
+          "upload_max_bytes",
+          "upload_max_files",
+          "queue_names",
+          "models_dir"
+        ],
+        "title": "OperatorSettingsOut",
+        "description": "Read-only operator facts for the Settings page (no secrets).\n\nEffective values from the live ``Settings``: ``voice_*`` gates are the\nlegacy ``match_floor`` / ``match_margin`` settings, and each ``face_*``\ngate is its face-specific setting when set, else the legacy counterpart\n(the settings layer of the face-threshold resolver; a calibrated face\nmodel's measured thresholds, when present, override these and are shown\nin Identity review). ``asr_language=None`` means auto (detect per\nepisode). No credential values or file contents appear here."
+      },
       "Page_EditRevisionOut_": {
         "properties": {
           "items": {
@@ -6765,7 +6951,8 @@
               "not_started",
               "downloading",
               "complete",
-              "failed"
+              "failed",
+              "partial"
             ],
             "title": "Models State",
             "default": "not_started"
@@ -6934,7 +7121,8 @@
               "not_started",
               "downloading",
               "complete",
-              "failed"
+              "failed",
+              "partial"
             ],
             "title": "Models State",
             "default": "not_started"

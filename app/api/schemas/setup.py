@@ -30,7 +30,7 @@ S3ErrorCode = Literal[
 ]
 
 
-ModelsState = Literal["not_started", "downloading", "complete", "failed"]
+ModelsState = Literal["not_started", "downloading", "complete", "failed", "partial"]
 
 
 class SetupStatusOut(APIModel):
@@ -55,6 +55,46 @@ class SetupStatusOut(APIModel):
 
 class SetupCompleteOut(SetupStatusOut):
     ok: bool = True
+
+
+class OperatorSettingsOut(APIModel):
+    """Read-only operator facts for the Settings page (no secrets).
+
+    Effective values from the live ``Settings``: ``voice_*`` gates are the
+    legacy ``match_floor`` / ``match_margin`` settings, and each ``face_*``
+    gate is its face-specific setting when set, else the legacy counterpart
+    (the settings layer of the face-threshold resolver; a calibrated face
+    model's measured thresholds, when present, override these and are shown
+    in Identity review). ``asr_language=None`` means auto (detect per
+    episode). No credential values or file contents appear here.
+    """
+
+    asr_backend: str
+    asr_language: str | None
+    diarizer_backend: str
+    face_backend: str
+    face_embed_backend: str | None
+    voice_backend: str
+    asd_backend: str
+    include_asd: bool
+    vad_backend: str
+    voice_floor: float
+    voice_margin: float
+    face_floor: float
+    face_margin: float
+    voice_asnorm: bool
+    voice_qmf_k: float
+    asd_aggregation: str
+    asd_smoothing_frames: int
+    asd_competition: bool
+    asd_tracked_crops: bool
+    voice_window_s: float
+    voice_min_window_s: float
+    voice_max_windows: int
+    upload_max_bytes: int
+    upload_max_files: int
+    queue_names: str
+    models_dir: str
 
 
 class S3ConnectionRequest(APIModel):
@@ -160,6 +200,7 @@ class S3ConnectionTestOut(APIModel):
 
 __all__ = [
     "ModelsState",
+    "OperatorSettingsOut",
     "S3ConnectionRequest",
     "S3ConnectionTestOut",
     "SetupCompleteOut",

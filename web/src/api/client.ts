@@ -8,6 +8,7 @@ import type {
   MatchOverview,
   Model,
   ModelKind,
+  OperatorSettings,
   Page,
   Person,
   PersonDetail,
@@ -151,6 +152,7 @@ export const api = {
   // X-Setup-Token header. Secret values are write-only over the API.
   setupStatus: () => request<SetupStatus>('/setup/status'),
   s3Settings: () => request<SetupStatus>('/api/settings/s3'),
+  operatorSettings: () => request<OperatorSettings>('/api/settings/operator'),
   downloadModels: () => request<SetupStatus>('/api/settings/download-models', { method: 'POST' }),
   testS3Setup: (input: Omit<SetupS3Input, 'force'>, token: string) =>
     setupRequest<S3ConnectionTest>('/setup/test-s3', token, input),

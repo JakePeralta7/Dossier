@@ -15,7 +15,13 @@ import {
 } from '@ui';
 import { api, type SetupS3Input } from '../api/client';
 import { ApiError } from '../api/errors';
-import type { ModelsState, S3AddressingStyle, SetupStatus } from '../api/types';
+import type {
+  ModelsState,
+  OperatorSettings,
+  S3AddressingStyle,
+  SetupStatus,
+} from '../api/types';
+import { formatBytes } from '../features/resources/kinds';
 
 interface SettingRow {
   label: string;
@@ -164,7 +170,10 @@ function SetupWizard({ status }: { status: SetupStatus }) {
           setPolling(false);
         } else if (next.models_state === 'failed') {
           setPolling(false);
-        } else if (next.models_state === 'not_started' && !completingRef.current) {
+        } else if (
+          (next.models_state === 'not_started' || next.models_state === 'partial') &&
+          !completingRef.current
+        ) {
           setPolling(false);
         }
       } catch (err) {
@@ -444,6 +453,7 @@ function ModelArtifacts({
   const modelsState = modelsStateOf(status);
   const downloading = modelsState === 'downloading' || requesting;
   const complete = modelsState === 'complete';
+  const partial = modelsState === 'partial';
   const failed = modelsState === 'failed';
   const shouldPoll = polling || modelsState === 'downloading';
   const errorToShow = failed ? modelsErrorText(status) : directError;
@@ -458,7 +468,11 @@ function ModelArtifacts({
         if (!alive) return;
         latestRef.current = next;
         onStatus(next);
-        if (next.models_state === 'complete' || next.models_state === 'failed') {
+        if (
+          next.models_state === 'complete' ||
+          next.models_state === 'failed' ||
+          next.models_state === 'partial'
+        ) {
           setPolling(false);
         } else if (next.models_state === 'not_started' && !requestingRef.current) {
           setPolling(false);
@@ -486,7 +500,11 @@ function ModelArtifacts({
       const result = await api.downloadModels();
       latestRef.current = result;
       onStatus(result);
-      if (result.models_state === 'complete' || result.models_state === 'failed') {
+      if (
+        result.models_state === 'complete' ||
+        result.models_state === 'failed' ||
+        result.models_state === 'partial'
+      ) {
         setPolling(false);
       }
       // Otherwise keep polling s3Settings() until a terminal state.
@@ -507,6 +525,11 @@ function ModelArtifacts({
       <h3 className="text-sm font-medium text-fg">Model artifacts</h3>
       {complete && !downloading ? (
         <p className="text-sm text-fg-muted">{artifactCount} artifacts in bucket</p>
+      ) : null}
+      {partial && !downloading ? (
+        <p className="text-sm text-fg-muted">
+          {status.models_done ?? 0} of {status.models_total ?? 0} artifacts in bucket
+        </p>
       ) : null}
       {modelsState === 'not_started' && !downloading && !directError ? (
         <p className="text-sm text-fg-muted">
@@ -547,10 +570,92 @@ function s3Rows(status: SetupStatus | null): SettingRow[] {
   ];
 }
 
+const OPERATOR_HINT = 'Set via DOSSIER_* environment variables; restart workers to apply.';
+
+function onOff(value: boolean): string {
+  return value ? 'on' : 'off';
+}
+
+function OperatorCard({
+  title,
+  description,
+  rows,
+}: {
+  title: string;
+  description?: string;
+  rows: SettingRow[];
+}) {
+  return (
+    <Card variant="bordered">
+      <CardHeader title={title} description={description} />
+      <CardBody>
+        <p className="mb-2 text-xs text-fg-subtle">{OPERATOR_HINT}</p>
+        <SettingTable rows={rows} />
+      </CardBody>
+    </Card>
+  );
+}
+
+function languageRows(facts: OperatorSettings): SettingRow[] {
+  return [
+    { label: 'ASR backend', value: facts.asr_backend },
+    {
+      label: 'ASR language',
+      value: facts.asr_language ?? 'auto',
+      hint: facts.asr_language ? undefined : 'Detected per episode when auto',
+    },
+  ];
+}
+
+function thresholdRows(facts: OperatorSettings): SettingRow[] {
+  return [
+    { label: 'Voice floor', value: String(facts.voice_floor) },
+    { label: 'Voice margin', value: String(facts.voice_margin) },
+    { label: 'Face floor', value: String(facts.face_floor) },
+    { label: 'Face margin', value: String(facts.face_margin) },
+    { label: 'Voice AS-norm', value: onOff(facts.voice_asnorm) },
+    { label: 'Voice QMF k', value: String(facts.voice_qmf_k) },
+  ];
+}
+
+function backendRows(facts: OperatorSettings): SettingRow[] {
+  return [
+    { label: 'Face detector', value: facts.face_backend },
+    { label: 'Diarizer', value: facts.diarizer_backend },
+    { label: 'Active speaker (ASD)', value: facts.asd_backend },
+    { label: 'Voice embeddings', value: facts.voice_backend },
+    { label: 'Face embeddings', value: facts.face_embed_backend ?? 'not configured' },
+    { label: 'Voice activity (VAD)', value: facts.vad_backend },
+    { label: 'ASD included', value: onOff(facts.include_asd) },
+    { label: 'ASD aggregation', value: facts.asd_aggregation },
+    { label: 'ASD smoothing frames', value: String(facts.asd_smoothing_frames) },
+    { label: 'ASD competition', value: onOff(facts.asd_competition) },
+    { label: 'ASD tracked crops', value: onOff(facts.asd_tracked_crops) },
+    { label: 'Voice window', value: `${facts.voice_window_s}s` },
+    { label: 'Voice minimum window', value: `${facts.voice_min_window_s}s` },
+    { label: 'Voice maximum windows', value: String(facts.voice_max_windows) },
+  ];
+}
+
+function pathLimitRows(facts: OperatorSettings): SettingRow[] {
+  return [
+    { label: 'Models directory', value: facts.models_dir },
+    {
+      label: 'Upload size cap',
+      value: formatBytes(facts.upload_max_bytes),
+      hint: `${facts.upload_max_bytes} bytes per upload`,
+    },
+    { label: 'Upload file cap', value: String(facts.upload_max_files) },
+    { label: 'Queues', value: facts.queue_names },
+  ];
+}
+
 export function SettingsPage() {
   const [status, setStatus] = useState<SetupStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [operator, setOperator] = useState<OperatorSettings | null>(null);
+  const [operatorError, setOperatorError] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -584,6 +689,26 @@ export function SettingsPage() {
       alive = false;
     };
   }, []);
+
+  // Operator facts load independently of the S3 facts above: a failure here
+  // surfaces as its own inline error and never blanks the S3 card.
+  const showOperator = !loading && !(status && !status.setup_complete);
+  useEffect(() => {
+    if (!showOperator) return;
+    let alive = true;
+    const load = async () => {
+      try {
+        const facts = await api.operatorSettings();
+        if (alive) setOperator(facts);
+      } catch (err) {
+        if (alive) setOperatorError(errorText(err, 'Could not load operator settings.'));
+      }
+    };
+    void load();
+    return () => {
+      alive = false;
+    };
+  }, [showOperator]);
 
   if (loading) {
     return (
@@ -643,6 +768,39 @@ export function SettingsPage() {
           </CardBody>
         </Card>
       </div>
+
+      {operatorError ? (
+        <div className="mt-4">
+          <Alert variant="error" role="alert">
+            {operatorError}
+          </Alert>
+        </div>
+      ) : null}
+
+      {operator ? (
+        <div className="mt-4 space-y-4">
+          <OperatorCard
+            title="Language & speech"
+            description="Speech recognition settings for transcription."
+            rows={languageRows(operator)}
+          />
+          <OperatorCard
+            title="Matching thresholds"
+            description="Calibrated model thresholds, when present, override these settings and are shown in Identity review."
+            rows={thresholdRows(operator)}
+          />
+          <OperatorCard
+            title="Backends"
+            description="Detector, diarization, voice, face and active-speaker processing."
+            rows={backendRows(operator)}
+          />
+          <OperatorCard
+            title="Paths & limits"
+            description="Model storage, upload caps and worker queues."
+            rows={pathLimitRows(operator)}
+          />
+        </div>
+      ) : null}
     </PageLayout>
   );
 }

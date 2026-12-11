@@ -13,7 +13,8 @@ type Schemas = components['schemas'];
 export type Health = Schemas['HealthOut'];
 export type Ready = Schemas['ReadyOut'];
 export type ReadyChecks = Schemas['ReadyChecks'];
-export type ModelsState = 'not_started' | 'downloading' | 'complete' | 'failed';
+export type ModelsState = 'not_started' | 'downloading' | 'complete' | 'failed' | 'partial';
+export type OperatorSettings = Schemas['OperatorSettingsOut'];
 /**
  * The `models_*` fields are intersected onto the generated shape until the
  * controller regenerates `schema.d.ts` from the updated backend contract;

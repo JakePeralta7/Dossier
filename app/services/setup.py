@@ -31,7 +31,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import anyio
 
@@ -45,10 +45,11 @@ from app.services.model_download import (
     ModelDownloadError,
     download_and_upload_models,
 )
-from app.storage import create_s3_object_store, resolve_s3_config
+from app.storage import create_s3_object_store, models_store, resolve_s3_config
 
 if TYPE_CHECKING:
     from app.config import Settings
+    from app.storage import ObjectHead
 
 logger = logging.getLogger("dossier.setup")
 
@@ -284,7 +285,12 @@ def write_secret_file(path: Path, value: str) -> None:
 # --------------------------------------------------------- model download state
 
 
-ModelDownloadStatus = Literal["not_started", "downloading", "complete", "failed"]
+# ``partial`` is a derived-only status (bucket probe found some but not all
+# artifacts while this process has not run a download); the in-memory run
+# state itself only ever holds the other four.
+ModelDownloadStatus = Literal[
+    "not_started", "downloading", "complete", "failed", "partial"
+]
 
 
 @dataclass
@@ -441,6 +447,126 @@ def build_status(config: Settings) -> dict[str, Any]:
         "access_key_present": access_stored is not None,
         "secret_key_present": secret_stored is not None,
         **model_download_snapshot(),
+    }
+
+
+class ModelProbeStore(Protocol):
+    """The single store operation the bucket model probe needs."""
+
+    async def head(self, key: str) -> ObjectHead | None: ...
+
+
+async def probe_bucket_model_count(
+    config: Settings, *, store: ModelProbeStore | None = None
+) -> int:
+    """Count catalog artifacts already present in the bucket (HEAD each).
+
+    Keys are the ``models/<relative_path>`` keys the downloader uploads.
+    Absence is ``head()`` returning ``None``; any store/HEAD failure raises
+    for the caller to fall back on. Tests inject a fake ``store`` (or stub
+    the module-level ``models_store`` factory) so no real bucket is probed.
+    """
+
+    actual = store if store is not None else models_store(config)
+    present = 0
+    for artifact in ARTIFACTS:
+        head = await actual.head(f"models/{artifact.relative_path.as_posix()}")
+        if head is not None:
+            present += 1
+    return present
+
+
+async def build_status_async(
+    config: Settings, *, model_store: ModelProbeStore | None = None
+) -> dict[str, Any]:
+    """Status with bucket-derived model facts when this process never ran.
+
+    The in-memory download state resets on API restart, so a populated
+    bucket would otherwise read ``not_started`` forever. When (and only
+    when) that in-memory state is ``not_started`` and S3 is configured, the
+    bucket is probed: all artifacts present derive ``complete`` (done =
+    total = catalog count), some present derive ``partial`` with done/total
+    counts, and none present keeps ``not_started``. ``downloading`` /
+    ``failed`` / ``complete`` in-memory states keep precedence. Any probe
+    failure (store construction or a HEAD error) falls back to the plain
+    in-memory snapshot - a HEAD failure never fails the settings read.
+    """
+
+    status = build_status(config)
+    if status["models_state"] != "not_started":
+        return status
+    total = len(ARTIFACTS)
+    if not total:
+        return status
+    if model_store is None and not resolve_s3_config(config).configured:
+        return status
+    try:
+        present = await probe_bucket_model_count(config, store=model_store)
+    except Exception:  # noqa: BLE001 - probe failures fall back, never fail
+        return status
+    if present <= 0:
+        return status
+    return {
+        **status,
+        "models_state": "complete" if present >= total else "partial",
+        "models_total": total,
+        "models_done": present,
+        "models_current": None,
+        "models_error_code": None,
+    }
+
+
+def build_operator_facts(config: Settings) -> dict[str, Any]:
+    """Secret-free, read-only operator facts for ``GET /api/settings/operator``.
+
+    Effective values only: no credential values, no file contents, no paths
+    to secret files. ``voice_floor`` / ``voice_margin`` are the legacy
+    ``match_floor`` / ``match_margin`` settings; each ``face_*`` gate is its
+    face-specific setting (``face_match_floor`` / ``face_match_margin``)
+    when set, else the legacy counterpart - the settings layer of
+    ``app.services.thresholds.resolve_face_thresholds``, without reading any
+    DB model. A calibrated model's measured thresholds, when present,
+    override these settings at match time and are shown in Identity review
+    (``threshold_source`` / ``face_threshold_source``), not here.
+    """
+
+    face_floor = (
+        config.face_match_floor
+        if config.face_match_floor is not None
+        else config.match_floor
+    )
+    face_margin = (
+        config.face_match_margin
+        if config.face_match_margin is not None
+        else config.match_margin
+    )
+    return {
+        "asr_backend": config.asr_backend,
+        "asr_language": config.asr_language,
+        "diarizer_backend": config.diarizer_backend,
+        "face_backend": config.face_backend,
+        "face_embed_backend": config.face_embed_backend,
+        "voice_backend": config.voice_backend,
+        "asd_backend": config.asd_backend,
+        "include_asd": bool(config.include_asd),
+        "vad_backend": config.vad_backend,
+        "voice_floor": float(config.match_floor),
+        "voice_margin": float(config.match_margin),
+        "face_floor": float(face_floor),
+        "face_margin": float(face_margin),
+        "voice_asnorm": bool(config.voice_asnorm),
+        "voice_qmf_k": float(config.voice_qmf_k),
+        "asd_aggregation": config.asd_aggregation,
+        "asd_smoothing_frames": int(config.asd_smoothing_frames),
+        "asd_competition": bool(config.asd_competition),
+        "asd_tracked_crops": bool(config.asd_tracked_crops),
+        "voice_window_s": float(config.voice_window_s),
+        "voice_min_window_s": float(config.voice_min_window_s),
+        "voice_max_windows": int(config.voice_max_windows),
+        "upload_max_bytes": int(config.upload_max_bytes),
+        "upload_max_files": int(config.upload_max_files),
+        "queue_names": config.queue_names,
+        "models_dir": str(config.models_dir),
     }
 
 
@@ -871,9 +997,12 @@ __all__ = [
     "S3_ERROR_CODES",
     "ModelDownloadState",
     "ModelDownloadStatus",
+    "ModelProbeStore",
     "SetupProblem",
+    "build_operator_facts",
     "build_s3_client",
     "build_status",
+    "build_status_async",
     "classify_s3_error",
     "complete_setup",
     "complete_setup_async",
@@ -883,6 +1012,7 @@ __all__ = [
     "is_loopback_host",
     "model_download_snapshot",
     "parse_host_header",
+    "probe_bucket_model_count",
     "probe_s3_bucket",
     "read_setup_token",
     "reset_model_download_state",
