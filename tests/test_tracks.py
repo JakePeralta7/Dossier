@@ -3124,8 +3124,9 @@ def test_pool_voice_windows_trims_lowest_quartile_and_renormalises() -> None:
     expected_mean /= np.linalg.norm(expected_mean)
     assert pooled.vector == pytest.approx(expected_mean, abs=1e-6)
     assert float(np.linalg.norm(pooled.vector)) == pytest.approx(1.0, abs=1e-6)
-    # Weighted mean of quality factors: (1 + 1 + 0.5*0.5) / 2.5.
-    assert pooled.quality == pytest.approx(0.9)
+    # Weighted mean of quality factors: (1 + 1 + 0.5*0.5) / 2.5 = 0.9,
+    # times the evidence factor for 10 s surviving speech: 10 / (4*4) = 0.625.
+    assert pooled.quality == pytest.approx(0.9 * 0.625)
     for unit in pooled.unit_vectors:
         assert float(np.linalg.norm(unit)) == pytest.approx(1.0, abs=1e-6)
 
@@ -3139,8 +3140,38 @@ def test_pool_voice_windows_overlap_weight_and_no_trim_below_four() -> None:
     expected_mean = np.array([1.0, 0.35])
     expected_mean /= np.linalg.norm(expected_mean)
     assert pooled.vector == pytest.approx(expected_mean, abs=1e-6)
-    # (1*1 + 0.35*0.35) / 1.35
-    assert pooled.quality == pytest.approx(1.1225 / 1.35)
+    # Weighted factor (1*1 + 0.35*0.35) / 1.35 times the evidence factor
+    # for 8 s surviving speech: 8 / (4*4) = 0.5.
+    assert pooled.quality == pytest.approx((1.1225 / 1.35) * 0.5)
+
+
+def test_pool_voice_windows_quality_retains_evidence_amount() -> None:
+    # A single 1 s window: weighted factor 0.25 (duration/window) times the
+    # evidence factor 1 / (4*4) -- far below a full cluster even though the
+    # window itself is clean. The intermediate weighted-mean-only quality
+    # saturated at the weighted factor regardless of evidence amount.
+    thin = _pool_voice_windows(
+        [np.array([1.0, 0.0])], [_VoiceWindow(0.0, 1.0)], window_s=4.0
+    )
+    assert thin.quality == pytest.approx(0.015625)
+    assert thin.quality < 0.05
+
+    # A single full-length window: weighted factor 1.0, evidence 4/16 = 0.25.
+    single_full = _pool_voice_windows(
+        [np.array([1.0, 0.0])], [_VoiceWindow(0.0, 4.0)], window_s=4.0
+    )
+    assert single_full.quality == pytest.approx(0.25)
+
+    # A full 24-window cluster of identical clean windows saturates both
+    # factors at 1.0 (trimming drops the earliest tied windows, leaving
+    # 72 s of surviving speech, still saturating the evidence factor).
+    full_windows = [_VoiceWindow(4.0 * index, 4.0 * index + 4.0) for index in range(24)]
+    full = _pool_voice_windows(
+        [np.array([1.0, 0.0])] * 24, full_windows, window_s=4.0
+    )
+    assert full.quality == pytest.approx(1.0)
+    assert thin.quality < full.quality / 10
+    assert single_full.quality < full.quality / 2
 
 
 def test_crosstalk_gate_keeps_only_dominant_windows() -> None:

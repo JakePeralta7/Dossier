@@ -820,9 +820,14 @@ class TrackService(BaseService):
         ``dim``/``quality``/``vector`` for the existing consumers and add
         ``windows``: one ``{start_s, end_s, duration_s, quality, vector}``
         per window that contributed to the pooled centroid. The entry
-        ``quality`` is the weighted mean of the surviving windows' quality
-        factors (see :func:`_voice_window_quality`), clamped to [0, 1];
-        it supersedes the former ``total_speech / 8`` definition.
+        ``quality`` combines the weighted mean of the surviving windows'
+        quality factors (see :func:`_voice_window_quality`) with an
+        evidence-amount factor over the surviving speech
+        (``min(1, surviving_speech_s / (4 * voice_window_s))``, see
+        :func:`_voice_evidence_factor`), clamped to [0, 1]; it supersedes
+        the former ``total_speech / 8`` definition and the intermediate
+        weighted-mean-only definition, which saturated at 1.0 for clean
+        full-length windows however little speech a cluster had.
         """
 
         report = progress or _noop_progress
@@ -1948,6 +1953,21 @@ def _voice_window_quality(window: _VoiceWindow, window_s: float) -> float:
     return min(1.0, max(0.0, factor))
 
 
+def _voice_evidence_factor(surviving_speech_s: float, window_s: float) -> float:
+    """Evidence-amount factor for a pooled voiceprint quality, in [0, 1].
+
+    ``min(1, surviving_speech_s / (4 * window_s))``: the amount of speech
+    that survived pooling, saturating at four full windows (16 s at the
+    default 4 s window). A single full window contributes 0.25 and a
+    single 1 s window 1/16, so a thin cluster's stored quality stays well
+    below a full cluster's even when every window is individually clean.
+    """
+
+    if window_s <= 0:
+        raise ValueError("voice window length must be positive")
+    return min(1.0, max(0.0, float(surviving_speech_s)) / (4.0 * window_s))
+
+
 def _voice_windows(
     turns: Sequence[SpeakerTurnData],
     *,
@@ -2081,8 +2101,11 @@ class _PooledVoice:
 
     ``unit_vectors`` aligns with the input windows; ``kept_indices`` are
     the windows that survived trimming and contributed to ``vector``.
-    ``quality`` is the weighted mean of the kept windows' quality factors
-    (weights are those same factors), clamped to [0, 1].
+    ``quality`` combines the weighted mean of the kept windows' quality
+    factors (weights are those same factors) with an evidence-amount
+    factor over the surviving speech (see :func:`_voice_evidence_factor`),
+    clamped to [0, 1]. Pooling weights and centroid math are unchanged;
+    only this stored value carries the evidence amount.
     """
 
     vector: np.ndarray
@@ -2105,8 +2128,14 @@ def _pool_voice_windows(
     (re-normalised) component-wise median vector is lowest are trimmed
     (ties drop the earlier window first); a degenerate median (zero norm)
     skips trimming rather than discarding the pool. The surviving weighted
-    mean is re-normalised to unit length; ``quality`` is the weighted mean
-    of the surviving quality factors, clamped to [0, 1].
+    mean is re-normalised to unit length. ``quality`` is
+    ``(Σq² / Σq) * evidence`` clamped to [0, 1], where ``q`` are the
+    surviving per-window quality factors and ``evidence`` is
+    :func:`_voice_evidence_factor` over the surviving speech duration:
+    the weighted-mean factor alone saturates at 1.0 for clean full-length
+    windows regardless of how little speech a cluster has, so the stored
+    quality must also retain how much evidence backs the centroid (the
+    consumption QMF-lite in ``IdentityService`` expects).
     """
 
     if len(vectors) != len(windows) or not vectors:
@@ -2132,15 +2161,23 @@ def _pool_voice_windows(
         mean = np.asarray(
             np.mean([units[index] for index in kept], axis=0), dtype=np.float32
         )
-        quality = 0.0
+        weighted_quality = 0.0
     else:
         mean = np.asarray(
             sum(weights[index] * units[index] for index in kept) / total_weight,
             dtype=np.float32,
         )
-        quality = (
+        weighted_quality = (
             sum(weights[index] * weights[index] for index in kept) / total_weight
         )
+    # Evidence amount: how much speech survived, saturating at four full
+    # windows. The centroid/weights above are untouched by this factor.
+    surviving_speech_s = sum(
+        max(0.0, windows[index].duration_s) for index in kept
+    )
+    quality = weighted_quality * _voice_evidence_factor(
+        surviving_speech_s, window_s
+    )
     mean = (mean / _norm(mean)).astype(np.float32)
     return _PooledVoice(
         vector=mean,

@@ -457,6 +457,19 @@ candidate. Adjusted scores are z-like and unbounded, not cosines:
 `match_floor`/`match_margin` were calibrated for cosine, so an operator
 enabling AS-norm owns re-validating those gates for the new scale.
 
+**Voiceprint entry quality.** The stored `quality` in
+`analysis/voiceprints.json` combines the weighted per-window quality
+factor with an evidence-amount component:
+`quality = (Σq² / Σq) * min(1, surviving_speech_s / (4 × voice_window_s))`,
+where `q` are the surviving windows' quality factors (the pooling
+weights, unchanged) and `surviving_speech_s` is the total duration of
+the windows that contributed to the centroid. The weighted factor alone
+saturates at 1.0 for clean full-length windows however little speech a
+cluster has, so a single 1 s window scores 0.015625 while a full
+24-window cluster scores 1.0 at the default 4 s window — the stored
+quality retains how much evidence backs the centroid, which is what the
+penalty below consumes. Pooling weights and centroid math are unaffected.
+
 **Quality gate (QMF-lite).** With `voice_qmf_k > 0`, a cluster's voice
 gate becomes `effective_floor = floor + voice_qmf_k * (1 - query_quality)`,
 where the query quality is the voiceprint entry's `quality` clamped to
