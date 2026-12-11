@@ -119,6 +119,21 @@ def test_face_embed_backend_defaults_to_sface() -> None:
     assert Settings(face_embed_backend=None).face_embed_backend is None
 
 
+@pytest.mark.parametrize("value", ["", "   "])
+def test_blank_optional_float_gates_are_none(value: str) -> None:
+    # Compose forwards these gates as ${VAR:-}; blank must mean unset (None),
+    # mirroring the face_embed_backend/asr_language blank pattern.
+    settings = Settings(
+        _env_file=None,
+        voice_crosstalk_gate_db=value,
+        face_match_floor=value,
+        face_match_margin=value,
+    )
+    assert settings.voice_crosstalk_gate_db is None
+    assert settings.face_match_floor is None
+    assert settings.face_match_margin is None
+
+
 def test_face_match_thresholds_default_to_none_and_validate_range() -> None:
     # ``None`` means "inherit the legacy match_floor/match_margin" (temporary
     # fallback until a calibrated face model exists).

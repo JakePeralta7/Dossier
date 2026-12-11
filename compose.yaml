@@ -65,8 +65,21 @@ x-app-env: &app-env
   DOSSIER_ASD_BACKEND: "${DOSSIER_ASD_BACKEND:-light-asd}"
   DOSSIER_INCLUDE_ASD: "${DOSSIER_INCLUDE_ASD:-true}"
   DOSSIER_ASD_DEVICE: "${DOSSIER_ASD_DEVICE:-cpu}"
+  DOSSIER_ASD_AGGREGATION: "${DOSSIER_ASD_AGGREGATION:-max}"
+  DOSSIER_ASD_SMOOTHING_FRAMES: "${DOSSIER_ASD_SMOOTHING_FRAMES:-1}"
+  DOSSIER_ASD_COMPETITION: "${DOSSIER_ASD_COMPETITION:-false}"
+  DOSSIER_ASD_TRACKED_CROPS: "${DOSSIER_ASD_TRACKED_CROPS:-false}"
   DOSSIER_VAD_BACKEND: "${DOSSIER_VAD_BACKEND:-silero}"
   DOSSIER_VOICE_BACKEND: "${DOSSIER_VOICE_BACKEND:-eres2net}"
+  # Per-window voice embedding and the (default-off) crosstalk gate; a blank
+  # crosstalk gate means None in app/config.py, disabling the gate.
+  DOSSIER_VOICE_WINDOW_S: "${DOSSIER_VOICE_WINDOW_S:-4.0}"
+  DOSSIER_VOICE_MIN_WINDOW_S: "${DOSSIER_VOICE_MIN_WINDOW_S:-1.0}"
+  DOSSIER_VOICE_MAX_WINDOWS: "${DOSSIER_VOICE_MAX_WINDOWS:-24}"
+  DOSSIER_VOICE_CROSSTALK_GATE_DB: "${DOSSIER_VOICE_CROSSTALK_GATE_DB:-}"
+  # Voice score calibration in the identity suggester (both default off).
+  DOSSIER_VOICE_ASNORM: "${DOSSIER_VOICE_ASNORM:-false}"
+  DOSSIER_VOICE_QMF_K: "${DOSSIER_VOICE_QMF_K:-0.0}"
   DOSSIER_FACE_EMBED_BACKEND: "${DOSSIER_FACE_EMBED_BACKEND:-sface}"
   DOSSIER_FACE_MODEL_PATH: "${DOSSIER_FACE_MODEL_PATH:-/data/models/face_detection_yunet_2023mar.onnx}"
   DOSSIER_FACE_EMBED_MODEL_PATH: "${DOSSIER_FACE_EMBED_MODEL_PATH:-/data/models/face_recognition_sface_2021dec.onnx}"
@@ -90,6 +103,10 @@ x-app-env: &app-env
   # Matching, active-speaker hysteresis and VAD gates.
   DOSSIER_MATCH_FLOOR: "${DOSSIER_MATCH_FLOOR:-0.65}"
   DOSSIER_MATCH_MARGIN: "${DOSSIER_MATCH_MARGIN:-0.06}"
+  # Face-specific gates: blank means None in app/config.py, inheriting the
+  # legacy match_floor/match_margin above.
+  DOSSIER_FACE_MATCH_FLOOR: "${DOSSIER_FACE_MATCH_FLOOR:-}"
+  DOSSIER_FACE_MATCH_MARGIN: "${DOSSIER_FACE_MATCH_MARGIN:-}"
   DOSSIER_ASD_FLOOR: "${DOSSIER_ASD_FLOOR:-0.5}"
   DOSSIER_ASD_RATIO: "${DOSSIER_ASD_RATIO:-1.4}"
   DOSSIER_ASD_HOLD_S: "${DOSSIER_ASD_HOLD_S:-0.4}"

@@ -946,6 +946,23 @@ class Settings(BaseSettings):
     face_match_floor: float | None = Field(default=None, ge=0.0, le=1.0)
     face_match_margin: float | None = Field(default=None, ge=0.0, le=1.0)
 
+    @field_validator(
+        "voice_crosstalk_gate_db", "face_match_floor", "face_match_margin", mode="before"
+    )
+    @classmethod
+    def _blank_optional_float_is_none(cls, value: object) -> object:
+        """A blank value means "unset" for the optional float gates.
+
+        Compose forwards these as ``${VAR:-}`` (their defaults are ``None``),
+        so an explicit empty value must land as ``None`` -- the same
+        blank-means-unset pattern as ``face_embed_backend``/``asr_language``
+        -- rather than failing float parsing.
+        """
+
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
     # Active-speaker hysteresis.
     asd_floor: float = Field(default=0.5, ge=0.0, le=1.0)
     asd_ratio: float = Field(default=1.4, ge=1.0)

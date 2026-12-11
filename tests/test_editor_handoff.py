@@ -10,6 +10,7 @@ run here when Node is available.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -90,6 +91,67 @@ def test_editor_token_env_is_forwarded_by_compose_and_documented() -> None:
     infra = INFRA_DOC.read_text(encoding="utf-8")
     assert "DOSSIER_EDITOR_TOKEN_SECRET" in infra
     assert "DOSSIER_EDITOR_TOKEN_TTL_S" in infra
+
+
+def test_feature_extraction_settings_are_forwarded_by_compose() -> None:
+    compose = COMPOSE.read_text(encoding="utf-8")
+    app_env = compose.split("x-app-env:", 1)[1].split("\nx-db-secrets:", 1)[0]
+
+    # Defaults mirror app/config.py exactly; the optional gates forward a
+    # blank default, which config.py reads back as None (unset).
+    expected = {
+        "DOSSIER_VOICE_WINDOW_S": "4.0",
+        "DOSSIER_VOICE_MIN_WINDOW_S": "1.0",
+        "DOSSIER_VOICE_MAX_WINDOWS": "24",
+        "DOSSIER_VOICE_CROSSTALK_GATE_DB": "",
+        "DOSSIER_VOICE_ASNORM": "false",
+        "DOSSIER_VOICE_QMF_K": "0.0",
+        "DOSSIER_ASD_AGGREGATION": "max",
+        "DOSSIER_ASD_SMOOTHING_FRAMES": "1",
+        "DOSSIER_ASD_COMPETITION": "false",
+        "DOSSIER_ASD_TRACKED_CROPS": "false",
+        "DOSSIER_FACE_MATCH_FLOOR": "",
+        "DOSSIER_FACE_MATCH_MARGIN": "",
+    }
+    for name, default in expected.items():
+        assert f'{name}: "${{{name}:-{default}}}"' in app_env, name
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not installed")
+def test_compose_config_renders_feature_extraction_env() -> None:
+    env = dict(os.environ)
+    env.update(
+        {
+            "DOSSIER_VOICE_CROSSTALK_GATE_DB": "6.0",
+            "DOSSIER_FACE_MATCH_FLOOR": "0.9",
+            "DOSSIER_ASD_TRACKED_CROPS": "true",
+        }
+    )
+    result = subprocess.run(
+        ["docker", "compose", "-f", "compose.yaml", "config", "--format", "json"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    rendered = json.loads(result.stdout)["services"]["api"]["environment"]
+    # Defaults land as configured...
+    assert rendered["DOSSIER_VOICE_WINDOW_S"] == "4.0"
+    assert rendered["DOSSIER_VOICE_MAX_WINDOWS"] == "24"
+    assert rendered["DOSSIER_VOICE_ASNORM"] == "false"
+    assert rendered["DOSSIER_VOICE_QMF_K"] == "0.0"
+    assert rendered["DOSSIER_ASD_AGGREGATION"] == "max"
+    assert rendered["DOSSIER_ASD_SMOOTHING_FRAMES"] == "1"
+    assert rendered["DOSSIER_ASD_COMPETITION"] == "false"
+    assert rendered["DOSSIER_FACE_MATCH_MARGIN"] == ""
+    # ...and host overrides win over the defaults.
+    assert rendered["DOSSIER_VOICE_CROSSTALK_GATE_DB"] == "6.0"
+    assert rendered["DOSSIER_FACE_MATCH_FLOOR"] == "0.9"
+    assert rendered["DOSSIER_ASD_TRACKED_CROPS"] == "true"
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not installed")
