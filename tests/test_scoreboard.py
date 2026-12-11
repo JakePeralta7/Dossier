@@ -72,6 +72,28 @@ def test_eer_single_class_or_empty_is_none(target: list[float], non_target: list
     assert equal_error_rate(target, non_target) is None
 
 
+@pytest.mark.parametrize(
+    ("target", "non_target", "expected"),
+    [
+        ([0.9, 0.8], [0.2, 0.1], 0.0),
+        ([0.1], [0.9], 1.0),
+        ([0.5], [0.5], 0.5),
+        ([0.5, 0.5], [0.5, 0.5], 0.5),
+        ([0.9, 0.1], [0.8, 0.2], 0.5),
+        ([0.3, 0.3, 0.3], [0.3], 0.5),
+    ],
+)
+def test_eer_never_raises_on_any_trial_shape(
+    target: list[float], non_target: list[float], expected: float
+) -> None:
+    # Regression: the DET walk pairs points with points[1:] (unequal lengths);
+    # exhausting that iterator must fall through, never raise via strict zip.
+    result = equal_error_rate(target, non_target)
+    assert result is not None
+    assert result == pytest.approx(expected)
+    assert 0.0 <= result <= 1.0
+
+
 def test_min_dcf_separable_is_zero() -> None:
     assert min_dcf([0.9, 0.8], [0.2, 0.1]) == 0.0
 
@@ -312,6 +334,13 @@ def test_build_report_populated_sections() -> None:
     assert voice["n_target"] == 2
     assert voice["n_non_target"] == 2
     assert report["face"]["status"] == "ok"
+    # CLI labels are cluster-derived, so the report carries consistency
+    # with a caveat, never a tautological cluster_purity field.
+    for section in (report["voice"], report["face"]):
+        assert "cluster_purity" not in section
+        consistency = section["label_map_consistency"]
+        assert consistency["value"] == 1.0
+        assert "not cluster purity" in consistency["caveat"]
     # Second turn links to alice's track but bob speaks: 1 of 2 correct.
     asd = report["asd"]
     assert asd["status"] == "ok"
@@ -329,7 +358,39 @@ def test_build_report_face_skipped_unlabeled() -> None:
     assert face["status"] == "skipped"
     assert any("unlabeled" in reason for reason in face["skipped"])
     assert "eer" not in face
-    assert report["asd"]["status"] == "skipped"
+    asd = report["asd"]
+    assert asd["status"] == "skipped"
+    # A skipped ASD section emits only raw counts: no label-resolved rates
+    # that would read 0.0 purely because face labels are absent.
+    for key in ("accuracy", "link_rate", "n_correct", "n_linked"):
+        assert key not in asd
+    assert asd["n_evaluated"] == 2
+    assert asd["n_linked_turns"] == 2
+    assert asd["n_scored_turns"] == 1
+
+
+def test_build_report_asd_skipped_without_artifact_emits_no_rates() -> None:
+    report = _report(asd_present=False)
+    asd = report["asd"]
+    assert asd["status"] == "skipped"
+    assert "missing asd.json" in asd["skipped"]
+    for key in ("accuracy", "link_rate", "n_correct", "n_linked"):
+        assert key not in asd
+
+
+def test_build_report_face_consistency_detects_conflicting_track_labels() -> None:
+    report = _report(
+        face_tracks=[
+            eval_episode.FaceTrackRow(id="track-1", cluster="angle:c1", embedding=(1.0, 0.0)),
+            eval_episode.FaceTrackRow(id="track-2", cluster="angle:c1", embedding=(0.0, 1.0)),
+        ],
+        labels=LabelMaps(voice={"mic:a": "alice", "mic:b": "bob"}, face={}),
+        face_labels_by_track={"track-1": "alice", "track-2": "bob"},
+    )
+    consistency = report["face"]["label_map_consistency"]
+    assert consistency["value"] == pytest.approx(0.5)
+    assert consistency["n_labelled_tracks"] == 2
+    assert "cluster_purity" not in report["face"]
 
 
 def test_build_report_no_gallery_is_skipped_not_fabricated() -> None:

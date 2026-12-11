@@ -1,4 +1,4 @@
-"""Phase 0 scoreboard for one episode: verification, purity and ASD linkage.
+"""Phase 0 scoreboard for one episode: verification, consistency and ASD linkage.
 
 Loads an episode's turns, face tracks, per-person voiceprints/faceprints
 (the show gallery) and the ``analysis/voiceprints.json`` / ``asd.json``
@@ -14,7 +14,12 @@ under any ``--labels`` JSON document (confirmed labels win on conflict)::
     {"voice": {"mic:moran": "moran"}, "face": {"<face-cluster>": "<person>"}}
 
 Voice/face label values must be enrolled roster person names: the gallery
-centroids are keyed by person name. A section that cannot be measured
+centroids are keyed by person name. CLI labels are defined per cluster, so
+the report carries ``label_map_consistency`` (with an explicit caveat), not
+cluster purity: purity would need per-item labels independent of cluster
+identity, which this CLI does not have — the pure
+:func:`app.services.scoreboard.cluster_purity` helper remains for such
+assignments. A section that cannot be measured
 (no labels, no gallery, no artifact, single-class trials) is reported as
 ``"status": "skipped"`` with explicit ``skipped`` reasons mirroring
 ``IdentityService`` — never with fabricated metrics. A skipped section is
@@ -137,7 +142,12 @@ def _verification_section(
     return section
 
 
-def _purity_value(assignments: Iterable[tuple[str, str]]) -> tuple[float | None, int]:
+def _consistency_value(assignments: Iterable[tuple[str, str]]) -> tuple[float | None, int]:
+    """Majority share of resolved labels per cluster, for the consistency field.
+
+    Named consistency, not purity: CLI labels are a function of cluster (see
+    the module docstring), so this only detects conflicting per-track labels.
+    """
     details = cluster_purity_details(assignments)
     value = details["purity"]
     return (value if isinstance(value, float) else None), int(cast(int, details["n_items"]))
@@ -228,10 +238,19 @@ def build_report(
         skipped=voice_skipped,
         p_target=p_target,
     )
-    voice_purity, n_labelled_turns = _purity_value(
+    voice_consistency, n_labelled_turns = _consistency_value(
         (turn.cluster, labels.voice[turn.cluster]) for turn in turns if turn.cluster in labels.voice
     )
-    voice_section["cluster_purity"] = voice_purity
+    voice_section["label_map_consistency"] = {
+        "value": voice_consistency,
+        "n_labelled_turns": n_labelled_turns,
+        "caveat": (
+            "voice labels are a function of cluster by construction, so this "
+            "is a label-map consistency check (1.0 whenever any turn is "
+            "labelled), not cluster purity against independent per-item "
+            "ground truth"
+        ),
+    }
     voice_section["n_labelled_turns"] = n_labelled_turns
 
     # ------------------------------------------------------------------- face
@@ -266,8 +285,18 @@ def build_report(
         skipped=face_skipped,
         p_target=p_target,
     )
-    face_purity, n_labelled_tracks = _purity_value(face_assignments)
-    face_section["cluster_purity"] = face_purity
+    face_consistency, n_labelled_tracks = _consistency_value(face_assignments)
+    face_section["label_map_consistency"] = {
+        "value": face_consistency,
+        "n_labelled_tracks": n_labelled_tracks,
+        "caveat": (
+            "face labels are mostly a function of face cluster, so this is "
+            "a label-map consistency check, not cluster purity against "
+            "independent per-item ground truth; only conflicting "
+            "track-specific labels within one face cluster can move it "
+            "below 1.0"
+        ),
+    }
     face_section["n_labelled_tracks"] = n_labelled_tracks
 
     # -------------------------------------------------------------------- ASD
@@ -301,14 +330,27 @@ def build_report(
         and int(cast(int, asd_summary["n_evaluated"])) > 0
     )
     if evaluable:
-        asd_section: dict[str, Any] = {"status": "ok", "skipped": [], **asd_summary}
+        asd_section: dict[str, Any] = {
+            "status": "ok",
+            "skipped": [],
+            **asd_summary,
+            "n_linked_turns": linked_turns,
+            "n_scored_turns": scored_turns,
+        }
     else:
         if int(cast(int, asd_summary["n_evaluated"])) == 0:
             _add_reason(asd_skipped, "no evaluable turns")
-        asd_section = {"status": "skipped", "skipped": asd_skipped, **asd_summary}
-        asd_section["accuracy"] = None
-    asd_section["n_linked_turns"] = linked_turns
-    asd_section["n_scored_turns"] = scored_turns
+        # Skipped: emit only raw counts. accuracy/link_rate/n_correct/
+        # n_linked are label-resolved rates that would read 0 purely
+        # because labels (or the artifact) are absent, so they are omitted
+        # rather than nulled alongside real numbers.
+        asd_section = {
+            "status": "skipped",
+            "skipped": asd_skipped,
+            "n_evaluated": asd_summary["n_evaluated"],
+            "n_linked_turns": linked_turns,
+            "n_scored_turns": scored_turns,
+        }
 
     return {
         "episode_id": episode_id,

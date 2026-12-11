@@ -259,7 +259,7 @@ def equal_error_rate(target: Iterable[float], non_target: Iterable[float]) -> fl
     if not clean_target or not clean_non_target:
         return None
     points = _operating_points(clean_target, clean_non_target)
-    for (fa_a, miss_a), (fa_b, miss_b) in zip(points, points[1:], strict=True):
+    for (fa_a, miss_a), (fa_b, miss_b) in zip(points, points[1:], strict=False):
         difference_a = miss_a - fa_a
         difference_b = miss_b - fa_b
         if difference_a == 0.0:
