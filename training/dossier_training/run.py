@@ -30,6 +30,10 @@ Voice fine-tune, export and calibration (M7)::
     python -m dossier_training.run export-voice --export-voice-checkpoint runs/voice/<run>/best.ckpt
     python -m dossier_training.run calibrate --clusters clusters.json --calibrate-out exports/show
 
+SpeechBrain ECAPA-TDNN export (Apache-2.0 upstream artifact)::
+
+    python -m dossier_training.run export-ecapa --ecapa-fetch --ecapa-models-dir /data/models
+
 ``--help`` works without torch or OpenCV because the recipes import them inside
 the command handlers; ``calibrate`` is pure numpy.
 
@@ -68,6 +72,7 @@ from .voice.config import (
 from .voice.config import (
     train_config_from_args as voice_config_from_args,
 )
+from .voice.ecapa import add_export_ecapa_arguments, ecapa_config_from_args
 
 
 def _torch_report() -> str:
@@ -93,6 +98,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "export-asd",
             "train-voice",
             "export-voice",
+            "export-ecapa",
             "calibrate",
         ],
         help="optional command; omit it for the environment report",
@@ -156,6 +162,7 @@ def _build_parser() -> argparse.ArgumentParser:
     add_export_arguments(parser)
     add_train_voice_arguments(parser)
     add_export_voice_arguments(parser)
+    add_export_ecapa_arguments(parser)
     _add_calibrate_arguments(parser)
     return parser
 
@@ -370,6 +377,45 @@ def _run_export_voice(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_export_ecapa(args: argparse.Namespace) -> int:
+    try:
+        from .voice.ecapa import EcapaExportError, export_ecapa, register_artifact
+    except ImportError as exc:
+        print(f"export-ecapa: {exc}", file=sys.stderr)
+        return 1
+    try:
+        config = ecapa_config_from_args(args)
+    except EcapaExportError as exc:
+        print(f"export-ecapa: {exc}", file=sys.stderr)
+        return 2
+    try:
+        result = export_ecapa(config)
+    except (EcapaExportError, OSError) as exc:
+        print(f"export-ecapa: {exc}", file=sys.stderr)
+        return 1
+
+    print(f"onnx:       {result.onnx}")
+    print(f"metadata:   {json.dumps(result.metadata, sort_keys=True)}")
+    if result.parity_max_abs_diff is not None:
+        print(f"onnx parity: max abs diff {result.parity_max_abs_diff:.3g}")
+    for warning in result.warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+    if args.ecapa_register:
+        try:
+            model_id = register_artifact(
+                result.onnx,
+                name=args.ecapa_name or "ecapa-tdnn-speechbrain",
+                version=args.ecapa_version or "v1",
+                metrics={"parity_max_abs_diff": result.parity_max_abs_diff},
+                database_url=args.ecapa_database_url,
+            )
+        except Exception as exc:  # noqa: BLE001 - psycopg errors are operator-facing
+            print(f"export-ecapa: could not register the model row: {exc}", file=sys.stderr)
+            return 1
+        print(f"model row:  {model_id}")
+    return 0
+
+
 def _run_calibrate(args: argparse.Namespace) -> int:
     from .voice.calibrate import (
         AsdConfig,
@@ -452,6 +498,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_train_voice(args)
     if args.command == "export-voice":
         return _run_export_voice(args)
+    if args.command == "export-ecapa":
+        return _run_export_ecapa(args)
     if args.command == "calibrate":
         return _run_calibrate(args)
     return _environment_report(args)

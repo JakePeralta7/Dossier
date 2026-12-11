@@ -85,6 +85,11 @@ ASD_MODEL_FILENAME = "asd.onnx"
 # a feature-input graph and therefore uses the `eres2net-onnx` backend rather
 # than `eres2net` (sherpa's waveform front end).
 VOICE_EXPORT_FILENAME = "voice.onnx"
+# Pinned local export of SpeechBrain's `spkrec-ecapa-voxceleb` ECAPA-TDNN
+# checkpoint (Apache-2.0; written by `dossier_training.run export-ecapa`). It
+# is also a feature-input graph and uses the `ecapa-onnx` backend, which
+# hard-requires the 192-d output `voiceprint.embedding` (vector(192)) expects.
+ECAPA_EXPORT_FILENAME = "ecapa.onnx"
 # Local speech recognition. ``tools/fetch_models.py`` pins two CTranslate2
 # snapshots of Whisper large-v3-turbo (five files each): the multilingual
 # default and a Hebrew fine-tune. The sherpa-onnx fallback reads three
@@ -678,7 +683,9 @@ class Settings(BaseSettings):
     vad_backend: Literal["silero", "energy"] = "silero"
     # ``voice_backend`` selects the extractor. Keep ``eres2net`` (sherpa) for
     # the published Pensieve model; use ``eres2net-onnx`` with
-    # ``DOSSIER_VOICE_MODEL_PATH=/data/models/voice.onnx`` for M7's fine-tune.
+    # ``DOSSIER_VOICE_MODEL_PATH=/data/models/voice.onnx`` for M7's fine-tune,
+    # or ``ecapa-onnx`` with ``DOSSIER_VOICE_MODEL_PATH=/data/models/ecapa.onnx``
+    # for the pinned SpeechBrain ECAPA-TDNN export.
     voice_backend: str = "eres2net"
     # Voice per-window embedding (``TrackService.embed_voices``): each
     # cluster's turns are cut into ``voice_window_s`` windows, windows

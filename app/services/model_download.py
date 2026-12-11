@@ -39,6 +39,7 @@ from app.config import (
     ASR_MODEL_DIRNAME,
     DIARIZATION_EMBEDDING_FILENAME,
     DIARIZATION_SEGMENTATION_FILENAME,
+    ECAPA_EXPORT_FILENAME,
     SFACE_MODEL_FILENAME,
     SHERPA_WHISPER_DECODER_FILENAME,
     SHERPA_WHISPER_ENCODER_FILENAME,
@@ -238,6 +239,23 @@ ARTIFACTS: tuple[ModelArtifact, ...] = (
             "`python -m dossier_training.run export-asd --checkpoint <best.pt> "
             "--models-dir <models_dir>` (a release asset is the distribution "
             "path; the local export is the fallback)"
+        ),
+    ),
+    ModelArtifact(
+        name="ECAPA-TDNN speaker embeddings (SpeechBrain export)",
+        url=None,
+        relative_path=Path(ECAPA_EXPORT_FILENAME),
+        # Pinned local export of speechbrain/spkrec-ecapa-voxceleb
+        # (Apache-2.0) under torch 2.15.0+cpu / onnx 1.23.2 (opset 17,
+        # dynamo=False); eager-vs-ONNX parity 2.24e-07. Verify these bytes;
+        # a different toolchain can produce different bytes for the same
+        # checkpoint. No .onnx.data sidecar (83 MB is inline).
+        sha256="0cb7ad8ecf518c826bafcf71971fb68570a63f77580677e3f071bb4872d8ae99",
+        size_bytes=83_631_507,
+        manual_hint=(
+            "export it from the pinned upstream SpeechBrain checkpoint with "
+            "`python -m dossier_training.run export-ecapa --ecapa-fetch "
+            "--ecapa-models-dir <models_dir>` (see docs/models.md)"
         ),
     ),
     *_asr_artifacts(),

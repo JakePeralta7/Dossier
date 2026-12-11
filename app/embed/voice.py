@@ -1,6 +1,6 @@
-"""ERes2Net speaker embeddings.
+"""Speaker embeddings: ERes2Net and ECAPA-TDNN backends.
 
-Two registered backends share the 192-d ERes2Net contract:
+Three registered backends share the 192-d speaker contract:
 
 ``eres2net``
     sherpa-onnx's speaker-embedding extractor, the same model Pensieve uses
@@ -15,6 +15,14 @@ Two registered backends share the 192-d ERes2Net contract:
     ``fbank_dim``, ``mean_norm``, ``input_frames``, ``output_dim``) and
     unit-normalises the output. The published Pensieve model keeps using
     ``eres2net``.
+
+``ecapa-onnx``
+    Pinned local export (``ecapa.onnx``) of SpeechBrain's
+    ``spkrec-ecapa-voxceleb`` ECAPA-TDNN checkpoint (Apache-2.0 code and
+    weights), converted by ``dossier_training.voice.ecapa``. Same
+    feature-input contract as ``eres2net-onnx``; unlike that backend it
+    hard-requires a 192-wide output, because ``voiceprint.embedding`` is
+    ``vector(192)`` and the startup dimension check enforces it.
 
 Heavy libraries are imported lazily. Blocking inference runs in a worker
 thread; importing this module in the API image needs only numpy/anyio.
@@ -116,32 +124,35 @@ class Eres2NetEmbedder:
         return vectors[0]
 
 
-@register(VOICE_EMBEDDERS, "eres2net-onnx")
-class Eres2NetOnnxEmbedder:
-    """``Embedder`` for Dossier's fine-tuned 3D-Speaker ONNX export.
+class _FeatureOnnxEmbedder:
+    """Shared feature-input ONNX speaker embedder.
 
-    The graph is the vendor ``speakerlab/bin/export_speaker_embedding_onnx.py``
-    contract: input ``feature`` of shape ``(batch, frames, fbank_dim)`` and
-    output ``embedding`` of shape ``(batch, 192)``. Because the app's front end
-    must match the training one, the model metadata written by
-    :mod:`dossier_training.voice.export` describes the expected features.
+    Both ONNX voice graphs consume ``(batch, frames, fbank_dim)`` Kaldi fbank
+    features computed by :mod:`app.embed.fbank` and emit one embedding per
+    row. The graph metadata decides the front-end parameters; the output is
+    unit-normalised here (the exports also normalise inside the graph, which
+    is idempotent). Subclasses differ only in identity, error wording and —
+    for ECAPA — the hard 192-d output contract.
     """
 
-    name = "eres2net-onnx"
+    _default_name: str = ""
+    _label: str = "speaker ONNX"
+    _missing_hint: str = "provide the model file locally"
+    expected_dimension: int | None = None
 
     def __init__(
         self,
         model_path: Path | str,
         *,
-        name: str = "eres2net-onnx",
+        name: str | None = None,
         num_threads: int = 1,
     ) -> None:
-        self.name = name
+        self.name = name or self._default_name
         self.model_path = Path(model_path)
         if not self.model_path.is_file():
             raise RuntimeError(
-                f"ERes2Net ONNX model file is missing: {self.model_path}; export "
-                "the fine-tuned voice model with `dossier_training.run export-voice`"
+                f"{self._label} model file is missing: {self.model_path}; "
+                f"{self._missing_hint}"
             )
 
         try:
@@ -180,6 +191,12 @@ class Eres2NetOnnxEmbedder:
         self.dimension = int(
             metadata.get("output_dim") or _static_dim(output_shape, -1) or 192
         )
+        if self.expected_dimension is not None and self.dimension != self.expected_dimension:
+            raise RuntimeError(
+                f"{self._label} graph emits {self.dimension} dimensions, expected "
+                f"{self.expected_dimension} (voiceprint.embedding is "
+                f"vector({self.expected_dimension}))"
+            )
         self.mean_norm = str(metadata.get("mean_norm", "true")).lower() != "false"
         frames = metadata.get("input_frames")
         if frames is None:
@@ -219,16 +236,16 @@ class Eres2NetOnnxEmbedder:
         with self._lock:
             outputs = self._session.run(None, {self._input_name: tensor})
         if not outputs:
-            raise RuntimeError("ERes2Net ONNX graph returned no outputs")
+            raise RuntimeError(f"{self._label} graph returned no outputs")
         vector = np.asarray(outputs[0], dtype=np.float32).reshape(-1)
         if vector.size != self.dimension:
             raise RuntimeError(
-                f"ERes2Net ONNX returned {vector.size} dimensions, "
+                f"{self._label} returned {vector.size} dimensions, "
                 f"expected {self.dimension}"
             )
         norm = float(np.linalg.norm(vector))
         if norm == 0.0:
-            raise RuntimeError("ERes2Net ONNX returned a zero vector")
+            raise RuntimeError(f"{self._label} returned a zero vector")
         return (vector / norm).tolist()
 
     async def embed_file(self, path: Path | str) -> list[float]:
@@ -237,6 +254,65 @@ class Eres2NetOnnxEmbedder:
         samples = await decode_audio_async(path, sample_rate=self.sample_rate)
         vectors = await self.embed([samples])
         return vectors[0]
+
+
+@register(VOICE_EMBEDDERS, "eres2net-onnx")
+class Eres2NetOnnxEmbedder(_FeatureOnnxEmbedder):
+    """``Embedder`` for Dossier's fine-tuned 3D-Speaker ONNX export.
+
+    The graph is the vendor ``speakerlab/bin/export_speaker_embedding_onnx.py``
+    contract: input ``feature`` of shape ``(batch, frames, fbank_dim)`` and
+    output ``embedding`` of shape ``(batch, 192)``. Because the app's front end
+    must match the training one, the model metadata written by
+    :mod:`dossier_training.voice.export` describes the expected features.
+    """
+
+    _default_name = "eres2net-onnx"
+    _label = "ERes2Net ONNX"
+    _missing_hint = (
+        "export the fine-tuned voice model with `dossier_training.run export-voice`"
+    )
+
+    def __init__(
+        self,
+        model_path: Path | str,
+        *,
+        name: str = "eres2net-onnx",
+        num_threads: int = 1,
+    ) -> None:
+        super().__init__(model_path, name=name, num_threads=num_threads)
+
+
+@register(VOICE_EMBEDDERS, "ecapa-onnx")
+class EcapaOnnxEmbedder(_FeatureOnnxEmbedder):
+    """``Embedder`` for the pinned SpeechBrain ECAPA-TDNN ONNX export.
+
+    The export (``dossier_training.voice.ecapa``) writes the same
+    feature-input contract as ``eres2net-onnx`` — input ``feature`` of shape
+    ``(batch, frames, 80)``, output ``embedding`` of shape ``(batch, 192)`` —
+    with the ECAPA weights, the upstream global-mean embedding normalisation
+    and an in-graph L2 normalisation. ``voiceprint.embedding`` is
+    ``vector(192)`` and ``app.checks`` enforces it at startup, so a graph
+    that emits any other width is rejected here at construction instead of
+    failing later or being silently padded/truncated.
+    """
+
+    _default_name = "ecapa-onnx"
+    _label = "ECAPA-TDNN ONNX"
+    _missing_hint = (
+        "export the SpeechBrain ECAPA checkpoint with "
+        "`dossier_training.run export-ecapa` (see docs/models.md)"
+    )
+    expected_dimension = 192
+
+    def __init__(
+        self,
+        model_path: Path | str,
+        *,
+        name: str = "ecapa-onnx",
+        num_threads: int = 1,
+    ) -> None:
+        super().__init__(model_path, name=name, num_threads=num_threads)
 
 
 def _static_dim(shape: Sequence[Any], index: int) -> int | None:
@@ -251,4 +327,4 @@ def _static_dim(shape: Sequence[Any], index: int) -> int | None:
     return None
 
 
-__all__ = ["Eres2NetEmbedder", "Eres2NetOnnxEmbedder"]
+__all__ = ["EcapaOnnxEmbedder", "Eres2NetEmbedder", "Eres2NetOnnxEmbedder"]

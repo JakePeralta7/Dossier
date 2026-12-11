@@ -1,0 +1,31 @@
+{
+  "artifact": "ecapa.onnx",
+  "metadata": {
+    "fbank_dim": "80",
+    "frontend": "kaldi-fbank",
+    "frontend_scale": "4.3429448190325175",
+    "input_frames": "300",
+    "mean_norm": "true",
+    "model_type": "ecapa-tdnn",
+    "normalize": "true",
+    "output_dim": "192",
+    "sample_rate": "16000",
+    "source": "speechbrain/spkrec-ecapa-voxceleb",
+    "source_commit": "0f99f2d0ebe89ac095bcc5903c4dd8f72b367286",
+    "version": "speechbrain-ecapa-voxceleb-export"
+  },
+  "parity_max_abs_diff": 2.2351741790771484e-07,
+  "parity_tolerance": 0.0001,
+  "source": {
+    "embedding_checkpoint": {
+      "filename": "embedding_model.ckpt",
+      "sha256": "0575cb64845e6b9a10db9bcb74d5ac32b326b8dc90352671d345e2ee3d0126a2",
+      "size_bytes": 83316686
+    },
+    "mean_var_norm_emb": {
+      "filename": "mean_var_norm_emb.ckpt",
+      "sha256": "cd70225b05b37be64fc5a95e24395d804231d43f74b2e1e5a513db7b69b34c33",
+      "size_bytes": 1921
+    }
+  }
+}

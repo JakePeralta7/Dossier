@@ -4,3 +4,6 @@
 *.sh text eol=lf
 # Vendored Light-ASD weights are binary; never apply line-ending conversion.
 training/dossier_training/asd/vendor/light_asd/weight/*.pt binary
+# Bundled model artifacts are binary; never apply line-ending conversion.
+app/model_assets/*.onnx binary
+app/model_assets/*.onnx.data binary

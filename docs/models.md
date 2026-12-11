@@ -15,6 +15,7 @@ is the storage of record, the local tree is a cache).
 | Face detection (YuNet) | `DOSSIER_FACE_MODEL_PATH` | `face_detection_yunet_2023mar.onnx` | [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) |
 | Diarization segmentation (pyannote 3.0) | `DOSSIER_DIARIZATION_SEGMENTATION_MODEL` | `sherpa-onnx-pyannote-segmentation-3-0/model.onnx` | [sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-segmentation-models) |
 | Diarization/voice embeddings (ERes2Net, 192-d) | `DOSSIER_DIARIZATION_EMBEDDING_MODEL`, `DOSSIER_VOICE_MODEL_PATH` | `3dspeaker_speech_eres2net_sv_zh-cn_16k-common.onnx` | [sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) |
+| Voice embeddings (ECAPA-TDNN export, 192-d) | `DOSSIER_VOICE_BACKEND=ecapa-onnx`, `DOSSIER_VOICE_MODEL_PATH` | `ecapa.onnx` | Pinned local export of [speechbrain/spkrec-ecapa-voxceleb](https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb) (Apache-2.0; see below) |
 | Active speaker (Light-ASD) | `DOSSIER_ASD_MODEL_PATH` | `asd.onnx` | Pinned local export of the vendored MIT Light-ASD checkpoint (see below); a release asset is the distribution path |
 | Face identity (SFace, default) | `DOSSIER_FACE_EMBED_MODEL_PATH` | `face_recognition_sface_2021dec.onnx` | [OpenCV Zoo SFace](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface) (Apache-2.0) |
 | Face identity (ArcFace, optional) | `DOSSIER_FACE_EMBED_MODEL_PATH` | none | operator-supplied ONNX artifact (non-commercial weights) |
@@ -60,6 +61,62 @@ any API parameter; pass `include_asd=false` to the queue task to override it for
 one run. `DOSSIER_ASD_DEVICE` (default `cpu`) is handed to the scorer: `cpu`
 always works, and a CUDA device string enables the CUDA provider when the
 worker's onnxruntime build has one.
+
+## ECAPA-TDNN speaker backend (`ecapa-onnx`)
+
+`ecapa.onnx` is a pinned local export of SpeechBrain's
+`speechbrain/spkrec-ecapa-voxceleb` checkpoint (Apache-2.0 code and weights;
+only the upstream `speechbrain` org artifact is used). Select it with
+`DOSSIER_VOICE_BACKEND=ecapa-onnx` and
+`DOSSIER_VOICE_MODEL_PATH=<models_dir>/ecapa.onnx`; the default Pensieve
+`eres2net` backend is unchanged. The backend (`app/embed/voice.py`) computes
+the same Kaldi fbank front end as `eres2net-onnx` (`app/embed/fbank.py`),
+honours the graph metadata (`sample_rate`, `fbank_dim`, `mean_norm`,
+`input_frames`, `output_dim`) and unit-normalises the output. Because
+`voiceprint.embedding` is `vector(192)`, the backend hard-rejects any graph
+that does not emit 192 dimensions — no padding or truncation. The genuine
+upstream graph was measured at 192 (`lin_neurons: 192` in its
+`hyperparams.yaml`, plus the exported graph's output shape).
+
+Production path:
+
+```bash
+uv run python -m dossier_training.run export-ecapa --ecapa-fetch \
+    --ecapa-models-dir <models_dir>
+```
+
+`--ecapa-fetch` downloads the two checkpoints at the pinned upstream commit
+`0f99f2d0ebe89ac095bcc5903c4dd8f72b367286` and verifies them before use
+(`embedding_model.ckpt`, 83,316,686 bytes, sha256
+`0575cb64845e6b9a10db9bcb74d5ac32b326b8dc90352671d345e2ee3d0126a2`;
+`mean_var_norm_emb.ckpt`, 1,921 bytes, sha256
+`cd70225b05b37be64fc5a95e24395d804231d43f74b2e1e5a513db7b69b34c33`).
+The exporter (`training/dossier_training/voice/ecapa.py`, never imported by
+`app/`) loads them into the vendored Apache-2.0 ECAPA-TDNN, folds in the
+upstream global-mean embedding normalisation, and export-checks
+eager-vs-ONNX parity on a fixed seeded input (max absolute embedding
+difference at most `1e-4`; the pinned export measured `2.24e-07`).
+
+The pinned artifact is **83,631,507 bytes**, sha256
+`0cb7ad8ecf518c826bafcf71971fb68570a63f77580677e3f071bb4872d8ae99`, exported
+under torch `2.15.0+cpu`, onnx `1.23.2`, opset 17 (TorchScript exporter,
+`dynamo=False`). It has no `.onnx.data` sidecar (the weights are inline);
+the catalog/upload path carries a sidecar when one is present regardless.
+`tools/fetch_models.py` treats it as a local/manual artifact like
+Light-ASD: the bundled copy under `app/model_assets/` is copied and verified
+by size+sha256, and the manual hint prints the export command. Do not
+regenerate it with a different torch/onnx toolchain and expect the same
+bytes.
+
+One fidelity caveat is recorded in the exporter: SpeechBrain's training
+front end emitted dB-scale mel features (`10 * log10`) over magnitude
+spectra, while the app fbank emits natural-log power mel. The exported
+graph scales its input by `10 / ln(10)` (`frontend_scale` metadata) so the
+input magnitudes match the training scale, but the mel definitions are not
+identical, so live verification quality on Dossier audio is unverified
+against the SpeechBrain front end; only eager-vs-ONNX parity of the
+exported graph is claimed. ReDimNet/CAM++/ERes2Net2 candidates are not
+included (licence audits pending).
 
 ## Face identity backends
 
@@ -434,6 +491,7 @@ downloaded by Dossier.
 | pyannote segmentation 3.0 via sherpa-onnx | Apache-2.0 (sherpa-onnx) | upstream pyannote terms, not checked | unverified | Weights carry their own terms; verify before any redistribution. |
 | ERes2Net speaker embeddings, 192-d (3D-Speaker via sherpa-onnx) | Apache-2.0 | **unverified** | unverified | Code is Apache-2.0 (in-tree 3D-Speaker `LICENSE`), but the pretrained weights licence was not independently verified. Keep out of git/images until checked. |
 | ECAPA-TDNN (3D-Speaker vendor recipe) | Apache-2.0 | cleared | verified | Cleared: Apache-2.0 upstream (the ECAPA block is SpeechBrain-derived under Apache-2.0, per the vendor header). |
+| ECAPA-TDNN (`speechbrain/spkrec-ecapa-voxceleb`, pinned local `ecapa.onnx` export) | Apache-2.0 | Apache-2.0 | verified | Weights licence from the HF cardData (`license: apache-2.0`) at commit `0f99f2d0ebe89ac095bcc5903c4dd8f72b367286`; only the upstream speechbrain org artifact is fetched, sha256-pinned in the exporter. |
 | Light-ASD active speaker (vendored checkpoint, pinned ONNX export) | MIT | **inferred** MIT | inferred | MIT vendored `LICENSE` covers the checkpoint it was exported from; no separate weights licence was verified. |
 | Silero VAD ONNX | MIT | MIT | verified | Used only when `DOSSIER_VAD_MODEL_PATH` is configured; otherwise the energy VAD runs. |
 | Whisper large-v3-turbo CT2 (`deepdml/faster-whisper-large-v3-turbo-ct2`) | MIT | MIT | verified | Default ASR snapshot; see `THIRD_PARTY_NOTICES.md`. |

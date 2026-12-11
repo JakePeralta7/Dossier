@@ -11,12 +11,14 @@ obligations of the vendored source.
 | `training/dossier_training/voice/config.py` | Torch-free CLI options and generation of the vendored `eres2net_lm.yaml`. |
 | `training/dossier_training/voice/train.py` | Torch-side dataset preparation, vendor trainer subprocess, best checkpoint, calibration embeddings. |
 | `training/dossier_training/voice/export.py` | Fixed-shape 192-d ONNX export with metadata for `app.embed.voice.Eres2NetOnnxEmbedder`. |
+| `training/dossier_training/voice/ecapa.py` | Pinned SpeechBrain `spkrec-ecapa-voxceleb` (Apache-2.0) ECAPA-TDNN → fixed-shape 192-d `ecapa.onnx` export with metadata and eager-vs-ONNX parity for `app.embed.voice.EcapaOnnxEmbedder`; `--ecapa-fetch` downloads the sha256-pinned upstream checkpoints. |
 | `training/dossier_training/voice/calibrate.py` | Leave-one-episode-out threshold sweep, identification metrics, `thresholds.toml` writer. |
 | `training/dossier_training/voice/vendor/3d_speaker/` | Apache-2.0 3D-Speaker source, two configs and license. |
 
-`training/dossier_training/run.py` exposes `train-voice`, `export-voice` and
-`calibrate`. The train worker exposes the same pipeline as the arq
-`train_voice` task. Nothing under `app/` imports `dossier_training`.
+`training/dossier_training/run.py` exposes `train-voice`, `export-voice`,
+`export-ecapa` and `calibrate`. The train worker exposes the same pipeline as
+the arq `train_voice` task (`export-ecapa` is CLI-only). Nothing under `app/`
+imports `dossier_training`.
 
 ## What fine-tuning needs
 
