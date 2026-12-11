@@ -32,7 +32,7 @@ const KINDS: {
   {
     kind: 'embed_voices',
     label: 'Embed voices',
-    description: 'Write analysis/voiceprints.json for each cluster.',
+    description: 'Write per-cluster voiceprints (analysis/voiceprints.json in the bucket).',
     icon: Volume2,
   },
   {

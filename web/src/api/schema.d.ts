@@ -21,23 +21,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/ready": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Ready */
-        get: operations["ready_ready_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/readyz": {
         parameters: {
             query?: never;
@@ -56,8 +39,8 @@ export interface paths {
          *     both key files named - a local check, no network): a marker with a
          *     blank/broken endpoint answers 503 with the secret-free
          *     ``s3_not_configured`` reason instead of reporting ready while every
-         *     storage route fails. With S3 configured it mirrors :func:`ready`
-         *     exactly. ``/health`` stays pure liveness either way so container
+         *     storage route fails. With S3 configured it runs the dependency checks.
+         *     ``/health`` stays pure liveness either way so container
          *     healthchecks never flap during setup.
          */
         get: operations["readyz_readyz_get"];
@@ -1501,8 +1484,6 @@ export interface components {
             progress: number;
             /** Message */
             message: string;
-            /** Log Path */
-            log_path: string;
             /** Params */
             params: {
                 [key: string]: unknown;
@@ -2349,35 +2330,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthOut"];
-                };
-            };
-        };
-    };
-    ready_ready_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ReadyOut"];
-                };
-            };
-            /** @description Service Unavailable */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ReadyOut"];
                 };
             };
         };

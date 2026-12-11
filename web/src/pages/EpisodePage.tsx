@@ -10,8 +10,6 @@ import {
   Dialog,
   EmptyState,
   ErrorState,
-  Field,
-  Input,
   Loading,
   PageLayout,
   StatusBadge,
@@ -53,7 +51,6 @@ export function EpisodePage() {
   const { jobs, enqueue } = useEpisodeJobs(id);
 
   const [open, setOpen] = useState(false);
-  const [serverPath, setServerPath] = useState('');
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -126,11 +123,10 @@ export function EpisodePage() {
     setSaving(true);
     setFormError(null);
     try {
-      const updated = await api.ingestEpisode(id, serverPath.trim() || null);
+      const updated = await api.ingestEpisode(id);
       setEpisode(updated);
       setSelectedId(updated.sources[0]?.id ?? '');
       setOpen(false);
-      setServerPath('');
       try {
         await api.enqueueJob('analyze_episode', id);
       } catch {
@@ -298,12 +294,11 @@ export function EpisodePage() {
         onOpenChange={(next) => {
           setOpen(next);
           if (!next) {
-            setServerPath('');
             setFormError(null);
           }
         }}
         title="Re-ingest episode"
-        description="Probe and hash the bundle again. Leave the path empty to re-read the stored episode folder."
+        description="Probe and hash the bundle again from the stored sources."
         footer={
           <>
             <Button variant="secondary" onClick={() => setOpen(false)}>
@@ -316,16 +311,11 @@ export function EpisodePage() {
         }
       >
         <div className="space-y-3">
-          <Field
-            label="Server path"
-            hint="Optional for an episode that already has stored sources and a manifest."
-          >
-            <Input
-              value={serverPath}
-              onChange={(event) => setServerPath(event.target.value)}
-              placeholder="shows/morning-show/episode-12"
-            />
-          </Field>
+          <p className="text-sm text-fg-muted">
+            Managed episodes are re-probed from the bucket copy. Reference
+            episodes re-read their folder on the storage root and copy any
+            changes into the bucket.
+          </p>
           {formError ? (
             <p role="alert" className="text-sm text-danger-700">
               {formError}

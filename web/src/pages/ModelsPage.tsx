@@ -189,7 +189,7 @@ export function ModelsPage() {
   return (
     <PageLayout
       title="Models"
-      subtitle="Training runs, metrics and export"
+      subtitle="Training runs and metrics"
       icon={<Boxes className="text-fg-muted" size={22} />}
     >
       <Card variant="bordered" padding="none">
@@ -217,7 +217,7 @@ export function ModelsPage() {
           {!loading && !error && runs.length === 0 ? (
             <EmptyState
               title="No model runs"
-              description="Create an eval run through POST /api/training/runs; the train profile evaluates the held-out episode and writes the report here."
+              description="Runs are started via the API (voice and ASD kinds); the train worker evaluates the held-out episode and writes the report here. Datasets, runs and artifacts live in the S3 bucket."
               icon={<Boxes size={28} />}
             />
           ) : (
@@ -233,7 +233,8 @@ export function ModelsPage() {
               renderExpandedRow={(model) => (
                 <div className="space-y-2">
                   <p className="text-xs text-fg-muted">
-                    id {model.id} · path {model.path || '—'} · dim{' '}
+                    id {model.id} · artifact{' '}
+                    {model.path ? `models/${model.path}` : '—'} · dim{' '}
                     {model.dim ?? '—'} · normalized {model.normalized ? 'yes' : 'no'}
                   </p>
                   <pre className="max-h-80 overflow-auto rounded-lg bg-bg-inset p-3 text-xs text-fg">

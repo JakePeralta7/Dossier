@@ -64,7 +64,7 @@ export function ShowPage() {
 
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState('');
-  const [serverPath, setServerPath] = useState('');
+  const [folderPath, setFolderPath] = useState('');
   const [files, setFiles] = useState<File[]>([]);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -123,7 +123,7 @@ export function ShowPage() {
     setOpen(next);
     if (!next) {
       setTitle('');
-      setServerPath('');
+      setFolderPath('');
       setFiles([]);
       setFormError(null);
       setBrowseError(null);
@@ -151,24 +151,34 @@ export function ShowPage() {
 
   const chooseRoot = async (value: string) => {
     setRoot(value);
-    setServerPath('');
+    setFolderPath('');
     setEntries([]);
+    // Upload and root import are alternatives: choosing a root clears files.
+    if (value) setFiles([]);
     if (value) await browse(value, '');
   };
 
   const chooseFiles = (event: ChangeEvent<HTMLInputElement>) => {
     const picked = Array.from(event.target.files ?? []);
-    if (picked.length > 0) setFiles(picked);
+    if (picked.length > 0) {
+      setFiles(picked);
+      // Upload and root import are alternatives: choosing files clears the root.
+      setRoot('');
+      setFolderPath('');
+      setEntries([]);
+    }
     event.target.value = '';
   };
 
   const submit = async () => {
     setFormError(null);
-    if (files.length === 0 && !serverPath.trim()) {
+    if (files.length === 0 && !folderPath.trim()) {
       setFormError(
         root
           ? 'Open or enter a folder on the selected storage root.'
-          : 'Choose files, a folder, or enter a server path.',
+          : roots.length > 0
+            ? 'Choose files to upload, or pick a folder on a storage root.'
+            : 'Choose files or a folder to upload.',
       );
       return;
     }
@@ -183,8 +193,8 @@ export function ShowPage() {
             })
           : await api.createEpisode(id, {
               title: title.trim(),
-              source_path: serverPath.trim(),
-              storage_root: root || undefined,
+              source_path: folderPath.trim(),
+              storage_root: root,
             });
       closeDialog(false);
       await load();
@@ -246,7 +256,7 @@ export function ShowPage() {
                   {episodes.length === 0 ? (
                     <EmptyState
                       title="No episodes"
-                      description="Upload a bundle of angles and microphones, or ingest a server path."
+                      description="Upload a bundle of angles and microphones, or import one from a storage root."
                       action={
                         <Button onClick={() => setOpen(true)}>
                           <Plus size={16} /> Add an episode
@@ -298,7 +308,9 @@ export function ShowPage() {
                   }
                 />
                 <CardBody>
-                  <EmptyState title="Roster editor" description="People and seats are managed with the roster in M4." />
+                  <p className="text-sm text-fg-muted">
+                    People, voiceprints, seats and consent are managed in the roster.
+                  </p>
                 </CardBody>
               </Card>
             </div>
@@ -328,7 +340,7 @@ export function ShowPage() {
         open={open}
         onOpenChange={closeDialog}
         title="New episode"
-        description="Upload the camera angles and microphone files, or point at a bundle already on the server."
+        description="Upload the camera angles and microphone files, or import a bundle from a mounted storage root."
         maxWidth="max-w-2xl"
         footer={
           <>
@@ -389,17 +401,17 @@ export function ShowPage() {
             )}
           </div>
 
-          <div className="space-y-3">
-            {roots.length > 0 ? (
+          {roots.length > 0 ? (
+            <div className="space-y-3">
               <Field
                 label="Storage root"
-                hint="Read-only SMB or S3 folders mounted into Dossier. Media stays in place; analysis is written locally."
+                hint="Read-only SMB or S3 folders mounted into Dossier. On ingest the masters are copied into the S3 bucket; the mount is only the import source and is never written to."
               >
                 <Select
                   value={root}
                   onChange={(event) => void chooseRoot(event.target.value)}
                 >
-                  <option value="">Server dataset</option>
+                  <option value="">Choose a storage root…</option>
                   {roots.map((item) => (
                     <option key={item.name} value={item.name}>
                       {item.name} ({item.kind})
@@ -407,79 +419,75 @@ export function ShowPage() {
                   ))}
                 </Select>
               </Field>
-            ) : null}
 
-            <Field
-              label={root ? 'Folder on the storage root' : 'Server path'}
-              hint={
-                root
-                  ? 'Pick the episode folder. Dossier will detect the angles and speaker tracks.'
-                  : 'A bundle or single file under the configured datasets directory.'
-              }
-            >
-              <div className="flex gap-2">
-                <Input
-                  value={serverPath}
-                  onChange={(event) => setServerPath(event.target.value)}
-                  placeholder={root ? 'Podcasts/Pottercast/S7/E10' : 'shows/morning-show/episode-12'}
-                />
-                {root ? (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={() => void browse(root, serverPath)}
+              {root ? (
+                <>
+                  <Field
+                    label="Folder on the storage root"
+                    hint="Pick the episode folder. Dossier will detect the angles and speaker tracks."
                   >
-                    Browse
-                  </Button>
-                ) : null}
-              </div>
-            </Field>
+                    <div className="flex gap-2">
+                      <Input
+                        value={folderPath}
+                        onChange={(event) => setFolderPath(event.target.value)}
+                        placeholder="Podcasts/Pottercast/S7/E10"
+                      />
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        onClick={() => void browse(root, folderPath)}
+                      >
+                        Browse
+                      </Button>
+                    </div>
+                  </Field>
 
-            {root ? (
-              <div className="rounded-lg border border-border bg-bg-inset">
-                <div className="flex items-center justify-between border-b border-border px-3 py-2 text-xs text-fg-muted">
-                  <span className="truncate">/{serverPath}</span>
-                  {serverPath ? (
-                    <button
-                      type="button"
-                      className="text-accent-600 hover:underline"
-                      onClick={() => {
-                        const parent = serverPath.split('/').slice(0, -1).join('/');
-                        setServerPath(parent);
-                        void browse(root, parent);
-                      }}
-                    >
-                      Up
-                    </button>
-                  ) : null}
-                </div>
-                <div className="max-h-44 overflow-auto p-1">
-                  {browseError ? (
-                    <p className="p-2 text-xs text-danger-700">{browseError}</p>
-                  ) : entries.length === 0 ? (
-                    <p className="p-2 text-xs text-fg-subtle">No media folders here.</p>
-                  ) : (
-                    entries
-                      .filter((entry) => entry.is_dir)
-                      .map((entry) => (
+                  <div className="rounded-lg border border-border bg-bg-inset">
+                    <div className="flex items-center justify-between border-b border-border px-3 py-2 text-xs text-fg-muted">
+                      <span className="truncate">/{folderPath}</span>
+                      {folderPath ? (
                         <button
-                          key={entry.path}
                           type="button"
-                          className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-sm text-fg hover:bg-bg-muted"
+                          className="text-accent-600 hover:underline"
                           onClick={() => {
-                            setServerPath(entry.path);
-                            void browse(root, entry.path);
+                            const parent = folderPath.split('/').slice(0, -1).join('/');
+                            setFolderPath(parent);
+                            void browse(root, parent);
                           }}
                         >
-                          <span className="truncate">{entry.name}</span>
-                          <span className="text-xs text-fg-subtle">folder</span>
+                          Up
                         </button>
-                      ))
-                  )}
-                </div>
-              </div>
-            ) : null}
-          </div>
+                      ) : null}
+                    </div>
+                    <div className="max-h-44 overflow-auto p-1">
+                      {browseError ? (
+                        <p className="p-2 text-xs text-danger-700">{browseError}</p>
+                      ) : entries.length === 0 ? (
+                        <p className="p-2 text-xs text-fg-subtle">No media folders here.</p>
+                      ) : (
+                        entries
+                          .filter((entry) => entry.is_dir)
+                          .map((entry) => (
+                            <button
+                              key={entry.path}
+                              type="button"
+                              className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-sm text-fg hover:bg-bg-muted"
+                              onClick={() => {
+                                setFolderPath(entry.path);
+                                void browse(root, entry.path);
+                              }}
+                            >
+                              <span className="truncate">{entry.name}</span>
+                              <span className="text-xs text-fg-subtle">folder</span>
+                            </button>
+                          ))
+                      )}
+                    </div>
+                  </div>
+                </>
+              ) : null}
+            </div>
+          ) : null}
 
           {formError ? (
             <p role="alert" className="text-sm text-danger-700">

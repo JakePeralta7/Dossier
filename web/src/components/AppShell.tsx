@@ -7,7 +7,6 @@ import {
   ListChecks,
   Moon,
   Sun,
-  Users,
 } from 'lucide-react';
 import { Outlet } from 'react-router-dom';
 import {
@@ -32,8 +31,6 @@ const items: NavItem[] = [
 const paletteItems: PaletteItem[] = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/shows', label: 'Shows', icon: Clapperboard, parentLabel: 'Shows' },
-  { to: '/shows', label: 'People / roster', icon: Users, parentLabel: 'Shows' },
-  { to: '/shows', label: 'Episodes', icon: Clapperboard, parentLabel: 'Shows' },
   { to: '/jobs', label: 'Job queue', icon: ListChecks, parentLabel: 'Jobs' },
   { to: '/models', label: 'Models and runs', icon: Boxes, parentLabel: 'Models' },
   { to: '/settings', label: 'Application settings', icon: Cog, parentLabel: 'Settings' },

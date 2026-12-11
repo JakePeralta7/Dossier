@@ -12,7 +12,6 @@ import type {
   Person,
   PersonDetail,
   PersonMatch,
-  Ready,
   Resource,
   S3AddressingStyle,
   S3ConnectionTest,
@@ -63,9 +62,9 @@ function jsonRequest<T>(path: string, method: string, body: unknown): Promise<T>
 
 export interface CreateEpisodeInput {
   title?: string;
-  /** Optional server-side bundle path under the datasets directory or a root. */
+  /** Folder relative to `storage_root` (required together with it). */
   source_path?: string | null;
-  /** Read-only media root name; when set, media stays in place. */
+  /** Read-only media root name; masters are imported into the bucket. */
   storage_root?: string | null;
 }
 
@@ -147,13 +146,12 @@ export type AnalysisJobKind =
 
 export const api = {
   health: () => request<Health>('/health'),
-  ready: () => request<Ready>('/ready'),
 
   // First-run setup wizard. Status needs no token; the POSTs send the
   // X-Setup-Token header. Secret values are write-only over the API.
   setupStatus: () => request<SetupStatus>('/setup/status'),
   s3Settings: () => request<SetupStatus>('/api/settings/s3'),
-  testS3Setup: (input: SetupS3Input, token: string) =>
+  testS3Setup: (input: Omit<SetupS3Input, 'force'>, token: string) =>
     setupRequest<S3ConnectionTest>('/setup/test-s3', token, input),
   completeSetup: (input: SetupS3Input, token: string) =>
     setupRequest<SetupStatus & { ok: boolean }>('/setup/complete', token, input),
@@ -192,10 +190,8 @@ export const api = {
   },
   getEpisode: (episodeId: string) =>
     request<EpisodeDetail>(`/api/episodes/${episodeId}`),
-  ingestEpisode: (episodeId: string, sourcePath?: string | null) =>
-    jsonRequest<EpisodeDetail>(`/api/episodes/${episodeId}/ingest`, 'POST', {
-      source_path: sourcePath || null,
-    }),
+  ingestEpisode: (episodeId: string) =>
+    jsonRequest<EpisodeDetail>(`/api/episodes/${episodeId}/ingest`, 'POST', {}),
 
   mediaUrl: (episodeId: string, sourceId: string) =>
     `/api/episodes/${episodeId}/media/${sourceId}`,

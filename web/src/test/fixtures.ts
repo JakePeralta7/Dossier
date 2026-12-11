@@ -172,7 +172,6 @@ export function makeJob(overrides: Partial<Job> = {}): Job {
     status: 'succeeded',
     progress: 1,
     message: '',
-    log_path: '',
     params: {},
     created_at: '2026-01-01T00:00:00Z',
     started_at: null,

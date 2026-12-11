@@ -22,30 +22,6 @@ interface SettingRow {
   hint?: string;
 }
 
-const backends: SettingRow[] = [
-  { label: 'Face detector', value: 'yunet', hint: 'OpenCV YuNet, CPU' },
-  { label: 'Diarizer', value: 'sherpa', hint: 'sherpa-onnx segmentation' },
-  { label: 'Active speaker', value: 'light-asd', hint: 'Light-ASD, GPU' },
-  { label: 'Voice embedder', value: 'eres2net', hint: 'ERes2Net, 192-d' },
-  { label: 'Face embedder', value: 'disabled', hint: 'ArcFace is optional and licensed non-commercially' },
-];
-
-const thresholds: SettingRow[] = [
-  { label: 'match_floor', value: '0.65', hint: 'Minimum cosine score to accept a name' },
-  { label: 'match_margin', value: '0.06', hint: 'Lead over the runner-up' },
-  { label: 'asd_floor', value: '0.5', hint: 'Active-speaker score floor' },
-  { label: 'asd_ratio', value: '1.4', hint: 'Incumbent must be beaten by this ratio' },
-  { label: 'asd_hold_s', value: '0.4', hint: 'Hysteresis hold time' },
-  { label: 'asd_min_run_s', value: '0.3', hint: 'Minimum run before switching' },
-];
-
-const paths: SettingRow[] = [
-  { label: 'datasets', value: '/data/datasets' },
-  { label: 'models', value: '/data/models' },
-  { label: 'runs', value: '/data/runs' },
-  { label: 'exports', value: '/data/exports' },
-];
-
 function SettingTable({ rows }: { rows: SettingRow[] }) {
   return (
     <dl className="divide-y divide-border">
@@ -91,22 +67,23 @@ function SetupWizard({ status }: { status: SetupStatus }) {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
 
-  const input = (): SetupS3Input => ({
+  const baseInput = (): Omit<SetupS3Input, 'force'> => ({
     s3_endpoint_url: endpoint.trim(),
     s3_bucket: bucket.trim(),
     s3_region: region.trim() || 'us-east-1',
     s3_addressing_style: addressing,
     s3_access_key: accessKey,
     s3_secret_key: secretKey,
-    force,
   });
+
+  const input = (): SetupS3Input => ({ ...baseInput(), force });
 
   const testConnection = async () => {
     setTesting(true);
     setError(null);
     setTestMessage(null);
     try {
-      const result = await api.testS3Setup(input(), setupToken.trim());
+      const result = await api.testS3Setup(baseInput(), setupToken.trim());
       if (result.ok) {
         setTestMessage('Connection succeeded: the bucket answered a read-only check.');
       } else {
@@ -276,7 +253,7 @@ function SetupWizard({ status }: { status: SetupStatus }) {
               label="Save anyway without a successful connection test"
               checked={force}
               onChange={setForce}
-              hint="Use when the bucket is temporarily unreachable; misconfiguration then surfaces in readiness instead."
+              hint="Applies when completing setup; Test connection always probes. Use when the bucket is temporarily unreachable; misconfiguration then surfaces in readiness instead."
             />
             <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
               <Button
@@ -358,7 +335,7 @@ export function SettingsPage() {
     return (
       <PageLayout
         title="Settings"
-        subtitle="Language, thresholds, paths and backend selection"
+        subtitle="Object storage (S3)"
         icon={<Cog className="text-fg-muted" size={22} />}
       >
         <Loading label="Loading settings…" />
@@ -378,8 +355,7 @@ export function SettingsPage() {
     >
       <p className="mb-4 text-sm text-fg-muted">
         Operator S3 settings persist server-side on the config volume. Credential values are
-        never shown here; only whether they are stored. Calibrated thresholds written by a voice
-        run are stored with the model and used by the Pensieve export.
+        never shown here; only whether they are stored.
       </p>
 
       {loadError ? (
@@ -401,7 +377,7 @@ export function SettingsPage() {
         </Alert>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div>
         <Card variant="bordered">
           <CardHeader
             title="Object storage (S3)"
@@ -409,41 +385,6 @@ export function SettingsPage() {
           />
           <CardBody>
             <SettingTable rows={s3Rows(status)} />
-          </CardBody>
-        </Card>
-
-        <Card variant="bordered">
-          <CardHeader title="Backends" description="Resolved by name from the backend registries." />
-          <CardBody>
-            <SettingTable rows={backends} />
-          </CardBody>
-        </Card>
-
-        <Card variant="bordered">
-          <CardHeader title="Thresholds" description="A wrong name is worse than a missed one." />
-          <CardBody>
-            <SettingTable rows={thresholds} />
-          </CardBody>
-        </Card>
-
-        <Card variant="bordered">
-          <CardHeader title="Data paths" description="Named volumes in Compose; never repository paths." />
-          <CardBody>
-            <SettingTable rows={paths} />
-          </CardBody>
-        </Card>
-
-        <Card variant="bordered">
-          <CardHeader title="Runtime" description="One install, one team, LAN or VPN." />
-          <CardBody>
-            <SettingTable
-              rows={[
-                { label: 'API', value: 'http://127.0.0.1:8000', hint: 'Only the API publishes a port' },
-                { label: 'UI', value: '/ui/', hint: 'Vite base path, served by FastAPI' },
-                { label: 'Database', value: 'postgres 19 + pgvector 0.8.7' },
-                { label: 'Queue', value: 'valkey 8 + arq' },
-              ]}
-            />
           </CardBody>
         </Card>
       </div>

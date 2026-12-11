@@ -26,44 +26,13 @@
         }
       }
     },
-    "/ready": {
-      "get": {
-        "tags": [
-          "health"
-        ],
-        "summary": "Ready",
-        "operationId": "ready_ready_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ReadyOut"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Service Unavailable",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ReadyOut"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/readyz": {
       "get": {
         "tags": [
           "health"
         ],
         "summary": "Readyz",
-        "description": "Setup-aware readiness.\n\nUntil first-run setup completes this answers 503\n``{\"setup_complete\": false}`` (a malformed persisted file reads as\nnot-ready here rather than raising). After setup it additionally\nrequires the *live* S3 config to be configured (endpoint + bucket +\nboth key files named - a local check, no network): a marker with a\nblank/broken endpoint answers 503 with the secret-free\n``s3_not_configured`` reason instead of reporting ready while every\nstorage route fails. With S3 configured it mirrors :func:`ready`\nexactly. ``/health`` stays pure liveness either way so container\nhealthchecks never flap during setup.",
+        "description": "Setup-aware readiness.\n\nUntil first-run setup completes this answers 503\n``{\"setup_complete\": false}`` (a malformed persisted file reads as\nnot-ready here rather than raising). After setup it additionally\nrequires the *live* S3 config to be configured (endpoint + bucket +\nboth key files named - a local check, no network): a marker with a\nblank/broken endpoint answers 503 with the secret-free\n``s3_not_configured`` reason instead of reporting ready while every\nstorage route fails. With S3 configured it runs the dependency checks.\n``/health`` stays pure liveness either way so container\nhealthchecks never flap during setup.",
         "operationId": "readyz_readyz_get",
         "responses": {
           "200": {
@@ -4562,6 +4531,7 @@
             "title": "Face Suggestions"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "cluster",
@@ -4586,6 +4556,7 @@
             "title": "Kind"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "name",
@@ -4606,6 +4577,7 @@
             "title": "Etag"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "url",
@@ -4636,6 +4608,7 @@
             "title": "Retry After S"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "detail",
@@ -4665,6 +4638,7 @@
             "title": "Id"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "name",
@@ -4723,6 +4697,7 @@
             "title": "Created At"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "id",
@@ -4769,6 +4744,7 @@
             "title": "Resources"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "token",
@@ -4795,6 +4771,7 @@
             "title": "Cluster"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "episode_id",
@@ -4835,6 +4812,7 @@
             "title": "Storage Root"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "title": "EpisodeCreate"
       },
@@ -4907,6 +4885,7 @@
             "title": "Sources"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "id",
@@ -4934,6 +4913,7 @@
             "title": "Source Path"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "title": "EpisodeIngest"
       },
@@ -4999,6 +4979,7 @@
             "title": "Updated At"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "id",
@@ -5045,6 +5026,7 @@
             "title": "Fields"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "code",
@@ -5084,6 +5066,7 @@
             "title": "Candidates"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "face_track_id",
@@ -5145,6 +5128,7 @@
             "title": "Quality"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "id",
@@ -5194,6 +5178,7 @@
             "title": "Created At"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "id",
@@ -5247,6 +5232,7 @@
             "title": "Evidence"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "person_id",
@@ -5293,6 +5279,7 @@
             "title": "Skipped"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "episode_id",
@@ -5330,6 +5317,7 @@
             "title": "Params"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "kind"
@@ -5379,10 +5367,6 @@
             "type": "string",
             "title": "Message"
           },
-          "log_path": {
-            "type": "string",
-            "title": "Log Path"
-          },
           "params": {
             "additionalProperties": true,
             "type": "object",
@@ -5418,6 +5402,7 @@
             "title": "Finished At"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "id",
@@ -5425,7 +5410,6 @@
           "status",
           "progress",
           "message",
-          "log_path",
           "params",
           "created_at"
         ],
@@ -5446,6 +5430,7 @@
             "title": "Into Cluster"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "from_cluster",
@@ -5469,6 +5454,7 @@
             "title": "Moved Turns"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "from_cluster",
@@ -5534,6 +5520,7 @@
             "title": "Confirmed"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "id",
@@ -5628,6 +5615,7 @@
             "title": "Voiceprint"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "cluster",
@@ -5666,6 +5654,7 @@
             "title": "New Cluster"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "turn_ids"
@@ -5684,6 +5673,7 @@
             "title": "Moved"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "cluster",
@@ -5729,6 +5719,7 @@
             "default": false
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "cluster"
@@ -5754,6 +5745,7 @@
             "title": "Gain Db"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "track_title"
@@ -5814,6 +5806,7 @@
             "title": "Created At"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "id",
@@ -5850,6 +5843,7 @@
             "title": "Offset"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "items",
@@ -5881,6 +5875,7 @@
             "title": "Offset"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "items",
@@ -5912,6 +5907,7 @@
             "title": "Offset"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "items",
@@ -5943,6 +5939,7 @@
             "title": "Offset"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "items",
@@ -5974,6 +5971,7 @@
             "title": "Offset"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "items",
@@ -6005,6 +6003,7 @@
             "title": "Offset"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "items",
@@ -6036,6 +6035,7 @@
             "title": "Offset"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "items",
@@ -6067,6 +6067,7 @@
             "title": "Offset"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "items",
@@ -6098,6 +6099,7 @@
             "title": "Offset"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "items",
@@ -6139,6 +6141,7 @@
             "default": true
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "title": "PensieveExportRequest",
         "description": "Optional body for ``POST /api/shows/{id}/export/pensieve``."
@@ -6175,6 +6178,7 @@
             "title": "Consent"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "show_id",
@@ -6253,6 +6257,7 @@
             "title": "Mics"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "id",
@@ -6313,6 +6318,7 @@
             "title": "Updated At"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "id",
@@ -6380,6 +6386,7 @@
             "title": "Consent"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "title": "PersonUpdate"
       },
@@ -6508,6 +6515,7 @@
             "title": "Updated At"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "id",
@@ -6552,6 +6560,7 @@
             "title": "Metadata"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "title": "ResourceUpdate"
       },
@@ -6580,6 +6589,7 @@
             "title": "Error Code"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "ok"
@@ -6606,6 +6616,7 @@
             "title": "Confidence"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "camera_key",
@@ -6687,6 +6698,7 @@
             "default": true
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "title": "SetupCompleteOut"
       },
@@ -6731,6 +6743,7 @@
             "default": false
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "s3_endpoint_url",
@@ -6806,6 +6819,7 @@
             "default": false
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "title": "SetupStatusOut",
         "description": "Secret-free setup facts: what is configured, never credential values."
@@ -6846,6 +6860,7 @@
             "default": ""
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "s3_endpoint_url",
@@ -6869,6 +6884,7 @@
             "default": "he"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "name"
@@ -6908,6 +6924,7 @@
             "title": "People"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "id",
@@ -6945,6 +6962,7 @@
             "title": "Updated At"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "id",
@@ -7055,6 +7073,7 @@
             "title": "Channels"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "id",
@@ -7132,6 +7151,7 @@
             "title": "Face Track Id"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "id",
@@ -7197,6 +7217,7 @@
             "title": "Params"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "kind",
@@ -7215,6 +7236,7 @@
             "$ref": "#/components/schemas/JobOut"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "model",
@@ -7256,6 +7278,7 @@
             "title": "Created At"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "id",

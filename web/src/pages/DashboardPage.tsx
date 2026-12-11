@@ -120,7 +120,7 @@ export function DashboardPage() {
             {data.episodes.length === 0 ? (
               <EmptyState
                 title="No episodes yet"
-                description="Create a show, then upload or point at a camera/microphone bundle."
+                description="Create a show, then upload a camera/microphone bundle."
               />
             ) : (
               <ul className="divide-y divide-border">

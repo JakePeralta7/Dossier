@@ -59,9 +59,6 @@ export type ApiErrorBody = Schemas['ErrorOut'];
 export interface StorageRoot {
   name: string;
   kind: string;
-  path: string;
-  read_only: boolean;
-  description: string;
 }
 
 export interface StorageEntry {
@@ -74,8 +71,6 @@ export interface StorageEntry {
 
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 export type JobKind =
-  | 'ingest_episode'
-  | 'probe_source'
   | 'analyze_episode'
   | 'detect_faces'
   | 'diarize_episode'
