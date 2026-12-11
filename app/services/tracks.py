@@ -87,8 +87,10 @@ from app.services.paths import (
     audio_cache_file,
     audio_cache_key,
     audio_cache_sidecar_key,
+    captions_key,
     resolve_workspace_prefix,
     scratch_workspace_path,
+    transcript_key,
 )
 from app.services.workcache import (
     managed_source_key,
@@ -1450,6 +1452,61 @@ class TrackService(BaseService):
         await self._episode(episode_id)
         turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(episode_id)
         return PageResult(items=turns[offset : offset + limit], total=len(turns))
+
+    async def get_transcript(self, episode_id: UUID) -> dict[str, Any]:
+        """The parsed stored transcript for one episode (passthrough).
+
+        The producer (``TranscribeService._transcript_payload``) writes
+        ``{version, backend, model, language, duration_s, segments}`` where
+        each segment is ``{start_s, end_s, text}`` plus ``speaker`` when a
+        diarization turn labelled it (the key is omitted otherwise). The
+        current publish is resolved through the episode's generation
+        pointer (``analysis/transcript/gen-<n>.json``), falling back to the
+        legacy fixed ``analysis/transcript.json`` key before any generation
+        was published. A missing object is the same 404 as a missing
+        thumbnail; malformed stored JSON (or a payload that does not match
+        the producer shape) is a mapped domain error, never a silent empty
+        transcript. Storage failures other than a missing object propagate
+        as :class:`StorageError`.
+        """
+
+        episode = await self._episode(episode_id)
+        sources = await self._sources(episode.id)
+        prefix = await resolve_workspace_prefix(self._store, episode, sources)
+        key, _captions = _current_transcript_keys(prefix, episode)
+        try:
+            text = await _get_store_text(self._store, key)
+        except StorageNotFoundError as exc:
+            raise NotFoundError("transcript", episode_id) from exc
+        except UnicodeDecodeError as exc:
+            raise InvalidOperationError(
+                "the stored transcript is not valid JSON"
+            ) from exc
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise InvalidOperationError(
+                "the stored transcript is not valid JSON"
+            ) from exc
+        return _validate_transcript_payload(payload)
+
+    async def get_captions(self, episode_id: UUID) -> bytes:
+        """The stored SRT captions for one episode, as raw bytes.
+
+        Resolved through the same generation pointer as
+        :meth:`get_transcript` (``analysis/captions/gen-<n>.srt``, legacy
+        ``analysis/captions.srt``). A missing object is a 404; other
+        storage failures propagate as :class:`StorageError`.
+        """
+
+        episode = await self._episode(episode_id)
+        sources = await self._sources(episode.id)
+        prefix = await resolve_workspace_prefix(self._store, episode, sources)
+        _transcript, key = _current_transcript_keys(prefix, episode)
+        try:
+            return await _get_store_bytes(self._store, key)
+        except StorageNotFoundError as exc:
+            raise NotFoundError("captions", episode_id) from exc
 
     async def thumbnail_handle(self, track_id: UUID) -> ThumbnailHandle:
         """Resolve a thumbnail from the bucket; missing is the same 404."""
@@ -2882,16 +2939,90 @@ def _read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-async def _get_store_text(store: ObjectStore, key: str) -> str:
-    """Read one small object as UTF-8 text (streams closed shielded)."""
+async def _get_store_bytes(store: ObjectStore, key: str) -> bytes:
+    """Read one small object as bytes (streams closed shielded)."""
 
     streamed = await store.get_stream(key)
     try:
-        data = await anyio.to_thread.run_sync(partial(_read_all, streamed.stream))
+        return await anyio.to_thread.run_sync(partial(_read_all, streamed.stream))
     finally:
         with anyio.CancelScope(shield=True), suppress(Exception):
             await anyio.to_thread.run_sync(streamed.stream.close)
-    return data.decode("utf-8")
+
+
+async def _get_store_text(store: ObjectStore, key: str) -> str:
+    """Read one small object as UTF-8 text (streams closed shielded)."""
+
+    return (await _get_store_bytes(store, key)).decode("utf-8")
+
+
+def _current_transcript_keys(prefix: str, episode: Episode) -> tuple[str, str]:
+    """The (transcript, captions) keys the episode pointer currently names.
+
+    ``TranscribeService`` publishes generations and flips
+    ``episode.transcript_generation``; generation 0 (nothing published
+    through the pointer) falls back to the legacy fixed
+    ``analysis/transcript.json`` / ``analysis/captions.srt`` keys.
+    """
+
+    generation = int(episode.transcript_generation or 0)
+    if generation > 0:
+        return transcript_key(prefix, generation), captions_key(prefix, generation)
+    return (
+        analysis_key(prefix, "transcript.json"),
+        analysis_key(prefix, "captions.srt"),
+    )
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _validate_transcript_payload(payload: Any) -> dict[str, Any]:
+    """Shape-check a parsed transcript against the producer's payload.
+
+    Only the fields the producer guarantees are required; unknown keys pass
+    through untouched (the API schema allows extras for the same reason).
+    Anything else is a mapped domain error, so a corrupt stored object
+    never degrades into a silent empty transcript or a 500.
+    """
+
+    def malformed() -> InvalidOperationError:
+        return InvalidOperationError(
+            "the stored transcript does not match the transcript format"
+        )
+
+    if not isinstance(payload, dict):
+        raise malformed()
+    version = payload.get("version")
+    if not isinstance(version, int) or isinstance(version, bool):
+        raise malformed()
+    if not isinstance(payload.get("backend"), str):
+        raise malformed()
+    if not isinstance(payload.get("model"), str):
+        raise malformed()
+    if "language" not in payload or not (
+        payload["language"] is None or isinstance(payload["language"], str)
+    ):
+        raise malformed()
+    if not _is_number(payload.get("duration_s")):
+        raise malformed()
+    segments = payload.get("segments")
+    if not isinstance(segments, list):
+        raise malformed()
+    for segment in segments:
+        if not isinstance(segment, dict):
+            raise malformed()
+        if not _is_number(segment.get("start_s")) or not _is_number(
+            segment.get("end_s")
+        ):
+            raise malformed()
+        if not isinstance(segment.get("text"), str):
+            raise malformed()
+        speaker = segment.get("speaker")
+        if speaker is not None and not isinstance(speaker, str):
+            raise malformed()
+    return payload
 
 
 async def _read_flac_sidecar(

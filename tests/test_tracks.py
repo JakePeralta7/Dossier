@@ -19,7 +19,7 @@ from httpx import ASGITransport, AsyncClient
 
 from app.api.deps import get_uow
 from app.config import Settings, settings
-from app.core.exceptions import InvalidOperationError
+from app.core.exceptions import InvalidOperationError, StorageError
 from app.core.ids import new_uuid7
 from app.core.protocols import FaceDetection, FaceTrackData, Frame, SpeakerTurnData
 from app.detect.registry import ASD_BACKENDS, DIARIZERS, FACE_DETECTORS
@@ -27,6 +27,7 @@ from app.embed.registry import VOICE_EMBEDDERS
 from app.main import app, lifespan
 from app.media.probe import probe_async
 from app.media.storage import UploadItem
+from app.models.episode import Episode
 from app.models.face_track import FaceTrack
 from app.models.source import Source
 from app.models.speaker_turn import SpeakerTurn
@@ -38,7 +39,7 @@ from app.repositories.track import FaceTrackRepository, SpeakerTurnRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.episodes import EpisodeService
 from app.services.ingest import IngestService
-from app.services.paths import analysis_key, workspace_prefix_for
+from app.services.paths import analysis_key, captions_key, transcript_key, workspace_prefix_for
 from app.services.shows import ShowService
 from app.services.tracks import (
     TrackService,
@@ -3372,6 +3373,162 @@ async def test_tracks_and_turns_api_and_thumbnail(
     assert served.status_code == 200
     assert served.headers["content-type"] == "image/jpeg"
     assert served.content == b"\xff\xd8\xff\xd9"
+
+
+def _stored_transcript_payload() -> dict[str, Any]:
+    """The exact shape TranscribeService._transcript_payload writes."""
+
+    return {
+        "version": 1,
+        "backend": "faster-whisper",
+        "model": "test-model",
+        "language": "he",
+        "duration_s": 12.5,
+        "segments": [
+            {"start_s": 0.0, "end_s": 1.25, "text": "שלום", "speaker": "mic:host"},
+            {"start_s": 1.5, "end_s": 3.0, "text": "Hello there."},
+        ],
+    }
+
+
+async def _set_transcript_generation(
+    uow: UnitOfWork, episode_id: UUID, generation: int
+) -> None:
+    row = await uow.repository(Episode).get(episode_id)
+    assert row is not None
+    row.transcript_generation = generation
+    await uow.commit()
+
+
+async def test_transcript_and_captions_api_serve_published_generation(
+    client: AsyncClient,
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    monkeypatch.setattr(settings, "datasets_dir", datasets)
+
+    from app.api.deps import get_track_service
+
+    app.dependency_overrides[get_track_service] = lambda: TrackService(
+        uow, datasets_dir=datasets, store=store
+    )
+    prefix = workspace_prefix_for(episode.workspace or "")
+    payload = _stored_transcript_payload()
+    srt = b"1\r\n00:00:00,000 --> 00:00:01,250\r\n\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d\r\n"
+    await _set_transcript_generation(uow, episode.id, 1)
+    store.objects[transcript_key(prefix, 1)] = json.dumps(
+        payload, ensure_ascii=False
+    ).encode("utf-8")
+    store.objects[captions_key(prefix, 1)] = srt
+
+    transcript = await client.get(f"/api/episodes/{episode.id}/transcript")
+    assert transcript.status_code == 200, transcript.text
+    body = transcript.json()
+    assert body["version"] == 1
+    assert body["backend"] == "faster-whisper"
+    assert body["model"] == "test-model"
+    assert body["language"] == "he"
+    assert body["duration_s"] == pytest.approx(12.5)
+    assert body["segments"][0] == {
+        "start_s": 0.0,
+        "end_s": 1.25,
+        "text": "שלום",
+        "speaker": "mic:host",
+    }
+    # The producer omits `speaker` when unlabelled; the schema answers null.
+    assert body["segments"][1]["speaker"] is None
+    assert body["segments"][1]["text"] == "Hello there."
+
+    captions = await client.get(f"/api/episodes/{episode.id}/captions.srt")
+    assert captions.status_code == 200, captions.text
+    assert captions.headers["content-type"].startswith("text/plain")
+    assert "charset=utf-8" in captions.headers["content-type"]
+    disposition = captions.headers["content-disposition"]
+    assert disposition.startswith("attachment;")
+    assert "captions.srt" in disposition
+    assert str(episode.id) in disposition
+    assert captions.content == srt
+
+    # Before any generation was published the legacy fixed keys are served.
+    await _set_transcript_generation(uow, episode.id, 0)
+    store.objects[analysis_key(prefix, "transcript.json")] = json.dumps(
+        payload, ensure_ascii=False
+    ).encode("utf-8")
+    store.objects[analysis_key(prefix, "captions.srt")] = srt
+    legacy = await client.get(f"/api/episodes/{episode.id}/transcript")
+    assert legacy.status_code == 200, legacy.text
+    assert legacy.json()["segments"][0]["text"] == "שלום"
+    legacy_srt = await client.get(f"/api/episodes/{episode.id}/captions.srt")
+    assert legacy_srt.status_code == 200
+    assert legacy_srt.content == srt
+
+
+async def test_transcript_and_captions_api_missing_artifacts_are_404(
+    client: AsyncClient,
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    monkeypatch.setattr(settings, "datasets_dir", datasets)
+
+    from app.api.deps import get_track_service
+
+    app.dependency_overrides[get_track_service] = lambda: TrackService(
+        uow, datasets_dir=datasets, store=store
+    )
+
+    for path in ("transcript", "captions.srt"):
+        missing = await client.get(f"/api/episodes/{episode.id}/{path}")
+        assert missing.status_code == 404, path
+        assert missing.json()["code"] == "NotFoundError", path
+
+    unknown_id = new_uuid7()
+    for path in ("transcript", "captions.srt"):
+        unknown = await client.get(f"/api/episodes/{unknown_id}/{path}")
+        assert unknown.status_code == 404, path
+        assert unknown.json()["code"] == "NotFoundError", path
+
+
+async def test_transcript_api_malformed_json_is_a_mapped_error(
+    client: AsyncClient,
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    monkeypatch.setattr(settings, "datasets_dir", datasets)
+
+    from app.api.deps import get_track_service
+
+    app.dependency_overrides[get_track_service] = lambda: TrackService(
+        uow, datasets_dir=datasets, store=store
+    )
+    prefix = workspace_prefix_for(episode.workspace or "")
+    key = analysis_key(prefix, "transcript.json")
+
+    store.objects[key] = b"{not json"
+    malformed = await client.get(f"/api/episodes/{episode.id}/transcript")
+    assert malformed.status_code == 422
+    assert malformed.json()["code"] == "InvalidOperationError"
+    assert "transcript" in malformed.json()["detail"]
+
+    # Valid JSON that does not match the producer shape is also mapped,
+    # never a silent empty transcript.
+    store.objects[key] = json.dumps({"segments": "nope"}).encode("utf-8")
+    mis_shaped = await client.get(f"/api/episodes/{episode.id}/transcript")
+    assert mis_shaped.status_code == 422
+    assert mis_shaped.json()["code"] == "InvalidOperationError"
+
+    async def failing_get_stream(_key: str) -> Any:
+        raise StorageError("object storage operation failed")
+
+    monkeypatch.setattr(store, "get_stream", failing_get_stream)
+    storage_failure = await client.get(f"/api/episodes/{episode.id}/transcript")
+    assert storage_failure.status_code == 500
+    assert storage_failure.json()["code"] == "StorageError"
 
 
 async def test_unknown_backend_fails_prod_startup(

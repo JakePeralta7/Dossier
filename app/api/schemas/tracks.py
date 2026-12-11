@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from uuid import UUID
 
+from pydantic import ConfigDict
+
 from app.api.schemas.common import APIModel
 
 
@@ -34,4 +36,30 @@ class SpeakerTurnOut(APIModel):
     face_track_id: UUID | None
 
 
-__all__ = ["FaceTrackOut", "SpeakerTurnOut"]
+class TranscriptSegmentOut(APIModel):
+    # The stored transcript is passed through as-is: the producer writes
+    # exactly these fields today (``speaker`` omitted when unlabelled), but
+    # unknown keys are preserved rather than failing the response, so a
+    # future producer field does not break the viewer.
+    model_config = ConfigDict(from_attributes=True, extra="allow")
+
+    start_s: float
+    end_s: float
+    text: str
+    speaker: str | None = None
+
+
+class TranscriptOut(APIModel):
+    # Passthrough of the producer's payload (see TranscriptSegmentOut):
+    # ``extra="allow"`` keeps stored keys the schema does not name yet.
+    model_config = ConfigDict(from_attributes=True, extra="allow")
+
+    version: int
+    backend: str
+    model: str
+    language: str | None
+    duration_s: float
+    segments: list[TranscriptSegmentOut]
+
+
+__all__ = ["FaceTrackOut", "SpeakerTurnOut", "TranscriptOut", "TranscriptSegmentOut"]

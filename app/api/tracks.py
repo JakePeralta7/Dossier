@@ -17,7 +17,7 @@ from app.api.deps import TrackServiceDep
 from app.api.responses import drop_implausible_range, file_response, store_file_response
 from app.api.schemas.common import Page
 from app.api.schemas.errors import errors
-from app.api.schemas.tracks import FaceTrackOut, SpeakerTurnOut
+from app.api.schemas.tracks import FaceTrackOut, SpeakerTurnOut, TranscriptOut
 
 router = APIRouter(tags=["tracks"])
 
@@ -59,6 +59,37 @@ async def list_turns(
         total=result.total,
         limit=limit,
         offset=offset,
+    )
+
+
+@router.get(
+    "/api/episodes/{episode_id}/transcript",
+    response_model=TranscriptOut,
+    responses=errors(404, 422),
+)
+async def get_transcript(
+    episode_id: UUID, service: TrackServiceDep
+) -> TranscriptOut:
+    # Passthrough of the stored producer payload; the service maps a
+    # missing, malformed or mis-shaped artifact to a domain error.
+    return TranscriptOut.model_validate(await service.get_transcript(episode_id))
+
+
+@router.get(
+    "/api/episodes/{episode_id}/captions.srt",
+    response_class=Response,
+    responses={200: {"content": {"text/plain": {}}}, **errors(404, 422)},
+)
+async def get_captions(episode_id: UUID, service: TrackServiceDep) -> Response:
+    data = await service.get_captions(episode_id)
+    return Response(
+        content=data,
+        media_type="text/plain; charset=utf-8",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="episode-{episode_id}-captions.srt"'
+            )
+        },
     )
 
 

@@ -1016,6 +1016,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/episodes/{episode_id}/transcript": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Transcript */
+        get: operations["get_transcript_api_episodes__episode_id__transcript_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/captions.srt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Captions */
+        get: operations["get_captions_api_episodes__episode_id__captions_srt_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/face-tracks/{track_id}/thumb": {
         parameters: {
             query?: never;
@@ -2451,6 +2485,36 @@ export interface components {
         TrainingRunOut: {
             model: components["schemas"]["ModelOut"];
             job: components["schemas"]["JobOut"];
+        };
+        /** TranscriptOut */
+        TranscriptOut: {
+            /** Version */
+            version: number;
+            /** Backend */
+            backend: string;
+            /** Model */
+            model: string;
+            /** Language */
+            language: string | null;
+            /** Duration S */
+            duration_s: number;
+            /** Segments */
+            segments: components["schemas"]["TranscriptSegmentOut"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /** TranscriptSegmentOut */
+        TranscriptSegmentOut: {
+            /** Start S */
+            start_s: number;
+            /** End S */
+            end_s: number;
+            /** Text */
+            text: string;
+            /** Speaker */
+            speaker?: string | null;
+        } & {
+            [key: string]: unknown;
         };
         /** VoiceprintOut */
         VoiceprintOut: {
@@ -5334,6 +5398,86 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Page_SpeakerTurnOut_"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    get_transcript_api_episodes__episode_id__transcript_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TranscriptOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    get_captions_api_episodes__episode_id__captions_srt_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": unknown;
                 };
             };
             /** @description Resource not found */
