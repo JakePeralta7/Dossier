@@ -38,6 +38,7 @@ from app.edit.captions import BUNDLED_FONT_FALLBACK
 from app.main import app
 from app.media.audio import decode_audio_async
 from app.media.probe import AudioInfo, ProbeResult, VideoInfo
+from app.media.storage import UploadItem
 from app.models.episode import Episode
 from app.models.face_track import FaceTrack
 from app.models.person import Person
@@ -78,6 +79,7 @@ from app.services.shows import ShowService
 from app.services.tracks import ThumbnailHandle, TrackService, _SourceRef, _TrackDraft
 from app.services.transcribe import TranscribeService
 from app.services.voiceprints import load_voiceprint_entries_from_store
+from app.storage import resolve_s3_config
 from app.storage.base import (
     ObjectEntry,
     ObjectHead,
@@ -286,7 +288,7 @@ def test_datasets_backend_settings_validation(
         s3_secret_key_file=secret,
     )
     assert incomplete.s3_bucket == ""
-    assert incomplete.s3_configured is False
+    assert resolve_s3_config(incomplete).configured is False
 
     parsed = Settings(
         _env_file=None,
@@ -296,7 +298,7 @@ def test_datasets_backend_settings_validation(
         s3_access_key_file=access,
         s3_secret_key_file=secret,
     )
-    assert parsed.s3_configured is True
+    assert resolve_s3_config(parsed).configured is True
     # The deleted per-root backend switches are gone (extra keys ignored).
 
 
@@ -1275,6 +1277,17 @@ async def test_build_finish_resolves_srt_via_pointer(
 # ------------------------------------------------------------ ingest + GC interim
 
 
+def _upload_items(source: Path) -> list[UploadItem]:
+    return [
+        UploadItem(
+            filename=f"bundle/{path.relative_to(source).as_posix()}",
+            stream=io.BytesIO(path.read_bytes()),
+        )
+        for path in sorted(source.rglob("*"))
+        if path.is_file()
+    ]
+
+
 async def test_ingest_also_puts_episode_toml_object(
     uow: UnitOfWork, datasets_dir: Path, tmp_path: Path, store: FakeObjectStore
 ) -> None:
@@ -1282,7 +1295,7 @@ async def test_ingest_also_puts_episode_toml_object(
     show = await ShowService(uow).create(f"Toml {uuid4().hex[:8]}")
     episode = await IngestService(
         uow, datasets_dir=datasets_dir, upload_dir=tmp_path / "uploads", store=store
-    ).create(show.id, "Toml Episode", source_path=bundle)
+    ).create_from_upload(show.id, "Toml Episode", _upload_items(bundle))
 
     prefix = workspace_prefix_for(episode.workspace)
     local_toml = (datasets_dir / episode.workspace / "episode.toml").read_bytes()

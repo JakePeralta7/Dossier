@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import shutil
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from app.media.bundle import (
     discover,
 )
 from app.media.probe import ProbeResult, VideoInfo, probe
+from app.media.storage import UploadItem
 from app.repositories.episode import EpisodeRepository
 from app.services.ingest import IngestService
 from app.services.shows import ShowService
@@ -36,6 +38,17 @@ def _service(uow, tmp_path: Path) -> IngestService:  # type: ignore[no-untyped-d
     )
     service.fake_store = service._store  # type: ignore[attr-defined]
     return service
+
+
+def _upload_items(source: Path) -> list[UploadItem]:
+    return [
+        UploadItem(
+            filename=f"bundle/{path.relative_to(source).as_posix()}",
+            stream=io.BytesIO(path.read_bytes()),
+        )
+        for path in sorted(source.rglob("*"))
+        if path.is_file()
+    ]
 
 
 def _video_result(
@@ -188,8 +201,8 @@ async def test_ingest_persists_stream_indexes(uow, tmp_path) -> None:  # type: i
     make_multitrack_video(source / "all.mp4", speakers=("Illor", "Vered", "Moran"))
     show = await ShowService(uow).create("Multitrack Show")
 
-    episode = await _service(uow, tmp_path).create(
-        show.id, "S7E10", source_path=source
+    episode = await _service(uow, tmp_path).create_from_upload(
+        show.id, "S7E10", _upload_items(source)
     )
 
     assert episode.status == "ready"

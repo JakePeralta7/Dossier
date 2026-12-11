@@ -10,7 +10,10 @@ T = TypeVar("T")
 
 
 class APIModel(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+    # Unknown keys are rejected (422) rather than silently dropped: a stale
+    # or misspelled field name (e.g. the removed ``server_path``) must fail
+    # loudly instead of degrading into a different request shape.
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
 
 
 class Page[T](APIModel):

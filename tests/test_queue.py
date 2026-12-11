@@ -71,9 +71,9 @@ def test_worker_functions_match_registry() -> None:
     assert {function.name for function in worker_functions()} == {
         kind for kind, _ in TASK_REGISTRY.items()
     }
-    assert {"noop", "probe_source", "ingest_episode"} <= {
+    assert {"noop", "probe_source", "ingest_episode"}.isdisjoint(
         kind for kind, _ in TASK_REGISTRY.items()
-    }
+    )
     assert WorkerSettings.queue_name == settings.queue_name
     assert validate_tasks() == []
 
@@ -404,19 +404,19 @@ async def test_startup_skips_model_materialization_when_s3_unconfigured(
 
 
 def test_input_hash_is_stable_and_order_independent() -> None:
-    first = input_hash(None, "probe_source", {"path": "a.mp4", "x": 1})
-    second = input_hash(None, "probe_source", {"x": 1, "path": "a.mp4"})
+    first = input_hash(None, "detect_faces", {"episode_id": "a", "x": 1})
+    second = input_hash(None, "detect_faces", {"x": 1, "episode_id": "a"})
     assert first == second
-    assert first != input_hash(None, "probe_source", {"path": "b.mp4"})
-    assert first != input_hash(None, "noop", {"path": "a.mp4", "x": 1})
+    assert first != input_hash(None, "detect_faces", {"episode_id": "b"})
+    assert first != input_hash(None, "transcribe", {"episode_id": "a", "x": 1})
     episode = UUID("01a251e0-0000-7000-8000-000000000001")
-    assert input_hash(episode, "noop", {}) != input_hash(None, "noop", {})
+    assert input_hash(episode, "transcribe", {}) != input_hash(None, "transcribe", {})
 
 
 async def test_idempotent_create_returns_one_row(patched_uow: UnitOfWork) -> None:
     service = JobService(patched_uow)
-    first = await service.create("noop")
-    second = await service.create("noop")
+    first = await service.create("gc_resources")
+    second = await service.create("gc_resources")
 
     assert first.id == second.id
     assert await patched_uow.repository(Job).count() == 1
@@ -424,11 +424,11 @@ async def test_idempotent_create_returns_one_row(patched_uow: UnitOfWork) -> Non
 
 async def test_failed_job_is_reset_and_reused(patched_uow: UnitOfWork) -> None:
     service = JobService(patched_uow)
-    job = await service.create("noop")
+    job = await service.create("gc_resources")
     assert await service.mark_running(job.id)
     assert await service.mark_failed(job.id, "boom")
 
-    reused = await service.create("noop")
+    reused = await service.create("gc_resources")
     assert reused.id == job.id
     assert reused.status == "queued"
     assert reused.progress == 0.0
@@ -442,15 +442,15 @@ async def test_succeeded_job_reruns_only_when_requested(
     """Snapshot exports must be refreshable after the roster changes."""
 
     service = JobService(patched_uow)
-    job = await service.create("noop")
+    job = await service.create("gc_resources")
     assert await service.mark_running(job.id)
     assert await service.mark_succeeded(job.id)
 
-    cached = await service.create("noop")
+    cached = await service.create("gc_resources")
     assert cached.id == job.id
     assert cached.status == "succeeded"
 
-    rerun = await service.create("noop", rerun_succeeded=True)
+    rerun = await service.create("gc_resources", rerun_succeeded=True)
     assert rerun.id == job.id
     assert rerun.status == "queued"
     assert rerun.progress == 0.0
@@ -459,18 +459,26 @@ async def test_succeeded_job_reruns_only_when_requested(
 
 async def test_params_are_persisted(patched_uow: UnitOfWork) -> None:
     service = JobService(patched_uow)
-    job = await service.create("probe_source", params={"path": "a.mp4"})
+    job = await service.create(
+        "detect_faces", params={"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}
+    )
 
     await patched_uow.session.refresh(job)
-    assert job.params == {"path": "a.mp4"}
-    assert (await service.detail(job.id)).params == {"path": "a.mp4"}
+    assert job.params == {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}
+    assert (await service.detail(job.id)).params == {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}
 
 
 async def test_params_are_part_of_the_input_key(patched_uow: UnitOfWork) -> None:
     service = JobService(patched_uow)
-    first = await service.create("probe_source", params={"path": "a.mp4"})
-    same = await service.create("probe_source", params={"path": "a.mp4"})
-    second = await service.create("probe_source", params={"path": "b.mp4"})
+    first = await service.create(
+        "detect_faces", params={"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}
+    )
+    same = await service.create(
+        "detect_faces", params={"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}
+    )
+    second = await service.create(
+        "detect_faces", params={"episode_id": "01a251e0-0000-7000-8000-0000000000bb"}
+    )
 
     assert same.id == first.id
     assert first.id != second.id
@@ -481,8 +489,8 @@ async def test_rerun_rewrites_params_and_hash(patched_uow: UnitOfWork) -> None:
     """A retried row must end with the current params and a matching digest."""
 
     service = JobService(patched_uow)
-    params = {"path": "a.mp4"}
-    job = await service.create("probe_source", params=params)
+    params = {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}
+    job = await service.create("detect_faces", params=params)
     assert await service.mark_running(job.id)
     assert await service.mark_failed(job.id, "boom")
     await patched_uow.session.refresh(job)
@@ -491,24 +499,24 @@ async def test_rerun_rewrites_params_and_hash(patched_uow: UnitOfWork) -> None:
     job.params = {}
     await patched_uow.session.flush()
 
-    reused = await service.create("probe_source", params=params)
+    reused = await service.create("detect_faces", params=params)
 
     assert reused.id == job.id
     assert reused.status == "queued"
     assert reused.params == params
-    assert reused.input_hash == input_hash(None, "probe_source", params)
+    assert reused.input_hash == input_hash(None, "detect_faces", params)
 
 
 async def test_reused_row_heals_stored_params(patched_uow: UnitOfWork) -> None:
     """Even an idempotent hit repairs a legacy row's empty params."""
 
     service = JobService(patched_uow)
-    params = {"path": "a.mp4"}
-    job = await service.create("probe_source", params=params)
+    params = {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}
+    job = await service.create("detect_faces", params=params)
     job.params = {}
     await patched_uow.session.flush()
 
-    reused = await service.create("probe_source", params=params)
+    reused = await service.create("detect_faces", params=params)
 
     assert reused.id == job.id
     assert reused.status == "queued"
@@ -519,13 +527,13 @@ async def test_cancelled_and_succeeded_reruns_rewrite_params(
     patched_uow: UnitOfWork,
 ) -> None:
     service = JobService(patched_uow)
-    params = {"path": "a.mp4"}
-    cancelled = await service.create("probe_source", params=params)
+    params = {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}
+    cancelled = await service.create("detect_faces", params=params)
     await service.cancel(cancelled.id)
     cancelled.params = {}
     await patched_uow.session.flush()
 
-    rerun = await service.create("probe_source", params=params)
+    rerun = await service.create("detect_faces", params=params)
     assert rerun.id == cancelled.id
     assert rerun.status == "queued"
     assert rerun.params == params
@@ -536,12 +544,12 @@ async def test_cancelled_and_succeeded_reruns_rewrite_params(
     rerun.params = {}
     await patched_uow.session.flush()
 
-    snapshot = await service.create("probe_source", params=params)
+    snapshot = await service.create("detect_faces", params=params)
     assert snapshot.status == "succeeded"  # succeeded is final without opt-in
     assert snapshot.params == params  # ... but the params are still healed
 
     forced = await service.create(
-        "probe_source", params=params, rerun_succeeded=True
+        "detect_faces", params=params, rerun_succeeded=True
     )
     assert forced.id == cancelled.id
     assert forced.status == "queued"
@@ -551,12 +559,12 @@ async def test_cancelled_and_succeeded_reruns_rewrite_params(
 @pytest.mark.parametrize(
     ("kind", "params", "message"),
     [
-        ("probe_source", {"path": "a.mp4", "bogus": 1}, "unknown parameter 'bogus'"),
-        ("probe_source", {"path": "a.mp4", "ctx": {}}, "reserved by the worker"),
-        ("probe_source", {}, "missing required parameter 'path'"),
-        ("probe_source", {"path": 3}, "path must be str"),
-        ("probe_source", {"path": "a.mp4", "_job_id": "x"}, "reserved"),
-        ("probe_source", {"path": object()}, "JSON values"),
+        ("detect_faces", {"episode_id": "x", "bogus": 1}, "unknown parameter 'bogus'"),
+        ("detect_faces", {"episode_id": "x", "ctx": {}}, "reserved by the worker"),
+        ("detect_faces", {}, "missing required parameter 'episode_id'"),
+        ("detect_faces", {"episode_id": 3}, "episode_id must be str"),
+        ("detect_faces", {"episode_id": "x", "_job_id": "x"}, "reserved"),
+        ("detect_faces", {"episode_id": object()}, "JSON values"),
         ("analyze_episode", {"include_asd": 1}, "include_asd must be bool"),
         ("filmcraft_export", {"revision": "three"}, "revision must be int"),
         ("filmcraft_proxy", {"source_ids": "x"}, "source_ids must be"),
@@ -642,7 +650,7 @@ async def test_unknown_kind_is_rejected(patched_uow: UnitOfWork) -> None:
 
 async def test_cancel_only_active_jobs(patched_uow: UnitOfWork) -> None:
     service = JobService(patched_uow)
-    job = await service.create("noop")
+    job = await service.create("gc_resources")
 
     cancelled = await service.cancel(job.id)
     assert cancelled.status == "cancelled"
@@ -654,7 +662,7 @@ async def test_cancel_only_active_jobs(patched_uow: UnitOfWork) -> None:
 
 async def test_progress_only_updates_running_jobs(patched_uow: UnitOfWork) -> None:
     service = JobService(patched_uow)
-    job = await service.create("noop")
+    job = await service.create("gc_resources")
 
     assert not await service.progress(job.id, 0.5, "too early")
     assert await service.mark_running(job.id)
@@ -669,9 +677,15 @@ async def test_progress_only_updates_running_jobs(patched_uow: UnitOfWork) -> No
 
 async def test_wrapper_transitions_to_succeeded(patched_uow: UnitOfWork) -> None:
     service = JobService(patched_uow)
-    job = await service.create("noop")
+    job = await service.create("gc_resources")
 
-    wrapper = wrap_task("noop", TASK_REGISTRY.get("noop"))
+    async def _ok(_ctx: dict[str, Any]) -> dict[str, object]:
+        return {"ok": True}
+
+    wrapper = wrap_task(
+        "gc_resources",
+        TaskSpec(func=_ok, queue="cpu", timeout_s=10, max_tries=1),
+    )
     result = await wrapper({"job_id": str(job.id)})
 
     assert result["ok"] is True
@@ -686,7 +700,7 @@ async def test_wrapper_marks_failed_with_exception_text(
     patched_uow: UnitOfWork,
 ) -> None:
     service = JobService(patched_uow)
-    job = await service.create("noop")
+    job = await service.create("gc_resources")
 
     async def failing(_ctx: dict[str, Any]) -> None:
         raise RuntimeError("detector exploded")
@@ -712,7 +726,7 @@ async def test_wrapper_failure_message_and_retry_warning_carry_no_host_path(
     """A backend error embedding a model path is redacted at the queue edge."""
 
     service = JobService(patched_uow)
-    job = await service.create("noop")
+    job = await service.create("gc_resources")
     leak = tmp_path / "datasets" / "models" / "sface.onnx"
 
     async def always(_ctx: dict[str, Any]) -> None:
@@ -748,7 +762,7 @@ async def test_wrapper_retry_leaves_row_running_then_succeeds(
     """Attempt 1 of 2 must not mark the row failed while arq will retry it."""
 
     service = JobService(patched_uow)
-    job = await service.create("noop")
+    job = await service.create("gc_resources")
     attempts: list[int] = []
 
     async def flaky(_ctx: dict[str, Any]) -> str:
@@ -778,7 +792,7 @@ async def test_wrapper_retry_leaves_row_running_then_succeeds(
 
 async def test_wrapper_final_attempt_marks_failed(patched_uow: UnitOfWork) -> None:
     service = JobService(patched_uow)
-    job = await service.create("noop")
+    job = await service.create("gc_resources")
 
     async def always(_ctx: dict[str, Any]) -> None:
         raise RuntimeError("still broken")
@@ -800,7 +814,7 @@ async def test_wrapper_shutdown_cancellation_leaves_row_running(
     """A worker shutdown is not a user cancel: the row stays retryable."""
 
     service = JobService(patched_uow)
-    job = await service.create("noop")
+    job = await service.create("gc_resources")
 
     async def cancelled(_ctx: dict[str, Any]) -> None:
         raise asyncio.CancelledError
@@ -819,7 +833,7 @@ async def test_wrapper_user_cancel_stays_cancelled(patched_uow: UnitOfWork) -> N
     """The API CASed the row cancelled first; the abort must not undo it."""
 
     service = JobService(patched_uow)
-    job = await service.create("noop")
+    job = await service.create("gc_resources")
     await service.cancel(job.id)
 
     async def cancelled(_ctx: dict[str, Any]) -> None:
@@ -867,7 +881,7 @@ class FakeArqQueue:
 
 async def test_enqueue_stamps_enqueued_at(patched_uow: UnitOfWork) -> None:
     service = JobService(patched_uow)
-    job = await service.create("noop")
+    job = await service.create("gc_resources")
     queue = FakeArqQueue()
 
     result = await service.enqueue(job, queue)  # type: ignore[arg-type]
@@ -884,7 +898,7 @@ async def test_enqueue_none_with_live_arq_job_returns_row(
     """``enqueue_job`` returning None is fine when arq still holds the id."""
 
     service = JobService(patched_uow)
-    job = await service.create("noop")
+    job = await service.create("gc_resources")
     queue = FakeArqQueue(enqueue_result=False, status="in_progress")
     queue.statuses[job.id] = "in_progress"
 
@@ -901,7 +915,7 @@ async def test_enqueue_none_with_gone_arq_job_conflicts(
     """Never return a queued row that no queue holds."""
 
     service = JobService(patched_uow)
-    job = await service.create("noop")
+    job = await service.create("gc_resources")
     queue = FakeArqQueue(enqueue_result=False, status="not_found")
 
     with pytest.raises(ConflictError, match="no longer holds it"):
@@ -912,7 +926,7 @@ async def test_enqueue_skips_rows_that_are_not_queued(
     patched_uow: UnitOfWork,
 ) -> None:
     service = JobService(patched_uow)
-    job = await service.create("noop")
+    job = await service.create("gc_resources")
     await service.mark_running(job.id)
     await patched_uow.session.refresh(job)
     queue = FakeArqQueue()
@@ -927,12 +941,14 @@ async def test_enqueue_kwargs_defaults_to_stored_params(
     patched_uow: UnitOfWork,
 ) -> None:
     service = JobService(patched_uow)
-    job = await service.create("probe_source", params={"path": "a.mp4"})
+    job = await service.create(
+        "detect_faces", params={"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}
+    )
 
-    assert service.enqueue_kwargs(job) == {"path": "a.mp4"}
+    assert service.enqueue_kwargs(job) == {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}
     # An explicit empty mapping is a caller decision, not a fallback request.
     assert service.enqueue_kwargs(job, {}) == {}
-    assert service.enqueue_kwargs(job, {"path": "b.mp4"}) == {"path": "b.mp4"}
+    assert service.enqueue_kwargs(job, {"episode_id": "01a251e0-0000-7000-8000-0000000000bb"}) == {"episode_id": "01a251e0-0000-7000-8000-0000000000bb"}
     # A transient None on an unrefreshed row behaves like the old params or {}.
     job.params = None  # type: ignore[assignment]
     assert service.enqueue_kwargs(job) == {}
@@ -942,7 +958,7 @@ async def test_reconciler_reenqueues_stale_queued_once(
     patched_uow: UnitOfWork,
 ) -> None:
     service = JobService(patched_uow)
-    job = await service.create("noop")
+    job = await service.create("gc_resources")
     job.enqueued_at = datetime.now(UTC) - timedelta(minutes=10)
     await patched_uow.session.flush()
     queue = FakeArqQueue()
@@ -965,7 +981,7 @@ async def test_reconciler_reenqueues_stale_queued_once(
 
 async def test_reconciler_leaves_live_queued_row(patched_uow: UnitOfWork) -> None:
     service = JobService(patched_uow)
-    job = await service.create("noop")
+    job = await service.create("gc_resources")
     job.enqueued_at = datetime.now(UTC) - timedelta(minutes=10)
     await patched_uow.session.flush()
     queue = FakeArqQueue(status="deferred")
@@ -980,7 +996,7 @@ async def test_reconciler_leaves_live_queued_row(patched_uow: UnitOfWork) -> Non
 
 async def test_reconciler_fails_stale_running_once(patched_uow: UnitOfWork) -> None:
     service = JobService(patched_uow)
-    job = await service.create("noop")
+    job = await service.create("gc_resources")
     assert await service.mark_running(job.id)
     queue = FakeArqQueue(status="not_found")
 
@@ -995,13 +1011,16 @@ async def test_reconciler_fails_stale_running_once(patched_uow: UnitOfWork) -> N
     assert again["running_failed"] == 0
 
 
-async def test_reconciler_reenqueues_probe_source_from_stored_params(
+async def test_reconciler_reenqueues_detect_faces_from_stored_params(
     patched_uow: UnitOfWork,
 ) -> None:
-    """A path job is reconstructible from its row alone."""
+    """An episode job is reconstructible from its row alone."""
 
     service = JobService(patched_uow)
-    job = await service.create("probe_source", params={"path": "angles/a.mp4"})
+    job = await service.create(
+        "detect_faces",
+        params={"episode_id": "01a251e0-0000-7000-8000-0000000000aa"},
+    )
     job.enqueued_at = datetime.now(UTC) - timedelta(minutes=10)
     await patched_uow.session.flush()
     queue = FakeArqQueue(status="not_found")
@@ -1012,7 +1031,7 @@ async def test_reconciler_reenqueues_probe_source_from_stored_params(
     assert counts["reenqueued"] == 1
     assert counts["queued_failed"] == 0
     assert queue.enqueued == [job.id]
-    assert queue.params == [{"path": "angles/a.mp4"}]
+    assert queue.params == [{"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}]
 
 
 async def test_reconciler_reenqueues_export_pensieve_from_stored_params(
@@ -1047,7 +1066,9 @@ async def test_reconciler_fails_legacy_row_without_params(
     """A pre-0012 row (params '{}') fails visibly: never enqueue a TypeError."""
 
     service = JobService(patched_uow)
-    job = await service.create("probe_source", params={"path": "a.mp4"})
+    job = await service.create(
+        "detect_faces", params={"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}
+    )
     # Simulate the row as it existed before the params column was backfilled.
     job.params = {}
     job.enqueued_at = datetime.now(UTC) - timedelta(minutes=10)
@@ -1062,8 +1083,8 @@ async def test_reconciler_fails_legacy_row_without_params(
     await patched_uow.session.refresh(job)
     assert job.status == "failed"
     assert job.message.startswith("reconciler: cannot reconstruct parameters")
-    assert "probe_source" in job.message
-    assert "path" in job.message
+    assert "detect_faces" in job.message
+    assert "episode_id" in job.message
 
     again = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
     assert again["queued_seen"] == 0
@@ -1074,7 +1095,7 @@ async def test_reconciler_fails_queued_when_reenqueue_cannot(
     patched_uow: UnitOfWork,
 ) -> None:
     service = JobService(patched_uow)
-    job = await service.create("noop")
+    job = await service.create("gc_resources")
     job.enqueued_at = datetime.now(UTC) - timedelta(minutes=10)
     await patched_uow.session.flush()
     queue = FakeArqQueue(enqueue_result=False, status="not_found")

@@ -620,6 +620,17 @@ async def test_complete_normalizes_schemesless_endpoint_to_http(
     _assert_secret_free(completed.text)
 
 
+async def test_test_s3_rejects_unknown_keys(client: AsyncClient) -> None:
+    # ``force`` belongs to complete only; unknown keys are rejected (422)
+    # instead of being silently dropped.
+    response = await client.post(
+        "/setup/test-s3", json={**PAYLOAD, "force": True}
+    )
+
+    assert response.status_code == 422, response.text
+    _assert_secret_free(response.text)
+
+
 async def test_trusted_host_middleware_rejects_missing_host() -> None:
     from app.api.middleware import TrustedHostMiddleware
 
@@ -764,7 +775,8 @@ async def test_pre_setup_gating_allowlist(
     assert readyz.status_code == 503
     assert readyz.json() == {"setup_complete": False}
 
-    # /ready is not allowlisted pre-setup.
+    # /ready was removed (only /readyz remains); it is not allowlisted
+    # pre-setup, so the gate answers before routing.
     ready = await client.get("/ready")
     assert ready.status_code == 503
     assert ready.json()["code"] == "setup_required"
@@ -777,7 +789,7 @@ async def test_pre_setup_gating_allowlist(
     assert ui.status_code != 503
 
 
-async def test_readyz_mirrors_ready_after_completion(
+async def test_readyz_ok_after_completion(
     client: AsyncClient,
     config_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -791,13 +803,13 @@ async def test_readyz_mirrors_ready_after_completion(
     await _complete(client, config_dir, force=True)
 
     readyz = await client.get("/readyz")
-    ready = await client.get("/ready")
     assert readyz.status_code == 200
     assert readyz.json() == {
         "status": "ok",
         "checks": {"database": "ok", "valkey": "ok"},
     }
-    assert ready.status_code == 200
+    # The former /ready duplicate route is gone.
+    assert (await client.get("/ready")).status_code == 404
 
 
 async def test_readyz_complete_but_blank_s3_endpoint_is_503_secret_free(

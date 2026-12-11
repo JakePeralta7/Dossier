@@ -68,9 +68,6 @@ class Job(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
     params: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, server_default=text("'{}'::jsonb")
     )
-    log_path: Mapped[str] = mapped_column(
-        Text, nullable=False, server_default=text("''")
-    )
     # When the arq job was last confirmed to be held by a queue. NULL means the
     # row was created but never enqueued (or was reset for a rerun); the
     # reconciler treats created_at as the anchor in that case.

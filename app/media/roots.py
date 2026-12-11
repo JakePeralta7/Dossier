@@ -11,7 +11,7 @@ named by ``DOSSIER_MEDIA_ROOTS_FILE``::
 
     [
       {"name": "podcasts", "kind": "smb", "path": "/media/podcasts"},
-      {"name": "archive", "kind": "s3", "path": "/media/archive", "read_only": true}
+      {"name": "archive", "kind": "s3", "path": "/media/archive"}
     ]
 
 Secrets belong in the volume/rclone configuration, never here.
@@ -38,8 +38,6 @@ class MediaRoot:
     name: str
     kind: RootKind
     path: Path
-    read_only: bool = True
-    description: str = ""
 
 
 def _payload() -> Any:
@@ -98,8 +96,6 @@ def parse_media_roots(payload: Any) -> dict[str, MediaRoot]:
             name=name,
             kind=kind,  # type: ignore[arg-type]
             path=path,
-            read_only=bool(item.get("read_only", True)),
-            description=str(item.get("description", "") or ""),
         )
     return roots
 
@@ -141,21 +137,6 @@ def resolve_root_path(name: str, relative: str | Path) -> Path:
         ) from exc
 
 
-def resolve_source_path(
-    datasets_dir: Path, source_root: str, relative: str
-) -> Path:
-    """Resolve ``source.path`` using its root (empty means the dataset)."""
-
-    if not source_root:
-        try:
-            return resolve_under(datasets_dir, relative)
-        except ValueError as exc:
-            raise InvalidOperationError(
-                f"source path is outside the dataset: {relative}"
-            ) from exc
-    return resolve_root_path(source_root, relative)
-
-
 def validate_media_roots() -> list[str]:
     """Startup validation: names, paths and mounts must all be usable."""
 
@@ -171,12 +152,10 @@ def validate_media_roots() -> list[str]:
 
 
 def root_as_dict(root: MediaRoot) -> dict[str, object]:
+    # Display surface only: the host mount path never leaves the server.
     return {
         "name": root.name,
         "kind": root.kind,
-        "path": str(root.path),
-        "read_only": root.read_only,
-        "description": root.description,
     }
 
 
@@ -188,7 +167,6 @@ __all__ = [
     "parse_media_roots",
     "require_media_root",
     "resolve_root_path",
-    "resolve_source_path",
     "root_as_dict",
     "validate_media_roots",
 ]

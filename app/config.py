@@ -7,7 +7,8 @@ the working directory has no effect). Importing this module must never require a
 database, a queue, or any optional backend to be reachable: defaults are enough
 for the API schema to load in CI and for ``tools/export_openapi.py`` to run,
 and an absent or incomplete S3 configuration imports cleanly in setup mode
-(see ``setup_complete``/``s3_configured`` on :class:`Settings`).
+(see ``setup_complete`` on :class:`Settings`; live S3 completeness is
+``app.storage.resolve_s3_config``).
 
 Persisted layer (Task 4; the setup wizard in Task 5 writes this file)
 --------------------------------------------------------------------
@@ -477,7 +478,6 @@ class Settings(BaseSettings):
     # at startup so it never appears in the container environment.
     database_password_file: Path | None = None
     migration_database_url: str | None = None
-    test_database_url: str = "postgresql+psycopg://dossier:devpassword@localhost:55432/dossier_test"
     db_echo: bool = False
     db_pool_size: int = 5
     db_max_overflow: int = 10
@@ -595,7 +595,6 @@ class Settings(BaseSettings):
     # directory lives on the tmpfs because the container is read-only.
     filmcraft_cli_path: Path = Path("/usr/local/bin/filmcraft-cli")
     filmcraft_expected_version: str = "0.21.1"
-    filmcraft_data_dir: Path = Path("/tmp/filmcraft")
     # A saved .fcproj is bounded before it is parsed or written. 64 MiB is far
     # above a real episode project but small enough to hold in memory.
     edit_max_project_bytes: int = Field(default=67_108_864, ge=1)
@@ -649,23 +648,6 @@ class Settings(BaseSettings):
 
         parsed = read_persisted_settings_file(self.config_dir)
         return bool(parsed and parsed.setup_completed_at and parsed.setup_completed_at.strip())
-
-    @property
-    def s3_configured(self) -> bool:
-        """Endpoint + bucket set and both key files named (contents unchecked).
-
-        Derived from this instance's effective fields. The storage factories
-        re-resolve live persisted values at use time (see
-        ``app.storage.resolve_s3_config``); the singleton's own fields are
-        the as-constructed snapshot.
-        """
-
-        return bool(
-            self.s3_endpoint_url.strip()
-            and self.s3_bucket.strip()
-            and self.s3_access_key_file is not None
-            and self.s3_secret_key_file is not None
-        )
 
     # Backend selection. Names are resolved from the registries at startup;
     # a typo must fail the process, not the first request.
@@ -916,7 +898,6 @@ class Settings(BaseSettings):
     vad_energy_fixed_db: float | None = None
 
     # Data roots. These are volume mounts in Compose, never repository paths.
-    data_dir: Path = Path("/data")
     datasets_dir: Path = Path("/data/datasets")
     # Multipart uploads are staged here, then moved into datasets_dir. The
     # system temporary directory is deliberately outside the dataset volume.
@@ -928,7 +909,6 @@ class Settings(BaseSettings):
     upload_max_files: int = Field(default=100, ge=1)
     upload_max_bytes: int = Field(default=16 * 1024**3, ge=1)
     models_dir: Path = Path("/data/models")
-    runs_dir: Path = Path("/data/runs")
     exports_dir: Path = Path("/data/exports")
     # The show-scoped resource catalog (fonts, end cards, brand, SFX). This is
     # its own data root, not a subdirectory of models_dir, so it is not part of
@@ -964,7 +944,6 @@ class Settings(BaseSettings):
     # Published exports (media + sidecar) older than this are removed by the
     # gc_exports sweep. 0 keeps every export.
     exports_retention_days: int = Field(default=30, ge=0)
-    retention_days: int = 365
     # Read-only external media roots (SMB/S3 mounts). JSON array, e.g.
     # [{"name":"podcasts","kind":"smb","path":"/media/podcasts"}]. The file form
     # keeps large configurations out of the environment.

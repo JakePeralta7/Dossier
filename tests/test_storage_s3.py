@@ -27,6 +27,7 @@ from app.core.exceptions import (
     StorageRangeNotSatisfiableError,
     StorageUnsupportedError,
 )
+from app.storage import resolve_s3_config
 from app.storage.s3 import S3ObjectStore
 
 _SECRET = "SECRET-SENTINEL-VALUE"
@@ -845,7 +846,7 @@ def test_s3_settings_defer_incomplete_configuration_to_setup_mode(
 
     assert parsed.s3_endpoint_url == ""
     assert parsed.s3_bucket == ""
-    assert parsed.s3_configured is False
+    assert resolve_s3_config(parsed).configured is False
     assert parsed.setup_complete is False
 
 
@@ -887,7 +888,7 @@ def test_s3_factory_sees_persisted_values_written_after_construction(
         _env_file=None,
         config_dir=config_dir,
     )
-    assert parsed.s3_configured is False
+    assert resolve_s3_config(parsed).configured is False
 
     access, _secret = _write_persisted_s3(config_dir)
     assert access.is_file()
@@ -1085,7 +1086,7 @@ def test_s3_settings_accept_complete_file_configuration(
     assert parsed.s3_endpoint_url == "https://s3.example.test:9000"
     assert parsed.s3_region == "eu-test-1"
     assert parsed.s3_addressing_style == "path"
-    assert parsed.s3_configured is True
+    assert resolve_s3_config(parsed).configured is True
     assert _SECRET not in repr(parsed)
     assert "AKID-SENTINEL" not in repr(parsed)
 

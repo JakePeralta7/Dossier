@@ -81,6 +81,15 @@ class TrainingRunService(BaseService):
             await self._uow.repository(Episode).require(episode_id)
 
         run_params = dict(params or {})
+        # Local directory params are validated-then-discarded by the worker
+        # (the bucket is authoritative; runs/models stage in scratch), so
+        # reject them here instead of silently ignoring the caller's values.
+        for dead in ("datasets_dir", "runs_dir", "models_dir"):
+            if dead in run_params:
+                raise InvalidOperationError(
+                    f"training param {dead!r} is not supported; datasets, "
+                    "runs and models live in the object store"
+                )
         models = self._uow.repo(ModelRepository)
         jobs = JobService(self._uow)
 

@@ -1,8 +1,9 @@
 """Liveness and readiness endpoints.
 
-``/health`` is liveness only: if the process can answer, it is alive. ``/ready``
-probes Postgres with ``SELECT 1`` and Valkey with ``PING`` and returns 503 with
-per-dependency state when either is unavailable. Neither endpoint is
+``/health`` is liveness only: if the process can answer, it is alive.
+``/readyz`` probes Postgres with ``SELECT 1`` and Valkey with ``PING`` and
+returns 503 with per-dependency state when either is unavailable (or when
+first-run setup / S3 configuration is incomplete). Neither endpoint is
 authenticated, and importing this module opens no connections.
 """
 
@@ -95,12 +96,8 @@ async def health() -> HealthOut:
     return HealthOut()
 
 
-@router.get(
-    "/ready",
-    response_model=ReadyOut,
-    responses={503: {"model": ReadyOut}},
-)
-async def ready() -> JSONResponse:
+async def _dependency_checks() -> JSONResponse:
+    """The Postgres+Valkey probe shared by ``/readyz`` once setup completes."""
     database, valkey = await asyncio.gather(_check_database(), _check_valkey())
     checks = ReadyChecks(database=database, valkey=valkey)
     ready_now = database == "ok" and valkey == "ok"
@@ -136,8 +133,8 @@ async def readyz() -> JSONResponse:
     both key files named - a local check, no network): a marker with a
     blank/broken endpoint answers 503 with the secret-free
     ``s3_not_configured`` reason instead of reporting ready while every
-    storage route fails. With S3 configured it mirrors :func:`ready`
-    exactly. ``/health`` stays pure liveness either way so container
+    storage route fails. With S3 configured it runs the dependency checks.
+    ``/health`` stays pure liveness either way so container
     healthchecks never flap during setup.
     """
 
@@ -159,4 +156,4 @@ async def readyz() -> JSONResponse:
             status_code=503,
             content=ReadyzS3NotConfiguredOut().model_dump(),
         )
-    return await ready()
+    return await _dependency_checks()

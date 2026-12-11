@@ -111,6 +111,23 @@ async def test_create_eval_run_returns_model_and_job(
     assert await uow.repository(Job).count() == 1
 
 
+@pytest.mark.parametrize("dead_param", ["datasets_dir", "runs_dir", "models_dir"])
+async def test_create_rejects_dead_local_dir_params(
+    client: AsyncClient, uow: UnitOfWork, dead_param: str
+) -> None:
+    episode = await _episode(uow)
+
+    response = await client.post(
+        "/api/training/runs",
+        json=_payload(episode.id, params={dead_param: "/somewhere/local"}),
+    )
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "InvalidOperationError"
+    assert await uow.repository(Model).count() == 0
+    assert await uow.repository(Job).count() == 0
+
+
 async def test_repeating_the_run_reuses_model_and_job(
     client: AsyncClient, uow: UnitOfWork
 ) -> None:

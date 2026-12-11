@@ -184,6 +184,8 @@ async def test_storage_roots_and_browse(
     assert roots.status_code == 200
     assert roots.json()[0]["name"] == "podcasts"
     assert roots.json()[0]["kind"] == "smb"
+    # The host mount path never leaves the server.
+    assert "path" not in roots.json()[0]
 
     browsed = await client.get("/api/storage/roots/podcasts/browse")
     assert browsed.status_code == 200
@@ -413,16 +415,15 @@ def test_error_responses_are_documented() -> None:
         ),
     }
 
-    # No route documents FastAPI's default validation shape any more. /ready
-    # keeps its own ReadyOut 503 contract, and /readyz keeps its setup-mode
-    # ReadyzIncompleteOut 503 contract.
+    # No route documents FastAPI's default validation shape any more. /readyz
+    # keeps its setup-mode ReadyzIncompleteOut 503 contract.
     for path, operations in schema["paths"].items():
         for method, operation in operations.items():
             if method == "parameters":
                 continue
             for status, response in operation.get("responses", {}).items():
                 if status.startswith("2") or (
-                    path in {"/ready", "/readyz"} and status == "503"
+                    path in {"/readyz"} and status == "503"
                 ):
                     continue
                 for media, content in (response.get("content") or {}).items():

@@ -77,15 +77,15 @@ async def client(
 async def test_enqueue_is_idempotent(
     client: AsyncClient, queue: FakeJobQueue
 ) -> None:
-    first = await client.post("/api/jobs", json={"kind": "noop"})
+    first = await client.post("/api/jobs", json={"kind": "gc_resources"})
     assert first.status_code == 202
     job = first.json()
     assert job["status"] == "queued"
-    assert job["kind"] == "noop"
+    assert job["kind"] == "gc_resources"
     assert job["progress"] == 0
     assert job["params"] == {}
 
-    second = await client.post("/api/jobs", json={"kind": "noop"})
+    second = await client.post("/api/jobs", json={"kind": "gc_resources"})
     assert second.status_code == 202
     assert second.json()["id"] == job["id"]
 
@@ -104,24 +104,29 @@ async def test_enqueue_persists_params(
 ) -> None:
     response = await client.post(
         "/api/jobs",
-        json={"kind": "probe_source", "params": {"path": "angles/a.mp4"}},
+        json={
+            "kind": "detect_faces",
+            "params": {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"},
+        },
     )
 
     assert response.status_code == 202
     body = response.json()
-    assert body["params"] == {"path": "angles/a.mp4"}
+    assert body["params"] == {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}
 
     detail = await client.get(f"/api/jobs/{body['id']}")
-    assert detail.json()["params"] == {"path": "angles/a.mp4"}
+    assert detail.json()["params"] == {
+        "episode_id": "01a251e0-0000-7000-8000-0000000000aa"
+    }
     row = await uow.repository(Job).require(UUID(body["id"]))
-    assert row.params == {"path": "angles/a.mp4"}
+    assert row.params == {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}
 
 
 @pytest.mark.parametrize(
     ("params", "detail"),
     [
-        ({"path": "a.mp4", "bogus": 1}, "unknown parameter 'bogus'"),
-        ({"path": "a.mp4", "ctx": {}}, "reserved by the worker"),
+        ({"episode_id": "x", "bogus": 1}, "unknown parameter 'bogus'"),
+        ({"episode_id": "x", "ctx": {}}, "reserved by the worker"),
     ],
 )
 async def test_invalid_param_is_422_before_a_row_is_written(
@@ -131,7 +136,7 @@ async def test_invalid_param_is_422_before_a_row_is_written(
     detail: str,
 ) -> None:
     response = await client.post(
-        "/api/jobs", json={"kind": "probe_source", "params": params}
+        "/api/jobs", json={"kind": "detect_faces", "params": params}
     )
 
     assert response.status_code == 422
@@ -154,7 +159,7 @@ async def test_queue_that_lost_the_job_is_409(
     queue.enqueue_result = False
     queue.status_value = "not_found"
 
-    response = await client.post("/api/jobs", json={"kind": "noop"})
+    response = await client.post("/api/jobs", json={"kind": "gc_resources"})
 
     assert response.status_code == 409
     assert response.json()["code"] == "ConflictError"
@@ -168,7 +173,7 @@ async def test_queue_still_holding_the_job_is_202(
     queue.enqueue_result = False
     queue.status_value = "in_progress"
 
-    response = await client.post("/api/jobs", json={"kind": "noop"})
+    response = await client.post("/api/jobs", json={"kind": "gc_resources"})
 
     assert response.status_code == 202
     assert response.json()["status"] == "queued"
@@ -176,7 +181,7 @@ async def test_queue_still_holding_the_job_is_202(
 
 async def test_reserved_param_is_422(client: AsyncClient) -> None:
     response = await client.post(
-        "/api/jobs", json={"kind": "noop", "params": {"_job_id": "hijack"}}
+        "/api/jobs", json={"kind": "gc_resources", "params": {"_job_id": "hijack"}}
     )
     assert response.status_code == 422
 
@@ -255,17 +260,21 @@ async def test_enqueue_injects_episode_id_from_task_signature(
 
 
 async def test_list_filters(client: AsyncClient) -> None:
-    await client.post("/api/jobs", json={"kind": "noop"})
+    await client.post("/api/jobs", json={"kind": "gc_resources"})
     await client.post(
-        "/api/jobs", json={"kind": "probe_source", "params": {"path": "a.mp4"}}
+        "/api/jobs",
+        json={
+            "kind": "detect_faces",
+            "params": {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"},
+        },
     )
 
     all_jobs = await client.get("/api/jobs")
     assert all_jobs.json()["total"] == 2
 
-    noop = await client.get("/api/jobs", params={"kind": "noop"})
-    assert noop.json()["total"] == 1
-    assert noop.json()["items"][0]["kind"] == "noop"
+    gc = await client.get("/api/jobs", params={"kind": "gc_resources"})
+    assert gc.json()["total"] == 1
+    assert gc.json()["items"][0]["kind"] == "gc_resources"
 
     queued = await client.get("/api/jobs", params={"status": "queued"})
     assert queued.json()["total"] == 2
@@ -276,7 +285,7 @@ async def test_list_filters(client: AsyncClient) -> None:
 async def test_cancel_marks_and_aborts(
     client: AsyncClient, queue: FakeJobQueue
 ) -> None:
-    job = (await client.post("/api/jobs", json={"kind": "noop"})).json()
+    job = (await client.post("/api/jobs", json={"kind": "gc_resources"})).json()
 
     cancelled = await client.post(f"/api/jobs/{job['id']}/cancel")
     assert cancelled.status_code == 200
@@ -291,7 +300,7 @@ async def test_cancel_marks_and_aborts(
 async def test_cancel_finished_job_conflicts(
     client: AsyncClient, uow: UnitOfWork
 ) -> None:
-    job = (await client.post("/api/jobs", json={"kind": "noop"})).json()
+    job = (await client.post("/api/jobs", json={"kind": "gc_resources"})).json()
     service = JobService(uow)
     await service.mark_running(UUID(job["id"]))
     await service.mark_succeeded(UUID(job["id"]))
@@ -345,13 +354,26 @@ async def test_gc_kinds_can_be_invoked_again(
 async def test_succeeded_kinds_are_not_rerun_by_the_generic_route(
     client: AsyncClient, queue: FakeJobQueue, uow: UnitOfWork
 ) -> None:
-    first = await client.post("/api/jobs", json={"kind": "noop"})
+    # detect_faces (not a maintenance kind): a succeeded row is final.
+    first = await client.post(
+        "/api/jobs",
+        json={
+            "kind": "detect_faces",
+            "params": {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"},
+        },
+    )
     job_id = UUID(first.json()["id"])
     service = JobService(uow)
     assert await service.mark_running(job_id)
     assert await service.mark_succeeded(job_id)
 
-    second = await client.post("/api/jobs", json={"kind": "noop"})
+    second = await client.post(
+        "/api/jobs",
+        json={
+            "kind": "detect_faces",
+            "params": {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"},
+        },
+    )
     assert second.status_code == 202
     assert second.json()["status"] == "succeeded"
     assert len(queue.enqueued) == 1
@@ -371,11 +393,10 @@ def test_websocket_pushes_jobs_message() -> None:
             {
                 "id": str(new_uuid7()),
                 "episode_id": None,
-                "kind": "noop",
+                "kind": "gc_resources",
                 "status": "running",
                 "progress": 0.5,
                 "message": "half",
-                "log_path": "",
                 "created_at": "2026-01-01T00:00:00Z",
                 "started_at": "2026-01-01T00:00:00Z",
                 "finished_at": None,
@@ -386,7 +407,7 @@ def test_websocket_pushes_jobs_message() -> None:
     with TestClient(app) as client, client.websocket_connect("/ws/jobs") as socket:
         payload = socket.receive_json()
         assert payload["type"] == "jobs"
-        assert payload["items"][0]["kind"] == "noop"
+        assert payload["items"][0]["kind"] == "gc_resources"
         assert payload["items"][0]["status"] == "running"
 
 

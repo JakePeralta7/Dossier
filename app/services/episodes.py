@@ -50,8 +50,9 @@ class EpisodeService(BaseService):
                 source_path=source_path,
             )
         if source_path:
-            return await IngestService(self._uow, store=self._store).create(
-                show_id, title, source_path=source_path
+            raise InvalidOperationError(
+                "source_path requires storage_root; upload the files or "
+                "choose a media root instead"
             )
 
         episodes = self._uow.repository(Episode)

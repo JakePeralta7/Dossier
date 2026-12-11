@@ -67,9 +67,18 @@ async def _show(client: AsyncClient, name: str = "Media Show") -> dict[str, obje
 async def _ingest(
     client: AsyncClient, show_id: object, source: Path
 ) -> dict[str, object]:
+    files: list[tuple[str, tuple[str, bytes, str]]] = []
+    paths: list[str] = []
+    for path in sorted(source.rglob("*")):
+        if path.is_file():
+            paths.append(path.relative_to(source).as_posix())
+            files.append(
+                ("files", (path.name, path.read_bytes(), "application/octet-stream"))
+            )
     response = await client.post(
-        f"/api/shows/{show_id}/episodes",
-        json={"title": "Media Episode", "source_path": str(source)},
+        f"/api/shows/{show_id}/episodes/upload",
+        data={"title": "Media Episode", "paths": json.dumps(paths)},
+        files=files,
     )
     assert response.status_code == 201, response.text
     return response.json()
@@ -367,7 +376,7 @@ async def test_multipart_upload_rejects_path_escape(
     assert response.json()["code"] == "InvalidOperationError"
 
 
-async def test_ingest_route_reruns_a_pending_episode(
+async def test_ingest_route_rejects_source_path_for_managed_episode(
     client: AsyncClient, datasets: Path
 ,
     fake_store: FakeObjectStore,
@@ -383,15 +392,33 @@ async def test_ingest_route_reruns_a_pending_episode(
     assert pending["status"] == "pending"
     assert pending["sources"] == []
 
+    # The bare server-path mode was removed: a managed episode can only be
+    # re-ingested in place (it has no stored sources, so that fails too).
     ingested = await client.post(
         f"/api/episodes/{pending['id']}/ingest",
         json={"source_path": str(source_dir)},
     )
-    assert ingested.status_code == 200, ingested.text
-    assert ingested.json()["status"] == "ready"
-    assert len(ingested.json()["sources"]) == 4
+    assert ingested.status_code == 422, ingested.text
 
     missing_path = await client.post(
         f"/api/episodes/{pending['id']}/ingest", json={}
     )
     assert missing_path.status_code == 422
+
+
+async def test_create_rejects_bare_source_path_and_unknown_keys(
+    client: AsyncClient, datasets: Path
+) -> None:
+    show = await _show(client, "Bare Path Show")
+
+    bare = await client.post(
+        f"/api/shows/{show['id']}/episodes",
+        json={"title": "Bare", "source_path": "shows/bare/episode-1"},
+    )
+    assert bare.status_code == 422
+
+    legacy = await client.post(
+        f"/api/shows/{show['id']}/episodes",
+        json={"title": "Legacy", "server_path": "shows/bare/episode-1"},
+    )
+    assert legacy.status_code == 422

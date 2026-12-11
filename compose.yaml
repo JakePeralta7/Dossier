@@ -96,17 +96,14 @@ x-app-env: &app-env
   DOSSIER_VAD_ENERGY_MARGIN_DB: "${DOSSIER_VAD_ENERGY_MARGIN_DB:-6.0}"
 
   # Data roots.
-  DOSSIER_DATA_DIR: "${DOSSIER_DATA_DIR:-/data}"
   DOSSIER_DATASETS_DIR: "${DOSSIER_DATASETS_DIR:-/data/datasets}"
   DOSSIER_MODELS_DIR: "${DOSSIER_MODELS_DIR:-/data/models}"
-  DOSSIER_RUNS_DIR: "${DOSSIER_RUNS_DIR:-/data/runs}"
   DOSSIER_EXPORTS_DIR: "${DOSSIER_EXPORTS_DIR:-/data/exports}"
   DOSSIER_RESOURCES_DIR: "${DOSSIER_RESOURCES_DIR:-/data/resources}"
   DOSSIER_RESOURCES_MAX_BYTES: "${DOSSIER_RESOURCES_MAX_BYTES:-536870912}"
   DOSSIER_RESOURCES_MAX_PER_SHOW: "${DOSSIER_RESOURCES_MAX_PER_SHOW:-200}"
   DOSSIER_RESOURCES_GC_GRACE_DAYS: "${DOSSIER_RESOURCES_GC_GRACE_DAYS:-7}"
   DOSSIER_EXPORTS_RETENTION_DAYS: "${DOSSIER_EXPORTS_RETENTION_DAYS:-30}"
-  DOSSIER_RETENTION_DAYS: "${DOSSIER_RETENTION_DAYS:-365}"
   # DOSSIER_MEDIA_ROOTS / DOSSIER_MEDIA_ROOTS_FILE are persisted-file settings
   # (see the x-app-env note above); an env override belongs in a local
   # Compose override, not here.
@@ -145,7 +142,22 @@ x-app-env: &app-env
   # FilmCraft image; its version is asserted at worker startup.
   DOSSIER_FILMCRAFT_CLI_PATH: "${DOSSIER_FILMCRAFT_CLI_PATH:-/usr/local/bin/filmcraft-cli}"
   DOSSIER_FILMCRAFT_EXPECTED_VERSION: "${DOSSIER_FILMCRAFT_EXPECTED_VERSION:-0.21.1}"
-  DOSSIER_FILMCRAFT_DATA_DIR: "${DOSSIER_FILMCRAFT_DATA_DIR:-/tmp/filmcraft}"
+
+  # FilmCraft edit bounds, captions style and render/export/proxy limits
+  # (defaults mirror app/config.py; the CLI's own data dir is the image's
+  # unprefixed FILMCRAFT_DATA_DIR, not an app setting).
+  DOSSIER_EDIT_MAX_PROJECT_BYTES: "${DOSSIER_EDIT_MAX_PROJECT_BYTES:-67108864}"
+  DOSSIER_CAPTIONS_FONT_SIZE: "${DOSSIER_CAPTIONS_FONT_SIZE:-42.0}"
+  DOSSIER_CAPTIONS_MARGIN: "${DOSSIER_CAPTIONS_MARGIN:-0.06}"
+  DOSSIER_CAPTIONS_COLOR: "${DOSSIER_CAPTIONS_COLOR:-#ffffff}"
+  DOSSIER_RENDER_STILL_TIMEOUT_S: "${DOSSIER_RENDER_STILL_TIMEOUT_S:-60.0}"
+  DOSSIER_RENDER_MAX_STILLS: "${DOSSIER_RENDER_MAX_STILLS:-8}"
+  DOSSIER_EXPORT_TIMEOUT_S: "${DOSSIER_EXPORT_TIMEOUT_S:-10800.0}"
+  DOSSIER_EXPORT_MAX_BYTES: "${DOSSIER_EXPORT_MAX_BYTES:-34359738368}"
+  DOSSIER_PROXY_MAX_WIDTH: "${DOSSIER_PROXY_MAX_WIDTH:-1280}"
+  DOSSIER_PROXY_CRF: "${DOSSIER_PROXY_CRF:-23}"
+  DOSSIER_PROXY_AUDIO_BITRATE_K: "${DOSSIER_PROXY_AUDIO_BITRATE_K:-128}"
+  DOSSIER_PROXY_TIMEOUT_S: "${DOSSIER_PROXY_TIMEOUT_S:-1800.0}"
 
   # Local speech recognition (`transcribe` on the cpu queue). The worker image
   # carries the `asr` extra; the API and FilmCraft images do not. An empty
@@ -414,6 +426,9 @@ services:
     environment:
       <<: *app-env
       DOSSIER_QUEUE_NAME: train
+      # The training worker reads its scratch root straight from the env
+      # (the app Settings field was removed as dead in the app).
+      DOSSIER_RUNS_DIR: "${DOSSIER_RUNS_DIR:-/data/runs}"
     secrets: *app-secrets
     <<: [*hardening, *gpu]
     logging: *logging

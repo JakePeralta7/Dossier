@@ -17,6 +17,7 @@ from app.config import (
     Settings,
     write_persisted_settings,
 )
+from app.storage import resolve_s3_config
 
 PASSWORDLESS = "postgresql+psycopg://dossier@postgres:5432/dossier"
 
@@ -199,7 +200,6 @@ def test_filmcraft_settings_defaults() -> None:
 
     assert settings.filmcraft_cli_path == Path("/usr/local/bin/filmcraft-cli")
     assert settings.filmcraft_expected_version == "0.21.1"
-    assert settings.filmcraft_data_dir == Path("/tmp/filmcraft")
 
 
 def test_edit_is_a_configured_queue() -> None:
@@ -259,7 +259,7 @@ def test_missing_persisted_file_uses_defaults(tmp_path: Path, monkeypatch: pytes
     assert settings.s3_access_key_file is None
     assert settings.s3_secret_key_file is None
     assert settings.setup_complete is False
-    assert settings.s3_configured is False
+    assert resolve_s3_config(settings).configured is False
 
 
 def test_persisted_file_overrides_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -288,7 +288,7 @@ def test_persisted_file_overrides_defaults(tmp_path: Path, monkeypatch: pytest.M
     assert settings.s3_access_key_file == access
     assert settings.s3_secret_key_file == secret
     assert json.loads(settings.media_roots)[0]["name"] == "podcasts"
-    assert settings.s3_configured is True
+    assert resolve_s3_config(settings).configured is True
     assert settings.setup_complete is False  # no completion marker yet
 
 
@@ -400,7 +400,6 @@ def test_bootstrap_fields_are_excluded_from_the_persisted_layer(
         "DOSSIER_DATABASE_PASSWORD_FILE",
         "DOSSIER_MIGRATION_DATABASE_URL",
         "DOSSIER_VALKEY_URL",
-        "DOSSIER_DATA_DIR",
         "DOSSIER_MODELS_DIR",
         "DOSSIER_STORAGE_CACHE_DIR",
         "DOSSIER_QUEUE_NAME",
@@ -416,7 +415,6 @@ def test_bootstrap_fields_are_excluded_from_the_persisted_layer(
             "database_url": "postgresql+psycopg://evil@evil:5432/evil",
             "migration_database_url": "postgresql+psycopg://evil@evil:5432/evil",
             "valkey_url": "redis://evil:6379/9",
-            "data_dir": "/evil",
             "models_dir": "/evil",
             "storage_cache_dir": "/evil",
             "queue_name": "evil",
@@ -432,7 +430,6 @@ def test_bootstrap_fields_are_excluded_from_the_persisted_layer(
     assert settings.database_url == "postgresql+psycopg://dossier:dossier@localhost:5432/dossier"
     assert settings.migration_database_url is None
     assert settings.valkey_url == "redis://localhost:6379/0"
-    assert settings.data_dir == Path("/data")
     assert settings.models_dir == Path("/data/models")
     assert settings.storage_cache_dir == Path("/data/workcache")
     assert settings.queue_name == "cpu"
@@ -500,7 +497,7 @@ def test_setup_mode_backend_s3_with_nothing_configured_imports(tmp_path: Path) -
     )
 
     assert settings.setup_complete is False
-    assert settings.s3_configured is False
+    assert resolve_s3_config(settings).configured is False
 
 
 def test_explicitly_broken_key_files_still_raise_without_leaking(

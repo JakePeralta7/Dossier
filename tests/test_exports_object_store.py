@@ -74,6 +74,7 @@ from app.services.paths import (
 from app.services.pensieve import PensieveExportService, export_directory
 from app.services.resources import ResourceService
 from app.services.shows import ShowService
+from app.storage import resolve_s3_config
 from app.storage.base import (
     ObjectEntry,
     ObjectHead,
@@ -485,7 +486,7 @@ def test_exports_backend_setting_validation(tmp_path: Path) -> None:
         s3_secret_key_file=secret,
     )
     assert incomplete.s3_bucket == ""
-    assert incomplete.s3_configured is False
+    assert resolve_s3_config(incomplete).configured is False
 
     parsed = Settings(
         _env_file=None,
@@ -495,7 +496,7 @@ def test_exports_backend_setting_validation(tmp_path: Path) -> None:
         s3_access_key_file=access,
         s3_secret_key_file=secret,
     )
-    assert parsed.s3_configured is True
+    assert resolve_s3_config(parsed).configured is True
 
 
 # ------------------------------------------------------------------ exports

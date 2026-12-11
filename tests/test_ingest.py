@@ -30,13 +30,28 @@ def _service(uow, tmp_path: Path) -> IngestService:  # type: ignore[no-untyped-d
     return service
 
 
+def _upload_items(source: Path) -> list[UploadItem]:
+    """Upload items for a bundle directory (or a single media file)."""
+
+    if source.is_file():
+        return [UploadItem(filename=source.name, stream=io.BytesIO(source.read_bytes()))]
+    return [
+        UploadItem(
+            filename=f"bundle/{path.relative_to(source).as_posix()}",
+            stream=io.BytesIO(path.read_bytes()),
+        )
+        for path in sorted(source.rglob("*"))
+        if path.is_file()
+    ]
+
+
 async def test_ingest_bundle_creates_ready_episode(uow, tmp_path) -> None:  # type: ignore[no-untyped-def]
     datasets = tmp_path / "datasets"
     source = make_bundle(datasets / "incoming" / "bundle", spec=True)
     show = await ShowService(uow).create("Ingest Show")
 
     service = _service(uow, tmp_path)
-    episode = await service.create(show.id, "Episode 12", source_path=source)
+    episode = await service.create_from_upload(show.id, "Episode 12", _upload_items(source))
     fake_store = service.fake_store  # type: ignore[attr-defined]
 
     assert episode.status == "ready"
@@ -76,8 +91,10 @@ async def test_duplicate_program_hash_is_a_noop(uow, tmp_path) -> None:  # type:
     show = await ShowService(uow).create("Dedupe Show")
     service = _service(uow, tmp_path)
 
-    first = await service.create(show.id, "Episode 12", source_path=source)
-    second = await service.create(show.id, "A different title", source_path=source)
+    first = await service.create_from_upload(show.id, "Episode 12", _upload_items(source))
+    second = await service.create_from_upload(
+        show.id, "A different title", _upload_items(source)
+    )
 
     assert second.id == first.id
     assert await uow.repo(EpisodeRepository).count_for_show(show.id) == 1
@@ -100,7 +117,7 @@ async def test_failure_marks_failed_and_can_be_reingested(
 
     monkeypatch.setattr(service.fake_store, "put_stream", boom)  # type: ignore[attr-defined]
     with pytest.raises(InvalidMediaError):
-        await service.create(show.id, "Episode 12", source_path=source)
+        await service.create_from_upload(show.id, "Episode 12", _upload_items(source))
 
     episodes = await uow.repo(EpisodeRepository).list_for_show(show.id)
     assert len(episodes) == 1
@@ -109,11 +126,14 @@ async def test_failure_marks_failed_and_can_be_reingested(
     assert await uow.repo(SourceRepository).list_for_episode(failed.id) == []
 
     monkeypatch.undo()
-    retried = await service.ingest(failed.id, source_path=source)
+    # The failed episode has no stored sources, so recovery is a fresh
+    # upload (the bare server-path re-ingest mode was removed).
+    recovered = await service.create_from_upload(
+        show.id, "Episode 12", _upload_items(source)
+    )
 
-    assert retried.id == failed.id
-    assert retried.status == "ready"
-    assert len(retried.sources) == 4
+    assert recovered.status == "ready"
+    assert len(recovered.sources) == 4
 
 
 async def test_ingest_integrity_error_keeps_the_outer_unit_usable(
@@ -145,7 +165,9 @@ async def test_ingest_integrity_error_keeps_the_outer_unit_usable(
 
     async with uow.transaction():
         await ShowService(uow).create("Marker Show")
-        episode = await service.create(show.id, "Racer", source_path=source)
+        episode = await service.create_from_upload(
+            show.id, "Racer", _upload_items(source)
+        )
 
         # The IntegrityError path returned the winner instead of killing the
         # outer transaction.
@@ -155,12 +177,12 @@ async def test_ingest_integrity_error_keeps_the_outer_unit_usable(
     assert await uow.repo(EpisodeRepository).count_for_show(show.id) == 2
 
 
-async def test_source_path_outside_datasets_is_rejected(uow, tmp_path) -> None:  # type: ignore[no-untyped-def]
+async def test_bare_source_path_create_is_rejected(uow, tmp_path) -> None:  # type: ignore[no-untyped-def]
     source = make_bundle(tmp_path / "outside" / "bundle", spec=True)
     show = await ShowService(uow).create("Outside Show")
 
     with pytest.raises(InvalidOperationError):
-        await _service(uow, tmp_path).create(show.id, "", source_path=source)
+        await EpisodeService(uow).create(show.id, "", source_path=str(source))
 
     assert await uow.repo(EpisodeRepository).count_for_show(show.id) == 0
 
@@ -207,7 +229,7 @@ async def test_single_file_creates_angle_and_mixed(uow, tmp_path) -> None:  # ty
     show = await ShowService(uow).create("Single File Show")
 
     service = _service(uow, tmp_path)
-    episode = await service.create(show.id, "", source_path=clip)
+    episode = await service.create_from_upload(show.id, "clip", _upload_items(clip))
     fake_store = service.fake_store  # type: ignore[attr-defined]
 
     assert episode.title == "clip"
@@ -222,7 +244,7 @@ async def test_reingest_in_place_uses_stored_manifest(uow, tmp_path) -> None:  #
     show = await ShowService(uow).create("In Place Show")
     service = _service(uow, tmp_path)
 
-    episode = await service.create(show.id, "Episode 12", source_path=source)
+    episode = await service.create_from_upload(show.id, "Episode 12", _upload_items(source))
     before = {item.id: item.path for item in episode.sources}
     await EpisodeService(uow).update(episode.id, status="failed")
 
@@ -242,7 +264,7 @@ async def test_reingest_missing_bucket_object_is_invalid_operation(uow, tmp_path
     show = await ShowService(uow).create("Missing Object Show")
     service = _service(uow, tmp_path)
 
-    episode = await service.create(show.id, "Episode 12", source_path=source)
+    episode = await service.create_from_upload(show.id, "Episode 12", _upload_items(source))
     await EpisodeService(uow).update(episode.id, status="failed")
     fake_store = service.fake_store  # type: ignore[attr-defined]
     fake_store.objects.clear()  # masters + episode.toml gone from the bucket

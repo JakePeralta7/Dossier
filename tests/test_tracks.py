@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
 import wave
@@ -24,6 +25,7 @@ from app.detect.registry import ASD_BACKENDS, DIARIZERS, FACE_DETECTORS
 from app.embed.registry import VOICE_EMBEDDERS
 from app.main import app, lifespan
 from app.media.probe import probe_async
+from app.media.storage import UploadItem
 from app.models.face_track import FaceTrack
 from app.models.source import Source
 from app.models.speaker_turn import SpeakerTurn
@@ -419,6 +421,17 @@ def _write_tone_wav(
         handle.writeframes(pcm.tobytes())
 
 
+def _upload_items(source: Path) -> list[UploadItem]:
+    return [
+        UploadItem(
+            filename=f"bundle/{path.relative_to(source).as_posix()}",
+            stream=io.BytesIO(path.read_bytes()),
+        )
+        for path in sorted(source.rglob("*"))
+        if path.is_file()
+    ]
+
+
 async def _make_episode(
     uow: UnitOfWork,
     tmp_path: Path,
@@ -432,7 +445,7 @@ async def _make_episode(
     store = FakeObjectStore()
     episode = await IngestService(
         uow, datasets_dir=datasets, upload_dir=tmp_path / "uploads", store=store
-    ).create(show.id, "Analysis Episode", source_path=bundle)
+    ).create_from_upload(show.id, "Analysis Episode", _upload_items(bundle))
     return episode, datasets, store
 
 

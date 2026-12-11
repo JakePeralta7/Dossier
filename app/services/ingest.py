@@ -132,20 +132,6 @@ class IngestService(BaseService):
 
     # ------------------------------------------------------------------ entry points
 
-    async def create(
-        self,
-        show_id: UUID,
-        title: str = "",
-        *,
-        source_path: str | Path,
-    ) -> Episode:
-        """Ingest a server-side bundle path (which must live under datasets)."""
-
-        show = await self._uow.repository(Show).require(show_id)
-        root = self._server_path(source_path)
-        bundle = await self._discover(root)
-        return await self._create_episode(show, title, bundle, move=False)
-
     async def create_reference(
         self,
         show_id: UUID,
@@ -232,9 +218,10 @@ class IngestService(BaseService):
     ) -> Episode:
         """Re-run ingest for a pending/failed episode.
 
-        With a ``source_path`` the bundle is re-read and stored into a fresh
-        episode directory. Without one, an episode that already has sources is
-        re-probed in place; a failed episode with no sources needs a path.
+        A reference episode re-reads its stored media root (optionally a
+        different folder under that root). A managed episode is re-probed
+        in place from the bucket when it already has sources; a failed
+        episode with no sources needs a fresh upload instead.
         """
 
         episodes = self._uow.repository(Episode)
@@ -275,9 +262,11 @@ class IngestService(BaseService):
             )
 
         if source_path is not None:
-            root = self._server_path(source_path)
-            bundle = await self._discover(root)
-            return await self._run_into_new_directory(episode, bundle, move=False)
+            raise InvalidOperationError(
+                "source_path re-ingest is not supported for managed episodes; "
+                "re-ingest without a path (the bucket copy is re-probed) or "
+                "upload the files as a new episode"
+            )
 
         sources = await self._uow.repo(SourceRepository).list_for_episode(episode_id)
         prefix = await resolve_workspace_prefix(self._store, episode, sources)
@@ -734,18 +723,6 @@ class IngestService(BaseService):
             await self._uow.session.flush()
 
     # ------------------------------------------------------------------ helpers
-
-    def _server_path(self, source_path: str | Path) -> Path:
-        base = self._datasets_dir.resolve()
-        candidate = Path(str(source_path)).expanduser()
-        resolved = (candidate if candidate.is_absolute() else base / candidate).resolve()
-        if not resolved.is_relative_to(base):
-            raise InvalidOperationError(
-                "source_path must point inside the configured datasets directory"
-            )
-        if not resolved.exists():
-            raise InvalidMediaError(f"source path does not exist: {source_path}")
-        return resolved
 
     async def _discover(self, root: Path) -> Bundle:
         try:

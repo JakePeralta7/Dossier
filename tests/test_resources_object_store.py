@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import json
 import logging
 import os
 import time
@@ -23,7 +22,6 @@ from starlette.requests import Request
 
 from app.api.deps import get_resource_service, get_uow
 from app.api.responses import store_file_response
-from app.config import Settings
 from app.core.exceptions import (
     InvalidOperationError,
     NotFoundError,
@@ -589,112 +587,3 @@ async def test_store_file_response_rejects_wrong_slice_from_store() -> None:
         )
 
     assert type(caught.value) is StorageError
-
-
-# ---------------------------------------------------------------- cutover tool
-
-
-def test_copy_tool_config_problems_never_leak_contents(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from tools.copy_resources_to_s3 import CopyConfig, config_problems
-
-    secret = tmp_path / "secret.txt"
-    secret.write_text("SECRET-SENTINEL-VALUE\n", encoding="utf-8")
-    config = CopyConfig(
-        resources_dir=tmp_path,
-        access_key_file=tmp_path / "missing.txt",
-        secret_key_file=secret,
-    )
-
-    problems = config_problems(config)
-
-    assert "DOSSIER_S3_ENDPOINT_URL" in problems
-    assert "DOSSIER_S3_BUCKET" in problems
-    assert any("DOSSIER_S3_ACCESS_KEY_FILE" in problem for problem in problems)
-    assert "SECRET-SENTINEL-VALUE" not in " ".join(problems)
-
-
-def test_copy_tool_check_config_exits_2_without_network(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    from tools.copy_resources_to_s3 import main
-
-    secret = tmp_path / "secret.txt"
-    secret.write_text("SECRET-SENTINEL-VALUE\n", encoding="utf-8")
-    config = Settings(
-        _env_file=None,
-        resources_dir=tmp_path,
-        s3_access_key_file=secret,
-        s3_secret_key_file=secret,
-    )
-
-    assert main(["--check-config"], config=config) == 2
-    out = capsys.readouterr().out
-    assert '"ready": false' in out
-    assert "SECRET-SENTINEL-VALUE" not in out
-
-
-def test_copy_tool_resource_files_skip_staging(tmp_path: Path) -> None:
-    from tools.copy_resources_to_s3 import resource_files
-
-    root = tmp_path / "resources"
-    (root / "show/font/abc").mkdir(parents=True)
-    (root / "show/font/abc/asset.ttf").write_bytes(b"blob")
-    (root / ".thumbs").mkdir()
-    (root / ".thumbs/abc.jpg").write_bytes(b"jpeg")
-    (root / ".staging/junk").mkdir(parents=True)
-    (root / ".staging/junk/upload.ttf").write_bytes(b"scratch")
-
-    files = resource_files(root)
-
-    assert [key for key, _ in files] == [
-        ".thumbs/abc.jpg",
-        "show/font/abc/asset.ttf",
-    ]
-
-
-async def test_copy_resources_is_idempotent_and_repairs_mismatch(
-    tmp_path: Path, fake_store: FakeObjectStore
-) -> None:
-    from tools.copy_resources_to_s3 import copy_resources, resource_files
-
-    root = tmp_path / "resources"
-    (root / "show/font/abc").mkdir(parents=True)
-    (root / "show/font/abc/asset.ttf").write_bytes(b"blob-bytes")
-    (root / ".thumbs").mkdir()
-    (root / ".thumbs/abc.jpg").write_bytes(b"jpeg-bytes")
-    files = resource_files(root)
-
-    first = await copy_resources(fake_store, files)
-    assert first.scanned == 2
-    assert first.copied == 2
-    assert first.failed == 0
-    assert set(fake_store.objects) == {
-        "show/font/abc/asset.ttf",
-        ".thumbs/abc.jpg",
-    }
-
-    second = await copy_resources(fake_store, files)
-    assert second.copied == 0
-    assert second.skipped_verified == 2
-    assert second.failed == 0
-
-    # A same-size corruption is detected by SHA-256 and repaired.
-    fake_store.objects["show/font/abc/asset.ttf"] = b"blob-byteX"
-    third = await copy_resources(fake_store, files)
-    assert third.repaired == 1
-    assert third.skipped_verified == 1
-    assert fake_store.objects["show/font/abc/asset.ttf"] == b"blob-bytes"
-
-    summary = json.dumps(
-        {
-            "scanned": third.scanned,
-            "copied": third.copied,
-            "repaired": third.repaired,
-            "failed": third.failed,
-        }
-    )
-    assert str(tmp_path) not in summary
