@@ -60,6 +60,65 @@ describe('IdentityPanel suggestions', () => {
     ).toBeInTheDocument();
   });
 
+  it('shows the face thresholds line when the subject has face suggestions', () => {
+    renderPanel({
+      suggestions: makeIdentitySuggestions({
+        threshold_source: 'settings',
+        match_floor: 0.65,
+        match_margin: 0.06,
+        face_threshold_source: 'face model metrics',
+        face_match_floor: 0.7123,
+        face_match_margin: 0.0876,
+        clusters: [
+          makeClusterSuggestion({
+            voice_candidates: [makeIdentityCandidate()],
+            face_suggestions: [makeFaceSuggestion()],
+          }),
+        ],
+      }),
+    });
+
+    const group = suggestionGroup();
+    expect(within(group).getByText(/Thresholds from settings/)).toBeInTheDocument();
+    expect(
+      within(group).getByText(/Face thresholds from face model metrics/),
+    ).toBeInTheDocument();
+    expect(within(group).getByText(/floor 0\.712/)).toBeInTheDocument();
+    expect(within(group).getAllByText(/0\.088/)).toHaveLength(1);
+  });
+
+  it('omits the face thresholds line without face suggestions for the subject', () => {
+    renderPanel({
+      suggestions: makeIdentitySuggestions({
+        face_threshold_source: 'face model metrics',
+        face_match_floor: 0.7123,
+        face_match_margin: 0.0876,
+        clusters: [
+          makeClusterSuggestion({
+            voice_candidates: [makeIdentityCandidate()],
+            face_suggestions: [],
+          }),
+        ],
+      }),
+    });
+
+    const group = suggestionGroup();
+    expect(within(group).getByText(/Thresholds from settings/)).toBeInTheDocument();
+    expect(
+      within(group).queryByText(/Face thresholds/),
+    ).not.toBeInTheDocument();
+    expect(within(group).queryByText(/0\.712/)).not.toBeInTheDocument();
+  });
+
+  it('shows no threshold lines when suggestions are unavailable', () => {
+    renderPanel({ suggestions: null, suggestionsUnavailable: true });
+
+    const group = suggestionGroup();
+    expect(within(group).getByText('Suggestions unavailable')).toBeInTheDocument();
+    expect(within(group).queryByText(/Thresholds from/)).not.toBeInTheDocument();
+    expect(within(group).queryByText(/Face thresholds/)).not.toBeInTheDocument();
+  });
+
   it('renders voice candidates in the supplied order without re-sorting', () => {
     renderPanel({
       suggestions: makeIdentitySuggestions({

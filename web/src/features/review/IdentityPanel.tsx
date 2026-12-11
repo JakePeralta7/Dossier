@@ -172,11 +172,20 @@ function SuggestionsBlock({
         <div className="min-w-0">
           <p className="case-meta">Suggestions</p>
           {suggestions ? (
-            <p className="mt-1 text-xs text-fg-muted">
-              Thresholds from {suggestions.threshold_source} · floor{' '}
-              {metric(suggestions.match_floor)} · margin{' '}
-              {metric(suggestions.match_margin)}
-            </p>
+            <>
+              <p className="mt-1 text-xs text-fg-muted">
+                Thresholds from {suggestions.threshold_source} · floor{' '}
+                {metric(suggestions.match_floor)} · margin{' '}
+                {metric(suggestions.match_margin)}
+              </p>
+              {faces.length > 0 ? (
+                <p className="mt-1 text-xs text-fg-muted">
+                  Face thresholds from {suggestions.face_threshold_source} ·
+                  floor {metric(suggestions.face_match_floor)} · margin{' '}
+                  {metric(suggestions.face_match_margin)}
+                </p>
+              ) : null}
+            </>
           ) : null}
           <p className="mt-1 text-xs text-fg-muted">
             Advisory: never satisfies clearance.
