@@ -641,7 +641,7 @@ async def test_export_repins_revision_media_before_cli(
 ) -> None:
     episode, _brand = await _build_episode(uow, bucket=bucket)
     projects = EditProjectService(
-        uow, datasets_dir=tmp_path / "datasets", store=bucket
+        uow, store=bucket
     )
     await projects.store(
         episode.id,
@@ -672,7 +672,6 @@ async def test_export_repins_revision_media_before_cli(
     service = EditExportService(
         uow,
         datasets_dir=tmp_path / "datasets",
-        exports_dir=tmp_path / "exports",
         resources_dir=tmp_path / "resources",
         runner=runner,
         probe=fake_probe,
@@ -768,7 +767,7 @@ async def test_media_streams_bucket_master_and_prefers_flac(
         )
     )
     await uow.commit()
-    service = MediaService(uow, datasets_dir=tmp_path / "datasets", store=bucket)
+    service = MediaService(uow, store=bucket)
 
     handle = await service.resolve(episode.id, source.id)
     assert handle.path is None and handle.key == master_key
@@ -822,7 +821,7 @@ async def test_media_reference_source_stays_on_filesystem(
         )
     )
     await uow.commit()
-    service = MediaService(uow, datasets_dir=tmp_path / "datasets", store=bucket)
+    service = MediaService(uow, store=bucket)
 
     with pytest.raises(NotFoundError):
         await service.resolve(episode.id, source.id)
@@ -860,7 +859,7 @@ async def test_media_unconverted_reference_refuses_colliding_bucket_master(
     # Collision: an unrelated object already sits at datasets/<stored path>.
     await put_bytes(bucket, "datasets/show/clip.mp4", b"colliding-bytes")
 
-    service = MediaService(uow, datasets_dir=tmp_path / "datasets", store=bucket)
+    service = MediaService(uow, store=bucket)
 
     with pytest.raises(NotFoundError):
         await service.resolve(episode.id, source.id)
@@ -946,7 +945,7 @@ async def test_session_prepare_bucket_master_and_stream_fallback(
     )
 
     canonical = str(cache.path_for(master_key))
-    projects = EditProjectService(uow, datasets_dir=datasets_dir, store=bucket)
+    projects = EditProjectService(uow, store=bucket)
     await projects.store(
         episode.id,
         content=_canonical_project(canonical),
@@ -1003,7 +1002,7 @@ async def _store_export_revision(
     uow: UnitOfWork, tmp_path: Path, bucket: CountingStore, episode: Episode, content: bytes
 ) -> None:
     projects = EditProjectService(
-        uow, datasets_dir=tmp_path / "datasets", store=bucket
+        uow, store=bucket
     )
     await projects.store(
         episode.id,
@@ -1027,7 +1026,6 @@ def _export_service(
     return EditExportService(
         uow,
         datasets_dir=tmp_path / "datasets",
-        exports_dir=tmp_path / "exports",
         resources_dir=tmp_path / "resources",
         runner=runner,
         probe=_fake_export_probe,
@@ -1357,7 +1355,6 @@ async def test_proxy_subset_verifies_via_sibling_digest(
     service = EditExportService(
         uow,
         datasets_dir=tmp_path / "datasets",
-        exports_dir=tmp_path / "exports",
         resources_dir=tmp_path / "resources",
         store=bucket,
         exports_store=bucket,

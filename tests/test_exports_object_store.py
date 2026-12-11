@@ -382,7 +382,7 @@ async def store_revision(
     content: bytes | None = None,
 ) -> int:
     service = EditProjectService(
-        uow, datasets_dir=datasets_dir, store=fake, exports_store=fake
+        uow, store=fake, exports_store=fake
     )
     head = await service.head(episode.id)
     row = await service.store(
@@ -409,7 +409,6 @@ def export_service(
     return EditExportService(
         uow,
         datasets_dir=datasets_dir,
-        exports_dir=exports_dir,
         runner=runner or FakeRunner(),
         ffmpeg_runner=ffmpeg or FakeFfmpegRunner(),  # type: ignore[arg-type]
         probe=probe,
@@ -524,7 +523,7 @@ async def test_export_marker_last_publish_and_resolution(
     assert marker["size_bytes"] == len(b"export-bytes")
 
     projects = EditProjectService(
-        uow, datasets_dir=datasets_dir, store=store, exports_store=store
+        uow, store=store, exports_store=store
     )
     resolved = await projects.resolve_export(episode.id, revision, "movie.mp4")
     assert resolved.key == media_key
@@ -587,7 +586,6 @@ async def test_concurrent_export_conditional_put_exactly_one_winner(
                 service = EditExportService(
                     uow,
                     datasets_dir=datasets_dir,
-                    exports_dir=exports_dir,
                     runner=FakeRunner(export_bytes=tag),  # type: ignore[arg-type]
                     probe=ProbeStub(probe_result()),
                     store=fake,
@@ -658,7 +656,7 @@ async def test_export_marker_landing_then_error_leaves_nothing_downloadable(
     assert marker_key not in store.objects
     assert not [key for key in store.objects if "/generations/" in key]
     projects = EditProjectService(
-        uow, datasets_dir=datasets_dir, store=store, exports_store=store
+        uow, store=store, exports_store=store
     )
     with pytest.raises(NotFoundError):
         await projects.resolve_export(episode.id, revision, "movie.mp4")
@@ -693,7 +691,7 @@ async def test_export_cancellation_after_marker_leaves_nothing_downloadable(
     assert marker_key not in store.objects
     assert not [key for key in store.objects if "/generations/" in key]
     projects = EditProjectService(
-        uow, datasets_dir=datasets_dir, store=store, exports_store=store
+        uow, store=store, exports_store=store
     )
     with pytest.raises(NotFoundError):
         await projects.resolve_export(episode.id, revision, "movie.mp4")
@@ -1009,7 +1007,7 @@ async def test_episode_playback_serves_bucket_flac(
     await _put(store, audio_cache_sidecar_key(PREFIX, source.id), sidecar)
 
     def override_media() -> MediaService:
-        return MediaService(uow, datasets_dir=datasets_dir, store=store)
+        return MediaService(uow, store=store)
 
     client = await client_factory(uow, {get_media_service: override_media})
     url = f"/api/episodes/{episode.id}/media/{source.id}"
@@ -1221,8 +1219,6 @@ async def test_export_download_serving_contract_from_the_store(
     def override_projects() -> EditProjectService:
         return EditProjectService(
             uow,
-            datasets_dir=datasets_dir,
-            exports_dir=exports_dir,
             store=store,
             exports_store=store,
         )

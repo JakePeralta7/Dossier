@@ -688,9 +688,7 @@ class MatchService(BaseService):
         """
 
         await self.require_cleared(episode_id)
-        service = LabelService(
-            self._uow, datasets_dir=self._datasets_dir, store=self._store
-        )
+        service = LabelService(self._uow, store=self._store)
         return await service.export(episode_id, progress=progress)
 
     # ------------------------------------------------------------------ helpers

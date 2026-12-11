@@ -611,7 +611,7 @@ async def test_service_cuts_by_seat_and_stores_one_revision(
     outcome = await service.build(episode.id)
 
     assert (outcome.revision, outcome.cut_count, outcome.skipped_count) == (1, 2, 1)
-    projects = EditProjectService(uow, datasets_dir=datasets_dir, store=service._store)
+    projects = EditProjectService(uow, store=service._store)
     head = await projects.head(episode.id)
     assert head is not None and head.head_revision == 1
     # The stored bytes are exactly what the fake CLI saved.
@@ -712,7 +712,7 @@ async def test_a_stale_import_save_is_never_published(
     with pytest.raises(InvalidOperationError, match="did not save"):
         await service.build(episode.id)
 
-    projects = EditProjectService(uow, datasets_dir=datasets_dir, store=service._store)
+    projects = EditProjectService(uow, store=service._store)
     assert await projects.head(episode.id) is None
     assert list((edit_dir(datasets_dir / WORKSPACE) / ".staging").glob("*.fcproj")) == []
 
@@ -1146,7 +1146,7 @@ async def test_an_unreadable_end_card_fails_the_build(
     with pytest.raises(InvalidOperationError, match="end card resource has no readable file"):
         await service.build(episode.id)
 
-    projects = EditProjectService(uow, datasets_dir=datasets_dir, store=service._store)
+    projects = EditProjectService(uow, store=service._store)
     assert await projects.head(episode.id) is None
 
 
@@ -1166,7 +1166,7 @@ async def test_a_failed_qc_still_publishes_nothing(
         await service.build(episode.id)
 
     assert str(datasets_dir) not in str(excinfo.value)
-    projects = EditProjectService(uow, datasets_dir=datasets_dir, store=service._store)
+    projects = EditProjectService(uow, store=service._store)
     assert await projects.head(episode.id) is None
     assert list((edit_dir(datasets_dir / WORKSPACE) / ".staging").glob("*.fcproj")) == []
     assert list((edit_dir(datasets_dir / WORKSPACE) / "qc").glob("*")) == []
@@ -1199,7 +1199,7 @@ async def test_a_failed_build_publishes_nothing(
     with pytest.raises(InvalidOperationError, match=match):
         await service.build(episode.id)
 
-    projects = EditProjectService(uow, datasets_dir=datasets_dir, store=service._store)
+    projects = EditProjectService(uow, store=service._store)
     assert await projects.head(episode.id) is None
     assert list((edit_dir(datasets_dir / WORKSPACE) / ".staging").glob("*.fcproj")) == []
 

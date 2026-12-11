@@ -308,7 +308,7 @@ def test_datasets_backend_settings_validation(
 async def test_revision_store_read_and_manifest_on_the_store(
     uow: UnitOfWork, episode: Episode, datasets_dir: Path, store: FakeObjectStore
 ) -> None:
-    service = EditProjectService(uow, datasets_dir=datasets_dir, store=store)
+    service = EditProjectService(uow, store=store)
     content = project_bytes(marker="one")
     manifest = {"episode_id": str(episode.id), "command_hash": "abc123"}
 
@@ -350,7 +350,7 @@ async def test_concurrent_revision_stores_take_exactly_one(
             content = project_bytes(marker=uuid4().hex)
             async with factory() as session, UnitOfWork(session) as uow:
                 row = await EditProjectService(
-                    uow, datasets_dir=datasets_dir, store=store
+                    uow, store=store
                 ).store(
                     episode_id,
                     content=content,
@@ -375,7 +375,7 @@ async def test_concurrent_revision_stores_take_exactly_one(
         assert store.objects[revision_key(PREFIX, 1)] == content
         assert store.staging_keys() == []
         async with factory() as session, UnitOfWork(session) as uow:
-            service = EditProjectService(uow, datasets_dir=datasets_dir, store=store)
+            service = EditProjectService(uow, store=store)
             assert await service.read(episode_id, 1) == content
     finally:
         async with factory() as session:
@@ -396,7 +396,7 @@ async def test_failed_manifest_copy_leaves_no_readable_revision(
     uow: UnitOfWork, episode: Episode, datasets_dir: Path
 ) -> None:
     service = EditProjectService(
-        uow, datasets_dir=datasets_dir, store=_FailManifestCopyStore()
+        uow, store=_FailManifestCopyStore()
     )
     with pytest.raises(StorageError):
         await service.store(
@@ -458,7 +458,7 @@ async def test_labels_pointer_protocol_and_torn_generation(
     uow: UnitOfWork, episode: Episode, datasets_dir: Path, store: FakeObjectStore
 ) -> None:
     await _seed_labels(uow, episode)
-    service = LabelService(uow, datasets_dir=datasets_dir, store=store)
+    service = LabelService(uow, store=store)
 
     first = await service.export(episode.id)
     assert first.generation is not None
@@ -1246,7 +1246,7 @@ async def test_build_finish_resolves_srt_via_pointer(
     assert outcome.revision == 1
 
     # The revision itself landed on the store, readable through the service.
-    projects = EditProjectService(uow, datasets_dir=datasets_dir, store=store)
+    projects = EditProjectService(uow, store=store)
     assert await projects.read(episode.id, 1) == json.dumps(runner.project).encode()
 
     # The finish pass imported the remapped copy staged on local scratch.

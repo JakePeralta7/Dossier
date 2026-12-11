@@ -621,7 +621,7 @@ async def test_candidate_order_is_deterministic(
     await _voiceprint(uow, zed.id, _voice_vector(0.6, 0.8))
     await _voiceprint(uow, amy.id, _voice_vector(0.6, 0.8))
     _write_voiceprints(store, root, [_entry("S0", _voice_vector(1.0, 0.0))])
-    service = IdentityService(uow, datasets_dir=datasets, store=store)
+    service = IdentityService(uow, store=store)
 
     first = await service.suggest(episode.id)
     second = await service.suggest(episode.id)
@@ -781,7 +781,7 @@ async def test_suggestions_endpoint_returns_200_and_404(
     await _voiceprint(uow, dana.id, _voice_vector(1.0, 0.0))
     _write_voiceprints(store, root, [_entry("S0", _voice_vector(1.0, 0.0))])
     app.dependency_overrides[get_identity_service] = lambda: IdentityService(
-        uow, datasets_dir=datasets, store=store
+        uow, store=store
     )
 
     response = await client.get(

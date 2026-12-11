@@ -112,16 +112,9 @@ class ReferenceImportService(BaseService):
         self,
         uow: UnitOfWork,
         *,
-        datasets_dir: Path | None = None,
         store: ObjectStore | None = None,
     ) -> None:
         super().__init__(uow)
-        # datasets_dir is accepted for symmetry with the other services; the
-        # conversion itself never resolves managed paths through it (bucket
-        # keys are workspace-relative), but callers pass one place.
-        self._datasets_dir = Path(
-            settings.datasets_dir if datasets_dir is None else datasets_dir
-        )
         self._store = datasets_store(settings, injected=store)
 
     async def convert_all(self, *, dry_run: bool = False) -> ReferenceImportResult:

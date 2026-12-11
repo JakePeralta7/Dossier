@@ -537,7 +537,7 @@ async def test_export_contains_only_confirmed_rows_and_round_trips(
     # A suggestion for another cluster must never reach the export.
     await service.upsert(episode.id, "mic:mic1", person_id=noa.id, confirmed=False)
 
-    labels = LabelService(uow, datasets_dir=datasets, store=store)
+    labels = LabelService(uow, store=store)
     result = await labels.export(episode.id)
 
     rttm_text = _label_text(store, root, "turns.rttm")
@@ -587,7 +587,7 @@ async def test_export_of_an_unconfirmed_only_episode_is_empty(
 
     # MatchService would refuse the export; only confirmed rows may reach the
     # files, which LabelService is responsible for.
-    result = await LabelService(uow, datasets_dir=datasets, store=store).export(episode.id)
+    result = await LabelService(uow, store=store).export(episode.id)
     assert result.turn_count == 0
     assert result.person_count == 0
     assert result.face_count == 0
@@ -617,7 +617,7 @@ async def test_export_blocks_on_consent_and_names_every_offender(
         )
 
     with pytest.raises(ConflictError) as raised:
-        await LabelService(uow, datasets_dir=datasets, store=store).export(episode.id)
+        await LabelService(uow, store=store).export(episode.id)
 
     message = str(raised.value)
     assert "Withdrawn" in message and str(withdrawn.id) in message
@@ -703,7 +703,7 @@ async def test_export_manifest_matches_files_clearance_and_roster(
     )
     await service.upsert(episode.id, "mic:mic1", person_id=noa.id, confirmed=True)
 
-    await LabelService(uow, datasets_dir=datasets, store=store).export(episode.id)
+    await LabelService(uow, store=store).export(episode.id)
 
     manifest = json.loads(_label_text(store, root, "manifest.json"))
     assert manifest["schema"] == 1
@@ -764,7 +764,7 @@ async def test_export_writes_uem_with_episode_duration_or_last_turn(
 ) -> None:
     show, episode, _, datasets, root, store = await _setup(uow, tmp_path)
     await _turn(uow, episode.id, "mic:mic0", 1.0, 4.25)
-    service = LabelService(uow, datasets_dir=datasets, store=store)
+    service = LabelService(uow, store=store)
 
     await service.export(episode.id)
     assert _label_text(store, root, "turns.uem") == f"{episode.id} 1 0.000 4.250\n"
@@ -792,7 +792,7 @@ async def test_export_rttm_skips_zero_length_turns_and_uses_three_decimals(
         episode.id, "mic:mic0", person_id=dana.id, confirmed=True
     )
 
-    await LabelService(uow, datasets_dir=datasets, store=store).export(episode.id)
+    await LabelService(uow, store=store).export(episode.id)
 
     lines = _label_text(store, root, "turns.rttm").splitlines()
     assert len(lines) == 1
@@ -810,7 +810,7 @@ async def test_export_failure_mid_write_keeps_the_previous_set(
     uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     episode, datasets, root, store = await _cleared_episode(uow, tmp_path)
-    service = LabelService(uow, datasets_dir=datasets, store=store)
+    service = LabelService(uow, store=store)
     await service.export(episode.id)
     workspace = _workspace_of(root)
     generation_before = store.objects[f"datasets/{workspace}/labels/current"]
@@ -842,7 +842,7 @@ async def test_reexport_preserves_data_file_mtimes(
     uow: UnitOfWork, tmp_path: Path
 ) -> None:
     episode, datasets, root, store = await _cleared_episode(uow, tmp_path)
-    service = LabelService(uow, datasets_dir=datasets, store=store)
+    service = LabelService(uow, store=store)
     await service.export(episode.id)
 
     before = {name: _label_bytes(store, root, name) for name in LABEL_FILES}

@@ -179,7 +179,7 @@ async def client(
     app.dependency_overrides[get_job_queue] = lambda: queue
     app.dependency_overrides[get_edit_session_service] = override_sessions
     app.dependency_overrides[get_edit_project_service] = lambda: EditProjectService(
-        uow, datasets_dir=datasets_dir, store=fake_store, exports_store=fake_store
+        uow, store=fake_store, exports_store=fake_store
     )
     app.dependency_overrides[get_edit_translation_service] = lambda: (
         EditTranslationService(

@@ -399,9 +399,7 @@ class EditBuildService(BaseService):
             project_name = title.strip() or "Rough cut"
 
             await anyio.to_thread.run_sync(partial(staging.parent.mkdir, parents=True, exist_ok=True))
-            projects = EditProjectService(
-                self._uow, datasets_dir=self._datasets_dir, store=self._store
-            )
+            projects = EditProjectService(self._uow, store=self._store)
             qc_tmp = edit_dir(root) / "qc" / f".tmp-{uuid4().hex}"
             published: EditProjectRevision | None = None
             try:

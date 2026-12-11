@@ -109,19 +109,11 @@ class EditProjectService(BaseService):
     def __init__(
         self,
         uow: UnitOfWork,
-        datasets_dir: Path | None = None,
-        exports_dir: Path | None = None,
         *,
         store: ObjectStore | None = None,
         exports_store: ObjectStore | None = None,
     ) -> None:
         super().__init__(uow)
-        self._datasets_dir = Path(
-            settings.datasets_dir if datasets_dir is None else datasets_dir
-        )
-        self._exports_dir = Path(
-            settings.exports_dir if exports_dir is None else exports_dir
-        )
         self._store = datasets_store(settings, injected=store)
         # The deliverables twin is resolved lazily at export-resolution
         # time: revision reads/stores never need it, so constructing this

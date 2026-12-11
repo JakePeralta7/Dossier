@@ -197,7 +197,7 @@ async def _rows(uow, episode_id: UUID) -> dict[str, Source]:
 
 def _service(uow, tmp_path: Path, bucket: CountingStore) -> ReferenceImportService:  # type: ignore[no-untyped-def]
     return ReferenceImportService(
-        uow, datasets_dir=tmp_path / "datasets", store=bucket
+        uow, store=bucket
     )
 
 
@@ -511,7 +511,7 @@ async def test_converted_source_is_workcache_media_and_tracks_eligible(
 
     with pytest.raises(StorageNotFoundError):
         await pin_sources(bucket, cache, [sources["angle"]])
-    media_service = MediaService(uow, datasets_dir=datasets_dir, store=bucket)
+    media_service = MediaService(uow, store=bucket)
     with pytest.raises(NotFoundError):
         await media_service.resolve(episode.id, sources["angle"].id)
 

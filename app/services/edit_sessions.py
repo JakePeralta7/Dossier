@@ -279,7 +279,6 @@ class EditSessionService(BaseService):
 
         projects = EditProjectService(
             self._uow,
-            datasets_dir=self._datasets_dir,
             store=self._datasets_store,
             exports_store=self._exports_store,
         )

@@ -66,13 +66,9 @@ class MediaService(BaseService):
         self,
         uow: UnitOfWork,
         *,
-        datasets_dir: Path | None = None,
         store: ObjectStore | None = None,
     ) -> None:
         super().__init__(uow)
-        self._datasets_dir = Path(
-            settings.datasets_dir if datasets_dir is None else datasets_dir
-        )
         self._store = datasets_store(settings, injected=store)
 
     async def resolve(self, episode_id: UUID, source_id: UUID) -> MediaHandle:

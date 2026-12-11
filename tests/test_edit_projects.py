@@ -108,7 +108,7 @@ def fake_store() -> FakeObjectStore:
 def service(
     uow: UnitOfWork, datasets_dir: Path, fake_store: FakeObjectStore
 ) -> EditProjectService:
-    return EditProjectService(uow, datasets_dir=datasets_dir, store=fake_store)
+    return EditProjectService(uow, store=fake_store)
 
 
 @pytest.fixture
@@ -278,7 +278,7 @@ async def test_concurrent_stores_take_exactly_one_revision(
         content = project_bytes(marker=uuid4().hex)
         async with factory() as session, UnitOfWork(session) as uow:
             row = await EditProjectService(
-                uow, datasets_dir=datasets_dir, store=fake_store
+                uow, store=fake_store
             ).store(
                 committed_episode,
                 content=content,
@@ -319,7 +319,7 @@ async def test_concurrent_second_saves_cannot_share_revision_two(
 
     factory = async_sessionmaker(engine, expire_on_commit=False)
     async with factory() as session, UnitOfWork(session) as uow:
-        first = await EditProjectService(uow, datasets_dir=datasets_dir, store=fake_store).store(
+        first = await EditProjectService(uow, store=fake_store).store(
             committed_episode,
             content=project_bytes(marker="base"),
             source="worker",
@@ -333,7 +333,7 @@ async def test_concurrent_second_saves_cannot_share_revision_two(
         content = project_bytes(marker=uuid4().hex)
         async with factory() as session, UnitOfWork(session) as uow:
             row = await EditProjectService(
-                uow, datasets_dir=datasets_dir, store=fake_store
+                uow, store=fake_store
             ).store(
                 committed_episode,
                 content=content,

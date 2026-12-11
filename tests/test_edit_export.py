@@ -138,7 +138,6 @@ def service(
     return EditExportService(
         uow,
         datasets_dir=datasets_dir,
-        exports_dir=exports_dir,
         runner=runner,  # type: ignore[arg-type] - the fake has run/run_script
         ffmpeg_runner=runner,  # type: ignore[arg-type] - the fake has run
         probe=probe,  # type: ignore[arg-type] - a callable probe
@@ -238,7 +237,7 @@ async def store_revision(
     content: bytes | None = None,
 ) -> int:
     service = EditProjectService(
-        uow, datasets_dir=datasets_dir, store=fake, exports_store=fake
+        uow, store=fake, exports_store=fake
     )
     head = await service.head(episode.id)
     row = await service.store(
@@ -983,7 +982,6 @@ async def test_cancelling_an_export_leaves_nothing(
     service = EditExportService(
         uow,
         datasets_dir=datasets_dir,
-        exports_dir=exports_dir,
         runner=runner,  # type: ignore[arg-type] - the fake has run/run_script
         probe=probe,  # type: ignore[arg-type] - a callable probe
         store=fake_store,
@@ -1491,7 +1489,7 @@ async def test_real_cli_exports_a_stored_revision_that_the_endpoint_serves(
         project_name="Real export test",
     )
     projects = EditProjectService(
-        uow, datasets_dir=datasets_dir, exports_dir=exports_dir,
+        uow,  
         store=fake_store, exports_store=fake_store,
     )
     stored = await projects.store(
@@ -1506,7 +1504,6 @@ async def test_real_cli_exports_a_stored_revision_that_the_endpoint_serves(
     service = EditExportService(
         uow,
         datasets_dir=datasets_dir,
-        exports_dir=exports_dir,
         runner=FilmCraftRunner(REAL_CLI),
         probe=probe_async,
         store=fake_store,
@@ -1527,7 +1524,7 @@ async def test_real_cli_exports_a_stored_revision_that_the_endpoint_serves(
     from app.api.deps import get_edit_project_service
 
     app.dependency_overrides[get_edit_project_service] = lambda: EditProjectService(
-        uow, datasets_dir=datasets_dir, exports_dir=exports_dir,
+        uow,  
         store=fake_store, exports_store=fake_store,
     )
     # The Task 12 endpoint range-serves exactly the published bytes.

@@ -244,7 +244,6 @@ class EditExportService(BaseService):
         uow: UnitOfWork,
         *,
         datasets_dir: Path | None = None,
-        exports_dir: Path | None = None,
         resources_dir: Path | None = None,
         runner: FilmCraftTaskRunner | None = None,
         ffmpeg_runner: proxy_edit.ProcessRunner | None = None,
@@ -257,9 +256,6 @@ class EditExportService(BaseService):
         super().__init__(uow)
         self._datasets_dir = Path(
             settings.datasets_dir if datasets_dir is None else datasets_dir
-        )
-        self._exports_dir = Path(
-            settings.exports_dir if exports_dir is None else exports_dir
         )
         self._resources_dir = Path(
             settings.resources_dir if resources_dir is None else resources_dir
@@ -414,11 +410,15 @@ class EditExportService(BaseService):
         )
         _require_export_name(chosen)
 
-        directory = self._exports_dir / str(episode_id) / str(revision)
-        target = directory / chosen
+        # Only the chosen name's stem/suffix are ever used: the temp media
+        # file is staged beside the project on scratch (below), never
+        # under an exports root.
+        stem = Path(chosen).stem
+        suffix = Path(chosen).suffix
         staging = edit_dir(stored.root) / ".staging" / f"{uuid4().hex}.fcproj"
         # Keep the media extension: FilmCraft chooses its muxer from the suffix.
-        temporary = directory / f".{target.stem}.tmp-{uuid4().hex}{target.suffix}"
+        # Assigned before the try so the finally cleanup always has a path.
+        temporary = staging.parent / f".{stem}.tmp-{uuid4().hex}{suffix}"
         log_path = (
             job_dir(stored.root, job_id) / "filmcraft.log" if job_id else None
         )
@@ -438,10 +438,6 @@ class EditExportService(BaseService):
                 )
             await anyio.to_thread.run_sync(
                 partial(_stage_project, staging, stored.content)
-            )
-            temporary = (
-                staging.parent
-                / f".{target.stem}.tmp-{uuid4().hex}{target.suffix}"
             )
             runner = self._runner or FilmCraftRunner(settings.filmcraft_cli_path)
             await _report(progress, 0.10, "exporting the sequence")
@@ -700,8 +696,6 @@ class EditExportService(BaseService):
         root = scratch_workspace_path(self._datasets_dir, prefix)
         projects = EditProjectService(
             self._uow,
-            datasets_dir=self._datasets_dir,
-            exports_dir=self._exports_dir,
             store=self._store,
             exports_store=self._exports_store,
         )

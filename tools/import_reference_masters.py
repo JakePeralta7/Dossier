@@ -57,7 +57,6 @@ class ImportConfig:
     access_key_file: Path | None = None
     secret_key_file: Path | None = None
     database_url: str = ""
-    datasets_dir: Path = Path("datasets")
 
 
 def import_config_from_settings(current: Settings) -> ImportConfig:
@@ -70,7 +69,6 @@ def import_config_from_settings(current: Settings) -> ImportConfig:
         access_key_file=resolved.access_key_file,
         secret_key_file=resolved.secret_key_file,
         database_url=current.database_url.strip(),
-        datasets_dir=Path(current.datasets_dir),
     )
 
 
@@ -124,7 +122,6 @@ async def _convert(
     async with session_factory() as session:
         service = ReferenceImportService(
             UnitOfWork(session),
-            datasets_dir=config.datasets_dir,
             store=resolved_store,
         )
         if episode_id is not None:
