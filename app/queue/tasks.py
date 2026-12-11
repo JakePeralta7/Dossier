@@ -376,8 +376,6 @@ async def export_pensieve(
             "weights": [weight.filename for weight in manifest.weights],
             "warnings": list(manifest.warnings),
         }
-        if manifest.directory is not None:
-            result["directory"] = str(manifest.directory)
         if manifest.generation is not None:
             # Object-store mode has no local tree to consume (Phase 5
             # tooling retrieves it); the result states the generation.

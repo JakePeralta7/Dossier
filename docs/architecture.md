@@ -156,9 +156,9 @@ wrapper's transitions are compare-and-set, so a late completion cannot overwrite
 `JobService.reconcile_jobs` repairs rows whose arq job vanished: a `queued` row older than the
 threshold (anchored on `enqueued_at`, or `created_at` when it is NULL) is probed and re-enqueued
 when arq no longer holds it (or marked `failed` with a `reconciler:` message when that cannot
-succeed); a `running` row whose arq job is `not_found`/`complete` is marked failed. The row does
-not store task params, so a kind with a required parameter that cannot be reconstructed from the
-row (for example `probe_source(path)`) is failed with `reconciler: cannot reconstruct parameters
+succeed); a `running` row whose arq job is `not_found`/`complete` is marked failed. A legacy
+row without stored params for a kind with a required parameter
+(for example `detect_faces(episode_id)`) is failed with `reconciler: cannot reconstruct parameters
 for <kind>: <names>` instead of being enqueued to fail with a `TypeError`. Every change goes
 through the same compare-and-set transitions, so it is idempotent and safe to run twice or
 concurrently. It is registered as the `reconcile_jobs` task on the `cpu` queue (120 s timeout,
@@ -191,11 +191,11 @@ M3b seam for resolving configured backend names. The import-linter queue contrac
 first-run setup, so container healthchecks never flap). `/readyz` is the setup-aware
 readiness probe: 503 `{"setup_complete": false}` until setup completes, then 503 with a
 secret-free `s3_not_configured` reason while the live S3 config is incomplete (a local
-check, no network), then it mirrors
-`/ready`, which runs `SELECT 1` through the async engine and `PING` through a short-lived
+check, no network), then it runs the dependency checks:
+`SELECT 1` through the async engine and `PING` through a short-lived
 `redis.asyncio` client, returns 200 when both answer, and 503 with per-dependency
-`ok`/`unavailable` state otherwise. Pre-setup, `/ready` itself is gated (503
-`setup_required`) — only `/health` and `/readyz` pass. Liveness and readiness must stay
+`ok`/`unavailable` state otherwise. Only `/health` and `/readyz` pass the setup gate.
+Liveness and readiness must stay
 separate: workers wait on the API's `service_healthy`, so a readiness flap during setup
 would wedge the stack. Importing `app.main` opens no connections, so the OpenAPI export and
 container start do not require a running database.
@@ -215,8 +215,8 @@ exception text.
 
 Handlers live in `app/api/errors.py` and are installed by `app.main`. Routers document only the
 statuses a route can really produce with `responses=errors(...)` from the same schema module, so
-the OpenAPI document (and `schema.d.ts`) types every error as `ErrorOut`. `/ready` is the one
-exception: its 503 carries `ReadyOut` dependency state.
+the OpenAPI document (and `schema.d.ts`) types every error as `ErrorOut`. `/readyz` is the one
+exception: its 503s carry the setup/S3/dependency state bodies.
 
 ## Frontend
 

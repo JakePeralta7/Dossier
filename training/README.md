@@ -87,8 +87,10 @@ when torch/OpenCV is absent; their `--help` works in the base environment.
 
 Worker params for `train_asd`: `holdout_episode` (string or list),
 `holdout_fraction`, `epochs`, `batch_size`, `lr`, `device`, `run_name`,
-`datasets_dir`, `runs_dir`, `models_dir`, `weights`, `window_frames`, `stride`,
+`weights`, `window_frames`, `stride`,
 `min_frames`, `num_workers`, `seed`, `limit_windows`, `filename`, `onnx`.
+(The local `datasets_dir`/`runs_dir`/`models_dir` params were removed: the
+bucket is authoritative and runs/models stage in local scratch.)
 The run's `episode_id` is ignored: ASD training is dataset-wide and the held-out
 episode is selected by `holdout_episode`.
 
@@ -122,8 +124,7 @@ and the GPU/data caveat are documented in `training/voice/README.md`.
 Worker params for `train_voice`: `holdout_episode`, `holdout_fraction`,
 `epochs`, `batch_size`, `lr`, `fbank_dim`, `embedding_size`, `m_channels`,
 `device`, `run_name`, `weights`, `seed`, `num_workers`, `wav_len_s`,
-`aug_prob`, `filename`, `windows`, `precision_floor`, `limit_utterances`,
-`datasets_dir`, `runs_dir`, `models_dir`.
+`aug_prob`, `filename`, `windows`, `precision_floor`, `limit_utterances`.
 
 ## Tests
 

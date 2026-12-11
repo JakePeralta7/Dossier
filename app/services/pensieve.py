@@ -211,9 +211,6 @@ class PensieveExportManifest:
 
     show_id: UUID
     show_name: str
-    # Always None in object-store mode; the published generation is named by
-    # ``generation`` names the published generation instead.
-    directory: Path | None
     person_count: int
     seat_count: int
     mic_count: int
@@ -337,7 +334,6 @@ class PensieveExportService(BaseService):
         roster_ids = sorted(str(person.id) for person in exported)
         await report(0.4, "writing export tree")
 
-        directory: Path | None = target
         generation: str | None = None
         try:
             await anyio.to_thread.run_sync(
@@ -374,7 +370,6 @@ class PensieveExportService(BaseService):
             await anyio.to_thread.run_sync(
                 partial(shutil.rmtree, temporary, ignore_errors=True)
             )
-            directory = None
         except BaseException:
             await anyio.to_thread.run_sync(
                 partial(shutil.rmtree, temporary, True)
@@ -407,7 +402,6 @@ class PensieveExportService(BaseService):
         return PensieveExportManifest(
             show_id=show.id,
             show_name=show.name,
-            directory=directory,
             person_count=len(exported),
             seat_count=len(seat_rows),
             mic_count=len(mic_rows),

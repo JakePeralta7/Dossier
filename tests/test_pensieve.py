@@ -216,7 +216,6 @@ async def test_seed_is_show_v1_with_only_roster_rows(
     assert manifest.person_count == 2
     assert manifest.seat_count == 3
     assert manifest.mic_count == 2
-    assert manifest.directory is None
     assert manifest.generation is not None
     slug = export_directory(exports, show.name).name
     assert slug == "pensieve-" + show.name.rsplit(" ", 1)[1]
@@ -548,7 +547,6 @@ async def test_show_name_is_slugged_and_contained(
     _materialize_tree(fake_store, show, manifest, tmp_path / "tree")
 
     slug = export_directory(exports, show.name).name
-    assert manifest.directory is None
     assert ".." not in slug
     assert "\\" not in slug
     assert fake_store.objects[pensieve_current_key(slug)].decode() == manifest.generation

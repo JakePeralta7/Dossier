@@ -33,7 +33,7 @@ A media root is a directory already mounted into the API and worker containers:
 Use the persisted `media_roots_file` setting (or its `DOSSIER_MEDIA_ROOTS_FILE`
 env override, e.g. `/run/config/media-roots.json`) for a file instead.
 Names are lowercase letters, digits, `-` and `_`. Paths must be absolute inside
-the container. `read_only` defaults to true. Never put credentials in this file.
+the container. Never put credentials in this file.
 
 The UI lists roots from `GET /api/storage/roots`, browses them through
 `GET /api/storage/roots/{name}/browse`, and creates a reference episode by
@@ -72,7 +72,7 @@ idempotent: an object that already verifies is skipped and only flipped. A
 missing file, a digest/size mismatch, or an existing bucket object with
 different content fails that file closed and leaves its rows untouched -
 fix the cause and re-run. `--dry-run` writes nothing and flips nothing.
-Exit codes mirror `tools/copy_to_s3.py`: 0 clean, 1 a file failed, 2 missing
+Exit codes: 0 clean, 1 a file failed, 2 missing
 configuration (endpoint/bucket/credential files/database URL, by variable
 name only). Because converted masters live under the episode workspace
 prefix, deleting the episode makes them GC-eligible under the datasets
@@ -288,8 +288,9 @@ Failure and setup semantics:
 
 - **Missing file** = pre-setup defaults; the app imports and boots into setup
   mode. `Settings.setup_complete` is true only when a current-schema file
-  carries a non-empty `setup_completed_at`; `Settings.s3_configured` is
-  endpoint + bucket + both key files named. Absent/incomplete S3 config
+  carries a non-empty `setup_completed_at`; S3 completeness is the live
+  resolver's verdict (`app.storage.resolve_s3_config(...).configured`:
+  endpoint + bucket + both key files named). Absent/incomplete S3 config
   never raises at import (including
   `tools/export_openapi.py`); the storage factories fail closed at use
   time instead. An *explicitly set but unreadable/empty* key file is broken
@@ -628,10 +629,9 @@ posture changes. The base `compose.yaml` mounts **no** host S3 secret:
 the wizard writes the pair onto the config volume, so a first
 `docker compose up` needs no dummy secret files.
 
-Cutover is manual and one-way: `uv run python tools/copy_resources_to_s3.py`
-copies the local resources tree to the same keys, verifying each object's
-SHA-256 by re-reading it, and is idempotent on re-runs. It never runs in
-tests.
+Fresh installs are bucket-first: resources are uploaded through the API into
+bucket keys, so no copy step exists. (The former one-time cutover copy tools
+were deleted with the legacy-volume migration — see the cutover note below.)
 
 ### Object store (Phase 2): episode workspaces (`datasets`)
 
@@ -960,13 +960,13 @@ zero deletes. There are no directories to prune in object storage;
 `dirs_pruned` is always 0.
 
 **Cutover.** `tools/copy_to_s3.py --root {resources,datasets,exports,
-models,runs}` generalizes the Phase 1 tool (which still works): local tree →
+models,runs}` generalized the Phase 1 tool: local tree →
 bucket keys, SHA-256 verified per object by re-read, idempotent on re-runs,
-counts plus failing relative keys only, operator-run only. **Deprecated
-pending cutover:** the tool is retained only until the operator confirms the
-production cutover below; deleting it before then would strand an
-un-migrated deployment with no supported copy path. Delete it in a follow-up
-change once production is confirmed on the bucket. The `exports` root is the
+counts plus failing relative keys only, operator-run only. **Deleted:** the
+copy tools were removed once fresh installs became bucket-first. An operator
+still holding a legacy (pre-S3-only) volume can retrieve the tool from git
+history (the parent of the deletion commit) and run that version against the
+old trees — it is no longer maintained or tested. The `exports` root is the
 one exception to the
 verbatim mirror: each legacy episode pair
 (`<episode>/<revision>/<name>` plus its generation-less `.json`
@@ -994,7 +994,9 @@ the app (they remain untouched on disk as volumes until step e).
 
 a. **Copy, with the pre-swap code still running** (or host-side from a
    checkout whose env vars point `DOSSIER_*_DIR` at the old trees / bind-mounted
-   volume paths and `DOSSIER_S3_*` at the bucket + key files). For a
+   volume paths and `DOSSIER_S3_*` at the bucket + key files). Restore
+   `tools/copy_to_s3.py` from git history into that checkout first (see
+   Cutover above) — current code no longer ships it. For a
    named-volume deployment, mount the old volume read-only into a throwaway
    container instead of stopping the stack — e.g. datasets (adjust the volume
    and `--src` per root; key files are mounted read-only and referenced by

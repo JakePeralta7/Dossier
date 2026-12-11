@@ -57,7 +57,7 @@ them in `settings.json` after boot takes effect only after a restart. Editing th
 file is re-read on each request.
 
 **Upload staging:** the API can ingest synchronously and stage uploads, so `api` mounts
-`uploads` **read-write**; the `ingest_episode` task gives the same path a worker-side option.
+`uploads` **read-write**; re-ingest runs synchronously through the API endpoint.
 Staged objects are PUT into the bucket at ingest and the staging tree is scratch, never the
 storage of record.
 
@@ -110,7 +110,7 @@ during setup.
 - UI: <http://localhost:8000/ui/> (the wizard until setup completes)
 - Liveness: <http://localhost:8000/health> (always 200)
 - Readiness: <http://localhost:8000/readyz> (503 until setup completes and the live S3
-  config is configured, then mirrors `/ready`)
+  config is configured, then runs the Postgres/Valkey dependency checks)
 
 Stop and keep volumes:
 
@@ -170,7 +170,10 @@ Key runtime settings:
 - `DOSSIER_FACE_BACKEND`, `DOSSIER_DIARIZER_BACKEND`, `DOSSIER_ASD_BACKEND`,
   `DOSSIER_VOICE_BACKEND`, `DOSSIER_VAD_BACKEND` — registry keys resolved at startup
 - `DOSSIER_MATCH_FLOOR`, `DOSSIER_MATCH_MARGIN`, `DOSSIER_ASD_*` — matching/ASD gates
-- `DOSSIER_DATASETS_DIR`, `DOSSIER_MODELS_DIR`, `DOSSIER_RUNS_DIR`, `DOSSIER_EXPORTS_DIR` — data roots
+- `DOSSIER_DATASETS_DIR`, `DOSSIER_MODELS_DIR`, `DOSSIER_EXPORTS_DIR` — data roots
+  (ephemeral scratch/cache in Compose; the bucket is the storage of record).
+  `DOSSIER_RUNS_DIR` is train-only: the training worker reads it directly for its
+  scratch root, and Compose sets it on the `train` service only
 - `DOSSIER_RESOURCES_GC_GRACE_DAYS`, `DOSSIER_EXPORTS_RETENTION_DAYS` — the resource
   GC grace window (default 7 days) and export retention (default 30 days; `0` keeps every
   export) for the `gc_resources`/`gc_exports` maintenance jobs
@@ -190,9 +193,11 @@ Key runtime settings:
   it never pins masters in the cache. See
   [storage.md](storage.md#object-store-phase-4-managed-masters--working-set-cache)
 - `DOSSIER_UPLOAD_DIR` — multipart staging; Compose sets `/data/uploads` on `api` and the workers
-- `DOSSIER_FILMCRAFT_CLI_PATH`, `DOSSIER_FILMCRAFT_EXPECTED_VERSION`, `DOSSIER_FILMCRAFT_DATA_DIR` —
-  the FilmCraft CLI binary, the version asserted at `edit` worker startup, and its writable data
-  directory (defaults `/usr/local/bin/filmcraft-cli`, `0.21.1`, `/tmp/filmcraft`)
+- `DOSSIER_FILMCRAFT_CLI_PATH`, `DOSSIER_FILMCRAFT_EXPECTED_VERSION` —
+  the FilmCraft CLI binary and the version asserted at `edit` worker startup
+  (defaults `/usr/local/bin/filmcraft-cli`, `0.21.1`). The CLI's own writable
+  data directory is the image's unprefixed `FILMCRAFT_DATA_DIR=/tmp/filmcraft`,
+  not an app setting.
 - `DOSSIER_CAPTIONS_FONT_SIZE`, `DOSSIER_CAPTIONS_MARGIN`, `DOSSIER_CAPTIONS_COLOR` — the caption
   track style the build applies (defaults `42`, `0.06` of the frame height, `#ffffff`); the font
   family comes from the show's font resource or FilmCraft's bundled fallback
@@ -316,7 +321,7 @@ migration URL out of the API environment.
 
 Migrations never run in the API process. The API can start while Postgres is briefly unavailable;
 `/readyz` (503 `setup_complete: false` pre-setup, 503 `s3_not_configured` post-setup while
-the live S3 config is incomplete, then the `/ready` dependency checks) returns
+the live S3 config is incomplete, then the Postgres/Valkey dependency checks) returns
 503 with `database`/`valkey` state instead of crashing, while `/health` stays a pure liveness
 check that never touches a dependency — the two must stay separate or workers, which wait on
 `service_healthy`, wedge behind a setup-mode API.
@@ -428,7 +433,7 @@ fontconfig, `fonts-noto-core` (OFL, includes Hebrew) and the official FilmCraft 
 release. The archive is downloaded at build time and verified against its published sha256; the
 binary is never committed. The image runs as uid 10001 with a read-only root filesystem and one
 job at a time (`DOSSIER_WORKER_MAX_JOBS=1`); `HOME`, the `XDG_*` caches, the fontconfig search
-path and `DOSSIER_FILMCRAFT_DATA_DIR` all live on the `/tmp` tmpfs.
+path and `FILMCRAFT_DATA_DIR` (the image env) all live on the `/tmp` tmpfs.
 
 On startup the `edit` worker asserts `filmcraft-cli --version` equals
 `DOSSIER_FILMCRAFT_EXPECTED_VERSION` (`0.21.1`); every other queue skips the check and never

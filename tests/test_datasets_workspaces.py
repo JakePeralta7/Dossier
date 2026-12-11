@@ -461,7 +461,6 @@ async def test_labels_pointer_protocol_and_torn_generation(
     service = LabelService(uow, datasets_dir=datasets_dir, store=store)
 
     first = await service.export(episode.id)
-    assert first.directory is None
     assert first.generation is not None
     assert store.objects[labels_current_key(PREFIX)].decode() == first.generation
 

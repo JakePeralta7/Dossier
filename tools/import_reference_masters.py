@@ -9,7 +9,7 @@ Re-runs are idempotent (verified objects are skipped, only the flip
 remains), a mismatch or missing file fails that file closed and leaves
 its rows untouched, and reporting is counts plus the stored relative
 path of each failure - never a credential value, never an absolute
-host path. Manual and gated like ``tools/copy_to_s3.py``: tests never
+host path. Manual and operator-gated: tests never
 call it against a real endpoint, and it never runs implicitly.
 
     uv run python tools/import_reference_masters.py --check-config

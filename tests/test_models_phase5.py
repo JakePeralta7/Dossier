@@ -215,7 +215,6 @@ async def test_pensieve_resolves_bucket_relative_model_row(
     )
     manifest = await service.export(show.id)
 
-    assert manifest.directory is None
     assert manifest.generation is not None
     slug = export_directory(tmp_path / "exports", show.name).name
     weight_key = pensieve_file_key(slug, manifest.generation, "weights/voice.onnx")
@@ -251,7 +250,6 @@ async def test_pensieve_bucket_wins_over_stale_local_cache(
     )
     manifest = await service.export(show.id)
 
-    assert manifest.directory is None
     assert manifest.generation is not None
     slug = export_directory(tmp_path / "exports", show.name).name
     weight_key = pensieve_file_key(slug, manifest.generation, "weights/voice.onnx")
@@ -279,7 +277,6 @@ async def test_pensieve_absolute_legacy_row_still_resolves_locally(
     )
     manifest = await service.export(show.id)
 
-    assert manifest.directory is None
     assert manifest.generation is not None
     slug = export_directory(tmp_path / "exports", show.name).name
     weight_key = pensieve_file_key(slug, manifest.generation, "weights/voice.onnx")

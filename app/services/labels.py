@@ -103,9 +103,6 @@ class LabelExportResult:
     turn_count: int
     person_count: int
     face_count: int
-    # Always None in object-store mode; the published generation is named by
-    # ``generation`` names the published generation instead.
-    directory: Path | None
     generation: str | None = None
 
 
@@ -194,7 +191,6 @@ class LabelService(BaseService):
         prefix = await resolve_workspace_prefix(self._store, episode, sources)
         generation = uuid4().hex
         await self._publish_to_store(prefix, generation, bodies, manifest)
-        directory: Path | None = None
         await report(1.0, "labels exported")
         logger.info(
             "exported %d turns, %d people and %d faces for episode %s",
@@ -208,7 +204,6 @@ class LabelService(BaseService):
             turn_count=len(rttm_turns),
             person_count=len(person_labels),
             face_count=len(face_labels),
-            directory=directory,
             generation=generation,
         )
 

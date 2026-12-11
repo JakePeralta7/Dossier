@@ -37,8 +37,8 @@ Changing it later does not change an already-initialized database password; use 
 - UI: <http://localhost:8000/ui/> (the wizard until setup completes)
 - Health: <http://localhost:8000/health> (always 200, including during setup)
 - Readiness: <http://localhost:8000/readyz> (503 `{"setup_complete": false}` until setup
-  completes; afterwards also 503 until the live S3 config is configured, then the same
-  dependency checks as `/ready`)
+  completes; afterwards also 503 until the live S3 config is configured, then the
+  Postgres/Valkey dependency checks)
 
 Background knobs (backends, thresholds, pool sizes) are **environment variables**, not a
 file: set them in the host shell and Compose interpolates them into `x-app-env` with the
@@ -117,7 +117,7 @@ docker compose -f compose.yaml -f compose.dev.yaml exec \
 All milestones are implemented end to end:
 
 - **Scaffold and infrastructure** — Compose topology, Docker images, pgvector/Postgres 19,
-  Valkey/arq, `/health` and a real `/ready`, security headers, SPA mount and CI-style checks.
+  Valkey/arq, `/health` and `/readyz`, security headers, SPA mount and CI-style checks.
 - **Data foundation** — 14 typed ORM models, repositories, UnitOfWork, services, registries,
   Alembic revisions (including biometric FK indexes and null-safe job idempotency).
 - **Ingest and playback** — bundle discovery, ffprobe, hashing, dedupe, dataset storage, range

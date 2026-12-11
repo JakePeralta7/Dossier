@@ -74,7 +74,8 @@ Voiceprints and faceprints are biometric templates:
 
 ## Retention
 
-- `DOSSIER_RETENTION_DAYS` sets the retention window (default 365 days).
+- `DOSSIER_EXPORTS_RETENTION_DAYS` sets the export retention window (default 30 days;
+  `0` keeps every export). There is no general retention knob for other data.
 - A `gc` command (M2+) removes stale `analysis/` output and old runs. It never deletes labels
   without explicit confirmation.
 - The `gc_resources`/`gc_exports` sweeps apply the same retention windows in object-store
@@ -102,7 +103,7 @@ Voiceprints and faceprints are biometric templates:
 
 - Job logs live under the episode/run directories, not in the database. They must not contain
   embeddings, raw audio, or full filesystem paths beyond the data roots.
-- `/health` and `/ready` are unauthenticated but expose only liveness/readiness state.
+- `/health` and `/readyz` are unauthenticated but expose only liveness/readiness state.
 - Do not attach masters or biometric samples to bug reports. A reproduction should use synthetic
   fixtures.
 
@@ -131,6 +132,6 @@ Voiceprints and faceprints are biometric templates:
    volumes out of git and off shared drives. There is no env file to protect — do not create one;
    secrets are never committed and never printed.
 3. Verify volume encryption and backup restoration at least once per deployment.
-4. Review `retention_days` and run `gc` on a schedule.
+4. Review `DOSSIER_EXPORTS_RETENTION_DAYS` and run the `gc_exports`/`gc_resources` jobs on a schedule.
 5. Before any migration: dump, then migrate, then run schema checks.
 6. Before any export: confirm consent and that no biometric rows are included.

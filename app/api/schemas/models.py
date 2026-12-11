@@ -33,8 +33,11 @@ class TrainingRunCreate(APIModel):
     """Start an eval or train run.
 
     ``params`` is passed to the train worker unchanged. Eval needs either
-    ``episode_id`` or ``params.dataset_dir``; the worker fails clearly when it
-    has neither. Training support is per kind: voice and asd only.
+    ``episode_id`` or ``params.dataset_dir`` (a bucket-relative workspace
+    prefix, not a local directory); the worker fails clearly when it
+    has neither. Training support is per kind: voice and asd only. The
+    local directory params ``datasets_dir``/``runs_dir``/``models_dir`` are
+    rejected: the bucket is authoritative.
     """
 
     kind: ModelKind

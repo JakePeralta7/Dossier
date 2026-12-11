@@ -891,7 +891,6 @@ async def test_pensieve_generation_invisible_until_marker(
 
     manifest = await service.export(show.id, include_weights=False)
 
-    assert manifest.directory is None
     assert manifest.generation is not None
     generation = manifest.generation
     slug = export_directory(exports, show.name).name
