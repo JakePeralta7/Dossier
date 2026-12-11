@@ -116,9 +116,21 @@ async def run_builder(
 # --------------------------------------------------------------- builder
 
 
-def test_the_cli_timeout_budget_fits_the_task_timeout() -> None:
-    # Three script passes plus at most four QC stills must fit filmcraft_build.
-    assert DEFAULT_TIMEOUT_S * 3 + QC_TIMEOUT_S * 4 < 15 * 60
+def test_the_cli_timeout_budgets_fit_the_task_timeouts() -> None:
+    # Cross-file invariant (merged with the former export-file deadlines
+    # test): every inner per-call budget must leave room inside the
+    # queue-task timeout registered for its job. Budgets come from the
+    # defaults/settings actually used; limits come from the registry.
+    import app.queue.tasks  # noqa: F401 - importing it registers every task
+    from app.queue.registry import TASK_REGISTRY
+
+    # Three script passes plus at most four QC stills fit filmcraft_build.
+    build_budget_s = DEFAULT_TIMEOUT_S * 3 + QC_TIMEOUT_S * 4
+    assert build_budget_s < TASK_REGISTRY.get("filmcraft_build").timeout_s
+    render_budget_s = settings.render_still_timeout_s * settings.render_max_stills
+    assert render_budget_s < TASK_REGISTRY.get("filmcraft_render").timeout_s
+    assert settings.export_timeout_s < TASK_REGISTRY.get("filmcraft_export").timeout_s
+    assert settings.proxy_timeout_s < TASK_REGISTRY.get("filmcraft_proxy").timeout_s
 
 
 async def test_builder_emits_the_exact_command_sequence(tmp_path: Path) -> None:
@@ -877,12 +889,15 @@ async def test_resources_and_captions_drive_the_finish_passes(
     # Imports are cam-1, cam-2, program, brand, end card, SFX: items 1..6.
     assert places[4]["item"] == 4  # brand on V2 over the whole program
     assert places[4]["duration"] == {"seconds": 2.5}
+    assert (places[4]["video"], places[4]["audio"]) == (True, False)  # brand is video-only
     assert places[5]["item"] == 5  # end card after the last cut
     assert places[5]["seconds"] == 2.5
     assert places[5]["duration"] == {"seconds": 3.0}
+    assert (places[5]["video"], places[5]["audio"]) == (True, False)
     assert places[6]["item"] == 6  # SFX at the first cut
     assert places[6]["seconds"] == 0.0
     assert places[6]["duration"] == {"seconds": 1.5}
+    assert (places[6]["video"], places[6]["audio"]) == (False, True)  # SFX is audio-only
     tracks_command = next(command for command in assembly if command["id"] == "sequence.addTracks")
     assert tracks_command["params"] == {"video": 1, "audio": 1}
 
@@ -917,6 +932,15 @@ async def test_resources_and_captions_drive_the_finish_passes(
     assert (opacity["clip"], opacity["param"], opacity["value"]) == (5, "opacity", 80.0)
     gain = next(command["params"] for command in finish if command["id"] == "clip.audioGain")
     assert (gain["clips"], gain["db"]) == ([7], -12.0)
+    assert gain["mode"] == "set"
+    # The brand opacity effect is fitted to frame before it is applied; the
+    # image end card in this build carries no transition of its own.
+    fit_clips = [
+        command["params"]["clips"]
+        for command in finish
+        if command["id"] == "clip.fitToFrame"
+    ]
+    assert [5] in fit_clips
 
     manifest = json.loads(service._store.objects[manifest_key(PREFIX, 1)].decode("utf-8"))
     kinds = [resource["kind"] for resource in manifest["resources"]]
@@ -1097,10 +1121,15 @@ async def test_a_video_end_card_places_its_audio_and_a_transition(
     ]
     assert [params["track"] for params in end_places] == ["V1", "A1"]
     assert [params["item"] for params in end_places] == [4, 4]
+    assert [(params["video"], params["audio"]) for params in end_places] == [
+        (True, False),
+        (False, True),
+    ]
     finish = runner.scripts[2]
     transition = next(command["params"] for command in finish if command["id"] == "sequence.applyVideoTransition")
     # The V1 end-card clip is the fifth placement of the assemble pass.
     assert transition["clip"] == 5
+    assert transition["effect"] == "cross_dissolve"
 
 
 async def test_a_missing_brand_file_is_a_warning_not_a_failure(

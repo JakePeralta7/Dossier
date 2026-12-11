@@ -235,38 +235,33 @@ class _FailingHeadStore(FakeObjectStore):
         raise StorageError("object storage operation failed")
 
 
-async def test_head_failure_maps_to_upload_failed(tmp_path: Path) -> None:
-    models_dir = tmp_path / "models"
-    models_dir.mkdir(parents=True)
-    (models_dir / "plain.bin").write_bytes(b"plain-bytes")
-    artifact = _artifact("Plain file", "plain.bin", b"plain-bytes")
-
-    with pytest.raises(ModelDownloadError) as caught:
-        await download_and_upload_models(
-            _FailingHeadStore(), models_dir, artifacts=(artifact,)
-        )
-
-    assert caught.value.code == "upload_failed"
-
-
-async def test_put_failure_maps_to_upload_failed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("scenario", "expected_code"),
+    [
+        ("head_failure", "upload_failed"),
+        ("put_failure", "upload_failed"),
+        ("missing_store", "not_configured"),
+    ],
+)
+async def test_upload_error_taxonomy(
+    tmp_path: Path, scenario: str, expected_code: str
 ) -> None:
-    store = CountingStore(fail_put_at=1)
     models_dir = tmp_path / "models"
     models_dir.mkdir(parents=True)
     (models_dir / "plain.bin").write_bytes(b"plain-bytes")
     artifact = _artifact("Plain file", "plain.bin", b"plain-bytes")
+
+    store: FakeObjectStore | None
+    if scenario == "head_failure":
+        store = _FailingHeadStore()
+    elif scenario == "put_failure":
+        store = CountingStore(fail_put_at=1)
+    else:
+        store = None
 
     with pytest.raises(ModelDownloadError) as caught:
         await download_and_upload_models(store, models_dir, artifacts=(artifact,))
 
-    assert caught.value.code == "upload_failed"
-    assert store.objects == {}
-
-
-async def test_missing_store_is_not_configured(tmp_path: Path) -> None:
-    with pytest.raises(ModelDownloadError) as caught:
-        await download_and_upload_models(None, tmp_path / "models")
-
-    assert caught.value.code == "not_configured"
+    assert caught.value.code == expected_code
+    if store is not None:
+        assert store.objects == {}

@@ -10,22 +10,47 @@ import hashlib
 import io
 import json
 import os
+import socket
 import sys
 import types
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import psycopg
 import pytest
 
 from app.core.ids import new_uuid7
-from dossier_training import worker as train_worker
-from dossier_training.asd.dataset import discover_episodes, load_turns
-from dossier_training.storage import (
+
+pytest.importorskip("dossier_training")  # training/ is put on sys.path by conftest
+
+from dossier_training import worker as train_worker  # noqa: E402
+from dossier_training.asd.dataset import discover_episodes, load_turns  # noqa: E402
+from dossier_training.storage import (  # noqa: E402
     TrainingObjectStore,
     TrainingStorageError,
     materialize_prefix,
     resolve_s3_settings,
+)
+
+
+def _database_reachable() -> bool:
+    """Short TCP probe of the DSN the test would connect to (no auth attempt)."""
+
+    parsed = urlparse(train_worker.database_dsn())
+    try:
+        with socket.create_connection(
+            (parsed.hostname or "localhost", parsed.port or 5432), timeout=2
+        ):
+            return True
+    except OSError:
+        return False
+
+
+DATABASE_REACHABLE = _database_reachable()
+requires_database = pytest.mark.skipif(
+    not DATABASE_REACHABLE,
+    reason="test database is not reachable at the configured DSN host",
 )
 
 
@@ -301,6 +326,7 @@ def test_s3_mode_local_datasets_dir_does_not_shadow_bucket(
             train_worker._remove_scratch(scratch)
 
 
+@requires_database
 def test_episode_workspace_prefix_legacy_head_walk(
     store: TrainingObjectStore, client: FakeS3Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -577,16 +603,36 @@ def test_training_reader_blank_env_falls_through_to_persisted_file(
     assert resolved["bucket"] == "file-bucket"
 
 
-def test_training_blank_config_dir_env_is_the_default_never_cwd(
-    monkeypatch: pytest.MonkeyPatch,
+def test_training_blank_config_dir_env_never_reads_cwd_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from dossier_training.storage import _persisted_config_dir  # noqa: SLF001
-
     _clear_s3_env(monkeypatch)
-    monkeypatch.setenv("DOSSIER_CONFIG_DIR", "")
+    # A settings.json sitting in the working directory must never be picked
+    # up when DOSSIER_CONFIG_DIR is blank or "." (both mean "unset"): the
+    # reader falls back to the absolute default config dir instead.
+    (tmp_path / "settings.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "s3_endpoint_url": "https://cwd-sentinel.example.test:9000",
+                "s3_bucket": "cwd-sentinel-bucket",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
 
-    assert _persisted_config_dir() == Path("/config")  # noqa: SLF001
-    assert _persisted_config_dir() != Path(".")  # noqa: SLF001
+    for blank in ("", ".", "  "):
+        monkeypatch.setenv("DOSSIER_CONFIG_DIR", blank)
+        resolved = resolve_s3_settings()
+        assert resolved["bucket"] != "cwd-sentinel-bucket"
+        assert resolved["endpoint_url"] != "https://cwd-sentinel.example.test:9000"
+
+    # Even a malformed CWD settings.json is ignored (no fail-closed error).
+    (tmp_path / "settings.json").write_text("{not json", encoding="utf-8")
+    monkeypatch.setenv("DOSSIER_CONFIG_DIR", "")
+    resolved = resolve_s3_settings()
+    assert resolved["bucket"] != "cwd-sentinel-bucket"
 
 
 def test_training_reader_malformed_file_fails_closed(
@@ -610,28 +656,9 @@ class _FakeBotocoreConfig:
         self.kwargs = kwargs
 
 
-def test_training_from_env_reads_persisted_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _clear_s3_env(monkeypatch)
-    access = tmp_path / "s3_access_key"
-    secret = tmp_path / "s3_secret_key"
-    access.write_text("AKID\n", encoding="utf-8")
-    secret.write_text("SECRET\n", encoding="utf-8")
-    (tmp_path / "settings.json").write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "s3_endpoint_url": "https://file.example.test:9000",
-                "s3_bucket": "file-bucket",
-                "s3_addressing_style": "virtual",
-                "s3_access_key_file": str(access),
-                "s3_secret_key_file": str(secret),
-            }
-        ),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(tmp_path))
+@pytest.fixture
+def fake_boto3(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Stub boto3/botocore in sys.modules; yields the captured client kwargs."""
 
     captured: dict[str, Any] = {}
     fake_client = FakeS3Client()
@@ -650,16 +677,23 @@ def test_training_from_env_reads_persisted_file(
     monkeypatch.setitem(sys.modules, "boto3", boto3)
     monkeypatch.setitem(sys.modules, "botocore", botocore)
     monkeypatch.setitem(sys.modules, "botocore.config", config_module)
-
-    store = TrainingObjectStore.from_env()
-
-    assert store._bucket == "file-bucket"  # noqa: SLF001 - no public accessor
-    assert captured["endpoint_url"] == "https://file.example.test:9000"
-    assert captured["config"].kwargs["s3"] == {"addressing_style": "virtual"}
+    return captured
 
 
-def test_training_from_env_defaults_schemesless_endpoint_to_http(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("persisted_endpoint", "expected_endpoint"),
+    [
+        ("https://file.example.test:9000", "https://file.example.test:9000"),
+        ("file.example.test:9000", "http://file.example.test:9000"),
+    ],
+    ids=["explicit-https", "schemesless-defaults-to-http"],
+)
+def test_training_from_env_reads_persisted_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_boto3: dict[str, Any],
+    persisted_endpoint: str,
+    expected_endpoint: str,
 ) -> None:
     _clear_s3_env(monkeypatch)
     access = tmp_path / "s3_access_key"
@@ -670,8 +704,9 @@ def test_training_from_env_defaults_schemesless_endpoint_to_http(
         json.dumps(
             {
                 "schema_version": 1,
-                "s3_endpoint_url": "file.example.test:9000",
+                "s3_endpoint_url": persisted_endpoint,
                 "s3_bucket": "file-bucket",
+                "s3_addressing_style": "virtual",
                 "s3_access_key_file": str(access),
                 "s3_secret_key_file": str(secret),
             }
@@ -680,23 +715,11 @@ def test_training_from_env_defaults_schemesless_endpoint_to_http(
     )
     monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(tmp_path))
 
-    captured: dict[str, Any] = {}
-    fake_client = FakeS3Client()
-    boto3 = types.ModuleType("boto3")
+    store = TrainingObjectStore.from_env()
 
-    def client(service: str, **kwargs: Any) -> FakeS3Client:
-        captured.update(kwargs)
-        return fake_client
+    assert store._bucket == "file-bucket"  # noqa: SLF001 - no public accessor
+    assert fake_boto3["service"] == "s3"
+    assert fake_boto3["endpoint_url"] == expected_endpoint
+    assert fake_boto3["config"].kwargs["s3"] == {"addressing_style": "virtual"}
 
-    boto3.client = client  # type: ignore[attr-defined]
-    botocore = types.ModuleType("botocore")
-    config_module = types.ModuleType("botocore.config")
-    config_module.Config = _FakeBotocoreConfig  # type: ignore[attr-defined]
-    botocore.config = config_module  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "boto3", boto3)
-    monkeypatch.setitem(sys.modules, "botocore", botocore)
-    monkeypatch.setitem(sys.modules, "botocore.config", config_module)
 
-    TrainingObjectStore.from_env()
-
-    assert captured["endpoint_url"] == "http://file.example.test:9000"

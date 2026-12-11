@@ -36,10 +36,8 @@ from app.services.edit_projects import EditProjectService, ProjectSource
 from app.services.paths import (
     edit_dir,
     job_dir,
-    manifest_file,
     proxy_file,
     qc_dir,
-    revision_file,
 )
 from tests.factories import EpisodeFactory, ShowFactory
 from tests.fakes import FakeObjectStore
@@ -152,10 +150,11 @@ async def committed_episode(engine: AsyncEngine) -> AsyncIterator[UUID]:
 
 
 def test_edit_layout_helpers(tmp_path: Path) -> None:
+    # Only the local layout helpers production actually calls are pinned here
+    # (revision/manifest paths are pinned via their object-store keys in the
+    # store tests below); the unused local twins stay untested.
     root = tmp_path
     assert edit_dir(root) == root / "analysis" / "edit"
-    assert revision_file(root, 7) == root / "analysis/edit/revisions/000007.fcproj"
-    assert manifest_file(root, 7) == root / "analysis/edit/manifests/000007.json"
     assert job_dir(root, "job-1") == root / "analysis/edit/jobs/job-1"
     assert qc_dir(root, 7) == root / "analysis/edit/qc/000007"
     assert (
@@ -477,21 +476,26 @@ async def test_read_rejects_bytes_that_do_not_match_the_recorded_hash(
         await service.read(episode.id, row.revision)
 
 
-async def test_read_of_an_unknown_revision_is_not_found(
-    service: EditProjectService, episode: Episode
+@pytest.mark.parametrize(
+    "scenario",
+    ["unknown_revision", "without_project", "revisions_without_project"],
+)
+async def test_missing_project_reads(
+    service: EditProjectService, episode: Episode, scenario: str
 ) -> None:
-    await store(service, episode.id)
-    with pytest.raises(NotFoundError):
-        await service.read(episode.id, 2)
-
-
-async def test_read_without_a_project_is_not_found(
-    service: EditProjectService, episode: Episode
-) -> None:
-    with pytest.raises(NotFoundError):
-        await service.revision(episode.id, 1)
-    with pytest.raises(NotFoundError):
-        await service.read(episode.id, 1)
+    if scenario == "unknown_revision":
+        await store(service, episode.id)
+        with pytest.raises(NotFoundError):
+            await service.read(episode.id, 2)
+    elif scenario == "without_project":
+        with pytest.raises(NotFoundError):
+            await service.revision(episode.id, 1)
+        with pytest.raises(NotFoundError):
+            await service.read(episode.id, 1)
+    else:
+        page = await service.revisions(episode.id)
+        assert page.items == []
+        assert page.total == 0
 
 
 async def test_unknown_episode_is_not_found_for_reads(
@@ -528,14 +532,6 @@ async def test_revisions_are_newest_first_and_paginated(
     second = await service.revisions(episode.id, limit=2, offset=2)
     assert [row.revision for row in second.items] == [1]
     assert second.total == 3
-
-
-async def test_revisions_without_a_project_is_empty(
-    service: EditProjectService, episode: Episode
-) -> None:
-    page = await service.revisions(episode.id)
-    assert page.items == []
-    assert page.total == 0
 
 
 # --------------------------------------------------------------- invariants

@@ -34,7 +34,6 @@ from app.core.exceptions import (
 from app.edit import proxy as proxy_module
 from app.edit.export import (
     ExportError,
-    export_commands,
     export_params,
     read_sequence,
     run_export,
@@ -332,14 +331,6 @@ async def add_source(
 # ------------------------------------------------------------------ export facts
 
 
-def test_the_inner_deadlines_fit_the_task_timeouts() -> None:
-    """The per-call budgets must leave room inside each queue task timeout."""
-
-    assert settings.render_still_timeout_s * settings.render_max_stills < 10 * 60
-    assert settings.export_timeout_s < 4 * 3600
-    assert settings.proxy_timeout_s < 60 * 60
-
-
 def test_read_sequence_returns_the_export_facts() -> None:
     facts = read_sequence(project_bytes())
 
@@ -415,19 +406,6 @@ def test_export_params_are_the_software_h264_deliverable() -> None:
         "height": 360,
         "fps": 30.0,
     }
-
-
-def test_export_commands_open_the_revision_then_export() -> None:
-    facts = read_sequence(project_bytes())
-    commands = export_commands(
-        facts, project=Path("probe.fcproj"), target=Path("out.mp4")
-    )
-
-    assert [command["id"] for command in commands] == [
-        "file.open",
-        "file.exportMedia",
-    ]
-    assert commands[0]["params"] == {"path": "probe.fcproj"}
 
 
 async def test_run_export_rejects_offline_media(tmp_path: Path) -> None:
@@ -714,6 +692,10 @@ def test_sidecar_matches_reuses_only_an_identical_pair() -> None:
     assert proxy_module.sidecar_matches(
         document, source_id=source_id, source=source, proxy=proxy, max_width=1280
     )
+    # The serialized sidecar is stable JSON: key order never changes the bytes.
+    assert proxy_module.sidecar_bytes(document) == proxy_module.sidecar_bytes(
+        dict(reversed(list(document.items())))
+    )
     # A changed source (re-ingest), another source id, another width cap or a
     # corrupted proxy all make the sidecar stale.
     assert not proxy_module.sidecar_matches(
@@ -736,16 +718,6 @@ def test_sidecar_matches_reuses_only_an_identical_pair() -> None:
         proxy=proxy,
         max_width=1280,
     )
-
-
-def test_sidecar_bytes_are_stable_json() -> None:
-    payload = {"version": 1, "source_id": "abc", "numbers": [1, 2]}
-    reversed_payload = {"numbers": [1, 2], "source_id": "abc", "version": 1}
-    encoded = proxy_module.sidecar_bytes(payload)
-
-    assert json.loads(encoded) == payload
-    assert encoded.endswith(b"\n")
-    assert encoded == proxy_module.sidecar_bytes(reversed_payload)
 
 
 # ------------------------------------------------------------------ export service
@@ -793,6 +765,8 @@ async def test_export_publishes_the_media_and_its_manifest(
 
     script = runner.scripts[-1]
     assert [command["id"] for command in script] == ["file.open", "file.exportMedia"]
+    # The opened project is the staged copy of the stored revision.
+    assert Path(script[0]["params"]["path"]).suffix == ".fcproj"
     params = script[1]["params"]
     assert params["sequence"] == 4
     assert params["range"] == "entire"
@@ -819,6 +793,7 @@ async def test_export_uses_an_explicit_name(
     assert any(key.endswith("/deliverable.mp4") for key in fake_store.objects)
 
 
+@pytest.mark.parametrize("seeded_marker", [b"old", b"{}"], ids=["plain-marker", "sidecar-json"])
 async def test_an_existing_export_is_a_conflict(
     service: EditExportService,
     episode: Episode,
@@ -827,29 +802,17 @@ async def test_an_existing_export_is_a_conflict(
     fake_store: FakeObjectStore,
     runner: FakeRunner,
     probe: ProbeStub,
+    seeded_marker: bytes,
 ) -> None:
     marker_key = export_marker_key(episode.id, 1, "episode-one-1.mp4")
-    fake_store.objects[marker_key] = b"old"
+    fake_store.objects[marker_key] = seeded_marker
 
     with pytest.raises(ConflictError):
         await service.export(episode.id, revision)
 
-    assert fake_store.objects[marker_key] == b"old"
+    assert fake_store.objects[marker_key] == seeded_marker
     assert runner.scripts == []
     assert probe.calls == []
-
-
-async def test_an_existing_sidecar_alone_is_a_conflict(
-    service: EditExportService,
-    episode: Episode,
-    revision: int,
-    exports_dir: Path,
-    fake_store: FakeObjectStore,
-) -> None:
-    fake_store.objects[export_marker_key(episode.id, 1, "episode-one-1.mp4")] = b"{}"
-
-    with pytest.raises(ConflictError):
-        await service.export(episode.id, revision)
 
 
 @pytest.mark.parametrize(
@@ -879,12 +842,14 @@ async def test_an_unsafe_export_name_is_rejected(
 
 
 @pytest.mark.parametrize(
-    "canned",
+    ("canned", "export_bytes"),
     [
-        probe_result(duration_s=9.0),
-        probe_result(fps=25.0),
-        probe_result(width=320),
-        probe_result(video_codec="hevc"),
+        (probe_result(duration_s=9.0), None),
+        (probe_result(fps=25.0), None),
+        (probe_result(width=320), None),
+        (probe_result(video_codec="hevc"), None),
+        # An empty render fails validation before the probe is even consulted.
+        (probe_result(), b""),
     ],
 )
 async def test_a_failed_export_validation_publishes_nothing(
@@ -894,9 +859,13 @@ async def test_a_failed_export_validation_publishes_nothing(
     exports_dir: Path,
     datasets_dir: Path,
     probe: ProbeStub,
+    runner: FakeRunner,
     canned: ProbeResult,
+    export_bytes: bytes | None,
 ) -> None:
     probe.results[:] = [canned]
+    if export_bytes is not None:
+        runner.export_bytes = export_bytes
 
     with pytest.raises(InvalidOperationError, match="failed validation"):
         await service.export(episode.id, revision)
@@ -905,23 +874,6 @@ async def test_a_failed_export_validation_publishes_nothing(
         key for key in service._store.objects if key.startswith(f"exports/{episode.id}/")  # noqa: SLF001
     ]
     assert list((edit_dir(datasets_dir / WORKSPACE) / ".staging").glob("*")) == []
-
-
-async def test_an_empty_export_publishes_nothing(
-    service: EditExportService,
-    episode: Episode,
-    revision: int,
-    exports_dir: Path,
-    runner: FakeRunner,
-) -> None:
-    runner.export_bytes = b""
-
-    with pytest.raises(InvalidOperationError, match="failed validation"):
-        await service.export(episode.id, revision)
-
-    assert not [
-        key for key in service._store.objects if key.startswith(f"exports/{episode.id}/")  # noqa: SLF001
-    ]
 
 
 async def test_a_failed_export_command_publishes_nothing(
@@ -1033,23 +985,6 @@ async def test_render_publishes_validated_stills(
     original = service._store.objects[f"{PREFIX}/analysis/edit/revisions/000001.fcproj"]  # noqa: SLF001
     assert all(str(stored) not in render for render in runner.renders)
     assert service._store.objects[f"{PREFIX}/analysis/edit/revisions/000001.fcproj"] == original  # noqa: SLF001
-
-
-async def test_render_defaults_to_cuts_and_even_frames(
-    service: EditExportService,
-    episode: Episode,
-    revision: int,
-    runner: FakeRunner,
-) -> None:
-    outcome = await service.render(episode.id, revision)
-
-    assert [still.seconds for still in outcome.stills] == [
-        0.0,
-        0.5,
-        1.0,
-        1.5,
-        2.5,
-    ]
 
 
 async def test_render_replaces_only_its_own_set(

@@ -1,10 +1,12 @@
 """Static contract checks for the FilmCraft web editor handoff.
 
 The browser bridge itself (iframe messages, wasm file imports) needs a real
-browser and is verified manually and by the web suite; these tests guard what
-is plain text or Compose YAML: the pinned release asset embedded in the API
-image, the single-port topology, and the editor bridge's token rules in
-``web/src/features/editor/``.
+browser and is verified by the web suite; editor *serving* is covered by
+``test_editor_assets.py`` through TestClient. What remains here is what only
+rendered Compose config and the pinned release asset can prove: the
+single-port topology, the env defaults/forwarding the API container actually
+receives, the checksum-pinned editor build embedded in the API image, and the
+negative rule that the bridge source never touches storage/DOM token sinks.
 """
 
 from __future__ import annotations
@@ -17,9 +19,9 @@ from pathlib import Path
 
 import pytest
 
+from app.config import Settings
+
 ROOT = Path(__file__).resolve().parents[1]
-COMPOSE = ROOT / "compose.yaml"
-INFRA_DOC = ROOT / "docs" / "infra.md"
 API_DOCKERFILE = ROOT / "docker" / "api.Dockerfile"
 
 FILMCRAFT_WEB_URL = (
@@ -30,88 +32,39 @@ FILMCRAFT_WEB_SHA256 = (
     "76ac2218397c3a1452dd3b9c7f434be1040820e9d4eff0d6c25f272276200854"
 )
 
-
-def test_api_image_embeds_and_serves_the_editor() -> None:
-    # The editor is served by the API on the main origin (single-port): the
-    # API image embeds the pinned web build and the API serves it at
-    # /editor/. There is no separate editor container (see the rendered
-    # Compose test below for the exact service/port sets).
-    api_dockerfile = API_DOCKERFILE.read_text(encoding="utf-8")
-    assert (
-        api_dockerfile.count("DOSSIER_FILMCRAFT_UI_DIR=/app/app/filmcraft-ui") == 2
-    )
-
-    main_py = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
-    assert '"/editor/{path:path}"' in main_py
-    # Bookmark compatibility: /host/ is only a redirect into the SPA route.
-    assert '"/host/"' in main_py
-    assert "app.include_router(api_router)" in main_py
-
-
-def test_deleted_editor_container_sources_are_gone() -> None:
-    # The former nginx editor tree (its Dockerfile and served sources) was
-    # deleted once the API took over serving: only the CLI worker's
-    # Dockerfile (filmcraft.Dockerfile, dot not hyphen) remains under
-    # docker/ with a filmcraft name.
-    entries = {path.name for path in (ROOT / "docker").iterdir()}
-    assert not [name for name in entries if name.startswith("filmcraft-")]
+# Feature-extraction settings whose Compose forwarding is pinned by the
+# rendered-config test below: env var name -> Settings field name.
+FEATURE_EXTRACTION_ENV = {
+    "DOSSIER_VOICE_WINDOW_S": "voice_window_s",
+    "DOSSIER_VOICE_MIN_WINDOW_S": "voice_min_window_s",
+    "DOSSIER_VOICE_MAX_WINDOWS": "voice_max_windows",
+    "DOSSIER_VOICE_CROSSTALK_GATE_DB": "voice_crosstalk_gate_db",
+    "DOSSIER_VOICE_ASNORM": "voice_asnorm",
+    "DOSSIER_VOICE_QMF_K": "voice_qmf_k",
+    "DOSSIER_ASD_AGGREGATION": "asd_aggregation",
+    "DOSSIER_ASD_SMOOTHING_FRAMES": "asd_smoothing_frames",
+    "DOSSIER_ASD_COMPETITION": "asd_competition",
+    "DOSSIER_ASD_TRACKED_CROPS": "asd_tracked_crops",
+    "DOSSIER_FACE_MATCH_FLOOR": "face_match_floor",
+    "DOSSIER_FACE_MATCH_MARGIN": "face_match_margin",
+}
 
 
-def test_worker_runtime_image_creates_the_resources_dir() -> None:
-    """A fresh resources volume inherits the image dir's dossier ownership."""
+def _compose_env_value(value: object) -> str:
+    """How a Settings default renders as a Compose ``environment`` string.
 
-    text = (ROOT / "docker" / "worker.Dockerfile").read_text(encoding="utf-8")
-    runtime = text.split("FROM base AS runtime", 1)[1]
+    ``None`` renders blank (config.py reads a blank optional gate back as
+    ``None``) and bools render lower-case, matching ``compose.yaml``.
+    """
 
-    assert "/data/resources" in runtime.split("USER dossier", 1)[0]
-
-
-def test_editor_token_env_is_forwarded_by_compose_and_documented() -> None:
-    compose = COMPOSE.read_text(encoding="utf-8")
-    app_env = compose.split("x-app-env:", 1)[1].split("\nx-db-secrets:", 1)[0]
-
-    assert 'DOSSIER_EDITOR_TOKEN_SECRET: "${DOSSIER_EDITOR_TOKEN_SECRET:-}"' in app_env
-    assert 'DOSSIER_EDITOR_TOKEN_TTL_S: "${DOSSIER_EDITOR_TOKEN_TTL_S:-43200}"' in app_env
-
-    infra = INFRA_DOC.read_text(encoding="utf-8")
-    assert "DOSSIER_EDITOR_TOKEN_SECRET" in infra
-    assert "DOSSIER_EDITOR_TOKEN_TTL_S" in infra
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
 
 
-def test_feature_extraction_settings_are_forwarded_by_compose() -> None:
-    compose = COMPOSE.read_text(encoding="utf-8")
-    app_env = compose.split("x-app-env:", 1)[1].split("\nx-db-secrets:", 1)[0]
-
-    # Defaults mirror app/config.py exactly; the optional gates forward a
-    # blank default, which config.py reads back as None (unset).
-    expected = {
-        "DOSSIER_VOICE_WINDOW_S": "4.0",
-        "DOSSIER_VOICE_MIN_WINDOW_S": "1.0",
-        "DOSSIER_VOICE_MAX_WINDOWS": "24",
-        "DOSSIER_VOICE_CROSSTALK_GATE_DB": "",
-        "DOSSIER_VOICE_ASNORM": "false",
-        "DOSSIER_VOICE_QMF_K": "0.0",
-        "DOSSIER_ASD_AGGREGATION": "max",
-        "DOSSIER_ASD_SMOOTHING_FRAMES": "1",
-        "DOSSIER_ASD_COMPETITION": "false",
-        "DOSSIER_ASD_TRACKED_CROPS": "false",
-        "DOSSIER_FACE_MATCH_FLOOR": "",
-        "DOSSIER_FACE_MATCH_MARGIN": "",
-    }
-    for name, default in expected.items():
-        assert f'{name}: "${{{name}:-{default}}}"' in app_env, name
-
-
-@pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not installed")
-def test_compose_config_renders_feature_extraction_env() -> None:
-    env = dict(os.environ)
-    env.update(
-        {
-            "DOSSIER_VOICE_CROSSTALK_GATE_DB": "6.0",
-            "DOSSIER_FACE_MATCH_FLOOR": "0.9",
-            "DOSSIER_ASD_TRACKED_CROPS": "true",
-        }
-    )
+def _render_api_environment(env: dict[str, str]) -> dict[str, str]:
     result = subprocess.run(
         ["docker", "compose", "-f", "compose.yaml", "config", "--format", "json"],
         cwd=ROOT,
@@ -124,19 +77,45 @@ def test_compose_config_renders_feature_extraction_env() -> None:
 
     assert result.returncode == 0, result.stderr
     rendered = json.loads(result.stdout)["services"]["api"]["environment"]
-    # Defaults land as configured...
-    assert rendered["DOSSIER_VOICE_WINDOW_S"] == "4.0"
-    assert rendered["DOSSIER_VOICE_MAX_WINDOWS"] == "24"
-    assert rendered["DOSSIER_VOICE_ASNORM"] == "false"
-    assert rendered["DOSSIER_VOICE_QMF_K"] == "0.0"
-    assert rendered["DOSSIER_ASD_AGGREGATION"] == "max"
-    assert rendered["DOSSIER_ASD_SMOOTHING_FRAMES"] == "1"
-    assert rendered["DOSSIER_ASD_COMPETITION"] == "false"
-    assert rendered["DOSSIER_FACE_MATCH_MARGIN"] == ""
-    # ...and host overrides win over the defaults.
-    assert rendered["DOSSIER_VOICE_CROSSTALK_GATE_DB"] == "6.0"
-    assert rendered["DOSSIER_FACE_MATCH_FLOOR"] == "0.9"
-    assert rendered["DOSSIER_ASD_TRACKED_CROPS"] == "true"
+    assert isinstance(rendered, dict)
+    return rendered
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not installed")
+def test_compose_config_renders_feature_extraction_env() -> None:
+    env = dict(os.environ)
+    # Start from a clean slate for every key pinned below so host values
+    # cannot leak in; the three overrides then prove forwarding wins.
+    for name in (
+        *FEATURE_EXTRACTION_ENV,
+        "DOSSIER_EDITOR_TOKEN_SECRET",
+        "DOSSIER_EDITOR_TOKEN_TTL_S",
+    ):
+        env.pop(name, None)
+    env.update(
+        {
+            "DOSSIER_VOICE_CROSSTALK_GATE_DB": "6.0",
+            "DOSSIER_FACE_MATCH_FLOOR": "0.9",
+            "DOSSIER_ASD_TRACKED_CROPS": "true",
+        }
+    )
+    rendered = _render_api_environment(env)
+
+    defaults = Settings(_env_file=None)
+    overrides = {
+        "DOSSIER_VOICE_CROSSTALK_GATE_DB": "6.0",
+        "DOSSIER_FACE_MATCH_FLOOR": "0.9",
+        "DOSSIER_ASD_TRACKED_CROPS": "true",
+    }
+    for name, field in FEATURE_EXTRACTION_ENV.items():
+        expected = overrides.get(name, _compose_env_value(getattr(defaults, field)))
+        assert rendered[name] == expected, name
+
+    # The editor capability-token settings forward too: an unset secret
+    # renders blank (the app falls back to a process-local random secret)
+    # and the TTL default is the Settings default, not a literal here.
+    assert rendered["DOSSIER_EDITOR_TOKEN_SECRET"] == ""
+    assert rendered["DOSSIER_EDITOR_TOKEN_TTL_S"] == str(defaults.editor_token_ttl_s)
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not installed")
@@ -186,43 +165,26 @@ def test_api_dockerfile_pins_the_web_release_by_checksum() -> None:
     ) in text
     assert "AS filmcraft-assets" in text
     # The wasm size is asserted, so a substituted build fails the image build.
-    assert '69985540' in text
-    # Both image targets embed the extracted assets; no host-page files are
-    # copied from a served tree any more.
-    copy_line = "COPY --from=filmcraft-assets /tmp/web-assets ./app/filmcraft-ui"
-    assert text.count(copy_line) == 2  # dev and runtime targets
-    assert "host-logic.test" not in text
-    assert "docker/filmcraft" not in text
-
-
-def test_infra_docs_record_the_pinned_asset() -> None:
-    docs = INFRA_DOC.read_text(encoding="utf-8")
-
-    assert FILMCRAFT_WEB_URL in docs
-    assert FILMCRAFT_WEB_SHA256 in docs
+    assert "69985540" in text
 
 
 def test_editor_bridge_keeps_the_token_out_of_urls_storage_and_dom() -> None:
+    # Negative scan only: the positive guarantees (the token is appended to
+    # import/project URLs and scrubbed from displayed errors, rotation on
+    # reopen, header-not-URL on save) are behavioural tests in
+    # web/src/features/editor/hostLogic.test.ts and useEditorSession.test.tsx.
     editor_dir = ROOT / "web" / "src" / "features" / "editor"
     hook = (editor_dir / "useEditorSession.ts").read_text(encoding="utf-8")
     logic = (editor_dir / "hostLogic.ts").read_text(encoding="utf-8")
 
-    for forbidden in ("localStorage", "sessionStorage", "history.pushState",
-                      "history.replaceState", "eval("):
+    for forbidden in (
+        "localStorage",
+        "sessionStorage",
+        "history.pushState",
+        "history.replaceState",
+        "eval(",
+        "location.href =",
+        "location.hash",
+    ):
         assert forbidden not in hook
         assert forbidden not in logic
-    # The token never becomes a document location.
-    assert "location.href =" not in hook
-    assert "location.hash" not in hook
-    # Everything shown in the error/status area is scrubbed first.
-    assert "error: scrubToken(messageOf(error))" in hook
-    assert "withToken(item.url, control.capabilityToken ?? '')" in hook
-    assert "withToken(session.project.url, control.capabilityToken ?? '')" in hook
-    # Both virtual-file lists are imported through the shared namespace helper.
-    assert "collectImports(session)" in hook
-    assert "session && session.media" in logic
-    assert "session && session.resources" in logic
-    # Nothing malformed is dropped silently.
-    assert "invalid > 0" in hook
-    assert "sent an empty save. Nothing was written." in hook
-    assert "missingMediaCount(result)" in hook

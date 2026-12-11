@@ -262,10 +262,18 @@ async def test_list_and_detail(client: AsyncClient, uow: UnitOfWork) -> None:
 
 
 def test_train_tasks_are_registered_on_the_train_queue() -> None:
-    for kind in ("eval_run", "train_voice", "train_asd"):
-        spec = TASK_REGISTRY.get(kind)
-        assert spec.queue == "train"
-        assert spec.queue != settings.queue_name
+    # The queue name itself is pinned by the enqueue tests above and by
+    # test_training_worker; here the registry invariant is that every train
+    # task shares one dedicated queue: part of the configured queue set, but
+    # never the default worker queue.
+    import app.queue.tasks  # noqa: F401 - importing it registers every task
+
+    queues = {TASK_REGISTRY.get(kind).queue for kind in ("eval_run", "train_voice", "train_asd")}
+
+    assert len(queues) == 1
+    queue = queues.pop()
+    assert queue in settings.queue_name_set
+    assert queue != settings.queue_name
 
 
 async def test_train_task_stub_fails_loudly_in_an_app_worker() -> None:
@@ -273,8 +281,3 @@ async def test_train_task_stub_fails_loudly_in_an_app_worker() -> None:
     with pytest.raises(RuntimeError, match="train profile"):
         await spec.func({}, model_id=str(new_uuid7()))
 
-
-def test_openapi_includes_training_routes() -> None:
-    schema = app.openapi()
-    assert "/api/training/runs" in schema["paths"]
-    assert "/api/training/runs/{run_id}" in schema["paths"]

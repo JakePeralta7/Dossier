@@ -8,15 +8,40 @@ transaction is invisible to it). Every row it creates is deleted in ``finally``.
 from __future__ import annotations
 
 import os
+import socket
 import uuid
 from pathlib import Path
+from urllib.parse import urlparse
 
 import psycopg
 import pytest
 
 from app.core.ids import new_uuid7
-from dossier_training import worker as train_worker
-from dossier_training.eval import Segment, build_report
+
+pytest.importorskip("dossier_training")  # training/ is put on sys.path by conftest
+
+from dossier_training import worker as train_worker  # noqa: E402
+from dossier_training.eval import Segment, build_report  # noqa: E402
+
+
+def _database_reachable() -> bool:
+    """Short TCP probe of the DSN the test would connect to (no auth attempt)."""
+
+    parsed = urlparse(train_worker.database_dsn())
+    try:
+        with socket.create_connection(
+            (parsed.hostname or "localhost", parsed.port or 5432), timeout=2
+        ):
+            return True
+    except OSError:
+        return False
+
+
+DATABASE_REACHABLE = _database_reachable()
+requires_database = pytest.mark.skipif(
+    not DATABASE_REACHABLE,
+    reason="test database is not reachable at the configured DSN host",
+)
 
 
 def _write_bundle(root: Path, reference: str) -> None:
@@ -89,6 +114,7 @@ def test_metrics_from_report_keeps_the_report_shape() -> None:
     assert metrics["summary"].startswith("Dossier eval report")
 
 
+@requires_database
 async def test_eval_run_evaluates_and_stores_metrics(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -214,6 +240,7 @@ def test_eval_params_reject_bad_numbers() -> None:
     ] is False
 
 
+@requires_database
 def test_eval_needs_an_episode_or_dataset_dir() -> None:
     with (
         psycopg.connect(train_worker.database_dsn()) as conn,
@@ -222,6 +249,7 @@ def test_eval_needs_an_episode_or_dataset_dir() -> None:
         train_worker._resolve_eval_root(conn, None, {}, object())  # type: ignore[arg-type]
 
 
+@requires_database
 async def test_eval_failure_marks_the_job_failed_with_the_exception() -> None:
     with psycopg.connect(train_worker.database_dsn()) as conn, conn.cursor() as cursor:
         cursor.execute(

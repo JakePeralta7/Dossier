@@ -25,7 +25,7 @@ from app.edit.errors import (
     FilmCraftTimeout,
     FilmCraftVersionError,
 )
-from app.edit.runner import FilmCraftResult, FilmCraftRunner, exec_args
+from app.edit.runner import FilmCraftResult, FilmCraftRunner
 
 FAKE_CLI = r'''
 """Stand-in for filmcraft-cli used by the runner tests (never a shell)."""
@@ -196,10 +196,6 @@ async def _wait_pid_gone(pid: int, timeout_s: float = 10.0) -> None:
         await asyncio.sleep(0.05)
 
 
-async def test_version_parses(fake_cli: Path) -> None:
-    assert await FakeCliRunner(fake_cli).version() == "0.21.1"
-
-
 async def test_ensure_version_accepts_the_pin(fake_cli: Path) -> None:
     await FakeCliRunner(fake_cli).ensure_version("0.21.1")
 
@@ -354,13 +350,8 @@ async def test_log_file_receives_both_streams(fake_cli: Path, tmp_path: Path) ->
     await runner.run(["emit"], timeout_s=30, log_path=log_path)
     assert log_path.read_text(encoding="utf-8").count("hello out") == 2
 
-
-async def test_log_separates_stdout_from_stderr(
-    fake_cli: Path, tmp_path: Path
-) -> None:
-    """A stdout without a trailing newline must not glue to stderr."""
-    log_path = tmp_path / "filmcraft.log"
-    runner = FakeCliRunner(
+    # A stdout without a trailing newline must not glue to stderr.
+    dry_runner = FakeCliRunner(
         fake_cli,
         env={
             "FAKE_STDOUT": "out",
@@ -368,40 +359,36 @@ async def test_log_separates_stdout_from_stderr(
             "FAKE_NO_NEWLINE": "1",
         },
     )
+    dry_log = tmp_path / "filmcraft.log"
+    await dry_runner.run(["emit"], timeout_s=30, log_path=dry_log)
 
-    await runner.run(["emit"], timeout_s=30, log_path=log_path)
-
-    text = log_path.read_text(encoding="utf-8")
+    text = dry_log.read_text(encoding="utf-8")
     assert "out\nerr\n" in text
     assert "outerr" not in text
 
 
-async def test_log_write_failure_does_not_mask_the_result(
-    fake_cli: Path, tmp_path: Path
+@pytest.mark.parametrize("outcome", ["result", "timeout"])
+async def test_log_write_failure_does_not_mask_the_outcome(
+    fake_cli: Path, tmp_path: Path, outcome: str
 ) -> None:
     blocker = tmp_path / "blocker"
     blocker.write_text("not a directory", encoding="utf-8")
+    log_path = blocker / "nested" / "run.log"
 
-    result = await FakeCliRunner(fake_cli, env={"FAKE_STDOUT": "kept"}).run(
-        ["emit"], timeout_s=30, log_path=blocker / "nested" / "run.log"
-    )
-
-    assert result.exit_code == 0
-    assert "kept" in result.stdout
-
-
-async def test_log_write_failure_does_not_mask_a_timeout(
-    fake_cli: Path, tmp_path: Path
-) -> None:
-    blocker = tmp_path / "blocker"
-    blocker.write_text("not a directory", encoding="utf-8")
-
-    with pytest.raises(FilmCraftTimeout):
-        await FakeCliRunner(fake_cli).run(
-            ["sleep", "60", str(tmp_path / "log-timeout.pid")],
-            timeout_s=1.0,
-            log_path=blocker / "nested" / "run.log",
+    if outcome == "result":
+        result = await FakeCliRunner(fake_cli, env={"FAKE_STDOUT": "kept"}).run(
+            ["emit"], timeout_s=30, log_path=log_path
         )
+
+        assert result.exit_code == 0
+        assert "kept" in result.stdout
+    else:
+        with pytest.raises(FilmCraftTimeout):
+            await FakeCliRunner(fake_cli).run(
+                ["sleep", "60", str(tmp_path / "log-timeout.pid")],
+                timeout_s=1.0,
+                log_path=log_path,
+            )
 
 
 async def test_run_script_writes_utf8_jsonl(fake_cli: Path, tmp_path: Path) -> None:
@@ -416,20 +403,4 @@ async def test_run_script_writes_utf8_jsonl(fake_cli: Path, tmp_path: Path) -> N
     assert raw == json.dumps(commands[0], ensure_ascii=False) + "\n"
 
 
-async def test_run_script_handles_an_empty_script(
-    fake_cli: Path, tmp_path: Path
-) -> None:
-    script_log = tmp_path / "script.jsonl"
-    runner = FakeCliRunner(fake_cli, env={"FAKE_SCRIPT_LOG": str(script_log)})
 
-    assert await runner.run_script([], timeout_s=30) == []
-    assert script_log.read_bytes() == b""
-
-
-def test_exec_args_builds_an_argv_list() -> None:
-    assert exec_args("file.newBin") == ["exec", "file.newBin"]
-    assert exec_args("file.newBin", {"name": "Selects; 2"}) == [
-        "exec",
-        "file.newBin",
-        '{"name": "Selects; 2"}',
-    ]

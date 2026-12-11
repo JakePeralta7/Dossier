@@ -39,13 +39,6 @@ class CaptionStyle:
     color: str = DEFAULT_COLOR
 
 
-def captions_source(root: Path) -> Path | None:
-    """``<episode>/analysis/captions.srt`` when it exists, else None."""
-
-    path = root / "analysis" / "captions.srt"
-    return path if path.is_file() else None
-
-
 def remap_cues(cues: Iterable[Cue], cuts: Iterable[Cut]) -> list[Cue]:
     """Move cues from source time onto the gap-compressed output timeline.
 
@@ -126,7 +119,6 @@ __all__ = [
     "BUNDLED_FONT_FALLBACK",
     "CaptionStyle",
     "caption_commands",
-    "captions_source",
     "remap_cues",
     "remap_srt",
 ]

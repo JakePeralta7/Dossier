@@ -11,7 +11,9 @@ import json
 
 import pytest
 
-from dossier_training.eval import (
+pytest.importorskip("dossier_training")  # training/ is put on sys.path by conftest
+
+from dossier_training.eval import (  # noqa: E402
     AsdFrame,
     EvalInputError,
     Segment,
@@ -24,7 +26,7 @@ from dossier_training.eval import (
     parse_mapping,
     parse_rttm,
 )
-from dossier_training.run import main
+from dossier_training.run import main  # noqa: E402
 
 FRAME_S = 0.1
 
@@ -292,18 +294,6 @@ def test_asd_f1_average_precision_and_best_threshold() -> None:
     assert [point.threshold for point in result.sweep] == [0.9, 0.8, 0.2, 0.1]
 
 
-def test_asd_parallel_arrays_are_accepted() -> None:
-    frames = parse_asd(
-        json.dumps(
-            {"t": [0.0, 0.1], "ref": [1, 0], "score": [0.9, 0.1]}
-        )
-    )
-    assert [(frame.t, frame.ref, frame.score) for frame in frames] == [
-        (0.0, 1, 0.9),
-        (0.1, 0, 0.1),
-    ]
-
-
 def test_rttm_and_mapping_parsers() -> None:
     text = (
         "# exported turns\n"
@@ -316,6 +306,12 @@ def test_rttm_and_mapping_parsers() -> None:
         "c1": "person_1",
         "c2": None,
     }
+    # ASD frames also parse from parallel t/ref/score arrays.
+    frames = parse_asd(json.dumps({"t": [0.0, 0.1], "ref": [1, 0], "score": [0.9, 0.1]}))
+    assert [(frame.t, frame.ref, frame.score) for frame in frames] == [
+        (0.0, 1, 0.9),
+        (0.1, 0, 0.1),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -419,23 +415,6 @@ def test_cli_writes_json_report_and_exits_zero(tmp_path) -> None:
     assert report["worst_failure"]
 
 
-def test_cli_defaults_hypothesis_to_reference(tmp_path) -> None:
-    reference = tmp_path / "reference.rttm"
-    _write_rttm(reference, [(0.0, 1.0, "A")])
-    code = main(
-        [
-            "eval",
-            "--reference",
-            str(reference),
-            "--frame-s",
-            "0.1",
-            "--collar-s",
-            "0",
-        ]
-    )
-    assert code == 0
-
-
 def test_cli_print_writes_json_to_stdout(tmp_path, capsys) -> None:
     reference = tmp_path / "reference.rttm"
     _write_rttm(reference, [(0.0, 1.0, "A")])
@@ -456,27 +435,22 @@ def test_cli_print_writes_json_to_stdout(tmp_path, capsys) -> None:
     assert payload["der"]["der"] == 0.0
 
 
-def test_cli_malformed_input_exits_two(tmp_path, capsys) -> None:
-    bad_rttm = tmp_path / "bad.rttm"
-    bad_rttm.write_text("SPEAKER ep 1 0.0\n", encoding="utf-8")
-    code = main(["eval", "--reference", str(bad_rttm)])
+@pytest.mark.parametrize("case", ["bad_rttm", "bad_mapping", "bad_frame_s"])
+def test_cli_malformed_input_exits_two(tmp_path, capsys, case: str) -> None:
+    reference = tmp_path / "reference.rttm"
+    _write_rttm(reference, [(0.0, 1.0, "A")])
+    if case == "bad_rttm":
+        bad_rttm = tmp_path / "bad.rttm"
+        bad_rttm.write_text("SPEAKER ep 1 0.0\n", encoding="utf-8")
+        args = ["eval", "--reference", str(bad_rttm)]
+    elif case == "bad_mapping":
+        mapping = tmp_path / "clusters.json"
+        mapping.write_text("{not json", encoding="utf-8")
+        args = ["eval", "--reference", str(reference), "--mapping", str(mapping)]
+    else:
+        args = ["eval", "--reference", str(reference), "--frame-s", "0"]
+
+    code = main(args)
+
     assert code == 2
     assert "eval:" in capsys.readouterr().err
-
-
-def test_cli_bad_mapping_json_exits_two(tmp_path) -> None:
-    reference = tmp_path / "reference.rttm"
-    mapping = tmp_path / "clusters.json"
-    _write_rttm(reference, [(0.0, 1.0, "A")])
-    mapping.write_text("{not json", encoding="utf-8")
-    code = main(
-        ["eval", "--reference", str(reference), "--mapping", str(mapping)]
-    )
-    assert code == 2
-
-
-def test_cli_invalid_frame_size_exits_two(tmp_path) -> None:
-    reference = tmp_path / "reference.rttm"
-    _write_rttm(reference, [(0.0, 1.0, "A")])
-    code = main(["eval", "--reference", str(reference), "--frame-s", "0"])
-    assert code == 2

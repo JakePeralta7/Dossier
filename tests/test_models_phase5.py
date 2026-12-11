@@ -26,7 +26,6 @@ from app.storage.base import (
 )
 from app.storage.models import (
     ModelDownloadCache,
-    configured_model_relatives,
     ensure_configured_models,
 )
 from tests.test_pensieve import _model, _person, _show
@@ -106,8 +105,29 @@ def store() -> FakeModelStore:
     return FakeModelStore()
 
 
-def _seed_configured(store: FakeModelStore, config: Settings) -> None:
-    files, trees = configured_model_relatives(config)
+# The configured-model set a default Settings must materialize, pinned
+# independently of ``configured_model_relatives``: if a default model path
+# changes, this list (and the seeded bucket objects) must change with it in
+# the same commit, instead of the test silently following the code.
+EXPECTED_MODEL_FILES = (
+    "face_detection_yunet_2023mar.onnx",
+    "sherpa-onnx-pyannote-segmentation-3-0/model.onnx",
+    "3dspeaker_speech_eres2net_sv_zh-cn_16k-common.onnx",
+    "asd.onnx",
+    "face_recognition_sface_2021dec.onnx",
+    "sherpa-onnx-whisper-small/small-encoder.int8.onnx",
+    "sherpa-onnx-whisper-small/small-decoder.int8.onnx",
+    "sherpa-onnx-whisper-small/small-tokens.txt",
+)
+EXPECTED_MODEL_TREES = (
+    "faster-whisper-large-v3-turbo-ct2",
+    "faster-whisper-large-v3-turbo-ct2-he",
+)
+
+
+def _seed_models(
+    store: FakeModelStore, files: tuple[str, ...], trees: tuple[str, ...]
+) -> None:
     for relative in files:
         store.put(f"models/{relative}", f"bytes:{relative}".encode())
     for relative in trees:
@@ -119,19 +139,25 @@ async def test_ensure_configured_models_materializes_files_and_trees(
     tmp_path: Path, store: FakeModelStore
 ) -> None:
     config = Settings(_env_file=None, models_dir=tmp_path / "models")
-    _seed_configured(store, config)
+    _seed_models(store, EXPECTED_MODEL_FILES, EXPECTED_MODEL_TREES)
 
     paths = await ensure_configured_models(store, config)
 
-    files, trees = configured_model_relatives(config)
-    for relative in files:
+    for relative in EXPECTED_MODEL_FILES:
         local = tmp_path / "models" / relative
         assert local.is_file()
         assert local.read_bytes() == f"bytes:{relative}".encode()
-    for relative in trees:
+    for relative in EXPECTED_MODEL_TREES:
         assert (tmp_path / "models" / relative / "model.bin").read_bytes() == b"snapshot-main"
         assert (tmp_path / "models" / relative / "config.json").is_file()
-    assert len(paths) >= len(files) + 2 * len(trees)
+    # The returned paths are exactly the pinned set (files plus each tree's
+    # two seeded objects), regardless of duplicate configured settings such
+    # as diarization-embedding/voice sharing one file.
+    expected_paths = set(EXPECTED_MODEL_FILES) | {
+        f"{tree}/{name}" for tree in EXPECTED_MODEL_TREES for name in ("model.bin", "config.json")
+    }
+    models_root = (tmp_path / "models").resolve()
+    assert {path.resolve().relative_to(models_root).as_posix() for path in paths} == expected_paths
 
     # Second run validates the cache by HEAD instead of refilling blindly.
     again = await ensure_configured_models(store, config)
@@ -147,11 +173,18 @@ async def test_ensure_skips_paths_outside_models_dir(
         models_dir=tmp_path / "models",
         face_model_path=outside,
     )
-    _seed_configured(store, config)
+    # Every pinned file except the face detector (now configured outside the
+    # models dir, so it must not be fetched into it either).
+    _seed_models(
+        store,
+        tuple(name for name in EXPECTED_MODEL_FILES if name != "face_detection_yunet_2023mar.onnx"),
+        EXPECTED_MODEL_TREES,
+    )
 
     await ensure_configured_models(store, config)
 
     assert not outside.exists()
+    assert not (tmp_path / "models" / "face_detection_yunet_2023mar.onnx").exists()
     assert (tmp_path / "models" / "asd.onnx").is_file()
 
 

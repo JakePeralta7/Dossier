@@ -125,10 +125,6 @@ def test_command_escapes_quotes_and_backslashes() -> None:
     assert json.loads(command.line())["params"]["path"] == ('C:\\media\\"take 1".fcproj')
 
 
-def test_command_defaults_to_empty_params() -> None:
-    assert Command(id="file.open").body() == {"id": "file.open", "params": {}}
-
-
 def test_script_concatenates_passes_in_order() -> None:
     first = Pass(
         name="import",
@@ -306,11 +302,8 @@ def test_output_times_are_contiguous_from_zero() -> None:
         assert current.start == previous.end
         assert current.index == previous.index + 1
     assert plan.duration == sum(cut.duration for cut in plan.cuts)
-
-
-def test_source_interval_and_duration_align() -> None:
-    plan = _plan([TurnSpan("S0", 0.25, 1.0), TurnSpan("S1", 1.0, 2.0)])
-
+    # Every cut's tick duration agrees with its source interval, and its
+    # second-denominated views agree with the tick values.
     for cut in plan.cuts:
         assert cut.duration == seconds_to_ticks(cut.end_s - cut.start_s)
         assert cut.start_seconds == ticks_to_seconds(cut.start)

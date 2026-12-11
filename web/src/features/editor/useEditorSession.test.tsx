@@ -219,6 +219,22 @@ describe('useEditorSession', () => {
     expect(latest().state).toBe('editing');
     expect(latest().missingMediaCount).toBe(2);
     expect(latest().warnings.join('\n')).toContain('2 missing media files');
+    // The project itself is opened through the token-appended URL.
+    expect(editor.openProject).toHaveBeenCalledWith(
+      `/api/episodes/${EPISODE_ID}/edit/project?browser=1&token=test-token`,
+    );
+  });
+
+  it('scrubs the capability token out of a flow error shown to the operator', async () => {
+    vi.spyOn(api, 'createEditSession').mockRejectedValue(
+      new Error('GET /api/episodes/e/edit/media/x.mp4?token=super-secret: HTTP 401'),
+    );
+    render(<Harness episodeId={EPISODE_ID} />);
+    stubIframe(makeEditor());
+
+    await waitFor(() => expect(latest().state).toBe('failed'));
+    expect(latest().error).not.toContain('super-secret');
+    expect(latest().error).toContain('token=…');
   });
 
   it('saves a project under If-Match and lands in saved with the revision copy', async () => {
@@ -335,6 +351,20 @@ describe('useEditorSession', () => {
 
     expect(latest().state).toBe('editing');
     expect(latest().statusText).toBe('Save failed.');
+  });
+
+  it('refuses a save whose bytes never arrived and writes nothing', async () => {
+    const editor = makeEditor();
+    const { fakeWindow } = await renderToEditing(makeEditSession(), editor);
+    const fetchMock = stubFetch(async () => saveResponse(200, { revision: 7 }));
+
+    dispatchEditorMessage(
+      { type: 'filmcraft:save', name: 'project', bytes: 'not-bytes' },
+      fakeWindow,
+    );
+    await waitFor(() => expect(latest().error).toContain('empty save'));
+    expect(latest().error).toContain('Nothing was written');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('downloads a non-project save and revokes the object URL after 60s', async () => {

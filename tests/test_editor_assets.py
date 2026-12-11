@@ -57,11 +57,23 @@ def test_editor_redirects_to_trailing_slash(client: TestClient, editor_ui: Path)
     assert response.headers["location"] == "/editor/"
 
 
-def test_editor_index_headers(client: TestClient, editor_ui: Path) -> None:
-    response = client.get("/editor/")
+@pytest.mark.parametrize(
+    "accept_encoding",
+    [None, "identity"],
+    ids=["default-encoding", "identity"],
+)
+def test_editor_index_headers(
+    client: TestClient, editor_ui: Path, accept_encoding: str | None
+) -> None:
+    # /editor/{path:path} with an empty path serves the same shell either way;
+    # an identity-only client is never handed a gzip body.
+    headers = {} if accept_encoding is None else {"Accept-Encoding": accept_encoding}
+    response = client.get("/editor/", headers=headers)
 
     assert response.status_code == 200
     assert response.content == INDEX
+    if accept_encoding == "identity":
+        assert "content-encoding" not in response.headers
     assert response.headers["cache-control"] == "no-cache"
     assert response.headers["content-security-policy"] == "frame-ancestors 'self'"
     assert "x-frame-options" not in response.headers
@@ -83,15 +95,6 @@ def test_editor_head_shows_headers_without_body(
     assert response.content == b""
     assert response.headers["cache-control"] == "no-cache"
     assert response.headers["content-security-policy"] == "frame-ancestors 'self'"
-
-
-def test_editor_index_at_root_path_param(client: TestClient, editor_ui: Path) -> None:
-    # /editor/{path:path} with an empty path serves the same shell.
-    response = client.get("/editor/", headers={"Accept-Encoding": "identity"})
-
-    assert response.status_code == 200
-    assert response.content == INDEX
-    assert "content-encoding" not in response.headers
 
 
 def test_editor_wasm_gzip_and_immutable_cache(
@@ -213,23 +216,24 @@ def test_host_static_files_not_served(client: TestClient, editor_ui: Path) -> No
     assert response.status_code == 404
 
 
-def test_ui_spa_csp_allows_framing_the_editor(
-    client: TestClient, editor_ui: Path
+@pytest.mark.parametrize(
+    ("path", "expect_spa_csp", "expect_ok"),
+    [
+        ("/ui/", True, False),
+        ("/health", False, True),
+    ],
+)
+def test_non_editor_paths_keep_frame_options_deny(
+    client: TestClient, editor_ui: Path, path: str, expect_spa_csp: bool, expect_ok: bool
 ) -> None:
     # The middleware sets the SPA CSP for /ui paths whether or not the built
-    # SPA is present in this tree; only the header is asserted.
-    response = client.get("/ui/")
+    # SPA is present in this tree; only the headers are asserted there.
+    response = client.get(path)
 
-    csp = response.headers.get("content-security-policy", "")
-    assert "frame-src 'self'" in csp
-    assert "frame-ancestors 'none'" in csp
+    if expect_ok:
+        assert response.status_code == 200
     assert response.headers.get("x-frame-options") == "DENY"
-
-
-def test_non_editor_paths_keep_frame_options_deny(
-    client: TestClient, editor_ui: Path
-) -> None:
-    response = client.get("/health")
-
-    assert response.status_code == 200
-    assert response.headers.get("x-frame-options") == "DENY"
+    if expect_spa_csp:
+        csp = response.headers.get("content-security-policy", "")
+        assert "frame-src 'self'" in csp
+        assert "frame-ancestors 'none'" in csp

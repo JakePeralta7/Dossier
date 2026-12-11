@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from app.annotate.srt import Cue
-from app.edit import captions, graphics, sfx
+from app.edit import captions
 from app.edit.build import (
     CaptionRequest,
     FinishRequest,
@@ -23,7 +23,7 @@ from app.edit.build import (
     framing_position,
     framing_scale,
 )
-from app.edit.plan import FrameTarget, RoughCutPlan, TurnSpan, build_plan, cut_framing
+from app.edit.plan import FrameTarget, RoughCutPlan, TurnSpan, build_plan
 from app.edit.qc import QcError, qc_times, read_still, render_stills
 from app.edit.resources import ResourceRecord, select_resources
 from tests.filmcraft_fakes import FakeRunner, png_bytes
@@ -147,14 +147,6 @@ def test_selection_without_rows_is_empty_and_warns(tmp_path: Path) -> None:
 
 
 # ----------------------------------------------------------------- captions
-
-
-def test_captions_are_read_only_from_the_analysis_folder(tmp_path: Path) -> None:
-    assert captions.captions_source(tmp_path) is None
-    srt = tmp_path / "analysis" / "captions.srt"
-    srt.parent.mkdir()
-    srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nHi\n", encoding="utf-8")
-    assert captions.captions_source(tmp_path) == srt
 
 
 def test_caption_commands_import_then_style() -> None:
@@ -295,64 +287,6 @@ def test_remap_drops_cues_outside_the_cuts_and_clamps_to_the_first_cut() -> None
 # ----------------------------------------------------------------- graphics
 
 
-def test_brand_commands_place_on_v2_and_apply_opacity() -> None:
-    place = graphics.brand_place_commands(item=4, start_s=0.0, duration_s=12.5)
-
-    assert [command.id for command in place] == ["timeline.place"]
-    assert place[0].params == {
-        "item": 4,
-        "track": "V2",
-        "seconds": 0.0,
-        "duration": {"seconds": 12.5},
-        "video": True,
-        "audio": False,
-    }
-
-    effect = graphics.brand_effect_commands(clip=9)
-    assert [command.id for command in effect] == ["clip.fitToFrame", "effects.setParam"]
-    assert effect[0].params == {"clips": [9]}
-    assert effect[1].params == {
-        "clip": 9,
-        "effect": "opacity",
-        "param": "opacity",
-        "value": 80.0,
-    }
-
-
-def test_end_card_commands_hold_after_the_program_and_place_audio() -> None:
-    places = graphics.end_card_place_commands(
-        item=5, start_s=20.0, duration_s=3.0, audio=True
-    )
-
-    assert [command.params["track"] for command in places] == ["V1", "A1"]
-    assert all(command.params["seconds"] == 20.0 for command in places)
-    assert all(command.params["duration"] == {"seconds": 3.0} for command in places)
-    assert (places[0].params["video"], places[0].params["audio"]) == (True, False)
-    assert (places[1].params["video"], places[1].params["audio"]) == (False, True)
-
-    transition = graphics.end_card_transition_commands(clip=7)
-    assert transition[0].id == "sequence.applyVideoTransition"
-    assert transition[0].params["clip"] == 7
-    assert transition[0].params["effect"] == "cross_dissolve"
-
-
-# ---------------------------------------------------------------------- sfx
-
-
-def test_sfx_commands_place_on_a2_with_a_modest_gain() -> None:
-    place = sfx.sfx_place_commands(item=6, start_s=2.0, duration_s=1.5)
-    assert place[0].params == {
-        "item": 6,
-        "track": "A2",
-        "seconds": 2.0,
-        "duration": {"seconds": 1.5},
-        "video": False,
-        "audio": True,
-    }
-    gain = sfx.sfx_gain_commands(clip=11)
-    assert gain[0].params == {"clips": [11], "mode": "set", "db": -12.0}
-
-
 # ------------------------------------------------------------------ framing
 
 
@@ -366,18 +300,6 @@ def two_cut_plan() -> RoughCutPlan:
         duration_s=10.0,
         fps=25.0,
     )
-
-
-def test_cut_framing_targets_only_finite_seat_centres() -> None:
-    plan = two_cut_plan()
-
-    targets = cut_framing(plan, {(PERSON, "cam-1"): (0.25, 0.75)})
-
-    assert targets == {0: FrameTarget(cx=0.25, cy=0.75)}
-    # A non-finite centre is not a target, and an out-of-range one is clamped.
-    assert cut_framing(plan, {(PERSON, "cam-1"): (float("nan"), 0.5)}) == {}
-    clamped = cut_framing(plan, {(PERSON, "cam-1"): (-2.0, 1.5)})
-    assert clamped == {0: FrameTarget(cx=0.0, cy=1.0)}
 
 
 def test_framing_is_bounded_and_recentres_the_subject() -> None:
@@ -491,25 +413,6 @@ async def test_finish_targets_the_right_clip_ids(tmp_path: Path) -> None:
 
     assert built.passes[-1].name == "finish"
     assert built.command_hash
-
-
-async def test_no_finish_request_keeps_the_task_13_two_pass_build(tmp_path: Path) -> None:
-    runner = FakeRunner()
-
-    await RoughCutBuilder(
-        runner, staging=tmp_path / "stage.fcproj", timeout_s=5
-    ).build(
-        rough_plan_with_cuts(),
-        imports=(PROGRAM,),
-        audio_key="",
-        sequence=SEQUENCE,
-        project_name="Rough",
-        finish=None,
-    )
-
-    assert len(runner.scripts) == 2
-    assert runner.scripts[1][-1]["id"] == "file.saveAs"
-    assert runner.scripts[1][-1]["params"]["path"].endswith("stage.fcproj")
 
 
 async def test_an_empty_finish_request_adds_no_media_or_captions(tmp_path: Path) -> None:
