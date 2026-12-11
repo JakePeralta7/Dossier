@@ -52,10 +52,10 @@ describe('SplitDialog', () => {
     renderDialog();
 
     expect(
-      screen.getByRole('checkbox', { name: '00:00–00:10 · 10s' }),
+      screen.getByRole('checkbox', { name: 'Turn 1: 00:00–00:10 · 10s' }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole('checkbox', { name: '01:05–01:15 · 10s' }),
+      screen.getByRole('checkbox', { name: 'Turn 2: 01:05–01:15 · 10s' }),
     ).toBeInTheDocument();
     expect(screen.getByText('0 selected')).toBeInTheDocument();
     expect(
@@ -145,7 +145,7 @@ describe('SplitDialog', () => {
     expect(props.onOpenChange).not.toHaveBeenCalledWith(false);
   });
 
-  it('caps rendered rows at 100 and notes the total', () => {
+  it('reveals the first 100 rows and notes the total', () => {
     const many = makeSubject({
       cluster: 'SPEAKER_00',
       code: 'SUBJECT 01',
@@ -161,8 +161,63 @@ describe('SplitDialog', () => {
     renderDialog({ subject: many });
 
     expect(screen.getAllByRole('checkbox')).toHaveLength(100);
+    expect(screen.getByText('Showing 100 of 105 turns.')).toBeInTheDocument();
     expect(
-      screen.getByText('Showing the first 100 of 105 turns.'),
+      screen.getByRole('button', { name: 'Show more turns' }),
     ).toBeInTheDocument();
+  });
+
+  it('selects turn 101 via Show more turns and submits it with earlier picks', async () => {
+    const user = userEvent.setup();
+    const calls = serveSplit((body) =>
+      HttpResponse.json({
+        cluster: body.new_cluster ?? 'SPEAKER_00:s1',
+        moved: body.turn_ids.length,
+      }),
+    );
+    const many = makeSubject({
+      cluster: 'SPEAKER_00',
+      code: 'SUBJECT 01',
+      turns: Array.from({ length: 105 }, (_, index) =>
+        makeTurn({
+          id: `turn-${index}`,
+          cluster: 'SPEAKER_00',
+          start_s: index * 20,
+          end_s: index * 20 + 10,
+        }),
+      ),
+    });
+    const props = renderDialog({ subject: many });
+
+    // Turn 101 (index 100) is past the first window and unreachable until revealed.
+    expect(
+      screen.queryByRole('checkbox', { name: /Turn 101:/ }),
+    ).not.toBeInTheDocument();
+
+    // An early pick must survive the reveal step.
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Turn 1: 00:00–00:10 · 10s' }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Show more turns' }));
+
+    expect(screen.getAllByRole('checkbox')).toHaveLength(105);
+    expect(screen.getByText('Showing 105 of 105 turns.')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Show more turns' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('checkbox', { name: 'Turn 1: 00:00–00:10 · 10s' }),
+    ).toBeChecked();
+
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Turn 101: 33:20–33:30 · 10s' }),
+    );
+    expect(screen.getByText('2 selected')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Split subject' }));
+
+    await waitFor(() =>
+      expect(props.onSplit).toHaveBeenCalledWith('SPEAKER_00:s1'),
+    );
+    expect(calls).toEqual([{ turn_ids: ['turn-0', 'turn-100'] }]);
   });
 });

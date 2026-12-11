@@ -12,8 +12,11 @@ export interface SplitDialogProps {
   onSplit: (newCluster: string) => void;
 }
 
-/** Turn rows rendered before the rest are noted but left unselectable. */
-const MAX_ROWS = 100;
+/**
+ * Turn rows revealed at a time. "Show more turns" grows the window by this
+ * many rows, so every turn stays reachable without rendering them all upfront.
+ */
+const PAGE_SIZE = 100;
 
 /** Episode time as `mm:ss` (minutes keep counting past an hour). */
 function clock(seconds: number): string {
@@ -36,6 +39,7 @@ export function SplitDialog({
   onSplit,
 }: SplitDialogProps) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [revealedCount, setRevealedCount] = useState(PAGE_SIZE);
   const [newClusterName, setNewClusterName] = useState('');
   const [splitting, setSplitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -44,14 +48,17 @@ export function SplitDialog({
   useEffect(() => {
     if (open) {
       setSelectedIds(new Set());
+      setRevealedCount(PAGE_SIZE);
       setNewClusterName('');
       setError(null);
       setSplitting(false);
     }
   }, [open, subject.cluster]);
 
-  const visibleTurns = subject.turns.slice(0, MAX_ROWS);
-  const selectedTurnIds = visibleTurns
+  const visibleTurns = subject.turns.slice(0, revealedCount);
+  // Derived from the full listing (not just the revealed window) so the
+  // count and payload stay in listing order and survive reveal steps.
+  const selectedTurnIds = subject.turns
     .filter((turn) => selectedIds.has(turn.id))
     .map((turn) => turn.id);
 
@@ -125,7 +132,7 @@ export function SplitDialog({
               aria-label="Turns to split"
               className="max-h-64 space-y-2 overflow-y-auto rounded-sm border border-border bg-bg-muted p-3"
             >
-              {visibleTurns.map((turn) => {
+              {visibleTurns.map((turn, index) => {
                 const range = `${clock(turn.start_s)}–${clock(turn.end_s)}`;
                 const duration = formatDuration(
                   Math.max(0, turn.end_s - turn.start_s),
@@ -134,17 +141,30 @@ export function SplitDialog({
                   <CheckboxField
                     key={turn.id}
                     id={`${idPrefix}-turn-${turn.id}`}
-                    label={`${range} · ${duration}`}
+                    label={`Turn ${index + 1}: ${range} · ${duration}`}
                     checked={selectedIds.has(turn.id)}
                     onChange={(checked) => toggleTurn(turn.id, checked)}
                   />
                 );
               })}
             </div>
-            {subject.turns.length > MAX_ROWS ? (
-              <p className="text-xs text-fg-muted">
-                Showing the first {MAX_ROWS} of {subject.turns.length} turns.
-              </p>
+            {subject.turns.length > PAGE_SIZE ? (
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs text-fg-muted">
+                  Showing {visibleTurns.length} of {subject.turns.length} turns.
+                </p>
+                {visibleTurns.length < subject.turns.length ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() =>
+                      setRevealedCount((current) => current + PAGE_SIZE)
+                    }
+                  >
+                    Show more turns
+                  </Button>
+                ) : null}
+              </div>
             ) : null}
           </>
         )}

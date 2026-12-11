@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 import { ReactRouterUiProvider } from '@ui/adapters/react-router';
 import { MappingPage } from './MappingPage';
+import { api as dossierApi } from '../api/client';
 import { CLEARED_MATCH, serveReviewApi } from '../test/review-api';
 import {
   EPISODE_ID,
@@ -392,5 +393,28 @@ describe('MappingPage split', () => {
         within(queue()).getByRole('option', { name: /SUBJECT 02/ }),
       ).toHaveAttribute('aria-selected', 'true'),
     );
+  });
+
+  it('mock split rejects turns from another cluster and taken target names', async () => {
+    const api = serveReviewApi({
+      matches: [
+        makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 }),
+      ],
+      turns: [
+        makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 }),
+        makeTurn({ id: 'turn-c', cluster: 'SPEAKER_01', start_s: 40, end_s: 50 }),
+      ],
+    });
+
+    await expect(
+      dossierApi.splitCluster(EPISODE_ID, 'SPEAKER_00', ['turn-c']),
+    ).rejects.toThrow(/does not belong to cluster 'SPEAKER_00'/);
+    await expect(
+      dossierApi.splitCluster(EPISODE_ID, 'SPEAKER_00', ['turn-a'], 'SPEAKER_01'),
+    ).rejects.toThrow(/already exists in this episode/);
+    await expect(
+      dossierApi.splitCluster(EPISODE_ID, 'SPEAKER_00', []),
+    ).rejects.toThrow(/at least one turn/);
+    expect(api.splits).toEqual([]);
   });
 });
