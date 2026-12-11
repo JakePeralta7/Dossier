@@ -13,7 +13,22 @@ import {
   StatCard,
 } from '@ui';
 import { api } from '../api/client';
-import type { Episode, Job, Page, Show } from '../api/types';
+import type { Episode, Job, Page, Ready, Show } from '../api/types';
+
+const CHECK_LABELS: ReadonlyArray<readonly [keyof Ready['checks'], string]> = [
+  ['database', 'database'],
+  ['valkey', 'queue'],
+];
+
+/** "API ok · database ok · queue ok" from a `/readyz` payload. */
+function healthLine(ready: Ready): string {
+  if (!ready.checks) return 'Status unavailable';
+  const parts = [`API ${ready.status}`];
+  for (const [key, label] of CHECK_LABELS) {
+    parts.push(`${label} ${ready.checks[key]}`);
+  }
+  return parts.join(' · ');
+}
 
 interface DashboardData {
   shows: Page<Show>;
@@ -27,6 +42,8 @@ export function DashboardPage() {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
+  const [ready, setReady] = useState<Ready | null>(null);
+  const [readyUnavailable, setReadyUnavailable] = useState(false);
 
   const load = async () => {
     setLoading(true);
@@ -57,6 +74,23 @@ export function DashboardPage() {
 
   useEffect(() => {
     void load();
+  }, []);
+
+  // Health is a single best-effort fetch on load, independent of the
+  // dashboard data: its failure only degrades the status line.
+  useEffect(() => {
+    let alive = true;
+    api
+      .readyz()
+      .then((result) => {
+        if (alive) setReady(result);
+      })
+      .catch(() => {
+        if (alive) setReadyUnavailable(true);
+      });
+    return () => {
+      alive = false;
+    };
   }, []);
 
   if (loading) {
@@ -109,6 +143,12 @@ export function DashboardPage() {
           to="/shows"
         />
       </div>
+
+      {ready || readyUnavailable ? (
+        <p role="status" className="mt-3 text-xs text-fg-muted">
+          {ready ? healthLine(ready) : 'Status unavailable'}
+        </p>
+      ) : null}
 
       <div className="mt-6 grid gap-4 lg:grid-cols-2">
         <Card variant="bordered" padding="none">

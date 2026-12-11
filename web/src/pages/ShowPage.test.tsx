@@ -1,11 +1,35 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 import { ReactRouterUiProvider } from '@ui/adapters/react-router';
 import { ShowPage, editorUrl } from './ShowPage';
 import { serveShowResourcesApi } from '../test/resources-api';
+import { server } from '../test/server';
 import { EPISODE_ID, SHOW_ID, makeResource } from '../test/fixtures';
+
+/** Mock the dialog's best-effort operator fetch plus the storage-root list. */
+function serveUploadCap({ operatorFails = false }: { operatorFails?: boolean } = {}) {
+  const state = { operatorRequested: false };
+  server.use(
+    http.get('/api/storage/roots', () => HttpResponse.json([])),
+    http.get('/api/settings/operator', () => {
+      state.operatorRequested = true;
+      if (operatorFails) {
+        return HttpResponse.json(
+          { code: 'HTTPError', detail: 'operator unavailable' },
+          { status: 503 },
+        );
+      }
+      return HttpResponse.json({
+        upload_max_bytes: 16 * 1024 ** 3,
+        upload_max_files: 42,
+      });
+    }),
+  );
+  return state;
+}
 
 function renderShowPage() {
   return render(
@@ -97,6 +121,36 @@ describe('ShowPage tabs', () => {
     );
     expect(link).toHaveAttribute('target', '_blank');
     expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  });
+
+  it('shows the upload cap hint in the new-episode dialog', async () => {
+    const user = userEvent.setup();
+    serveShowResourcesApi();
+    serveUploadCap();
+    renderShowPage();
+    await screen.findByText('Pilot');
+
+    await user.click(screen.getByRole('button', { name: /new episode/i }));
+
+    expect(await screen.findByText(/16\.0 GiB/)).toBeVisible();
+    expect(screen.getByText(/42 files\./)).toBeVisible();
+    // The folder-layout hint stays beside the cap hint.
+    expect(screen.getByText('angles/')).toBeVisible();
+    expect(screen.getByText('audio/')).toBeVisible();
+  });
+
+  it('hides the upload cap hint when operator settings fail to load', async () => {
+    const user = userEvent.setup();
+    serveShowResourcesApi();
+    const state = serveUploadCap({ operatorFails: true });
+    renderShowPage();
+    await screen.findByText('Pilot');
+
+    await user.click(screen.getByRole('button', { name: /new episode/i }));
+
+    await waitFor(() => expect(state.operatorRequested).toBe(true));
+    expect(screen.getByRole('button', { name: /choose files/i })).toBeVisible();
+    expect(screen.queryByText(/GiB/)).not.toBeInTheDocument();
   });
 
   it('brackets an IPv6 host exactly once', () => {

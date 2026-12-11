@@ -4,6 +4,53 @@ import { api } from './client';
 import { EPISODE_ID } from '../test/fixtures';
 import { server } from '../test/server';
 
+describe('api.readyz', () => {
+  it('returns the ok payload from the root /readyz path', async () => {
+    server.use(
+      http.get('/readyz', () =>
+        HttpResponse.json({
+          status: 'ok',
+          checks: { database: 'ok', valkey: 'ok' },
+        }),
+      ),
+    );
+
+    await expect(api.readyz()).resolves.toEqual({
+      status: 'ok',
+      checks: { database: 'ok', valkey: 'ok' },
+    });
+  });
+
+  it('returns the degraded checks body instead of throwing on 503', async () => {
+    server.use(
+      http.get('/readyz', () =>
+        HttpResponse.json(
+          {
+            status: 'degraded',
+            checks: { database: 'ok', valkey: 'unavailable' },
+          },
+          { status: 503 },
+        ),
+      ),
+    );
+
+    await expect(api.readyz()).resolves.toEqual({
+      status: 'degraded',
+      checks: { database: 'ok', valkey: 'unavailable' },
+    });
+  });
+
+  it('rejects when the 503 body carries no checks', async () => {
+    server.use(
+      http.get('/readyz', () =>
+        HttpResponse.json({ setup_complete: false }, { status: 503 }),
+      ),
+    );
+
+    await expect(api.readyz()).rejects.toThrow();
+  });
+});
+
 describe('api.splitCluster', () => {
   it('posts turn ids without a new cluster when none is given', async () => {
     let path = '';

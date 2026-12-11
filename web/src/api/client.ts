@@ -13,6 +13,7 @@ import type {
   Person,
   PersonDetail,
   PersonMatch,
+  Ready,
   Resource,
   S3AddressingStyle,
   S3ConnectionTest,
@@ -130,6 +131,17 @@ export interface SetupS3Input {
   force?: boolean;
 }
 
+/** A `/readyz` body carries checks even when degraded (HTTP 503). */
+function isReadyBody(body: unknown): body is Ready {
+  if (!body || typeof body !== 'object') return false;
+  const record = body as Record<string, unknown>;
+  if (record.status !== 'ok' && record.status !== 'degraded') return false;
+  const checks = record.checks;
+  if (!checks || typeof checks !== 'object') return false;
+  const entries = checks as Record<string, unknown>;
+  return typeof entries.database === 'string' && typeof entries.valkey === 'string';
+}
+
 function setupRequest<T>(path: string, token: string, body: unknown): Promise<T> {
   return request<T>(path, {
     method: 'POST',
@@ -148,6 +160,17 @@ export type AnalysisJobKind =
 
 export const api = {
   health: () => request<Health>('/health'),
+  // `/readyz` answers 503 with a checks body when degraded; that payload is
+  // meaningful health data, so return it instead of throwing. Bodies without
+  // checks (setup incomplete, S3 not configured) still reject.
+  readyz: async (): Promise<Ready> => {
+    try {
+      return await request<Ready>('/readyz');
+    } catch (err) {
+      if (err instanceof ApiError && isReadyBody(err.body)) return err.body;
+      throw err;
+    }
+  },
 
   // First-run setup wizard. Status needs no token; the POSTs send the
   // X-Setup-Token header. Secret values are write-only over the API.

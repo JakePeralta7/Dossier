@@ -31,7 +31,13 @@ import {
   type BadgeVariant,
 } from '@ui';
 import { api } from '../api/client';
-import type { Episode, ShowDetail, StorageEntry, StorageRoot } from '../api/types';
+import type {
+  Episode,
+  OperatorSettings,
+  ShowDetail,
+  StorageEntry,
+  StorageRoot,
+} from '../api/types';
 import { formatDuration } from '../api/format';
 import { ResourcesPanel } from '../features/resources/ResourcesPanel';
 
@@ -72,6 +78,7 @@ export function ShowPage() {
   const [root, setRoot] = useState('');
   const [entries, setEntries] = useState<StorageEntry[]>([]);
   const [browseError, setBrowseError] = useState<string | null>(null);
+  const [uploadCap, setUploadCap] = useState<OperatorSettings | null>(null);
 
   const [exporting, setExporting] = useState(false);
   const [exportNote, setExportNote] = useState<string | null>(null);
@@ -137,6 +144,24 @@ export function ShowPage() {
       .then(setRoots)
       .catch(() => setRoots([]));
   }, [open, roots.length]);
+
+  // Upload-cap hint is best-effort: fetched when the dialog opens, hidden on
+  // any failure, and never blocks choosing files.
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    api
+      .operatorSettings()
+      .then((facts) => {
+        if (alive) setUploadCap(facts);
+      })
+      .catch(() => {
+        if (alive) setUploadCap(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [open]);
 
   const browse = async (rootName: string, path: string) => {
     if (!rootName) return;
@@ -382,6 +407,14 @@ export function ShowPage() {
                 <FolderOpen size={15} /> Choose folder
               </Button>
             </div>
+            {uploadCap &&
+            Number.isFinite(uploadCap.upload_max_bytes) &&
+            Number.isFinite(uploadCap.upload_max_files) ? (
+              <p className="text-xs text-fg-faint">
+                Up to {(uploadCap.upload_max_bytes / 1024 ** 3).toFixed(1)} GiB per upload, up
+                to {uploadCap.upload_max_files} files.
+              </p>
+            ) : null}
             {files.length > 0 ? (
               <div className="rounded-md border border-border bg-bg-inset p-3 text-xs text-fg-muted">
                 <p className="font-medium text-fg">{files.length} file(s) selected</p>
