@@ -55,21 +55,31 @@ def proxy_blocks(config: str) -> list[str]:
     )
 
 
-def test_filmcraft_web_service_is_hardened_and_published_locally() -> None:
-    block = compose_block("filmcraft-web")
+def test_filmcraft_web_service_removed_api_serves_editor() -> None:
+    # The dedicated filmcraft-web container is gone: the API image embeds the
+    # pinned web build and the API serves it at /editor/ (single-port). The
+    # docker/filmcraft-web sources themselves are removed in a later task.
+    compose = COMPOSE.read_text(encoding="utf-8")
 
-    assert 'ports: ["127.0.0.1:8001:8080"]' in block
-    assert "mem_limit: 256m" in block
-    assert "cpus: 1" in block
-    assert "read_only: true" in block
-    assert 'tmpfs: ["/tmp", "/var/cache/nginx", "/var/run"]' in block
-    # The x-hardening anchor: no capabilities, no privilege escalation, init.
-    assert "<<: *hardening" in block
-    # No dataset, model, upload or resource volume: the proxy is the only door.
-    assert "volumes:" not in block
-    assert "logging: *logging" in block
-    assert "api: { condition: service_healthy }" in block
-    assert "dockerfile: docker/filmcraft-web.Dockerfile" in block
+    # No service definition and no published editor port remain. (A comment
+    # may still mention the name until the final cleanup.)
+    assert not re.search(r"^  filmcraft-web:\s*$", compose, flags=re.MULTILINE)
+    assert "127.0.0.1:8001:8080" not in compose
+
+    api_dockerfile = (ROOT / "docker" / "api.Dockerfile").read_text(
+        encoding="utf-8"
+    )
+    copy_line = (
+        "COPY --from=filmcraft-web-builder "
+        "/tmp/web/filmcraft-web-0.21.1 ./app/filmcraft-ui"
+    )
+    assert api_dockerfile.count(copy_line) == 2  # dev and runtime targets
+    assert (
+        api_dockerfile.count("DOSSIER_FILMCRAFT_UI_DIR=/app/app/filmcraft-ui") == 2
+    )
+
+    main_py = (ROOT / "app" / "main.py").read_text(encoding="utf-8")
+    assert '"/editor/{path:path}"' in main_py
 
 
 def test_worker_runtime_image_creates_the_resources_dir() -> None:
@@ -155,7 +165,7 @@ def test_compose_config_renders_feature_extraction_env() -> None:
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not installed")
-def test_compose_config_renders_the_service() -> None:
+def test_compose_config_renders_without_filmcraft_web() -> None:
     result = subprocess.run(
         ["docker", "compose", "-f", "compose.yaml", "-f", "compose.dev.yaml",
          "config", "--format", "json"],
@@ -167,15 +177,16 @@ def test_compose_config_renders_the_service() -> None:
     )
 
     assert result.returncode == 0, result.stderr
-    service = json.loads(result.stdout)["services"]["filmcraft-web"]
-    assert service["read_only"] is True
-    assert service["mem_limit"] == "268435456"
-    assert service["cpus"] == 1
-    assert service["cap_drop"] == ["ALL"]
-    assert service["security_opt"] == ["no-new-privileges:true"]
-    assert "volumes" not in service
-    port = service["ports"][0]
-    assert (port["host_ip"], port["published"], port["target"]) == ("127.0.0.1", "8001", 8080)
+    services = json.loads(result.stdout)["services"]
+    # The editor is served by the API now; no separate container or port.
+    assert "filmcraft-web" not in services
+    assert "api" in services
+    published = {
+        str(port.get("published"))
+        for service in services.values()
+        for port in service.get("ports", [])
+    }
+    assert "8001" not in published
 
 
 def test_nginx_proxies_only_the_editor_and_resource_routes() -> None:

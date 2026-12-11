@@ -218,10 +218,10 @@ def editor_app(path: str, request: Request) -> FileResponse:
         headers: dict[str, str] = {}
         suffix = target.suffix.lower()
         # Cache policy matching the old nginx map: hashed js/wasm assets are
-        # immutable, the html shell must revalidate, others uncached-header.
+        # immutable; everything else under /editor/ must revalidate.
         if suffix in {".js", ".wasm"}:
             headers["Cache-Control"] = "public, max-age=31536000, immutable"
-        elif suffix == ".html":
+        else:
             headers["Cache-Control"] = "no-cache"
         media_type = _editor_media_type(target)
         gzipped = target.with_name(target.name + ".gz")

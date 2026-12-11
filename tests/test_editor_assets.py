@@ -23,6 +23,7 @@ from app.main import app
 INDEX = b"<html>editor shell</html>\n"
 JS = b"console.log('editor');\n"
 WASM = b"\x00asm\x01\x00\x00\x00fake-wasm-module"
+CSS = b"body { margin: 0; }\n"
 IMMUTABLE = "public, max-age=31536000, immutable"
 
 
@@ -34,6 +35,7 @@ def editor_ui(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         ("index.html", INDEX),
         ("filmcraft_web.js", JS),
         ("filmcraft_web_bg.wasm", WASM),
+        ("styles.css", CSS),
     ):
         (ui / name).write_bytes(data)
         (ui / f"{name}.gz").write_bytes(gzip.compress(data))
@@ -128,6 +130,19 @@ def test_editor_js_is_immutable(client: TestClient, editor_ui: Path) -> None:
     assert response.headers["cache-control"] == IMMUTABLE
     assert "javascript" in response.headers["content-type"]
     assert response.content == JS
+
+
+def test_editor_other_assets_revalidate(client: TestClient, editor_ui: Path) -> None:
+    # Old nginx map parity: every non-js/wasm path under /editor/ is no-cache,
+    # not just .html. A .gz sibling exists but css is never gzip-served.
+    response = client.get(
+        "/editor/styles.css", headers={"Accept-Encoding": "gzip"}
+    )
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-cache"
+    assert "content-encoding" not in response.headers
+    assert response.content == CSS
 
 
 def test_editor_directory_serves_index(client: TestClient, editor_ui: Path) -> None:
