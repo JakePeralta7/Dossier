@@ -1,4 +1,4 @@
-"""Multi-track recordings: the program mix is not a microphone."""
+"""Multi-track recordings: the mix is recognised by content, not titles."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from app.media.audio import decode_audio, extract_audio_stream, extract_audio_st
 from app.media.bundle import (
     KIND_ANGLE,
     KIND_MIC,
+    KIND_MIXED,
     ROLE_PROGRAM,
     discover,
 )
@@ -24,8 +25,8 @@ from app.services.seasons import SeasonService
 from app.services.shows import ShowService
 from tests.fakes import FakeObjectStore
 from tests.media_fixtures import (
-    make_mixed_multitrack_video,
     make_multitrack_video,
+    make_sum_mix_multitrack_video,
     make_video,
 )
 
@@ -75,7 +76,7 @@ def _video_result(
     )
 
 
-def test_discover_named_tracks_skips_the_default_mix(tmp_path: Path) -> None:
+def test_discover_named_tracks_without_a_mix_are_all_mics(tmp_path: Path) -> None:
     folder = tmp_path / "E10"
     make_multitrack_video(folder / "all.mp4", speakers=("Illor", "Vered", "Shani"))
 
@@ -85,15 +86,21 @@ def test_discover_named_tracks_skips_the_default_mix(tmp_path: Path) -> None:
     mics = [source for source in bundle.sources if source.kind == KIND_MIC]
     assert len(angles) == 1
     assert angles[0].role == ROLE_PROGRAM
-    # The first audio stream is the default program mix, not a speaker.
-    assert [source.key for source in mics] == ["vered", "shani"]
-    assert [source.stream_index for source in mics] == [2, 3]
+    # No stream reconstructs the others (this 1s fixture is also below the
+    # classifier's minimum), so the default disposition and the titles are not
+    # evidence of a mix: every named track stays a microphone, Illor included.
+    assert [source.key for source in mics] == ["illor", "vered", "shani"]
+    assert [source.stream_index for source in mics] == [1, 2, 3]
+    assert bundle.mixed == ()
+    assert any("not enough audio to compare the streams" in w for w in bundle.warnings)
     assert {source.path for source in mics} == {angles[0].path}
 
 
 def test_discover_mixed_program_and_mics(tmp_path: Path) -> None:
     folder = tmp_path / "E10"
-    make_mixed_multitrack_video(folder / "all.mp4", speakers=("Illor", "Vered"))
+    # The first audio stream is the exact sum of the two speaker tracks, so
+    # the content classifier (not its "Program Mix" title) proves it is a mix.
+    make_sum_mix_multitrack_video(folder / "all.mp4", speakers=("Illor", "Vered"))
 
     bundle = discover(folder)
 
@@ -103,9 +110,12 @@ def test_discover_mixed_program_and_mics(tmp_path: Path) -> None:
     assert angles[0].role == ROLE_PROGRAM
     assert [source.key for source in mics] == ["illor", "vered"]
     assert [source.stream_index for source in mics] == [2, 3]
-    # The stereo program mix (stream 1) is never a microphone.
+    # The program mix (stream 1) is the one mixed source, never a microphone.
+    assert [source.key for source in bundle.mixed] == ["program-mix"]
+    assert [source.stream_index for source in bundle.mixed] == [1]
     assert 1 not in {source.stream_index for source in mics}
     assert {source.path for source in mics} == {angles[0].path}
+    assert any("reconstructs the others" in w for w in bundle.warnings)
 
 
 def test_generic_track_title_falls_back_to_the_stream_index(tmp_path: Path) -> None:
@@ -116,7 +126,11 @@ def test_generic_track_title_falls_back_to_the_stream_index(tmp_path: Path) -> N
 
     bundle = discover(folder)
 
-    assert [source.key for source in bundle.mics] == ["audio2", "shani"]
+    # Nothing reconstructs the others, so even the first ("Mix"-titled) stream
+    # is a microphone; only the generic "track 2" title falls back to its index.
+    assert [source.key for source in bundle.mics] == ["mix", "audio2", "shani"]
+    assert [source.stream_index for source in bundle.mics] == [1, 2, 3]
+    assert bundle.mixed == ()
 
 
 @pytest.mark.parametrize(
@@ -208,8 +222,11 @@ async def test_ingest_persists_stream_indexes(uow, tmp_path) -> None:  # type: i
 
     assert episode.status == "ready"
     mics = [item for item in episode.sources if item.kind == KIND_MIC]
-    assert [item.key for item in mics] == ["vered", "moran"]
-    assert [item.stream_index for item in mics] == [2, 3]
+    # No stream reconstructs the others, so all three tracks persist as mics,
+    # the first (Illor) included; there is no mixed source to persist instead.
+    assert [item.key for item in mics] == ["illor", "vered", "moran"]
+    assert [item.stream_index for item in mics] == [1, 2, 3]
+    assert [item for item in episode.sources if item.kind == KIND_MIXED] == []
     assert all(item.sha256 == "" for item in mics)
     assert len({item.path for item in mics}) == 1
     angle = next(item for item in episode.sources if item.kind == KIND_ANGLE)
@@ -217,6 +234,7 @@ async def test_ingest_persists_stream_indexes(uow, tmp_path) -> None:  # type: i
 
     manifest = datasets / episode.workspace / "episode.toml"
     text = manifest.read_text(encoding="utf-8")
+    assert "stream = 1" in text
     assert "stream = 2" in text
     assert "stream = 3" in text
     # Folded in from datasets_workspaces: the manifest is also the store object.
