@@ -39,6 +39,14 @@ LIVE_ARQ_STATUSES = ("deferred", "queued", "in_progress")
 # request must reset a succeeded row and run again. Everything else keeps the
 # idempotent "succeeded is final" behavior.
 RERUN_SUCCEEDED_KINDS = frozenset({"reconcile_jobs", "gc_resources", "gc_exports"})
+# Kinds whose compute device is operator-configurable. Device-aware routing
+# (``Settings.route_by_device``, experiment only) reads these; every other
+# kind follows its registered queue.
+_DEVICE_KINDS: dict[str, str] = {
+    "analyze_episode": "asd_device",
+    "detect_asd": "asd_device",
+    "transcribe": "asr_device",
+}
 _MAX_MESSAGE = 4000
 
 
@@ -713,11 +721,29 @@ class JobService(BaseService):
 
     @staticmethod
     def queue_for(kind: str) -> str:
-        """The arq queue a kind is enqueued to (cancellation needs it too)."""
+        """The arq queue a kind is enqueued to (cancellation needs it too).
+
+        With ``route_by_device`` enabled (experiment), the device setting
+        decides: a kind with a device knob goes to ``gpu:0`` only when the
+        knob selects a non-CPU device; otherwise it stays on ``cpu``. A
+        GPU-queue kind without a device knob (its backends are CPU ONNX)
+        falls back to ``cpu`` as well. On a CPU-only deployment every device
+        is ``cpu``, so everything routes to ``cpu``.
+        """
 
         _ensure_tasks()
         spec = TASK_REGISTRY.try_get(kind)
-        return spec.queue if spec is not None else settings.queue_name
+        if spec is None:
+            return settings.queue_name
+        if not settings.route_by_device:
+            return spec.queue
+        device_field = _DEVICE_KINDS.get(kind)
+        if device_field is not None:
+            device = str(getattr(settings, device_field, "cpu")).strip().lower()
+            return "gpu:0" if device != "cpu" else "cpu"
+        if spec.queue.startswith("gpu"):
+            return "cpu"
+        return spec.queue
 
 
 def _now() -> datetime:

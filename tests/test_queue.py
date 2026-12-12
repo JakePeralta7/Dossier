@@ -76,6 +76,75 @@ def test_transcribe_uses_the_cpu_queue() -> None:
     assert TASK_REGISTRY.get("transcribe").queue == "cpu"
 
 
+def _routing_settings(monkeypatch: pytest.MonkeyPatch, **overrides: object) -> None:
+    from app.services import jobs as jobs_module
+
+    monkeypatch.setattr(
+        jobs_module, "settings", Settings(_env_file=None, **overrides)
+    )
+
+
+def test_queue_for_uses_the_spec_queue_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _routing_settings(monkeypatch, route_by_device=False, asd_device="0")
+    assert JobService.queue_for("detect_asd") == "gpu:0"
+    assert JobService.queue_for("diarize_episode") == "gpu:0"
+    assert JobService.queue_for("transcribe") == "cpu"
+    assert JobService.queue_for("filmcraft_build") == "edit"
+
+
+def test_device_routing_ignores_the_queue_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # queue_names must list every spec queue (validate_tasks), so it cannot
+    # signal "no GPU worker"; the device alone decides.
+    _routing_settings(
+        monkeypatch,
+        route_by_device=True,
+        queue_names="cpu,train,edit",
+        asd_device="0",
+    )
+    assert JobService.queue_for("detect_asd") == "gpu:0"
+
+
+def test_device_routing_sends_gpu_devices_to_the_gpu_queue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _routing_settings(
+        monkeypatch,
+        route_by_device=True,
+        queue_names="cpu,gpu:0",
+        asd_device="0",
+        asr_device="cuda",
+    )
+    assert JobService.queue_for("detect_asd") == "gpu:0"
+    assert JobService.queue_for("analyze_episode") == "gpu:0"
+    assert JobService.queue_for("transcribe") == "gpu:0"
+
+
+def test_device_routing_keeps_cpu_devices_and_knobless_kinds_on_cpu(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _routing_settings(
+        monkeypatch,
+        route_by_device=True,
+        queue_names="cpu,gpu:0",
+        asd_device="cpu",
+        asr_device="cpu",
+    )
+    # No device knob: the GPU-lane serialization tasks fall back to cpu.
+    assert JobService.queue_for("diarize_episode") == "cpu"
+    assert JobService.queue_for("embed_voices") == "cpu"
+    assert JobService.queue_for("embed_faces") == "cpu"
+    assert JobService.queue_for("detect_asd") == "cpu"
+    assert JobService.queue_for("analyze_episode") == "cpu"
+    assert JobService.queue_for("transcribe") == "cpu"
+    # Non-GPU queues are untouched.
+    assert JobService.queue_for("filmcraft_build") == "edit"
+    assert JobService.queue_for("eval_run") == "train"
+
+
 async def test_transcribe_task_forwards_the_episode_and_reports_counts(
     monkeypatch: pytest.MonkeyPatch, patched_uow: UnitOfWork
 ) -> None:

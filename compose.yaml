@@ -126,6 +126,9 @@ x-app-env: &app-env
 
   # Queue, locks, upload bounds. DOSSIER_QUEUE_NAME is set per service.
   DOSSIER_QUEUE_NAMES: "${DOSSIER_QUEUE_NAMES:-cpu,gpu:0,gpu:1,train,edit}"
+  # Experiment only (default off): device-aware queue routing, see
+  # app/config.py and JobService.queue_for.
+  DOSSIER_ROUTE_BY_DEVICE: "${DOSSIER_ROUTE_BY_DEVICE:-false}"
   DOSSIER_JOB_CANCEL_TIMEOUT_S: "${DOSSIER_JOB_CANCEL_TIMEOUT_S:-2}"
   DOSSIER_JOBS_WS_POLL_S: "${DOSSIER_JOBS_WS_POLL_S:-1}"
   DOSSIER_JOBS_WS_LIMIT: "${DOSSIER_JOBS_WS_LIMIT:-50}"

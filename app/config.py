@@ -582,6 +582,12 @@ class Settings(BaseSettings):
     valkey_url: str = "redis://localhost:6379/0"
     queue_name: str = "cpu"
     queue_names: str = "cpu,gpu:0,gpu:1,train,edit"
+    # Experiment only: route by the configured device instead of the task's
+    # spec queue. A kind with a device knob goes to ``gpu:0`` only when that
+    # queue is enabled and the knob selects a non-CPU device; other GPU-queue
+    # kinds (no knob, CPU ONNX backends) fall back to ``cpu``. Off by default:
+    # the registered spec queue is the routing.
+    route_by_device: bool = False
     worker_max_jobs: int = 4
     job_cancel_timeout_s: float = 2.0
     jobs_ws_poll_s: float = Field(default=1.0, ge=0.1)
