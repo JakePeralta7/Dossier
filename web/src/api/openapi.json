@@ -5724,6 +5724,11 @@
             },
             "type": "array",
             "title": "Sources"
+          },
+          "already_existed": {
+            "type": "boolean",
+            "title": "Already Existed",
+            "default": false
           }
         },
         "additionalProperties": false,

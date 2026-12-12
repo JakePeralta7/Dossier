@@ -302,7 +302,7 @@ async def test_managed_upload_puts_masters_to_bucket_only(
     ]
     from app.media.storage import UploadItem
 
-    episode = await service.create_from_upload(
+    episode, _dup = await service.create_from_upload(
         show.id,
         "Uploaded",
         [UploadItem(item["filename"], io.BytesIO(item["data"])) for item in items],
@@ -359,7 +359,7 @@ async def test_managed_ingest_dedupe_and_slug_collision(
         cache=cache,
     )
     first_bundle = make_bundle(datasets_dir / "incoming-one" / "bundle", spec=True)
-    first = await service.create_from_upload(
+    first, _dup = await service.create_from_upload(
         show.id,
         "Same Title",
         _upload_items(first_bundle),
@@ -368,12 +368,13 @@ async def test_managed_ingest_dedupe_and_slug_collision(
     keys_after_first = await list_keys(bucket, "datasets/shows/")
 
     # The identical bundle dedupes to the same episode without new objects.
-    again = await service.create_from_upload(
+    again, again_dup = await service.create_from_upload(
         show.id,
         "Same Title",
         _upload_items(first_bundle),
         season_id=await _season_id(uow, show.id),
     )
+    assert again_dup
     assert again.id == first.id
     keys_after_again = await list_keys(bucket, "datasets/shows/")
     assert keys_after_again == keys_after_first
@@ -381,7 +382,7 @@ async def test_managed_ingest_dedupe_and_slug_collision(
     # A different bundle under the same slug lands in its own UUID prefix.
     second_bundle = make_bundle(datasets_dir / "incoming-two" / "bundle", spec=True)
     make_video(second_bundle / "angles" / "cam0.mp4", size=(176, 120))
-    second = await service.create_from_upload(
+    second, _dup = await service.create_from_upload(
         show.id,
         "Same Title",
         _upload_items(second_bundle),

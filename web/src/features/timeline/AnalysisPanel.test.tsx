@@ -8,6 +8,7 @@ const SUB_STEPS: [string, AnalysisJobKind][] = [
   ["Detect faces", "detect_faces"],
   ["Diarize", "diarize_episode"],
   ["Embed voices", "embed_voices"],
+  ["Transcribe", "transcribe"],
   ["Active speaker", "detect_asd"],
 ];
 

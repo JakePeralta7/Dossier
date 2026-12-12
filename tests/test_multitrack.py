@@ -202,7 +202,7 @@ async def test_ingest_persists_stream_indexes(uow, tmp_path) -> None:  # type: i
     season, _count = await SeasonService(uow).create(show.id, "Season 7")
 
     service = _service(uow, tmp_path)
-    episode = await service.create_from_upload(
+    episode, _dup = await service.create_from_upload(
         show.id, "S7E10", _upload_items(source), season_id=season.id
     )
 

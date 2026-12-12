@@ -336,6 +336,35 @@ describe("ShowPage seasons", () => {
     expect(state.uploads).toEqual([{ season_id: SEASON_ID, title: "" }]);
   });
 
+  it("shows an already-imported notice and stays put for a duplicate upload", async () => {
+    const user = userEvent.setup();
+    const state = serveShowResourcesApi({
+      seasons: [season7],
+      episodes: [delta()],
+      duplicateUpload: true,
+    });
+    useFetchCompatibleFormData();
+    const { container } = renderShowPage();
+    await screen.findByText("Delta");
+
+    await user.click(screen.getByRole("button", { name: /new episode/i }));
+    const dialog = await screen.findByRole("dialog");
+    await user.selectOptions(within(dialog).getByLabelText("Season"), SEASON_ID);
+    const fileInput = container.querySelector('input[type="file"]');
+    fireEvent.change(fileInput as HTMLInputElement, {
+      target: { files: [new File(["audio"], "ep.wav", { type: "audio/wav" })] },
+    });
+    await user.click(within(dialog).getByRole("button", { name: /ingest episode/i }));
+
+    const notice = await screen.findByText(/already imported as/);
+    expect(notice).toBeVisible();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    // Nothing new was imported: still exactly the one existing episode.
+    expect(state.episodes).toHaveLength(1);
+    const link = within(notice).getByRole("link", { name: "Delta" });
+    expect(link).toHaveAttribute("href", "/episodes/dddddddd-dddd-4ddd-8ddd-dddddddddddd");
+  });
+
   it("surfaces an upload failure after creating a new season and keeps the season", async () => {
     const user = userEvent.setup();
     const state = serveShowResourcesApi({

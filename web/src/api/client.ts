@@ -177,7 +177,8 @@ export type AnalysisJobKind =
   | "detect_faces"
   | "diarize_episode"
   | "embed_voices"
-  | "detect_asd";
+  | "detect_asd"
+  | "transcribe";
 
 export const api = {
   health: () => request<Health>("/health"),

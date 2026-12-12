@@ -23,6 +23,7 @@ from app.config import settings
 from app.core.exceptions import ConflictError, InvalidOperationError
 from app.models.job import Job
 from app.queue.registry import TASK_REGISTRY, TaskSpec
+from app.repositories.episode import EpisodeRepository
 from app.repositories.job import JobRepository
 from app.services.base import BaseService, PageResult
 
@@ -268,6 +269,32 @@ class JobService(BaseService):
             params if params is not None else {},
             episode_id=episode_id,
         )
+        if episode_id is None:
+            # Normalize params-style enqueues: callers that put the episode id
+            # inside params (instead of the typed field) get the canonical
+            # column attribution too, so episode-scoped queries find the job
+            # and both styles dedupe to the same input hash. The stored
+            # params drop the duplicate when the task declares the parameter;
+            # enqueue re-injects it from the column.
+            raw_episode_id = config.get("episode_id")
+            if isinstance(raw_episode_id, str):
+                try:
+                    candidate = UUID(raw_episode_id)
+                except ValueError:
+                    candidate = None
+                # The column is a foreign key: only adopt ids of episodes
+                # that exist. Phantom ids keep the legacy params-only shape
+                # instead of failing creation with an FK violation.
+                if candidate is not None and (
+                    await self._uow.repo(EpisodeRepository).get(candidate) is not None
+                ):
+                    episode_id = candidate
+                    try:
+                        declared = "episode_id" in inspect.signature(spec.func).parameters
+                    except (TypeError, ValueError):  # pragma: no cover
+                        declared = False
+                    if declared:
+                        config.pop("episode_id", None)
         digest = input_hash(episode_id, kind, config)
         jobs = self._uow.repo(JobRepository)
 

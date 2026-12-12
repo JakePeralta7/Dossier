@@ -9,6 +9,12 @@ export interface TranscriptPanelProps {
   episodeId: string;
   /** Seeks the episode player to a segment start (EpisodePage's seek). */
   onSeek: (seconds: number) => void;
+  /**
+   * Enqueues a transcription job (EpisodePage's analysis enqueue). When
+   * provided, the "No transcript yet" state offers a Run transcription
+   * action instead of being a dead end.
+   */
+  onRunTranscription?: () => void;
 }
 
 const MAX_RENDERED_ROWS = 200;
@@ -19,7 +25,7 @@ const MAX_RENDERED_ROWS = 200;
  * {@link MAX_RENDERED_ROWS} segments with a count note, and seeks playback
  * when a row is clicked.
  */
-export function TranscriptPanel({ episodeId, onSeek }: TranscriptPanelProps) {
+export function TranscriptPanel({ episodeId, onSeek, onRunTranscription }: TranscriptPanelProps) {
   const [open, setOpen] = useState(false);
   const [transcript, setTranscript] = useState<Transcript | null>(null);
   const [loading, setLoading] = useState(false);
@@ -104,6 +110,13 @@ export function TranscriptPanel({ episodeId, onSeek }: TranscriptPanelProps) {
               <EmptyState
                 title="No transcript yet"
                 description="Transcription has not run for this episode."
+                action={
+                  onRunTranscription ? (
+                    <Button size="sm" onClick={() => onRunTranscription()}>
+                      Run transcription
+                    </Button>
+                  ) : undefined
+                }
               />
             ) : error ? (
               <div className="space-y-2">

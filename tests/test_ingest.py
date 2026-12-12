@@ -66,7 +66,7 @@ async def test_ingest_bundle_creates_ready_episode(uow, tmp_path) -> None:  # ty
     show = await ShowService(uow).create("Ingest Show")
 
     service = _service(uow, tmp_path)
-    episode = await service.create_from_upload(
+    episode, _dup = await service.create_from_upload(
         show.id, "Episode 12", _upload_items(source), season_id=await _season_id(uow, show.id)
     )
     fake_store = service.fake_store  # type: ignore[attr-defined]
@@ -110,16 +110,18 @@ async def test_duplicate_program_hash_is_a_noop(uow, tmp_path) -> None:  # type:
     show = await ShowService(uow).create("Dedupe Show")
     service = _service(uow, tmp_path)
 
-    first = await service.create_from_upload(
+    first, first_dup = await service.create_from_upload(
         show.id, "Episode 12", _upload_items(source), season_id=await _season_id(uow, show.id)
     )
-    second = await service.create_from_upload(
+    second, second_dup = await service.create_from_upload(
         show.id,
         "A different title",
         _upload_items(source),
         season_id=await _season_id(uow, show.id),
     )
 
+    assert not first_dup
+    assert second_dup
     assert second.id == first.id
     assert await uow.repo(EpisodeRepository).count_for_show(show.id) == 1
     assert len(await uow.repo(SourceRepository).list_for_episode(first.id)) == 4
@@ -157,7 +159,7 @@ async def test_failure_marks_failed_and_can_be_reingested(
     monkeypatch.undo()
     # The failed episode has no stored sources, so recovery is a fresh
     # upload (the bare server-path re-ingest mode was removed).
-    recovered = await service.create_from_upload(
+    recovered, _dup = await service.create_from_upload(
         show.id,
         "Episode 12",
         _upload_items(source),
@@ -204,7 +206,7 @@ async def test_ingest_integrity_error_keeps_the_outer_unit_usable(
 
     async with uow.transaction():
         await ShowService(uow).create("Marker Show")
-        episode = await service.create_from_upload(
+        episode, _dup = await service.create_from_upload(
             show.id,
             "Racer",
             _upload_items(source),
@@ -239,7 +241,7 @@ async def test_single_file_creates_angle_and_mixed(uow, tmp_path) -> None:  # ty
     show = await ShowService(uow).create("Single File Show")
 
     service = _service(uow, tmp_path)
-    episode = await service.create_from_upload(
+    episode, _dup = await service.create_from_upload(
         show.id, "clip", _upload_items(clip), season_id=await _season_id(uow, show.id)
     )
     fake_store = service.fake_store  # type: ignore[attr-defined]
@@ -256,7 +258,7 @@ async def test_reingest_in_place_uses_stored_manifest(uow, tmp_path) -> None:  #
     show = await ShowService(uow).create("In Place Show")
     service = _service(uow, tmp_path)
 
-    episode = await service.create_from_upload(
+    episode, _dup = await service.create_from_upload(
         show.id, "Episode 12", _upload_items(source), season_id=await _season_id(uow, show.id)
     )
     before = {item.id: item.path for item in episode.sources}
@@ -278,7 +280,7 @@ async def test_reingest_missing_bucket_object_is_invalid_operation(uow, tmp_path
     show = await ShowService(uow).create("Missing Object Show")
     service = _service(uow, tmp_path)
 
-    episode = await service.create_from_upload(
+    episode, _dup = await service.create_from_upload(
         show.id, "Episode 12", _upload_items(source), season_id=await _season_id(uow, show.id)
     )
     await EpisodeService(uow).update(episode.id, status="failed")

@@ -457,7 +457,7 @@ async def _make_episode(
     show = await ShowService(uow).create(f"Analysis {new_uuid7().hex[:8]}")
     season, _count = await SeasonService(uow).create(show.id, "Season 1")
     store = FakeObjectStore()
-    episode = await IngestService(
+    episode, _dup = await IngestService(
         uow, datasets_dir=datasets, upload_dir=tmp_path / "uploads", store=store
     ).create_from_upload(
         show.id, "Analysis Episode", _upload_items(bundle), season_id=season.id

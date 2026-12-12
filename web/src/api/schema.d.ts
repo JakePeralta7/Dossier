@@ -1467,6 +1467,11 @@ export interface components {
             updated_at: string;
             /** Sources */
             sources: components["schemas"]["SourceOut"][];
+            /**
+             * Already Existed
+             * @default false
+             */
+            already_existed: boolean;
         };
         /** EpisodeIngest */
         EpisodeIngest: Record<string, never>;

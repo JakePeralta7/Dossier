@@ -60,7 +60,7 @@ class EpisodeService(BaseService):
         uploads: Sequence[UploadItem],
         *,
         season_id: UUID,
-    ) -> Episode:
+    ) -> tuple[Episode, bool]:
         return await IngestService(self._uow, store=self._store).create_from_upload(
             show_id, title, uploads, season_id=season_id
         )

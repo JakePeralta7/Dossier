@@ -1,5 +1,5 @@
 import { Button, Card, CardBody, CardHeader, cn } from "@ui";
-import { Activity, Mic, ScanFace, Sparkles, Volume2 } from "lucide-react";
+import { Activity, FileText, Mic, ScanFace, Sparkles, Volume2 } from "lucide-react";
 import { useState } from "react";
 import type { AnalysisJobKind } from "../../api/client";
 import { formatDateTime, jobStatusLabel } from "../../api/format";
@@ -35,6 +35,13 @@ const KINDS: {
     label: "Embed voices",
     description: "Save a voice sample for each speaker.",
     icon: Volume2,
+  },
+  {
+    kind: "transcribe",
+    label: "Transcribe",
+    description:
+      "Turn speech into the stored transcript and SRT captions, labelled by diarized speaker when available.",
+    icon: FileText,
   },
   {
     kind: "detect_asd",
@@ -97,7 +104,12 @@ export function AnalysisPanel({ jobs, onEnqueue, outputs = {} }: AnalysisPanelPr
             // done from outputs > cancelled job > never. A failed separate
             // job therefore still surfaces its error even when stale outputs
             // from an earlier run are present.
-            const hasOutputs = entry.kind !== "analyze_episode" && outputs[entry.kind] === true;
+            // Transcription never runs inside Analyze episode, so its done
+            // state only ever comes from a separate transcribe job.
+            const hasOutputs =
+              entry.kind !== "analyze_episode" &&
+              entry.kind !== "transcribe" &&
+              outputs[entry.kind] === true;
             const showDone =
               hasOutputs && !running && job?.status !== "failed" && job?.status !== "succeeded";
             const jobTime = job ? formatJobTime(job) : null;

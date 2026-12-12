@@ -38,8 +38,17 @@ function serveTranscript(payload: Transcript | null, counter?: { fetches: number
   );
 }
 
-function renderPanel(onSeek: (seconds: number) => void = vi.fn()) {
-  return render(<TranscriptPanel episodeId={EPISODE_ID} onSeek={onSeek} />);
+function renderPanel(
+  onSeek: (seconds: number) => void = vi.fn(),
+  onRunTranscription?: () => void,
+) {
+  return render(
+    <TranscriptPanel
+      episodeId={EPISODE_ID}
+      onSeek={onSeek}
+      onRunTranscription={onRunTranscription}
+    />,
+  );
 }
 
 describe("TranscriptPanel", () => {
@@ -100,5 +109,18 @@ describe("TranscriptPanel", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /retry/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /download srt/i })).not.toBeInTheDocument();
+  });
+
+  it("offers Run transcription in the missing state when a runner is provided", async () => {
+    const user = userEvent.setup();
+    const onRunTranscription = vi.fn();
+    serveTranscript(null);
+    renderPanel(vi.fn(), onRunTranscription);
+
+    await user.click(screen.getByRole("button", { name: /show transcript/i }));
+
+    const run = await screen.findByRole("button", { name: /run transcription/i });
+    await user.click(run);
+    expect(onRunTranscription).toHaveBeenCalledTimes(1);
   });
 });

@@ -82,9 +82,14 @@ class EpisodeOut(APIModel):
 
 class EpisodeDetailOut(EpisodeOut):
     sources: list[SourceOut]
+    # True only on an upload response whose program file matched an existing
+    # episode: nothing was imported and no analysis was enqueued.
+    already_existed: bool = False
 
     @classmethod
-    def from_row(cls, row: Episode) -> EpisodeDetailOut:
+    def from_row(
+        cls, row: Episode, *, already_existed: bool = False
+    ) -> EpisodeDetailOut:
         return cls(
             id=row.id,
             show_id=row.show_id,
@@ -98,4 +103,5 @@ class EpisodeDetailOut(EpisodeOut):
             created_at=row.created_at,
             updated_at=row.updated_at,
             sources=[SourceOut.model_validate(source) for source in row.sources],
+            already_existed=already_existed,
         )

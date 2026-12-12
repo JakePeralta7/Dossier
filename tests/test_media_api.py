@@ -140,6 +140,20 @@ async def test_media_full_and_ranged_playback(
     assert malformed.content == body
 
 
+async def test_duplicate_upload_returns_existing_episode_flagged(
+    client: AsyncClient, datasets: Path
+) -> None:
+    source_dir = make_bundle(datasets / "incoming" / "bundle", spec=True)
+    show = await _show(client)
+
+    first = await _ingest(client, show["id"], source_dir)
+    second = await _ingest(client, show["id"], source_dir)
+
+    assert first["already_existed"] is False
+    assert second["already_existed"] is True
+    assert second["id"] == first["id"]
+
+
 async def test_media_head_returns_get_headers_without_a_body(
     client: AsyncClient, datasets: Path
 ,

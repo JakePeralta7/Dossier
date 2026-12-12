@@ -108,14 +108,15 @@ async def upload_episode(
         for relative, file in zip(relative_paths, files, strict=True)
     ]
     try:
-        episode = await service.create_from_upload(
+        episode, already_existed = await service.create_from_upload(
             show_id, title, uploads, season_id=season_id
         )
     finally:
         for file in files:
             await file.close()
-    await _enqueue_analysis(request, jobs, episode)
-    return EpisodeDetailOut.from_row(episode)
+    if not already_existed:
+        await _enqueue_analysis(request, jobs, episode)
+    return EpisodeDetailOut.from_row(episode, already_existed=already_existed)
 
 
 @router.get(

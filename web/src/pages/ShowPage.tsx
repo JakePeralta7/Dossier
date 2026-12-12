@@ -67,6 +67,9 @@ export function ShowPage() {
 
   const [exporting, setExporting] = useState(false);
   const [exportNote, setExportNote] = useState<string | null>(null);
+  const [duplicateNotice, setDuplicateNotice] = useState<{ id: string; title: string } | null>(
+    null,
+  );
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
@@ -122,6 +125,7 @@ export function ShowPage() {
       setFormError(null);
       setUploadSeason("");
       setUploadNewSeasonName("");
+      setDuplicateNotice(null);
     }
   };
 
@@ -184,6 +188,13 @@ export function ShowPage() {
         paths: files.map((file) => file.webkitRelativePath || file.name),
       });
       closeDialog(false);
+      if (episode.already_existed) {
+        // Nothing was imported and no analysis was restarted; stay here and
+        // say so instead of silently opening the matched episode.
+        setDuplicateNotice({ id: episode.id, title: episode.title || "Untitled episode" });
+        await load();
+        return;
+      }
       await load();
       navigate(`/episodes/${episode.id}`);
     } catch (err) {
@@ -343,6 +354,18 @@ export function ShowPage() {
             <TabItem id="resources">Resources</TabItem>
           </TabList>
           <TabPanel id="episodes">
+            {duplicateNotice ? (
+              <p role="status" className="mb-4 text-sm text-fg-muted">
+                That program file is already imported as{" "}
+                <Link
+                  to={`/episodes/${duplicateNotice.id}`}
+                  className="font-medium text-fg underline"
+                >
+                  {duplicateNotice.title}
+                </Link>{" "}
+                — nothing was imported and analysis was not restarted.
+              </p>
+            ) : null}
             <div className="grid gap-4 lg:grid-cols-2">
               <Card variant="bordered" padding="none" className="lg:col-span-2">
                 <CardHeader

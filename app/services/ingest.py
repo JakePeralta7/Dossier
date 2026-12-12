@@ -135,8 +135,14 @@ class IngestService(BaseService):
         uploads: Sequence[UploadItem],
         *,
         season_id: UUID,
-    ) -> Episode:
-        """Stage multipart files under ``upload_dir``, ingest, then clean up."""
+    ) -> tuple[Episode, bool]:
+        """Stage multipart files under ``upload_dir``, ingest, then clean up.
+
+        Returns ``(episode, already_existed)``: when the uploaded program
+        file's hash matches an existing episode of the show, the existing
+        episode is returned unchanged with the flag set and nothing from
+        the new upload is imported.
+        """
 
         show = await self._uow.repository(Show).require(show_id)
         # Validate the season before staging anything: a bad target must
@@ -214,13 +220,13 @@ class IngestService(BaseService):
         *,
         move: bool,
         season_id: UUID,
-    ) -> Episode:
+    ) -> tuple[Episode, bool]:
         source_hash = await self._program_hash(bundle)
         existing = await self._uow.repo(EpisodeRepository).get_by_source_hash(
             show.id, source_hash
         )
         if existing is not None:
-            return await self._detail(existing.id)
+            return await self._detail(existing.id), True
 
         episode_title = (title or "").strip() or bundle.suggested_title
         async with self._uow.transaction():
@@ -244,7 +250,7 @@ class IngestService(BaseService):
         move: bool,
         show: Show | None = None,
         title: str | None = None,
-    ) -> Episode:
+    ) -> tuple[Episode, bool]:
         show = show or await self._uow.repository(Show).require(episode.show_id)
         episode_title = title or episode.title or bundle.suggested_title
         source_hash = await self._program_hash(bundle)
@@ -256,7 +262,7 @@ class IngestService(BaseService):
         if other is not None and other.id != episode_key:
             # A concurrent or earlier ingest already owns this program source.
             await self._mark_failed(episode_key)
-            return await self._detail(other.id)
+            return await self._detail(other.id), True
 
         return await self._run_into_store(
             episode_key,
@@ -274,7 +280,7 @@ class IngestService(BaseService):
         show: Show,
         episode_title: str,
         source_hash: str,
-    ) -> Episode:
+    ) -> tuple[Episode, bool]:
         """PUT a managed bundle's masters to the bucket, then persist (Phase 4).
 
         Staging/discovery/probe/hash already happened on the local staged
@@ -346,7 +352,7 @@ class IngestService(BaseService):
                 show.id, source_hash
             )
             if other is not None:
-                return await self._detail(other.id)
+                return await self._detail(other.id), True
             raise InvalidOperationError(
                 "this source is already attached to another episode"
             ) from None
@@ -359,7 +365,7 @@ class IngestService(BaseService):
         except BaseException:
             await self._cleanup_store(episode_key, prefix, local_dir)
             raise
-        return await self._detail(episode_key)
+        return await self._detail(episode_key), False
 
     async def _reingest_in_place(
         self,

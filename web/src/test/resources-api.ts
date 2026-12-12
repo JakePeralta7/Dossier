@@ -247,6 +247,7 @@ export function serveShowResourcesApi({
   seasons = [],
   uploadFails = false,
   uploadFailsOnce = false,
+  duplicateUpload = false,
 }: {
   resources?: Resource[];
   episodes?: Episode[];
@@ -254,6 +255,7 @@ export function serveShowResourcesApi({
   seasons?: Season[];
   uploadFails?: boolean;
   uploadFailsOnce?: boolean;
+  duplicateUpload?: boolean;
 } = {}): ShowApiState {
   const base = serveResourcesApi({ resources });
   const seasonList: Season[] = seasons.map((season) => ({ ...season }));
@@ -343,6 +345,10 @@ export function serveShowResourcesApi({
       uploadAttempts += 1;
       if (shouldFailUpload) {
         return errorResponse(500, "StorageError", "storage unavailable");
+      }
+      if (duplicateUpload) {
+        const existing = episodes[0];
+        return HttpResponse.json({ ...existing, already_existed: true }, { status: 201 });
       }
       const season = seasonList.find((row) => row.id === seasonId);
       if (season) season.episode_count += 1;

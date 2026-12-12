@@ -446,7 +446,12 @@ export function EpisodePage() {
               selectedSourceId={selectedId}
               onSeek={seek}
             />
-            <TranscriptPanel key={episode.id} episodeId={episode.id} onSeek={seek} />
+            <TranscriptPanel
+              key={episode.id}
+              episodeId={episode.id}
+              onSeek={seek}
+              onRunTranscription={() => void enqueue("transcribe")}
+            />
             <FaceGallery
               tracks={tracks}
               sources={episode.sources}

@@ -204,6 +204,30 @@ async def test_list_filters(client: AsyncClient) -> None:
     assert (await client.get("/api/jobs", params={"status": "bogus"})).status_code == 422
 
 
+async def test_params_episode_id_is_normalized_to_column(
+    client: AsyncClient, uow: UnitOfWork
+) -> None:
+    show = await ShowService(uow).create(f"Params Show {new_uuid7().hex[:8]}")
+    episode = await uow.repository(Episode).add(
+        Episode(show_id=show.id, title="Params Episode")
+    )
+    episode_id = str(episode.id)
+    created = await client.post(
+        "/api/jobs",
+        json={"kind": "detect_faces", "params": {"episode_id": episode_id}},
+    )
+    assert created.status_code == 202
+    body = created.json()
+    assert body["episode_id"] == episode_id
+    # The id is not duplicated inside params; enqueue re-injects it from the
+    # column, so both enqueue styles dedupe identically.
+    assert body["params"] == {}
+
+    filtered = await client.get("/api/jobs", params={"episode_id": episode_id})
+    assert filtered.json()["total"] == 1
+    assert filtered.json()["items"][0]["id"] == body["id"]
+
+
 async def test_cancel_marks_and_aborts(
     client: AsyncClient, queue: FakeJobQueue
 ) -> None:
