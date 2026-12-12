@@ -14,7 +14,7 @@ RUN npm run build
 # published sha256 (`ADD --checksum`), so the binary is never committed and an
 # unpinned or tampered build fails the build. GitHub intermittently 504s the
 # download: retry the build until the checksum matches, never weaken the pin.
-FROM nginxinc/nginx-unprivileged:1.29-alpine@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6 AS filmcraft-assets
+FROM nginxinc/nginx-unprivileged:1.31-alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e AS filmcraft-assets
 
 # The base image runs as nginx (uid 101); the remote ADD lands root-owned mode
 # 600, so this build-only stage needs root to unpack it.
