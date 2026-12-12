@@ -121,7 +121,6 @@ def service(
         uow,
         datasets_dir=datasets_dir,
         runner=runner,  # type: ignore[arg-type] - the fake has run/run_script
-        ffmpeg_runner=runner,  # type: ignore[arg-type] - the fake has run
         probe=probe,  # type: ignore[arg-type] - a callable probe
         store=fake_store,
         exports_store=fake_store,
@@ -555,68 +554,18 @@ def test_proxy_dimensions_bound_width_and_keep_even_aspect() -> None:
     assert proxy_module.proxy_dimensions(odd, max_width=1280) == (640, 360)
 
 
-def test_ffmpeg_args_are_the_browser_safe_proxy() -> None:
-    source = Path("source.mp4")
-    target = Path("proxy.tmp.mp4")
-    args = proxy_module.ffmpeg_args(
-        source,
-        target,
-        probe=probe_result(width=1920, height=1080, fps=30.0),
-        max_width=1280,
-        crf=23,
-        audio_bitrate_k=128,
-    )
-
-    assert args[:6] == ["-nostdin", "-hide_banner", "-v", "error", "-y", "-i"]
-    assert args[6] == str(source)
-    assert args[-1] == str(target)
-    for option in (
-        "-map",
-        "-vf",
-        "-c:v",
-        "-pix_fmt",
-        "-fps_mode",
-        "-c:a",
-        "-movflags",
-    ):
-        assert option in args
-    assert args[args.index("-vf") + 1] == "scale=1280:720"
-    assert args[args.index("-c:v") + 1] == "libx264"
-    assert args[args.index("-pix_fmt") + 1] == "yuv420p"
-    assert args[args.index("-color_range") + 1] == "tv"
-    assert args[args.index("-fps_mode") + 1] == "passthrough"
-    assert args[args.index("-c:a") + 1] == "aac"
-    assert args[args.index("-movflags") + 1] == "+faststart"
-    assert args.count("0:v:0") == 1
-    assert args.count("0:a:0") == 1
-
-
-def test_ffmpeg_args_for_audio_only_skip_video_options() -> None:
-    audio_only = replace(probe_result(), video=None)
-    args = proxy_module.ffmpeg_args(
-        Path("source.wav"),
-        Path("proxy.mp4"),
-        probe=audio_only,
-        max_width=1280,
-        crf=23,
-        audio_bitrate_k=128,
-    )
-
-    assert "-fps_mode" not in args
-    assert "-c:v" not in args
-    assert args[args.index("-c:a") + 1] == "aac"
-
-
-def test_ffmpeg_args_require_at_least_one_stream() -> None:
+async def test_proxy_encode_requires_at_least_one_stream(tmp_path: Path) -> None:
     with pytest.raises(proxy_module.ProxyError, match="no audio or video"):
-        proxy_module.ffmpeg_args(
-            Path("source.bin"),
-            Path("proxy.mp4"),
+        await proxy_module.encode_proxy(
+            source=tmp_path / "source.bin",
+            target=tmp_path / "proxy.mp4",
             probe=replace(probe_result(), video=None, audio=None),
             max_width=1280,
             crf=23,
             audio_bitrate_k=128,
+            timeout_s=60,
         )
+    assert not (tmp_path / "proxy.mp4").exists()
 
 
 def test_check_proxy_accepts_a_matching_proxy() -> None:
@@ -1089,65 +1038,71 @@ async def test_cancelling_a_render_removes_partial_stills(
 # ------------------------------------------------------------------ proxy service
 
 
-class FakeFfmpegRunner:
-    """A process runner that writes a canned file at the argv's last path."""
-
-    def __init__(self, *, exit_code: int = 0, data: bytes = b"fake proxy") -> None:
-        self.exit_code = exit_code
-        self.data = data
-        self.calls: list[list[str]] = []
-
-    async def run(
-        self,
-        args: Sequence[str],
-        *,
-        timeout_s: float,
-        log_path: Path | None = None,
-    ) -> FilmCraftResult:
-        argv = [str(arg) for arg in args]
-        self.calls.append(argv)
-        if self.exit_code == 0:
-            target = Path(argv[-1])
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(self.data)
-        return FilmCraftResult(
-            exit_code=self.exit_code, stdout="", stderr="", lines=[]
-        )
+_FFMPEG_MISSING = shutil.which("ffmpeg") is None
 
 
 def proxy_service(
     uow: UnitOfWork,
     datasets_dir: Path,
-    ffmpeg: FakeFfmpegRunner,
-    probe: ProbeStub,
     fake: FakeObjectStore,
 ) -> EditExportService:
+    # The encode is the real PyAV one; only the store is fake.
     return EditExportService(
         uow,
         datasets_dir=datasets_dir,
-        ffmpeg_runner=ffmpeg,  # type: ignore[arg-type] - has the run surface
-        probe=probe,  # type: ignore[arg-type] - a callable probe
+        probe=probe_async,
         store=fake,
         exports_store=fake,
         resources_store=fake,
     )
 
 
+async def add_clip_source(
+    uow: UnitOfWork,
+    episode: Episode,
+    datasets_dir: Path,
+    fake: FakeObjectStore,
+    data: bytes,
+    *,
+    key: str,
+    rel: str,
+) -> Source:
+    target = datasets_dir / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+    fake.objects[f"datasets/{rel}"] = data
+    source = await uow.repo(SourceRepository).add(
+        Source(
+            episode_id=episode.id,
+            kind="angle",
+            key=key,
+            path=rel,
+            sha256=hashlib.sha256(data).hexdigest(),
+        )
+    )
+    await uow.commit()
+    return source
+
+
+@pytest.mark.skipif(_FFMPEG_MISSING, reason="ffmpeg is required to build the clip")
 async def test_proxy_is_generated_validated_and_then_reused(
     uow: UnitOfWork,
     episode: Episode,
     datasets_dir: Path,
     fake_store: FakeObjectStore,
-    probe: ProbeStub,
+    tmp_path: Path,
 ) -> None:
-    source = await add_source(
-        uow, episode, datasets_dir, key="cam-1", path="angles/cam-1.mp4", fake=fake_store
+    clip = synthetic_clip(tmp_path / "source.mp4", seconds=2.0)
+    source = await add_clip_source(
+        uow,
+        episode,
+        datasets_dir,
+        fake_store,
+        clip.read_bytes(),
+        key="cam-1",
+        rel="angles/cam-1.mp4",
     )
-    ffmpeg = FakeFfmpegRunner()
-    service = proxy_service(uow, datasets_dir, ffmpeg, probe, fake_store)
-    source_probe = probe_result(width=1920, height=1080, fps=30.0, duration_s=3.0)
-    proxy_probe = probe_result(width=1280, height=720, fps=30.0, duration_s=3.0)
-    probe.results[:] = [source_probe, proxy_probe, source_probe, proxy_probe]
+    service = proxy_service(uow, datasets_dir, fake_store)
 
     first = await service.proxy(episode.id, source_ids=[source.id])
 
@@ -1155,72 +1110,92 @@ async def test_proxy_is_generated_validated_and_then_reused(
     marker = json.loads(fake_store.objects[proxy_marker_key(episode.id, source.id)])
     generation = marker["generation"]
     media_key = f"exports/{episode.id}/proxies/generations/{generation}/{source.id}.mp4"
-    assert fake_store.objects[media_key] == b"fake proxy"
-    document = marker
-    assert document["source_id"] == str(source.id)
-    assert document["source"]["video"]["width"] == 1920
-    assert document["proxy"]["video"]["width"] == 1280
-    assert str(datasets_dir) not in json.dumps(document)
-    assert len(ffmpeg.calls) == 1
-    args = ffmpeg.calls[0]
-    assert args[args.index("-fps_mode") + 1] == "passthrough"
-    assert args[args.index("-movflags") + 1] == "+faststart"
-    assert args[args.index("-pix_fmt") + 1] == "yuv420p"
+    media = fake_store.objects[media_key]
+    assert media[4:8] == b"ftyp"
+    assert marker["source_id"] == str(source.id)
+    assert marker["source"]["video"]["width"] == 640
+    assert marker["proxy"]["video"]["width"] == 640
+    assert marker["proxy"]["video"]["codec"] == "h264"
+    assert marker["proxy"]["video"]["pix_fmt"] == "yuv420p"
+    assert marker["proxy"]["audio"]["codec"] == "aac"
+    assert str(datasets_dir) not in json.dumps(marker)
 
     second = await service.proxy(episode.id, source_ids=[source.id])
 
     assert (second.generated, second.reused) == (0, 1)
-    assert len(ffmpeg.calls) == 1  # reused: ffmpeg did not run again
-    assert not [
-        key for key in fake_store.objects if ".tmp-" in key
-    ]
+    marker_after = json.loads(
+        fake_store.objects[proxy_marker_key(episode.id, source.id)]
+    )
+    assert marker_after["generation"] == generation  # reused: no re-encode
+    assert not [key for key in fake_store.objects if ".tmp-" in key]
 
 
+@pytest.mark.skipif(_FFMPEG_MISSING, reason="ffmpeg is required to build the clip")
 async def test_a_stale_proxy_is_replaced(
     uow: UnitOfWork,
     episode: Episode,
     datasets_dir: Path,
     fake_store: FakeObjectStore,
-    probe: ProbeStub,
+    tmp_path: Path,
 ) -> None:
-    source = await add_source(
-        uow, episode, datasets_dir, key="cam-1", path="angles/cam-1.mp4", fake=fake_store
+    clip = synthetic_clip(tmp_path / "source.mp4", seconds=2.0)
+    source = await add_clip_source(
+        uow,
+        episode,
+        datasets_dir,
+        fake_store,
+        clip.read_bytes(),
+        key="cam-1",
+        rel="angles/cam-1.mp4",
     )
-    ffmpeg = FakeFfmpegRunner()
-    service = proxy_service(uow, datasets_dir, ffmpeg, probe, fake_store)
-    probe.results[:] = [
-        probe_result(width=1920, height=1080, fps=30.0, duration_s=3.0),
-        probe_result(width=1280, height=720, fps=30.0, duration_s=3.0),
-        # The re-ingested source now runs at 25 fps: the old sidecar is stale.
-        probe_result(width=1920, height=1080, fps=25.0, duration_s=3.0),
-        probe_result(width=1280, height=720, fps=25.0, duration_s=3.0),
-    ]
+    service = proxy_service(uow, datasets_dir, fake_store)
 
     await service.proxy(episode.id, source_ids=[source.id])
+    marker = json.loads(fake_store.objects[proxy_marker_key(episode.id, source.id)])
+    old_generation = marker["generation"]
+    old_media_key = (
+        f"exports/{episode.id}/proxies/generations/{old_generation}/{source.id}.mp4"
+    )
+    # The stored generation no longer matches its sidecar (a 25 fps / 3 s clip
+    # where the marker records the 30 fps / 2 s proxy): the pair is stale.
+    tampered = synthetic_clip(tmp_path / "other.mp4", seconds=3.0, rate=25).read_bytes()
+    fake_store.objects[old_media_key] = tampered
+
     outcome = await service.proxy(episode.id, source_ids=[source.id])
 
     assert outcome.generated == 1
-    assert len(ffmpeg.calls) == 2
     document = json.loads(fake_store.objects[proxy_marker_key(episode.id, source.id)])
-    assert document["source"]["video"]["fps"] == 25.0
+    assert document["generation"] != old_generation
+    assert document["proxy"]["video"]["fps"] == pytest.approx(30.0)
+    # The previous generation object is left behind for in-flight readers.
+    assert fake_store.objects[old_media_key] == tampered
 
 
+@pytest.mark.skipif(_FFMPEG_MISSING, reason="ffmpeg is required to build the clip")
 async def test_a_proxy_that_fails_the_gate_publishes_nothing(
     uow: UnitOfWork,
     episode: Episode,
     datasets_dir: Path,
     fake_store: FakeObjectStore,
-    probe: ProbeStub,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    source = await add_source(
-        uow, episode, datasets_dir, key="cam-1", path="angles/cam-1.mp4", fake=fake_store
+    clip = synthetic_clip(tmp_path / "source.mp4", seconds=2.0)
+    source = await add_clip_source(
+        uow,
+        episode,
+        datasets_dir,
+        fake_store,
+        clip.read_bytes(),
+        key="cam-1",
+        rel="angles/cam-1.mp4",
     )
-    ffmpeg = FakeFfmpegRunner()
-    service = proxy_service(uow, datasets_dir, ffmpeg, probe, fake_store)
-    probe.results[:] = [
-        probe_result(width=1920, height=1080, fps=30.0, duration_s=3.0),
-        probe_result(width=1280, height=720, fps=30.0, duration_s=9.0),
-    ]
+    service = proxy_service(uow, datasets_dir, fake_store)
+
+    def drifted_gate(source_probe: object, proxy_probe: object, *, max_width: int) -> None:
+        raise proxy_module.ProxyError("the proxy runs at 25 fps; the source is 30 fps")
+
+    monkeypatch.setattr(proxy_module, "check_proxy", drifted_gate)
 
     with pytest.raises(InvalidOperationError, match="failed its gate"):
         await service.proxy(episode.id, source_ids=[source.id])
@@ -1234,33 +1209,46 @@ async def test_a_proxy_that_fails_the_gate_publishes_nothing(
 
 
 async def test_an_unknown_source_id_is_not_found(
-    uow: UnitOfWork, episode: Episode, datasets_dir: Path, probe: ProbeStub
+    uow: UnitOfWork,
+    episode: Episode,
+    datasets_dir: Path,
+    fake_store: FakeObjectStore,
 ) -> None:
-    service = proxy_service(uow, datasets_dir, FakeFfmpegRunner(), probe, fake_store)
+    service = proxy_service(uow, datasets_dir, fake_store)
 
     with pytest.raises(NotFoundError):
         await service.proxy(episode.id, source_ids=[uuid4()])
 
 
+@pytest.mark.skipif(_FFMPEG_MISSING, reason="ffmpeg is required to build the clip")
 async def test_proxy_only_builds_the_requested_sources(
     uow: UnitOfWork,
     episode: Episode,
     datasets_dir: Path,
     fake_store: FakeObjectStore,
-    probe: ProbeStub,
+    tmp_path: Path,
 ) -> None:
-    first = await add_source(
-        uow, episode, datasets_dir, key="cam-1", path="angles/cam-1.mp4", fake=fake_store
+    first_clip = synthetic_clip(tmp_path / "first.mp4", seconds=2.0, rate=30)
+    second_clip = synthetic_clip(tmp_path / "second.mp4", seconds=2.0, rate=25)
+    first = await add_clip_source(
+        uow,
+        episode,
+        datasets_dir,
+        fake_store,
+        first_clip.read_bytes(),
+        key="cam-1",
+        rel="angles/cam-1.mp4",
     )
-    await add_source(
-        uow, episode, datasets_dir, key="cam-2", path="angles/cam-2.mp4", fake=fake_store
+    await add_clip_source(
+        uow,
+        episode,
+        datasets_dir,
+        fake_store,
+        second_clip.read_bytes(),
+        key="cam-2",
+        rel="angles/cam-2.mp4",
     )
-    ffmpeg = FakeFfmpegRunner()
-    service = proxy_service(uow, datasets_dir, ffmpeg, probe, fake_store)
-    probe.results[:] = [
-        probe_result(width=1920, height=1080, fps=30.0),
-        probe_result(width=1280, height=720, fps=30.0),
-    ]
+    service = proxy_service(uow, datasets_dir, fake_store)
 
     outcome = await service.proxy(episode.id, source_ids=[first.id])
 
@@ -1274,39 +1262,36 @@ async def test_proxy_only_builds_the_requested_sources(
     assert built == [f"{first.id}.mp4"]
 
 
-class BlockingFfmpegRunner(FakeFfmpegRunner):
-    def __init__(self) -> None:
-        super().__init__()
-        self.started = asyncio.Event()
-
-    async def run(
-        self,
-        args: Sequence[str],
-        *,
-        timeout_s: float,
-        log_path: Path | None = None,
-    ) -> FilmCraftResult:
-        self.started.set()
-        await asyncio.sleep(3600)
-        return FilmCraftResult(exit_code=0, stdout="", stderr="", lines=[])
-
-
+@pytest.mark.skipif(_FFMPEG_MISSING, reason="ffmpeg is required to build the clip")
 async def test_cancelling_a_proxy_leaves_nothing(
     uow: UnitOfWork,
     episode: Episode,
     datasets_dir: Path,
     fake_store: FakeObjectStore,
-    probe: ProbeStub,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    source = await add_source(
-        uow, episode, datasets_dir, key="cam-1", path="angles/cam-1.mp4", fake=fake_store
+    clip = synthetic_clip(tmp_path / "source.mp4", seconds=2.0)
+    source = await add_clip_source(
+        uow,
+        episode,
+        datasets_dir,
+        fake_store,
+        clip.read_bytes(),
+        key="cam-1",
+        rel="angles/cam-1.mp4",
     )
-    ffmpeg = BlockingFfmpegRunner()
-    service = proxy_service(uow, datasets_dir, ffmpeg, probe, fake_store)
-    probe.results[:] = [probe_result(width=1920, height=1080)]
+    service = proxy_service(uow, datasets_dir, fake_store)
+    started = asyncio.Event()
+
+    async def blocking_encode(**kwargs: object) -> None:
+        started.set()
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(proxy_module, "encode_proxy", blocking_encode)
 
     task = asyncio.create_task(service.proxy(episode.id, source_ids=[source.id]))
-    await ffmpeg.started.wait()
+    await started.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -1457,11 +1442,8 @@ async def test_real_cli_exports_a_stored_revision_that_the_endpoint_serves(
     assert str(exports_dir) not in response.text
 
 
-@pytest.mark.skipif(
-    shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
-    reason="ffmpeg/ffprobe are not installed",
-)
-async def test_real_ffmpeg_builds_a_browser_proxy(
+@pytest.mark.skipif(_FFMPEG_MISSING, reason="ffmpeg is required to build the clip")
+async def test_real_pyav_builds_a_browser_proxy(
     uow: UnitOfWork,
     episode: Episode,
     datasets_dir: Path,
@@ -1484,7 +1466,6 @@ async def test_real_ffmpeg_builds_a_browser_proxy(
     service = EditExportService(
         uow,
         datasets_dir=datasets_dir,
-        ffmpeg_runner=FilmCraftRunner(Path("ffmpeg")),
         probe=probe_async,
         store=fake_store,
         exports_store=fake_store,
@@ -1516,17 +1497,14 @@ async def test_real_ffmpeg_builds_a_browser_proxy(
     )  # no re-encode: same generation marker
 
 
-@pytest.mark.skipif(
-    shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
-    reason="ffmpeg/ffprobe are not installed",
-)
-async def test_real_ffmpeg_converts_a_full_range_source_to_limited_yuv420p(
+@pytest.mark.skipif(_FFMPEG_MISSING, reason="ffmpeg is required to build the clip")
+async def test_proxy_encode_converts_a_full_range_source_to_limited_yuv420p(
     tmp_path: Path,
 ) -> None:
-    # Real phone/consumer encodes are often full-range; `-pix_fmt yuv420p`
-    # alone keeps the `pc` tag, ffprobe reports yuvj420p, and the proxy gate
-    # would reject every such source. A solid white frame proves the samples
-    # were converted (255 -> ~235), not merely retagged.
+    # Real phone/consumer encodes are often full-range; a bare yuv420p
+    # conversion keeps the `pc` tag, the probe reports yuvj420p, and the proxy
+    # gate would reject every such source. A solid white frame proves the
+    # samples were converted (255 -> ~235), not merely retagged.
     source = tmp_path / "full_range.mp4"
     subprocess.run(
         [
@@ -1555,7 +1533,6 @@ async def test_real_ffmpeg_converts_a_full_range_source_to_limited_yuv420p(
 
     target = tmp_path / "proxy.mp4"
     await proxy_module.encode_proxy(
-        FilmCraftRunner(Path("ffmpeg")),
         source=source,
         target=target,
         probe=source_probe,
@@ -1572,25 +1549,133 @@ async def test_real_ffmpeg_converts_a_full_range_source_to_limited_yuv420p(
         source_probe, proxy_probe, max_width=settings.proxy_max_width
     )
 
-    # yuv420p is planar: the first byte is the luma of the first pixel.
-    frame = subprocess.run(
+    # yuv420p is planar: the first byte of the first plane is the luma of the
+    # first pixel (white converted to limited range lands near 235).
+    import av
+
+    container = av.open(str(target))
+    try:
+        luma = None
+        for packet in container.demux(container.streams.video[0]):
+            decoded = packet.decode()
+            if decoded:
+                luma = memoryview(decoded[0].planes[0])[0]
+                break
+    finally:
+        container.close()
+    assert luma is not None, "the proxy produced no frame"
+    assert 230 <= luma <= 240, f"white luma {luma} is not limited range"
+
+
+@pytest.mark.skipif(_FFMPEG_MISSING, reason="ffmpeg is required to build the clip")
+async def test_proxy_encode_scales_and_passes_the_gate(tmp_path: Path) -> None:
+    source = synthetic_clip(tmp_path / "source.mp4", seconds=2.0)
+    target = tmp_path / "proxy.mp4"
+    source_probe = await probe_async(source)
+
+    await proxy_module.encode_proxy(
+        source=source,
+        target=target,
+        probe=source_probe,
+        max_width=320,
+        crf=23,
+        audio_bitrate_k=128,
+        timeout_s=120,
+    )
+
+    proxy_probe = await probe_async(target)
+    proxy_module.check_proxy(source_probe, proxy_probe, max_width=320)
+    assert proxy_probe.video is not None
+    assert (proxy_probe.video.width, proxy_probe.video.height) == (320, 180)
+    assert proxy_probe.video.codec == "h264"
+    assert proxy_probe.video.pix_fmt == "yuv420p"
+    assert proxy_probe.audio is not None and proxy_probe.audio.codec == "aac"
+    data = target.read_bytes()
+    assert 0 < data.find(b"moov") < data.find(b"mdat")  # faststart
+
+
+@pytest.mark.skipif(_FFMPEG_MISSING, reason="ffmpeg is required to build the clip")
+async def test_proxy_encode_audio_only(tmp_path: Path) -> None:
+    source = tmp_path / "voice.wav"
+    subprocess.run(
         [
             "ffmpeg",
             "-hide_banner",
             "-loglevel",
             "error",
-            "-i",
-            str(target),
-            "-frames:v",
-            "1",
+            "-y",
             "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "yuv420p",
-            "-",
+            "lavfi",
+            "-i",
+            "sine=frequency=330:sample_rate=48000:duration=2",
+            "-c:a",
+            "pcm_s16le",
+            str(source),
         ],
         check=True,
-        capture_output=True,
-    ).stdout
-    assert frame, "ffmpeg produced no frame"
-    assert 230 <= frame[0] <= 240, f"white luma {frame[0]} is not limited range"
+    )
+    target = tmp_path / "proxy.mp4"
+    source_probe = await probe_async(source)
+
+    await proxy_module.encode_proxy(
+        source=source,
+        target=target,
+        probe=source_probe,
+        max_width=settings.proxy_max_width,
+        crf=settings.proxy_crf,
+        audio_bitrate_k=settings.proxy_audio_bitrate_k,
+        timeout_s=120,
+    )
+
+    proxy_probe = await probe_async(target)
+    proxy_module.check_proxy(
+        source_probe, proxy_probe, max_width=settings.proxy_max_width
+    )
+    assert proxy_probe.video is None
+    assert proxy_probe.audio is not None and proxy_probe.audio.codec == "aac"
+
+
+@pytest.mark.skipif(_FFMPEG_MISSING, reason="ffmpeg is required to build the clip")
+async def test_proxy_encode_timeout_leaves_no_partial(tmp_path: Path) -> None:
+    source = synthetic_clip(tmp_path / "source.mp4", seconds=2.0)
+    target = tmp_path / "proxy.mp4"
+    source_probe = await probe_async(source)
+
+    with pytest.raises(proxy_module.ProxyError, match="timed out"):
+        await proxy_module.encode_proxy(
+            source=source,
+            target=target,
+            probe=source_probe,
+            max_width=320,
+            crf=23,
+            audio_bitrate_k=128,
+            timeout_s=0,
+        )
+
+    assert not target.exists()
+
+
+@pytest.mark.skipif(_FFMPEG_MISSING, reason="ffmpeg is required to build the clip")
+async def test_proxy_encode_cancel_event_aborts(tmp_path: Path) -> None:
+    import threading
+
+    source = synthetic_clip(tmp_path / "source.mp4", seconds=2.0)
+    target = tmp_path / "proxy.mp4"
+    source_probe = await probe_async(source)
+    cancelled = threading.Event()
+    cancelled.set()
+
+    with pytest.raises(proxy_module.ProxyError, match="cancelled"):
+        # The preset event trips the first packet-loop bound check.
+        proxy_module._encode_proxy_sync(  # noqa: SLF001
+            source,
+            target,
+            source_probe,
+            max_width=320,
+            crf=23,
+            audio_bitrate_k=128,
+            timeout_s=120,
+            cancel_event=cancelled,
+        )
+
+    assert not target.exists()

@@ -505,7 +505,7 @@ class TrackService(BaseService):
         detector = self._make_detector()
         drafts: list[_TrackDraft] = []
         await report(0.05, "sampling angle frames")
-        # OpenCV sampling and thumbnail ffmpeg hold the angles pinned in the
+        # OpenCV sampling and thumbnail decode hold the angles pinned in the
         # working-set cache (bucket masters) for the whole detection phase.
         async with pinned_source_paths(
             self._store, self._cache, target_refs
@@ -653,7 +653,7 @@ class TrackService(BaseService):
     ) -> None:
         """Render each thumbnail to a local temp, then PUT it as one object.
 
-        ffmpeg needs a seekable local target; the JPEG is small, so it is
+        decoding needs a seekable local target; the JPEG is small, so it is
         rendered into a temp directory, PUT to ``analysis/thumbs/<track>.jpg``
         and the temp tree is removed in shielded cleanup. A failed render or
         PUT leaves no thumbnail object for that track (the API 404s it until

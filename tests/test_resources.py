@@ -712,7 +712,7 @@ async def test_thumbnail_runs_without_a_pinned_database_transaction(
     monkeypatch.setattr(resources_module, "write_store_resource_thumbnail", recording)
     thumb = await service.thumbnail(show_id, resource_id)
 
-    # resolve_file's read transaction is released before ffmpeg runs, so the
+    # resolve_file's read transaction is released before decoding runs, so the
     # connection is not pinned for the duration of the preview.
     assert seen == [False]
     assert thumb.path is None

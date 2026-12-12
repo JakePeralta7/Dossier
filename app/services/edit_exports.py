@@ -3,15 +3,15 @@
 Transport-free: the ``edit`` queue tasks call these methods and the API only
 downloads what they publish. Every method resolves the episode workspace and
 the exact stored revision, releases the read transaction, then lets a long CLI
-or ffmpeg run happen off the event loop while the revision stays untouched.
+or encode run happen off the event loop while the revision stays untouched.
 
-Outputs are staged beside their target, validated (PNG header, ``ffprobe``,
+Outputs are staged beside their target, validated (PNG header, media probe,
 sidecar gate) and published with ``os.replace``; a failure or cancellation
 removes the staging and publishes nothing. Errors are domain errors carrying
 file names and counts only, never a host path.
 
 Object-store mode (Phase 3) keeps the render
-and encode on local scratch - FilmCraft and ffmpeg need seekable files -
+and encode on local scratch - FilmCraft and decoding need seekable files -
 then publishes marker-last:
 
 * media bytes are PUT to a unique generation key
@@ -244,7 +244,6 @@ class EditExportService(BaseService):
         datasets_dir: Path | None = None,
         resources_dir: Path | None = None,
         runner: FilmCraftTaskRunner | None = None,
-        ffmpeg_runner: proxy_edit.ProcessRunner | None = None,
         probe: Probe = probe_async,
         store: ObjectStore | None = None,
         exports_store: ObjectStore | None = None,
@@ -259,7 +258,6 @@ class EditExportService(BaseService):
             settings.resources_dir if resources_dir is None else resources_dir
         )
         self._runner = runner
-        self._ffmpeg_runner = ffmpeg_runner
         self._probe = probe
         # The datasets twin (revision reads, QC stills) forwarded to every
         # EditProjectService child, and the deliverables twin (exports,
@@ -579,7 +577,6 @@ class EditExportService(BaseService):
         all_refs = [_SourceRef.of(source) for source in sources]
         await self._uow.end_read_transaction()
 
-        log_path = job_dir(root, job_id) / "ffmpeg.log" if job_id else None
         await anyio.to_thread.run_sync(
             partial((edit_dir(root) / "proxies").mkdir, parents=True, exist_ok=True)
         )
@@ -590,9 +587,7 @@ class EditExportService(BaseService):
                 0.05 + 0.9 * index / max(1, len(refs)),
                 f"proxy {index + 1}/{len(refs)}",
             )
-            items.append(
-                await self._one_proxy(episode_id, ref, root, log_path, all_refs)
-            )
+            items.append(await self._one_proxy(episode_id, ref, root, all_refs))
         await _report(progress, 1.0, "proxies ready")
         return ProxyOutcome(items=tuple(items))
 
@@ -601,7 +596,6 @@ class EditExportService(BaseService):
         episode_id: UUID,
         source: _SourceRef,
         root: Path,
-        log_path: Path | None,
         digest_sources: Sequence[_SourceRef] | None = None,
     ) -> ProxyItem:
         source_paths, pinned = await pin_sources(
@@ -628,10 +622,8 @@ class EditExportService(BaseService):
 
             temporary = proxy_file(root, source.id, f".tmp-{uuid4().hex}.mp4")
             try:
-                runner = self._ffmpeg_runner or FilmCraftRunner(Path("ffmpeg"))
                 try:
                     await proxy_edit.encode_proxy(
-                        runner,
                         source=source_path,
                         target=temporary,
                         probe=source_probe,
@@ -639,10 +631,11 @@ class EditExportService(BaseService):
                         crf=settings.proxy_crf,
                         audio_bitrate_k=settings.proxy_audio_bitrate_k,
                         timeout_s=settings.proxy_timeout_s,
-                        log_path=log_path,
                     )
-                except FilmCraftError as exc:
-                    raise InvalidOperationError("the ffmpeg proxy run failed") from exc
+                except proxy_edit.ProxyError as exc:
+                    raise InvalidOperationError(
+                        f"the proxy could not be encoded: {exc}"
+                    ) from exc
                 try:
                     proxy_probe = await self._probe(temporary)
                 except MediaError as exc:

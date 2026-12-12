@@ -399,14 +399,14 @@ class ResourceService(BaseService):
         """The cached JPEG preview of an image or video resource.
 
         Fonts and audio have no visual preview, so they are a 404 like a
-        resource whose blob is gone; a file ffmpeg cannot decode is a 415.
+        resource whose blob is gone; a file that cannot be decoded is a 415.
         """
 
         resource = await self.resolve_file(show_id, resource_id)
         if not resource.mime.startswith(("image/", "video/")):
             raise NotFoundError("thumbnail", resource_id)
         # resolve_file opened a read transaction. Release it before the
-        # (bounded but slow) ffmpeg run: no pooled connection may stay pinned
+        # (bounded but slow) decode: no pooled connection may stay pinned
         # while a preview is built. ResourceFile is plain data, so no re-read
         # is needed.
         await self._uow.rollback_if_idle()

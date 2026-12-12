@@ -16,7 +16,8 @@ import itertools
 import json
 import logging
 import os
-from collections.abc import Iterator, Sequence
+import shutil
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -39,10 +40,9 @@ from app.core.exceptions import (
     StorageError,
 )
 from app.edit import proxy as proxy_edit
-from app.edit.runner import FilmCraftResult
 from app.edit.ticks import rate_fraction, seconds_to_ticks
 from app.main import app
-from app.media.probe import AudioInfo, MediaError, ProbeResult, VideoInfo
+from app.media.probe import AudioInfo, MediaError, ProbeResult, VideoInfo, probe_async
 from app.media.storage import UploadItem
 from app.models.episode import Episode
 from app.models.show import Show
@@ -77,7 +77,7 @@ from app.storage.base import (
 from tests.factories import EpisodeFactory, ShowFactory
 from tests.fakes import CountingStore, FakeJobQueue, FakeObjectStore
 from tests.filmcraft_fakes import FakeRunner, png_bytes
-from tests.media_fixtures import make_font
+from tests.media_fixtures import make_font, make_video
 
 WORKSPACE = "episodes/ep-one"
 PREFIX = workspace_prefix_for(WORKSPACE)
@@ -113,26 +113,9 @@ class ProbeStub:
         return self.results.pop(0)
 
 
-class FakeFfmpegRunner:
-    """Writes canned bytes at the argv's last path (the encode target)."""
-
-    def __init__(self, data: bytes = b"fake proxy") -> None:
-        self.data = data
-        self.calls: list[list[str]] = []
-
-    async def run(
-        self,
-        args: Sequence[str],
-        *,
-        timeout_s: float,
-        log_path: Path | None = None,
-    ) -> FilmCraftResult:
-        argv = [str(arg) for arg in args]
-        self.calls.append(argv)
-        target = Path(argv[-1])
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(self.data)
-        return FilmCraftResult(exit_code=0, stdout="", stderr="", lines=[])
+# The proxy encode is the real PyAV one; these tests use real fixture clips
+# (built by ``make_video``, through the ffmpeg binary) so the bucket gate
+# probes genuine encoded bytes.
 
 
 def probe_result(
@@ -270,16 +253,14 @@ def export_service(
     datasets_dir: Path,
     exports_dir: Path,
     fake: FakeObjectStore,
-    probe: ProbeStub,
+    probe: Any,
     *,
     runner: FakeRunner | None = None,
-    ffmpeg: FakeFfmpegRunner | None = None,
 ) -> EditExportService:
     return EditExportService(
         uow,
         datasets_dir=datasets_dir,
         runner=runner or FakeRunner(),
-        ffmpeg_runner=ffmpeg or FakeFfmpegRunner(),  # type: ignore[arg-type]
         probe=probe,
         store=fake,
         exports_store=fake,
@@ -495,22 +476,26 @@ async def test_export_marker_landing_then_failure_leaves_nothing_downloadable(
 # ------------------------------------------------------------------ proxies
 
 
+@pytest.mark.skipif(
+    shutil.which("ffmpeg") is None, reason="ffmpeg is required to build the clip"
+)
 async def test_proxy_bucket_reuse_gate_and_replace_flip(
     uow: UnitOfWork,
     episode: Episode,
     datasets_dir: Path,
     exports_dir: Path,
     store: FakeObjectStore,
+    tmp_path: Path,
 ) -> None:
-    source = await add_source(uow, episode, datasets_dir, fake=store)
-    ffmpeg = FakeFfmpegRunner(data=b"proxy-v1")
-    probe = ProbeStub()
-    service = export_service(
-        uow, datasets_dir, exports_dir, store, probe, ffmpeg=ffmpeg
+    clip = make_video(
+        tmp_path / "source.mp4", audio=True, duration=2.0, size=(640, 360), fps=30
     )
-    source_30 = probe_result(width=1920, height=1080, fps=30.0)
-    proxy_30 = probe_result(width=1280, height=720, fps=30.0)
-    probe.results[:] = [source_30, proxy_30, source_30, proxy_30]
+    source = await add_source(
+        uow, episode, datasets_dir, fake=store, content=clip.read_bytes()
+    )
+    service = export_service(
+        uow, datasets_dir, exports_dir, store, probe_async
+    )
 
     first = await service.proxy(episode.id, source_ids=[source.id])
     assert (first.generated, first.reused) == (1, 0)
@@ -518,34 +503,34 @@ async def test_proxy_bucket_reuse_gate_and_replace_flip(
     marker_key = proxy_marker_key(episode.id, source.id)
     marker_v1 = json.loads(store.objects[marker_key])
     media_key_v1 = proxy_media_key(episode.id, source.id, marker_v1["generation"])
-    assert store.objects[media_key_v1] == b"proxy-v1"
-    assert len(ffmpeg.calls) == 1
+    assert store.objects[media_key_v1][4:8] == b"ftyp"
+    assert marker_v1["proxy"]["video"]["codec"] == "h264"
+    proxy_bytes_v1 = store.objects[media_key_v1]
 
     # The bucket pair passes the same reuse gate: no re-encode.
     second = await service.proxy(episode.id, source_ids=[source.id])
     assert (second.generated, second.reused) == (0, 1)
-    assert len(ffmpeg.calls) == 1
+    assert json.loads(store.objects[marker_key])["generation"] == marker_v1["generation"]
 
-    # A stale source (25 fps now) fails the gate against the bucket pair:
-    # re-encode and flip the marker to a new generation.
-    source_25 = probe_result(width=1920, height=1080, fps=25.0)
-    proxy_25 = probe_result(width=1280, height=720, fps=25.0)
-    # Consumed in order: source probe, bucket-gate probe of the v1 bytes,
-    # then the freshly encoded v2 probe.
-    probe.results[:] = [source_25, proxy_30, proxy_25]
-    ffmpeg.data = b"proxy-v2"
+    # The stored generation drifts from its sidecar (a 25 fps clip where the
+    # marker records the 30 fps proxy): re-encode and flip to a new generation.
+    drifted = make_video(
+        tmp_path / "drifted.mp4", audio=True, duration=3.0, size=(640, 360), fps=25
+    ).read_bytes()
+    store.objects[media_key_v1] = drifted
     third = await service.proxy(episode.id, source_ids=[source.id])
     assert (third.generated, third.reused) == (1, 0)
-    assert len(ffmpeg.calls) == 2
 
     marker_v2 = json.loads(store.objects[marker_key])
     assert marker_v2["generation"] != marker_v1["generation"]
     media_key_v2 = proxy_media_key(episode.id, source.id, marker_v2["generation"])
-    assert store.objects[media_key_v2] == b"proxy-v2"
+    assert store.objects[media_key_v2] != drifted
+    assert store.objects[media_key_v2][4:8] == b"ftyp"
     # The in-flight v1 handle still resolves its own generation bytes.
-    assert store.objects[media_key_v1] == b"proxy-v1"
+    assert store.objects[media_key_v1] == drifted
     streamed = await store.get_range(media_key_v1, 0, 3)
-    assert streamed.stream.read() == b"prox"
+    assert streamed.stream.read() == drifted[:4]
+    assert proxy_bytes_v1[4:8] == b"ftyp"
 
 
 # ------------------------------------------------------------------ QC stills

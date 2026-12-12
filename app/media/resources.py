@@ -16,7 +16,6 @@ import hashlib
 import os
 import re
 import shutil
-import subprocess
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
@@ -30,6 +29,7 @@ import anyio
 from app.core.exceptions import StorageError, StorageNotFoundError
 from app.media.probe import MediaError, ProbeResult, probe
 from app.media.storage import CHUNK_SIZE, UploadItem, resolve_under
+from app.media.thumbnails import ThumbnailTimeoutError, grab_frame, write_frame_jpeg
 
 if TYPE_CHECKING:
     from typing import BinaryIO
@@ -153,7 +153,8 @@ class ThumbnailError(ResourceError):
 # replaced resource and an archived revision never share a stale preview.
 THUMBNAIL_DIR = ".thumbs"
 THUMBNAIL_MAX_WIDTH = 480
-# A malformed container can make ffmpeg hang; the API request must be bounded.
+# A malformed container can make the decoder hang; the API request is bounded
+# by this deadline (cooperative per-packet checks plus the IO timeout).
 _THUMBNAIL_TIMEOUT_S = 120.0
 
 
@@ -518,43 +519,19 @@ def _write_resource_thumbnail(
 
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.parent / f".{uuid4().hex}.jpg"
-    argv = [
-        "ffmpeg",
-        "-nostdin",
-        "-y",
-        "-v",
-        "error",
-        "-i",
-        str(source),
-        "-frames:v",
-        "1",
-        # Never upscale, and cap the preview at a bounded width.
-        "-vf",
-        f"scale='min({THUMBNAIL_MAX_WIDTH},iw)':-2",
-        "-q:v",
-        "3",
-        str(temporary),
-    ]
     try:
         try:
-            completed = subprocess.run(
-                argv,
-                capture_output=True,
-                check=False,
-                timeout=_THUMBNAIL_TIMEOUT_S,
-            )
-        except FileNotFoundError as exc:
-            raise ThumbnailError("ffmpeg was not found on PATH") from exc
-        except subprocess.TimeoutExpired as exc:
+            # The first frame, never upscaled and capped at a bounded width.
+            # Errors map to fixed messages: decoder detail names the host path.
+            frame = grab_frame(source, 0.0, timeout_s=_THUMBNAIL_TIMEOUT_S)
+            write_frame_jpeg(frame, temporary, max_width=THUMBNAIL_MAX_WIDTH)
+        except ThumbnailTimeoutError as exc:
             raise ThumbnailError("the preview took too long to build") from exc
-        except OSError as exc:
-            raise ThumbnailError("ffmpeg could not be run") from exc
-        if (
-            completed.returncode != 0
-            or not temporary.is_file()
-            or temporary.stat().st_size == 0
-        ):
-            # Never surface ffmpeg's stderr: it names the host path.
+        except Exception as exc:
+            raise ThumbnailError(
+                "the resource could not be decoded into a preview"
+            ) from exc
+        if not temporary.is_file() or temporary.stat().st_size == 0:
             raise ThumbnailError("the resource could not be decoded into a preview")
         os.replace(temporary, target)
     finally:
@@ -578,9 +555,9 @@ async def write_store_resource_thumbnail(
 ) -> StoredThumbnail:
     """The JPEG preview of a stored blob, published to ``.thumbs/<sha>.jpg``.
 
-    ffmpeg needs a seekable local file, so the source object is downloaded
-    into a scratch staging directory, decoded with the same bounded ffmpeg
-    invocation as local mode, and the preview is then PUT to the store. The
+    Decoding needs a seekable local file, so the source object is downloaded
+    into a scratch staging directory, decoded with the same bounded PyAV
+    grab as local mode, and the preview is then PUT to the store. The
     scratch tree is always removed.
     """
 
@@ -628,7 +605,7 @@ async def write_store_resource_thumbnail(
 
 
 def _download_stream_to_path(stream: BinaryIO, destination: Path) -> None:
-    """Spool a stored object to a local file for ffmpeg; owns the stream."""
+    """Spool a stored object to a local file for decoding; owns the stream."""
 
     with stream, destination.open("xb") as handle:
         while chunk := stream.read(CHUNK_SIZE):

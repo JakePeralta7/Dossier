@@ -1,4 +1,4 @@
-"""Browser proxies: ffmpeg arguments, a verified sidecar and the stream gate.
+"""Browser proxies: the PyAV encode, a verified sidecar and the stream gate.
 
 The web editor can only play H.264/AAC with faststart, so every non-conforming
 source gets a proxy: H.264 8-bit 4:2:0 at most ``proxy_max_width`` wide, the
@@ -6,6 +6,12 @@ source frame rate passed through unchanged, and AAC audio, written with the
 moov atom first. The proxy is only usable when its timebase matches the source:
 the sidecar records both probes, and the gate rejects a proxy whose streams,
 rate, duration or start offset drifted.
+
+Encoding runs in-process through PyAV (libx264/AAC): packets are demuxed,
+decoded, scaled and re-encoded in one pass. There is no subprocess to kill on
+timeout or cancellation, so the packet loop checks a deadline and a cancel
+event instead; a failed encode removes the partial target. ``av`` is imported
+lazily inside the encode helpers, so importing this module stays light.
 
 Nothing here decides where a proxy lives; the service owns the workspace
 paths, the reuse check and the atomic replacement. Errors never carry a host
@@ -16,24 +22,28 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+import threading
+import time
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
+from fractions import Fraction
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, BinaryIO, Protocol
+from typing import TYPE_CHECKING, Any, BinaryIO
 
 import anyio
+import numpy as np
 
 from app.core.exceptions import StorageError
-from app.edit.runner import FilmCraftResult
 from app.media.probe import MediaError, ProbeResult, VideoInfo
 
 if TYPE_CHECKING:
     from app.storage.base import ObjectStore
 
 SIDECAR_VERSION = 1
-# ffprobe rates are rounded to three decimals.
+# Probed rates are rounded to three decimals.
 FPS_TOLERANCE = 0.01
 # Timestamp arithmetic on rounded seconds needs a little room.
 TIME_SLACK_S = 0.001
@@ -44,16 +54,113 @@ class ProxyError(Exception):
     """A proxy could not be produced or does not match its source."""
 
 
-class ProcessRunner(Protocol):
-    """The runner surface ffmpeg needs; ``FilmCraftRunner`` satisfies it."""
+# Full-range (pc) 8-bit YUV sources are converted to limited (tv) range by
+# scaling the samples themselves: the old CLI's ``-color_range tv`` both
+# retagged and converted (white 255 -> ~235). A bare format conversion only
+# retags, because the scaler's same-layout fast path copies the samples, so
+# the conversion is spelled out here with lookup tables (Y: 16..235,
+# chroma: 16..240) and applied plane by plane.
+_LEVELS = np.arange(256, dtype=np.float64)
+_LUMA_FULL_TO_LIMITED = np.rint(
+    _LEVELS * (219.0 / 255.0) + 16.0
+).clip(0, 255).astype(np.uint8)
+_CHROMA_FULL_TO_LIMITED = np.rint(
+    (_LEVELS - 128.0) * (219.0 / 255.0) + 128.0
+).clip(0, 255).astype(np.uint8)
+_FULL_RANGE_YUV8 = frozenset(
+    {"yuvj420p", "yuvj422p", "yuvj444p", "yuv420p", "yuv422p", "yuv444p"}
+)
+# AVColorRange.JPEG (full range) as the raw integer libav reports.
+_COLOR_RANGE_FULL = 2
+_COLOR_RANGE_LIMITED = 1
+_ATTACHED_PIC = 0x400
 
-    async def run(
-        self,
-        args: Sequence[str],
-        *,
-        timeout_s: float,
-        log_path: Path | None = None,
-    ) -> FilmCraftResult: ...
+
+def _failure_reason(exc: BaseException, path: Path) -> str:
+    """The exception's short reason, without the host path it may carry."""
+
+    strerror = getattr(exc, "strerror", None)
+    if isinstance(strerror, str) and strerror.strip():
+        return strerror.strip()
+    message = str(exc).strip()
+    for candidate in {str(path), path.as_posix()}:
+        message = message.replace(candidate, "")
+    message = re.sub(r"\s+", " ", message).strip(" :'\"")
+    return message or "invalid media data"
+
+
+def _check_bounds(deadline: float | None, cancel_event: threading.Event | None) -> None:
+    """Abort the encode once cancelled or past ``deadline`` (checked per packet)."""
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise ProxyError("the proxy encode was cancelled")
+    if deadline is not None and time.monotonic() >= deadline:
+        raise ProxyError("the proxy encode timed out")
+
+
+def _is_attached_pic(stream: Any) -> bool:
+    disposition = getattr(stream, "disposition", None)
+    if isinstance(disposition, Mapping):
+        return bool(disposition.get("attached_pic"))
+    if type(disposition) is int:
+        return bool(disposition & _ATTACHED_PIC)
+    try:
+        return any(
+            member == "attached_pic" or getattr(member, "name", None) == "attached_pic"
+            for member in disposition or ()
+        )
+    except Exception:  # noqa: BLE001 - an unreadable disposition counts as absent
+        return False
+
+
+def _stream_kind(stream: Any) -> str:
+    return str(getattr(stream, "type", "") or "").lower().rsplit(".", 1)[-1]
+
+
+def _is_stream(packet_stream: Any, stream: Any) -> bool:
+    """Whether a demuxed packet belongs to ``stream`` (identity, else index)."""
+
+    if stream is None or packet_stream is None:
+        return False
+    if packet_stream is stream:
+        return True
+    index = getattr(packet_stream, "index", None)
+    return index is not None and index == getattr(stream, "index", None)
+
+
+def _select_stream(container: Any, index: int | None, kind: str) -> Any | None:
+    """The stream at ``index`` if it is ``kind``, else the first of ``kind``.
+
+    The probed index is authoritative (the probe's first video/audio stream);
+    the fallback covers a container whose indices moved since the probe.
+    """
+
+    streams = list(container.streams)
+    if index is not None:
+        for stream in streams:
+            if getattr(stream, "index", None) == index and _stream_kind(stream) == kind:
+                return stream
+    for stream in streams:
+        if _stream_kind(stream) == kind and not _is_attached_pic(stream):
+            return stream
+    return None
+
+
+def _output_rate(stream: Any, fallback_fps: float) -> Fraction:
+    """The output frame rate: the source stream's own average rate if it has one."""
+
+    for name in ("average_rate", "base_rate"):
+        value = getattr(stream, name, None)
+        if value:
+            try:
+                rate = Fraction(value)
+            except (TypeError, ValueError, ZeroDivisionError):
+                continue
+            if rate > 0:
+                return rate
+    if fallback_fps and fallback_fps > 0:
+        return Fraction(fallback_fps).limit_denominator(1001)
+    return Fraction(_FALLBACK_FPS)
 
 
 # ------------------------------------------------------------------ encoding
@@ -79,63 +186,329 @@ def proxy_dimensions(video: VideoInfo, *, max_width: int) -> tuple[int, int]:
     return width, height
 
 
-def ffmpeg_args(
+def _limit_full_range(frame: Any) -> Any:
+    """A limited-range copy of a full-range 8-bit YUV frame, plane by plane."""
+
+    import av
+
+    name = str(frame.format.name)
+    out_name = name.replace("yuvj", "yuv", 1) if name.startswith("yuvj") else name
+    limited = av.VideoFrame(frame.width, frame.height, out_name)
+    for index, (source_plane, dest_plane) in enumerate(
+        zip(frame.planes, limited.planes, strict=True)
+    ):
+        plane = np.frombuffer(memoryview(source_plane), dtype=np.uint8).reshape(
+            source_plane.height, source_plane.line_size
+        )[:, : source_plane.width]
+        lut = _LUMA_FULL_TO_LIMITED if index == 0 else _CHROMA_FULL_TO_LIMITED
+        dest_plane.update(np.ascontiguousarray(lut[plane]).tobytes())
+    with suppress(Exception):
+        limited.color_range = _COLOR_RANGE_LIMITED
+    return limited
+
+
+def _proxy_video_frame(frame: Any, width: int, height: int) -> Any:
+    """One decoded frame as limited-range yuv420p at the proxy size.
+
+    Full-range sources have their samples converted first (see
+    :func:`_limit_full_range`); every source is then scaled/converted with
+    the destination tagged limited range. Timestamps are the caller's to set:
+    this returns a frame to stamp with the source frame's own pts.
+    """
+
+    color_range = getattr(frame, "color_range", None)
+    if (
+        color_range is not None
+        and int(color_range) == _COLOR_RANGE_FULL
+        and str(frame.format.name) in _FULL_RANGE_YUV8
+    ):
+        frame = _limit_full_range(frame)
+    converted = frame.reformat(
+        width=width, height=height, format="yuv420p", dst_color_range="MPEG"
+    )
+    with suppress(Exception):
+        converted.color_range = _COLOR_RANGE_LIMITED
+    return converted
+
+
+def _open_input(path: Path, timeout_s: float) -> Any:
+    import av
+
+    try:
+        return av.open(str(path), metadata_errors="ignore", timeout=timeout_s)
+    except TypeError:
+        return av.open(str(path))
+
+
+def _open_output(path: Path) -> Any:
+    """Open the mp4 output with the moov atom first (faststart)."""
+
+    import av
+
+    try:
+        return av.open(
+            str(path), mode="w", format="mp4", options={"movflags": "+faststart"}
+        )
+    except TypeError:
+        return av.open(str(path), mode="w", format="mp4")
+
+
+def _encode_proxy_sync(
     source: Path,
     target: Path,
-    *,
     probe: ProbeResult,
+    *,
     max_width: int,
     crf: int,
     audio_bitrate_k: int,
-) -> list[str]:
-    """The ffmpeg argv for one browser-safe proxy of ``source``.
+    timeout_s: float,
+    cancel_event: threading.Event | None = None,
+) -> None:
+    """Encode one browser-safe proxy in-process; blocking.
 
-    The first video and first audio stream are kept; subtitles, data and extra
-    audio never reach the proxy. Metadata is dropped so the source's tags (which
-    may name a host path) are not copied into the derived file.
+    The first video and first audio stream (by the probe's indices) are kept;
+    subtitles, data and extra audio never reach the proxy, and no source
+    metadata is copied. Video is libx264 at ``crf``/``veryfast``, scaled to
+    :func:`proxy_dimensions`, yuv420p limited range, with source timestamps
+    passed through (the output timebase is the source stream's). Audio is AAC
+    at the source rate/layout. The packet loop checks ``cancel_event`` and
+    the deadline on every packet, and any failure removes the partial target.
     """
+
+    import av
 
     if probe.video is None and probe.audio is None:
         raise ProxyError("the source has no audio or video stream")
-    args = ["-nostdin", "-hide_banner", "-v", "error", "-y", "-i", str(source)]
-    if probe.video is not None:
-        width, height = proxy_dimensions(probe.video, max_width=max_width)
-        args += [
-            "-map",
-            "0:v:0",
-            "-vf",
-            f"scale={width}:{height}",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            str(crf),
-            "-pix_fmt",
-            "yuv420p",
-            # Full-range sources (yuvj420p) keep a `pc` tag with `-pix_fmt`
-            # alone, which ffprobe reports as yuvj420p and the gate rejects;
-            # this also converts the samples to limited range.
-            "-color_range",
-            "tv",
-            "-fps_mode",
-            "passthrough",
-        ]
-    if probe.audio is not None:
-        args += [
-            "-map",
-            "0:a:0",
-            "-c:a",
-            "aac",
-            "-b:a",
-            f"{audio_bitrate_k}k",
-        ]
-    args += ["-map_metadata", "-1", "-movflags", "+faststart", str(target)]
-    return args
+    dimensions = (
+        proxy_dimensions(probe.video, max_width=max_width)
+        if probe.video is not None
+        else None
+    )
+    deadline = time.monotonic() + timeout_s
+    _check_bounds(deadline, cancel_event)
+
+    source_path = Path(source)
+    target_path = Path(target)
+    in_container: Any = None
+    out_container: Any = None
+
+    def _close_all() -> None:
+        for container in (out_container, in_container):
+            if container is not None:
+                with suppress(Exception):
+                    container.close()
+
+    try:
+        try:
+            in_container = _open_input(source_path, timeout_s)
+        except Exception as exc:
+            raise ProxyError(
+                f"could not encode the proxy: {_failure_reason(exc, source_path)}"
+            ) from exc
+        in_video = (
+            _select_stream(
+                in_container,
+                probe.video.index if probe.video is not None else None,
+                "video",
+            )
+            if probe.video is not None
+            else None
+        )
+        if probe.video is not None and in_video is None:
+            raise ProxyError("the source has no video stream")
+        in_audio = (
+            _select_stream(
+                in_container,
+                probe.audio.index if probe.audio is not None else None,
+                "audio",
+            )
+            if probe.audio is not None
+            else None
+        )
+        if probe.audio is not None and in_audio is None:
+            raise ProxyError("the source has no audio stream")
+
+        out_container = _open_output(target_path)
+        out_video: Any = None
+        video_fallback_pts = 0
+        video_pts_step = 1
+        if in_video is not None and dimensions is not None:
+            rate = _output_rate(
+                in_video, probe.video.fps if probe.video is not None else 0.0
+            )
+            out_video = out_container.add_stream(
+                "libx264",
+                rate=rate,
+                options={"crf": str(crf), "preset": "veryfast"},
+            )
+            out_video.width, out_video.height = dimensions
+            out_video.pix_fmt = "yuv420p"
+            if getattr(in_video, "time_base", None) is not None:
+                out_video.time_base = in_video.time_base
+                step = Fraction(in_video.time_base) / rate
+                video_pts_step = max(1, round(step))
+            with suppress(Exception):
+                out_video.codec_context.color_range = _COLOR_RANGE_LIMITED
+
+        out_audio: Any = None
+        audio_rate = 0
+        audio_layout = "mono"
+        if in_audio is not None:
+            audio_context = in_audio.codec_context
+            audio_rate = int(getattr(audio_context, "sample_rate", 0) or 0)
+            if audio_rate <= 0:
+                raise ProxyError("the source audio has no readable sample rate")
+            layout = getattr(audio_context, "layout", None)
+            audio_layout = str(getattr(layout, "name", "") or "")
+            channels = int(getattr(audio_context, "channels", 0) or 0)
+            if not audio_layout or re.fullmatch(r"\d+ channels", audio_layout):
+                # Unnamed layouts (a WAV's "1 channels") are rejected by the
+                # AAC encoder; the canonical names for 1/2 channels are not.
+                audio_layout = {1: "mono", 2: "stereo"}.get(
+                    channels,
+                    "stereo" if channels > 2 else "mono",
+                )
+            out_audio = out_container.add_stream(
+                "aac", rate=audio_rate, layout=audio_layout
+            )
+            out_audio.bit_rate = int(audio_bitrate_k) * 1000
+            out_audio.time_base = Fraction(1, audio_rate)
+        # Decoded audio is normalised to the encoder's planar float layout
+        # through a resampler (identity when the source already matches).
+        audio_resampler = (
+            av.AudioResampler(format="fltp", layout=audio_layout, rate=audio_rate)
+            if out_audio is not None
+            else None
+        )
+
+        streams = [s for s in (in_video, in_audio) if s is not None]
+        video_frames = 0
+        audio_frames = 0
+        audio_samples: int | None = None
+        decode_error: BaseException | None = None
+        demux_error: BaseException | None = None
+        packet_iter = iter(in_container.demux(streams))
+        while True:
+            try:
+                packet = next(packet_iter)
+            except StopIteration:
+                break
+            except Exception as exc:  # noqa: BLE001 - partial encode is gated later
+                demux_error = exc
+                break
+            _check_bounds(deadline, cancel_event)
+            packet_stream = packet.stream
+            if (
+                in_video is not None
+                and _is_stream(packet_stream, in_video)
+                and out_video is not None
+                and dimensions is not None
+            ):
+                try:
+                    decoded = packet.decode()
+                except Exception as exc:  # noqa: BLE001 - skip this packet
+                    decode_error = decode_error or exc
+                    continue
+                for frame in decoded:
+                    converted = _proxy_video_frame(frame, dimensions[0], dimensions[1])
+                    pts = frame.best_effort_timestamp
+                    if pts is None:
+                        pts = frame.pts
+                    if pts is None:
+                        pts = video_fallback_pts
+                    converted.pts = int(pts)
+                    video_fallback_pts = int(pts) + video_pts_step
+                    converted.time_base = in_video.time_base
+                    for encoded in out_video.encode(converted):
+                        out_container.mux(encoded)
+                    video_frames += 1
+            elif (
+                in_audio is not None
+                and _is_stream(packet_stream, in_audio)
+                and out_audio is not None
+                and audio_resampler is not None
+            ):
+                try:
+                    decoded = packet.decode()
+                except Exception as exc:  # noqa: BLE001 - skip this packet
+                    decode_error = decode_error or exc
+                    continue
+                for frame in decoded:
+                    if frame.samples <= 0:
+                        continue
+                    if audio_samples is None:
+                        stamp = frame.best_effort_timestamp
+                        if stamp is None:
+                            stamp = frame.pts
+                        tb = frame.time_base or in_audio.time_base
+                        start_s = (
+                            float(stamp) * float(tb)
+                            if stamp is not None and tb
+                            else 0.0
+                        )
+                        audio_samples = int(round(start_s * audio_rate))
+                    for converted in audio_resampler.resample(frame):
+                        if converted.samples <= 0:
+                            continue
+                        converted.pts = audio_samples
+                        converted.time_base = Fraction(1, audio_rate)
+                        audio_samples += converted.samples
+                        for encoded in out_audio.encode(converted):
+                            out_container.mux(encoded)
+                        audio_frames += 1
+        # Flush the resampler tail before judging whether audio was encoded.
+        if (
+            out_audio is not None
+            and audio_resampler is not None
+            and audio_samples is not None
+        ):
+            for converted in audio_resampler.resample(None):
+                if converted.samples <= 0:
+                    continue
+                converted.pts = audio_samples
+                converted.time_base = Fraction(1, audio_rate)
+                audio_samples += converted.samples
+                for encoded in out_audio.encode(converted):
+                    out_container.mux(encoded)
+                audio_frames += 1
+        failure = decode_error or demux_error
+        if in_video is not None and video_frames == 0:
+            detail = (
+                f": {_failure_reason(failure, source_path)}" if failure is not None else ""
+            )
+            raise ProxyError(f"no video frame could be encoded{detail}")
+        if in_audio is not None and audio_frames == 0:
+            detail = (
+                f": {_failure_reason(failure, source_path)}" if failure is not None else ""
+            )
+            raise ProxyError(f"no audio frame could be encoded{detail}")
+        _check_bounds(deadline, cancel_event)
+        if out_video is not None:
+            for encoded in out_video.encode(None):
+                out_container.mux(encoded)
+        if out_audio is not None:
+            for encoded in out_audio.encode(None):
+                out_container.mux(encoded)
+    except ProxyError:
+        _close_all()
+        with suppress(OSError):
+            target_path.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        _close_all()
+        with suppress(OSError):
+            target_path.unlink(missing_ok=True)
+        raise ProxyError(
+            f"could not encode the proxy: {_failure_reason(exc, source_path)}"
+        ) from exc
+    _close_all()
+    if not target_path.is_file() or target_path.stat().st_size == 0:
+        with suppress(OSError):
+            target_path.unlink(missing_ok=True)
+        raise ProxyError("could not encode the proxy: no output was written")
 
 
 async def encode_proxy(
-    runner: ProcessRunner,
     *,
     source: Path,
     target: Path,
@@ -144,27 +517,34 @@ async def encode_proxy(
     crf: int,
     audio_bitrate_k: int,
     timeout_s: float,
-    log_path: Path | None = None,
 ) -> None:
-    """Run ffmpeg for one proxy; a nonzero exit is a :class:`ProxyError`.
+    """Encode one proxy on a worker thread; a failure is a :class:`ProxyError`.
 
-    The runner kills the whole ffmpeg tree on timeout or cancellation, so the
-    caller's cleanup always sees a stopped process and can remove the partial
-    file. ffmpeg's stderr goes to the log, never into the error: it names the
-    source path.
+    Cancelling the awaiting task sets the encode's cancel event and abandons
+    the thread (it stops at its next packet check and removes the partial
+    target); the deadline bounds it the same way. Errors never carry a host
+    path or decoder detail beyond a short sanitized reason.
     """
 
-    args = ffmpeg_args(
-        source,
-        target,
-        probe=probe,
-        max_width=max_width,
-        crf=crf,
-        audio_bitrate_k=audio_bitrate_k,
-    )
-    result = await runner.run(args, timeout_s=timeout_s, log_path=log_path)
-    if result.exit_code != 0:
-        raise ProxyError(f"ffmpeg exited with code {result.exit_code}")
+    cancel_event = threading.Event()
+    try:
+        await anyio.to_thread.run_sync(
+            partial(
+                _encode_proxy_sync,
+                source,
+                target,
+                probe,
+                max_width=max_width,
+                crf=crf,
+                audio_bitrate_k=audio_bitrate_k,
+                timeout_s=timeout_s,
+                cancel_event=cancel_event,
+            ),
+            abandon_on_cancel=True,
+        )
+    except anyio.get_cancelled_exc_class():
+        cancel_event.set()
+        raise
 
 
 # ------------------------------------------------------------------ facts
@@ -396,7 +776,7 @@ async def proxy_pair_matches_store(
     """The store twin of :func:`proxy_pair_matches` (see its contract).
 
     The sidecar marker is read from the store and names the generation
-    object; ffprobe needs a seekable file, so the media bytes are
+    object; probing needs a seekable file, so the media bytes are
     materialized to a worker-local temporary, probed, and deleted in a
     shielded ``finally`` - never persisted. Any missing, malformed or
     drifted piece is simply "not reusable", exactly like the local gate.
@@ -539,13 +919,11 @@ def _float(value: object) -> float:
 __all__ = [
     "FPS_TOLERANCE",
     "ProbeCallable",
-    "ProcessRunner",
     "ProxyError",
     "SIDECAR_VERSION",
     "TIME_SLACK_S",
     "check_proxy",
     "encode_proxy",
-    "ffmpeg_args",
     "proxy_dimensions",
     "proxy_pair_matches",
     "proxy_pair_matches_store",
