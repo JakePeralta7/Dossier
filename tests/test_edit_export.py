@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import numpy as np
 import pytest
 from httpx import AsyncClient
 
@@ -1679,3 +1680,229 @@ async def test_proxy_encode_cancel_event_aborts(tmp_path: Path) -> None:
         )
 
     assert not target.exists()
+
+
+def _luma_at(path: Path, x: int, y: int) -> int:
+    """One luma sample of the first frame, read through the plane stride."""
+
+    import av
+
+    container = av.open(str(path))
+    try:
+        for packet in container.demux(container.streams.video[0]):
+            decoded = packet.decode()
+            if decoded:
+                plane = decoded[0].planes[0]
+                samples = np.frombuffer(memoryview(plane), dtype=np.uint8).reshape(
+                    plane.height, plane.line_size
+                )
+                return int(samples[y, x])
+    finally:
+        container.close()
+    raise AssertionError("the file produced no frame")
+
+
+def _solid_clip(path: Path, *, color: str, pix_fmt: str, size: str) -> Path:
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"color=c={color}:size={size}:rate=25:duration=1",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            pix_fmt,
+            "-color_range",
+            "pc",
+            str(path),
+        ],
+        check=True,
+    )
+    return path
+
+
+@pytest.mark.skipif(_FFMPEG_MISSING, reason="ffmpeg is required to build the clip")
+@pytest.mark.parametrize(
+    ("color", "expected_low", "expected_high"),
+    [("white", 230, 240), ("black", 12, 20)],
+)
+async def test_proxy_encode_converts_10bit_full_range_samples(
+    tmp_path: Path, color: str, expected_low: int, expected_high: int
+) -> None:
+    # A pc-tagged 10-bit source (yuv420p10le) must have its samples converted
+    # (white 1023 -> ~235, black 0 -> ~16 at 8-bit), not merely retagged: the
+    # gate only sees the resulting yuv420p tag either way.
+    source = _solid_clip(
+        tmp_path / f"{color}10.mp4",
+        color=color,
+        pix_fmt="yuv420p10le",
+        size="320x240",
+    )
+    source_probe = await probe_async(source)
+    assert source_probe.video is not None
+    assert source_probe.video.pix_fmt == "yuv420p10le"
+
+    target = tmp_path / "proxy.mp4"
+    await proxy_module.encode_proxy(
+        source=source,
+        target=target,
+        probe=source_probe,
+        max_width=settings.proxy_max_width,
+        crf=settings.proxy_crf,
+        audio_bitrate_k=settings.proxy_audio_bitrate_k,
+        timeout_s=120,
+    )
+
+    proxy_probe = await probe_async(target)
+    assert proxy_probe.video is not None
+    assert proxy_probe.video.pix_fmt == "yuv420p"
+    proxy_module.check_proxy(
+        source_probe, proxy_probe, max_width=settings.proxy_max_width
+    )
+    for x, y in ((0, 0), (319, 0), (0, 239), (160, 120)):
+        luma = _luma_at(target, x, y)
+        assert expected_low <= luma <= expected_high, (
+            f"{color} luma at {(x, y)} is {luma}, expected "
+            f"{expected_low}..{expected_high}"
+        )
+
+
+@pytest.mark.skipif(_FFMPEG_MISSING, reason="ffmpeg is required to build the clip")
+async def test_proxy_encode_odd_width_full_range_converts_everywhere(
+    tmp_path: Path,
+) -> None:
+    # 321x241 pads every plane stride; the conversion must land on the right
+    # rows/columns at the edges and centre, not just the first byte.
+    source = _solid_clip(
+        tmp_path / "white_odd.mp4",
+        color="white",
+        pix_fmt="yuvj444p",
+        size="321x241",
+    )
+    source_probe = await probe_async(source)
+    assert source_probe.video is not None
+    assert (source_probe.video.width, source_probe.video.height) == (321, 241)
+
+    target = tmp_path / "proxy.mp4"
+    await proxy_module.encode_proxy(
+        source=source,
+        target=target,
+        probe=source_probe,
+        max_width=settings.proxy_max_width,
+        crf=settings.proxy_crf,
+        audio_bitrate_k=settings.proxy_audio_bitrate_k,
+        timeout_s=120,
+    )
+
+    proxy_probe = await probe_async(target)
+    proxy_module.check_proxy(
+        source_probe, proxy_probe, max_width=settings.proxy_max_width
+    )
+    assert proxy_probe.video is not None
+    width, height = proxy_probe.video.width, proxy_probe.video.height
+    assert (width, height) == (320, 240)
+    for x, y in ((0, 0), (width - 1, 0), (0, height - 1), (width // 2, height // 2)):
+        luma = _luma_at(target, x, y)
+        assert 230 <= luma <= 240, f"white luma at {(x, y)} is {luma}"
+
+
+def test_limit_full_range_writes_every_row_at_odd_width() -> None:
+    # Stride proof: a per-pixel pattern through the conversion must match the
+    # LUT at every position (packed-row writes shift or overflow here).
+    import av
+
+    frame = av.VideoFrame(321, 241, "yuvj420p")
+    for index, plane in enumerate(frame.planes):
+        raw = np.zeros((plane.height, plane.line_size), dtype=np.uint8)
+        xs = np.arange(plane.width, dtype=np.int32)[None, :]
+        ys = np.arange(plane.height, dtype=np.int32)[:, None]
+        raw[:, : plane.width] = ((xs * 7 + ys * 13 + index * 40) % 256).astype(
+            np.uint8
+        )
+        plane.update(raw.tobytes())
+
+    limited = proxy_module._limit_full_range(frame)  # noqa: SLF001
+
+    def read(source: object, index: int) -> np.ndarray:
+        plane = source.planes[index]  # type: ignore[attr-defined]
+        return np.frombuffer(memoryview(plane), dtype=np.uint8).reshape(
+            plane.height, plane.line_size
+        )[:, : plane.width].copy()
+
+    luts = (
+        proxy_module._LUMA_FULL_TO_LIMITED,  # noqa: SLF001
+        proxy_module._CHROMA_FULL_TO_LIMITED,  # noqa: SLF001
+        proxy_module._CHROMA_FULL_TO_LIMITED,  # noqa: SLF001
+    )
+    for index, lut in enumerate(luts):
+        assert np.array_equal(read(limited, index), lut[read(frame, index)])
+
+
+def _filled_frame(
+    fmt: str, *, luma: int, chroma: int, color_range: int, wide: bool = False
+) -> Any:
+    import av
+
+    frame = av.VideoFrame(64, 64, fmt)
+    for index, plane in enumerate(frame.planes):
+        value = luma if index == 0 else chroma
+        if wide:
+            raw = np.zeros((plane.height, plane.line_size // 2), dtype="<u2")
+            raw[:, : plane.width] = value
+        else:
+            raw = np.zeros((plane.height, plane.line_size), dtype=np.uint8)
+            raw[:, : plane.width] = value
+        plane.update(raw.tobytes())
+    frame.color_range = color_range
+    return frame
+
+
+@pytest.mark.parametrize(
+    ("label", "frame", "expected_low", "expected_high"),
+    [
+        (
+            "nv12 pc-tagged",
+            _filled_frame("nv12", luma=255, chroma=128, color_range=2),
+            230,
+            240,
+        ),
+        (
+            "yuvj with unspecified range",
+            _filled_frame("yuvj420p", luma=255, chroma=128, color_range=0),
+            230,
+            240,
+        ),
+        (
+            "10-bit pc white",
+            _filled_frame(
+                "yuv420p10le", luma=1023, chroma=512, color_range=2, wide=True
+            ),
+            230,
+            240,
+        ),
+        (
+            "10-bit pc black",
+            _filled_frame(
+                "yuv420p10le", luma=0, chroma=512, color_range=2, wide=True
+            ),
+            12,
+            20,
+        ),
+    ],
+)
+def test_proxy_frame_converts_full_range_at_any_depth_or_layout(
+    label: str, frame: Any, expected_low: int, expected_high: int
+) -> None:
+    converted = proxy_module._proxy_video_frame(frame, 64, 64)  # noqa: SLF001
+
+    assert converted.format.name == "yuv420p", label
+    luma = int(memoryview(converted.planes[0])[0])
+    assert expected_low <= luma <= expected_high, (
+        f"{label}: luma {luma} is not the limited-range conversion"
+    )

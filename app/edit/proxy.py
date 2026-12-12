@@ -54,12 +54,14 @@ class ProxyError(Exception):
     """A proxy could not be produced or does not match its source."""
 
 
-# Full-range (pc) 8-bit YUV sources are converted to limited (tv) range by
-# scaling the samples themselves: the old CLI's ``-color_range tv`` both
-# retagged and converted (white 255 -> ~235). A bare format conversion only
-# retags, because the scaler's same-layout fast path copies the samples, so
-# the conversion is spelled out here with lookup tables (Y: 16..235,
-# chroma: 16..240) and applied plane by plane.
+# Full-range (pc) sources are converted to limited (tv) range by scaling the
+# samples themselves: the old CLI's ``-color_range tv`` both retagged and
+# converted (white 255 -> ~235). Relying on the scaler for that is fragile
+# (its same-layout fast path and int-range handling can retag without
+# scaling), so the conversion is spelled out with lookup tables
+# (Y: 16..235, chroma: 16..240) applied plane by plane after normalizing any
+# non-8-bit/non-planar layout to 8-bit planar YUV at full range. A format
+# that cannot be normalized is rejected, never silently retagged.
 _LEVELS = np.arange(256, dtype=np.float64)
 _LUMA_FULL_TO_LIMITED = np.rint(
     _LEVELS * (219.0 / 255.0) + 16.0
@@ -67,9 +69,6 @@ _LUMA_FULL_TO_LIMITED = np.rint(
 _CHROMA_FULL_TO_LIMITED = np.rint(
     (_LEVELS - 128.0) * (219.0 / 255.0) + 128.0
 ).clip(0, 255).astype(np.uint8)
-_FULL_RANGE_YUV8 = frozenset(
-    {"yuvj420p", "yuvj422p", "yuvj444p", "yuv420p", "yuv422p", "yuv444p"}
-)
 # AVColorRange.JPEG (full range) as the raw integer libav reports.
 _COLOR_RANGE_FULL = 2
 _COLOR_RANGE_LIMITED = 1
@@ -187,7 +186,12 @@ def proxy_dimensions(video: VideoInfo, *, max_width: int) -> tuple[int, int]:
 
 
 def _limit_full_range(frame: Any) -> Any:
-    """A limited-range copy of a full-range 8-bit YUV frame, plane by plane."""
+    """A limited-range copy of a full-range 8-bit planar YUV frame.
+
+    Destination planes are written through a padded ``(height, line_size)``
+    buffer: odd sizes pad the stride, and writing width-packed rows would
+    either overflow the plane or shift every row after the first.
+    """
 
     import av
 
@@ -201,28 +205,71 @@ def _limit_full_range(frame: Any) -> Any:
             source_plane.height, source_plane.line_size
         )[:, : source_plane.width]
         lut = _LUMA_FULL_TO_LIMITED if index == 0 else _CHROMA_FULL_TO_LIMITED
-        dest_plane.update(np.ascontiguousarray(lut[plane]).tobytes())
+        padded = np.zeros(
+            (dest_plane.height, dest_plane.line_size), dtype=np.uint8
+        )
+        padded[:, : dest_plane.width] = lut[plane]
+        dest_plane.update(padded.tobytes())
     with suppress(Exception):
         limited.color_range = _COLOR_RANGE_LIMITED
     return limited
+
+
+def _is_8bit_planar_yuv(name: str) -> bool:
+    """Whether ``name`` is an 8-bit planar YUV layout the LUT can scale directly."""
+
+    return name.startswith("yuv") and not any(
+        depth in name for depth in ("10", "12", "16")
+    )
+
+
+def _is_full_range(frame: Any) -> bool:
+    """Whether the frame's samples are full-range (pc).
+
+    The ``yuvj`` formats are full-range by definition even when the stream
+    carries no range tag; every other layout needs an explicit JPEG tag.
+    """
+
+    if str(frame.format.name).startswith("yuvj"):
+        return True
+    color_range = getattr(frame, "color_range", None)
+    return color_range is not None and int(color_range) == _COLOR_RANGE_FULL
+
+
+def _convert_full_range(frame: Any) -> Any:
+    """A limited-range copy of any full-range frame, at any depth/layout.
+
+    8-bit planar layouts scale in place. Anything else (10-bit, semi-planar
+    like nv12, …) is first normalized to 8-bit planar yuv444p *at full
+    range* — the range-preserving reformat neither scales nor retags to
+    limited — and then scaled by the same LUT. A layout that cannot be
+    normalized is rejected outright: retagging full-range samples as
+    limited would ship a washed-out proxy the gate cannot see.
+    """
+
+    if _is_8bit_planar_yuv(str(frame.format.name)):
+        return _limit_full_range(frame)
+    try:
+        normalized = frame.reformat(format="yuv444p", dst_color_range="JPEG")
+    except Exception as exc:
+        raise ProxyError(
+            "the full-range source format "
+            f"{str(frame.format.name)!r} cannot be converted for a proxy"
+        ) from exc
+    return _limit_full_range(normalized)
 
 
 def _proxy_video_frame(frame: Any, width: int, height: int) -> Any:
     """One decoded frame as limited-range yuv420p at the proxy size.
 
     Full-range sources have their samples converted first (see
-    :func:`_limit_full_range`); every source is then scaled/converted with
+    :func:`_convert_full_range`); every source is then scaled/converted with
     the destination tagged limited range. Timestamps are the caller's to set:
     this returns a frame to stamp with the source frame's own pts.
     """
 
-    color_range = getattr(frame, "color_range", None)
-    if (
-        color_range is not None
-        and int(color_range) == _COLOR_RANGE_FULL
-        and str(frame.format.name) in _FULL_RANGE_YUV8
-    ):
-        frame = _limit_full_range(frame)
+    if _is_full_range(frame):
+        frame = _convert_full_range(frame)
     converted = frame.reformat(
         width=width, height=height, format="yuv420p", dst_color_range="MPEG"
     )
