@@ -1,5 +1,5 @@
-import type { BadgeVariant } from '@ui';
-import { api } from '../../api/client';
+import type { BadgeVariant } from "@ui";
+import { api } from "../../api/client";
 import type {
   ClusterSuggestion,
   FaceCluster,
@@ -9,18 +9,12 @@ import type {
   Source,
   SpeakerTurn,
   Voiceprint,
-} from '../../api/types';
-import type {
-  BuildSubjectsInput,
-  ClipRange,
-  FaceCandidate,
-  ReviewDraft,
-  Subject,
-} from './types';
+} from "../../api/types";
+import type { BuildSubjectsInput, ClipRange, FaceCandidate, ReviewDraft, Subject } from "./types";
 
 /** Stable display code for the queue: `SUBJECT 01`, `SUBJECT 02`, … */
 export function subjectCode(index: number): string {
-  return `SUBJECT ${String(index + 1).padStart(2, '0')}`;
+  return `SUBJECT ${String(index + 1).padStart(2, "0")}`;
 }
 
 /**
@@ -31,11 +25,7 @@ export function subjectCode(index: number): string {
  * so `SUBJECT nn` numbering survives reloads. Face tracks are not part of a
  * subject row; the evidence sheet builds candidates with `faceCandidates`.
  */
-export function buildSubjects({
-  episode,
-  matches,
-  turns,
-}: BuildSubjectsInput): Subject[] {
+export function buildSubjects({ episode, matches, turns }: BuildSubjectsInput): Subject[] {
   const matchByCluster = new Map(matches.map((match) => [match.cluster, match]));
   const turnsByCluster = new Map<string, SpeakerTurn[]>();
   for (const turn of turns) {
@@ -70,7 +60,7 @@ export function buildSubjects({
 
     return {
       cluster,
-      code: '',
+      code: "",
       turns: clusterTurns,
       turnCount: clusterTurns.length,
       durationS,
@@ -82,10 +72,10 @@ export function buildSubjects({
       face: match?.face ?? false,
       micKey:
         match?.mic_key ??
-        (cluster.startsWith('mic:') ? cluster.slice('mic:'.length) || null : null),
+        (cluster.startsWith("mic:") ? cluster.slice("mic:".length) || null : null),
       score: match?.score ?? 0,
       margin: match?.margin ?? 0,
-      method: match?.method ?? '',
+      method: match?.method ?? "",
       confirmed,
       voiceprint: match?.voiceprint ?? false,
       micSourceId: micSourceFor(episode.sources, cluster)?.id ?? null,
@@ -116,18 +106,17 @@ export function draftStatusFor(
   draftPersonId: string,
   dirty: boolean,
 ): { label: string; variant: BadgeVariant } {
-  if (dirty) return { label: 'Unsaved changes', variant: 'warning' };
-  if (clearedSubject(subject)) return { label: 'Cleared', variant: 'success' };
+  if (dirty) return { label: "Unsaved changes", variant: "warning" };
+  if (clearedSubject(subject)) return { label: "Cleared", variant: "success" };
   const personId = draftPersonId.trim();
   if (personId) {
-    const confirmedMatch =
-      subject.confirmed && personId === (subject.personId ?? '').trim();
+    const confirmedMatch = subject.confirmed && personId === (subject.personId ?? "").trim();
     return {
-      label: confirmedMatch ? 'Assigned' : 'Assigned (unconfirmed)',
-      variant: 'warning',
+      label: confirmedMatch ? "Assigned" : "Assigned (unconfirmed)",
+      variant: "warning",
     };
   }
-  return { label: 'Unreviewed', variant: 'neutral' };
+  return { label: "Unreviewed", variant: "neutral" };
 }
 
 /**
@@ -155,7 +144,7 @@ export function draftPersonHasFace(
   if (clusters.some((cluster) => cluster.confirmed && cluster.person_id === trimmed)) {
     return true;
   }
-  return trimmed === (subject.personId ?? '') && subjectHasFace(subject);
+  return trimmed === (subject.personId ?? "") && subjectHasFace(subject);
 }
 
 /** Distinct people with face evidence, from filed subjects and confirmed face clusters. */
@@ -176,10 +165,7 @@ export function personsWithFaceEvidence(
 /** A committed subject is cleared only when the match is confirmed and carries all three evidence gates. */
 export function clearedSubject(subject: Subject): boolean {
   return (
-    subject.confirmed &&
-    Boolean(subject.personId) &&
-    subjectHasFace(subject) &&
-    subject.voiceprint
+    subject.confirmed && Boolean(subject.personId) && subjectHasFace(subject) && subject.voiceprint
   );
 }
 
@@ -201,17 +187,9 @@ export function nextSelectedCluster(
   if (after) {
     const index = subjects.findIndex((subject) => subject.cluster === after);
     const ordered =
-      index >= 0
-        ? [...subjects.slice(index + 1), ...subjects.slice(0, index + 1)]
-        : subjects;
-    const next = ordered.find(
-      (subject) => !clearedSubject(subject) && subject.cluster !== after,
-    );
-    return (
-      next?.cluster ??
-      (index >= 0 ? after : ordered[0]?.cluster) ??
-      null
-    );
+      index >= 0 ? [...subjects.slice(index + 1), ...subjects.slice(0, index + 1)] : subjects;
+    const next = ordered.find((subject) => !clearedSubject(subject) && subject.cluster !== after);
+    return next?.cluster ?? (index >= 0 ? after : ordered[0]?.cluster) ?? null;
   }
   if (current && subjects.some((subject) => subject.cluster === current)) {
     return current;
@@ -223,8 +201,7 @@ export function nextSelectedCluster(
 /** Whether a pending draft differs from the subject's filed match. */
 export function isDraftDirty(subject: Subject, draft: ReviewDraft): boolean {
   return (
-    draft.personId !== (subject.personId ?? '') ||
-    draft.faceTrackId !== (subject.faceTrackId ?? '')
+    draft.personId !== (subject.personId ?? "") || draft.faceTrackId !== (subject.faceTrackId ?? "")
   );
 }
 
@@ -236,11 +213,11 @@ export function isDraftDirty(subject: Subject, draft: ReviewDraft): boolean {
 export function missingEvidence(subject: Subject): string[] {
   const missing: string[] = [];
   if (!subject.confirmed) {
-    missing.push(subject.personId ? 'an unconfirmed match' : 'no stamped match');
+    missing.push(subject.personId ? "an unconfirmed match" : "no stamped match");
   }
-  if (!subject.personId) missing.push('no person');
-  if (!subjectHasFace(subject)) missing.push('no face');
-  if (!subject.voiceprint) missing.push('no voiceprint');
+  if (!subject.personId) missing.push("no person");
+  if (!subjectHasFace(subject)) missing.push("no face");
+  if (!subject.voiceprint) missing.push("no voiceprint");
   return missing;
 }
 
@@ -248,10 +225,7 @@ export function missingEvidence(subject: Subject): string[] {
  * One face candidate per face cluster (the highest quality track), across
  * every camera angle, best quality first.
  */
-export function faceCandidates(
-  tracks: FaceTrack[],
-  sources: Source[],
-): FaceCandidate[] {
+export function faceCandidates(tracks: FaceTrack[], sources: Source[]): FaceCandidate[] {
   const sourceById = new Map(sources.map((source) => [source.id, source]));
   const bestByCluster = new Map<string, FaceTrack>();
   for (const track of tracks) {
@@ -265,7 +239,7 @@ export function faceCandidates(
     .map((track) => ({
       trackId: track.id,
       cluster: track.cluster,
-      angleKey: sourceById.get(track.source_id)?.key ?? 'Unknown camera',
+      angleKey: sourceById.get(track.source_id)?.key ?? "Unknown camera",
       startS: track.start_s,
       endS: track.end_s,
       quality: track.quality,
@@ -278,11 +252,7 @@ export function faceCandidates(
  * Speaking coverage per bin, as a 0..1 fraction of each bin covered by any
  * turn. Turns are clipped to the episode and overlapping turns never exceed 1.
  */
-export function presenceBins(
-  turns: SpeakerTurn[],
-  durationS: number,
-  binCount = 180,
-): number[] {
+export function presenceBins(turns: SpeakerTurn[], durationS: number, binCount = 180): number[] {
   if (!Number.isFinite(binCount) || binCount <= 0) return [];
   const bins = new Array<number>(Math.floor(binCount)).fill(0);
   if (!Number.isFinite(durationS) || durationS <= 0) return bins;
@@ -296,8 +266,7 @@ export function presenceBins(
     const lastBin = Math.min(bins.length - 1, Math.ceil(end / binWidth) - 1);
     for (let bin = firstBin; bin <= lastBin; bin += 1) {
       const binStart = bin * binWidth;
-      const overlap =
-        Math.min(end, binStart + binWidth) - Math.max(start, binStart);
+      const overlap = Math.min(end, binStart + binWidth) - Math.max(start, binStart);
       if (overlap > 0) bins[bin] += overlap;
     }
   }
@@ -306,10 +275,7 @@ export function presenceBins(
 }
 
 /** The longest turn as a playable window, capped at `maxSeconds`. */
-export function clipRange(
-  turns: SpeakerTurn[],
-  maxSeconds = 12,
-): ClipRange | null {
+export function clipRange(turns: SpeakerTurn[], maxSeconds = 12): ClipRange | null {
   if (turns.length === 0) return null;
 
   let longest = turns[0];
@@ -330,7 +296,7 @@ export function clipRange(
 
 /** Normalise a mic key or person label for matching: casefold, strip non-alphanumerics. */
 export function normalizeMicKey(value: string): string {
-  return value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  return value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 }
 
 /**
@@ -342,13 +308,13 @@ export function micPrefillPersonId(
   micKey: string | null | undefined,
   people: readonly Person[],
 ): string | null {
-  const needle = normalizeMicKey(micKey ?? '');
+  const needle = normalizeMicKey(micKey ?? "");
   if (!needle) return null;
   const matches = people.filter((person) => {
     const labels = [
       person.name,
       ...(person.aliases ?? []),
-      ...((person.mics ?? []).map((mic) => mic.track_title)),
+      ...(person.mics ?? []).map((mic) => mic.track_title),
     ];
     return labels.some((label) => normalizeMicKey(label) === needle);
   });
@@ -391,9 +357,7 @@ export function resolveFaceSelection({
 }): string | null {
   if (explicitKey === null) return null;
   if (explicitKey !== undefined) {
-    return freshClusters.some((cluster) => cluster.key === explicitKey)
-      ? explicitKey
-      : null;
+    return freshClusters.some((cluster) => cluster.key === explicitKey) ? explicitKey : null;
   }
   if (!currentKey) return null;
   const previousTracks = previousTracksByKey.get(currentKey);
@@ -417,24 +381,20 @@ export function resolveFaceSelection({
 }
 
 /** Display status for one face cluster's person assignment. */
-export function faceClusterStatus(
-  cluster: FaceCluster,
-): { label: string; variant: BadgeVariant } {
-  if (cluster.mixed) return { label: 'Mixed assignment', variant: 'warning' };
-  if (cluster.confirmed) return { label: 'Confirmed', variant: 'success' };
+export function faceClusterStatus(cluster: FaceCluster): { label: string; variant: BadgeVariant } {
+  if (cluster.mixed) return { label: "Mixed assignment", variant: "warning" };
+  if (cluster.confirmed) return { label: "Confirmed", variant: "success" };
   if (cluster.person_id) {
-    return { label: 'Assigned (unconfirmed)', variant: 'warning' };
+    return { label: "Assigned (unconfirmed)", variant: "warning" };
   }
-  return { label: 'Unidentified', variant: 'neutral' };
+  return { label: "Unidentified", variant: "neutral" };
 }
 
 /** The mic source feeding a `mic:<key>` cluster, if the episode has one. */
 export function micSourceFor(sources: Source[], cluster: string): Source | null {
-  if (!cluster.startsWith('mic:')) return null;
-  const key = cluster.slice('mic:'.length);
-  return (
-    sources.find((source) => source.kind === 'mic' && source.key === key) ?? null
-  );
+  if (!cluster.startsWith("mic:")) return null;
+  const key = cluster.slice("mic:".length);
+  return sources.find((source) => source.kind === "mic" && source.key === key) ?? null;
 }
 
 /**

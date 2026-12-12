@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
-import { User } from 'lucide-react';
-import { Button, Dialog, cn } from '@ui';
-import { api } from '../../api/client';
-import type { Subject } from './types';
+import { Button, cn, Dialog } from "@ui";
+import { User } from "lucide-react";
+import { useEffect, useState } from "react";
+import { api } from "../../api/client";
+import type { Subject } from "./types";
 
 export interface MergeDialogProps {
   open: boolean;
@@ -48,21 +48,20 @@ export function MergeDialog({
   onOpenChange,
   onMerged,
 }: MergeDialogProps) {
-  const [target, setTarget] = useState('');
+  const [target, setTarget] = useState("");
   const [merging, setMerging] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
-      setTarget('');
+      setTarget("");
       setError(null);
       setMerging(false);
     }
   }, [open]);
 
   const others = subjects.filter((subject) => subject.cluster !== currentCluster);
-  const current =
-    subjects.find((subject) => subject.cluster === currentCluster) ?? null;
+  const current = subjects.find((subject) => subject.cluster === currentCluster) ?? null;
   const targetSubject = others.find((subject) => subject.cluster === target) ?? null;
 
   const merge = async () => {
@@ -74,9 +73,7 @@ export function MergeDialog({
       onMerged(target);
       onOpenChange(false);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Could not merge the subjects.',
-      );
+      setError(err instanceof Error ? err.message : "Could not merge the subjects.");
     } finally {
       setMerging(false);
     }
@@ -90,19 +87,15 @@ export function MergeDialog({
       description={
         current
           ? `${current.code} and its turns are merged into the subject you choose; that subject keeps the resulting match. Merge is refused if both are confirmed to different people.`
-          : 'Merge this subject into another one. Merge is refused if both are confirmed to different people.'
+          : "Merge this subject into another one. Merge is refused if both are confirmed to different people."
       }
       footer={
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button
-            onClick={() => void merge()}
-            loading={merging}
-            disabled={!targetSubject}
-          >
-            {targetSubject ? `Merge into ${targetSubject.code}` : 'Merge'}
+          <Button onClick={() => void merge()} loading={merging} disabled={!targetSubject}>
+            {targetSubject ? `Merge into ${targetSubject.code}` : "Merge"}
           </Button>
         </div>
       }
@@ -113,11 +106,7 @@ export function MergeDialog({
             There is no other subject in this episode to merge into.
           </p>
         ) : (
-          <div
-            role="radiogroup"
-            aria-label="Merge target"
-            className="space-y-2"
-          >
+          <div role="radiogroup" aria-label="Merge target" className="space-y-2">
             {others.map((subject) => {
               const selected = subject.cluster === target;
               return (
@@ -128,22 +117,20 @@ export function MergeDialog({
                   aria-checked={selected}
                   onClick={() => setTarget(subject.cluster)}
                   className={cn(
-                    'focus-ring flex w-full items-center gap-3 rounded-md border p-2 text-left transition-colors duration-fast',
-                    selected
-                      ? 'border-accent-500 bg-bg-muted'
-                      : 'border-border hover:bg-bg-muted',
+                    "focus-ring flex w-full items-center gap-3 rounded-md border p-2 text-left transition-colors duration-fast",
+                    selected ? "border-accent-500 bg-bg-muted" : "border-border hover:bg-bg-muted",
                   )}
                 >
                   <MiniFace trackId={subject.faceTrackId} />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium text-fg">
                       {subject.personName
-                        ? `${subject.personName}${subject.confirmed ? '' : ' (unconfirmed)'}`
+                        ? `${subject.personName}${subject.confirmed ? "" : " (unconfirmed)"}`
                         : subject.code}
                     </span>
                     <span className="block truncate text-xs text-fg-muted">
-                      {subject.code} · {subject.turnCount}{' '}
-                      {subject.turnCount === 1 ? 'turn' : 'turns'}
+                      {subject.code} · {subject.turnCount}{" "}
+                      {subject.turnCount === 1 ? "turn" : "turns"}
                     </span>
                   </span>
                 </button>

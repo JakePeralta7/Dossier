@@ -30,7 +30,7 @@
 }
 
 .case-file .case-jacket::before {
-  content: '';
+  content: "";
   position: absolute;
   top: calc(-1 * var(--space-2) - 1px);
   left: var(--space-8);
@@ -43,7 +43,7 @@
 }
 
 .case-file .case-jacket::after {
-  content: '';
+  content: "";
   position: absolute;
   top: var(--space-6);
   left: var(--space-4);
@@ -70,7 +70,7 @@
 
 /* Typewriter metadata: case numbers, timestamps, scores and statuses. */
 .case-file .case-meta {
-  font-family: ui-monospace, 'Cascadia Mono', 'Segoe UI Mono', Consolas, monospace;
+  font-family: ui-monospace, "Cascadia Mono", "Segoe UI Mono", Consolas, monospace;
   font-size: var(--font-size-caption);
   line-height: var(--line-height-caption);
   font-variant-numeric: tabular-nums;
@@ -99,14 +99,14 @@
   padding: var(--space-2);
   border: 1px solid hsl(var(--border-default));
   background:
-    linear-gradient(135deg, hsl(var(--border-strong)) 0 50%, transparent 50%) top left / var(--space-3) var(--space-3)
-      no-repeat,
-    linear-gradient(225deg, hsl(var(--border-strong)) 0 50%, transparent 50%) top right / var(--space-3) var(--space-3)
-      no-repeat,
-    linear-gradient(315deg, hsl(var(--border-strong)) 0 50%, transparent 50%) bottom right / var(--space-3)
-      var(--space-3) no-repeat,
-    linear-gradient(45deg, hsl(var(--border-strong)) 0 50%, transparent 50%) bottom left / var(--space-3) var(--space-3)
-      no-repeat,
+    linear-gradient(135deg, hsl(var(--border-strong)) 0 50%, transparent 50%) top left /
+    var(--space-3) var(--space-3) no-repeat,
+    linear-gradient(225deg, hsl(var(--border-strong)) 0 50%, transparent 50%) top right /
+    var(--space-3) var(--space-3) no-repeat,
+    linear-gradient(315deg, hsl(var(--border-strong)) 0 50%, transparent 50%) bottom right /
+    var(--space-3) var(--space-3) no-repeat,
+    linear-gradient(45deg, hsl(var(--border-strong)) 0 50%, transparent 50%) bottom left /
+    var(--space-3) var(--space-3) no-repeat,
     hsl(var(--bg-surface));
 }
 
@@ -124,7 +124,7 @@
   border-color: hsl(var(--border-strong));
 }
 
-.case-file .case-face-candidate[aria-pressed='true'] {
+.case-file .case-face-candidate[aria-pressed="true"] {
   border-color: hsl(var(--accent-500));
   background: color-mix(in srgb, hsl(var(--accent-50)) 60%, hsl(var(--bg-surface)));
   box-shadow: inset 0 0 0 1px hsl(var(--accent-500));
@@ -145,7 +145,7 @@
   border-color: hsl(var(--border-strong));
 }
 
-.case-file .case-queue-item[aria-selected='true'] {
+.case-file .case-queue-item[aria-selected="true"] {
   border-color: hsl(var(--accent-500));
   background: color-mix(in srgb, hsl(var(--accent-50)) 60%, hsl(var(--bg-surface)));
   box-shadow: inset 3px 0 0 hsl(var(--accent-500));
@@ -199,7 +199,7 @@
 }
 
 .case-file .case-ledger dd {
-  font-family: ui-monospace, 'Cascadia Mono', 'Segoe UI Mono', Consolas, monospace;
+  font-family: ui-monospace, "Cascadia Mono", "Segoe UI Mono", Consolas, monospace;
   font-size: var(--font-size-small);
   line-height: var(--line-height-small);
   font-variant-numeric: tabular-nums;
@@ -223,7 +223,7 @@
   background: hsl(var(--accent-500));
 }
 
-.case-file .case-presence-bar[data-empty='true'] {
+.case-file .case-presence-bar[data-empty="true"] {
   background: hsl(var(--border-default));
 }
 
@@ -239,7 +239,7 @@
 }
 
 .case-file .case-stat-value {
-  font-family: ui-monospace, 'Cascadia Mono', 'Segoe UI Mono', Consolas, monospace;
+  font-family: ui-monospace, "Cascadia Mono", "Segoe UI Mono", Consolas, monospace;
   font-size: var(--font-size-section-title);
   line-height: var(--line-height-section-title);
   font-variant-numeric: tabular-nums;
@@ -260,8 +260,8 @@
     border: 1px dashed CanvasText;
   }
 
-  .case-file .case-face-candidate[aria-pressed='true'],
-  .case-file .case-queue-item[aria-selected='true'] {
+  .case-file .case-face-candidate[aria-pressed="true"],
+  .case-file .case-queue-item[aria-selected="true"] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
     box-shadow: none;
@@ -271,7 +271,7 @@
     background: Highlight;
   }
 
-  .case-file .case-presence-bar[data-empty='true'] {
+  .case-file .case-presence-bar[data-empty="true"] {
     background: CanvasText;
   }
 }

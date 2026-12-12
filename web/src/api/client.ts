@@ -1,3 +1,4 @@
+import { ApiError, errorMessage } from "./errors";
 import type {
   EditProxiesPreparing,
   EditSession,
@@ -19,9 +20,9 @@ import type {
   PersonMatch,
   Ready,
   Resource,
-  Season,
   S3AddressingStyle,
   S3ConnectionTest,
+  Season,
   SetupStatus,
   Show,
   ShowDetail,
@@ -30,9 +31,8 @@ import type {
   TrainingRunCreate,
   Transcript,
   Voiceprint,
-} from './types';
-import { ApiError, errorMessage } from './errors';
-import { uploadForm } from './upload';
+} from "./types";
+import { uploadForm } from "./upload";
 
 export { ApiError };
 
@@ -49,11 +49,15 @@ async function parseBody(response: Response): Promise<unknown> {
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(path, {
     ...init,
-    headers: { Accept: 'application/json', ...init.headers },
+    headers: { Accept: "application/json", ...init.headers },
   });
   const body = await parseBody(response);
   if (!response.ok) {
-    throw new ApiError(response.status, errorMessage(body, `Request failed (${response.status})`), body);
+    throw new ApiError(
+      response.status,
+      errorMessage(body, `Request failed (${response.status})`),
+      body,
+    );
   }
   return body as T;
 }
@@ -61,7 +65,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 function jsonRequest<T>(path: string, method: string, body: unknown): Promise<T> {
   return request<T>(path, {
     method,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
 }
@@ -76,7 +80,7 @@ export interface UploadEpisodeInput {
 
 export interface ListJobsParams {
   episodeId?: string;
-  status?: Job['status'];
+  status?: Job["status"];
   kind?: string;
   limit?: number;
   offset?: number;
@@ -134,13 +138,13 @@ export interface SetupS3Input {
 
 /** A `/readyz` body carries checks even when degraded (HTTP 503). */
 function isReadyBody(body: unknown): body is Ready {
-  if (!body || typeof body !== 'object') return false;
+  if (!body || typeof body !== "object") return false;
   const record = body as Record<string, unknown>;
-  if (record.status !== 'ok' && record.status !== 'degraded') return false;
+  if (record.status !== "ok" && record.status !== "degraded") return false;
   const checks = record.checks;
-  if (!checks || typeof checks !== 'object') return false;
+  if (!checks || typeof checks !== "object") return false;
   const entries = checks as Record<string, unknown>;
-  return typeof entries.database === 'string' && typeof entries.valkey === 'string';
+  return typeof entries.database === "string" && typeof entries.valkey === "string";
 }
 
 /**
@@ -150,39 +154,39 @@ function isReadyBody(body: unknown): body is Ready {
  * is an ordinary conflict.
  */
 export function isProxiesPreparingBody(body: unknown): body is EditProxiesPreparing {
-  if (!body || typeof body !== 'object') return false;
+  if (!body || typeof body !== "object") return false;
   const record = body as Record<string, unknown>;
   return (
-    record.code === 'ProxiesPreparing' &&
-    typeof record.job_id === 'string' &&
-    typeof record.retry_after_s === 'number'
+    record.code === "ProxiesPreparing" &&
+    typeof record.job_id === "string" &&
+    typeof record.retry_after_s === "number"
   );
 }
 
 function setupRequest<T>(path: string, token: string, body: unknown): Promise<T> {
   return request<T>(path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Setup-Token': token },
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Setup-Token": token },
     body: JSON.stringify(body),
   });
 }
 
 /** Job kinds that the episode timeline can enqueue from the UI. */
 export type AnalysisJobKind =
-  | 'analyze_episode'
-  | 'detect_faces'
-  | 'diarize_episode'
-  | 'embed_voices'
-  | 'detect_asd';
+  | "analyze_episode"
+  | "detect_faces"
+  | "diarize_episode"
+  | "embed_voices"
+  | "detect_asd";
 
 export const api = {
-  health: () => request<Health>('/health'),
+  health: () => request<Health>("/health"),
   // `/readyz` answers 503 with a checks body when degraded; that payload is
   // meaningful health data, so return it instead of throwing. Bodies without
   // checks (setup incomplete, S3 not configured) still reject.
   readyz: async (): Promise<Ready> => {
     try {
-      return await request<Ready>('/readyz');
+      return await request<Ready>("/readyz");
     } catch (err) {
       if (err instanceof ApiError && isReadyBody(err.body)) return err.body;
       throw err;
@@ -191,77 +195,65 @@ export const api = {
 
   // First-run setup wizard. Status needs no token; the POSTs send the
   // X-Setup-Token header. Secret values are write-only over the API.
-  setupStatus: () => request<SetupStatus>('/setup/status'),
-  s3Settings: () => request<SetupStatus>('/api/settings/s3'),
-  operatorSettings: () => request<OperatorSettings>('/api/settings/operator'),
-  downloadModels: () => request<SetupStatus>('/api/settings/download-models', { method: 'POST' }),
-  testS3Setup: (input: Omit<SetupS3Input, 'force'>, token: string) =>
-    setupRequest<S3ConnectionTest>('/setup/test-s3', token, input),
+  setupStatus: () => request<SetupStatus>("/setup/status"),
+  s3Settings: () => request<SetupStatus>("/api/settings/s3"),
+  operatorSettings: () => request<OperatorSettings>("/api/settings/operator"),
+  downloadModels: () => request<SetupStatus>("/api/settings/download-models", { method: "POST" }),
+  testS3Setup: (input: Omit<SetupS3Input, "force">, token: string) =>
+    setupRequest<S3ConnectionTest>("/setup/test-s3", token, input),
   completeSetup: (input: SetupS3Input, token: string) =>
-    setupRequest<SetupStatus & { ok: boolean }>('/setup/complete', token, input),
+    setupRequest<SetupStatus & { ok: boolean }>("/setup/complete", token, input),
 
   listShows: (limit = 100, offset = 0) =>
     request<Page<Show>>(`/api/shows?limit=${limit}&offset=${offset}`),
-  createShow: (name: string, language = 'he') =>
-    jsonRequest<Show>('/api/shows', 'POST', { name, language }),
+  createShow: (name: string, language = "he") =>
+    jsonRequest<Show>("/api/shows", "POST", { name, language }),
   getShow: (showId: string) => request<ShowDetail>(`/api/shows/${showId}`),
 
   listEpisodes: (showId: string, limit = 100, offset = 0) =>
-    request<Page<Episode>>(
-      `/api/shows/${showId}/episodes?limit=${limit}&offset=${offset}`,
-    ),
-  listSeasons: (showId: string) =>
-    request<Season[]>(`/api/shows/${showId}/seasons`),
+    request<Page<Episode>>(`/api/shows/${showId}/episodes?limit=${limit}&offset=${offset}`),
+  listSeasons: (showId: string) => request<Season[]>(`/api/shows/${showId}/seasons`),
   createSeason: (showId: string, name: string) =>
-    jsonRequest<Season>(`/api/shows/${showId}/seasons`, 'POST', { name }),
+    jsonRequest<Season>(`/api/shows/${showId}/seasons`, "POST", { name }),
   renameSeason: (showId: string, seasonId: string, name: string) =>
-    jsonRequest<Season>(`/api/shows/${showId}/seasons/${seasonId}`, 'PATCH', { name }),
+    jsonRequest<Season>(`/api/shows/${showId}/seasons/${seasonId}`, "PATCH", { name }),
   deleteSeason: (showId: string, seasonId: string) =>
-    request<void>(`/api/shows/${showId}/seasons/${seasonId}`, { method: 'DELETE' }),
+    request<void>(`/api/shows/${showId}/seasons/${seasonId}`, { method: "DELETE" }),
   assignSeason: (episodeId: string, seasonId: string | null) =>
-    jsonRequest<EpisodeDetail>(`/api/episodes/${episodeId}/season`, 'PATCH', {
+    jsonRequest<EpisodeDetail>(`/api/episodes/${episodeId}/season`, "PATCH", {
       season_id: seasonId,
     }),
   uploadEpisode: (showId: string, input: UploadEpisodeInput) => {
     const form = new FormData();
-    form.set('season_id', input.seasonId);
-    form.set('title', input.title ?? '');
-    form.set('paths', JSON.stringify(input.paths));
+    form.set("season_id", input.seasonId);
+    form.set("title", input.title ?? "");
+    form.set("paths", JSON.stringify(input.paths));
     for (const file of input.files) {
-      form.append('files', file, file.name);
+      form.append("files", file, file.name);
     }
     return request<EpisodeDetail>(`/api/shows/${showId}/episodes/upload`, {
-      method: 'POST',
+      method: "POST",
       body: form,
     });
   },
-  getEpisode: (episodeId: string) =>
-    request<EpisodeDetail>(`/api/episodes/${episodeId}`),
+  getEpisode: (episodeId: string) => request<EpisodeDetail>(`/api/episodes/${episodeId}`),
   deleteEpisode: (episodeId: string) =>
-    request<void>(`/api/episodes/${episodeId}`, { method: 'DELETE' }),
+    request<void>(`/api/episodes/${episodeId}`, { method: "DELETE" }),
   ingestEpisode: (episodeId: string) =>
-    jsonRequest<EpisodeDetail>(`/api/episodes/${episodeId}/ingest`, 'POST', {}),
+    jsonRequest<EpisodeDetail>(`/api/episodes/${episodeId}/ingest`, "POST", {}),
   // Creates (replacing) the episode's browser-editor capability session. The
   // 409 ProxiesPreparing envelope stays readable on `ApiError.body` for
   // `isProxiesPreparingBody` callers that retry on `retry_after_s`.
   createEditSession: (episodeId: string) =>
-    request<EditSession>(`/api/episodes/${episodeId}/edit/session`, { method: 'POST' }),
+    request<EditSession>(`/api/episodes/${episodeId}/edit/session`, { method: "POST" }),
 
-  mediaUrl: (episodeId: string, sourceId: string) =>
-    `/api/episodes/${episodeId}/media/${sourceId}`,
+  mediaUrl: (episodeId: string, sourceId: string) => `/api/episodes/${episodeId}/media/${sourceId}`,
 
   listTracks: (episodeId: string, limit = 500, offset = 0) =>
-    request<Page<FaceTrack>>(
-      `/api/episodes/${episodeId}/tracks?limit=${limit}&offset=${offset}`,
-    ),
+    request<Page<FaceTrack>>(`/api/episodes/${episodeId}/tracks?limit=${limit}&offset=${offset}`),
   listTurns: (episodeId: string, limit = 500, offset = 0) =>
-    request<Page<SpeakerTurn>>(
-      `/api/episodes/${episodeId}/turns?limit=${limit}&offset=${offset}`,
-    ),
-  listAllTurns: async (
-    episodeId: string,
-    pageSize = 500,
-  ): Promise<SpeakerTurn[]> => {
+    request<Page<SpeakerTurn>>(`/api/episodes/${episodeId}/turns?limit=${limit}&offset=${offset}`),
+  listAllTurns: async (episodeId: string, pageSize = 500): Promise<SpeakerTurn[]> => {
     const turns: SpeakerTurn[] = [];
     let total = Number.POSITIVE_INFINITY;
     let offset = 0;
@@ -279,52 +271,46 @@ export const api = {
   faceThumbUrl: (trackId: string) => `/api/face-tracks/${trackId}/thumb`,
   listFaceClusters: (episodeId: string) =>
     request<FaceClusters>(`/api/episodes/${episodeId}/face-clusters`),
-  assignFaceCluster: (
-    episodeId: string,
-    clusterKey: string,
-    input: FaceClusterAssignInput,
-  ) =>
+  assignFaceCluster: (episodeId: string, clusterKey: string, input: FaceClusterAssignInput) =>
     jsonRequest<FaceCluster>(
       `/api/episodes/${episodeId}/face-clusters/${encodeURIComponent(clusterKey)}/assign`,
-      'POST',
+      "POST",
       input,
     ),
   mergeFaceClusters: (episodeId: string, fromKey: string, intoKey: string) =>
-    jsonRequest<FaceCluster>(`/api/episodes/${episodeId}/face-clusters/merge`, 'POST', {
+    jsonRequest<FaceCluster>(`/api/episodes/${episodeId}/face-clusters/merge`, "POST", {
       from_key: fromKey,
       into_key: intoKey,
     }),
   splitFaceCluster: (episodeId: string, clusterKey: string, trackIds: string[]) =>
-    jsonRequest<FaceCluster>(`/api/episodes/${episodeId}/face-clusters/split`, 'POST', {
+    jsonRequest<FaceCluster>(`/api/episodes/${episodeId}/face-clusters/split`, "POST", {
       cluster_key: clusterKey,
       track_ids: trackIds,
     }),
   setFaceTrackExcluded: (episodeId: string, trackId: string, excluded: boolean) =>
     jsonRequest<FaceClusters>(
       `/api/episodes/${episodeId}/face-tracks/${encodeURIComponent(trackId)}/exclude`,
-      'POST',
+      "POST",
       { excluded },
     ),
 
   getTranscript: (episodeId: string) =>
     request<Transcript>(`/api/episodes/${episodeId}/transcript`),
-  captionsUrl: (episodeId: string) =>
-    `/api/episodes/${episodeId}/captions.srt`,
+  captionsUrl: (episodeId: string) => `/api/episodes/${episodeId}/captions.srt`,
 
-  listPeople: (showId: string, search = '', limit = 500) => {
+  listPeople: (showId: string, search = "", limit = 500) => {
     const query = new URLSearchParams({ show_id: showId, limit: String(limit) });
-    if (search) query.set('search', search);
+    if (search) query.set("search", search);
     return request<Page<Person>>(`/api/people?${query.toString()}`);
   },
-  getPerson: (personId: string) =>
-    request<PersonDetail>(`/api/people/${personId}`),
+  getPerson: (personId: string) => request<PersonDetail>(`/api/people/${personId}`),
   createPerson: (input: {
     show_id: string;
     name: string;
     role?: string;
     aliases?: string[];
     consent?: Record<string, unknown>;
-  }) => jsonRequest<Person>('/api/people', 'POST', input),
+  }) => jsonRequest<Person>("/api/people", "POST", input),
   updatePerson: (
     personId: string,
     input: {
@@ -333,69 +319,54 @@ export const api = {
       aliases?: string[];
       consent?: Record<string, unknown>;
     },
-  ) => jsonRequest<Person>(`/api/people/${personId}`, 'PATCH', input),
+  ) => jsonRequest<Person>(`/api/people/${personId}`, "PATCH", input),
   deletePerson: (personId: string) =>
-    request<void>(`/api/people/${personId}`, { method: 'DELETE' }),
+    request<void>(`/api/people/${personId}`, { method: "DELETE" }),
   listVoiceprints: (personId: string) =>
     request<Voiceprint[]>(`/api/people/${personId}/voiceprints`),
 
   listMatches: (episodeId: string) =>
     request<MatchOverview[]>(`/api/episodes/${episodeId}/matches`),
   getIdentitySuggestions: (episodeId: string) =>
-    request<IdentitySuggestions>(
-      `/api/episodes/${episodeId}/matches/suggestions`,
-    ),
-  mergeClusters: (
-    episodeId: string,
-    fromCluster: string,
-    intoCluster: string,
-  ) =>
+    request<IdentitySuggestions>(`/api/episodes/${episodeId}/matches/suggestions`),
+  mergeClusters: (episodeId: string, fromCluster: string, intoCluster: string) =>
     jsonRequest<{ from_cluster: string; into_cluster: string; moved_turns: number }>(
       `/api/episodes/${episodeId}/clusters/merge`,
-      'POST',
+      "POST",
       { from_cluster: fromCluster, into_cluster: intoCluster },
     ),
-  splitCluster: (
-    episodeId: string,
-    cluster: string,
-    turnIds: string[],
-    newCluster?: string,
-  ) => {
+  splitCluster: (episodeId: string, cluster: string, turnIds: string[], newCluster?: string) => {
     const trimmed = newCluster?.trim();
     return jsonRequest<{ cluster: string; moved: number }>(
       `/api/episodes/${episodeId}/matches/${encodeURIComponent(cluster)}/split`,
-      'POST',
-      trimmed
-        ? { turn_ids: turnIds, new_cluster: trimmed }
-        : { turn_ids: turnIds },
+      "POST",
+      trimmed ? { turn_ids: turnIds, new_cluster: trimmed } : { turn_ids: turnIds },
     );
   },
   upsertMatch: (episodeId: string, input: MatchUpsertInput) =>
-    jsonRequest<PersonMatch>(`/api/episodes/${episodeId}/match`, 'POST', input),
+    jsonRequest<PersonMatch>(`/api/episodes/${episodeId}/match`, "POST", input),
   enrollVoice: (personId: string, episodeId: string, cluster: string) =>
-    jsonRequest<Voiceprint>(`/api/people/${personId}/enroll`, 'POST', {
+    jsonRequest<Voiceprint>(`/api/people/${personId}/enroll`, "POST", {
       episode_id: episodeId,
       cluster,
     }),
   exportEpisode: (episodeId: string) =>
-    jsonRequest<Job>(`/api/episodes/${episodeId}/export`, 'POST', {}),
+    jsonRequest<Job>(`/api/episodes/${episodeId}/export`, "POST", {}),
   exportShowPensieve: (
     showId: string,
     input: { voice_model_id?: string; asd_model_id?: string; include_weights?: boolean } = {},
-  ) => jsonRequest<Job>(`/api/shows/${showId}/export/pensieve`, 'POST', input),
+  ) => jsonRequest<Job>(`/api/shows/${showId}/export/pensieve`, "POST", input),
 
   listResources: (
     showId: string,
     { kind, includeArchived = false, limit = 100, offset = 0 }: ListResourcesParams = {},
   ) => {
     const query = new URLSearchParams();
-    if (kind) query.set('kind', kind);
-    if (includeArchived) query.set('include_archived', 'true');
-    query.set('limit', String(limit));
-    query.set('offset', String(offset));
-    return request<Page<Resource>>(
-      `/api/shows/${showId}/resources?${query.toString()}`,
-    );
+    if (kind) query.set("kind", kind);
+    if (includeArchived) query.set("include_archived", "true");
+    query.set("limit", String(limit));
+    query.set("offset", String(offset));
+    return request<Page<Resource>>(`/api/shows/${showId}/resources?${query.toString()}`);
   },
   createResource: (
     showId: string,
@@ -403,10 +374,10 @@ export const api = {
     onProgress?: (percent: number) => void,
   ) => {
     const form = new FormData();
-    form.set('kind', kind);
-    form.set('name', name);
-    if (metadata !== undefined) form.set('metadata', JSON.stringify(metadata));
-    form.append('file', file, file.name);
+    form.set("kind", kind);
+    form.set("name", name);
+    if (metadata !== undefined) form.set("metadata", JSON.stringify(metadata));
+    form.append("file", file, file.name);
     return uploadForm<Resource>({
       path: `/api/shows/${showId}/resources`,
       form,
@@ -421,8 +392,8 @@ export const api = {
     onProgress?: (percent: number) => void,
   ) => {
     const form = new FormData();
-    if (metadata !== undefined) form.set('metadata', JSON.stringify(metadata));
-    form.append('file', file, file.name);
+    if (metadata !== undefined) form.set("metadata", JSON.stringify(metadata));
+    form.append("file", file, file.name);
     return uploadForm<Resource>({
       path: `/api/shows/${showId}/resources/${resourceId}/replace`,
       form,
@@ -434,48 +405,33 @@ export const api = {
     const body: Record<string, unknown> = {};
     if (input.name !== undefined) body.name = input.name;
     if (input.metadata !== undefined) body.metadata = input.metadata;
-    return jsonRequest<Resource>(
-      `/api/shows/${showId}/resources/${resourceId}`,
-      'PATCH',
-      body,
-    );
+    return jsonRequest<Resource>(`/api/shows/${showId}/resources/${resourceId}`, "PATCH", body);
   },
   archiveResource: (showId: string, resourceId: string) =>
     request<Resource>(`/api/shows/${showId}/resources/${resourceId}/archive`, {
-      method: 'POST',
+      method: "POST",
     }),
   restoreResource: (showId: string, resourceId: string) =>
     request<Resource>(`/api/shows/${showId}/resources/${resourceId}/restore`, {
-      method: 'POST',
+      method: "POST",
     }),
   resourceFileUrl: (showId: string, resourceId: string) =>
     `/api/shows/${showId}/resources/${resourceId}/file`,
   resourceThumbUrl: (showId: string, resourceId: string) =>
     `/api/shows/${showId}/resources/${resourceId}/thumb`,
 
-  listJobs: ({
-    episodeId,
-    status,
-    kind,
-    limit = 100,
-    offset = 0,
-  }: ListJobsParams = {}) => {
+  listJobs: ({ episodeId, status, kind, limit = 100, offset = 0 }: ListJobsParams = {}) => {
     const query = new URLSearchParams();
-    if (episodeId) query.set('episode_id', episodeId);
-    if (status) query.set('status', status);
-    if (kind) query.set('kind', kind);
-    query.set('limit', String(limit));
-    query.set('offset', String(offset));
+    if (episodeId) query.set("episode_id", episodeId);
+    if (status) query.set("status", status);
+    if (kind) query.set("kind", kind);
+    query.set("limit", String(limit));
+    query.set("offset", String(offset));
     return request<Page<Job>>(`/api/jobs?${query.toString()}`);
   },
-  cancelJob: (jobId: string) =>
-    jsonRequest<Job>(`/api/jobs/${jobId}/cancel`, 'POST', {}),
-  enqueueJob: (
-    kind: AnalysisJobKind,
-    episodeId: string,
-    params: Record<string, unknown> = {},
-  ) =>
-    jsonRequest<Job>('/api/jobs', 'POST', {
+  cancelJob: (jobId: string) => jsonRequest<Job>(`/api/jobs/${jobId}/cancel`, "POST", {}),
+  enqueueJob: (kind: AnalysisJobKind, episodeId: string, params: Record<string, unknown> = {}) =>
+    jsonRequest<Job>("/api/jobs", "POST", {
       kind,
       episode_id: episodeId,
       params,
@@ -486,11 +442,10 @@ export const api = {
       limit: String(limit),
       offset: String(offset),
     });
-    if (kind) query.set('kind', kind);
+    if (kind) query.set("kind", kind);
     return request<Page<Model>>(`/api/training/runs?${query.toString()}`);
   },
   createTrainingRun: (input: TrainingRunCreate) =>
-    jsonRequest<TrainingRun>('/api/training/runs', 'POST', input),
-  getTrainingRun: (runId: string) =>
-    request<Model>(`/api/training/runs/${runId}`),
+    jsonRequest<TrainingRun>("/api/training/runs", "POST", input),
+  getTrainingRun: (runId: string) => request<Model>(`/api/training/runs/${runId}`),
 };

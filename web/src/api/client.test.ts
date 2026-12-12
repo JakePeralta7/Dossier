@@ -1,33 +1,33 @@
-import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
-import { ApiError, api, isProxiesPreparingBody } from './client';
-import { EPISODE_ID, SHOW_ID, makeSeason } from '../test/fixtures';
-import { server } from '../test/server';
+import { HttpResponse, http } from "msw";
+import { describe, expect, it } from "vitest";
+import { EPISODE_ID, makeSeason, SHOW_ID } from "../test/fixtures";
+import { server } from "../test/server";
+import { ApiError, api, isProxiesPreparingBody } from "./client";
 
-describe('api.readyz', () => {
-  it('returns the ok payload from the root /readyz path', async () => {
+describe("api.readyz", () => {
+  it("returns the ok payload from the root /readyz path", async () => {
     server.use(
-      http.get('/readyz', () =>
+      http.get("/readyz", () =>
         HttpResponse.json({
-          status: 'ok',
-          checks: { database: 'ok', valkey: 'ok' },
+          status: "ok",
+          checks: { database: "ok", valkey: "ok" },
         }),
       ),
     );
 
     await expect(api.readyz()).resolves.toEqual({
-      status: 'ok',
-      checks: { database: 'ok', valkey: 'ok' },
+      status: "ok",
+      checks: { database: "ok", valkey: "ok" },
     });
   });
 
-  it('returns the degraded checks body instead of throwing on 503', async () => {
+  it("returns the degraded checks body instead of throwing on 503", async () => {
     server.use(
-      http.get('/readyz', () =>
+      http.get("/readyz", () =>
         HttpResponse.json(
           {
-            status: 'degraded',
-            checks: { database: 'ok', valkey: 'unavailable' },
+            status: "degraded",
+            checks: { database: "ok", valkey: "unavailable" },
           },
           { status: 503 },
         ),
@@ -35,35 +35,33 @@ describe('api.readyz', () => {
     );
 
     await expect(api.readyz()).resolves.toEqual({
-      status: 'degraded',
-      checks: { database: 'ok', valkey: 'unavailable' },
+      status: "degraded",
+      checks: { database: "ok", valkey: "unavailable" },
     });
   });
 
-  it('rejects when the 503 body carries no checks', async () => {
+  it("rejects when the 503 body carries no checks", async () => {
     server.use(
-      http.get('/readyz', () =>
-        HttpResponse.json({ setup_complete: false }, { status: 503 }),
-      ),
+      http.get("/readyz", () => HttpResponse.json({ setup_complete: false }, { status: 503 })),
     );
 
     await expect(api.readyz()).rejects.toThrow();
   });
 });
 
-describe('api.createEditSession', () => {
-  it('posts to the episode edit session path and returns the session', async () => {
-    let path = '';
+describe("api.createEditSession", () => {
+  it("posts to the episode edit session path and returns the session", async () => {
+    let path = "";
     const session = {
-      token: 'tok',
-      expires_at: '2026-01-02T00:00:00Z',
+      token: "tok",
+      expires_at: "2026-01-02T00:00:00Z",
       base_revision: 3,
-      project: { url: '/api/episodes/e/edit/project?browser=1', etag: '"rev-3"' },
+      project: { url: "/api/episodes/e/edit/project?browser=1", etag: '"rev-3"' },
       media: [],
       resources: [],
     };
     server.use(
-      http.post('/api/episodes/:id/edit/session', ({ request }) => {
+      http.post("/api/episodes/:id/edit/session", ({ request }) => {
         path = new URL(request.url).pathname;
         return HttpResponse.json(session);
       }),
@@ -73,15 +71,15 @@ describe('api.createEditSession', () => {
     expect(path).toBe(`/api/episodes/${EPISODE_ID}/edit/session`);
   });
 
-  it('rejects with a readable ProxiesPreparing body on 409', async () => {
+  it("rejects with a readable ProxiesPreparing body on 409", async () => {
     const body = {
-      code: 'ProxiesPreparing',
-      detail: 'Browser proxies are being prepared.',
-      job_id: '12345678-1234-4234-8234-123456789abc',
+      code: "ProxiesPreparing",
+      detail: "Browser proxies are being prepared.",
+      job_id: "12345678-1234-4234-8234-123456789abc",
       retry_after_s: 5,
     };
     server.use(
-      http.post('/api/episodes/:id/edit/session', () => HttpResponse.json(body, { status: 409 })),
+      http.post("/api/episodes/:id/edit/session", () => HttpResponse.json(body, { status: 409 })),
     );
 
     const error = await api.createEditSession(EPISODE_ID).catch((err: unknown) => err);
@@ -91,91 +89,80 @@ describe('api.createEditSession', () => {
     expect(((error as ApiError).body as { retry_after_s: number }).retry_after_s).toBe(5);
   });
 
-  it('does not treat other bodies as ProxiesPreparing', () => {
-    expect(isProxiesPreparingBody({ code: 'SomethingElse', job_id: 'x', retry_after_s: 5 })).toBe(
+  it("does not treat other bodies as ProxiesPreparing", () => {
+    expect(isProxiesPreparingBody({ code: "SomethingElse", job_id: "x", retry_after_s: 5 })).toBe(
       false,
     );
     expect(isProxiesPreparingBody(null)).toBe(false);
-    expect(isProxiesPreparingBody({ code: 'ProxiesPreparing' })).toBe(false);
+    expect(isProxiesPreparingBody({ code: "ProxiesPreparing" })).toBe(false);
   });
 });
 
-describe('api.splitCluster', () => {
-  it('posts turn ids without a new cluster when none is given', async () => {
-    let path = '';
+describe("api.splitCluster", () => {
+  it("posts turn ids without a new cluster when none is given", async () => {
+    let path = "";
     let body: unknown = null;
     server.use(
-      http.post(
-        '/api/episodes/:id/matches/:cluster/split',
-        async ({ request }) => {
-          path = new URL(request.url).pathname;
-          body = await request.json();
-          return HttpResponse.json({ cluster: 'SPEAKER_00:s1', moved: 2 });
-        },
-      ),
+      http.post("/api/episodes/:id/matches/:cluster/split", async ({ request }) => {
+        path = new URL(request.url).pathname;
+        body = await request.json();
+        return HttpResponse.json({ cluster: "SPEAKER_00:s1", moved: 2 });
+      }),
     );
 
-    const result = await api.splitCluster(EPISODE_ID, 'SPEAKER_00', [
-      'turn-a',
-      'turn-b',
-    ]);
+    const result = await api.splitCluster(EPISODE_ID, "SPEAKER_00", ["turn-a", "turn-b"]);
 
-    expect(result).toEqual({ cluster: 'SPEAKER_00:s1', moved: 2 });
-    expect(path).toBe(
-      `/api/episodes/${EPISODE_ID}/matches/SPEAKER_00/split`,
-    );
-    expect(body).toEqual({ turn_ids: ['turn-a', 'turn-b'] });
+    expect(result).toEqual({ cluster: "SPEAKER_00:s1", moved: 2 });
+    expect(path).toBe(`/api/episodes/${EPISODE_ID}/matches/SPEAKER_00/split`);
+    expect(body).toEqual({ turn_ids: ["turn-a", "turn-b"] });
   });
 
-  it('trims and sends an explicit new cluster name', async () => {
+  it("trims and sends an explicit new cluster name", async () => {
     let body: unknown = null;
     server.use(
-      http.post(
-        '/api/episodes/:id/matches/:cluster/split',
-        async ({ request }) => {
-          body = await request.json();
-          return HttpResponse.json({ cluster: 'SPEAKER_00:guest', moved: 1 });
-        },
-      ),
+      http.post("/api/episodes/:id/matches/:cluster/split", async ({ request }) => {
+        body = await request.json();
+        return HttpResponse.json({ cluster: "SPEAKER_00:guest", moved: 1 });
+      }),
     );
 
     const result = await api.splitCluster(
       EPISODE_ID,
-      'SPEAKER_00',
-      ['turn-a'],
-      '  SPEAKER_00:guest  ',
+      "SPEAKER_00",
+      ["turn-a"],
+      "  SPEAKER_00:guest  ",
     );
 
-    expect(result).toEqual({ cluster: 'SPEAKER_00:guest', moved: 1 });
+    expect(result).toEqual({ cluster: "SPEAKER_00:guest", moved: 1 });
     expect(body).toEqual({
-      turn_ids: ['turn-a'],
-      new_cluster: 'SPEAKER_00:guest',
+      turn_ids: ["turn-a"],
+      new_cluster: "SPEAKER_00:guest",
     });
   });
 
-  it('encodes the source cluster in the path', async () => {
-    let path = '';
+  it("encodes the source cluster in the path", async () => {
+    let path = "";
     server.use(
-      http.post('/api/episodes/:id/matches/:cluster/split', ({ request }) => {
+      http.post("/api/episodes/:id/matches/:cluster/split", ({ request }) => {
         path = new URL(request.url).pathname;
-        return HttpResponse.json({ cluster: 'SPEAKER_00:s1:s1', moved: 1 });
+        return HttpResponse.json({ cluster: "SPEAKER_00:s1:s1", moved: 1 });
       }),
     );
 
-    await api.splitCluster(EPISODE_ID, 'SPEAKER_00:s1', ['turn-a']);
+    await api.splitCluster(EPISODE_ID, "SPEAKER_00:s1", ["turn-a"]);
 
     expect(path).toBe(
-      `/api/episodes/${EPISODE_ID}/matches/${encodeURIComponent('SPEAKER_00:s1')}/split`,
+      `/api/episodes/${EPISODE_ID}/matches/${encodeURIComponent("SPEAKER_00:s1")}/split`,
     );
   });
 });
 
-describe('api.deleteEpisode', () => {
-  it('sends DELETE to the episode path and resolves on 204', async () => {
-    let method = '';
-    let path = '';
+describe("api.deleteEpisode", () => {
+  it("sends DELETE to the episode path and resolves on 204", async () => {
+    let method = "";
+    let path = "";
     server.use(
-      http.delete('/api/episodes/:id', ({ request }) => {
+      http.delete("/api/episodes/:id", ({ request }) => {
         method = request.method;
         path = new URL(request.url).pathname;
         return new HttpResponse(null, { status: 204 });
@@ -183,15 +170,15 @@ describe('api.deleteEpisode', () => {
     );
 
     await expect(api.deleteEpisode(EPISODE_ID)).resolves.toBeNull();
-    expect(method).toBe('DELETE');
+    expect(method).toBe("DELETE");
     expect(path).toBe(`/api/episodes/${EPISODE_ID}`);
   });
 
-  it('rejects with the API error message on failure', async () => {
+  it("rejects with the API error message on failure", async () => {
     server.use(
-      http.delete('/api/episodes/:id', () =>
+      http.delete("/api/episodes/:id", () =>
         HttpResponse.json(
-          { code: 'StorageError', detail: 'object storage is unavailable' },
+          { code: "StorageError", detail: "object storage is unavailable" },
           { status: 500 },
         ),
       ),
@@ -200,18 +187,18 @@ describe('api.deleteEpisode', () => {
     const error = await api.deleteEpisode(EPISODE_ID).catch((err: unknown) => err);
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).status).toBe(500);
-    expect((error as Error).message).toBe('object storage is unavailable');
+    expect((error as Error).message).toBe("object storage is unavailable");
   });
 });
 
 // One smoke test only: the create/rename/delete/assign/upload pass-throughs
 // are covered end-to-end by the ShowPage season flows.
-describe('api seasons', () => {
-  it('lists seasons for a show', async () => {
-    const season = makeSeason({ name: 'Season 7', episode_count: 3 });
-    let path = '';
+describe("api seasons", () => {
+  it("lists seasons for a show", async () => {
+    const season = makeSeason({ name: "Season 7", episode_count: 3 });
+    let path = "";
     server.use(
-      http.get('/api/shows/:showId/seasons', ({ request }) => {
+      http.get("/api/shows/:showId/seasons", ({ request }) => {
         path = new URL(request.url).pathname;
         return HttpResponse.json([season]);
       }),

@@ -1,9 +1,9 @@
-import { useState } from 'react';
-import { ScanFace } from 'lucide-react';
-import { Badge } from '@ui';
-import { api } from '../../api/client';
-import type { FaceCluster } from '../../api/types';
-import { faceClusterLabel, faceClusterStatus } from './review';
+import { Badge } from "@ui";
+import { ScanFace } from "lucide-react";
+import { useState } from "react";
+import { api } from "../../api/client";
+import type { FaceCluster } from "../../api/types";
+import { faceClusterLabel, faceClusterStatus } from "./review";
 
 export interface FaceClusterQueueProps {
   clusters: FaceCluster[];
@@ -79,13 +79,13 @@ export function FaceClusterQueue({
                 <span className="min-w-0 flex-1">
                   <span className="case-meta block">{label}</span>
                   <span className="block truncate text-sm font-medium text-fg">
-                    {cluster.person_name ?? 'Unidentified'}
+                    {cluster.person_name ?? "Unidentified"}
                   </span>
                   <span className="mt-1 flex flex-wrap items-center gap-2">
                     <Badge variant={status.variant}>{status.label}</Badge>
                     <span className="case-meta">
-                      {countLabel(cluster.track_ids.length, 'track', 'tracks')} ·{' '}
-                      {countLabel(cluster.source_keys.length, 'camera', 'cameras')}
+                      {countLabel(cluster.track_ids.length, "track", "tracks")} ·{" "}
+                      {countLabel(cluster.source_keys.length, "camera", "cameras")}
                     </span>
                   </span>
                 </span>

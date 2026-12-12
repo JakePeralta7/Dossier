@@ -1,9 +1,4 @@
-import type {
-  EpisodeDetail,
-  FaceTrack,
-  MatchOverview,
-  SpeakerTurn,
-} from '../../api/types';
+import type { EpisodeDetail, FaceTrack, MatchOverview, SpeakerTurn } from "../../api/types";
 
 /** The pending identity and face choices for one subject, not yet stamped. */
 export type ReviewDraft = { personId: string; faceTrackId: string };

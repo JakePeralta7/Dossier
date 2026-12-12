@@ -1,6 +1,6 @@
-import type { FaceTrack, Source, SpeakerTurn } from '../../api/types';
-import { faceLabel, formatTimestamp, speakerLabel } from '../../api/format';
-import { Card, CardBody, CardHeader, EmptyState, cn } from '@ui';
+import { Card, CardBody, CardHeader, cn, EmptyState } from "@ui";
+import { faceLabel, formatTimestamp, speakerLabel } from "../../api/format";
+import type { FaceTrack, Source, SpeakerTurn } from "../../api/types";
 
 export interface TimelineProps {
   duration: number;
@@ -13,17 +13,17 @@ export interface TimelineProps {
 }
 
 const TRACK_TONES = [
-  'bg-accent-500/30 border-accent-500',
-  'bg-success-500/30 border-success-500',
-  'bg-warning-500/30 border-warning-500',
-  'bg-danger-500/30 border-danger-500',
+  "bg-accent-500/30 border-accent-500",
+  "bg-success-500/30 border-success-500",
+  "bg-warning-500/30 border-warning-500",
+  "bg-danger-500/30 border-danger-500",
 ];
 
 const TURN_TONES = [
-  'bg-accent-500/25 border-accent-500',
-  'bg-success-500/25 border-success-500',
-  'bg-warning-500/25 border-warning-500',
-  'bg-danger-500/25 border-danger-500',
+  "bg-accent-500/25 border-accent-500",
+  "bg-success-500/25 border-success-500",
+  "bg-warning-500/25 border-warning-500",
+  "bg-danger-500/25 border-danger-500",
 ];
 
 export function Timeline({
@@ -36,9 +36,7 @@ export function Timeline({
   onSeek,
 }: TimelineProps) {
   const selected = sources.find((source) => source.id === selectedSourceId) ?? null;
-  const lanes = groupByCluster(
-    tracks.filter((track) => track.source_id === selectedSourceId),
-  );
+  const lanes = groupByCluster(tracks.filter((track) => track.source_id === selectedSourceId));
   const turnLanes = groupByCluster(turns);
   const safeDuration = duration > 0 ? duration : 0;
   // One clamped position feeds every progressbar semantic, so a stale
@@ -53,7 +51,7 @@ export function Timeline({
         description={
           selected
             ? `Speaker lanes cover the whole episode; face lanes are for ${selected.key}. Click a block to seek.`
-            : 'Speaker lanes cover the whole episode. Select an angle to see its face lanes.'
+            : "Speaker lanes cover the whole episode. Select an angle to see its face lanes."
         }
       />
       <CardBody>
@@ -77,54 +75,57 @@ export function Timeline({
               />
 
               <LaneLabel label="Speaker turns" count={turns.length} />
-              {turnLanes.length === 0 ? null : (
-                turnLanes.map((lane, index) => (
-                  <div key={lane.cluster} className="relative h-7">
-                    <span className="absolute -top-4 left-0 truncate text-[10px] uppercase tracking-wide text-fg-subtle">
-                      {speakerLabel(lane.cluster)}
-                    </span>
-                    {lane.items.map((turn) => (
-                      <button
-                        key={turn.id}
-                        type="button"
-                        title={`${speakerLabel(lane.cluster)} · ${formatTimestamp(turn.start_s)}–${formatTimestamp(turn.end_s)}`}
-                        aria-label={`Speaker turn (${speakerLabel(lane.cluster)}) from ${formatTimestamp(turn.start_s)} to ${formatTimestamp(turn.end_s)}`}
-                        onClick={() => onSeek((turn.start_s + turn.end_s) / 2)}
-                        className={cn(
-                          'focus-ring absolute top-0 h-6 min-w-6 rounded-sm border text-[10px] text-fg transition-opacity hover:opacity-80',
-                          TURN_TONES[index % TURN_TONES.length],
-                        )}
-                        style={blockStyle(turn.start_s, turn.end_s, safeDuration)}
-                      />
-                    ))}
-                  </div>
-                ))
-              )}
+              {turnLanes.length === 0
+                ? null
+                : turnLanes.map((lane, index) => (
+                    <div key={lane.cluster} className="relative h-7">
+                      <span className="absolute -top-4 left-0 truncate text-[10px] uppercase tracking-wide text-fg-subtle">
+                        {speakerLabel(lane.cluster)}
+                      </span>
+                      {lane.items.map((turn) => (
+                        <button
+                          key={turn.id}
+                          type="button"
+                          title={`${speakerLabel(lane.cluster)} · ${formatTimestamp(turn.start_s)}–${formatTimestamp(turn.end_s)}`}
+                          aria-label={`Speaker turn (${speakerLabel(lane.cluster)}) from ${formatTimestamp(turn.start_s)} to ${formatTimestamp(turn.end_s)}`}
+                          onClick={() => onSeek((turn.start_s + turn.end_s) / 2)}
+                          className={cn(
+                            "focus-ring absolute top-0 h-6 min-w-6 rounded-sm border text-[10px] text-fg transition-opacity hover:opacity-80",
+                            TURN_TONES[index % TURN_TONES.length],
+                          )}
+                          style={blockStyle(turn.start_s, turn.end_s, safeDuration)}
+                        />
+                      ))}
+                    </div>
+                  ))}
 
-              <LaneLabel label="Face tracks" count={lanes.reduce((sum, lane) => sum + lane.items.length, 0)} />
-              {lanes.length === 0 ? null : (
-                lanes.map((lane, index) => (
-                  <div key={lane.cluster} className="relative h-7">
-                    <span className="absolute -top-4 left-0 truncate text-[10px] uppercase tracking-wide text-fg-subtle">
-                      {faceLabel(lane.cluster)}
-                    </span>
-                    {lane.items.map((track) => (
-                      <button
-                        key={track.id}
-                        type="button"
-                        title={`${faceLabel(lane.cluster)} · ${formatTimestamp(track.start_s)}–${formatTimestamp(track.end_s)} · ${Math.round(track.quality * 100)}%`}
-                        aria-label={`${faceLabel(lane.cluster)} track from ${formatTimestamp(track.start_s)} to ${formatTimestamp(track.end_s)}`}
-                        onClick={() => onSeek((track.start_s + track.end_s) / 2)}
-                        className={cn(
-                          'focus-ring absolute top-0 h-6 min-w-6 rounded-sm border text-[10px] text-fg transition-opacity hover:opacity-80',
-                          TRACK_TONES[index % TRACK_TONES.length],
-                        )}
-                        style={blockStyle(track.start_s, track.end_s, safeDuration)}
-                      />
-                    ))}
-                  </div>
-                ))
-              )}
+              <LaneLabel
+                label="Face tracks"
+                count={lanes.reduce((sum, lane) => sum + lane.items.length, 0)}
+              />
+              {lanes.length === 0
+                ? null
+                : lanes.map((lane, index) => (
+                    <div key={lane.cluster} className="relative h-7">
+                      <span className="absolute -top-4 left-0 truncate text-[10px] uppercase tracking-wide text-fg-subtle">
+                        {faceLabel(lane.cluster)}
+                      </span>
+                      {lane.items.map((track) => (
+                        <button
+                          key={track.id}
+                          type="button"
+                          title={`${faceLabel(lane.cluster)} · ${formatTimestamp(track.start_s)}–${formatTimestamp(track.end_s)} · ${Math.round(track.quality * 100)}%`}
+                          aria-label={`${faceLabel(lane.cluster)} track from ${formatTimestamp(track.start_s)} to ${formatTimestamp(track.end_s)}`}
+                          onClick={() => onSeek((track.start_s + track.end_s) / 2)}
+                          className={cn(
+                            "focus-ring absolute top-0 h-6 min-w-6 rounded-sm border text-[10px] text-fg transition-opacity hover:opacity-80",
+                            TRACK_TONES[index % TRACK_TONES.length],
+                          )}
+                          style={blockStyle(track.start_s, track.end_s, safeDuration)}
+                        />
+                      ))}
+                    </div>
+                  ))}
             </div>
 
             <div
@@ -153,9 +154,7 @@ interface Lane<T> {
   items: T[];
 }
 
-function groupByCluster<T extends { cluster: string; start_s: number }>(
-  items: T[],
-): Lane<T>[] {
+function groupByCluster<T extends { cluster: string; start_s: number }>(items: T[]): Lane<T>[] {
   const lanes = new Map<string, T[]>();
   for (const item of items) {
     const bucket = lanes.get(item.cluster) ?? [];

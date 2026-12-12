@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Dialog, Field, FileDropZone, Input, Meter, Select } from '@ui';
-import { api } from '../../api/client';
-import type { Resource, ResourceKind } from '../../api/types';
-import { RESOURCE_KINDS, acceptForKind, acceptHintForKind, kindLabel } from './kinds';
+import { Alert, Button, Dialog, Field, FileDropZone, Input, Meter, Select } from "@ui";
+import { useEffect, useRef, useState } from "react";
+import { api } from "../../api/client";
+import type { Resource, ResourceKind } from "../../api/types";
+import { acceptForKind, acceptHintForKind, kindLabel, RESOURCE_KINDS } from "./kinds";
 
 interface MetadataDraft {
   attribution: string;
@@ -10,18 +10,18 @@ interface MetadataDraft {
   tags: string;
 }
 
-const EMPTY_DRAFT: MetadataDraft = { attribution: '', license: '', tags: '' };
+const EMPTY_DRAFT: MetadataDraft = { attribution: "", license: "", tags: "" };
 
 function draftFrom(metadata: Record<string, unknown>): MetadataDraft {
   const tags = metadata.tags;
   return {
-    attribution: typeof metadata.attribution === 'string' ? metadata.attribution : '',
-    license: typeof metadata.license === 'string' ? metadata.license : '',
+    attribution: typeof metadata.attribution === "string" ? metadata.attribution : "",
+    license: typeof metadata.license === "string" ? metadata.license : "",
     tags: Array.isArray(tags)
-      ? tags.filter((tag): tag is string => typeof tag === 'string').join(', ')
-      : typeof tags === 'string'
+      ? tags.filter((tag): tag is string => typeof tag === "string").join(", ")
+      : typeof tags === "string"
         ? tags
-        : '',
+        : "",
   };
 }
 
@@ -30,7 +30,7 @@ function draftJson(draft: MetadataDraft): Record<string, unknown> {
   if (draft.attribution.trim()) json.attribution = draft.attribution.trim();
   if (draft.license.trim()) json.license = draft.license.trim();
   const tags = draft.tags
-    .split(',')
+    .split(",")
     .map((tag) => tag.trim())
     .filter(Boolean);
   if (tags.length > 0) json.tags = tags;
@@ -78,8 +78,8 @@ function MetadataFields({
 }
 
 export type ResourceUploadState =
-  | { mode: 'create'; kind: ResourceKind; file: File | null }
-  | { mode: 'replace'; resource: Resource; file: File | null };
+  | { mode: "create"; kind: ResourceKind; file: File | null }
+  | { mode: "replace"; resource: Resource; file: File | null };
 
 export interface ResourceUploadDialogProps {
   showId: string;
@@ -96,9 +96,9 @@ export function ResourceUploadDialog({
   onSaved,
 }: ResourceUploadDialogProps) {
   const open = state !== null;
-  const replacing = state?.mode === 'replace';
-  const [kind, setKind] = useState<ResourceKind>('font');
-  const [name, setName] = useState('');
+  const replacing = state?.mode === "replace";
+  const [kind, setKind] = useState<ResourceKind>("font");
+  const [name, setName] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [draft, setDraft] = useState<MetadataDraft>(EMPTY_DRAFT);
   const initialDraft = useRef<MetadataDraft>(EMPTY_DRAFT);
@@ -109,9 +109,9 @@ export function ResourceUploadDialog({
 
   useEffect(() => {
     if (!state) return;
-    if (state.mode === 'create') {
+    if (state.mode === "create") {
       setKind(state.kind);
-      setName('');
+      setName("");
       setFile(state.file);
       setDraft(EMPTY_DRAFT);
       initialDraft.current = EMPTY_DRAFT;
@@ -143,16 +143,16 @@ export function ResourceUploadDialog({
     if (!state || busy) return;
     setFormError(null);
     if (!file) {
-      setFormError('Choose a file to upload.');
+      setFormError("Choose a file to upload.");
       return;
     }
-    if (state.mode === 'create' && !name.trim()) {
-      setFormError('Give the resource a name.');
+    if (state.mode === "create" && !name.trim()) {
+      setFormError("Give the resource a name.");
       return;
     }
     const json = draftJson(draft);
     const metadata =
-      state.mode === 'create'
+      state.mode === "create"
         ? Object.keys(json).length > 0
           ? json
           : undefined
@@ -165,7 +165,7 @@ export function ResourceUploadDialog({
     setBusy(true);
     setProgress(null);
     try {
-      if (state.mode === 'create') {
+      if (state.mode === "create") {
         const saved = await api.createResource(
           showId,
           { kind, name: name.trim(), metadata, file, signal: controller.signal },
@@ -179,14 +179,11 @@ export function ResourceUploadDialog({
           { metadata, file, signal: controller.signal },
           setProgress,
         );
-        onSaved(
-          saved,
-          `Resource “${saved.name}” replaced; the previous file is archived.`,
-        );
+        onSaved(saved, `Resource “${saved.name}” replaced; the previous file is archived.`);
       }
     } catch (error) {
       if (controller.signal.aborted) return;
-      setFormError(error instanceof Error ? error.message : 'The upload failed.');
+      setFormError(error instanceof Error ? error.message : "The upload failed.");
     } finally {
       if (!controller.signal.aborted) setBusy(false);
     }
@@ -196,8 +193,8 @@ export function ResourceUploadDialog({
     <Dialog
       open={open}
       onOpenChange={close}
-      title={replacing ? 'Replace resource file' : 'Add resource'}
-      description={replacing ? 'The current file is archived.' : undefined}
+      title={replacing ? "Replace resource file" : "Add resource"}
+      description={replacing ? "The current file is archived." : undefined}
       maxWidth="max-w-xl"
       footer={
         <>
@@ -205,7 +202,7 @@ export function ResourceUploadDialog({
             Cancel
           </Button>
           <Button onClick={() => void submit()} loading={busy}>
-            {replacing ? 'Replace file' : 'Upload resource'}
+            {replacing ? "Replace file" : "Upload resource"}
           </Button>
         </>
       }
@@ -214,7 +211,7 @@ export function ResourceUploadDialog({
         {replacing ? (
           <p className="text-sm text-fg-muted">
             Kind <span className="font-medium text-fg">{kindLabel(kind)}</span>
-            {' · '}
+            {" · "}
             Name <span className="font-medium text-fg">{name}</span>
           </p>
         ) : (
@@ -248,13 +245,13 @@ export function ResourceUploadDialog({
           onFiles={(files) => setFile(files[0] ?? null)}
           accept={acceptForKind(kind)}
           disabled={busy}
-          title={file ? file.name : 'Drop the resource file here or click to browse'}
+          title={file ? file.name : "Drop the resource file here or click to browse"}
           hint={acceptHintForKind(kind)}
         />
 
         {busy ? (
           <Meter
-            label={progress === null ? 'Uploading…' : `Uploading… ${progress}%`}
+            label={progress === null ? "Uploading…" : `Uploading… ${progress}%`}
             ariaLabel="Upload progress"
             value={progress ?? 0}
           />
@@ -286,7 +283,7 @@ export function ResourceEditDialog({
   onOpenChange,
   onSaved,
 }: ResourceEditDialogProps) {
-  const [name, setName] = useState('');
+  const [name, setName] = useState("");
   const [draft, setDraft] = useState<MetadataDraft>(EMPTY_DRAFT);
   const initialDraft = useRef<MetadataDraft>(EMPTY_DRAFT);
   const [busy, setBusy] = useState(false);
@@ -307,7 +304,7 @@ export function ResourceEditDialog({
     setFormError(null);
     const trimmed = name.trim();
     if (!trimmed) {
-      setFormError('Give the resource a name.');
+      setFormError("Give the resource a name.");
       return;
     }
     const input: { name?: string; metadata?: Record<string, unknown> } = {};
@@ -322,7 +319,7 @@ export function ResourceEditDialog({
       const saved = await api.updateResource(showId, resource.id, input);
       onSaved(saved, `Resource “${saved.name}” updated.`);
     } catch (error) {
-      setFormError(error instanceof Error ? error.message : 'The update failed.');
+      setFormError(error instanceof Error ? error.message : "The update failed.");
     } finally {
       setBusy(false);
     }
@@ -346,11 +343,7 @@ export function ResourceEditDialog({
     >
       <div className="space-y-4">
         <Field label="Name" hint="Unique per kind for this show.">
-          <Input
-            value={name}
-            disabled={busy}
-            onChange={(event) => setName(event.target.value)}
-          />
+          <Input value={name} disabled={busy} onChange={(event) => setName(event.target.value)} />
         </Field>
         <MetadataFields draft={draft} onChange={setDraft} disabled={busy} />
         {formError ? (
@@ -394,7 +387,7 @@ export function ResourceArchiveDialog({
       const saved = await api.archiveResource(showId, resource.id);
       onArchived(saved);
     } catch (error) {
-      setFormError(error instanceof Error ? error.message : 'The archive failed.');
+      setFormError(error instanceof Error ? error.message : "The archive failed.");
     } finally {
       setBusy(false);
     }

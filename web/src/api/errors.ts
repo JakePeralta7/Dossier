@@ -1,4 +1,4 @@
-import type { ApiErrorBody } from './types';
+import type { ApiErrorBody } from "./types";
 
 /** A failed API response carrying its HTTP status and decoded error envelope. */
 export class ApiError extends Error {
@@ -7,7 +7,7 @@ export class ApiError extends Error {
 
   constructor(status: number, message: string, body: unknown) {
     super(message);
-    this.name = 'ApiError';
+    this.name = "ApiError";
     this.status = status;
     this.body = body;
   }
@@ -22,41 +22,39 @@ export class ApiError extends Error {
  */
 export function operatorMessage(message: string): string {
   if (/track embedding model mismatch/i.test(message)) {
-    return 'Some face tracks were analyzed with a different model and cannot be matched yet.';
+    return "Some face tracks were analyzed with a different model and cannot be matched yet.";
   }
   if (/track without embedding/i.test(message)) {
-    return 'Some face tracks have no face data yet.';
+    return "Some face tracks have no face data yet.";
   }
   if (/dimension/i.test(message) && /(voiceprint|embedder)/i.test(message)) {
-    return 'The voice sample uses a different size than expected. Run Embed voices again.';
+    return "The voice sample uses a different size than expected. Run Embed voices again.";
   }
   if (/voiceprint/i.test(message) && /(was made by|model|configured.*backend)/i.test(message)) {
-    return 'The voice sample was created with a different voice model. Run Embed voices again.';
+    return "The voice sample was created with a different voice model. Run Embed voices again.";
   }
   if (/no usable vector|has no vector|zero vector|non-numeric/i.test(message)) {
-    return 'The voice analysis is incomplete. Run Embed voices again.';
+    return "The voice analysis is incomplete. Run Embed voices again.";
   }
   if (/face identity not configured/i.test(message)) {
-    return 'Face matching is not set up yet.';
+    return "Face matching is not set up yet.";
   }
   if (/no show voiceprints/i.test(message)) {
-    return 'No enrolled voice samples for this show yet.';
+    return "No enrolled voice samples for this show yet.";
   }
   if (/no faceprints/i.test(message)) {
-    return 'No enrolled face samples for this show yet.';
+    return "No enrolled face samples for this show yet.";
   }
   if (/stale cluster|no current turns|has no speaker turns/i.test(message)) {
-    return 'No speaker turns are available for this speaker yet.';
+    return "No speaker turns are available for this speaker yet.";
   }
   if (/no longer exists/i.test(message)) {
-    return 'This speaker is no longer in the episode.';
+    return "This speaker is no longer in the episode.";
   }
   if (
-    /voiceprints\.json|no voiceprint entries|no voiceprint for cluster|embed_voices/i.test(
-      message,
-    )
+    /voiceprints\.json|no voiceprint entries|no voiceprint for cluster|embed_voices/i.test(message)
   ) {
-    return 'Voice analysis has not run yet. Run Embed voices or Analyze episode first.';
+    return "Voice analysis has not run yet. Run Embed voices or Analyze episode first.";
   }
   return message;
 }
@@ -69,16 +67,16 @@ export function operatorMessage(message: string): string {
  * mapped to plain operator wording via {@link operatorMessage}.
  */
 export function errorMessage(body: unknown, fallback: string): string {
-  if (body && typeof body === 'object') {
+  if (body && typeof body === "object") {
     const record = body as Partial<ApiErrorBody> & Record<string, unknown>;
-    if (record.fields && typeof record.fields === 'object') {
+    if (record.fields && typeof record.fields === "object") {
       const messages = Object.values(record.fields)
-        .filter((value): value is string => typeof value === 'string')
+        .filter((value): value is string => typeof value === "string")
         .map((value) => operatorMessage(value));
-      if (messages.length > 0) return messages.join('; ');
+      if (messages.length > 0) return messages.join("; ");
     }
-    if (typeof record.detail === 'string') return operatorMessage(record.detail);
-    if (typeof record.message === 'string') return operatorMessage(record.message);
+    if (typeof record.detail === "string") return operatorMessage(record.detail);
+    if (typeof record.message === "string") return operatorMessage(record.message);
   }
   return fallback;
 }

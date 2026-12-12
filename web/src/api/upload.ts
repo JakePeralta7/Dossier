@@ -1,10 +1,10 @@
-import { ApiError, errorMessage } from './errors';
+import { ApiError, errorMessage } from "./errors";
 
 export interface UploadRequest {
   /** Same-origin API path; never a host path. */
   path: string;
   form: FormData;
-  method?: 'POST' | 'PATCH';
+  method?: "POST" | "PATCH";
   /** Upload percentage (0–100), fired only when the browser reports a total. */
   onProgress?: (percent: number) => void;
   /** Cancels the request; the promise rejects with an `AbortError`. */
@@ -28,23 +28,23 @@ function parseResponse(text: string): unknown {
 export function uploadForm<T>({
   path,
   form,
-  method = 'POST',
+  method = "POST",
   onProgress,
   signal,
 }: UploadRequest): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     if (signal?.aborted) {
-      reject(new DOMException('Upload cancelled', 'AbortError'));
+      reject(new DOMException("Upload cancelled", "AbortError"));
       return;
     }
 
     const xhr = new XMLHttpRequest();
     const abort = () => xhr.abort();
-    signal?.addEventListener('abort', abort, { once: true });
-    const cleanup = () => signal?.removeEventListener('abort', abort);
+    signal?.addEventListener("abort", abort, { once: true });
+    const cleanup = () => signal?.removeEventListener("abort", abort);
 
     xhr.open(method, path);
-    xhr.setRequestHeader('Accept', 'application/json');
+    xhr.setRequestHeader("Accept", "application/json");
     if (xhr.upload && onProgress) {
       xhr.upload.onprogress = (event) => {
         if (!event.lengthComputable || event.total <= 0) return;
@@ -58,21 +58,15 @@ export function uploadForm<T>({
         resolve(body as T);
         return;
       }
-      reject(
-        new ApiError(
-          xhr.status,
-          errorMessage(body, `Upload failed (${xhr.status})`),
-          body,
-        ),
-      );
+      reject(new ApiError(xhr.status, errorMessage(body, `Upload failed (${xhr.status})`), body));
     };
     xhr.onerror = () => {
       cleanup();
-      reject(new ApiError(0, 'The upload failed: network error.', null));
+      reject(new ApiError(0, "The upload failed: network error.", null));
     };
     xhr.onabort = () => {
       cleanup();
-      reject(new DOMException('Upload cancelled', 'AbortError'));
+      reject(new DOMException("Upload cancelled", "AbortError"));
     };
 
     xhr.send(form);

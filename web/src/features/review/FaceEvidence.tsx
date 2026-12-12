@@ -1,10 +1,10 @@
-import { useState } from 'react';
-import { ImageOff, User } from 'lucide-react';
-import { api } from '../../api/client';
-import { formatTimestamp } from '../../api/format';
-import type { FaceCluster, FaceTrack, Source } from '../../api/types';
-import { faceClusterLabel, subjectHasFace } from './review';
-import type { Subject } from './types';
+import { ImageOff, User } from "lucide-react";
+import { useState } from "react";
+import { api } from "../../api/client";
+import { formatTimestamp } from "../../api/format";
+import type { FaceCluster, FaceTrack, Source } from "../../api/types";
+import { faceClusterLabel, subjectHasFace } from "./review";
+import type { Subject } from "./types";
 
 export interface FaceEvidenceProps {
   subject: Subject;
@@ -17,19 +17,11 @@ export interface FaceEvidenceProps {
 }
 
 function quality(value: number): string {
-  return Number.isFinite(value) ? value.toFixed(3) : '—';
+  return Number.isFinite(value) ? value.toFixed(3) : "—";
 }
 
 /** A face thumbnail that swaps itself for an `ImageOff` placeholder on error. */
-function FaceThumb({
-  src,
-  alt,
-  iconSize = 20,
-}: {
-  src: string;
-  alt: string;
-  iconSize?: number;
-}) {
+function FaceThumb({ src, alt, iconSize = 20 }: { src: string; alt: string; iconSize?: number }) {
   const [failed, setFailed] = useState(false);
   if (failed) {
     return (
@@ -66,29 +58,23 @@ export function FaceEvidence({
   const sourceById = new Map(sources.map((source) => [source.id, source]));
   const trimmedPersonId = personId.trim();
   const attachedCluster =
-    faceClusters.find(
-      (cluster) => cluster.confirmed && cluster.person_id === trimmedPersonId,
-    ) ?? null;
+    faceClusters.find((cluster) => cluster.confirmed && cluster.person_id === trimmedPersonId) ??
+    null;
   const legacyTrackId =
-    trimmedPersonId && trimmedPersonId === (subject.personId ?? '')
-      ? (subject.faceTrackId ?? '')
-      : '';
-  const displayTrackId = attachedCluster
-    ? attachedCluster.representative_track_id
-    : legacyTrackId;
-  const displayTrack =
-    tracks.find((track) => track.id === displayTrackId) ?? null;
+    trimmedPersonId && trimmedPersonId === (subject.personId ?? "")
+      ? (subject.faceTrackId ?? "")
+      : "";
+  const displayTrackId = attachedCluster ? attachedCluster.representative_track_id : legacyTrackId;
+  const displayTrack = tracks.find((track) => track.id === displayTrackId) ?? null;
   const displayAngle = displayTrack
-    ? (sourceById.get(displayTrack.source_id)?.key ?? 'Unknown camera')
+    ? (sourceById.get(displayTrack.source_id)?.key ?? "Unknown camera")
     : null;
   const hasFace = Boolean(
     attachedCluster ||
       legacyTrackId ||
-      (trimmedPersonId &&
-        trimmedPersonId === (subject.personId ?? '') &&
-        subjectHasFace(subject)),
+      (trimmedPersonId && trimmedPersonId === (subject.personId ?? "") && subjectHasFace(subject)),
   );
-  const who = personName ?? 'this person';
+  const who = personName ?? "this person";
 
   return (
     <div className="flex flex-wrap items-start gap-4">
@@ -115,24 +101,20 @@ export function FaceEvidence({
             <p className="case-meta">
               {attachedCluster
                 ? `Face cluster ${faceClusterLabel(attachedCluster.key)}`
-                : 'Legacy face track'}
+                : "Legacy face track"}
               {displayTrack
-                ? ` · ${displayAngle ?? 'Unknown camera'} · start ${formatTimestamp(displayTrack.start_s)} · quality ${quality(displayTrack.quality)}`
-                : ''}
+                ? ` · ${displayAngle ?? "Unknown camera"} · start ${formatTimestamp(displayTrack.start_s)} · quality ${quality(displayTrack.quality)}`
+                : ""}
             </p>
             <p className="text-xs text-fg-muted">
-              Managed in the Face clusters section; the voice stamp does not
-              change it.
+              Managed in the Face clusters section; the voice stamp does not change it.
             </p>
           </>
         ) : trimmedPersonId ? (
           <>
-            <p className="text-sm font-medium text-fg">
-              No face attached to {who}
-            </p>
+            <p className="text-sm font-medium text-fg">No face attached to {who}</p>
             <p className="text-sm text-fg-muted">
-              Assign one in the Face clusters section. Stamping voice is still
-              possible without it.
+              Assign one in the Face clusters section. Stamping voice is still possible without it.
             </p>
           </>
         ) : (

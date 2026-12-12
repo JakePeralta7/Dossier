@@ -1,17 +1,9 @@
-import { Archive, ExternalLink, Pencil, RefreshCw, RotateCcw } from 'lucide-react';
-import {
-  Badge,
-  Button,
-  Card,
-  CardBody,
-  CardFooter,
-  CardHeader,
-  buttonVariants,
-} from '@ui';
-import { api } from '../../api/client';
-import type { Resource } from '../../api/types';
-import { formatBytes, kindLabel, resourceFacts } from './kinds';
-import { ResourcePreview } from './ResourcePreview';
+import { Badge, Button, buttonVariants, Card, CardBody, CardFooter, CardHeader } from "@ui";
+import { Archive, ExternalLink, Pencil, RefreshCw, RotateCcw } from "lucide-react";
+import { api } from "../../api/client";
+import type { Resource } from "../../api/types";
+import { formatBytes, kindLabel, resourceFacts } from "./kinds";
+import { ResourcePreview } from "./ResourcePreview";
 
 export interface ResourceCardProps {
   resource: Resource;
@@ -48,9 +40,7 @@ export function ResourceCard({
         }
       />
       <CardBody className="flex-1 space-y-3">
-        {facts.length > 0 ? (
-          <p className="text-xs text-fg-muted">{facts.join(' · ')}</p>
-        ) : null}
+        {facts.length > 0 ? <p className="text-xs text-fg-muted">{facts.join(" · ")}</p> : null}
         <ResourcePreview resource={resource} />
       </CardBody>
       <CardFooter className="flex flex-wrap gap-2">
@@ -58,7 +48,7 @@ export function ResourceCard({
           href={fileUrl}
           target="_blank"
           rel="noreferrer"
-          className={buttonVariants({ variant: 'ghost', size: 'sm' })}
+          className={buttonVariants({ variant: "ghost", size: "sm" })}
         >
           <ExternalLink size={14} /> Open file
         </a>

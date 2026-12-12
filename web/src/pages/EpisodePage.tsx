@@ -1,13 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
-import { Clapperboard, Download, Film, Scissors, Trash2 } from 'lucide-react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
+  type BadgeVariant,
   Breadcrumbs,
   Button,
   Card,
   CardBody,
   CardHeader,
   ConfirmDialog,
+  cn,
   Dialog,
   EmptyState,
   ErrorState,
@@ -16,41 +15,31 @@ import {
   PageLayout,
   Select,
   StatusBadge,
-  cn,
-  type BadgeVariant,
-} from '@ui';
-import { api } from '../api/client';
-import type {
-  EpisodeDetail,
-  FaceTrack,
-  Season,
-  Source,
-  SpeakerTurn,
-} from '../api/types';
-import {
-  formatDuration,
-  isVideoSource,
-  sourceDetail,
-  sourceKindLabel,
-} from '../api/format';
-import { AnalysisPanel } from '../features/timeline/AnalysisPanel';
-import { FaceGallery } from '../features/timeline/FaceGallery';
-import { Timeline } from '../features/timeline/Timeline';
-import { TranscriptPanel } from '../features/timeline/TranscriptPanel';
-import { useEpisodeJobs } from '../features/timeline/useEpisodeJobs';
+} from "@ui";
+import { Clapperboard, Download, Film, Scissors, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { api } from "../api/client";
+import { formatDuration, isVideoSource, sourceDetail, sourceKindLabel } from "../api/format";
+import type { EpisodeDetail, FaceTrack, Season, Source, SpeakerTurn } from "../api/types";
+import { AnalysisPanel } from "../features/timeline/AnalysisPanel";
+import { FaceGallery } from "../features/timeline/FaceGallery";
+import { Timeline } from "../features/timeline/Timeline";
+import { TranscriptPanel } from "../features/timeline/TranscriptPanel";
+import { useEpisodeJobs } from "../features/timeline/useEpisodeJobs";
 
 const EPISODE_TONES: Record<string, BadgeVariant> = {
-  pending: 'neutral',
-  ingesting: 'warning',
-  ready: 'success',
-  failed: 'danger',
+  pending: "neutral",
+  ingesting: "warning",
+  ready: "success",
+  failed: "danger",
 };
 
 export function EpisodePage() {
-  const { id = '' } = useParams<{ id: string }>();
+  const { id = "" } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const [episode, setEpisode] = useState<EpisodeDetail | null>(null);
-  const [selectedId, setSelectedId] = useState('');
+  const [selectedId, setSelectedId] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const [tracks, setTracks] = useState<FaceTrack[]>([]);
@@ -83,7 +72,9 @@ export function EpisodePage() {
       setDuration(detail.duration_s ?? 0);
       setSelectedId((current) => {
         if (detail.sources.some((source) => source.id === current)) return current;
-        return (detail.sources.find((source) => source.kind === 'angle') ?? detail.sources[0])?.id ?? '';
+        return (
+          (detail.sources.find((source) => source.kind === "angle") ?? detail.sources[0])?.id ?? ""
+        );
       });
     } catch (err) {
       setError(err);
@@ -95,10 +86,7 @@ export function EpisodePage() {
   const loadAnalysis = async () => {
     if (!id) return;
     try {
-      const [trackPage, allTurns] = await Promise.all([
-        api.listTracks(id),
-        api.listAllTurns(id),
-      ]);
+      const [trackPage, allTurns] = await Promise.all([api.listTracks(id), api.listAllTurns(id)]);
       setTracks(trackPage.items);
       setTurns(allTurns);
       setAnalysisError(null);
@@ -130,9 +118,9 @@ export function EpisodePage() {
   }, [episode?.show_id]);
 
   const completedJobs = jobs
-    .filter((job) => job.status === 'succeeded')
+    .filter((job) => job.status === "succeeded")
     .map((job) => job.id)
-    .join(',');
+    .join(",");
   useEffect(() => {
     if (completedJobs) void loadAnalysis();
   }, [completedJobs]);
@@ -150,15 +138,15 @@ export function EpisodePage() {
   // turns proves the step ran via Analyze episode (but not that
   // voiceprints.json is non-empty).
   const analyzeSucceeded = jobs.some(
-    (job) => job.kind === 'analyze_episode' && job.status === 'succeeded',
+    (job) => job.kind === "analyze_episode" && job.status === "succeeded",
   );
 
   // The jobs hook polls this episode only; a missing episode_id is tolerated
   // for jobs the API returns without one.
   const exportRunning = jobs.some(
     (job) =>
-      job.kind === 'export_labels' &&
-      (job.status === 'queued' || job.status === 'running') &&
+      job.kind === "export_labels" &&
+      (job.status === "queued" || job.status === "running") &&
       (!job.episode_id || job.episode_id === id),
   );
 
@@ -169,17 +157,14 @@ export function EpisodePage() {
       await api.exportEpisode(id);
       await refreshJobs();
     } catch (err) {
-      setExportError(
-        err instanceof Error ? err.message : 'Could not start the export.',
-      );
+      setExportError(err instanceof Error ? err.message : "Could not start the export.");
     } finally {
       setExporting(false);
     }
   };
 
   const selected = episode?.sources.find((source) => source.id === selectedId) ?? null;
-  const canReingest =
-    episode?.status === 'pending' || episode?.status === 'failed';
+  const canReingest = episode?.status === "pending" || episode?.status === "failed";
 
   const seek = (seconds: number) => {
     const media = mediaRef.current;
@@ -195,15 +180,15 @@ export function EpisodePage() {
     try {
       const updated = await api.ingestEpisode(id);
       setEpisode(updated);
-      setSelectedId(updated.sources[0]?.id ?? '');
+      setSelectedId(updated.sources[0]?.id ?? "");
       setOpen(false);
       try {
-        await api.enqueueJob('analyze_episode', id);
+        await api.enqueueJob("analyze_episode", id);
       } catch {
         // Ingest is complete; analysis can be started from the panel.
       }
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Re-ingest failed.');
+      setFormError(err instanceof Error ? err.message : "Re-ingest failed.");
     } finally {
       setSaving(false);
     }
@@ -231,7 +216,7 @@ export function EpisodePage() {
       const updated = await api.assignSeason(episode.id, seasonId);
       setEpisode(updated);
     } catch (err) {
-      setSeasonError(err instanceof Error ? err.message : 'Could not update the season.');
+      setSeasonError(err instanceof Error ? err.message : "Could not update the season.");
     } finally {
       setMovingSeason(false);
     }
@@ -247,7 +232,7 @@ export function EpisodePage() {
       setDeleteOpen(false);
       void navigate(`/shows/${showId}`);
     } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : 'Could not delete the episode.');
+      setDeleteError(err instanceof Error ? err.message : "Could not delete the episode.");
     } finally {
       setDeleting(false);
     }
@@ -255,7 +240,7 @@ export function EpisodePage() {
 
   return (
     <PageLayout
-      title={episode?.title || 'Episode'}
+      title={episode?.title || "Episode"}
       subtitle={
         episode ? (
           <span className="inline-flex items-center gap-2">
@@ -263,26 +248,28 @@ export function EpisodePage() {
             <span>{formatDuration(episode.duration_s)}</span>
             <span>·</span>
             <span>
-              {episode.sources.length} source{episode.sources.length === 1 ? '' : 's'}
+              {episode.sources.length} source{episode.sources.length === 1 ? "" : "s"}
             </span>
           </span>
-        ) : 'Episode'
+        ) : (
+          "Episode"
+        )
       }
       maxWidth="xl"
       icon={<Film className="text-fg-muted" size={22} />}
       breadcrumbs={
         <Breadcrumbs
           items={[
-            { label: 'Shows', to: '/shows' },
+            { label: "Shows", to: "/shows" },
             {
-              label: episode?.show_name ?? 'Show',
-              to: episode ? `/shows/${episode.show_id}` : '/shows',
+              label: episode?.show_name ?? "Show",
+              to: episode ? `/shows/${episode.show_id}` : "/shows",
             },
             {
-              label: episode?.season_name ?? 'Needs season',
-              to: episode ? `/shows/${episode.show_id}` : '/shows',
+              label: episode?.season_name ?? "Needs season",
+              to: episode ? `/shows/${episode.show_id}` : "/shows",
             },
-            { label: episode?.title || 'Episode' },
+            { label: episode?.title || "Episode" },
           ]}
         />
       }
@@ -307,14 +294,13 @@ export function EpisodePage() {
             >
               <Download size={16} /> Export labels
             </Button>
-            <Button
-              variant="danger-outline"
-              disabled={!episode || deleting}
-              onClick={openDelete}
-            >
+            <Button variant="danger-outline" disabled={!episode || deleting} onClick={openDelete}>
               <Trash2 size={16} /> Delete episode
             </Button>
-            <Link className="text-sm text-accent-600 hover:underline" to={`/episodes/${id}/mapping`}>
+            <Link
+              className="text-sm text-accent-600 hover:underline"
+              to={`/episodes/${id}/mapping`}
+            >
               <Scissors className="mr-1 inline" size={15} /> Identity review
             </Link>
           </div>
@@ -335,16 +321,13 @@ export function EpisodePage() {
           <div className="mb-4 max-w-sm space-y-2">
             <Field label="Season">
               <Select
-                value={episode.season_id ?? ''}
+                value={episode.season_id ?? ""}
                 disabled={movingSeason}
                 onChange={(event) => void moveSeason(event.target.value)}
               >
                 <option value="">No season</option>
-                {episode.season_id &&
-                !seasons.some((season) => season.id === episode.season_id) ? (
-                  <option value={episode.season_id}>
-                    {episode.season_name ?? 'Season'}
-                  </option>
+                {episode.season_id && !seasons.some((season) => season.id === episode.season_id) ? (
+                  <option value={episode.season_id}>{episode.season_name ?? "Season"}</option>
                 ) : null}
                 {seasons.map((season) => (
                   <option key={season.id} value={season.id}>
@@ -378,7 +361,9 @@ export function EpisodePage() {
                         src={api.mediaUrl(episode.id, selected.id)}
                         onLoadedMetadata={(event) => {
                           const value = event.currentTarget.duration;
-                          setDuration(Number.isFinite(value) && value > 0 ? value : episode.duration_s ?? 0);
+                          setDuration(
+                            Number.isFinite(value) && value > 0 ? value : (episode.duration_s ?? 0),
+                          );
                         }}
                         onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
                       />
@@ -395,16 +380,19 @@ export function EpisodePage() {
                           src={api.mediaUrl(episode.id, selected.id)}
                           onLoadedMetadata={(event) => {
                             const value = event.currentTarget.duration;
-                            setDuration(Number.isFinite(value) && value > 0 ? value : episode.duration_s ?? 0);
+                            setDuration(
+                              Number.isFinite(value) && value > 0
+                                ? value
+                                : (episode.duration_s ?? 0),
+                            );
                           }}
                           onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
                         />
                       </div>
                     )}
                     <div className="text-sm text-fg-muted">
-                      <span className="font-medium text-fg">{selected.key}</span> ·{' '}
-                      {sourceKindLabel(selected.kind)} ·{' '}
-                      {sourceDetail(selected)}
+                      <span className="font-medium text-fg">{selected.key}</span> ·{" "}
+                      {sourceKindLabel(selected.kind)} · {sourceDetail(selected)}
                     </div>
                   </div>
                 ) : (
@@ -421,10 +409,7 @@ export function EpisodePage() {
               <CardHeader title="Sources" />
               <CardBody>
                 {episode.sources.length === 0 ? (
-                  <EmptyState
-                    title="No sources"
-                    description="Re-ingest the episode."
-                  />
+                  <EmptyState title="No sources" description="Re-ingest the episode." />
                 ) : (
                   <div className="space-y-2">
                     {episode.sources.map((source) => (
@@ -470,8 +455,8 @@ export function EpisodePage() {
             />
             {analysisError ? (
               <p role="alert" className="text-sm text-danger-700">
-                Could not load tracks and turns. The analysis routes are available; retry
-                after the queue finishes.
+                Could not load tracks and turns. The analysis routes are available; retry after the
+                queue finishes.
               </p>
             ) : null}
           </div>
@@ -512,11 +497,9 @@ export function EpisodePage() {
       <ConfirmDialog
         open={deleteOpen}
         onOpenChange={closeDelete}
-        title={episode ? `Delete ${episode.title}?` : 'Delete episode?'}
+        title={episode ? `Delete ${episode.title}?` : "Delete episode?"}
         description="This permanently deletes the episode. Its master files and analysis are removed from storage, and its face tracks, speaker turns, identity matches, match history, labels and edit project are deleted. Voiceprints and faceprints enrolled from this episode stay on the show, and job history is kept without the link to this episode."
-        error={
-          deleteError ? <p className="text-sm text-danger">{deleteError}</p> : undefined
-        }
+        error={deleteError ? <p className="text-sm text-danger">{deleteError}</p> : undefined}
         confirmLabel="Delete episode"
         loading={deleting}
         onConfirm={() => void confirmDelete()}
@@ -537,10 +520,8 @@ function SourceButton({ source, selected, onSelect }: SourceButtonProps) {
       type="button"
       onClick={onSelect}
       className={cn(
-        'w-full rounded-lg border px-3 py-2 text-left transition-colors',
-        selected
-          ? 'border-accent-500 bg-accent-500/10'
-          : 'border-border hover:border-accent-500',
+        "w-full rounded-lg border px-3 py-2 text-left transition-colors",
+        selected ? "border-accent-500 bg-accent-500/10" : "border-border hover:border-accent-500",
       )}
     >
       <div className="flex items-center justify-between gap-2">
@@ -548,7 +529,7 @@ function SourceButton({ source, selected, onSelect }: SourceButtonProps) {
         <StatusBadge
           status={source.kind}
           label={sourceKindLabel(source.kind)}
-          toneMap={{ angle: 'info', mic: 'neutral', mixed: 'warning' }}
+          toneMap={{ angle: "info", mic: "neutral", mixed: "warning" }}
         />
       </div>
       <p className="mt-0.5 text-xs text-fg-muted">{sourceDetail(source)}</p>

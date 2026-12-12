@@ -1,22 +1,22 @@
-import { Suspense, lazy, useEffect, useState } from 'react';
-import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
-import { ErrorBoundary, Loading } from '@ui';
-import { api } from './api/client';
-import { AppShell } from './components/AppShell';
-import { DashboardPage } from './pages/DashboardPage';
-import { EpisodePage } from './pages/EpisodePage';
-import { JobsPage } from './pages/JobsPage';
-import { MappingPage } from './pages/MappingPage';
-import { ModelsPage } from './pages/ModelsPage';
-import { PeoplePage } from './pages/PeoplePage';
-import { SettingsPage } from './pages/SettingsPage';
-import { ShowPage } from './pages/ShowPage';
-import { ShowsPage } from './pages/ShowsPage';
+import { ErrorBoundary, Loading } from "@ui";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
+import { api } from "./api/client";
+import { AppShell } from "./components/AppShell";
+import { DashboardPage } from "./pages/DashboardPage";
+import { EpisodePage } from "./pages/EpisodePage";
+import { JobsPage } from "./pages/JobsPage";
+import { MappingPage } from "./pages/MappingPage";
+import { ModelsPage } from "./pages/ModelsPage";
+import { PeoplePage } from "./pages/PeoplePage";
+import { SettingsPage } from "./pages/SettingsPage";
+import { ShowPage } from "./pages/ShowPage";
+import { ShowsPage } from "./pages/ShowsPage";
 
 // Lazy so the editor bridge code stays out of the main bundle; the route
 // renders full-viewport outside AppShell.
 const EditorPage = lazy(() =>
-  import('./features/editor/EditorPage').then((module) => ({ default: module.EditorPage })),
+  import("./features/editor/EditorPage").then((module) => ({ default: module.EditorPage })),
 );
 
 /**
@@ -45,7 +45,7 @@ function SetupGuard() {
     };
   }, []);
 
-  if (incomplete && location.pathname !== '/settings') {
+  if (incomplete && location.pathname !== "/settings") {
     return <Navigate to="/settings" replace />;
   }
   return <Outlet />;

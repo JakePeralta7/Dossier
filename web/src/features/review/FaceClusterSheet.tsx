@@ -1,5 +1,3 @@
-import { useEffect, useId, useState } from 'react';
-import { Combine, ImageOff, Split } from 'lucide-react';
 import {
   Alert,
   Badge,
@@ -9,12 +7,14 @@ import {
   CardHeader,
   CheckboxField,
   Combobox,
-  Dialog,
-  cn,
   type ComboboxOption,
-} from '@ui';
-import { api } from '../../api/client';
-import { formatTimestamp } from '../../api/format';
+  cn,
+  Dialog,
+} from "@ui";
+import { Combine, ImageOff, Split } from "lucide-react";
+import { useEffect, useId, useState } from "react";
+import { api } from "../../api/client";
+import { formatTimestamp } from "../../api/format";
 import type {
   FaceCluster,
   FaceClusterSuggestion,
@@ -22,17 +22,15 @@ import type {
   FaceTrack,
   Person,
   Source,
-} from '../../api/types';
-import { faceClusterLabel, faceClusterStatus } from './review';
+} from "../../api/types";
+import { faceClusterLabel, faceClusterStatus } from "./review";
 
 function metric(value: number | null | undefined): string | null {
-  return value !== null && value !== undefined && Number.isFinite(value)
-    ? value.toFixed(3)
-    : null;
+  return value !== null && value !== undefined && Number.isFinite(value) ? value.toFixed(3) : null;
 }
 
 function quality(value: number): string {
-  return Number.isFinite(value) ? value.toFixed(3) : '—';
+  return Number.isFinite(value) ? value.toFixed(3) : "—";
 }
 
 function MiniFace({ trackId }: { trackId: string }) {
@@ -97,13 +95,13 @@ export function FaceClusterMergeDialog({
   onOpenChange,
   onMerged,
 }: FaceClusterMergeDialogProps) {
-  const [target, setTarget] = useState('');
+  const [target, setTarget] = useState("");
   const [merging, setMerging] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
-      setTarget('');
+      setTarget("");
       setError(null);
       setMerging(false);
     }
@@ -122,9 +120,7 @@ export function FaceClusterMergeDialog({
       onMerged(result.key);
       onOpenChange(false);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Could not merge the face clusters.',
-      );
+      setError(err instanceof Error ? err.message : "Could not merge the face clusters.");
     } finally {
       setMerging(false);
     }
@@ -141,14 +137,8 @@ export function FaceClusterMergeDialog({
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button
-            onClick={() => void merge()}
-            loading={merging}
-            disabled={!targetCluster}
-          >
-            {targetCluster
-              ? `Merge into ${faceClusterLabel(targetCluster.key)}`
-              : 'Merge'}
+          <Button onClick={() => void merge()} loading={merging} disabled={!targetCluster}>
+            {targetCluster ? `Merge into ${faceClusterLabel(targetCluster.key)}` : "Merge"}
           </Button>
         </div>
       }
@@ -171,22 +161,19 @@ export function FaceClusterMergeDialog({
                   aria-checked={selected}
                   onClick={() => setTarget(cluster.key)}
                   className={cn(
-                    'focus-ring flex w-full items-center gap-3 rounded-md border p-2 text-left transition-colors duration-fast',
-                    selected
-                      ? 'border-accent-500 bg-bg-muted'
-                      : 'border-border hover:bg-bg-muted',
+                    "focus-ring flex w-full items-center gap-3 rounded-md border p-2 text-left transition-colors duration-fast",
+                    selected ? "border-accent-500 bg-bg-muted" : "border-border hover:bg-bg-muted",
                   )}
                 >
                   <MiniFace trackId={cluster.representative_track_id} />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium text-fg">
                       {label}
-                      {cluster.person_name ? ` · ${cluster.person_name}` : ''}
+                      {cluster.person_name ? ` · ${cluster.person_name}` : ""}
                     </span>
                     <span className="block truncate text-xs text-fg-muted">
-                      {cluster.person_name ?? 'Unidentified'} ·{' '}
-                      {cluster.track_ids.length}{' '}
-                      {cluster.track_ids.length === 1 ? 'track' : 'tracks'}
+                      {cluster.person_name ?? "Unidentified"} · {cluster.track_ids.length}{" "}
+                      {cluster.track_ids.length === 1 ? "track" : "tracks"}
                     </span>
                   </span>
                 </button>
@@ -230,7 +217,7 @@ export function FaceClusterSplitDialog({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [splitting, setSplitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const idPrefix = useId().replace(/:/g, '');
+  const idPrefix = useId().replace(/:/g, "");
 
   useEffect(() => {
     if (open) {
@@ -248,8 +235,7 @@ export function FaceClusterSplitDialog({
   const selectedTrackIds = members
     .filter((track) => selectedIds.has(track.id))
     .map((track) => track.id);
-  const canSplit =
-    selectedTrackIds.length > 0 && selectedTrackIds.length < members.length;
+  const canSplit = selectedTrackIds.length > 0 && selectedTrackIds.length < members.length;
 
   const toggleTrack = (trackId: string, checked: boolean) => {
     setSelectedIds((current) => {
@@ -265,17 +251,11 @@ export function FaceClusterSplitDialog({
     setSplitting(true);
     setError(null);
     try {
-      const result = await api.splitFaceCluster(
-        episodeId,
-        cluster.key,
-        selectedTrackIds,
-      );
+      const result = await api.splitFaceCluster(episodeId, cluster.key, selectedTrackIds);
       onSplit(result.key);
       onOpenChange(false);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Could not split the face cluster.',
-      );
+      setError(err instanceof Error ? err.message : "Could not split the face cluster.");
     } finally {
       setSplitting(false);
     }
@@ -292,11 +272,7 @@ export function FaceClusterSplitDialog({
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button
-            onClick={() => void split()}
-            loading={splitting}
-            disabled={!canSplit}
-          >
+          <Button onClick={() => void split()} loading={splitting} disabled={!canSplit}>
             Split face cluster
           </Button>
         </div>
@@ -304,9 +280,7 @@ export function FaceClusterSplitDialog({
     >
       <div className="space-y-3">
         {members.length === 0 ? (
-          <p className="text-sm text-fg-muted">
-            This face cluster has no tracks to split.
-          </p>
+          <p className="text-sm text-fg-muted">This face cluster has no tracks to split.</p>
         ) : (
           <>
             <div className="flex items-baseline justify-between gap-2">
@@ -321,8 +295,7 @@ export function FaceClusterSplitDialog({
               className="max-h-64 space-y-2 overflow-y-auto rounded-sm border border-border bg-bg-muted p-3"
             >
               {members.map((track) => {
-                const angleKey =
-                  sourceById.get(track.source_id)?.key ?? 'Unknown camera';
+                const angleKey = sourceById.get(track.source_id)?.key ?? "Unknown camera";
                 return (
                   <CheckboxField
                     key={track.id}
@@ -391,7 +364,7 @@ export function FaceClusterSheet({
   onMergeSuggestion,
   onGroupingChanged,
 }: FaceClusterSheetProps) {
-  const [personId, setPersonId] = useState(cluster.person_id ?? '');
+  const [personId, setPersonId] = useState(cluster.person_id ?? "");
   const [mergeOpen, setMergeOpen] = useState(false);
   const [splitOpen, setSplitOpen] = useState(false);
   // Spinner identity only; the page save slot (`saving`) owns the write.
@@ -401,9 +374,9 @@ export function FaceClusterSheet({
   // different cluster under the same key string. Whenever the cluster's
   // identity (key, membership) or its filed person changes, resync the
   // draft from the filed assignment instead of stamping a stale choice.
-  const membership = cluster.track_ids.join(',');
+  const membership = cluster.track_ids.join(",");
   useEffect(() => {
-    setPersonId(cluster.person_id ?? '');
+    setPersonId(cluster.person_id ?? "");
   }, [cluster.key, cluster.person_id, membership]);
   const label = faceClusterLabel(cluster.key);
   const status = faceClusterStatus(cluster);
@@ -419,7 +392,7 @@ export function FaceClusterSheet({
 
   const groupsByCamera = new Map<string, FaceTrack[]>();
   for (const track of members) {
-    const angleKey = sourceById.get(track.source_id)?.key ?? 'Unknown camera';
+    const angleKey = sourceById.get(track.source_id)?.key ?? "Unknown camera";
     const bucket = groupsByCamera.get(angleKey);
     if (bucket) bucket.push(track);
     else groupsByCamera.set(angleKey, [track]);
@@ -433,15 +406,14 @@ export function FaceClusterSheet({
     conflict.track_ids.some((trackId) => cluster.track_ids.includes(trackId)),
   );
   const ownSuggestions = suggestions.filter(
-    (suggestion) =>
-      suggestion.left_key === cluster.key || suggestion.right_key === cluster.key,
+    (suggestion) => suggestion.left_key === cluster.key || suggestion.right_key === cluster.key,
   );
 
   const options: ComboboxOption[] = [
     {
-      value: '',
-      label: 'Unassigned',
-      description: 'Clear the draft selection',
+      value: "",
+      label: "Unassigned",
+      description: "Clear the draft selection",
     },
     ...people.map((person) => ({
       value: person.id,
@@ -450,8 +422,7 @@ export function FaceClusterSheet({
     })),
   ];
 
-  const alreadyStamped =
-    cluster.confirmed && personId.trim() === (cluster.person_id ?? '');
+  const alreadyStamped = cluster.confirmed && personId.trim() === (cluster.person_id ?? "");
   const canStamp = personId.trim().length > 0 && !alreadyStamped && !saving;
 
   // Routed through the page handler, which holds the save slot for the
@@ -460,9 +431,7 @@ export function FaceClusterSheet({
   const mergeSuggestion = async (suggestion: FaceClusterSuggestion) => {
     if (saving) return;
     const otherKey =
-      suggestion.left_key === cluster.key
-        ? suggestion.right_key
-        : suggestion.left_key;
+      suggestion.left_key === cluster.key ? suggestion.right_key : suggestion.left_key;
     setMergingSuggestion(otherKey);
     try {
       await onMergeSuggestion(otherKey);
@@ -477,16 +446,12 @@ export function FaceClusterSheet({
         <div className="min-w-0">
           <p className="case-meta">{label}</p>
           <h2 className="mt-1 flex items-center gap-2 text-section-title text-fg">
-            <span className="truncate">
-              {cluster.person_name ?? 'Unidentified'}
-            </span>
+            <span className="truncate">{cluster.person_name ?? "Unidentified"}</span>
           </h2>
           <p className="case-meta mt-1">
-            {cluster.track_ids.length}{' '}
-            {cluster.track_ids.length === 1 ? 'track' : 'tracks'} ·{' '}
-            {cluster.source_keys.length}{' '}
-            {cluster.source_keys.length === 1 ? 'camera' : 'cameras'}
-            {cluster.embedding_ready ? '' : ' · embeddings not ready'}
+            {cluster.track_ids.length} {cluster.track_ids.length === 1 ? "track" : "tracks"} ·{" "}
+            {cluster.source_keys.length} {cluster.source_keys.length === 1 ? "camera" : "cameras"}
+            {cluster.embedding_ready ? "" : " · embeddings not ready"}
           </p>
         </div>
         <Badge variant={status.variant}>{status.label}</Badge>
@@ -495,15 +460,14 @@ export function FaceClusterSheet({
       <div className="space-y-4">
         {ownConflicts.length > 0 ? (
           <Alert variant="warning">
-            Conflict: a merged pair of tracks was seen in the same frame, so
-            they cannot be one face. Split this cluster or exclude a track to
-            resolve it.
+            Conflict: a merged pair of tracks was seen in the same frame, so they cannot be one
+            face. Split this cluster or exclude a track to resolve it.
           </Alert>
         ) : null}
         {cluster.mixed ? (
           <Alert variant="warning">
-            Mixed assignment: tracks in this cluster point at different
-            people. Split it before stamping.
+            Mixed assignment: tracks in this cluster point at different people. Split it before
+            stamping.
           </Alert>
         ) : null}
         {error ? <Alert variant="danger">{error}</Alert> : null}
@@ -522,8 +486,8 @@ export function FaceClusterSheet({
               />
               <p className="text-xs text-fg-muted">
                 {cluster.person_id
-                  ? `Recorded: ${cluster.person_name ?? 'Unknown person'} (${cluster.confirmed ? 'confirmed' : 'unconfirmed'})`
-                  : 'No person assigned yet.'}
+                  ? `Recorded: ${cluster.person_name ?? "Unknown person"} (${cluster.confirmed ? "confirmed" : "unconfirmed"})`
+                  : "No person assigned yet."}
               </p>
               <div className="flex flex-wrap gap-2">
                 <Button
@@ -589,8 +553,7 @@ export function FaceClusterSheet({
                         </span>
                         <span className="block space-y-1 p-2">
                           <span className="case-meta block">
-                            {formatTimestamp(track.start_s)} · quality{' '}
-                            {quality(track.quality)}
+                            {formatTimestamp(track.start_s)} · quality {quality(track.quality)}
                           </span>
                           <Button
                             variant="ghost"
@@ -612,15 +575,11 @@ export function FaceClusterSheet({
                   <p className="case-meta">Excluded tracks</p>
                   <ul className="space-y-2">
                     {excludedTracks.map((track) => {
-                      const angleKey =
-                        sourceById.get(track.source_id)?.key ?? 'Unknown camera';
+                      const angleKey = sourceById.get(track.source_id)?.key ?? "Unknown camera";
                       return (
-                        <li
-                          key={track.id}
-                          className="flex items-center justify-between gap-2"
-                        >
+                        <li key={track.id} className="flex items-center justify-between gap-2">
                           <span className="text-sm text-fg">
-                            {angleKey} · {formatTimestamp(track.start_s)} · quality{' '}
+                            {angleKey} · {formatTimestamp(track.start_s)} · quality{" "}
                             {quality(track.quality)}
                           </span>
                           <Button
@@ -664,14 +623,12 @@ export function FaceClusterSheet({
                       className="flex items-start justify-between gap-3"
                     >
                       <div className="min-w-0 space-y-1">
-                        <p className="text-sm font-medium text-fg">
-                          Merge with {otherLabel}
-                        </p>
+                        <p className="text-sm font-medium text-fg">Merge with {otherLabel}</p>
                         {avgCos || minCos ? (
                           <p className="case-meta">
-                            {avgCos ? `avg cosine ${avgCos}` : ''}
-                            {avgCos && minCos ? ' · ' : ''}
-                            {minCos ? `min cosine ${minCos}` : ''}
+                            {avgCos ? `avg cosine ${avgCos}` : ""}
+                            {avgCos && minCos ? " · " : ""}
+                            {minCos ? `min cosine ${minCos}` : ""}
                           </p>
                         ) : null}
                         {suggestion.reasons.length > 0 ? (
@@ -709,10 +666,7 @@ export function FaceClusterSheet({
         currentKey={cluster.key}
         onOpenChange={setMergeOpen}
         onMerged={(newKey) =>
-          onGroupingChanged(
-            newKey,
-            `Face clusters merged into ${faceClusterLabel(newKey)}.`,
-          )
+          onGroupingChanged(newKey, `Face clusters merged into ${faceClusterLabel(newKey)}.`)
         }
       />
       <FaceClusterSplitDialog
@@ -723,10 +677,7 @@ export function FaceClusterSheet({
         sources={sources}
         onOpenChange={setSplitOpen}
         onSplit={(newKey) =>
-          onGroupingChanged(
-            newKey,
-            `Face cluster ${label} split into ${faceClusterLabel(newKey)}.`,
-          )
+          onGroupingChanged(newKey, `Face cluster ${label} split into ${faceClusterLabel(newKey)}.`)
         }
       />
     </section>

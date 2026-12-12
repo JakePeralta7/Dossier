@@ -1,9 +1,9 @@
-import { useState } from 'react';
-import { ChevronDown, ChevronRight, Download } from 'lucide-react';
-import { api } from '../../api/client';
-import { formatTimestamp, speakerLabel } from '../../api/format';
-import type { Transcript } from '../../api/types';
-import { Button, Card, CardBody, CardHeader, EmptyState, Loading, cn } from '@ui';
+import { Button, Card, CardBody, CardHeader, cn, EmptyState, Loading } from "@ui";
+import { ChevronDown, ChevronRight, Download } from "lucide-react";
+import { useState } from "react";
+import { api } from "../../api/client";
+import { formatTimestamp, speakerLabel } from "../../api/format";
+import type { Transcript } from "../../api/types";
 
 export interface TranscriptPanelProps {
   episodeId: string;
@@ -31,7 +31,7 @@ export function TranscriptPanel({ episodeId, onSeek }: TranscriptPanelProps) {
     try {
       setTranscript(await api.getTranscript(episodeId));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load the transcript.');
+      setError(err instanceof Error ? err.message : "Could not load the transcript.");
     } finally {
       setLoading(false);
     }
@@ -57,8 +57,8 @@ export function TranscriptPanel({ episodeId, onSeek }: TranscriptPanelProps) {
           <button
             type="button"
             aria-expanded={open}
-            aria-controls={open ? 'episode-transcript-body' : undefined}
-            aria-label={open ? 'Hide transcript' : 'Show transcript'}
+            aria-controls={open ? "episode-transcript-body" : undefined}
+            aria-label={open ? "Hide transcript" : "Show transcript"}
             onClick={toggle}
             className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-sm text-fg transition-colors hover:bg-bg-inset focus:outline-none focus:ring-1 focus:ring-accent-500/40"
           >
@@ -67,7 +67,7 @@ export function TranscriptPanel({ episodeId, onSeek }: TranscriptPanelProps) {
             ) : (
               <ChevronRight size={14} className="text-fg-subtle" />
             )}
-            <span>{open ? 'Hide' : 'Show'}</span>
+            <span>{open ? "Hide" : "Show"}</span>
           </button>
         }
       />
@@ -77,7 +77,7 @@ export function TranscriptPanel({ episodeId, onSeek }: TranscriptPanelProps) {
             <div className="flex flex-wrap items-center justify-between gap-2">
               {transcript ? (
                 <p className="text-sm text-fg-muted">
-                  {`${segments.length} segment${segments.length === 1 ? '' : 's'}`}
+                  {`${segments.length} segment${segments.length === 1 ? "" : "s"}`}
                 </p>
               ) : null}
               {segments.length > 0 ? (
@@ -106,17 +106,14 @@ export function TranscriptPanel({ episodeId, onSeek }: TranscriptPanelProps) {
               <div className="space-y-2">
                 <ul className="max-h-96 divide-y divide-border overflow-y-auto rounded-lg border border-border bg-bg-inset">
                   {visible.map((segment, index) => (
-                    <li
-                      key={`${segment.start_s}-${segment.end_s}-${index}`}
-                      className="list-none"
-                    >
+                    <li key={`${segment.start_s}-${segment.end_s}-${index}`} className="list-none">
                       <button
                         type="button"
                         onClick={() => onSeek(segment.start_s)}
-                        aria-label={`Seek to ${formatTimestamp(segment.start_s)} to ${formatTimestamp(segment.end_s)}${segment.speaker ? `, ${speakerLabel(segment.speaker)}` : ''}: ${segment.text}`}
+                        aria-label={`Seek to ${formatTimestamp(segment.start_s)} to ${formatTimestamp(segment.end_s)}${segment.speaker ? `, ${speakerLabel(segment.speaker)}` : ""}: ${segment.text}`}
                         className={cn(
-                          'flex w-full items-baseline gap-3 px-3 py-2 text-left transition-colors',
-                          'hover:bg-bg-muted focus:outline-none focus:ring-1 focus:ring-accent-500/40',
+                          "flex w-full items-baseline gap-3 px-3 py-2 text-left transition-colors",
+                          "hover:bg-bg-muted focus:outline-none focus:ring-1 focus:ring-accent-500/40",
                         )}
                       >
                         <span className="shrink-0 text-xs tabular-nums text-fg-subtle">
@@ -127,9 +124,7 @@ export function TranscriptPanel({ episodeId, onSeek }: TranscriptPanelProps) {
                             {speakerLabel(segment.speaker)}
                           </span>
                         ) : null}
-                        <span className="min-w-0 flex-1 text-sm text-fg">
-                          {segment.text}
-                        </span>
+                        <span className="min-w-0 flex-1 text-sm text-fg">{segment.text}</span>
                       </button>
                     </li>
                   ))}

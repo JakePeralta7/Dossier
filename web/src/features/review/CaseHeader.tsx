@@ -1,8 +1,8 @@
-import { useId } from 'react';
-import { Download } from 'lucide-react';
-import { Button, Meter } from '@ui';
-import type { EpisodeDetail } from '../../api/types';
-import type { Subject } from './types';
+import { Button, Meter } from "@ui";
+import { Download } from "lucide-react";
+import { useId } from "react";
+import type { EpisodeDetail } from "../../api/types";
+import type { Subject } from "./types";
 
 export interface CaseHeaderProps {
   episode: EpisodeDetail;
@@ -18,11 +18,11 @@ export interface CaseHeaderProps {
 
 function filedDate(value: string): string {
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return 'unknown';
+  if (Number.isNaN(date.getTime())) return "unknown";
   return date.toLocaleDateString(undefined, {
-    year: 'numeric',
-    month: 'short',
-    day: '2-digit',
+    year: "numeric",
+    month: "short",
+    day: "2-digit",
   });
 }
 
@@ -52,7 +52,7 @@ export function CaseHeader({
         <div className="min-w-0">
           <p className="case-meta">{showName}</p>
           <h2 className="mt-1 truncate text-section-title text-fg">
-            {episode.title || 'Untitled episode'}
+            {episode.title || "Untitled episode"}
           </h2>
           <p className="case-meta mt-1">
             Filed {filedDate(episode.created_at)} · updated {filedDate(episode.updated_at)}
@@ -83,7 +83,7 @@ export function CaseHeader({
           value={clearedCount}
           max={total || 1}
           showValue
-          tone={allCleared ? 'success' : 'warning'}
+          tone={allCleared ? "success" : "warning"}
         />
         <dl className="grid grid-cols-2 gap-2">
           <div className="case-stat">

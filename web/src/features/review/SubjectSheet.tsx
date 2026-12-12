@@ -1,5 +1,5 @@
-import { Badge, Card, CardBody, CardHeader } from '@ui';
-import { formatDuration, formatTimestamp } from '../../api/format';
+import { Badge, Card, CardBody, CardHeader } from "@ui";
+import { formatDuration, formatTimestamp } from "../../api/format";
 import type {
   FaceCluster,
   FaceTrack,
@@ -7,13 +7,13 @@ import type {
   Person,
   Source,
   Voiceprint,
-} from '../../api/types';
-import { draftStatusFor, micSourceFor, subjectMicLabel } from './review';
-import { FaceEvidence } from './FaceEvidence';
-import { IdentityPanel } from './IdentityPanel';
-import { StampAction } from './StampAction';
-import { VoiceEvidence } from './VoiceEvidence';
-import type { ReviewDraft, Subject } from './types';
+} from "../../api/types";
+import { FaceEvidence } from "./FaceEvidence";
+import { IdentityPanel } from "./IdentityPanel";
+import { draftStatusFor, micSourceFor, subjectMicLabel } from "./review";
+import { StampAction } from "./StampAction";
+import type { ReviewDraft, Subject } from "./types";
+import { VoiceEvidence } from "./VoiceEvidence";
 
 export interface SubjectSheetProps {
   subject: Subject;
@@ -46,7 +46,7 @@ export interface SubjectSheetProps {
 }
 
 function metric(value: number): string {
-  return Number.isFinite(value) ? value.toFixed(3) : '—';
+  return Number.isFinite(value) ? value.toFixed(3) : "—";
 }
 
 /**
@@ -88,7 +88,7 @@ export function SubjectSheet({
   const draftPersonId = draft.personId.trim();
   const exhibitPersonName = draftPersonId
     ? (people.find((person) => person.id === draftPersonId)?.name ??
-      (draftPersonId === (subject.personId ?? '') ? subject.personName : null))
+      (draftPersonId === (subject.personId ?? "") ? subject.personName : null))
     : null;
 
   return (
@@ -112,8 +112,8 @@ export function SubjectSheet({
             <p className="mt-1 text-sm text-fg">{subject.personName}</p>
           ) : null}
           <p className="case-meta mt-1">
-            First heard {formatTimestamp(subject.firstS)} · last heard {formatTimestamp(subject.lastS)} · airtime{' '}
-            {formatDuration(subject.durationS)}
+            First heard {formatTimestamp(subject.firstS)} · last heard{" "}
+            {formatTimestamp(subject.lastS)} · airtime {formatDuration(subject.durationS)}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -216,7 +216,7 @@ export function SubjectSheet({
               </div>
               <div>
                 <dt className="case-meta">Method</dt>
-                <dd>{subject.method || 'none'}</dd>
+                <dd>{subject.method || "none"}</dd>
               </div>
             </dl>
           </CardBody>

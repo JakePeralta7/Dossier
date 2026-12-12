@@ -1,4 +1,4 @@
-import { http, HttpResponse } from 'msw';
+import { HttpResponse, http } from "msw";
 import type {
   FaceCluster,
   FaceClusters,
@@ -8,8 +8,7 @@ import type {
   Person,
   Source,
   SpeakerTurn,
-} from '../api/types';
-import { server } from './server';
+} from "../api/types";
 import {
   EPISODE_ID,
   FACE_ID,
@@ -26,18 +25,19 @@ import {
   makeTurn,
   makeVoiceprint,
   PERSON_ID,
-} from './fixtures';
+} from "./fixtures";
+import { server } from "./server";
 
 /** A match that is fully evidenced but not yet confirmed. */
 export const CLEARED_MATCH: MatchOverview = makeMatch({
-  cluster: 'SPEAKER_01',
-  match_id: 'match-1',
+  cluster: "SPEAKER_01",
+  match_id: "match-1",
   person_id: PERSON_ID,
-  person_name: 'Moran',
+  person_name: "Moran",
   face_track_id: FACE_ID,
   score: 0.9,
   margin: 0.2,
-  method: 'voice',
+  method: "voice",
   confirmed: false,
   turn_count: 1,
   duration_s: 10,
@@ -78,7 +78,7 @@ export interface ReviewApiState {
 }
 
 function decodeParam(value: string | readonly string[] | undefined): string {
-  const raw = Array.isArray(value) ? (value[0] ?? '') : (value ?? '');
+  const raw = Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
   try {
     return decodeURIComponent(raw);
   } catch {
@@ -93,14 +93,14 @@ function decodeParam(value: string | readonly string[] | undefined): string {
 export function serveReviewApi({
   matches,
   turns = [
-    makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 }),
-    makeTurn({ id: 'turn-b', cluster: 'SPEAKER_01', start_s: 20, end_s: 30 }),
+    makeTurn({ id: "turn-a", cluster: "SPEAKER_00", start_s: 0, end_s: 10 }),
+    makeTurn({ id: "turn-b", cluster: "SPEAKER_01", start_s: 20, end_s: 30 }),
   ],
   writeDelayMs = 0,
   people = [makePerson()],
   suggestions = makeIdentitySuggestions({ clusters: [], skipped: [] }),
   tracks = [makeTrack()],
-  sources = [makeSource({ id: 'source-mic', kind: 'mic', key: 'host' })],
+  sources = [makeSource({ id: "source-mic", kind: "mic", key: "host" })],
   faceClusters,
   faceMergeDelayMs = 0,
 }: {
@@ -126,7 +126,7 @@ export function serveReviewApi({
     faceExcludes: [],
   };
   let liveTurns = [...turns];
-  let liveTracks = [...tracks];
+  const liveTracks = [...tracks];
 
   // Face-cluster mock state: grouped from the fixture tracks by their
   // detection cluster, unless a test served an explicit overview.
@@ -140,7 +140,9 @@ export function serveReviewApi({
     const keys: string[] = [];
     for (const trackId of trackIds) {
       const track = liveTracks.find((item) => item.id === trackId);
-      const key = track ? (sourceKeyById.get(track.source_id) ?? 'Unknown camera') : 'Unknown camera';
+      const key = track
+        ? (sourceKeyById.get(track.source_id) ?? "Unknown camera")
+        : "Unknown camera";
       if (!keys.includes(key)) keys.push(key);
     }
     return keys;
@@ -151,7 +153,7 @@ export function serveReviewApi({
       const track = liveTracks.find((item) => item.id === trackId);
       if (track && (!best || track.quality > best.quality)) best = track;
     }
-    return best?.id ?? trackIds[0] ?? '';
+    return best?.id ?? trackIds[0] ?? "";
   };
   const groupedDefaults = (): FaceCluster[] => {
     const byDetection = new Map<string, string[]>();
@@ -212,17 +214,11 @@ export function serveReviewApi({
   };
 
   server.use(
-    http.get('/api/episodes/:id', () =>
-      HttpResponse.json(makeEpisode({ sources })),
-    ),
-    http.get('/api/shows/:id', () => HttpResponse.json(makeShow())),
-    http.get('/api/episodes/:id/matches', () =>
-      HttpResponse.json(state.matches),
-    ),
-    http.get('/api/episodes/:id/matches/suggestions', () =>
-      HttpResponse.json(suggestions),
-    ),
-    http.get('/api/people', () =>
+    http.get("/api/episodes/:id", () => HttpResponse.json(makeEpisode({ sources }))),
+    http.get("/api/shows/:id", () => HttpResponse.json(makeShow())),
+    http.get("/api/episodes/:id/matches", () => HttpResponse.json(state.matches)),
+    http.get("/api/episodes/:id/matches/suggestions", () => HttpResponse.json(suggestions)),
+    http.get("/api/people", () =>
       HttpResponse.json({
         items: people,
         total: people.length,
@@ -230,7 +226,7 @@ export function serveReviewApi({
         offset: 0,
       }),
     ),
-    http.get('/api/episodes/:id/tracks', () =>
+    http.get("/api/episodes/:id/tracks", () =>
       HttpResponse.json({
         items: liveTracks,
         total: liveTracks.length,
@@ -238,10 +234,8 @@ export function serveReviewApi({
         offset: 0,
       }),
     ),
-    http.get('/api/episodes/:id/face-clusters', () =>
-      HttpResponse.json(faceOverview()),
-    ),
-    http.post('/api/episodes/:id/face-clusters/merge', async ({ request }) => {
+    http.get("/api/episodes/:id/face-clusters", () => HttpResponse.json(faceOverview())),
+    http.post("/api/episodes/:id/face-clusters/merge", async ({ request }) => {
       const body = (await request.json()) as { from_key: string; into_key: string };
       state.faceMerges.push({ from_key: body.from_key, into_key: body.into_key });
       if (faceMergeDelayMs) {
@@ -251,11 +245,14 @@ export function serveReviewApi({
       const into = liveClusters.find((cluster) => cluster.key === body.into_key);
       if (!from || !into) {
         return HttpResponse.json(
-          { code: 'NotFound', detail: 'face cluster does not exist' },
+          { code: "NotFound", detail: "face cluster does not exist" },
           { status: 404 },
         );
       }
-      const mergedIds = [...into.track_ids, ...from.track_ids.filter((id) => !into.track_ids.includes(id))];
+      const mergedIds = [
+        ...into.track_ids,
+        ...from.track_ids.filter((id) => !into.track_ids.includes(id)),
+      ];
       const samePerson =
         from.person_id && into.person_id ? from.person_id === into.person_id : true;
       const personId = samePerson ? (into.person_id ?? from.person_id ?? null) : null;
@@ -271,15 +268,19 @@ export function serveReviewApi({
         (!into.person_id || into.confirmed);
       liveClusters = liveClusters.filter((cluster) => cluster.key !== from.key);
       renumberClusters();
-      return HttpResponse.json({ ...into, track_ids: [...into.track_ids], source_keys: [...into.source_keys] });
+      return HttpResponse.json({
+        ...into,
+        track_ids: [...into.track_ids],
+        source_keys: [...into.source_keys],
+      });
     }),
-    http.post('/api/episodes/:id/face-clusters/split', async ({ request }) => {
+    http.post("/api/episodes/:id/face-clusters/split", async ({ request }) => {
       const body = (await request.json()) as { cluster_key: string; track_ids: string[] };
       state.faceSplits.push({ cluster_key: body.cluster_key, track_ids: body.track_ids });
       const source = liveClusters.find((cluster) => cluster.key === body.cluster_key);
       if (!source) {
         return HttpResponse.json(
-          { code: 'NotFound', detail: 'face cluster does not exist' },
+          { code: "NotFound", detail: "face cluster does not exist" },
           { status: 404 },
         );
       }
@@ -297,9 +298,13 @@ export function serveReviewApi({
       });
       liveClusters = [...liveClusters.filter((cluster) => cluster.track_ids.length > 0), created];
       renumberClusters();
-      return HttpResponse.json({ ...created, track_ids: [...created.track_ids], source_keys: [...created.source_keys] });
+      return HttpResponse.json({
+        ...created,
+        track_ids: [...created.track_ids],
+        source_keys: [...created.source_keys],
+      });
     }),
-    http.post('/api/episodes/:id/face-clusters/:clusterKey/assign', async ({ params, request }) => {
+    http.post("/api/episodes/:id/face-clusters/:clusterKey/assign", async ({ params, request }) => {
       const key = decodeParam(params.clusterKey);
       const body = (await request.json()) as { person_id?: string | null; confirmed: boolean };
       const personId = body.person_id ?? null;
@@ -307,7 +312,7 @@ export function serveReviewApi({
       const cluster = liveClusters.find((item) => item.key === key);
       if (!cluster) {
         return HttpResponse.json(
-          { code: 'NotFound', detail: 'face cluster does not exist' },
+          { code: "NotFound", detail: "face cluster does not exist" },
           { status: 404 },
         );
       }
@@ -316,9 +321,13 @@ export function serveReviewApi({
       cluster.confirmed = personId !== null && body.confirmed;
       cluster.mixed = false;
       renumberClusters();
-      return HttpResponse.json({ ...cluster, track_ids: [...cluster.track_ids], source_keys: [...cluster.source_keys] });
+      return HttpResponse.json({
+        ...cluster,
+        track_ids: [...cluster.track_ids],
+        source_keys: [...cluster.source_keys],
+      });
     }),
-    http.post('/api/episodes/:id/face-tracks/:trackId/exclude', async ({ params, request }) => {
+    http.post("/api/episodes/:id/face-tracks/:trackId/exclude", async ({ params, request }) => {
       const trackId = decodeParam(params.trackId);
       const body = (await request.json()) as { excluded: boolean };
       state.faceExcludes.push({ track_id: trackId, excluded: body.excluded });
@@ -355,7 +364,7 @@ export function serveReviewApi({
       }
       return HttpResponse.json(faceOverview());
     }),
-    http.get('/api/episodes/:id/turns', () =>
+    http.get("/api/episodes/:id/turns", () =>
       HttpResponse.json({
         items: liveTurns,
         total: liveTurns.length,
@@ -363,30 +372,28 @@ export function serveReviewApi({
         offset: 0,
       }),
     ),
-    http.get('/api/jobs', () =>
+    http.get("/api/jobs", () =>
       HttpResponse.json({ items: [makeJob()], total: 1, limit: 100, offset: 0 }),
     ),
-    http.get('/api/people/:id/voiceprints', () =>
-      HttpResponse.json([makeVoiceprint()]),
-    ),
-    http.post('/api/people/:id/enroll', async ({ params }) => {
+    http.get("/api/people/:id/voiceprints", () => HttpResponse.json([makeVoiceprint()])),
+    http.post("/api/people/:id/enroll", async ({ params }) => {
       const personId = decodeParam(params.id);
       state.matches = state.matches.map((row) =>
         row.person_id === personId ? { ...row, voiceprint: true } : row,
       );
       return HttpResponse.json(makeVoiceprint({ episode_id: EPISODE_ID }));
     }),
-    http.post('/api/people', async ({ request }) => {
+    http.post("/api/people", async ({ request }) => {
       const body = (await request.json()) as { name?: string; role?: string };
       return HttpResponse.json(
         makePerson({
-          id: '99999999-9999-4999-8999-999999999999',
-          name: body.name ?? 'New person',
-          role: body.role ?? '',
+          id: "99999999-9999-4999-8999-999999999999",
+          name: body.name ?? "New person",
+          role: body.role ?? "",
         }),
       );
     }),
-    http.post('/api/episodes/:id/match', async ({ request }) => {
+    http.post("/api/episodes/:id/match", async ({ request }) => {
       state.writes += 1;
       const body = (await request.json()) as {
         cluster: string;
@@ -416,35 +423,34 @@ export function serveReviewApi({
         match.cluster === body.cluster
           ? {
               ...match,
-              match_id: match.match_id ?? 'match-1',
+              match_id: match.match_id ?? "match-1",
               person_id: body.person_id ?? null,
               person_name: personName,
               face_track_id: writtenFaceTrackId,
               face:
                 writtenFaceTrackId !== null ||
                 (body.person_id !== null &&
-                body.person_id !== undefined &&
-                liveClusters.some(
-                  (cluster) =>
-                    cluster.confirmed && cluster.person_id === body.person_id,
-                )),
+                  body.person_id !== undefined &&
+                  liveClusters.some(
+                    (cluster) => cluster.confirmed && cluster.person_id === body.person_id,
+                  )),
               confirmed: body.confirmed,
             }
           : match,
       );
       return HttpResponse.json({
-        id: 'match-1',
+        id: "match-1",
         episode_id: EPISODE_ID,
         cluster: body.cluster,
         person_id: body.person_id ?? null,
         face_track_id: writtenFaceTrackId,
         score: row?.score ?? 0,
         margin: row?.margin ?? 0,
-        method: row?.method ?? 'voice',
+        method: row?.method ?? "voice",
         confirmed: body.confirmed,
       });
     }),
-    http.post('/api/episodes/:id/matches/:cluster/split', async ({ params, request }) => {
+    http.post("/api/episodes/:id/matches/:cluster/split", async ({ params, request }) => {
       const body = (await request.json()) as {
         turn_ids?: string[];
         new_cluster?: string;

@@ -1,23 +1,11 @@
-import { useEffect, useState } from 'react';
-import { Combine, Split, UserPlus, X } from 'lucide-react';
-import {
-  Badge,
-  Button,
-  Combobox,
-  Dialog,
-  Field,
-  Input,
-  type ComboboxOption,
-} from '@ui';
-import { api } from '../../api/client';
-import { operatorMessage } from '../../api/errors';
-import type {
-  IdentityCandidate,
-  IdentitySuggestions,
-  Person,
-} from '../../api/types';
-import { draftStatusFor, suggestionForCluster } from './review';
-import type { ReviewDraft, Subject } from './types';
+import { Badge, Button, Combobox, type ComboboxOption, Dialog, Field, Input } from "@ui";
+import { Combine, Split, UserPlus, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { api } from "../../api/client";
+import { operatorMessage } from "../../api/errors";
+import type { IdentityCandidate, IdentitySuggestions, Person } from "../../api/types";
+import { draftStatusFor, suggestionForCluster } from "./review";
+import type { ReviewDraft, Subject } from "./types";
 
 export interface IdentityPanelProps {
   subject: Subject;
@@ -42,7 +30,7 @@ export interface IdentityPanelProps {
 const VOICE_ROWS = 3;
 
 function metric(value: number): string {
-  return Number.isFinite(value) ? value.toFixed(3) : '0.000';
+  return Number.isFinite(value) ? value.toFixed(3) : "0.000";
 }
 
 /**
@@ -56,10 +44,10 @@ function thresholdSourceLabel(source: string): string | null {
   // The settings fallback also mentions a model ("no calibrated … model
   // thresholds on record"), so it must be recognised by its settings lead.
   if (/^model\b/i.test(trimmed) || /metrics\["thresholds"\]/i.test(trimmed)) {
-    return 'a calibrated model';
+    return "a calibrated model";
   }
-  if (/setting/i.test(trimmed)) return 'settings';
-  if (/model/i.test(trimmed)) return 'a calibrated model';
+  if (/setting/i.test(trimmed)) return "settings";
+  if (/model/i.test(trimmed)) return "a calibrated model";
   return null;
 }
 
@@ -128,12 +116,8 @@ function SuggestionsBlock({
 }) {
   const clusterSuggestion = suggestionForCluster(suggestions, subject.cluster);
   const voice = clusterSuggestion?.voice_candidates ?? [];
-  const reason = suggestions
-    ? skipReason(suggestions.skipped, subject.cluster)
-    : null;
-  const voiceSource = suggestions
-    ? thresholdSourceLabel(suggestions.threshold_source)
-    : null;
+  const reason = suggestions ? skipReason(suggestions.skipped, subject.cluster) : null;
+  const voiceSource = suggestions ? thresholdSourceLabel(suggestions.threshold_source) : null;
   const empty = voice.length === 0;
 
   return (
@@ -148,15 +132,12 @@ function SuggestionsBlock({
           {suggestions ? (
             <>
               <p className="mt-1 text-xs text-fg-muted">
-                Voice thresholds{voiceSource ? ` from ${voiceSource}` : ''} · floor{' '}
-                {metric(suggestions.match_floor)} · margin{' '}
-                {metric(suggestions.match_margin)}
+                Voice thresholds{voiceSource ? ` from ${voiceSource}` : ""} · floor{" "}
+                {metric(suggestions.match_floor)} · margin {metric(suggestions.match_margin)}
               </p>
             </>
           ) : null}
-          <p className="mt-1 text-xs text-fg-muted">
-            Advisory: never satisfies clearance.
-          </p>
+          <p className="mt-1 text-xs text-fg-muted">Advisory: never satisfies clearance.</p>
         </div>
         <Button
           variant="ghost"
@@ -193,9 +174,7 @@ function SuggestionsBlock({
                 ))}
               </ul>
               {voice.length > VOICE_ROWS ? (
-                <p className="text-xs text-fg-muted">
-                  {voice.length - VOICE_ROWS} more candidates
-                </p>
+                <p className="text-xs text-fg-muted">{voice.length - VOICE_ROWS} more candidates</p>
               ) : null}
             </div>
           ) : null}
@@ -227,13 +206,12 @@ export function IdentityPanel({
   onOpenSplit,
 }: IdentityPanelProps) {
   const [createOpen, setCreateOpen] = useState(false);
-  const [name, setName] = useState('');
-  const [role, setRole] = useState('');
+  const [name, setName] = useState("");
+  const [role, setRole] = useState("");
   const [saving, setSaving] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
-  const selectedPerson =
-    people.find((person) => person.id === draft.personId) ?? null;
+  const selectedPerson = people.find((person) => person.id === draft.personId) ?? null;
   const state = draftStatusFor(subject, draft.personId, dirty);
 
   // A create dialog opened for one subject must never create a person for a
@@ -245,9 +223,9 @@ export function IdentityPanel({
 
   const options: ComboboxOption[] = [
     {
-      value: '',
-      label: 'Unassigned',
-      description: 'Clear the draft selection',
+      value: "",
+      label: "Unassigned",
+      description: "Clear the draft selection",
     },
     ...people.map((person) => ({
       value: person.id,
@@ -259,7 +237,7 @@ export function IdentityPanel({
   const create = async () => {
     const trimmed = name.trim();
     if (!trimmed) {
-      setCreateError('Give the person a name.');
+      setCreateError("Give the person a name.");
       return;
     }
     setSaving(true);
@@ -277,13 +255,11 @@ export function IdentityPanel({
         ),
       );
       onPersonChange(person.id);
-      setName('');
-      setRole('');
+      setName("");
+      setRole("");
       setCreateOpen(false);
     } catch (err) {
-      setCreateError(
-        err instanceof Error ? err.message : 'Could not create the person.',
-      );
+      setCreateError(err instanceof Error ? err.message : "Could not create the person.");
     } finally {
       setSaving(false);
     }
@@ -312,11 +288,7 @@ export function IdentityPanel({
           emptyMessage="No people in the roster"
         />
         <div className="flex flex-wrap gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => setCreateOpen(true)}
-          >
+          <Button variant="secondary" size="sm" onClick={() => setCreateOpen(true)}>
             <UserPlus size={14} /> Create person
           </Button>
           <Button variant="secondary" size="sm" onClick={onOpenMerge}>
@@ -331,7 +303,7 @@ export function IdentityPanel({
       <dl className="grid grid-cols-2 gap-2">
         <div className="case-stat">
           <dt className="case-meta">Role</dt>
-          <dd className="text-sm text-fg">{selectedPerson?.role || 'No role'}</dd>
+          <dd className="text-sm text-fg">{selectedPerson?.role || "No role"}</dd>
         </div>
         <div className="case-stat">
           <dt className="case-meta">Identity state</dt>
@@ -345,14 +317,12 @@ export function IdentityPanel({
         <p className="case-meta">Recorded match</p>
         {subject.personId ? (
           <p className="mt-1 text-sm text-fg">
-            <span className="font-medium">
-              {subject.personName ?? 'Unknown person'}
-            </span>
+            <span className="font-medium">{subject.personName ?? "Unknown person"}</span>
           </p>
         ) : (
           <p className="mt-1 text-sm text-fg">No match</p>
         )}
-        {draft.personId && draft.personId !== (subject.personId ?? '') ? (
+        {draft.personId && draft.personId !== (subject.personId ?? "") ? (
           <p className="mt-1 text-xs text-fg-muted">
             Draft selection differs from the recorded match.
           </p>
@@ -380,17 +350,10 @@ export function IdentityPanel({
       >
         <div className="space-y-4">
           <Field label="Name">
-            <Input
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              autoFocus
-            />
+            <Input value={name} onChange={(event) => setName(event.target.value)} autoFocus />
           </Field>
           <Field label="Role" hint="host, guest, producer…">
-            <Input
-              value={role}
-              onChange={(event) => setRole(event.target.value)}
-            />
+            <Input value={role} onChange={(event) => setRole(event.target.value)} />
           </Field>
           {createError ? (
             <p role="alert" className="text-sm text-danger-700">

@@ -1,22 +1,22 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { http, HttpResponse } from 'msw';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { describe, expect, it } from 'vitest';
-import { ReactRouterUiProvider } from '@ui/adapters/react-router';
-import { EpisodePage } from './EpisodePage';
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { ReactRouterUiProvider } from "@ui/adapters/react-router";
+import { HttpResponse, http } from "msw";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { describe, expect, it } from "vitest";
+import type { EpisodeDetail, Job, Season, SpeakerTurn } from "../api/types";
 import {
   EPISODE_ID,
-  SEASON2_ID,
-  SEASON_ID,
-  SHOW_ID,
   makeEpisode,
   makeJob,
   makeSeason,
   makeTurn,
-} from '../test/fixtures';
-import { server } from '../test/server';
-import type { EpisodeDetail, Job, Season, SpeakerTurn } from '../api/types';
+  SEASON_ID,
+  SEASON2_ID,
+  SHOW_ID,
+} from "../test/fixtures";
+import { server } from "../test/server";
+import { EpisodePage } from "./EpisodePage";
 
 interface MoveCall {
   episodeId: string;
@@ -51,14 +51,14 @@ function serveEpisodeApi({
   const moves: MoveCall[] = [];
 
   server.use(
-    http.get('/api/episodes/:id', () => HttpResponse.json(episode)),
-    http.get('/api/shows/:showId/seasons', () => HttpResponse.json(seasons)),
-    http.patch('/api/episodes/:id/season', async ({ params, request }) => {
+    http.get("/api/episodes/:id", () => HttpResponse.json(episode)),
+    http.get("/api/shows/:showId/seasons", () => HttpResponse.json(seasons)),
+    http.patch("/api/episodes/:id/season", async ({ params, request }) => {
       const body = (await request.json()) as { season_id: string | null };
       moves.push({ episodeId: String(params.id), body });
       if (moveFails) {
         return HttpResponse.json(
-          { code: 'InvalidOperationError', detail: 'move exploded' },
+          { code: "InvalidOperationError", detail: "move exploded" },
           { status: 422 },
         );
       }
@@ -69,13 +69,13 @@ function serveEpisodeApi({
         season_name: season?.name ?? null,
       });
     }),
-    http.get('/api/episodes/:id/tracks', () =>
+    http.get("/api/episodes/:id/tracks", () =>
       HttpResponse.json({ items: [], total: 0, limit: 500, offset: 0 }),
     ),
-    http.get('/api/episodes/:id/turns', ({ request }) => {
+    http.get("/api/episodes/:id/turns", ({ request }) => {
       const params = new URL(request.url).searchParams;
-      const limit = Number(params.get('limit') ?? 500);
-      const offset = Number(params.get('offset') ?? 0);
+      const limit = Number(params.get("limit") ?? 500);
+      const offset = Number(params.get("offset") ?? 0);
       return HttpResponse.json({
         items: turns.slice(offset, offset + limit),
         total: turns.length,
@@ -83,7 +83,7 @@ function serveEpisodeApi({
         offset,
       });
     }),
-    http.get('/api/jobs', () =>
+    http.get("/api/jobs", () =>
       HttpResponse.json({
         items: liveJobs,
         total: liveJobs.length,
@@ -91,32 +91,29 @@ function serveEpisodeApi({
         offset: 0,
       }),
     ),
-    http.post('/api/episodes/:id/export', async ({ params, request }) => {
+    http.post("/api/episodes/:id/export", async ({ params, request }) => {
       exports.push({
         episodeId: String(params.id),
         body: await request.json(),
       });
       if (exportFails) {
-        return HttpResponse.json(
-          { code: 'Conflict', detail: 'export exploded' },
-          { status: 409 },
-        );
+        return HttpResponse.json({ code: "Conflict", detail: "export exploded" }, { status: 409 });
       }
       const job = makeJob({
-        id: 'export-job-1',
-        kind: 'export_labels',
-        status: 'queued',
+        id: "export-job-1",
+        kind: "export_labels",
+        status: "queued",
         progress: 0,
         episode_id: String(params.id),
       });
       liveJobs.unshift(job);
       return HttpResponse.json(job);
     }),
-    http.delete('/api/episodes/:id', ({ params }) => {
+    http.delete("/api/episodes/:id", ({ params }) => {
       deletes.push(String(params.id));
       if (deleteFails) {
         return HttpResponse.json(
-          { code: 'StorageError', detail: 'object storage is unavailable' },
+          { code: "StorageError", detail: "object storage is unavailable" },
           { status: 500 },
         );
       }
@@ -141,51 +138,45 @@ function renderEpisodePage() {
 }
 
 async function waitForEpisode() {
-  await screen.findByRole('heading', { name: 'Pilot' });
+  await screen.findByRole("heading", { name: "Pilot" });
 }
 
-describe('EpisodePage header actions', () => {
-  it('links to the in-app editor route in the same tab beside Identity review', async () => {
+describe("EpisodePage header actions", () => {
+  it("links to the in-app editor route in the same tab beside Identity review", async () => {
     serveEpisodeApi();
     renderEpisodePage();
     await waitForEpisode();
 
-    const editor = screen.getByRole('link', { name: /open in editor/i });
-    expect(editor).toHaveAttribute('href', `/episodes/${EPISODE_ID}/editor`);
-    expect(editor).not.toHaveAttribute('target');
-    expect(editor).not.toHaveAttribute('rel');
-    expect(
-      screen.getByRole('link', { name: /identity review/i }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole('button', { name: /export labels/i }),
-    ).toBeEnabled();
+    const editor = screen.getByRole("link", { name: /open in editor/i });
+    expect(editor).toHaveAttribute("href", `/episodes/${EPISODE_ID}/editor`);
+    expect(editor).not.toHaveAttribute("target");
+    expect(editor).not.toHaveAttribute("rel");
+    expect(screen.getByRole("link", { name: /identity review/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /export labels/i })).toBeEnabled();
   });
 
-  it('exports labels for the episode and disables while the queued job is listed', async () => {
+  it("exports labels for the episode and disables while the queued job is listed", async () => {
     const user = userEvent.setup();
     const state = serveEpisodeApi();
     renderEpisodePage();
     await waitForEpisode();
 
-    await user.click(screen.getByRole('button', { name: /export labels/i }));
+    await user.click(screen.getByRole("button", { name: /export labels/i }));
 
     await waitFor(() => expect(state.exports).toHaveLength(1));
     expect(state.exports).toEqual([{ episodeId: EPISODE_ID, body: {} }]);
     await waitFor(() =>
-      expect(
-        screen.getByRole('button', { name: /export labels/i }),
-      ).toBeDisabled(),
+      expect(screen.getByRole("button", { name: /export labels/i })).toBeDisabled(),
     );
   });
 
-  it('disables Export labels while an export_labels job is running', async () => {
+  it("disables Export labels while an export_labels job is running", async () => {
     serveEpisodeApi({
       jobs: [
         makeJob({
-          id: 'export-job-running',
-          kind: 'export_labels',
-          status: 'running',
+          id: "export-job-running",
+          kind: "export_labels",
+          status: "running",
           progress: 0.5,
         }),
       ],
@@ -194,19 +185,17 @@ describe('EpisodePage header actions', () => {
     await waitForEpisode();
 
     await waitFor(() =>
-      expect(
-        screen.getByRole('button', { name: /export labels/i }),
-      ).toBeDisabled(),
+      expect(screen.getByRole("button", { name: /export labels/i })).toBeDisabled(),
     );
   });
 
-  it('keeps Export labels enabled after a finished export job', async () => {
+  it("keeps Export labels enabled after a finished export job", async () => {
     serveEpisodeApi({
       jobs: [
         makeJob({
-          id: 'export-job-done',
-          kind: 'export_labels',
-          status: 'succeeded',
+          id: "export-job-done",
+          kind: "export_labels",
+          status: "succeeded",
           progress: 1,
         }),
       ],
@@ -214,12 +203,10 @@ describe('EpisodePage header actions', () => {
     renderEpisodePage();
     await waitForEpisode();
 
-    expect(
-      screen.getByRole('button', { name: /export labels/i }),
-    ).toBeEnabled();
+    expect(screen.getByRole("button", { name: /export labels/i })).toBeEnabled();
   });
 
-  it('scans every turns page for the ASD output signal', async () => {
+  it("scans every turns page for the ASD output signal", async () => {
     const turns = Array.from({ length: 501 }, (_, index) =>
       makeTurn({
         id: `turn-${index}`,
@@ -235,36 +222,32 @@ describe('EpisodePage header actions', () => {
     // Diarize (turns exist) and Active speaker (asd_score only on the second
     // page) both resolve to the outputs-based done state; a first-page-only
     // load would leave Active speaker at No results yet.
-    expect(await screen.findAllByText('Done — no separate run recorded')).toHaveLength(2);
+    expect(await screen.findAllByText("Done — no separate run recorded")).toHaveLength(2);
   });
 
-  it('shows the export failure inline', async () => {
+  it("shows the export failure inline", async () => {
     const user = userEvent.setup();
     const state = serveEpisodeApi({ exportFails: true });
     renderEpisodePage();
     await waitForEpisode();
 
-    await user.click(screen.getByRole('button', { name: /export labels/i }));
+    await user.click(screen.getByRole("button", { name: /export labels/i }));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'export exploded',
-    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("export exploded");
     expect(state.exports).toEqual([{ episodeId: EPISODE_ID, body: {} }]);
-    expect(
-      screen.getByRole('button', { name: /export labels/i }),
-    ).toBeEnabled();
+    expect(screen.getByRole("button", { name: /export labels/i })).toBeEnabled();
   });
 
-  it('confirms deletion with truthful copy, deletes, and navigates to the show', async () => {
+  it("confirms deletion with truthful copy, deletes, and navigates to the show", async () => {
     const user = userEvent.setup();
     const state = serveEpisodeApi();
     renderEpisodePage();
     await waitForEpisode();
 
-    await user.click(screen.getByRole('button', { name: /delete episode/i }));
+    await user.click(screen.getByRole("button", { name: /delete episode/i }));
 
-    const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText('Delete Pilot?')).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Delete Pilot?")).toBeInTheDocument();
     expect(
       within(dialog).getByText(/master files and analysis are removed from storage/i),
     ).toBeInTheDocument();
@@ -279,125 +262,110 @@ describe('EpisodePage header actions', () => {
       ),
     ).toBeInTheDocument();
     expect(
-      within(dialog).getByText(
-        /job history is kept without the link to this episode/i,
-      ),
+      within(dialog).getByText(/job history is kept without the link to this episode/i),
     ).toBeInTheDocument();
     expect(state.deletes).toEqual([]);
 
-    await user.click(within(dialog).getByRole('button', { name: 'Delete episode' }));
+    await user.click(within(dialog).getByRole("button", { name: "Delete episode" }));
 
-    expect(await screen.findByText('Show overview')).toBeInTheDocument();
+    expect(await screen.findByText("Show overview")).toBeInTheDocument();
     expect(state.deletes).toEqual([EPISODE_ID]);
-    expect(screen.queryByRole('heading', { name: 'Pilot' })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Pilot" })).not.toBeInTheDocument();
   });
 
-  it('shows a delete failure in the dialog and stays on the episode', async () => {
+  it("shows a delete failure in the dialog and stays on the episode", async () => {
     const user = userEvent.setup();
     const state = serveEpisodeApi({ deleteFails: true });
     renderEpisodePage();
     await waitForEpisode();
 
-    await user.click(screen.getByRole('button', { name: /delete episode/i }));
-    const dialog = await screen.findByRole('dialog');
-    await user.click(within(dialog).getByRole('button', { name: 'Delete episode' }));
+    await user.click(screen.getByRole("button", { name: /delete episode/i }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Delete episode" }));
 
-    expect(
-      await within(dialog).findByText('object storage is unavailable'),
-    ).toBeInTheDocument();
+    expect(await within(dialog).findByText("object storage is unavailable")).toBeInTheDocument();
     expect(state.deletes).toEqual([EPISODE_ID]);
     // Radix aria-hides the page behind the open dialog.
-    expect(
-      screen.getByRole('heading', { name: 'Pilot', hidden: true }),
-    ).toBeInTheDocument();
-    expect(
-      within(dialog).getByRole('button', { name: 'Delete episode' }),
-    ).toBeEnabled();
+    expect(screen.getByRole("heading", { name: "Pilot", hidden: true })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Delete episode" })).toBeEnabled();
   });
 });
 
-describe('EpisodePage season breadcrumb and assignment', () => {
-  it('shows real show and season names in the breadcrumb, both linking to the show', async () => {
+describe("EpisodePage season breadcrumb and assignment", () => {
+  it("shows real show and season names in the breadcrumb, both linking to the show", async () => {
     serveEpisodeApi({
-      episode: makeEpisode({ season_id: SEASON_ID, season_name: 'Season 7' }),
-      seasons: [makeSeason({ name: 'Season 7' })],
+      episode: makeEpisode({ season_id: SEASON_ID, season_name: "Season 7" }),
+      seasons: [makeSeason({ name: "Season 7" })],
     });
     renderEpisodePage();
     await waitForEpisode();
 
-    const shows = screen.getByRole('link', { name: 'Shows' });
-    const show = screen.getByRole('link', { name: 'Late Night' });
-    const season = screen.getByRole('link', { name: 'Season 7' });
-    expect(shows).toHaveAttribute('href', '/shows');
-    expect(show).toHaveAttribute('href', `/shows/${SHOW_ID}`);
-    expect(season).toHaveAttribute('href', `/shows/${SHOW_ID}`);
-    const links = screen.getAllByRole('link');
+    const shows = screen.getByRole("link", { name: "Shows" });
+    const show = screen.getByRole("link", { name: "Late Night" });
+    const season = screen.getByRole("link", { name: "Season 7" });
+    expect(shows).toHaveAttribute("href", "/shows");
+    expect(show).toHaveAttribute("href", `/shows/${SHOW_ID}`);
+    expect(season).toHaveAttribute("href", `/shows/${SHOW_ID}`);
+    const links = screen.getAllByRole("link");
     expect(links.indexOf(show)).toBeLessThan(links.indexOf(season));
   });
 
-  it('shows Needs season in the breadcrumb for an unseasoned episode', async () => {
-    serveEpisodeApi({ seasons: [makeSeason({ name: 'Season 7' })] });
+  it("shows Needs season in the breadcrumb for an unseasoned episode", async () => {
+    serveEpisodeApi({ seasons: [makeSeason({ name: "Season 7" })] });
     renderEpisodePage();
     await waitForEpisode();
 
-    expect(screen.getByRole('link', { name: 'Late Night' })).toHaveAttribute(
-      'href',
+    expect(screen.getByRole("link", { name: "Late Night" })).toHaveAttribute(
+      "href",
       `/shows/${SHOW_ID}`,
     );
-    expect(screen.getByRole('link', { name: 'Needs season' })).toHaveAttribute(
-      'href',
+    expect(screen.getByRole("link", { name: "Needs season" })).toHaveAttribute(
+      "href",
       `/shows/${SHOW_ID}`,
     );
   });
 
-  it('moves the episode to a season and back to No season via the select', async () => {
+  it("moves the episode to a season and back to No season via the select", async () => {
     const user = userEvent.setup();
     const state = serveEpisodeApi({
-      seasons: [
-        makeSeason({ name: 'Season 7' }),
-        makeSeason({ id: SEASON2_ID, name: 'Season 8' }),
-      ],
+      seasons: [makeSeason({ name: "Season 7" }), makeSeason({ id: SEASON2_ID, name: "Season 8" })],
     });
     renderEpisodePage();
     await waitForEpisode();
 
-    const select = await screen.findByLabelText('Season');
-    expect(select).toHaveValue('');
+    const select = await screen.findByLabelText("Season");
+    expect(select).toHaveValue("");
     await user.selectOptions(select, SEASON_ID);
 
     await waitFor(() => expect(state.moves).toHaveLength(1));
-    expect(state.moves).toEqual([
-      { episodeId: EPISODE_ID, body: { season_id: SEASON_ID } },
-    ]);
-    expect(await screen.findByRole('link', { name: 'Season 7' })).toBeInTheDocument();
+    expect(state.moves).toEqual([{ episodeId: EPISODE_ID, body: { season_id: SEASON_ID } }]);
+    expect(await screen.findByRole("link", { name: "Season 7" })).toBeInTheDocument();
     expect(select).toHaveValue(SEASON_ID);
 
-    await user.selectOptions(select, '');
+    await user.selectOptions(select, "");
     await waitFor(() => expect(state.moves).toHaveLength(2));
     expect(state.moves[1]).toEqual({
       episodeId: EPISODE_ID,
       body: { season_id: null },
     });
-    expect(await screen.findByRole('link', { name: 'Needs season' })).toBeInTheDocument();
-    expect(select).toHaveValue('');
+    expect(await screen.findByRole("link", { name: "Needs season" })).toBeInTheDocument();
+    expect(select).toHaveValue("");
   });
 
-  it('shows a move failure inline and keeps the current season', async () => {
+  it("shows a move failure inline and keeps the current season", async () => {
     const user = userEvent.setup();
     const state = serveEpisodeApi({
-      seasons: [makeSeason({ name: 'Season 7' })],
+      seasons: [makeSeason({ name: "Season 7" })],
       moveFails: true,
     });
     renderEpisodePage();
     await waitForEpisode();
 
-    const select = await screen.findByLabelText('Season');
+    const select = await screen.findByLabelText("Season");
     await user.selectOptions(select, SEASON_ID);
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('move exploded');
-    expect(state.moves).toEqual([
-      { episodeId: EPISODE_ID, body: { season_id: SEASON_ID } },
-    ]);
-    expect(select).toHaveValue('');
+    expect(await screen.findByRole("alert")).toHaveTextContent("move exploded");
+    expect(state.moves).toEqual([{ episodeId: EPISODE_ID, body: { season_id: SEASON_ID } }]);
+    expect(select).toHaveValue("");
   });
 });

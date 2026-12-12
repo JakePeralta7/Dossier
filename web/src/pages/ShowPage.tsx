@@ -1,15 +1,5 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
-  Clapperboard,
-  Download,
-  FileUp,
-  FolderOpen,
-  Pencil,
-  Plus,
-  Trash2,
-} from 'lucide-react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
-import {
+  type BadgeVariant,
   Breadcrumbs,
   Button,
   Card,
@@ -29,22 +19,24 @@ import {
   TabList,
   TabPanel,
   Tabs,
-  type BadgeVariant,
-} from '@ui';
-import { api } from '../api/client';
-import type { Episode, OperatorSettings, Season, ShowDetail } from '../api/types';
-import { formatDuration } from '../api/format';
-import { ResourcesPanel } from '../features/resources/ResourcesPanel';
+} from "@ui";
+import { Clapperboard, Download, FileUp, FolderOpen, Pencil, Plus, Trash2 } from "lucide-react";
+import { type ChangeEvent, useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { api } from "../api/client";
+import { formatDuration } from "../api/format";
+import type { Episode, OperatorSettings, Season, ShowDetail } from "../api/types";
+import { ResourcesPanel } from "../features/resources/ResourcesPanel";
 
 const EPISODE_TONES: Record<string, BadgeVariant> = {
-  pending: 'neutral',
-  ingesting: 'warning',
-  ready: 'success',
-  failed: 'danger',
+  pending: "neutral",
+  ingesting: "warning",
+  ready: "success",
+  failed: "danger",
 };
 
 export function ShowPage() {
-  const { id = '' } = useParams<{ id: string }>();
+  const { id = "" } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const [show, setShow] = useState<ShowDetail | null>(null);
   const [episodes, setEpisodes] = useState<Episode[]>([]);
@@ -54,15 +46,15 @@ export function ShowPage() {
   const [error, setError] = useState<unknown>(null);
 
   const [open, setOpen] = useState(false);
-  const [title, setTitle] = useState('');
-  const [uploadSeason, setUploadSeason] = useState('');
-  const [uploadNewSeasonName, setUploadNewSeasonName] = useState('');
+  const [title, setTitle] = useState("");
+  const [uploadSeason, setUploadSeason] = useState("");
+  const [uploadNewSeasonName, setUploadNewSeasonName] = useState("");
   const [newSeasonOpen, setNewSeasonOpen] = useState(false);
-  const [newSeasonName, setNewSeasonName] = useState('');
+  const [newSeasonName, setNewSeasonName] = useState("");
   const [newSeasonError, setNewSeasonError] = useState<string | null>(null);
   const [creatingSeason, setCreatingSeason] = useState(false);
   const [seasonToRename, setSeasonToRename] = useState<Season | null>(null);
-  const [renameName, setRenameName] = useState('');
+  const [renameName, setRenameName] = useState("");
   const [renameError, setRenameError] = useState<string | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [seasonToDelete, setSeasonToDelete] = useState<Season | null>(null);
@@ -105,8 +97,8 @@ export function ShowPage() {
   }, [id]);
 
   useEffect(() => {
-    folderInputRef.current?.setAttribute('webkitdirectory', '');
-    folderInputRef.current?.setAttribute('directory', '');
+    folderInputRef.current?.setAttribute("webkitdirectory", "");
+    folderInputRef.current?.setAttribute("directory", "");
   }, []);
 
   const exportToPensieve = async () => {
@@ -114,9 +106,9 @@ export function ShowPage() {
     setExporting(true);
     try {
       await api.exportShowPensieve(id);
-      setExportNote('Pensieve export queued.');
+      setExportNote("Pensieve export queued.");
     } catch (err) {
-      setExportNote(err instanceof Error ? err.message : 'Export failed.');
+      setExportNote(err instanceof Error ? err.message : "Export failed.");
     } finally {
       setExporting(false);
     }
@@ -125,11 +117,11 @@ export function ShowPage() {
   const closeDialog = (next: boolean) => {
     setOpen(next);
     if (!next) {
-      setTitle('');
+      setTitle("");
       setFiles([]);
       setFormError(null);
-      setUploadSeason('');
-      setUploadNewSeasonName('');
+      setUploadSeason("");
+      setUploadNewSeasonName("");
     }
   };
 
@@ -156,34 +148,34 @@ export function ShowPage() {
     if (picked.length > 0) {
       setFiles(picked);
     }
-    event.target.value = '';
+    event.target.value = "";
   };
 
   const submit = async () => {
     setFormError(null);
     if (!uploadSeason) {
-      setFormError('Choose a season for this episode.');
+      setFormError("Choose a season for this episode.");
       return;
     }
-    if (uploadSeason === '__new__' && !uploadNewSeasonName.trim()) {
-      setFormError('Enter a name for the new season.');
+    if (uploadSeason === "__new__" && !uploadNewSeasonName.trim()) {
+      setFormError("Enter a name for the new season.");
       return;
     }
     if (files.length === 0) {
-      setFormError('Choose files or a folder to upload.');
+      setFormError("Choose files or a folder to upload.");
       return;
     }
     setSaving(true);
     try {
       let seasonId = uploadSeason;
-      if (uploadSeason === '__new__') {
+      if (uploadSeason === "__new__") {
         const created = await api.createSeason(id, uploadNewSeasonName.trim());
         seasonId = created.id;
         // Keep the created season selected so a retry after an upload
         // failure uploads directly instead of re-creating it (409 trap).
         setSeasons((current) => [...current, created]);
         setUploadSeason(created.id);
-        setUploadNewSeasonName('');
+        setUploadNewSeasonName("");
       }
       const episode = await api.uploadEpisode(id, {
         title: title.trim(),
@@ -195,14 +187,14 @@ export function ShowPage() {
       await load();
       navigate(`/episodes/${episode.id}`);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Ingest failed.');
+      setFormError(err instanceof Error ? err.message : "Ingest failed.");
     } finally {
       setSaving(false);
     }
   };
 
   const openNewSeason = () => {
-    setNewSeasonName('');
+    setNewSeasonName("");
     setNewSeasonError(null);
     setNewSeasonOpen(true);
   };
@@ -210,7 +202,7 @@ export function ShowPage() {
   const closeNewSeason = (next: boolean) => {
     if (!next && !creatingSeason) {
       setNewSeasonOpen(false);
-      setNewSeasonName('');
+      setNewSeasonName("");
       setNewSeasonError(null);
     }
   };
@@ -218,7 +210,7 @@ export function ShowPage() {
   const submitNewSeason = async () => {
     const name = newSeasonName.trim();
     if (!name) {
-      setNewSeasonError('Enter a season name.');
+      setNewSeasonError("Enter a season name.");
       return;
     }
     setCreatingSeason(true);
@@ -226,10 +218,10 @@ export function ShowPage() {
     try {
       await api.createSeason(id, name);
       setNewSeasonOpen(false);
-      setNewSeasonName('');
+      setNewSeasonName("");
       await load();
     } catch (err) {
-      setNewSeasonError(err instanceof Error ? err.message : 'Could not create the season.');
+      setNewSeasonError(err instanceof Error ? err.message : "Could not create the season.");
     } finally {
       setCreatingSeason(false);
     }
@@ -244,7 +236,7 @@ export function ShowPage() {
   const closeRenameSeason = (next: boolean) => {
     if (!next && !renaming) {
       setSeasonToRename(null);
-      setRenameName('');
+      setRenameName("");
       setRenameError(null);
     }
   };
@@ -253,7 +245,7 @@ export function ShowPage() {
     if (!seasonToRename) return;
     const name = renameName.trim();
     if (!name) {
-      setRenameError('Enter a season name.');
+      setRenameError("Enter a season name.");
       return;
     }
     setRenaming(true);
@@ -261,10 +253,10 @@ export function ShowPage() {
     try {
       await api.renameSeason(id, seasonToRename.id, name);
       setSeasonToRename(null);
-      setRenameName('');
+      setRenameName("");
       await load();
     } catch (err) {
-      setRenameError(err instanceof Error ? err.message : 'Could not rename the season.');
+      setRenameError(err instanceof Error ? err.message : "Could not rename the season.");
     } finally {
       setRenaming(false);
     }
@@ -286,9 +278,7 @@ export function ShowPage() {
       setSeasonToDelete(null);
       await load();
     } catch (err) {
-      setDeleteSeasonError(
-        err instanceof Error ? err.message : 'Could not delete the season.',
-      );
+      setDeleteSeasonError(err instanceof Error ? err.message : "Could not delete the season.");
     } finally {
       setDeletingSeason(false);
     }
@@ -309,12 +299,8 @@ export function ShowPage() {
       className="flex items-center justify-between gap-3 rounded-lg border border-border px-4 py-3 transition-colors hover:border-accent-500"
     >
       <Link to={`/episodes/${episode.id}`} className="min-w-0 flex-1">
-        <p className="truncate font-medium text-fg">
-          {episode.title || 'Untitled episode'}
-        </p>
-        <p className="text-xs text-fg-muted">
-          {formatDuration(episode.duration_s)}
-        </p>
+        <p className="truncate font-medium text-fg">{episode.title || "Untitled episode"}</p>
+        <p className="text-xs text-fg-muted">{formatDuration(episode.duration_s)}</p>
       </Link>
       <div className="flex shrink-0 items-center gap-3">
         <StatusBadge status={episode.status} toneMap={EPISODE_TONES} />
@@ -329,24 +315,15 @@ export function ShowPage() {
 
   return (
     <PageLayout
-      title={show?.name ?? 'Show'}
-      subtitle={show ? `Language ${show.language.toUpperCase()}` : 'Show'}
+      title={show?.name ?? "Show"}
+      subtitle={show ? `Language ${show.language.toUpperCase()}` : "Show"}
       icon={<Clapperboard className="text-fg-muted" size={22} />}
       breadcrumbs={
-        <Breadcrumbs
-          items={[
-            { label: 'Shows', to: '/shows' },
-            { label: show?.name ?? 'Show' },
-          ]}
-        />
+        <Breadcrumbs items={[{ label: "Shows", to: "/shows" }, { label: show?.name ?? "Show" }]} />
       }
       actions={
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="secondary"
-            onClick={() => void exportToPensieve()}
-            loading={exporting}
-          >
+          <Button variant="secondary" onClick={() => void exportToPensieve()} loading={exporting}>
             <Download size={16} /> Export to Pensieve
           </Button>
           <Button onClick={() => setOpen(true)}>
@@ -396,9 +373,10 @@ export function ShowPage() {
                         <section key={season.id} aria-label={season.name}>
                           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                             <h3 className="text-sm font-semibold text-fg">
-                              {season.name}{' '}
+                              {season.name}{" "}
                               <span className="font-normal text-fg-muted">
-                                ({season.episode_count} episode{season.episode_count === 1 ? '' : 's'})
+                                ({season.episode_count} episode
+                                {season.episode_count === 1 ? "" : "s"})
                               </span>
                             </h3>
                             <div className="flex items-center gap-2">
@@ -432,9 +410,10 @@ export function ShowPage() {
                         <section aria-label="Needs season">
                           <div className="mb-2">
                             <h3 className="text-sm font-semibold text-fg">
-                              Needs season{' '}
+                              Needs season{" "}
                               <span className="font-normal text-fg-muted">
-                                ({unseasonedEpisodes.length} episode{unseasonedEpisodes.length === 1 ? '' : 's'})
+                                ({unseasonedEpisodes.length} episode
+                                {unseasonedEpisodes.length === 1 ? "" : "s"})
                               </span>
                             </h3>
                           </div>
@@ -451,7 +430,10 @@ export function ShowPage() {
                   title="Roster"
                   description="People, voiceprints, seats and consent."
                   actions={
-                    <Link className="text-sm text-accent-600 hover:underline" to={`/shows/${id}/people`}>
+                    <Link
+                      className="text-sm text-accent-600 hover:underline"
+                      to={`/shows/${id}/people`}
+                    >
                       Open roster
                     </Link>
                   }
@@ -465,20 +447,8 @@ export function ShowPage() {
         </Tabs>
       )}
 
-      <input
-        ref={fileInputRef}
-        type="file"
-        multiple
-        className="sr-only"
-        onChange={chooseFiles}
-      />
-      <input
-        ref={folderInputRef}
-        type="file"
-        multiple
-        className="sr-only"
-        onChange={chooseFiles}
-      />
+      <input ref={fileInputRef} type="file" multiple className="sr-only" onChange={chooseFiles} />
+      <input ref={folderInputRef} type="file" multiple className="sr-only" onChange={chooseFiles} />
 
       <Dialog
         open={open}
@@ -499,17 +469,11 @@ export function ShowPage() {
       >
         <div className="space-y-4">
           <Field label="Title" hint="Optional; defaults to the bundle or file name.">
-            <Input
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-            />
+            <Input value={title} onChange={(event) => setTitle(event.target.value)} />
           </Field>
 
           <Field label="Season" hint="New episodes must belong to a season.">
-            <Select
-              value={uploadSeason}
-              onChange={(event) => setUploadSeason(event.target.value)}
-            >
+            <Select value={uploadSeason} onChange={(event) => setUploadSeason(event.target.value)}>
               <option value="">Select a season</option>
               {seasons.map((season) => (
                 <option key={season.id} value={season.id}>
@@ -520,7 +484,7 @@ export function ShowPage() {
             </Select>
           </Field>
 
-          {uploadSeason === '__new__' ? (
+          {uploadSeason === "__new__" ? (
             <Field label="New season name">
               <Input
                 value={uploadNewSeasonName}
@@ -554,14 +518,14 @@ export function ShowPage() {
             Number.isFinite(uploadCap.upload_max_bytes) &&
             Number.isFinite(uploadCap.upload_max_files) ? (
               <p className="text-xs text-fg-faint">
-                Up to {(uploadCap.upload_max_bytes / 1024 ** 3).toFixed(1)} GiB per upload, up
-                to {uploadCap.upload_max_files} files.
+                Up to {(uploadCap.upload_max_bytes / 1024 ** 3).toFixed(1)} GiB per upload, up to{" "}
+                {uploadCap.upload_max_files} files.
               </p>
             ) : null}
             {files.length > 0 ? (
               <div className="rounded-md border border-border bg-bg-inset p-3 text-xs text-fg-muted">
                 <p className="font-medium text-fg">
-                  {files.length} file{files.length === 1 ? '' : 's'} selected
+                  {files.length} file{files.length === 1 ? "" : "s"} selected
                 </p>
                 <ul className="mt-1 space-y-0.5">
                   {files.slice(0, 6).map((file) => (
@@ -654,7 +618,7 @@ export function ShowPage() {
       <ConfirmDialog
         open={seasonToDelete !== null}
         onOpenChange={closeDeleteSeason}
-        title={seasonToDelete ? `Delete ${seasonToDelete.name}?` : 'Delete season?'}
+        title={seasonToDelete ? `Delete ${seasonToDelete.name}?` : "Delete season?"}
         description="Episodes in this season become unseasoned and are not deleted."
         error={
           deleteSeasonError ? <p className="text-sm text-danger">{deleteSeasonError}</p> : undefined
@@ -669,7 +633,6 @@ export function ShowPage() {
           {exportNote}
         </p>
       ) : null}
-
     </PageLayout>
   );
 }

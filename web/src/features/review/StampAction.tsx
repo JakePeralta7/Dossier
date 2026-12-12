@@ -1,8 +1,8 @@
-import { useRef } from 'react';
-import { Check, Clock3, X } from 'lucide-react';
-import { Alert, Badge, Button, Stamp } from '@ui';
-import { clearedSubject, draftPersonHasFace } from './review';
-import type { ReviewDraft, Subject } from './types';
+import { Alert, Badge, Button, Stamp } from "@ui";
+import { Check, Clock3, X } from "lucide-react";
+import { useRef } from "react";
+import { clearedSubject, draftPersonHasFace } from "./review";
+import type { ReviewDraft, Subject } from "./types";
 
 export interface StampActionProps {
   subject: Subject;
@@ -22,7 +22,7 @@ export interface StampActionProps {
   onWithdraw: () => void;
 }
 
-type EvidenceState = 'ready' | 'pending' | 'missing';
+type EvidenceState = "ready" | "pending" | "missing";
 
 const evidenceIcon = {
   ready: Check,
@@ -31,9 +31,9 @@ const evidenceIcon = {
 } as const;
 
 const evidenceBadge = {
-  ready: { label: 'Ready', variant: 'success' },
-  pending: { label: 'Pending enrollment', variant: 'warning' },
-  missing: { label: 'Missing', variant: 'danger' },
+  ready: { label: "Ready", variant: "success" },
+  pending: { label: "Pending enrollment", variant: "warning" },
+  missing: { label: "Missing", variant: "danger" },
 } as const;
 
 function EvidenceItem({
@@ -52,11 +52,11 @@ function EvidenceItem({
       <span
         aria-hidden="true"
         className={
-          state === 'ready'
-            ? 'mt-0.5 text-success-700'
-            : state === 'pending'
-              ? 'mt-0.5 text-warning-700'
-              : 'mt-0.5 text-danger-700'
+          state === "ready"
+            ? "mt-0.5 text-success-700"
+            : state === "pending"
+              ? "mt-0.5 text-warning-700"
+              : "mt-0.5 text-danger-700"
         }
       >
         <Icon size={16} />
@@ -101,8 +101,8 @@ export function StampAction({
 
   const personName =
     draft.personId && subject.personId === draft.personId
-      ? (subject.personName ?? 'the selected person')
-      : 'the selected person';
+      ? (subject.personName ?? "the selected person")
+      : "the selected person";
   const identity = draft.personId.trim().length > 0;
   // Face evidence belongs to the person and attaches separately (Face
   // clusters section); the voice stamp needs identity + voice only.
@@ -116,8 +116,8 @@ export function StampAction({
     !dirty &&
     attempt.current !== null &&
     !attempt.current.wasCleared &&
-    attempt.current.personId === (subject.personId ?? '') &&
-    attempt.current.faceTrackId === (subject.faceTrackId ?? '');
+    attempt.current.personId === (subject.personId ?? "") &&
+    attempt.current.faceTrackId === (subject.faceTrackId ?? "");
 
   const stamp = () => {
     attempt.current = {
@@ -133,37 +133,27 @@ export function StampAction({
       <ul className="space-y-3">
         <EvidenceItem
           label="Identity"
-          state={identity ? 'ready' : 'missing'}
-          detail={
-            identity
-              ? `${personName} is assigned.`
-              : 'Choose a person from the roster.'
-          }
+          state={identity ? "ready" : "missing"}
+          detail={identity ? `${personName} is assigned.` : "Choose a person from the roster."}
         />
         <EvidenceItem
           label="Face"
-          state={face ? 'ready' : 'missing'}
+          state={face ? "ready" : "missing"}
           detail={
             face
-              ? 'Face attached to this person.'
-              : 'No face attached to this person yet. Assign one in the Face clusters section — stamping voice does not need it.'
+              ? "Face attached to this person."
+              : "No face attached to this person yet. Assign one in the Face clusters section — stamping voice does not need it."
           }
         />
         <EvidenceItem
           label="Voice"
-          state={voiceOnFile ? 'ready' : canEnroll ? 'pending' : 'missing'}
+          state={voiceOnFile ? "ready" : canEnroll ? "pending" : "missing"}
         />
       </ul>
 
       {showVerdict ? (
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <Stamp
-            label="Cleared"
-            tone="success"
-            rotate="left"
-            size="sm"
-            animate={animate}
-          />
+          <Stamp label="Cleared" tone="success" rotate="left" size="sm" animate={animate} />
           <Button
             variant="secondary"
             size="sm"
@@ -177,24 +167,17 @@ export function StampAction({
       ) : (
         <div className="flex flex-wrap items-center gap-2">
           <Button onClick={stamp} disabled={!canStamp} loading={saving}>
-            {dirty && subject.confirmed ? 'Re-confirm changes' : 'Stamp identity'}
+            {dirty && subject.confirmed ? "Re-confirm changes" : "Stamp identity"}
           </Button>
           {subject.confirmed && !dirty ? (
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={onWithdraw}
-              disabled={saving}
-            >
+            <Button variant="secondary" size="sm" onClick={onWithdraw} disabled={saving}>
               Withdraw
             </Button>
           ) : null}
         </div>
       )}
 
-      {error ? (
-        <Alert variant="danger">{error}</Alert>
-      ) : null}
+      {error ? <Alert variant="danger">{error}</Alert> : null}
     </div>
   );
 }

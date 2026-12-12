@@ -6,22 +6,20 @@
  *
  * Run with `npm run check:icons`.
  */
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const root = fileURLToPath(new URL('..', import.meta.url));
-const iconsDir = join(root, 'icons');
-const publicDir = join(root, 'public');
-const iconsSourcePath = join(root, 'src', 'icons.ts');
-const iconsSource = existsSync(iconsSourcePath)
-  ? readFileSync(iconsSourcePath, 'utf8')
-  : '';
+const root = fileURLToPath(new URL("..", import.meta.url));
+const iconsDir = join(root, "icons");
+const publicDir = join(root, "public");
+const iconsSourcePath = join(root, "src", "icons.ts");
+const iconsSource = existsSync(iconsSourcePath) ? readFileSync(iconsSourcePath, "utf8") : "";
 
 const errors = [];
 const onDisk = new Set(
   readdirSync(iconsDir)
-    .filter((file) => file.endsWith('.svg'))
+    .filter((file) => file.endsWith(".svg"))
     .map((file) => file.slice(0, -4)),
 );
 
@@ -36,7 +34,7 @@ function walk(dir) {
     const path = join(dir, entry);
     if (statSync(path).isDirectory()) {
       walk(path);
-    } else if (path.endsWith('.svg') && entry !== 'favicon.svg') {
+    } else if (path.endsWith(".svg") && entry !== "favicon.svg") {
       errors.push(`local SVG asset is not allowed: ${path.slice(root.length)}`);
     }
   }
@@ -45,7 +43,7 @@ function walk(dir) {
 walk(publicDir);
 
 if (errors.length) {
-  console.error('Icon check failed:');
+  console.error("Icon check failed:");
   for (const error of errors) console.error(`  - ${error}`);
   process.exit(1);
 }

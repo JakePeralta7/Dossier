@@ -1,6 +1,3 @@
-import { useEffect, useState } from 'react';
-import { Clapperboard, Plus } from 'lucide-react';
-import { Link } from 'react-router-dom';
 import {
   Button,
   Card,
@@ -11,16 +8,19 @@ import {
   Input,
   Loading,
   PageLayout,
-} from '@ui';
-import { api } from '../api/client';
-import type { Show } from '../api/types';
+} from "@ui";
+import { Clapperboard, Plus } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { api } from "../api/client";
+import type { Show } from "../api/types";
 
 export function ShowsPage() {
   const [shows, setShows] = useState<Show[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const [open, setOpen] = useState(false);
-  const [name, setName] = useState('');
+  const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -44,7 +44,7 @@ export function ShowsPage() {
   const create = async () => {
     const trimmed = name.trim();
     if (!trimmed) {
-      setFormError('Give the show a name.');
+      setFormError("Give the show a name.");
       return;
     }
     setSaving(true);
@@ -52,10 +52,10 @@ export function ShowsPage() {
     try {
       const show = await api.createShow(trimmed);
       setShows((current) => [show, ...current]);
-      setName('');
+      setName("");
       setOpen(false);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Could not create the show.');
+      setFormError(err instanceof Error ? err.message : "Could not create the show.");
     } finally {
       setSaving(false);
     }
@@ -128,11 +128,7 @@ export function ShowsPage() {
           hint="Shown throughout the app; must be unique."
           error={formError ?? undefined}
         >
-          <Input
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            autoFocus
-          />
+          <Input value={name} onChange={(event) => setName(event.target.value)} autoFocus />
         </Field>
       </Dialog>
     </PageLayout>

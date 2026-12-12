@@ -1,6 +1,3 @@
-import { useEffect, useState } from 'react';
-import { Activity, Clapperboard, ListChecks, Users } from 'lucide-react';
-import { Link } from 'react-router-dom';
 import {
   Badge,
   Card,
@@ -11,15 +8,18 @@ import {
   Loading,
   PageLayout,
   StatCard,
-} from '@ui';
-import { api } from '../api/client';
-import { operatorMessage } from '../api/errors';
-import { formatDuration, jobKindLabel } from '../api/format';
-import type { Episode, Job, Page, Ready, Show } from '../api/types';
+} from "@ui";
+import { Activity, Clapperboard, ListChecks, Users } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { api } from "../api/client";
+import { operatorMessage } from "../api/errors";
+import { formatDuration, jobKindLabel } from "../api/format";
+import type { Episode, Job, Page, Ready, Show } from "../api/types";
 
-const CHECK_SUBJECTS: ReadonlyArray<readonly [keyof Ready['checks'], string]> = [
-  ['database', 'database'],
-  ['valkey', 'job queue'],
+const CHECK_SUBJECTS: ReadonlyArray<readonly [keyof Ready["checks"], string]> = [
+  ["database", "database"],
+  ["valkey", "job queue"],
 ];
 
 /**
@@ -27,20 +27,19 @@ const CHECK_SUBJECTS: ReadonlyArray<readonly [keyof Ready['checks'], string]> = 
  * null when everything is healthy (no status line is shown then).
  */
 function degradedSentence(ready: Ready): string | null {
-  if (!ready.checks) return 'Service status unavailable.';
-  const problems = CHECK_SUBJECTS.filter(
-    ([key]) => ready.checks[key] !== 'ok',
-  ).map(([key, subject]) =>
-    ready.checks[key] === 'not_configured'
-      ? `${subject} is not configured`
-      : `${subject} is unavailable`,
+  if (!ready.checks) return "Service status unavailable.";
+  const problems = CHECK_SUBJECTS.filter(([key]) => ready.checks[key] !== "ok").map(
+    ([key, subject]) =>
+      ready.checks[key] === "not_configured"
+        ? `${subject} is not configured`
+        : `${subject} is unavailable`,
   );
   if (problems.length === 0) {
-    return ready.status === 'ok' ? null : 'Some services are unavailable.';
+    return ready.status === "ok" ? null : "Some services are unavailable.";
   }
   return `${problems
     .map((problem, index) => (index === 0 ? `The ${problem}` : `the ${problem}`))
-    .join(' and ')}.`;
+    .join(" and ")}.`;
 }
 
 interface DashboardData {
@@ -67,7 +66,7 @@ export function DashboardPage() {
         shows.items.map(async (show) => ({
           show,
           episodes: await api.listEpisodes(show.id, 5),
-          people: await api.listPeople(show.id, '', 1),
+          people: await api.listPeople(show.id, "", 1),
         })),
       );
       const episodes = perShow
@@ -76,7 +75,7 @@ export function DashboardPage() {
         .slice(0, 6);
       const episodeTotal = perShow.reduce((sum, entry) => sum + entry.episodes.total, 0);
       const peopleTotal = perShow.reduce((sum, entry) => sum + entry.people.total, 0);
-      const jobs = await api.listJobs({ status: 'running', limit: 6 });
+      const jobs = await api.listJobs({ status: "running", limit: 6 });
       setData({ shows, episodes, episodeTotal, peopleTotal, jobs });
     } catch (err) {
       setError(err);
@@ -126,14 +125,11 @@ export function DashboardPage() {
   const healthText = ready
     ? degradedSentence(ready)
     : readyUnavailable
-      ? 'Service status unavailable.'
+      ? "Service status unavailable."
       : null;
 
   return (
-    <PageLayout
-      title="Dashboard"
-      icon={<Activity className="text-fg-muted" size={22} />}
-    >
+    <PageLayout title="Dashboard" icon={<Activity className="text-fg-muted" size={22} />}>
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label="Shows"
@@ -186,14 +182,14 @@ export function DashboardPage() {
                     >
                       <span className="min-w-0">
                         <span className="block truncate font-medium text-fg">
-                          {episode.title || 'Untitled episode'}
+                          {episode.title || "Untitled episode"}
                         </span>
                         <span className="block truncate text-xs text-fg-muted">
-                          {showsById.get(episode.show_id) ?? 'Unknown show'}
-                          {episode.duration_s ? ` · ${formatDuration(episode.duration_s)}` : ''}
+                          {showsById.get(episode.show_id) ?? "Unknown show"}
+                          {episode.duration_s ? ` · ${formatDuration(episode.duration_s)}` : ""}
                         </span>
                       </span>
-                      <Badge variant={episode.status === 'ready' ? 'success' : 'neutral'}>
+                      <Badge variant={episode.status === "ready" ? "success" : "neutral"}>
                         {episode.status}
                       </Badge>
                     </Link>
@@ -225,7 +221,7 @@ export function DashboardPage() {
                         style={{ width: `${Math.max(2, job.progress * 100)}%` }}
                       />
                     </div>
-                    {job.status === 'failed' && job.message ? (
+                    {job.status === "failed" && job.message ? (
                       <p className="mt-1 truncate text-xs text-fg-muted">
                         {operatorMessage(job.message)}
                       </p>

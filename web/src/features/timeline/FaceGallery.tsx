@@ -1,9 +1,9 @@
-import { useState } from 'react';
-import { ImageOff, ScanFace } from 'lucide-react';
-import { api } from '../../api/client';
-import { faceLabel, formatTimestamp } from '../../api/format';
-import type { FaceTrack, Source } from '../../api/types';
-import { Card, CardBody, CardHeader, EmptyState, cn } from '@ui';
+import { Card, CardBody, CardHeader, cn, EmptyState } from "@ui";
+import { ImageOff, ScanFace } from "lucide-react";
+import { useState } from "react";
+import { api } from "../../api/client";
+import { faceLabel, formatTimestamp } from "../../api/format";
+import type { FaceTrack, Source } from "../../api/types";
 
 export interface FaceGalleryProps {
   tracks: FaceTrack[];
@@ -12,12 +12,7 @@ export interface FaceGalleryProps {
   onSelect: (track: FaceTrack) => void;
 }
 
-export function FaceGallery({
-  tracks,
-  sources,
-  selectedSourceId,
-  onSelect,
-}: FaceGalleryProps) {
+export function FaceGallery({ tracks, sources, selectedSourceId, onSelect }: FaceGalleryProps) {
   const [failed, setFailed] = useState<Record<string, boolean>>({});
   const visible = tracks
     .filter((track) => track.source_id === selectedSourceId)
@@ -25,10 +20,7 @@ export function FaceGallery({
 
   return (
     <Card variant="bordered" padding="none">
-      <CardHeader
-        title="Face gallery"
-        description="Faces found for the selected angle."
-      />
+      <CardHeader title="Face gallery" description="Faces found for the selected angle." />
       <CardBody>
         {visible.length === 0 ? (
           <EmptyState
@@ -44,7 +36,7 @@ export function FaceGallery({
                 type="button"
                 onClick={() => onSelect(track)}
                 className={cn(
-                  'group overflow-hidden rounded-lg border border-border bg-bg-inset text-left transition-colors hover:border-accent-500',
+                  "group overflow-hidden rounded-lg border border-border bg-bg-inset text-left transition-colors hover:border-accent-500",
                 )}
               >
                 <div className="aspect-square w-full bg-bg-muted">
@@ -58,9 +50,7 @@ export function FaceGallery({
                       alt=""
                       loading="lazy"
                       className="h-full w-full object-cover"
-                      onError={() =>
-                        setFailed((current) => ({ ...current, [track.id]: true }))
-                      }
+                      onError={() => setFailed((current) => ({ ...current, [track.id]: true }))}
                     />
                   )}
                 </div>

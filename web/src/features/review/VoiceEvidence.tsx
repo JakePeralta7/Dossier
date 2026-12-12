@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Pause, Play } from 'lucide-react';
-import { Alert, Button } from '@ui';
-import { api } from '../../api/client';
-import { formatDuration, formatTimestamp } from '../../api/format';
-import type { Source, SpeakerTurn, Voiceprint } from '../../api/types';
-import { clipRange, latestVoiceprint, presenceBins } from './review';
+import { Alert, Button } from "@ui";
+import { Pause, Play } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api } from "../../api/client";
+import { formatDuration, formatTimestamp } from "../../api/format";
+import type { Source, SpeakerTurn, Voiceprint } from "../../api/types";
+import { clipRange, latestVoiceprint, presenceBins } from "./review";
 
 /** Bins in the presence strip: one bar per time slice of the full episode. */
 const PRESENCE_BINS = 180;
@@ -28,26 +28,28 @@ export interface VoiceEvidenceProps {
 
 function sampleDate(value: string): string {
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return 'date unknown';
+  if (Number.isNaN(date.getTime())) return "date unknown";
   return date.toLocaleDateString(undefined, {
-    year: 'numeric',
-    month: 'short',
-    day: '2-digit',
+    year: "numeric",
+    month: "short",
+    day: "2-digit",
   });
 }
 
 /** Readable text for the media element's failure code. */
 function mediaErrorMessage(error: MediaError | null): string {
-  if (!error) return 'The isolated voice track could not be played. Try again.';
-  if (error.code === error.MEDIA_ERR_ABORTED) return 'Playback of the isolated voice track was aborted.';
+  if (!error) return "The isolated voice track could not be played. Try again.";
+  if (error.code === error.MEDIA_ERR_ABORTED)
+    return "Playback of the isolated voice track was aborted.";
   if (error.code === error.MEDIA_ERR_NETWORK) {
-    return 'The isolated voice track could not be downloaded. Check the connection and try again.';
+    return "The isolated voice track could not be downloaded. Check the connection and try again.";
   }
-  if (error.code === error.MEDIA_ERR_DECODE) return 'The isolated voice track could not be decoded.';
+  if (error.code === error.MEDIA_ERR_DECODE)
+    return "The isolated voice track could not be decoded.";
   if (error.code === error.MEDIA_ERR_SRC_NOT_SUPPORTED) {
-    return 'The isolated voice track is missing or not a supported audio format.';
+    return "The isolated voice track is missing or not a supported audio format.";
   }
-  return 'The isolated voice track could not be played. Try again.';
+  return "The isolated voice track could not be played. Try again.";
 }
 
 /**
@@ -87,13 +89,11 @@ export function VoiceEvidence({
     [turns, episodeDurationS],
   );
   const clipLength = clip ? Math.max(0, clip.endS - clip.startS) : 0;
-  const streamId = micSource ? `${episodeId}:${micSource.id}` : '';
+  const streamId = micSource ? `${episodeId}:${micSource.id}` : "";
   const runtimeLabel = episodeDurationS > 0 ? formatDuration(episodeDurationS) : null;
-  const speechTime = speakingS > 0 ? formatDuration(speakingS) : '0s';
+  const speechTime = speakingS > 0 ? formatDuration(speakingS) : "0s";
   const latest =
-    voiceprints && voiceprints.length > 0
-      ? latestVoiceprint(voiceprints, episodeId)
-      : null;
+    voiceprints && voiceprints.length > 0 ? latestVoiceprint(voiceprints, episodeId) : null;
 
   useEffect(() => {
     personRef.current = personId;
@@ -130,9 +130,7 @@ export function VoiceEvidence({
       .catch((error: unknown) => {
         inFlight.current.delete(personId);
         if (!ignore) {
-          setFetchError(
-            error instanceof Error ? error.message : 'Could not load voiceprints.',
-          );
+          setFetchError(error instanceof Error ? error.message : "Could not load voiceprints.");
         }
       });
     return () => {
@@ -200,7 +198,7 @@ export function VoiceEvidence({
     setEnrollNote(null);
     try {
       const created = await api.enrollVoice(target, episodeId, cluster);
-      if (personRef.current === target) setEnrollNote('Enrolled this episode.');
+      if (personRef.current === target) setEnrollNote("Enrolled this episode.");
       try {
         const prints = await api.listVoiceprints(target);
         onVoiceprintsChange(target, prints);
@@ -212,9 +210,7 @@ export function VoiceEvidence({
       }
     } catch (error) {
       if (personRef.current === target) {
-        setEnrollError(
-          error instanceof Error ? error.message : 'Could not enroll this episode.',
-        );
+        setEnrollError(error instanceof Error ? error.message : "Could not enroll this episode.");
       }
     } finally {
       if (personRef.current === target) setEnrolling(false);
@@ -247,11 +243,11 @@ export function VoiceEvidence({
                 startIcon={playing ? <Pause size={14} /> : <Play size={14} />}
                 onClick={() => (playing ? pauseClip() : void playClip())}
               >
-                {playing ? 'Pause clip' : 'Play clip'}
+                {playing ? "Pause clip" : "Play clip"}
               </Button>
               {clip ? (
                 <span className="case-meta">
-                  {formatTimestamp(elapsed)} / {formatTimestamp(clipLength)} · clip{' '}
+                  {formatTimestamp(elapsed)} / {formatTimestamp(clipLength)} · clip{" "}
                   {formatTimestamp(clip.startS)}–{formatTimestamp(clip.endS)}
                 </span>
               ) : (
@@ -270,9 +266,8 @@ export function VoiceEvidence({
 
         {speakingS < LOW_SIGNAL_SECONDS ? (
           <Alert variant="warning" role="status">
-            Low signal: only {speechTime} of speech across {turns.length}{' '}
-            {turns.length === 1 ? 'turn' : 'turns'}. Treat this voice exhibit as weak
-            evidence.
+            Low signal: only {speechTime} of speech across {turns.length}{" "}
+            {turns.length === 1 ? "turn" : "turns"}. Treat this voice exhibit as weak evidence.
           </Alert>
         ) : null}
 
@@ -291,13 +286,13 @@ export function VoiceEvidence({
               <span
                 key={index}
                 aria-hidden="true"
-                data-empty={value === 0 ? 'true' : undefined}
+                data-empty={value === 0 ? "true" : undefined}
                 className="case-presence-bar"
                 style={{ height: `${Math.round(value * 100)}%` }}
               />
             ))}
           </div>
-          <p className="case-meta">Full runtime {runtimeLabel ?? 'unknown'}</p>
+          <p className="case-meta">Full runtime {runtimeLabel ?? "unknown"}</p>
         </div>
       </div>
 
@@ -342,8 +337,8 @@ export function VoiceEvidence({
               </>
             ) : (
               <p className="text-sm text-fg-muted">
-                No isolated voice track for this subject, so this episode cannot be
-                enrolled. Voice evidence is unavailable and stamping is blocked.
+                No isolated voice track for this subject, so this episode cannot be enrolled. Voice
+                evidence is unavailable and stamping is blocked.
               </p>
             )}
             {enrollError ? (
@@ -363,17 +358,17 @@ export function VoiceEvidence({
           <div className="space-y-1">
             {latest ? (
               <p className="case-meta">
-                Newest sample {sampleDate(latest.print.created_at)} ·{' '}
-                {latest.current ? 'from this episode' : 'from another episode'}
+                Newest sample {sampleDate(latest.print.created_at)} ·{" "}
+                {latest.current ? "from this episode" : "from another episode"}
               </p>
             ) : null}
             <p className="text-sm text-fg-muted">
               {voiceprints.length === 1
-                ? '1 sample on file'
+                ? "1 sample on file"
                 : `${voiceprints.length} samples on file`}
               {latest?.current
-                ? ' · this episode is enrolled.'
-                : ' · the show-scoped sample satisfies the voice gate; enrolling this episode is optional.'}
+                ? " · this episode is enrolled."
+                : " · the show-scoped sample satisfies the voice gate; enrolling this episode is optional."}
             </p>
           </div>
         ) : null}

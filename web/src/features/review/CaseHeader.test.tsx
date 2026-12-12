@@ -1,11 +1,11 @@
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
-import { CaseHeader } from './CaseHeader';
-import { makeEpisode, makeSubject } from '../../test/fixtures';
+import { render, screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { makeEpisode, makeSubject } from "../../test/fixtures";
+import { CaseHeader } from "./CaseHeader";
 
 const baseProps = {
   episode: makeEpisode(),
-  showName: 'Late Night',
+  showName: "Late Night",
   subjects: [makeSubject()],
   clearedCount: 0,
   faceCount: 0,
@@ -14,23 +14,23 @@ const baseProps = {
   onExport: () => {},
 };
 
-describe('CaseHeader export gate', () => {
-  it('associates a disabled reason with the export button', () => {
-    const reason = 'Export blocked: SUBJECT 01 has no person.';
+describe("CaseHeader export gate", () => {
+  it("associates a disabled reason with the export button", () => {
+    const reason = "Export blocked: SUBJECT 01 has no person.";
     render(<CaseHeader {...baseProps} disabledReason={reason} />);
 
-    const button = screen.getByRole('button', { name: /Export labels/ });
+    const button = screen.getByRole("button", { name: /Export labels/ });
     expect(button).toBeDisabled();
-    const describedBy = button.getAttribute('aria-describedby');
+    const describedBy = button.getAttribute("aria-describedby");
     expect(describedBy).toBeTruthy();
     expect(document.getElementById(describedBy as string)).toHaveTextContent(reason);
   });
 
-  it('leaves the button undescribed when nothing blocks the export', () => {
+  it("leaves the button undescribed when nothing blocks the export", () => {
     render(<CaseHeader {...baseProps} disabledReason={null} />);
 
-    const button = screen.getByRole('button', { name: /Export labels/ });
+    const button = screen.getByRole("button", { name: /Export labels/ });
     expect(button).toBeEnabled();
-    expect(button).not.toHaveAttribute('aria-describedby');
+    expect(button).not.toHaveAttribute("aria-describedby");
   });
 });

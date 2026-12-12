@@ -1,5 +1,3 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Plus } from 'lucide-react';
 import {
   Alert,
   Button,
@@ -12,17 +10,19 @@ import {
   Loading,
   Switch,
   Tabs,
-} from '@ui';
-import { api } from '../../api/client';
-import type { Resource, ResourceKind } from '../../api/types';
-import { ALL_RESOURCE_ACCEPT, RESOURCE_KINDS, inferKind, kindLabel } from './kinds';
-import { ResourceCard } from './ResourceCard';
+} from "@ui";
+import { Plus } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api } from "../../api/client";
+import type { Resource, ResourceKind } from "../../api/types";
+import { ALL_RESOURCE_ACCEPT, inferKind, kindLabel, RESOURCE_KINDS } from "./kinds";
+import { ResourceCard } from "./ResourceCard";
 import {
   ResourceArchiveDialog,
   ResourceEditDialog,
   ResourceUploadDialog,
   type ResourceUploadState,
-} from './ResourceDialog';
+} from "./ResourceDialog";
 
 const CATALOG_LIMIT = 500;
 
@@ -33,7 +33,7 @@ const CATALOG_LIMIT = 500;
  * path.
  */
 export function ResourcesPanel({ showId }: { showId: string }) {
-  const [kind, setKind] = useState<ResourceKind>('font');
+  const [kind, setKind] = useState<ResourceKind>("font");
   const [includeArchived, setIncludeArchived] = useState(false);
   const [resources, setResources] = useState<Resource[]>([]);
   // Total catalog size ignoring the archived filter, so a catalog whose
@@ -41,7 +41,7 @@ export function ResourcesPanel({ showId }: { showId: string }) {
   const [catalogTotal, setCatalogTotal] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
-  const [announcement, setAnnouncement] = useState('');
+  const [announcement, setAnnouncement] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
   const [upload, setUpload] = useState<ResourceUploadState | null>(null);
   const [editTarget, setEditTarget] = useState<Resource | null>(null);
@@ -107,16 +107,14 @@ export function ResourcesPanel({ showId }: { showId: string }) {
       await load();
       setAnnouncement(`Resource “${saved.name}” restored.`);
     } catch (err) {
-      setActionError(
-        err instanceof Error ? err.message : 'Could not restore the resource.',
-      );
+      setActionError(err instanceof Error ? err.message : "Could not restore the resource.");
     } finally {
       setRestoringId(null);
     }
   };
 
   const addResourceButton = (
-    <Button onClick={() => setUpload({ mode: 'create', kind, file: null })}>
+    <Button onClick={() => setUpload({ mode: "create", kind, file: null })}>
       <Plus size={16} /> Add resource
     </Button>
   );
@@ -164,7 +162,7 @@ export function ResourcesPanel({ showId }: { showId: string }) {
             const file = files[0];
             if (!file) return;
             setUpload({
-              mode: 'create',
+              mode: "create",
               kind: inferKind(file.name, kind),
               file,
             });
@@ -179,15 +177,11 @@ export function ResourcesPanel({ showId }: { showId: string }) {
           <ErrorState error={error} onRetry={() => void load()} />
         ) : visible.length === 0 ? (
           <EmptyState
-            title={
-              catalogTotal === 0
-                ? 'No resources yet'
-                : `No ${kindLabel(kind)} resources`
-            }
+            title={catalogTotal === 0 ? "No resources yet" : `No ${kindLabel(kind)} resources`}
             description={
               catalogTotal === 0
-                ? 'Upload your own and they become available to the editor and its pickers.'
-                : 'Upload a resource to add one here.'
+                ? "Upload your own and they become available to the editor and its pickers."
+                : "Upload a resource to add one here."
             }
             action={addResourceButton}
           />
@@ -197,9 +191,7 @@ export function ResourcesPanel({ showId }: { showId: string }) {
               <ResourceCard
                 key={resource.id}
                 resource={resource}
-                onReplace={(target) =>
-                  setUpload({ mode: 'replace', resource: target, file: null })
-                }
+                onReplace={(target) => setUpload({ mode: "replace", resource: target, file: null })}
                 onEdit={setEditTarget}
                 onArchive={setArchiveTarget}
                 onRestore={(target) => void restore(target)}

@@ -7,7 +7,7 @@ export interface ImportItem {
   name: string;
   url: string;
   kind: string;
-  source: 'media' | 'resource';
+  source: "media" | "resource";
 }
 
 export interface CollectImportsResult {
@@ -31,8 +31,8 @@ export interface SessionFileLists {
  * header.
  */
 export function withToken(url: string, token: string): string {
-  const parsed = new URL(url, 'http://same-origin.invalid');
-  parsed.searchParams.set('token', token);
+  const parsed = new URL(url, "http://same-origin.invalid");
+  parsed.searchParams.set("token", token);
   return parsed.pathname + parsed.search;
 }
 
@@ -48,15 +48,14 @@ export function collectImports(session: SessionFileLists | null | undefined): Co
   const conflicts: string[] = [];
   const seen = new Set<string>();
   let invalid = 0;
-  const lists: [ImportItem['source'], unknown][] = [
-    ['media', session && session.media],
-    ['resource', session && session.resources],
+  const lists: [ImportItem["source"], unknown][] = [
+    ["media", session && session.media],
+    ["resource", session && session.resources],
   ];
   for (const [source, list] of lists) {
     for (const item of Array.isArray(list) ? list : []) {
-      const record =
-        item && typeof item === 'object' ? (item as Record<string, unknown>) : null;
-      if (!record || typeof record.name !== 'string' || typeof record.url !== 'string') {
+      const record = item && typeof item === "object" ? (item as Record<string, unknown>) : null;
+      if (!record || typeof record.name !== "string" || typeof record.url !== "string") {
         invalid += 1;
         continue;
       }
@@ -68,7 +67,7 @@ export function collectImports(session: SessionFileLists | null | undefined): Co
       imports.push({
         name: record.name,
         url: record.url,
-        kind: typeof record.kind === 'string' ? record.kind : '',
+        kind: typeof record.kind === "string" ? record.kind : "",
         source,
       });
     }
@@ -92,7 +91,7 @@ const MAX_SNIFF_BYTES = 16 * 1024 * 1024;
  * stay downloads.
  */
 export function isProjectSave(name: unknown, bytes: unknown): boolean {
-  if (typeof name === 'string' && name.toLowerCase().endsWith('.fcproj')) return true;
+  if (typeof name === "string" && name.toLowerCase().endsWith(".fcproj")) return true;
   const view =
     bytes instanceof ArrayBuffer
       ? new Uint8Array(bytes)
@@ -102,13 +101,13 @@ export function isProjectSave(name: unknown, bytes: unknown): boolean {
   if (view === null) return false;
   const head = new TextDecoder().decode(view.subarray(0, 64)).trimStart();
   if (head.startsWith('{"format":"filmcraft.project"')) return true;
-  if (!head.startsWith('{') || view.byteLength > MAX_SNIFF_BYTES) return false;
+  if (!head.startsWith("{") || view.byteLength > MAX_SNIFF_BYTES) return false;
   try {
     const parsed = JSON.parse(new TextDecoder().decode(view)) as unknown;
     return (
       Boolean(parsed) &&
-      typeof parsed === 'object' &&
-      (parsed as Record<string, unknown>).format === 'filmcraft.project'
+      typeof parsed === "object" &&
+      (parsed as Record<string, unknown>).format === "filmcraft.project"
     );
   } catch {
     return false;
@@ -122,12 +121,12 @@ export function isProjectSave(name: unknown, bytes: unknown): boolean {
  */
 export function missingMediaCount(result: unknown): number {
   const value =
-    result && typeof result === 'object'
+    result && typeof result === "object"
       ? (result as Record<string, unknown>).missingMedia
       : undefined;
-  if (typeof value === 'number') return value;
+  if (typeof value === "number") return value;
   if (Array.isArray(value)) return value.length;
-  if (value && typeof value === 'object') return Object.keys(value).length || 1;
+  if (value && typeof value === "object") return Object.keys(value).length || 1;
   return value ? 1 : 0;
 }
 
@@ -138,12 +137,12 @@ export function missingMediaCount(result: unknown): number {
  * (plain files) are returned unchanged.
  */
 export function friendlyEditorFileName(name: string): string {
-  return name.replace(/^ds-[^-\s]+-\d+-/, '');
+  return name.replace(/^ds-[^-\s]+-\d+-/, "");
 }
 
 /** Remove capability tokens from text that is about to be shown in the DOM. */
 export function scrubToken(text: unknown): string {
   // Tokens are URL-safe base64: stop at a separator so the message around the
   // token ("...?token=abc: HTTP 401") survives.
-  return String(text).replace(/token=[^&\s"':]+/gi, 'token=…');
+  return String(text).replace(/token=[^&\s"':]+/gi, "token=…");
 }

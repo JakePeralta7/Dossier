@@ -1,5 +1,3 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Boxes, ChevronDown, ChevronRight, Plus } from 'lucide-react';
 import {
   Alert,
   Badge,
@@ -7,6 +5,7 @@ import {
   Card,
   CardBody,
   CardHeader,
+  type Column,
   DataTable,
   Dialog,
   EmptyState,
@@ -16,14 +15,15 @@ import {
   Select,
   SelectField,
   Textarea,
-  type Column,
-} from '@ui';
-import { api } from '../api/client';
-import { isEpisodeUuid } from '../api/format';
-import type { Model, ModelKind, TrainingRunCreate } from '../api/types';
+} from "@ui";
+import { Boxes, ChevronDown, ChevronRight, Plus } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { api } from "../api/client";
+import { isEpisodeUuid } from "../api/format";
+import type { Model, ModelKind, TrainingRunCreate } from "../api/types";
 
-type KindFilter = '' | ModelKind;
-type RunTask = TrainingRunCreate['task'];
+type KindFilter = "" | ModelKind;
+type RunTask = TrainingRunCreate["task"];
 
 interface MetricSummary {
   der: number | null;
@@ -36,13 +36,13 @@ interface MetricSummary {
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
-  return value != null && typeof value === 'object' && !Array.isArray(value)
+  return value != null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
 }
 
 function asNumber(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 function summarize(metrics: Record<string, unknown>): MetricSummary {
@@ -58,46 +58,45 @@ function summarize(metrics: Record<string, unknown>): MetricSummary {
     f1: asNumber(micro?.f1),
     asdF1: asdAvailable ? asNumber(asd?.f1) : null,
     asdMap: asdAvailable ? asNumber(asd?.map) : null,
-    worstFailure:
-      typeof metrics.worst_failure === 'string' ? metrics.worst_failure : null,
+    worstFailure: typeof metrics.worst_failure === "string" ? metrics.worst_failure : null,
   };
 }
 
 function percent(value: number | null): string {
-  return value == null ? '—' : `${(value * 100).toFixed(1)}%`;
+  return value == null ? "—" : `${(value * 100).toFixed(1)}%`;
 }
 
-const KIND_TONE: Record<ModelKind, 'info' | 'neutral' | 'warning'> = {
-  voice: 'info',
-  face: 'neutral',
-  asd: 'warning',
+const KIND_TONE: Record<ModelKind, "info" | "neutral" | "warning"> = {
+  voice: "info",
+  face: "neutral",
+  asd: "warning",
 };
 
 const KIND_LABEL: Record<ModelKind, string> = {
-  voice: 'Voice',
-  face: 'Face',
-  asd: 'ASD',
+  voice: "Voice",
+  face: "Face",
+  asd: "ASD",
 };
 
 export function ModelsPage() {
   const [runs, setRuns] = useState<Model[]>([]);
-  const [kind, setKind] = useState<KindFilter>('');
+  const [kind, setKind] = useState<KindFilter>("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const [dialogOpen, setDialogOpen] = useState(false);
-  const [runKind, setRunKind] = useState<ModelKind>('voice');
-  const [runTask, setRunTask] = useState<RunTask>('eval');
-  const [runName, setRunName] = useState('');
-  const [runVersion, setRunVersion] = useState('');
-  const [episodeId, setEpisodeId] = useState('');
-  const [paramsText, setParamsText] = useState('');
+  const [runKind, setRunKind] = useState<ModelKind>("voice");
+  const [runTask, setRunTask] = useState<RunTask>("eval");
+  const [runName, setRunName] = useState("");
+  const [runVersion, setRunVersion] = useState("");
+  const [episodeId, setEpisodeId] = useState("");
+  const [paramsText, setParamsText] = useState("");
   const [episodeError, setEpisodeError] = useState<string | null>(null);
   const [paramsError, setParamsError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [announcement, setAnnouncement] = useState('');
+  const [announcement, setAnnouncement] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -122,8 +121,8 @@ export function ModelsPage() {
   const columns = useMemo<Column<Model>[]>(
     () => [
       {
-        id: 'name',
-        header: 'Run',
+        id: "name",
+        header: "Run",
         sortable: true,
         sortValue: (model) => `${model.name} ${model.version}`,
         filterable: true,
@@ -143,23 +142,18 @@ export function ModelsPage() {
         ),
       },
       {
-        id: 'kind',
-        header: 'Kind',
+        id: "kind",
+        header: "Kind",
         sortable: true,
         filterable: true,
-        cell: (model) => (
-          <Badge variant={KIND_TONE[model.kind]}>{KIND_LABEL[model.kind]}</Badge>
-        ),
+        cell: (model) => <Badge variant={KIND_TONE[model.kind]}>{KIND_LABEL[model.kind]}</Badge>,
       },
       {
-        id: 'metrics',
-        header: 'Metrics',
+        id: "metrics",
+        header: "Metrics",
         cell: (model) => {
           const summary = summarize(model.metrics);
-          const hasMetrics =
-            summary.der != null ||
-            summary.f1 != null ||
-            summary.asdF1 != null;
+          const hasMetrics = summary.der != null || summary.f1 != null || summary.asdF1 != null;
           if (!hasMetrics) {
             return <span className="text-xs text-fg-muted">No metrics</span>;
           }
@@ -195,8 +189,8 @@ export function ModelsPage() {
         },
       },
       {
-        id: 'created_at',
-        header: 'Created',
+        id: "created_at",
+        header: "Created",
         sortable: true,
         sortValue: (model) => model.created_at,
         cell: (model) => (
@@ -214,12 +208,12 @@ export function ModelsPage() {
   };
 
   const openNewRun = () => {
-    setRunKind(kind || 'voice');
-    setRunTask('eval');
-    setRunName('');
-    setRunVersion('');
-    setEpisodeId('');
-    setParamsText('');
+    setRunKind(kind || "voice");
+    setRunTask("eval");
+    setRunName("");
+    setRunVersion("");
+    setEpisodeId("");
+    setParamsText("");
     setEpisodeError(null);
     setParamsError(null);
     setFormError(null);
@@ -245,14 +239,14 @@ export function ModelsPage() {
     const trimmedName = runName.trim();
     const trimmedVersion = runVersion.trim();
     if (!trimmedName || !trimmedVersion) {
-      setFormError('Give the run a name and a version.');
+      setFormError("Give the run a name and a version.");
       return;
     }
 
     const trimmedEpisode = episodeId.trim();
     if (trimmedEpisode && !isEpisodeUuid(trimmedEpisode)) {
       setEpisodeError(
-        'Enter a valid episode UUID, or leave this blank and set params.dataset_dir.',
+        "Enter a valid episode UUID, or leave this blank and set params.dataset_dir.",
       );
       return;
     }
@@ -264,11 +258,11 @@ export function ModelsPage() {
       try {
         parsed = JSON.parse(trimmedParams) as unknown;
       } catch {
-        setParamsError('Params must be valid JSON.');
+        setParamsError("Params must be valid JSON.");
         return;
       }
-      if (parsed == null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        setParamsError('Params must be a JSON object.');
+      if (parsed == null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        setParamsError("Params must be a JSON object.");
         return;
       }
       params = parsed as Record<string, unknown>;
@@ -291,7 +285,7 @@ export function ModelsPage() {
       setKind(result.model.kind);
       setReload((current) => current + 1);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Could not start the run.');
+      setFormError(err instanceof Error ? err.message : "Could not start the run.");
     } finally {
       setSubmitting(false);
     }
@@ -323,10 +317,10 @@ export function ModelsPage() {
                 value={kind}
                 onChange={(value) => setKind(value as KindFilter)}
                 options={[
-                  { value: '', label: 'All kinds' },
-                  { value: 'voice', label: KIND_LABEL.voice },
-                  { value: 'face', label: KIND_LABEL.face },
-                  { value: 'asd', label: KIND_LABEL.asd },
+                  { value: "", label: "All kinds" },
+                  { value: "voice", label: KIND_LABEL.voice },
+                  { value: "face", label: KIND_LABEL.face },
+                  { value: "asd", label: KIND_LABEL.asd },
                 ]}
               />
             </div>
@@ -370,11 +364,7 @@ export function ModelsPage() {
         title="Start a run"
         footer={
           <div className="flex justify-end gap-2">
-            <Button
-              variant="ghost"
-              onClick={() => closeDialog(false)}
-              disabled={submitting}
-            >
+            <Button variant="ghost" onClick={() => closeDialog(false)} disabled={submitting}>
               Cancel
             </Button>
             <Button onClick={() => void submitRun()} loading={submitting}>
@@ -396,10 +386,7 @@ export function ModelsPage() {
                 <option value="asd">{KIND_LABEL.asd}</option>
               </Select>
             </Field>
-            <Field
-              label="Task"
-              hint="Training is supported for voice and ASD only."
-            >
+            <Field label="Task" hint="Training is supported for voice and ASD only.">
               <Select
                 value={runTask}
                 disabled={submitting}

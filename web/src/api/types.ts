@@ -6,69 +6,69 @@
  * part of OpenAPI and are declared by hand below; keep them in step with
  * `app/api/websocket.py` when it lands.
  */
-import type { components } from './schema';
+import type { components } from "./schema";
 
-type Schemas = components['schemas'];
+type Schemas = components["schemas"];
 
-export type Health = Schemas['HealthOut'];
-export type Ready = Schemas['ReadyOut'];
-export type ReadyChecks = Schemas['ReadyChecks'];
-export type ModelsState = 'not_started' | 'downloading' | 'complete' | 'failed' | 'partial';
-export type OperatorSettings = Schemas['OperatorSettingsOut'];
+export type Health = Schemas["HealthOut"];
+export type Ready = Schemas["ReadyOut"];
+export type ReadyChecks = Schemas["ReadyChecks"];
+export type ModelsState = "not_started" | "downloading" | "complete" | "failed" | "partial";
+export type OperatorSettings = Schemas["OperatorSettingsOut"];
 /**
  * The `models_*` fields are intersected onto the generated shape until the
  * controller regenerates `schema.d.ts` from the updated backend contract;
  * once regenerated they carry the same declarations, so this stays valid.
  */
-export type SetupStatus = Schemas['SetupStatusOut'] & {
+export type SetupStatus = Schemas["SetupStatusOut"] & {
   models_state: ModelsState;
   models_total: number;
   models_done: number;
   models_current: string | null;
   models_error_code: string | null;
 };
-export type S3ConnectionTest = Schemas['S3ConnectionTestOut'];
-export type S3AddressingStyle = Schemas['SetupCompleteRequest']['s3_addressing_style'];
+export type S3ConnectionTest = Schemas["S3ConnectionTestOut"];
+export type S3AddressingStyle = Schemas["SetupCompleteRequest"]["s3_addressing_style"];
 
-export type Season = Schemas['SeasonOut'];
-export type Show = Schemas['ShowOut'];
-export type ShowDetail = Schemas['ShowDetailOut'];
-export type Episode = Schemas['EpisodeOut'];
-export type EpisodeDetail = Schemas['EpisodeDetailOut'];
-export type EpisodeStatus = Schemas['EpisodeStatus'];
-export type Source = Schemas['SourceOut'];
-export type FaceTrack = Schemas['FaceTrackOut'];
-export type SpeakerTurn = Schemas['SpeakerTurnOut'];
-export type Transcript = Schemas['TranscriptOut'];
-export type TranscriptSegment = Schemas['TranscriptSegmentOut'];
-export type Job = Schemas['JobOut'];
-export type Person = Schemas['PersonOut'];
-export type PersonDetail = Schemas['PersonDetailOut'];
-export type Voiceprint = Schemas['VoiceprintOut'];
-export type Faceprint = Schemas['FaceprintOut'];
-export type MatchOverview = Schemas['MatchOverviewOut'];
-export type PersonMatch = Schemas['MatchOut'];
-export type FaceCluster = Schemas['FaceClusterOut'];
-export type FaceClusters = Schemas['FaceClustersOut'];
-export type FaceClusterSuggestion = Schemas['FaceClusterSuggestionOut'];
-export type FaceConflict = Schemas['FaceConflictOut'];
-export type Mic = Schemas['MicOut'];
-export type IdentityCandidate = Schemas['IdentityCandidateOut'];
-export type FaceSuggestion = Schemas['FaceSuggestionOut'];
-export type ClusterSuggestion = Schemas['ClusterSuggestionOut'];
-export type IdentitySuggestions = Schemas['IdentitySuggestionsOut'];
-export type Model = Schemas['ModelOut'];
-export type TrainingRun = Schemas['TrainingRunOut'];
-export type TrainingRunCreate = Schemas['TrainingRunCreate'];
-export type ModelKind = Model['kind'];
-export type EditSession = Schemas['EditSessionOut'];
-export type EditProxiesPreparing = Schemas['EditProxiesPreparingOut'];
+export type Season = Schemas["SeasonOut"];
+export type Show = Schemas["ShowOut"];
+export type ShowDetail = Schemas["ShowDetailOut"];
+export type Episode = Schemas["EpisodeOut"];
+export type EpisodeDetail = Schemas["EpisodeDetailOut"];
+export type EpisodeStatus = Schemas["EpisodeStatus"];
+export type Source = Schemas["SourceOut"];
+export type FaceTrack = Schemas["FaceTrackOut"];
+export type SpeakerTurn = Schemas["SpeakerTurnOut"];
+export type Transcript = Schemas["TranscriptOut"];
+export type TranscriptSegment = Schemas["TranscriptSegmentOut"];
+export type Job = Schemas["JobOut"];
+export type Person = Schemas["PersonOut"];
+export type PersonDetail = Schemas["PersonDetailOut"];
+export type Voiceprint = Schemas["VoiceprintOut"];
+export type Faceprint = Schemas["FaceprintOut"];
+export type MatchOverview = Schemas["MatchOverviewOut"];
+export type PersonMatch = Schemas["MatchOut"];
+export type FaceCluster = Schemas["FaceClusterOut"];
+export type FaceClusters = Schemas["FaceClustersOut"];
+export type FaceClusterSuggestion = Schemas["FaceClusterSuggestionOut"];
+export type FaceConflict = Schemas["FaceConflictOut"];
+export type Mic = Schemas["MicOut"];
+export type IdentityCandidate = Schemas["IdentityCandidateOut"];
+export type FaceSuggestion = Schemas["FaceSuggestionOut"];
+export type ClusterSuggestion = Schemas["ClusterSuggestionOut"];
+export type IdentitySuggestions = Schemas["IdentitySuggestionsOut"];
+export type Model = Schemas["ModelOut"];
+export type TrainingRun = Schemas["TrainingRunOut"];
+export type TrainingRunCreate = Schemas["TrainingRunCreate"];
+export type ModelKind = Model["kind"];
+export type EditSession = Schemas["EditSessionOut"];
+export type EditProxiesPreparing = Schemas["EditProxiesPreparingOut"];
 
-export type Resource = Schemas['ResourceOut'];
-export type ResourceUpdate = Schemas['ResourceUpdate'];
+export type Resource = Schemas["ResourceOut"];
+export type ResourceUpdate = Schemas["ResourceUpdate"];
 
 /** The catalog kinds, in display order; mirrors the server's `RESOURCE_KINDS`. */
-export type ResourceKind = 'font' | 'end_card' | 'brand' | 'sfx';
+export type ResourceKind = "font" | "end_card" | "brand" | "sfx";
 
 export interface Page<T> {
   items: T[];
@@ -78,27 +78,27 @@ export interface Page<T> {
 }
 
 /** The single error envelope every failing API response uses. */
-export type ApiErrorBody = Schemas['ErrorOut'];
+export type ApiErrorBody = Schemas["ErrorOut"];
 
-export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 export type JobKind =
-  | 'analyze_episode'
-  | 'detect_faces'
-  | 'diarize_episode'
-  | 'detect_asd'
-  | 'embed_voices'
-  | 'embed_faces'
-  | 'export_labels'
-  | 'train_asd'
-  | 'train_voice'
-  | 'eval_run';
+  | "analyze_episode"
+  | "detect_faces"
+  | "diarize_episode"
+  | "detect_asd"
+  | "embed_voices"
+  | "embed_faces"
+  | "export_labels"
+  | "train_asd"
+  | "train_voice"
+  | "eval_run";
 
 /**
  * One `/ws/jobs` frame. The server sends exactly this type and nothing else
  * (no heartbeat): see `app/api/websocket.py`.
  */
 export interface JobsMessage {
-  type: 'jobs';
+  type: "jobs";
   items: Job[];
 }
 
@@ -106,10 +106,7 @@ export interface JobsMessage {
 // payload. Exact (not merely bidirectional assignability) so an added optional
 // key (for example a re-introduced `heartbeat?`) or a widened `type`/`items`
 // fails the web typecheck.
-type Exact<A, B> = (<G>() => G extends A ? 1 : 2) extends <G>() => G extends B ? 1 : 2
-  ? true
-  : false;
+type Exact<A, B> =
+  (<G>() => G extends A ? 1 : 2) extends <G>() => G extends B ? 1 : 2 ? true : false;
 type Expect<T extends true> = T;
-export type JobsMessageMatchesServer = Expect<
-  Exact<JobsMessage, { type: 'jobs'; items: Job[] }>
->;
+export type JobsMessageMatchesServer = Expect<Exact<JobsMessage, { type: "jobs"; items: Job[] }>>;

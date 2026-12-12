@@ -1,11 +1,9 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { http, HttpResponse } from 'msw';
-import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
-import { describe, expect, it } from 'vitest';
-import { ReactRouterUiProvider } from '@ui/adapters/react-router';
-import { MappingPage } from './MappingPage';
-import { CLEARED_MATCH, serveReviewApi } from '../test/review-api';
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { ReactRouterUiProvider } from "@ui/adapters/react-router";
+import { HttpResponse, http } from "msw";
+import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
+import { describe, expect, it } from "vitest";
 import {
   EPISODE_ID,
   FACE_ID,
@@ -25,25 +23,29 @@ import {
   makeTrack,
   makeTurn,
   PERSON_ID,
-} from '../test/fixtures';
-import { server } from '../test/server';
+} from "../test/fixtures";
+import { CLEARED_MATCH, serveReviewApi } from "../test/review-api";
+import { server } from "../test/server";
+import { MappingPage } from "./MappingPage";
 
-const DANA_ID = '55555555-5555-4555-8555-555555555555';
-const NEXT_EPISODE_ID = '99999999-9999-4999-8999-999999999999';
+const DANA_ID = "55555555-5555-4555-8555-555555555555";
+const NEXT_EPISODE_ID = "99999999-9999-4999-8999-999999999999";
 
 /** A real navigation so the page sees a new `:id` without remounting. */
 function EpisodeLink({ to }: { to: string }) {
   const navigate = useNavigate();
-  return <button onClick={() => navigate(to)}>Go to episode</button>;
+  return (
+    <button type="button" onClick={() => navigate(to)}>
+      Go to episode
+    </button>
+  );
 }
 
 function renderReviewPage(nextEpisodeId?: string) {
   return render(
     <MemoryRouter initialEntries={[`/episodes/${EPISODE_ID}/mapping`]}>
       <ReactRouterUiProvider>
-        {nextEpisodeId ? (
-          <EpisodeLink to={`/episodes/${nextEpisodeId}/mapping`} />
-        ) : null}
+        {nextEpisodeId ? <EpisodeLink to={`/episodes/${nextEpisodeId}/mapping`} /> : null}
         <Routes>
           <Route path="/episodes/:id/mapping" element={<MappingPage />} />
         </Routes>
@@ -53,158 +55,140 @@ function renderReviewPage(nextEpisodeId?: string) {
 }
 
 function queue(): HTMLElement {
-  return screen.getByRole('listbox', { name: 'Subject queue' });
+  return screen.getByRole("listbox", { name: "Subject queue" });
 }
 
 function personPicker(): HTMLElement {
   // ui-components APG focus carrier: the closed searchable trigger is a
   // button; the input carries role="combobox" only while the popup is open.
-  return screen.getByRole('button', { name: 'Person' });
+  return screen.getByRole("button", { name: "Person" });
 }
 
 async function selectPerson(user: ReturnType<typeof userEvent.setup>, name: string) {
   await user.click(personPicker());
-  const list = screen.getByRole('listbox', { name: 'Person' });
-  await user.click(within(list).getByRole('option', { name: new RegExp(name) }));
+  const list = screen.getByRole("listbox", { name: "Person" });
+  await user.click(within(list).getByRole("option", { name: new RegExp(name) }));
 }
 
 async function waitForCase() {
-  await screen.findByRole('heading', { name: 'Identity review' });
-  await screen.findByRole('listbox', { name: 'Subject queue' });
-  await within(queue()).findByRole('option', { name: /SUBJECT 01/ });
+  await screen.findByRole("heading", { name: "Identity review" });
+  await screen.findByRole("listbox", { name: "Subject queue" });
+  await within(queue()).findByRole("option", { name: /SUBJECT 01/ });
 }
 
-describe('MappingPage saves and drafts', () => {
-  it('writes once for one save action even when the stamp is clicked twice', async () => {
+describe("MappingPage saves and drafts", () => {
+  it("writes once for one save action even when the stamp is clicked twice", async () => {
     const user = userEvent.setup();
     const api = serveReviewApi({
       matches: [CLEARED_MATCH],
-      turns: [
-        makeTurn({ id: 'turn-b', cluster: 'SPEAKER_01', start_s: 20, end_s: 30 }),
-      ],
+      turns: [makeTurn({ id: "turn-b", cluster: "SPEAKER_01", start_s: 20, end_s: 30 })],
       writeDelayMs: 100,
     });
     renderReviewPage();
     await waitForCase();
 
     // The first subject is the only one, already fully evidenced: stamp it.
-    await user.dblClick(screen.getByRole('button', { name: 'Stamp identity' }));
+    await user.dblClick(screen.getByRole("button", { name: "Stamp identity" }));
 
     await waitFor(() => expect(api.writes).toBe(1));
     await waitFor(() =>
-      expect(
-        screen.getByRole('status', { name: 'Review updates' }),
-      ).toHaveTextContent('Moran stamped.'),
+      expect(screen.getByRole("status", { name: "Review updates" })).toHaveTextContent(
+        "Moran stamped.",
+      ),
     );
     // The guard held after the in-flight write settled too.
     expect(api.writes).toBe(1);
   });
 
-  it('keeps a pending draft across selection changes and a write-triggered reload', async () => {
+  it("keeps a pending draft across selection changes and a write-triggered reload", async () => {
     const user = userEvent.setup();
     serveReviewApi({
-      matches: [
-        makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 }),
-        CLEARED_MATCH,
-      ],
+      matches: [makeMatch({ cluster: "SPEAKER_00", turn_count: 1, duration_s: 10 }), CLEARED_MATCH],
     });
     renderReviewPage();
     await waitForCase();
 
     // Edit subject 01's person without saving.
-    await selectPerson(user, 'Moran');
-    expect(personPicker()).toHaveTextContent('Moran');
+    await selectPerson(user, "Moran");
+    expect(personPicker()).toHaveTextContent("Moran");
 
     // A plain re-render (switch subject and back) keeps the draft.
-    const subjectOne = within(queue()).getByRole('option', { name: /SUBJECT 01/ });
-    await user.click(within(queue()).getByRole('option', { name: /SUBJECT 02/ }));
+    const subjectOne = within(queue()).getByRole("option", { name: /SUBJECT 01/ });
+    await user.click(within(queue()).getByRole("option", { name: /SUBJECT 02/ }));
     await user.click(subjectOne);
-    expect(personPicker()).toHaveTextContent('Moran');
+    expect(personPicker()).toHaveTextContent("Moran");
 
     // Stamping subject 02 reloads the case file; the preserve guard must keep
     // subject 01's unsaved draft, including its edited person.
-    await user.click(within(queue()).getByRole('option', { name: /SUBJECT 02/ }));
-    await user.click(screen.getByRole('button', { name: 'Stamp identity' }));
+    await user.click(within(queue()).getByRole("option", { name: /SUBJECT 02/ }));
+    await user.click(screen.getByRole("button", { name: "Stamp identity" }));
 
     await waitFor(() =>
-      expect(
-        within(queue()).getByRole('option', { name: /SUBJECT 01/ }),
-      ).toHaveAttribute('aria-selected', 'true'),
+      expect(within(queue()).getByRole("option", { name: /SUBJECT 01/ })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      ),
     );
-    expect(personPicker()).toHaveTextContent('Moran');
+    expect(personPicker()).toHaveTextContent("Moran");
   });
 
-  it('announces a failed stamp in the polite region with the API detail', async () => {
+  it("announces a failed stamp in the polite region with the API detail", async () => {
     const user = userEvent.setup();
     serveReviewApi({
       matches: [CLEARED_MATCH],
-      turns: [
-        makeTurn({ id: 'turn-b', cluster: 'SPEAKER_01', start_s: 20, end_s: 30 }),
-      ],
+      turns: [makeTurn({ id: "turn-b", cluster: "SPEAKER_01", start_s: 20, end_s: 30 })],
     });
     server.use(
-      http.post('/api/episodes/:id/match', () =>
-        HttpResponse.json(
-          { code: 'Conflict', detail: 'the match is locked' },
-          { status: 409 },
-        ),
+      http.post("/api/episodes/:id/match", () =>
+        HttpResponse.json({ code: "Conflict", detail: "the match is locked" }, { status: 409 }),
       ),
     );
     renderReviewPage();
     await waitForCase();
 
-    await user.click(screen.getByRole('button', { name: 'Stamp identity' }));
+    await user.click(screen.getByRole("button", { name: "Stamp identity" }));
 
     await waitFor(() =>
-      expect(
-        screen.getByRole('status', { name: 'Review updates' }),
-      ).toHaveTextContent('Stamp failed for Moran: the match is locked'),
+      expect(screen.getByRole("status", { name: "Review updates" })).toHaveTextContent(
+        "Stamp failed for Moran: the match is locked",
+      ),
     );
-    expect(screen.getByText('the match is locked')).toBeInTheDocument();
+    expect(screen.getByText("the match is locked")).toBeInTheDocument();
   });
 
-  it('re-announces an identical consecutive failure in the polite region', async () => {
+  it("re-announces an identical consecutive failure in the polite region", async () => {
     const user = userEvent.setup();
     serveReviewApi({
       matches: [CLEARED_MATCH],
-      turns: [
-        makeTurn({ id: 'turn-b', cluster: 'SPEAKER_01', start_s: 20, end_s: 30 }),
-      ],
+      turns: [makeTurn({ id: "turn-b", cluster: "SPEAKER_01", start_s: 20, end_s: 30 })],
     });
     server.use(
-      http.post('/api/episodes/:id/match', () =>
-        HttpResponse.json(
-          { code: 'Conflict', detail: 'the match is locked' },
-          { status: 409 },
-        ),
+      http.post("/api/episodes/:id/match", () =>
+        HttpResponse.json({ code: "Conflict", detail: "the match is locked" }, { status: 409 }),
       ),
     );
     renderReviewPage();
     await waitForCase();
 
-    const region = screen.getByRole('status', { name: 'Review updates' });
+    const region = screen.getByRole("status", { name: "Review updates" });
 
-    await user.click(screen.getByRole('button', { name: 'Stamp identity' }));
+    await user.click(screen.getByRole("button", { name: "Stamp identity" }));
     await waitFor(() =>
-      expect(region).toHaveTextContent(
-        'Stamp failed for Moran: the match is locked',
-      ),
+      expect(region).toHaveTextContent("Stamp failed for Moran: the match is locked"),
     );
     const firstAnnouncement = region.firstElementChild;
     expect(firstAnnouncement).not.toBeNull();
 
     // The same 409 twice must render a fresh live-region node: React would
     // otherwise bail out on the identical state value and stay silent.
-    await user.click(screen.getByRole('button', { name: 'Stamp identity' }));
-    await waitFor(() =>
-      expect(region.firstElementChild).not.toBe(firstAnnouncement),
-    );
-    expect(region).toHaveTextContent('Stamp failed for Moran: the match is locked');
+    await user.click(screen.getByRole("button", { name: "Stamp identity" }));
+    await waitFor(() => expect(region.firstElementChild).not.toBe(firstAnnouncement));
+    expect(region).toHaveTextContent("Stamp failed for Moran: the match is locked");
   });
 });
 
-describe('MappingPage suggestions', () => {
-  const dana = makePerson({ id: DANA_ID, name: 'Dana', role: 'guest' });
+describe("MappingPage suggestions", () => {
+  const dana = makePerson({ id: DANA_ID, name: "Dana", role: "guest" });
 
   function suggestionsFor(cluster: string) {
     return makeIdentitySuggestions({
@@ -214,7 +198,7 @@ describe('MappingPage suggestions', () => {
           voice_candidates: [
             makeIdentityCandidate({
               person_id: DANA_ID,
-              person_name: 'Dana',
+              person_name: "Dana",
               score: 0.83,
             }),
           ],
@@ -224,183 +208,156 @@ describe('MappingPage suggestions', () => {
     });
   }
 
-  it('Use fills only the person draft, writes nothing, and Stamp sends it without a face pick', async () => {
+  it("Use fills only the person draft, writes nothing, and Stamp sends it without a face pick", async () => {
     const user = userEvent.setup();
     const api = serveReviewApi({
       matches: [
         makeMatch({
-          cluster: 'SPEAKER_01',
+          cluster: "SPEAKER_01",
           turn_count: 1,
           duration_s: 10,
           voiceprint: true,
         }),
       ],
-      turns: [
-        makeTurn({ id: 'turn-b', cluster: 'SPEAKER_01', start_s: 0, end_s: 10 }),
-      ],
+      turns: [makeTurn({ id: "turn-b", cluster: "SPEAKER_01", start_s: 0, end_s: 10 })],
       people: [makePerson(), dana],
-      suggestions: suggestionsFor('SPEAKER_01'),
+      suggestions: suggestionsFor("SPEAKER_01"),
     });
     renderReviewPage();
     await waitForCase();
 
-    await user.click(screen.getByRole('button', { name: /Use Dana/ }));
-    expect(personPicker()).toHaveTextContent('Dana');
+    await user.click(screen.getByRole("button", { name: /Use Dana/ }));
+    expect(personPicker()).toHaveTextContent("Dana");
     expect(api.writes).toBe(0);
 
     // The face-suggestion row and the contact-sheet picker are gone from the
     // voice flow: face evidence attaches to the person separately.
-    expect(screen.queryByRole('button', { name: /Use face/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Use face/ })).not.toBeInTheDocument();
     expect(screen.queryByText(/Contact sheet/)).not.toBeInTheDocument();
-    expect(screen.queryByRole('group', { name: 'Face candidates' })).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Face candidates" })).not.toBeInTheDocument();
 
-    const stamp = screen.getByRole('button', { name: 'Stamp identity' });
+    const stamp = screen.getByRole("button", { name: "Stamp identity" });
     await waitFor(() => expect(stamp).toBeEnabled());
     await user.click(stamp);
 
     await waitFor(() => expect(api.writes).toBe(1));
     expect(api.lastWrite).toEqual({
-      cluster: 'SPEAKER_01',
+      cluster: "SPEAKER_01",
       person_id: DANA_ID,
       face_track_id: null,
       confirmed: true,
     });
   });
 
-  it('keeps a dismissal across subject switches for the page session', async () => {
+  it("keeps a dismissal across subject switches for the page session", async () => {
     const user = userEvent.setup();
     serveReviewApi({
-      matches: [
-        makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 }),
-        CLEARED_MATCH,
-      ],
+      matches: [makeMatch({ cluster: "SPEAKER_00", turn_count: 1, duration_s: 10 }), CLEARED_MATCH],
       turns: [
-        makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 }),
-        makeTurn({ id: 'turn-b', cluster: 'SPEAKER_01', start_s: 20, end_s: 30 }),
+        makeTurn({ id: "turn-a", cluster: "SPEAKER_00", start_s: 0, end_s: 10 }),
+        makeTurn({ id: "turn-b", cluster: "SPEAKER_01", start_s: 20, end_s: 30 }),
       ],
       suggestions: makeIdentitySuggestions({
         clusters: [
-          makeClusterSuggestion({ cluster: 'SPEAKER_00' }),
-          makeClusterSuggestion({ cluster: 'SPEAKER_01' }),
+          makeClusterSuggestion({ cluster: "SPEAKER_00" }),
+          makeClusterSuggestion({ cluster: "SPEAKER_01" }),
         ],
       }),
     });
     renderReviewPage();
     await waitForCase();
 
-    expect(
-      screen.getByRole('group', { name: 'Suggestions' }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Suggestions" })).toBeInTheDocument();
     await user.click(
-      screen.getByRole('button', {
-        name: 'Dismiss suggestions for SUBJECT 01',
+      screen.getByRole("button", {
+        name: "Dismiss suggestions for SUBJECT 01",
       }),
     );
-    expect(
-      screen.queryByRole('group', { name: 'Suggestions' }),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Suggestions" })).not.toBeInTheDocument();
 
-    await user.click(
-      within(queue()).getByRole('option', { name: /SUBJECT 02/ }),
-    );
-    expect(
-      screen.getByRole('group', { name: 'Suggestions' }),
-    ).toBeInTheDocument();
+    await user.click(within(queue()).getByRole("option", { name: /SUBJECT 02/ }));
+    expect(screen.getByRole("group", { name: "Suggestions" })).toBeInTheDocument();
 
-    await user.click(
-      within(queue()).getByRole('option', { name: /SUBJECT 01/ }),
-    );
-    expect(
-      screen.queryByRole('group', { name: 'Suggestions' }),
-    ).not.toBeInTheDocument();
+    await user.click(within(queue()).getByRole("option", { name: /SUBJECT 01/ }));
+    expect(screen.queryByRole("group", { name: "Suggestions" })).not.toBeInTheDocument();
   });
 
-  it('still loads and stamps when the suggestions endpoint fails', async () => {
+  it("still loads and stamps when the suggestions endpoint fails", async () => {
     const user = userEvent.setup();
     const api = serveReviewApi({
       matches: [CLEARED_MATCH],
-      turns: [
-        makeTurn({ id: 'turn-b', cluster: 'SPEAKER_01', start_s: 0, end_s: 10 }),
-      ],
+      turns: [makeTurn({ id: "turn-b", cluster: "SPEAKER_01", start_s: 0, end_s: 10 })],
     });
     server.use(
-      http.get('/api/episodes/:id/matches/suggestions', () =>
-        HttpResponse.json({ detail: 'suggestions exploded' }, { status: 500 }),
+      http.get("/api/episodes/:id/matches/suggestions", () =>
+        HttpResponse.json({ detail: "suggestions exploded" }, { status: 500 }),
       ),
     );
     renderReviewPage();
     await waitForCase();
 
-    expect(await screen.findByText('Suggestions unavailable')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Stamp identity' }));
+    expect(await screen.findByText("Suggestions unavailable")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Stamp identity" }));
     await waitFor(() => expect(api.writes).toBe(1));
   });
 
-  it('clears dismissals when the episode changes', async () => {
+  it("clears dismissals when the episode changes", async () => {
     const user = userEvent.setup();
     serveReviewApi({
       matches: [CLEARED_MATCH],
-      turns: [
-        makeTurn({ id: 'turn-b', cluster: 'SPEAKER_01', start_s: 0, end_s: 10 }),
-      ],
+      turns: [makeTurn({ id: "turn-b", cluster: "SPEAKER_01", start_s: 0, end_s: 10 })],
       suggestions: makeIdentitySuggestions({
-        clusters: [makeClusterSuggestion({ cluster: 'SPEAKER_01' })],
+        clusters: [makeClusterSuggestion({ cluster: "SPEAKER_01" })],
       }),
     });
     renderReviewPage(NEXT_EPISODE_ID);
     await waitForCase();
 
     await user.click(
-      screen.getByRole('button', {
-        name: 'Dismiss suggestions for SUBJECT 01',
+      screen.getByRole("button", {
+        name: "Dismiss suggestions for SUBJECT 01",
       }),
     );
-    expect(
-      screen.queryByRole('group', { name: 'Suggestions' }),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Suggestions" })).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Go to episode' }));
+    await user.click(screen.getByRole("button", { name: "Go to episode" }));
 
-    expect(
-      await screen.findByRole('group', { name: 'Suggestions' }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("group", { name: "Suggestions" })).toBeInTheDocument();
   });
 });
 
-describe('MappingPage status badges', () => {
-  const oneTurn = [makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 })];
+describe("MappingPage status badges", () => {
+  const oneTurn = [makeTurn({ id: "turn-a", cluster: "SPEAKER_00", start_s: 0, end_s: 10 })];
 
   async function sheet(): Promise<HTMLElement> {
-    return screen.findByRole('region', { name: 'SUBJECT 01 case file' });
+    return screen.findByRole("region", { name: "SUBJECT 01 case file" });
   }
 
   // One render smoke only: every badge state is owned by the draftStatusFor
   // unit tests in review.test.ts. Here we only pin that the sheet header and
   // the identity panel agree on the badge they render.
-  it('shows the same badge in both the sheet header and the identity panel (smoke)', async () => {
+  it("shows the same badge in both the sheet header and the identity panel (smoke)", async () => {
     serveReviewApi({
-      matches: [makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
+      matches: [makeMatch({ cluster: "SPEAKER_00", turn_count: 1, duration_s: 10 })],
       turns: oneTurn,
     });
     renderReviewPage();
     await waitForCase();
 
-    expect(within(await sheet()).getAllByText('Unreviewed')).toHaveLength(2);
+    expect(within(await sheet()).getAllByText("Unreviewed")).toHaveLength(2);
   });
 });
 
-describe('MappingPage export job', () => {
-  function serveExportJob(status: 'running' | 'failed', message: string) {
+describe("MappingPage export job", () => {
+  function serveExportJob(status: "running" | "failed", message: string) {
     serveReviewApi({
-      matches: [makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
-      turns: [makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 })],
+      matches: [makeMatch({ cluster: "SPEAKER_00", turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: "turn-a", cluster: "SPEAKER_00", start_s: 0, end_s: 10 })],
     });
     server.use(
-      http.get('/api/jobs', () =>
+      http.get("/api/jobs", () =>
         HttpResponse.json({
-          items: [
-            makeJob({ kind: 'export_labels', status, progress: 0.5, message }),
-          ],
+          items: [makeJob({ kind: "export_labels", status, progress: 0.5, message })],
           total: 1,
           limit: 100,
           offset: 0,
@@ -409,8 +366,8 @@ describe('MappingPage export job', () => {
     );
   }
 
-  it('labels a running export job and hides its backend message', async () => {
-    serveExportJob('running', 'track without embedding');
+  it("labels a running export job and hides its backend message", async () => {
+    serveExportJob("running", "track without embedding");
     renderReviewPage();
     await waitForCase();
 
@@ -418,193 +375,185 @@ describe('MappingPage export job', () => {
     // wording, owned by errors.test.ts) stays hidden while running.
     const label = await screen.findByText(/Running/);
     expect(label.textContent).toMatch(/50%/);
-    expect(screen.queryByText('track without embedding')).not.toBeInTheDocument();
+    expect(screen.queryByText("track without embedding")).not.toBeInTheDocument();
     expect(screen.queryByText(/no face data/i)).not.toBeInTheDocument();
   });
 
-  it('shows the operator-mapped message for a failed export job', async () => {
-    serveExportJob('failed', 'track without embedding');
+  it("shows the operator-mapped message for a failed export job", async () => {
+    serveExportJob("failed", "track without embedding");
     renderReviewPage();
     await waitForCase();
 
     const label = await screen.findByText(/Failed/);
     expect(label.textContent).toMatch(/50%/);
     expect(screen.getByText(/no face data/i)).toBeInTheDocument();
-    expect(screen.queryByText('track without embedding')).not.toBeInTheDocument();
+    expect(screen.queryByText("track without embedding")).not.toBeInTheDocument();
   });
 });
 
-describe('MappingPage split', () => {
-  it('splits a turn into a new subject, selects it and announces the outcome', async () => {
+describe("MappingPage split", () => {
+  it("splits a turn into a new subject, selects it and announces the outcome", async () => {
     const user = userEvent.setup();
     const api = serveReviewApi({
-      matches: [
-        makeMatch({ cluster: 'SPEAKER_00', turn_count: 2, duration_s: 20 }),
-      ],
+      matches: [makeMatch({ cluster: "SPEAKER_00", turn_count: 2, duration_s: 20 })],
       turns: [
-        makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 }),
-        makeTurn({ id: 'turn-b', cluster: 'SPEAKER_00', start_s: 20, end_s: 30 }),
-        makeTurn({ id: 'turn-c', cluster: 'SPEAKER_01', start_s: 40, end_s: 50 }),
+        makeTurn({ id: "turn-a", cluster: "SPEAKER_00", start_s: 0, end_s: 10 }),
+        makeTurn({ id: "turn-b", cluster: "SPEAKER_00", start_s: 20, end_s: 30 }),
+        makeTurn({ id: "turn-c", cluster: "SPEAKER_01", start_s: 40, end_s: 50 }),
       ],
     });
     renderReviewPage();
     await waitForCase();
 
-    await user.click(screen.getByRole('button', { name: /Split subject/ }));
-    await user.click(screen.getByRole('checkbox', { name: /0:20/ }));
-    await user.click(screen.getByRole('button', { name: 'Split subject' }));
+    await user.click(screen.getByRole("button", { name: /Split subject/ }));
+    await user.click(screen.getByRole("checkbox", { name: /0:20/ }));
+    await user.click(screen.getByRole("button", { name: "Split subject" }));
 
     await waitFor(() =>
-      expect(
-        screen.getByRole('status', { name: 'Review updates' }),
-      ).toHaveTextContent('Subject split into SUBJECT 02.'),
+      expect(screen.getByRole("status", { name: "Review updates" })).toHaveTextContent(
+        "Subject split into SUBJECT 02.",
+      ),
     );
-    expect(api.splits).toEqual([
-      { cluster: 'SPEAKER_00', turn_ids: ['turn-b'] },
-    ]);
+    expect(api.splits).toEqual([{ cluster: "SPEAKER_00", turn_ids: ["turn-b"] }]);
     // The reloaded case file contains the new cluster and it is selected:
     // its sheet header names the subject code (not the raw cluster) and
     // its queue row (now SUBJECT 02) is active.
-    const sheet = await screen.findByRole('region', {
-      name: 'SUBJECT 02 case file',
+    const sheet = await screen.findByRole("region", {
+      name: "SUBJECT 02 case file",
     });
-    expect(within(sheet).getByText('SUBJECT 02')).toBeInTheDocument();
+    expect(within(sheet).getByText("SUBJECT 02")).toBeInTheDocument();
     expect(within(sheet).queryByText(/SPEAKER_00:s1/)).not.toBeInTheDocument();
     await waitFor(() =>
-      expect(
-        within(queue()).getByRole('option', { name: /SUBJECT 02/ }),
-      ).toHaveAttribute('aria-selected', 'true'),
+      expect(within(queue()).getByRole("option", { name: /SUBJECT 02/ })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      ),
     );
   });
 });
 
-describe('MappingPage dedicated mics', () => {
-  it('shows the mic label, prefills the unique person, and stamps voice without a face pick', async () => {
+describe("MappingPage dedicated mics", () => {
+  it("shows the mic label, prefills the unique person, and stamps voice without a face pick", async () => {
     const user = userEvent.setup();
     const api = serveReviewApi({
       matches: [
         makeMatch({
-          cluster: 'mic:host',
-          mic_key: 'host',
+          cluster: "mic:host",
+          mic_key: "host",
           turn_count: 1,
           duration_s: 10,
         }),
       ],
-      turns: [makeTurn({ id: 'turn-mic', cluster: 'mic:host', start_s: 0, end_s: 10 })],
-      people: [makePerson({ mics: [{ track_title: 'Host', gain_db: null }] })],
+      turns: [makeTurn({ id: "turn-mic", cluster: "mic:host", start_s: 0, end_s: 10 })],
+      people: [makePerson({ mics: [{ track_title: "Host", gain_db: null }] })],
     });
     renderReviewPage();
     await waitForCase();
 
-    const row = within(queue()).getByRole('option', { name: /HOST/ });
-    expect(row).toHaveTextContent('HOST');
-    expect(row).toHaveTextContent('SUBJECT 01');
-    expect(row).toHaveTextContent('Dedicated mic');
+    const row = within(queue()).getByRole("option", { name: /HOST/ });
+    expect(row).toHaveTextContent("HOST");
+    expect(row).toHaveTextContent("SUBJECT 01");
+    expect(row).toHaveTextContent("Dedicated mic");
 
-    const sheet = await screen.findByRole('region', { name: 'SUBJECT 01 case file' });
-    expect(within(sheet).getByRole('heading', { name: 'HOST' })).toBeInTheDocument();
-    expect(within(sheet).getByText('Dedicated mic')).toBeInTheDocument();
+    const sheet = await screen.findByRole("region", { name: "SUBJECT 01 case file" });
+    expect(within(sheet).getByRole("heading", { name: "HOST" })).toBeInTheDocument();
+    expect(within(sheet).getByText("Dedicated mic")).toBeInTheDocument();
 
     // Prefilled from the unique mic-title match, but never auto-confirmed.
-    expect(personPicker()).toHaveTextContent('Moran');
+    expect(personPicker()).toHaveTextContent("Moran");
     expect(api.writes).toBe(0);
 
-    const stamp = screen.getByRole('button', { name: 'Stamp identity' });
+    const stamp = screen.getByRole("button", { name: "Stamp identity" });
     await waitFor(() => expect(stamp).toBeEnabled());
     await user.click(stamp);
 
     await waitFor(() => expect(api.writes).toBe(1));
     expect(api.lastWrite).toEqual({
-      cluster: 'mic:host',
+      cluster: "mic:host",
       person_id: PERSON_ID,
       face_track_id: null,
       confirmed: true,
     });
     await waitFor(() =>
-      expect(
-        screen.getByRole('status', { name: 'Review updates' }),
-      ).toHaveTextContent(/stamped\./),
+      expect(screen.getByRole("status", { name: "Review updates" })).toHaveTextContent(/stamped\./),
     );
   });
 
-  it('does not prefill when the mic key matches two people', async () => {
+  it("does not prefill when the mic key matches two people", async () => {
     serveReviewApi({
       matches: [
         makeMatch({
-          cluster: 'mic:host',
-          mic_key: 'host',
+          cluster: "mic:host",
+          mic_key: "host",
           turn_count: 1,
           duration_s: 10,
         }),
       ],
-      turns: [makeTurn({ id: 'turn-mic', cluster: 'mic:host', start_s: 0, end_s: 10 })],
+      turns: [makeTurn({ id: "turn-mic", cluster: "mic:host", start_s: 0, end_s: 10 })],
       people: [
-        makePerson({ name: 'Host' }),
-        makePerson({ id: DANA_ID, name: 'Dana', aliases: ['host'] }),
+        makePerson({ name: "Host" }),
+        makePerson({ id: DANA_ID, name: "Dana", aliases: ["host"] }),
       ],
     });
     renderReviewPage();
     await waitForCase();
 
-    expect(personPicker()).toHaveTextContent('Unassigned');
+    expect(personPicker()).toHaveTextContent("Unassigned");
   });
 
-  it('does not prefill over a filed person', async () => {
+  it("does not prefill over a filed person", async () => {
     serveReviewApi({
       matches: [
         makeMatch({
-          cluster: 'mic:host',
-          mic_key: 'host',
+          cluster: "mic:host",
+          mic_key: "host",
           person_id: DANA_ID,
-          person_name: 'Dana',
+          person_name: "Dana",
           turn_count: 1,
           duration_s: 10,
         }),
       ],
-      turns: [makeTurn({ id: 'turn-mic', cluster: 'mic:host', start_s: 0, end_s: 10 })],
+      turns: [makeTurn({ id: "turn-mic", cluster: "mic:host", start_s: 0, end_s: 10 })],
       people: [
-        makePerson({ mics: [{ track_title: 'Host', gain_db: null }] }),
-        makePerson({ id: DANA_ID, name: 'Dana' }),
+        makePerson({ mics: [{ track_title: "Host", gain_db: null }] }),
+        makePerson({ id: DANA_ID, name: "Dana" }),
       ],
     });
     renderReviewPage();
     await waitForCase();
 
-    expect(personPicker()).toHaveTextContent('Dana');
+    expect(personPicker()).toHaveTextContent("Dana");
   });
 
-  it('stamps voice alone and preserves a legacy face track on the row', async () => {
+  it("stamps voice alone and preserves a legacy face track on the row", async () => {
     const user = userEvent.setup();
     const api = serveReviewApi({
       matches: [
         makeMatch({
-          cluster: 'SPEAKER_00',
+          cluster: "SPEAKER_00",
           face_track_id: FACE_ID,
           turn_count: 1,
           duration_s: 10,
           voiceprint: true,
         }),
       ],
-      turns: [makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 })],
-      people: [
-        makePerson(),
-        makePerson({ id: DANA_ID, name: 'Dana', role: 'guest' }),
-      ],
+      turns: [makeTurn({ id: "turn-a", cluster: "SPEAKER_00", start_s: 0, end_s: 10 })],
+      people: [makePerson(), makePerson({ id: DANA_ID, name: "Dana", role: "guest" })],
     });
     renderReviewPage();
     await waitForCase();
 
-    await selectPerson(user, 'Dana');
+    await selectPerson(user, "Dana");
     expect(await screen.findByText(/No face attached to Dana/)).toBeInTheDocument();
     expect(screen.queryByText(/Contact sheet/)).not.toBeInTheDocument();
 
-    const stamp = screen.getByRole('button', { name: 'Stamp identity' });
+    const stamp = screen.getByRole("button", { name: "Stamp identity" });
     await waitFor(() => expect(stamp).toBeEnabled());
     await user.click(stamp);
 
     await waitFor(() => expect(api.writes).toBe(1));
     expect(api.lastWrite).toEqual({
-      cluster: 'SPEAKER_00',
+      cluster: "SPEAKER_00",
       person_id: DANA_ID,
       face_track_id: FACE_ID,
       confirmed: true,
@@ -612,81 +561,75 @@ describe('MappingPage dedicated mics', () => {
   });
 });
 
-describe('MappingPage face clusters', () => {
-  const dana = makePerson({ id: DANA_ID, name: 'Dana', role: 'guest' });
+describe("MappingPage face clusters", () => {
+  const dana = makePerson({ id: DANA_ID, name: "Dana", role: "guest" });
 
   function faceQueueList(): HTMLElement {
-    return screen.getByRole('listbox', { name: 'Face cluster queue' });
+    return screen.getByRole("listbox", { name: "Face cluster queue" });
   }
 
   async function openFaceSheet(user: ReturnType<typeof userEvent.setup>, label: string) {
-    await user.click(within(faceQueueList()).getByRole('option', { name: new RegExp(label) }));
-    return screen.findByRole('region', { name: `${label} face cluster` });
+    await user.click(within(faceQueueList()).getByRole("option", { name: new RegExp(label) }));
+    return screen.findByRole("region", { name: `${label} face cluster` });
   }
 
-  it('assigns a person to the whole cluster from its sheet', async () => {
+  it("assigns a person to the whole cluster from its sheet", async () => {
     const user = userEvent.setup();
     const api = serveReviewApi({
-      matches: [makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
-      turns: [makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 })],
+      matches: [makeMatch({ cluster: "SPEAKER_00", turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: "turn-a", cluster: "SPEAKER_00", start_s: 0, end_s: 10 })],
       people: [makePerson(), dana],
     });
     renderReviewPage();
     await waitForCase();
 
-    const row = within(faceQueueList()).getByRole('option', { name: /FC1/ });
-    expect(row).toHaveTextContent('Unidentified');
+    const row = within(faceQueueList()).getByRole("option", { name: /FC1/ });
+    expect(row).toHaveTextContent("Unidentified");
 
-    const sheet = await openFaceSheet(user, 'FC1');
+    const sheet = await openFaceSheet(user, "FC1");
     // The face sheet replaces the subject sheet.
-    expect(screen.queryByRole('region', { name: 'SUBJECT 01 case file' })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "SUBJECT 01 case file" })).not.toBeInTheDocument();
 
-    await selectPerson(user, 'Dana');
-    await user.click(within(sheet).getByRole('button', { name: 'Stamp assignment' }));
+    await selectPerson(user, "Dana");
+    await user.click(within(sheet).getByRole("button", { name: "Stamp assignment" }));
 
     await waitFor(() =>
-      expect(api.faceAssigns).toEqual([
-        { key: 'fc1', person_id: DANA_ID, confirmed: true },
-      ]),
+      expect(api.faceAssigns).toEqual([{ key: "fc1", person_id: DANA_ID, confirmed: true }]),
     );
     await waitFor(() =>
-      expect(
-        screen.getByRole('status', { name: 'Review updates' }),
-      ).toHaveTextContent('Face cluster FC1 stamped to Dana.'),
+      expect(screen.getByRole("status", { name: "Review updates" })).toHaveTextContent(
+        "Face cluster FC1 stamped to Dana.",
+      ),
     );
-    expect(within(faceQueueList()).getByRole('option', { name: /FC1/ })).toHaveTextContent(
-      'Dana',
-    );
+    expect(within(faceQueueList()).getByRole("option", { name: /FC1/ })).toHaveTextContent("Dana");
   });
 
-  it('selecting a subject replaces the face sheet', async () => {
+  it("selecting a subject replaces the face sheet", async () => {
     const user = userEvent.setup();
     serveReviewApi({
-      matches: [makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
-      turns: [makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 })],
+      matches: [makeMatch({ cluster: "SPEAKER_00", turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: "turn-a", cluster: "SPEAKER_00", start_s: 0, end_s: 10 })],
     });
     renderReviewPage();
     await waitForCase();
 
-    await openFaceSheet(user, 'FC1');
-    await user.click(within(queue()).getByRole('option', { name: /SUBJECT 01/ }));
+    await openFaceSheet(user, "FC1");
+    await user.click(within(queue()).getByRole("option", { name: /SUBJECT 01/ }));
 
-    expect(
-      await screen.findByRole('region', { name: 'SUBJECT 01 case file' }),
-    ).toBeInTheDocument();
-    expect(screen.queryByRole('region', { name: 'FC1 face cluster' })).not.toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "SUBJECT 01 case file" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "FC1 face cluster" })).not.toBeInTheDocument();
   });
 
-  it('withdraws the assignment', async () => {
+  it("withdraws the assignment", async () => {
     const user = userEvent.setup();
     const api = serveReviewApi({
-      matches: [makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
-      turns: [makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 })],
+      matches: [makeMatch({ cluster: "SPEAKER_00", turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: "turn-a", cluster: "SPEAKER_00", start_s: 0, end_s: 10 })],
       faceClusters: makeFaceClusters({
         clusters: [
           makeFaceCluster({
             person_id: PERSON_ID,
-            person_name: 'Moran',
+            person_name: "Moran",
             confirmed: true,
           }),
         ],
@@ -695,134 +638,120 @@ describe('MappingPage face clusters', () => {
     renderReviewPage();
     await waitForCase();
 
-    const sheet = await openFaceSheet(user, 'FC1');
-    await user.click(within(sheet).getByRole('button', { name: /Withdraw assignment/ }));
+    const sheet = await openFaceSheet(user, "FC1");
+    await user.click(within(sheet).getByRole("button", { name: /Withdraw assignment/ }));
 
     await waitFor(() =>
-      expect(api.faceAssigns).toEqual([
-        { key: 'fc1', person_id: null, confirmed: false },
-      ]),
+      expect(api.faceAssigns).toEqual([{ key: "fc1", person_id: null, confirmed: false }]),
     );
     await waitFor(() =>
-      expect(
-        screen.getByRole('status', { name: 'Review updates' }),
-      ).toHaveTextContent('Face assignment withdrawn for FC1.'),
+      expect(screen.getByRole("status", { name: "Review updates" })).toHaveTextContent(
+        "Face assignment withdrawn for FC1.",
+      ),
     );
-    expect(within(faceQueueList()).getByRole('option', { name: /FC1/ })).toHaveTextContent(
-      'Unidentified',
+    expect(within(faceQueueList()).getByRole("option", { name: /FC1/ })).toHaveTextContent(
+      "Unidentified",
     );
   });
 
-  it('merges with another cluster via the merge dialog', async () => {
+  it("merges with another cluster via the merge dialog", async () => {
     const user = userEvent.setup();
     const api = serveReviewApi({
-      matches: [makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
-      turns: [makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 })],
+      matches: [makeMatch({ cluster: "SPEAKER_00", turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: "turn-a", cluster: "SPEAKER_00", start_s: 0, end_s: 10 })],
       tracks: [
         makeTrack(),
         makeTrack({
           id: FACE_TRACK_2_ID,
-          cluster: 'FACE_01',
-          source_id: 'source-cam',
+          cluster: "FACE_01",
+          source_id: "source-cam",
           start_s: 20,
           end_s: 30,
         }),
       ],
       sources: [
-        makeSource({ id: 'source-mic', kind: 'mic', key: 'host' }),
-        makeSource({ id: 'source-cam', kind: 'camera', key: 'cam2' }),
+        makeSource({ id: "source-mic", kind: "mic", key: "host" }),
+        makeSource({ id: "source-cam", kind: "camera", key: "cam2" }),
       ],
     });
     renderReviewPage();
     await waitForCase();
 
-    const sheet = await openFaceSheet(user, 'FC1');
-    await user.click(within(sheet).getByRole('button', { name: /Merge with/ }));
-    await user.click(screen.getByRole('radio', { name: /FC2/ }));
-    await user.click(screen.getByRole('button', { name: 'Merge into FC2' }));
+    const sheet = await openFaceSheet(user, "FC1");
+    await user.click(within(sheet).getByRole("button", { name: /Merge with/ }));
+    await user.click(screen.getByRole("radio", { name: /FC2/ }));
+    await user.click(screen.getByRole("button", { name: "Merge into FC2" }));
 
-    await waitFor(() =>
-      expect(api.faceMerges).toEqual([{ from_key: 'fc1', into_key: 'fc2' }]),
-    );
+    await waitFor(() => expect(api.faceMerges).toEqual([{ from_key: "fc1", into_key: "fc2" }]));
     // The mock renumbers keys by group order (like the backend): the merged
     // cluster is now first, so its fresh key is FC1, not the pre-merge FC2.
     await waitFor(() =>
-      expect(
-        screen.getByRole('status', { name: 'Review updates' }),
-      ).toHaveTextContent('Face clusters merged into FC1.'),
+      expect(screen.getByRole("status", { name: "Review updates" })).toHaveTextContent(
+        "Face clusters merged into FC1.",
+      ),
     );
-    expect(
-      await screen.findByRole('region', { name: 'FC1 face cluster' }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "FC1 face cluster" })).toBeInTheDocument();
   });
 
-  it('splits selected tracks into a new cluster via the split dialog', async () => {
+  it("splits selected tracks into a new cluster via the split dialog", async () => {
     const user = userEvent.setup();
     const api = serveReviewApi({
-      matches: [makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
-      turns: [makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 })],
+      matches: [makeMatch({ cluster: "SPEAKER_00", turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: "turn-a", cluster: "SPEAKER_00", start_s: 0, end_s: 10 })],
       tracks: [
         makeTrack(),
-        makeTrack({ id: FACE_TRACK_2_ID, cluster: 'FACE_00', start_s: 30, end_s: 40 }),
+        makeTrack({ id: FACE_TRACK_2_ID, cluster: "FACE_00", start_s: 30, end_s: 40 }),
       ],
     });
     renderReviewPage();
     await waitForCase();
 
-    const sheet = await openFaceSheet(user, 'FC1');
-    await user.click(within(sheet).getByRole('button', { name: /^Split…/ }));
-    await user.click(screen.getByRole('checkbox', { name: /0:30/ }));
-    await user.click(screen.getByRole('button', { name: 'Split face cluster' }));
+    const sheet = await openFaceSheet(user, "FC1");
+    await user.click(within(sheet).getByRole("button", { name: /^Split…/ }));
+    await user.click(screen.getByRole("checkbox", { name: /0:30/ }));
+    await user.click(screen.getByRole("button", { name: "Split face cluster" }));
 
     await waitFor(() =>
-      expect(api.faceSplits).toEqual([
-        { cluster_key: 'fc1', track_ids: [FACE_TRACK_2_ID] },
-      ]),
+      expect(api.faceSplits).toEqual([{ cluster_key: "fc1", track_ids: [FACE_TRACK_2_ID] }]),
     );
     await waitFor(() =>
-      expect(
-        screen.getByRole('status', { name: 'Review updates' }),
-      ).toHaveTextContent('Face cluster FC1 split into FC2.'),
+      expect(screen.getByRole("status", { name: "Review updates" })).toHaveTextContent(
+        "Face cluster FC1 split into FC2.",
+      ),
     );
-    expect(
-      await screen.findByRole('region', { name: 'FC2 face cluster' }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "FC2 face cluster" })).toBeInTheDocument();
   });
 
-  it('excludes a phantom track and re-includes it', async () => {
+  it("excludes a phantom track and re-includes it", async () => {
     const user = userEvent.setup();
     const api = serveReviewApi({
-      matches: [makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
-      turns: [makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 })],
+      matches: [makeMatch({ cluster: "SPEAKER_00", turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: "turn-a", cluster: "SPEAKER_00", start_s: 0, end_s: 10 })],
       tracks: [
         makeTrack(),
-        makeTrack({ id: FACE_TRACK_2_ID, cluster: 'FACE_00', start_s: 30, end_s: 40 }),
+        makeTrack({ id: FACE_TRACK_2_ID, cluster: "FACE_00", start_s: 30, end_s: 40 }),
       ],
     });
     renderReviewPage();
     await waitForCase();
 
-    const sheet = await openFaceSheet(user, 'FC1');
-    await user.click(
-      within(sheet).getByRole('button', { name: /Exclude track at 0:30/ }),
-    );
+    const sheet = await openFaceSheet(user, "FC1");
+    await user.click(within(sheet).getByRole("button", { name: /Exclude track at 0:30/ }));
 
     await waitFor(() =>
-      expect(api.faceExcludes).toEqual([
-        { track_id: FACE_TRACK_2_ID, excluded: true },
-      ]),
+      expect(api.faceExcludes).toEqual([{ track_id: FACE_TRACK_2_ID, excluded: true }]),
     );
     await waitFor(() =>
-      expect(
-        screen.getByRole('status', { name: 'Review updates' }),
-      ).toHaveTextContent('Face track excluded.'),
+      expect(screen.getByRole("status", { name: "Review updates" })).toHaveTextContent(
+        "Face track excluded.",
+      ),
     );
 
     // Membership changed, so the sheet remounted: re-find it before acting.
-    const sheetAfterExclude = await screen.findByRole('region', {
-      name: 'FC1 face cluster',
+    const sheetAfterExclude = await screen.findByRole("region", {
+      name: "FC1 face cluster",
     });
-    const reinState = await within(sheetAfterExclude).findByRole('button', {
+    const reinState = await within(sheetAfterExclude).findByRole("button", {
       name: /Re-include track at 0:30/,
     });
     await user.click(reinState);
@@ -833,37 +762,37 @@ describe('MappingPage face clusters', () => {
         { track_id: FACE_TRACK_2_ID, excluded: false },
       ]),
     );
-    const sheetAfterReinclude = await screen.findByRole('region', {
-      name: 'FC1 face cluster',
+    const sheetAfterReinclude = await screen.findByRole("region", {
+      name: "FC1 face cluster",
     });
     expect(
-      await within(sheetAfterReinclude).findByRole('button', {
+      await within(sheetAfterReinclude).findByRole("button", {
         name: /Exclude track at 0:30/,
       }),
     ).toBeInTheDocument();
   });
 
-  it('shows suggestion reasons and one-click merges, with a conflict warning', async () => {
+  it("shows suggestion reasons and one-click merges, with a conflict warning", async () => {
     const user = userEvent.setup();
     const api = serveReviewApi({
-      matches: [makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
-      turns: [makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 })],
+      matches: [makeMatch({ cluster: "SPEAKER_00", turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: "turn-a", cluster: "SPEAKER_00", start_s: 0, end_s: 10 })],
       tracks: [
         makeTrack(),
-        makeTrack({ id: FACE_TRACK_2_ID, cluster: 'FACE_01', start_s: 20, end_s: 30 }),
+        makeTrack({ id: FACE_TRACK_2_ID, cluster: "FACE_01", start_s: 20, end_s: 30 }),
       ],
       faceClusters: makeFaceClusters({
         clusters: [
           makeFaceCluster(),
           makeFaceCluster({
-            key: 'fc2',
+            key: "fc2",
             track_ids: [FACE_TRACK_2_ID],
             representative_track_id: FACE_TRACK_2_ID,
           }),
         ],
         suggestions: [
           makeFaceClusterSuggestion({
-            reasons: ['same seat on both cameras', 'similar angle'],
+            reasons: ["same seat on both cameras", "similar angle"],
           }),
         ],
         conflicts: [makeFaceConflict({ track_ids: [FACE_ID] })],
@@ -872,45 +801,41 @@ describe('MappingPage face clusters', () => {
     renderReviewPage();
     await waitForCase();
 
-    const sheet = await openFaceSheet(user, 'FC1');
+    const sheet = await openFaceSheet(user, "FC1");
     expect(within(sheet).getByText(/Conflict/)).toBeInTheDocument();
-    expect(within(sheet).getByText('same seat on both cameras')).toBeInTheDocument();
+    expect(within(sheet).getByText("same seat on both cameras")).toBeInTheDocument();
     expect(within(sheet).getByText(/avg cosine 0\.720/)).toBeInTheDocument();
 
-    await user.click(
-      within(sheet).getByRole('button', { name: 'Merge FC1 with FC2' }),
-    );
+    await user.click(within(sheet).getByRole("button", { name: "Merge FC1 with FC2" }));
 
-    await waitFor(() =>
-      expect(api.faceMerges).toEqual([{ from_key: 'fc1', into_key: 'fc2' }]),
-    );
+    await waitFor(() => expect(api.faceMerges).toEqual([{ from_key: "fc1", into_key: "fc2" }]));
     // Renumbered by group order after the merge: the merged cluster is FC1.
     await waitFor(() =>
-      expect(
-        screen.getByRole('status', { name: 'Review updates' }),
-      ).toHaveTextContent('Face clusters merged into FC1.'),
+      expect(screen.getByRole("status", { name: "Review updates" })).toHaveTextContent(
+        "Face clusters merged into FC1.",
+      ),
     );
   });
 
-  it('clears the face sheet when excluding the sole track renumbers the next cluster into its key', async () => {
+  it("clears the face sheet when excluding the sole track renumbers the next cluster into its key", async () => {
     const user = userEvent.setup();
     const api = serveReviewApi({
-      matches: [makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
-      turns: [makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 })],
+      matches: [makeMatch({ cluster: "SPEAKER_00", turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: "turn-a", cluster: "SPEAKER_00", start_s: 0, end_s: 10 })],
       tracks: [
         makeTrack(),
-        makeTrack({ id: FACE_TRACK_2_ID, cluster: 'FACE_01', start_s: 20, end_s: 30 }),
+        makeTrack({ id: FACE_TRACK_2_ID, cluster: "FACE_01", start_s: 20, end_s: 30 }),
       ],
       people: [makePerson(), dana],
       faceClusters: makeFaceClusters({
         clusters: [
           makeFaceCluster(),
           makeFaceCluster({
-            key: 'fc2',
+            key: "fc2",
             track_ids: [FACE_TRACK_2_ID],
             representative_track_id: FACE_TRACK_2_ID,
             person_id: DANA_ID,
-            person_name: 'Dana',
+            person_name: "Dana",
             confirmed: true,
           }),
         ],
@@ -919,56 +844,46 @@ describe('MappingPage face clusters', () => {
     renderReviewPage();
     await waitForCase();
 
-    const sheet = await openFaceSheet(user, 'FC1');
+    const sheet = await openFaceSheet(user, "FC1");
     // A stale draft choice on FC1 must never survive onto another cluster.
-    await selectPerson(user, 'Dana');
-    await user.click(
-      within(sheet).getByRole('button', { name: /Exclude track at 0:00/ }),
-    );
+    await selectPerson(user, "Dana");
+    await user.click(within(sheet).getByRole("button", { name: /Exclude track at 0:00/ }));
 
+    await waitFor(() => expect(api.faceExcludes).toEqual([{ track_id: FACE_ID, excluded: true }]));
     await waitFor(() =>
-      expect(api.faceExcludes).toEqual([{ track_id: FACE_ID, excluded: true }]),
-    );
-    await waitFor(() =>
-      expect(
-        screen.getByRole('status', { name: 'Review updates' }),
-      ).toHaveTextContent('Face track excluded.'),
+      expect(screen.getByRole("status", { name: "Review updates" })).toHaveTextContent(
+        "Face track excluded.",
+      ),
     );
 
     // FC1 vanished and Dana's old FC2 renumbered into the FC1 key. The
     // selection must clear (subject sheet back), not land on that cluster
     // with FC1's stale Dana draft ready to stamp.
-    expect(
-      await screen.findByRole('region', { name: 'SUBJECT 01 case file' }),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole('region', { name: /face cluster/ }),
-    ).not.toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "SUBJECT 01 case file" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: /face cluster/ })).not.toBeInTheDocument();
     expect(api.faceAssigns).toEqual([]);
-    expect(
-      within(faceQueueList()).getByRole('option', { name: /FC1/ }),
-    ).toHaveTextContent('Dana');
+    expect(within(faceQueueList()).getByRole("option", { name: /FC1/ })).toHaveTextContent("Dana");
   });
 
-  it('disables every face-sheet action while a suggestion merge is in flight', async () => {
+  it("disables every face-sheet action while a suggestion merge is in flight", async () => {
     const user = userEvent.setup();
     const api = serveReviewApi({
-      matches: [makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
-      turns: [makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 })],
+      matches: [makeMatch({ cluster: "SPEAKER_00", turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: "turn-a", cluster: "SPEAKER_00", start_s: 0, end_s: 10 })],
       tracks: [
         makeTrack(),
-        makeTrack({ id: FACE_TRACK_2_ID, cluster: 'FACE_01', start_s: 20, end_s: 30 }),
+        makeTrack({ id: FACE_TRACK_2_ID, cluster: "FACE_01", start_s: 20, end_s: 30 }),
       ],
       faceMergeDelayMs: 250,
       faceClusters: makeFaceClusters({
         clusters: [
           makeFaceCluster({
             person_id: PERSON_ID,
-            person_name: 'Moran',
+            person_name: "Moran",
             confirmed: true,
           }),
           makeFaceCluster({
-            key: 'fc2',
+            key: "fc2",
             track_ids: [FACE_TRACK_2_ID],
             representative_track_id: FACE_TRACK_2_ID,
           }),
@@ -979,41 +894,25 @@ describe('MappingPage face clusters', () => {
     renderReviewPage();
     await waitForCase();
 
-    const sheet = await openFaceSheet(user, 'FC1');
-    await user.click(
-      within(sheet).getByRole('button', { name: 'Merge FC1 with FC2' }),
-    );
+    const sheet = await openFaceSheet(user, "FC1");
+    await user.click(within(sheet).getByRole("button", { name: "Merge FC1 with FC2" }));
 
     // The page save slot holds for the whole write+reload: no concurrent
     // action can act on keys the merge is about to renumber.
     await waitFor(() =>
-      expect(
-        within(sheet).getByRole('button', { name: 'Merge FC1 with FC2' }),
-      ).toBeDisabled(),
+      expect(within(sheet).getByRole("button", { name: "Merge FC1 with FC2" })).toBeDisabled(),
     );
-    expect(
-      within(sheet).getByRole('button', { name: /Withdraw assignment/ }),
-    ).toBeDisabled();
-    expect(
-      within(sheet).getByRole('button', { name: 'Stamp assignment' }),
-    ).toBeDisabled();
-    expect(
-      within(sheet).getByRole('button', { name: /Merge with/ }),
-    ).toBeDisabled();
-    expect(
-      within(sheet).getByRole('button', { name: /^Split…/ }),
-    ).toBeDisabled();
-    expect(
-      within(sheet).getByRole('button', { name: /Exclude track/ }),
-    ).toBeDisabled();
+    expect(within(sheet).getByRole("button", { name: /Withdraw assignment/ })).toBeDisabled();
+    expect(within(sheet).getByRole("button", { name: "Stamp assignment" })).toBeDisabled();
+    expect(within(sheet).getByRole("button", { name: /Merge with/ })).toBeDisabled();
+    expect(within(sheet).getByRole("button", { name: /^Split…/ })).toBeDisabled();
+    expect(within(sheet).getByRole("button", { name: /Exclude track/ })).toBeDisabled();
 
+    await waitFor(() => expect(api.faceMerges).toEqual([{ from_key: "fc1", into_key: "fc2" }]));
     await waitFor(() =>
-      expect(api.faceMerges).toEqual([{ from_key: 'fc1', into_key: 'fc2' }]),
-    );
-    await waitFor(() =>
-      expect(
-        screen.getByRole('status', { name: 'Review updates' }),
-      ).toHaveTextContent('Face clusters merged into FC1.'),
+      expect(screen.getByRole("status", { name: "Review updates" })).toHaveTextContent(
+        "Face clusters merged into FC1.",
+      ),
     );
     expect(api.faceMerges).toHaveLength(1);
   });

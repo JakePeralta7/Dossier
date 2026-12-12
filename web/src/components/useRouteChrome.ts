@@ -1,12 +1,11 @@
-import { useEffect, useRef } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useEffect, useRef } from "react";
+import { useLocation } from "react-router-dom";
 
-const APP_NAME = 'Dossier';
+const APP_NAME = "Dossier";
 
 function mainHeading(): HTMLElement | null {
   return (
-    document.querySelector<HTMLElement>('main h1') ??
-    document.querySelector<HTMLElement>('h1')
+    document.querySelector<HTMLElement>("main h1") ?? document.querySelector<HTMLElement>("h1")
   );
 }
 

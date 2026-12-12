@@ -1,9 +1,9 @@
-import { useState } from 'react';
-import { Activity, Mic, ScanFace, Sparkles, Volume2 } from 'lucide-react';
-import type { AnalysisJobKind } from '../../api/client';
-import { formatDateTime, jobStatusLabel } from '../../api/format';
-import type { Job } from '../../api/types';
-import { Button, Card, CardBody, CardHeader, cn } from '@ui';
+import { Button, Card, CardBody, CardHeader, cn } from "@ui";
+import { Activity, Mic, ScanFace, Sparkles, Volume2 } from "lucide-react";
+import { useState } from "react";
+import type { AnalysisJobKind } from "../../api/client";
+import { formatDateTime, jobStatusLabel } from "../../api/format";
+import type { Job } from "../../api/types";
 
 const KINDS: {
   kind: AnalysisJobKind;
@@ -12,34 +12,34 @@ const KINDS: {
   icon: typeof ScanFace;
 }[] = [
   {
-    kind: 'analyze_episode',
-    label: 'Analyze episode',
+    kind: "analyze_episode",
+    label: "Analyze episode",
     description:
-      'Faces, speaker turns and voiceprints in one pass, plus face matching and active-speaker detection when configured. Review in Identity review when it finishes.',
+      "Faces, speaker turns and voiceprints in one pass, plus face matching and active-speaker detection when configured. Review in Identity review when it finishes.",
     icon: Sparkles,
   },
   {
-    kind: 'detect_faces',
-    label: 'Detect faces',
-    description: 'Sample the angles, find and group faces, and save face thumbnails.',
+    kind: "detect_faces",
+    label: "Detect faces",
+    description: "Sample the angles, find and group faces, and save face thumbnails.",
     icon: ScanFace,
   },
   {
-    kind: 'diarize_episode',
-    label: 'Diarize',
-    description: 'Find who speaks when, using each microphone recording.',
+    kind: "diarize_episode",
+    label: "Diarize",
+    description: "Find who speaks when, using each microphone recording.",
     icon: Mic,
   },
   {
-    kind: 'embed_voices',
-    label: 'Embed voices',
-    description: 'Save a voice sample for each speaker.',
+    kind: "embed_voices",
+    label: "Embed voices",
+    description: "Save a voice sample for each speaker.",
     icon: Volume2,
   },
   {
-    kind: 'detect_asd',
-    label: 'Active speaker',
-    description: 'Work out which face is speaking at each moment.',
+    kind: "detect_asd",
+    label: "Active speaker",
+    description: "Work out which face is speaking at each moment.",
     icon: Activity,
   },
 ];
@@ -68,7 +68,7 @@ export function AnalysisPanel({ jobs, onEnqueue, outputs = {} }: AnalysisPanelPr
   // Attribution for outputs produced by the combined pipeline: the most
   // recent succeeded analyze job (jobs arrive newest-first).
   const analyzeJob = jobs.find(
-    (job) => job.kind === 'analyze_episode' && job.status === 'succeeded',
+    (job) => job.kind === "analyze_episode" && job.status === "succeeded",
   );
   const analyzeTime = analyzeJob ? formatJobTime(analyzeJob) : null;
 
@@ -78,7 +78,7 @@ export function AnalysisPanel({ jobs, onEnqueue, outputs = {} }: AnalysisPanelPr
     try {
       await onEnqueue(kind);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not start the job.');
+      setError(err instanceof Error ? err.message : "Could not start the job.");
     } finally {
       setBusy(null);
     }
@@ -86,33 +86,23 @@ export function AnalysisPanel({ jobs, onEnqueue, outputs = {} }: AnalysisPanelPr
 
   return (
     <Card variant="bordered" padding="none">
-      <CardHeader
-        title="Analysis"
-        description="Run a step to update the timeline."
-      />
+      <CardHeader title="Analysis" description="Run a step to update the timeline." />
       <CardBody>
         <div className="grid gap-3 md:grid-cols-2">
           {KINDS.map((entry) => {
             const job = latest.get(entry.kind);
-            const running = job?.status === 'queued' || job?.status === 'running';
+            const running = job?.status === "queued" || job?.status === "running";
             const Icon = entry.icon;
             // Precedence: running > failed > succeeded (separate job) >
             // done from outputs > cancelled job > never. A failed separate
             // job therefore still surfaces its error even when stale outputs
             // from an earlier run are present.
-            const hasOutputs =
-              entry.kind !== 'analyze_episode' && outputs[entry.kind] === true;
+            const hasOutputs = entry.kind !== "analyze_episode" && outputs[entry.kind] === true;
             const showDone =
-              hasOutputs &&
-              !running &&
-              job?.status !== 'failed' &&
-              job?.status !== 'succeeded';
+              hasOutputs && !running && job?.status !== "failed" && job?.status !== "succeeded";
             const jobTime = job ? formatJobTime(job) : null;
             return (
-              <div
-                key={entry.kind}
-                className="rounded-lg border border-border bg-bg-inset p-3"
-              >
+              <div key={entry.kind} className="rounded-lg border border-border bg-bg-inset p-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex min-w-0 gap-2">
                     <Icon className="mt-0.5 shrink-0 text-fg-muted" size={16} />
@@ -134,31 +124,27 @@ export function AnalysisPanel({ jobs, onEnqueue, outputs = {} }: AnalysisPanelPr
                 {showDone ? (
                   <p className="mt-3 text-[11px] text-fg-subtle">
                     <span className="font-medium text-success-700">
-                      {analyzeJob
-                        ? 'Ran via Analyze episode'
-                        : 'Done — no separate run recorded'}
+                      {analyzeJob ? "Ran via Analyze episode" : "Done — no separate run recorded"}
                     </span>
                     {analyzeJob && analyzeTime ? <span> · {analyzeTime}</span> : null}
                   </p>
                 ) : job ? (
                   <div className="mt-3 space-y-1">
                     <div className="flex items-center justify-between text-[11px] text-fg-muted">
-                      <span className={statusClass(job.status)}>
-                        {jobStatusLabel(job.status)}
-                      </span>
+                      <span className={statusClass(job.status)}>{jobStatusLabel(job.status)}</span>
                       {jobTime ? <span className="text-fg-subtle">{jobTime}</span> : null}
                       <span>{Math.round(job.progress * 100)}%</span>
                     </div>
                     <div className="h-1.5 overflow-hidden rounded-full bg-bg-muted">
                       <div
                         className={cn(
-                          'h-full rounded-full transition-[width]',
-                          job.status === 'failed' ? 'bg-danger-500' : 'bg-accent-500',
+                          "h-full rounded-full transition-[width]",
+                          job.status === "failed" ? "bg-danger-500" : "bg-accent-500",
                         )}
                         style={{ width: `${Math.max(0, Math.min(100, job.progress * 100))}%` }}
                       />
                     </div>
-                    {job.status === 'failed' && job.message ? (
+                    {job.status === "failed" && job.message ? (
                       <p className="truncate text-[11px] text-fg-subtle">{job.message}</p>
                     ) : null}
                   </div>
@@ -183,9 +169,9 @@ function formatJobTime(job: Job): string | null {
   return formatDateTime(job.finished_at ?? job.started_at ?? job.created_at);
 }
 
-function statusClass(status: Job['status']): string {
-  if (status === 'failed') return 'font-medium text-danger-700';
-  if (status === 'succeeded') return 'font-medium text-success-700';
-  if (status === 'running') return 'font-medium text-accent-700';
-  return 'text-fg-muted';
+function statusClass(status: Job["status"]): string {
+  if (status === "failed") return "font-medium text-danger-700";
+  if (status === "succeeded") return "font-medium text-success-700";
+  if (status === "running") return "font-medium text-accent-700";
+  return "text-fg-muted";
 }

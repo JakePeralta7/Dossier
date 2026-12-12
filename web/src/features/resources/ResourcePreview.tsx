@@ -1,18 +1,18 @@
-import { useEffect, useState } from 'react';
-import { api } from '../../api/client';
-import type { Resource } from '../../api/types';
-import { mediaFamily } from './kinds';
+import { useEffect, useState } from "react";
+import { api } from "../../api/client";
+import type { Resource } from "../../api/types";
+import { mediaFamily } from "./kinds";
 
-type FontState = 'loading' | 'ready' | 'failed';
+type FontState = "loading" | "ready" | "failed";
 
 function FontPreview({ resource, url }: { resource: Resource; url: string }) {
   const family = `dossier-resource-${resource.id}`;
-  const [state, setState] = useState<FontState>('loading');
+  const [state, setState] = useState<FontState>("loading");
 
   useEffect(() => {
-    setState('loading');
-    if (typeof FontFace === 'undefined') {
-      setState('failed');
+    setState("loading");
+    if (typeof FontFace === "undefined") {
+      setState("failed");
       return;
     }
     const fonts = document.fonts as FontFaceSet | undefined;
@@ -24,10 +24,10 @@ function FontPreview({ resource, url }: { resource: Resource; url: string }) {
       .then(() => {
         if (cancelled) return;
         fonts?.add(face);
-        setState('ready');
+        setState("ready");
       })
       .catch(() => {
-        if (!cancelled) setState('failed');
+        if (!cancelled) setState("failed");
       });
     return () => {
       cancelled = true;
@@ -39,11 +39,11 @@ function FontPreview({ resource, url }: { resource: Resource; url: string }) {
     <div className="rounded-md border border-border bg-bg-inset p-3">
       <p
         className="text-2xl leading-relaxed text-fg"
-        style={state === 'ready' ? { fontFamily: `"${family}"` } : undefined}
+        style={state === "ready" ? { fontFamily: `"${family}"` } : undefined}
       >
         The quick brown fox · שלום עולם 0123
       </p>
-      {state === 'failed' ? (
+      {state === "failed" ? (
         <p className="mt-1 text-xs text-fg-faint">Preview unavailable.</p>
       ) : null}
     </div>
@@ -59,8 +59,8 @@ export function ResourcePreview({ resource }: { resource: Resource }) {
   const url = api.resourceFileUrl(resource.show_id, resource.id);
   const family = mediaFamily(resource.mime);
 
-  if (family === 'font') return <FontPreview resource={resource} url={url} />;
-  if (family === 'image') {
+  if (family === "font") return <FontPreview resource={resource} url={url} />;
+  if (family === "image") {
     return (
       <img
         src={url}
@@ -69,7 +69,7 @@ export function ResourcePreview({ resource }: { resource: Resource }) {
       />
     );
   }
-  if (family === 'video') {
+  if (family === "video") {
     return (
       <video
         controls
@@ -79,7 +79,7 @@ export function ResourcePreview({ resource }: { resource: Resource }) {
       />
     );
   }
-  if (family === 'audio') {
+  if (family === "audio") {
     return <audio controls src={url} className="w-full" />;
   }
   return null;

@@ -1,9 +1,9 @@
-import { StrictMode, useEffect, useState } from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
-import { describe, expect, it } from 'vitest';
-import { useRouteChrome } from './useRouteChrome';
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { StrictMode, useEffect, useState } from "react";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
+import { describe, expect, it } from "vitest";
+import { useRouteChrome } from "./useRouteChrome";
 
 function Chrome() {
   useRouteChrome();
@@ -20,9 +20,9 @@ function Page({ title, to }: { title: string; to: string }) {
 }
 
 function AsyncTitle() {
-  const [title, setTitle] = useState('Loading');
+  const [title, setTitle] = useState("Loading");
   useEffect(() => {
-    const timer = setTimeout(() => setTitle('Loaded'), 0);
+    const timer = setTimeout(() => setTitle("Loaded"), 0);
     return () => clearTimeout(timer);
   }, []);
   return <h1>{title}</h1>;
@@ -52,32 +52,32 @@ function renderApp(initial: string) {
   );
 }
 
-describe('useRouteChrome', () => {
-  it('sets the title on first mount without stealing focus', () => {
-    renderApp('/');
-    expect(document.title).toBe('Dashboard · Dossier');
-    expect(screen.getByRole('heading', { name: 'Dashboard' })).not.toHaveFocus();
+describe("useRouteChrome", () => {
+  it("sets the title on first mount without stealing focus", () => {
+    renderApp("/");
+    expect(document.title).toBe("Dashboard · Dossier");
+    expect(screen.getByRole("heading", { name: "Dashboard" })).not.toHaveFocus();
   });
 
-  it('updates the title and focuses the heading after a route change', async () => {
+  it("updates the title and focuses the heading after a route change", async () => {
     const user = userEvent.setup();
-    renderApp('/');
-    await user.click(screen.getByRole('link', { name: 'Continue' }));
+    renderApp("/");
+    await user.click(screen.getByRole("link", { name: "Continue" }));
 
-    await waitFor(() => expect(document.title).toBe('Shows · Dossier'));
-    expect(screen.getByRole('heading', { name: 'Shows' })).toHaveFocus();
+    await waitFor(() => expect(document.title).toBe("Shows · Dossier"));
+    expect(screen.getByRole("heading", { name: "Shows" })).toHaveFocus();
   });
 
-  it('sets the title and does not throw when the route has no heading', async () => {
+  it("sets the title and does not throw when the route has no heading", async () => {
     const user = userEvent.setup();
-    renderApp('/blank');
-    expect(document.title).toBe('Dossier');
-    await user.click(screen.getByRole('link', { name: 'Home' }));
-    await waitFor(() => expect(document.title).toBe('Dashboard · Dossier'));
+    renderApp("/blank");
+    expect(document.title).toBe("Dossier");
+    await user.click(screen.getByRole("link", { name: "Home" }));
+    await waitFor(() => expect(document.title).toBe("Dashboard · Dossier"));
   });
 
-  it('follows the heading when its text changes after the route renders', async () => {
-    renderApp('/async');
-    await waitFor(() => expect(document.title).toBe('Loaded · Dossier'));
+  it("follows the heading when its text changes after the route renders", async () => {
+    renderApp("/async");
+    await waitFor(() => expect(document.title).toBe("Loaded · Dossier"));
   });
 });

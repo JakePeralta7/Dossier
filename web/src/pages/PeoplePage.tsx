@@ -1,6 +1,3 @@
-import { useEffect, useState } from 'react';
-import { KeyRound, ScanFace, UserPlus, Users } from 'lucide-react';
-import { useParams } from 'react-router-dom';
 import {
   Badge,
   Breadcrumbs,
@@ -17,26 +14,29 @@ import {
   Input,
   Loading,
   PageLayout,
-} from '@ui';
-import { api } from '../api/client';
-import type { Person, PersonDetail, ShowDetail } from '../api/types';
+} from "@ui";
+import { KeyRound, ScanFace, UserPlus, Users } from "lucide-react";
+import { useEffect, useState } from "react";
+import { useParams } from "react-router-dom";
+import { api } from "../api/client";
+import type { Person, PersonDetail, ShowDetail } from "../api/types";
 
 function hasConsent(person: Person): boolean {
   const consent = person.consent as Record<string, unknown>;
-  return consent.granted === true || consent.status === 'granted';
+  return consent.granted === true || consent.status === "granted";
 }
 
 export function PeoplePage() {
-  const { id = '' } = useParams<{ id: string }>();
+  const { id = "" } = useParams<{ id: string }>();
   const [show, setShow] = useState<ShowDetail | null>(null);
   const [people, setPeople] = useState<Person[]>([]);
   const [selected, setSelected] = useState<PersonDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const [open, setOpen] = useState(false);
-  const [name, setName] = useState('');
-  const [role, setRole] = useState('');
-  const [aliases, setAliases] = useState('');
+  const [name, setName] = useState("");
+  const [role, setRole] = useState("");
+  const [aliases, setAliases] = useState("");
   const [granted, setGranted] = useState(true);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -74,9 +74,9 @@ export function PeoplePage() {
 
   const openCreate = () => {
     setEditing(null);
-    setName('');
-    setRole('');
-    setAliases('');
+    setName("");
+    setRole("");
+    setAliases("");
     setGranted(true);
     setFormError(null);
     setOpen(true);
@@ -86,7 +86,7 @@ export function PeoplePage() {
     setEditing(person);
     setName(person.name);
     setRole(person.role);
-    setAliases(person.aliases.join(', '));
+    setAliases(person.aliases.join(", "));
     setFormError(null);
     setOpen(true);
   };
@@ -102,14 +102,14 @@ export function PeoplePage() {
   const submit = async () => {
     const trimmed = name.trim();
     if (!trimmed) {
-      setFormError('Give the person a name.');
+      setFormError("Give the person a name.");
       return;
     }
     setSaving(true);
     setFormError(null);
     try {
       const parsedAliases = aliases
-        .split(',')
+        .split(",")
         .map((item) => item.trim())
         .filter(Boolean);
       if (editing) {
@@ -138,9 +138,9 @@ export function PeoplePage() {
         });
         setPeople((current) => [...current, person].sort((a, b) => a.name.localeCompare(b.name)));
       }
-      setName('');
-      setRole('');
-      setAliases('');
+      setName("");
+      setRole("");
+      setAliases("");
       setGranted(true);
       setEditing(null);
       setOpen(false);
@@ -149,8 +149,8 @@ export function PeoplePage() {
         err instanceof Error
           ? err.message
           : editing
-            ? 'Could not save the person.'
-            : 'Could not create the person.',
+            ? "Could not save the person."
+            : "Could not create the person.",
       );
     } finally {
       setSaving(false);
@@ -182,7 +182,7 @@ export function PeoplePage() {
         setSelected(null);
       }
     } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : 'Could not delete the person.');
+      setDeleteError(err instanceof Error ? err.message : "Could not delete the person.");
     } finally {
       setDeleting(false);
     }
@@ -201,14 +201,14 @@ export function PeoplePage() {
   return (
     <PageLayout
       title="People"
-      subtitle={`Roster, voiceprints, faceprints, seats and consent — ${show?.name ?? 'show'}`}
+      subtitle={`Roster, voiceprints, faceprints, seats and consent — ${show?.name ?? "show"}`}
       icon={<Users className="text-fg-muted" size={22} />}
       breadcrumbs={
         <Breadcrumbs
           items={[
-            { label: 'Shows', to: '/shows' },
-            { label: show?.name ?? 'Show', to: `/shows/${id}` },
-            { label: 'People' },
+            { label: "Shows", to: "/shows" },
+            { label: show?.name ?? "Show", to: `/shows/${id}` },
+            { label: "People" },
           ]}
         />
       }
@@ -252,16 +252,20 @@ export function PeoplePage() {
                       >
                         <span className="block truncate font-medium text-fg">{person.name}</span>
                         <span className="block truncate text-xs text-fg-muted">
-                          {person.role || 'No role'}
-                          {person.aliases.length > 0 ? ` · ${person.aliases.join(', ')}` : ''}
+                          {person.role || "No role"}
+                          {person.aliases.length > 0 ? ` · ${person.aliases.join(", ")}` : ""}
                         </span>
                       </button>
                       <div className="flex items-center gap-2">
-                        <Badge variant={hasConsent(person) ? 'success' : 'danger'}>
-                          {hasConsent(person) ? 'consent granted' : 'no consent'}
+                        <Badge variant={hasConsent(person) ? "success" : "danger"}>
+                          {hasConsent(person) ? "consent granted" : "no consent"}
                         </Badge>
-                        <Button variant="ghost" size="sm" onClick={() => void toggleConsent(person)}>
-                          {hasConsent(person) ? 'Revoke' : 'Grant'}
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => void toggleConsent(person)}
+                        >
+                          {hasConsent(person) ? "Revoke" : "Grant"}
                         </Button>
                         <Button variant="ghost" size="sm" onClick={() => openEdit(person)}>
                           Edit
@@ -282,7 +286,7 @@ export function PeoplePage() {
           </Card>
 
           <Card variant="bordered" padding="none">
-            <CardHeader title={selected ? selected.name : 'Person detail'} />
+            <CardHeader title={selected ? selected.name : "Person detail"} />
             <CardBody>
               {!selected ? (
                 <EmptyState
@@ -315,7 +319,10 @@ export function PeoplePage() {
                       </p>
                       <ul className="space-y-1">
                         {selected.voiceprints.slice(0, 6).map((print) => (
-                          <li key={print.id} className="flex items-center justify-between gap-3 text-xs">
+                          <li
+                            key={print.id}
+                            className="flex items-center justify-between gap-3 text-xs"
+                          >
                             <span className="text-fg-muted">{print.model}</span>
                             <span className="text-fg">
                               <KeyRound className="inline" size={12} /> {print.quality.toFixed(2)}
@@ -332,12 +339,15 @@ export function PeoplePage() {
                       </p>
                       <ul className="space-y-1">
                         {selected.faceprints.slice(0, 6).map((print) => (
-                          <li key={print.id} className="flex items-center justify-between gap-3 text-xs">
+                          <li
+                            key={print.id}
+                            className="flex items-center justify-between gap-3 text-xs"
+                          >
                             <span className="text-fg-muted">
                               {print.model}
                               {print.created_at
                                 ? ` · ${new Date(print.created_at).toLocaleDateString()}`
-                                : ''}
+                                : ""}
                             </span>
                             <span className="text-fg">
                               <ScanFace className="inline" size={12} /> {print.quality.toFixed(2)}
@@ -372,7 +382,7 @@ export function PeoplePage() {
                           >
                             <span className="text-fg-muted">{mic.track_title}</span>
                             <span className="text-fg">
-                              {mic.gain_db != null ? `${mic.gain_db} dB` : ''}
+                              {mic.gain_db != null ? `${mic.gain_db} dB` : ""}
                             </span>
                           </li>
                         ))}
@@ -389,9 +399,9 @@ export function PeoplePage() {
       <Dialog
         open={open}
         onOpenChange={closeDialog}
-        title={editing ? 'Edit person' : 'Add person'}
+        title={editing ? "Edit person" : "Add person"}
         description={
-          editing ? 'Consent stays on the Grant/Revoke action in the roster.' : undefined
+          editing ? "Consent stays on the Grant/Revoke action in the roster." : undefined
         }
         footer={
           <div className="flex justify-end gap-2">
@@ -399,7 +409,7 @@ export function PeoplePage() {
               Cancel
             </Button>
             <Button onClick={() => void submit()} loading={saving}>
-              {editing ? 'Save changes' : 'Add person'}
+              {editing ? "Save changes" : "Add person"}
             </Button>
           </div>
         }
@@ -433,15 +443,13 @@ export function PeoplePage() {
       <ConfirmDialog
         open={deleteTarget !== null}
         onOpenChange={closeDelete}
-        title={deleteTarget ? `Delete ${deleteTarget.name}?` : 'Delete person?'}
+        title={deleteTarget ? `Delete ${deleteTarget.name}?` : "Delete person?"}
         description={
           deleteTarget
             ? `This removes ${deleteTarget.name} from the roster permanently, along with their voiceprints and faceprints, seats and microphones. Episode matches that name them are deleted too.`
             : undefined
         }
-        error={
-          deleteError ? <p className="text-sm text-danger">{deleteError}</p> : undefined
-        }
+        error={deleteError ? <p className="text-sm text-danger">{deleteError}</p> : undefined}
         confirmLabel="Delete"
         loading={deleting}
         onConfirm={() => void confirmDelete()}

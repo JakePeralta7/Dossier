@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
-import { api, type AnalysisJobKind } from '../../api/client';
-import type { Job } from '../../api/types';
+import { useCallback, useEffect, useState } from "react";
+import { type AnalysisJobKind, api } from "../../api/client";
+import type { Job } from "../../api/types";
 
 const POLL_MS = 2500;
 
@@ -8,10 +8,7 @@ export interface EpisodeJobsState {
   jobs: Job[];
   error: unknown;
   refresh: () => Promise<void>;
-  enqueue: (
-    kind: AnalysisJobKind,
-    params?: Record<string, unknown>,
-  ) => Promise<Job>;
+  enqueue: (kind: AnalysisJobKind, params?: Record<string, unknown>) => Promise<Job>;
 }
 
 /** Poll the jobs endpoint for one episode and enqueue analysis kinds. */

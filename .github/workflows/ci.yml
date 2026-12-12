@@ -76,6 +76,9 @@ jobs:
       - name: Typecheck
         run: pnpm run typecheck
         working-directory: web
+      - name: Lint
+        run: pnpm run lint
+        working-directory: web
       - name: Token lint
         run: pnpm run lint:tokens
         working-directory: web

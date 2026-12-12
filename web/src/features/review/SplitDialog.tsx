@@ -1,8 +1,8 @@
-import { useEffect, useId, useState } from 'react';
-import { Button, CheckboxField, Dialog, Field, Input } from '@ui';
-import { api } from '../../api/client';
-import { formatDuration, formatTimestamp } from '../../api/format';
-import type { Subject } from './types';
+import { Button, CheckboxField, Dialog, Field, Input } from "@ui";
+import { useEffect, useId, useState } from "react";
+import { api } from "../../api/client";
+import { formatDuration, formatTimestamp } from "../../api/format";
+import type { Subject } from "./types";
 
 export interface SplitDialogProps {
   open: boolean;
@@ -24,25 +24,19 @@ const PAGE_SIZE = 100;
  * reviewer identifies it again. The server refuses empty selections, turns
  * from another cluster and taken names; its detail is shown inline.
  */
-export function SplitDialog({
-  open,
-  episodeId,
-  subject,
-  onOpenChange,
-  onSplit,
-}: SplitDialogProps) {
+export function SplitDialog({ open, episodeId, subject, onOpenChange, onSplit }: SplitDialogProps) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [revealedCount, setRevealedCount] = useState(PAGE_SIZE);
-  const [newClusterName, setNewClusterName] = useState('');
+  const [newClusterName, setNewClusterName] = useState("");
   const [splitting, setSplitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const idPrefix = useId().replace(/:/g, '');
+  const idPrefix = useId().replace(/:/g, "");
 
   useEffect(() => {
     if (open) {
       setSelectedIds(new Set());
       setRevealedCount(PAGE_SIZE);
-      setNewClusterName('');
+      setNewClusterName("");
       setError(null);
       setSplitting(false);
     }
@@ -78,9 +72,7 @@ export function SplitDialog({
       onSplit(result.cluster);
       onOpenChange(false);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Could not split the subject.',
-      );
+      setError(err instanceof Error ? err.message : "Could not split the subject.");
     } finally {
       setSplitting(false);
     }
@@ -109,9 +101,7 @@ export function SplitDialog({
     >
       <div className="space-y-3">
         {subject.turns.length === 0 ? (
-          <p className="text-sm text-fg-muted">
-            This subject has no turns to split.
-          </p>
+          <p className="text-sm text-fg-muted">This subject has no turns to split.</p>
         ) : (
           <>
             <div className="flex items-baseline justify-between gap-2">
@@ -127,9 +117,7 @@ export function SplitDialog({
             >
               {visibleTurns.map((turn, index) => {
                 const range = `${formatTimestamp(turn.start_s)}–${formatTimestamp(turn.end_s)}`;
-                const duration = formatDuration(
-                  Math.max(0, turn.end_s - turn.start_s),
-                );
+                const duration = formatDuration(Math.max(0, turn.end_s - turn.start_s));
                 return (
                   <CheckboxField
                     key={turn.id}
@@ -150,9 +138,7 @@ export function SplitDialog({
                   <Button
                     variant="secondary"
                     size="sm"
-                    onClick={() =>
-                      setRevealedCount((current) => current + PAGE_SIZE)
-                    }
+                    onClick={() => setRevealedCount((current) => current + PAGE_SIZE)}
                   >
                     Show more turns
                   </Button>
@@ -162,10 +148,7 @@ export function SplitDialog({
           </>
         )}
 
-        <Field
-          label="New subject name (optional)"
-          hint="Leave blank for an automatic name."
-        >
+        <Field label="New subject name (optional)" hint="Leave blank for an automatic name.">
           <Input
             value={newClusterName}
             onChange={(event) => setNewClusterName(event.target.value)}

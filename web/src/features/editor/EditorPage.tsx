@@ -1,19 +1,19 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
-import { ArrowLeft } from 'lucide-react';
-import { Link, useParams } from 'react-router-dom';
-import { Alert, Button } from '@ui';
-import { api } from '../../api/client';
-import { isEpisodeUuid } from '../../api/format';
-import { useEditorSession, type EditorSessionState } from './useEditorSession';
+import { Alert, Button } from "@ui";
+import { ArrowLeft } from "lucide-react";
+import { type MouseEvent, useEffect, useRef, useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { api } from "../../api/client";
+import { isEpisodeUuid } from "../../api/format";
+import { type EditorSessionState, useEditorSession } from "./useEditorSession";
 
 const INVALID_EPISODE_MESSAGE =
-  'This link does not point to a valid episode. Open the editor from an episode in Dossier.';
+  "This link does not point to a valid episode. Open the editor from an episode in Dossier.";
 
 const LEAVE_UNSAVED_MESSAGE =
-  'Unsaved changes in the editor will be lost. Leave the editor anyway?';
+  "Unsaved changes in the editor will be lost. Leave the editor anyway?";
 
 const REOPEN_UNSAVED_MESSAGE =
-  'Unsaved changes in the editor will be discarded. Reopen the editor anyway?';
+  "Unsaved changes in the editor will be discarded. Reopen the editor anyway?";
 
 /**
  * States reachable only after `filmcraft:ready`: the ready wait resolves
@@ -22,28 +22,28 @@ const REOPEN_UNSAVED_MESSAGE =
  * creation, ready timeout) as well as after it.
  */
 const READY_STATES: ReadonlySet<EditorSessionState> = new Set([
-  'importing',
-  'opening-project',
-  'editing',
-  'saved',
-  'stale',
-  'expired',
+  "importing",
+  "opening-project",
+  "editing",
+  "saved",
+  "stale",
+  "expired",
 ]);
 
 function reopenLabel(state: EditorSessionState, dirty: boolean): string {
   switch (state) {
-    case 'saved':
+    case "saved":
       return dirty
-        ? 'Reopen editor to load the newest revision. Unsaved changes in the editor will be discarded.'
-        : 'Reopen editor to load the newest revision';
-    case 'stale':
-      return 'Reopen editor to load the newest revision. Unsaved changes in the editor will be discarded.';
-    case 'expired':
-      return 'Reopen editor to start a new session and try again';
-    case 'failed':
-      return 'Reopen editor to try opening the editor again';
+        ? "Reopen editor to load the newest revision. Unsaved changes in the editor will be discarded."
+        : "Reopen editor to load the newest revision";
+    case "stale":
+      return "Reopen editor to load the newest revision. Unsaved changes in the editor will be discarded.";
+    case "expired":
+      return "Reopen editor to start a new session and try again";
+    case "failed":
+      return "Reopen editor to try opening the editor again";
     default:
-      return 'Reopen editor';
+      return "Reopen editor";
   }
 }
 
@@ -56,7 +56,7 @@ function reopenLabel(state: EditorSessionState, dirty: boolean): string {
  * `BrowserRouter` cannot block natively.
  */
 export function EditorPage() {
-  const { id = '' } = useParams<{ id: string }>();
+  const { id = "" } = useParams<{ id: string }>();
   const episodeId = id;
   const isValidEpisodeId = isEpisodeUuid(episodeId);
   // A malformed id never reaches the API: the hook is parked on `null` (it
@@ -95,14 +95,14 @@ export function EditorPage() {
         return;
       }
       if (!dirtyRef.current) return;
-      window.history.pushState(null, '', currentUrlRef.current);
+      window.history.pushState(null, "", currentUrlRef.current);
       if (window.confirm(LEAVE_UNSAVED_MESSAGE)) {
         allowNextPopStateRef.current = true;
         window.history.back();
       }
     };
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
   // Fade the iframe in once per generation, only after that generation's
@@ -153,12 +153,12 @@ export function EditorPage() {
     };
   }, [episodeId, isValidEpisodeId]);
 
-  const backLabel = episodeTitle ? `Back to ${episodeTitle}` : 'Back to episode';
+  const backLabel = episodeTitle ? `Back to ${episodeTitle}` : "Back to episode";
 
   // This route lives outside AppShell/useRouteChrome, so the tab title is
   // owned here. It falls back to a plain "Editor" — never a bare UUID.
   useEffect(() => {
-    document.title = episodeTitle ? `Editor — ${episodeTitle}` : 'Editor';
+    document.title = episodeTitle ? `Editor — ${episodeTitle}` : "Editor";
   }, [episodeTitle]);
 
   const handleBackClick = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -191,7 +191,7 @@ export function EditorPage() {
 
   // The invalid-episode Alert below carries the message; the rail status
   // line stays empty so the sentence is not rendered twice.
-  const statusText = isValidEpisodeId ? session.statusText : '';
+  const statusText = isValidEpisodeId ? session.statusText : "";
 
   return (
     <div className="flex h-dvh flex-col bg-bg-app text-fg">
@@ -241,10 +241,10 @@ export function EditorPage() {
             key={generationKey}
             ref={session.iframeRef}
             src={session.iframeSrc}
-            title={episodeTitle ? `FilmCraft editor — ${episodeTitle}` : 'FilmCraft editor'}
+            title={episodeTitle ? `FilmCraft editor — ${episodeTitle}` : "FilmCraft editor"}
             allow="fullscreen; clipboard-read; clipboard-write"
             allowFullScreen
-            className={`h-full w-full border-0${editorReady ? ' animate-fade-in' : ''}`}
+            className={`h-full w-full border-0${editorReady ? " animate-fade-in" : ""}`}
           />
         ) : null}
       </main>
