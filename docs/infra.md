@@ -207,7 +207,7 @@ Key runtime settings:
   (default 32 GiB)
 - `DOSSIER_PROXY_MAX_WIDTH`, `DOSSIER_PROXY_CRF`, `DOSSIER_PROXY_AUDIO_BITRATE_K`,
   `DOSSIER_PROXY_TIMEOUT_S` - browser proxy bounds: at most 1280 px wide, x264 CRF 23,
-  128 kbit/s AAC and 30 min per ffmpeg pass
+  128 kbit/s AAC and 30 min per PyAV encode pass
 - `DOSSIER_EDITOR_TOKEN_SECRET`, `DOSSIER_EDITOR_TOKEN_TTL_S` - the editor session
   capability: an optional HMAC secret (unset = a random process-local secret, so
   sessions end at restart) and the token lifetime (default 12 h). The token is a

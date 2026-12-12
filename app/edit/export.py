@@ -3,7 +3,7 @@
 One export opens a stored revision, asks FilmCraft to render its sequence to a
 sibling temporary file (H.264/AAC at the sequence size and rate, the entire
 range, software encoding, waiting for completion), and validates the result
-with ``ffprobe`` before anything is published. Nothing here decides where an
+with the PyAV probe before anything is published. Nothing here decides where an
 export lives: the service owns the exports directory, the collision rule and
 the sidecar manifest.
 

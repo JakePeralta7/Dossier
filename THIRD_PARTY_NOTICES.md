@@ -22,7 +22,8 @@ dependencies, so every app image carries it. PyAV (`av`, BSD 3-Clause,
 <https://github.com/PyAV-Org/PyAV>) is likewise a base dependency because the
 API process probes media on ingest and its image installs no extras; its
 wheel bundles the FFmpeg libraries it is built against, which keep their own
-upstream licences (the distribution `ffmpeg` below is a separate copy):
+upstream licences (the distribution `ffmpeg` kept in the FilmCraft and train
+images, below, is a separate copy):
 
 | Package | Licence | Project |
 |---|---|---|
@@ -42,9 +43,12 @@ they are fetched into the `models` volume with `tools/fetch_models.py`:
 | `ivrit-ai/whisper-large-v3-turbo-ct2` (Hebrew) | Apache-2.0 |
 | `csukuangfj/sherpa-onnx-whisper-small` (sherpa fallback) | conversion of OpenAI Whisper weights (MIT) published by sherpa-onnx (Apache-2.0) |
 
-The worker and FilmCraft images also install `ffmpeg` from the distribution;
-ffmpeg is a runtime dependency, not vendored code, and its build's licence
-(LGPL or GPL depending on the enabled components) is unchanged by Dossier.
+The FilmCraft and train images also install `ffmpeg` from the distribution
+(the FilmCraft CLI spawns it internally, and the training loaders shell out
+to it); ffmpeg is a runtime dependency, not vendored code, and its build's
+licence (LGPL or GPL depending on the enabled components) is unchanged by
+Dossier. The API and worker images install no distribution ffmpeg: their
+media decode/encode runs in-process through PyAV.
 
 Model weights bundled in `app/model_assets/`:
 

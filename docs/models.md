@@ -326,8 +326,9 @@ for every worker sharing the settings. Pre-setup (no bucket configured yet)
 materialization is skipped so the worker does not crash-loop while the wizard
 is pending; restart the worker after setup completes so models materialize.
 Backend construction still checks the resolved local paths.
-Both `ffmpeg` (decode) and the worker extras are installed in
-`docker/worker.Dockerfile`.
+The worker extras are installed in `docker/worker.Dockerfile`; media
+decode runs in-process through PyAV, so that image installs no distribution
+`ffmpeg`.
 
 YuNet returns tall face boxes (width/height around 0.55–0.8 for the real
 multicam recordings Dossier was built against), so the default

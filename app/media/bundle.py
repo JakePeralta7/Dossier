@@ -162,7 +162,7 @@ def discover(source: Path | str) -> Bundle:
 
 
 async def discover_async(source: Path | str) -> Bundle:
-    """Run :func:`discover` on a worker thread; it spawns ``ffprobe`` per file."""
+    """Run :func:`discover` on a worker thread; it probes each file in-process."""
 
     return await anyio.to_thread.run_sync(discover, Path(source))
 

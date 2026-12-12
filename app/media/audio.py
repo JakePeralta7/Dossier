@@ -48,7 +48,7 @@ def _check_deadline(deadline: float | None, action: str) -> None:
     """
 
     if deadline is not None and time.monotonic() >= deadline:
-        raise MediaError(f"ffmpeg timed out {action}")
+        raise MediaError(f"timed out {action}")
 
 
 def _failure_reason(exc: BaseException, path: Path) -> str:
