@@ -17,6 +17,7 @@ import {
   normalizeMicKey,
   personsWithFaceEvidence,
   presenceBins,
+  resolveFaceSelection,
   subjectCode,
   subjectHasFace,
   suggestionForCluster,
@@ -623,6 +624,114 @@ describe('personsWithFaceEvidence', () => {
     expect(personsWithFaceEvidence(subjects, clusters)).toEqual(
       new Set([PERSON_ID, 'person-dana']),
     );
+  });
+});
+
+describe('resolveFaceSelection', () => {
+  const previous = new Map<string, readonly string[]>([
+    ['fc1', ['track-a']],
+    ['fc2', ['track-b']],
+  ]);
+
+  it('trusts a fresh explicit key while it exists, else clears', () => {
+    const fresh = [makeFaceCluster({ key: 'fc1', track_ids: ['track-b'] })];
+    expect(
+      resolveFaceSelection({
+        explicitKey: 'fc1',
+        currentKey: 'fc2',
+        previousTracksByKey: previous,
+        freshClusters: fresh,
+      }),
+    ).toBe('fc1');
+    expect(
+      resolveFaceSelection({
+        explicitKey: 'fc9',
+        currentKey: 'fc2',
+        previousTracksByKey: previous,
+        freshClusters: fresh,
+      }),
+    ).toBeNull();
+  });
+
+  it('treats explicit null as clear, never as derive-by-key', () => {
+    expect(
+      resolveFaceSelection({
+        explicitKey: null,
+        currentKey: 'fc2',
+        previousTracksByKey: previous,
+        freshClusters: [
+          makeFaceCluster({ key: 'fc2', track_ids: ['track-b'] }),
+        ],
+      }),
+    ).toBeNull();
+  });
+
+  it('follows membership across renumbering on a generic reload', () => {
+    // fc1 (track-a) vanished; track-b's cluster renumbered fc2 -> fc1.
+    expect(
+      resolveFaceSelection({
+        currentKey: 'fc2',
+        previousTracksByKey: previous,
+        freshClusters: [
+          makeFaceCluster({ key: 'fc1', track_ids: ['track-b'] }),
+          makeFaceCluster({ key: 'fc2', track_ids: ['track-c'] }),
+        ],
+      }),
+    ).toBe('fc1');
+  });
+
+  it('keeps the same key when membership is unchanged', () => {
+    expect(
+      resolveFaceSelection({
+        currentKey: 'fc1',
+        previousTracksByKey: previous,
+        freshClusters: [
+          makeFaceCluster({ key: 'fc1', track_ids: ['track-a'] }),
+          makeFaceCluster({ key: 'fc2', track_ids: ['track-b'] }),
+        ],
+      }),
+    ).toBe('fc1');
+  });
+
+  it('clears when the previous tracks no longer exist', () => {
+    expect(
+      resolveFaceSelection({
+        currentKey: 'fc1',
+        previousTracksByKey: previous,
+        freshClusters: [makeFaceCluster({ key: 'fc1', track_ids: ['track-c'] })],
+      }),
+    ).toBeNull();
+  });
+
+  it('clears on an ambiguous membership tie', () => {
+    expect(
+      resolveFaceSelection({
+        currentKey: 'fc1',
+        previousTracksByKey: new Map([['fc1', ['track-a', 'track-b']]]),
+        freshClusters: [
+          makeFaceCluster({ key: 'fc1', track_ids: ['track-a'] }),
+          makeFaceCluster({ key: 'fc2', track_ids: ['track-b'] }),
+        ],
+      }),
+    ).toBeNull();
+  });
+
+  it('clears with no current selection or unknown previous membership', () => {
+    const fresh = [makeFaceCluster()];
+    expect(
+      resolveFaceSelection({
+        currentKey: null,
+        previousTracksByKey: previous,
+        freshClusters: fresh,
+      }),
+    ).toBeNull();
+    expect(
+      resolveFaceSelection({
+        currentKey: 'fc9',
+        previousTracksByKey: previous,
+        freshClusters: fresh,
+      }),
+    ).toBeNull();
   });
 });
 

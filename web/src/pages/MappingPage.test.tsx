@@ -744,13 +744,15 @@ describe('MappingPage face clusters', () => {
     await waitFor(() =>
       expect(api.faceMerges).toEqual([{ from_key: 'fc1', into_key: 'fc2' }]),
     );
+    // The mock renumbers keys by group order (like the backend): the merged
+    // cluster is now first, so its fresh key is FC1, not the pre-merge FC2.
     await waitFor(() =>
       expect(
         screen.getByRole('status', { name: 'Review updates' }),
-      ).toHaveTextContent('Face clusters merged into FC2.'),
+      ).toHaveTextContent('Face clusters merged into FC1.'),
     );
     expect(
-      await screen.findByRole('region', { name: 'FC2 face cluster' }),
+      await screen.findByRole('region', { name: 'FC1 face cluster' }),
     ).toBeInTheDocument();
   });
 
@@ -816,7 +818,11 @@ describe('MappingPage face clusters', () => {
       ).toHaveTextContent('Face track excluded.'),
     );
 
-    const reinState = await within(sheet).findByRole('button', {
+    // Membership changed, so the sheet remounted: re-find it before acting.
+    const sheetAfterExclude = await screen.findByRole('region', {
+      name: 'FC1 face cluster',
+    });
+    const reinState = await within(sheetAfterExclude).findByRole('button', {
       name: /Re-include track at 0:30/,
     });
     await user.click(reinState);
@@ -827,8 +833,13 @@ describe('MappingPage face clusters', () => {
         { track_id: FACE_TRACK_2_ID, excluded: false },
       ]),
     );
+    const sheetAfterReinclude = await screen.findByRole('region', {
+      name: 'FC1 face cluster',
+    });
     expect(
-      await within(sheet).findByRole('button', { name: /Exclude track at 0:30/ }),
+      await within(sheetAfterReinclude).findByRole('button', {
+        name: /Exclude track at 0:30/,
+      }),
     ).toBeInTheDocument();
   });
 
@@ -873,10 +884,137 @@ describe('MappingPage face clusters', () => {
     await waitFor(() =>
       expect(api.faceMerges).toEqual([{ from_key: 'fc1', into_key: 'fc2' }]),
     );
+    // Renumbered by group order after the merge: the merged cluster is FC1.
     await waitFor(() =>
       expect(
         screen.getByRole('status', { name: 'Review updates' }),
-      ).toHaveTextContent('Face clusters merged into FC2.'),
+      ).toHaveTextContent('Face clusters merged into FC1.'),
     );
+  });
+
+  it('clears the face sheet when excluding the sole track renumbers the next cluster into its key', async () => {
+    const user = userEvent.setup();
+    const api = serveReviewApi({
+      matches: [makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 })],
+      tracks: [
+        makeTrack(),
+        makeTrack({ id: FACE_TRACK_2_ID, cluster: 'FACE_01', start_s: 20, end_s: 30 }),
+      ],
+      people: [makePerson(), dana],
+      faceClusters: makeFaceClusters({
+        clusters: [
+          makeFaceCluster(),
+          makeFaceCluster({
+            key: 'fc2',
+            track_ids: [FACE_TRACK_2_ID],
+            representative_track_id: FACE_TRACK_2_ID,
+            person_id: DANA_ID,
+            person_name: 'Dana',
+            confirmed: true,
+          }),
+        ],
+      }),
+    });
+    renderReviewPage();
+    await waitForCase();
+
+    const sheet = await openFaceSheet(user, 'FC1');
+    // A stale draft choice on FC1 must never survive onto another cluster.
+    await selectPerson(user, 'Dana');
+    await user.click(
+      within(sheet).getByRole('button', { name: /Exclude track at 0:00/ }),
+    );
+
+    await waitFor(() =>
+      expect(api.faceExcludes).toEqual([{ track_id: FACE_ID, excluded: true }]),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole('status', { name: 'Review updates' }),
+      ).toHaveTextContent('Face track excluded.'),
+    );
+
+    // FC1 vanished and Dana's old FC2 renumbered into the FC1 key. The
+    // selection must clear (subject sheet back), not land on that cluster
+    // with FC1's stale Dana draft ready to stamp.
+    expect(
+      await screen.findByRole('region', { name: 'SUBJECT 01 case file' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('region', { name: /face cluster/ }),
+    ).not.toBeInTheDocument();
+    expect(api.faceAssigns).toEqual([]);
+    expect(
+      within(faceQueueList()).getByRole('option', { name: /FC1/ }),
+    ).toHaveTextContent('Dana');
+  });
+
+  it('disables every face-sheet action while a suggestion merge is in flight', async () => {
+    const user = userEvent.setup();
+    const api = serveReviewApi({
+      matches: [makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 })],
+      tracks: [
+        makeTrack(),
+        makeTrack({ id: FACE_TRACK_2_ID, cluster: 'FACE_01', start_s: 20, end_s: 30 }),
+      ],
+      faceMergeDelayMs: 250,
+      faceClusters: makeFaceClusters({
+        clusters: [
+          makeFaceCluster({
+            person_id: PERSON_ID,
+            person_name: 'Moran',
+            confirmed: true,
+          }),
+          makeFaceCluster({
+            key: 'fc2',
+            track_ids: [FACE_TRACK_2_ID],
+            representative_track_id: FACE_TRACK_2_ID,
+          }),
+        ],
+        suggestions: [makeFaceClusterSuggestion()],
+      }),
+    });
+    renderReviewPage();
+    await waitForCase();
+
+    const sheet = await openFaceSheet(user, 'FC1');
+    await user.click(
+      within(sheet).getByRole('button', { name: 'Merge FC1 with FC2' }),
+    );
+
+    // The page save slot holds for the whole write+reload: no concurrent
+    // action can act on keys the merge is about to renumber.
+    await waitFor(() =>
+      expect(
+        within(sheet).getByRole('button', { name: 'Merge FC1 with FC2' }),
+      ).toBeDisabled(),
+    );
+    expect(
+      within(sheet).getByRole('button', { name: /Withdraw assignment/ }),
+    ).toBeDisabled();
+    expect(
+      within(sheet).getByRole('button', { name: 'Stamp assignment' }),
+    ).toBeDisabled();
+    expect(
+      within(sheet).getByRole('button', { name: /Merge with/ }),
+    ).toBeDisabled();
+    expect(
+      within(sheet).getByRole('button', { name: /^Split…/ }),
+    ).toBeDisabled();
+    expect(
+      within(sheet).getByRole('button', { name: /Exclude track/ }),
+    ).toBeDisabled();
+
+    await waitFor(() =>
+      expect(api.faceMerges).toEqual([{ from_key: 'fc1', into_key: 'fc2' }]),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole('status', { name: 'Review updates' }),
+      ).toHaveTextContent('Face clusters merged into FC1.'),
+    );
+    expect(api.faceMerges).toHaveLength(1);
   });
 });

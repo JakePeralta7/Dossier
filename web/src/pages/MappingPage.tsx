@@ -36,6 +36,7 @@ import {
   micSourceFor,
   nextSelectedCluster,
   personsWithFaceEvidence,
+  resolveFaceSelection,
   subjectMicLabel,
 } from '../features/review/review';
 import type { ReviewDraft, Subject } from '../features/review/types';
@@ -65,8 +66,12 @@ interface LoadOptions {
   preserveDrafts?: boolean;
   /** Reload in place instead of replacing the page with the loading state. */
   quiet?: boolean;
-  /** Land on this face cluster after a grouping write (its fresh key). */
-  faceKeyAfter?: string;
+  /**
+   * Land on this face cluster after a grouping write, by its fresh key.
+   * `null` clears the face selection explicitly (distinct from omitting the
+   * option, which re-derives the previous selection by track membership).
+   */
+  faceKeyAfter?: string | null;
 }
 
 export function MappingPage() {
@@ -142,6 +147,14 @@ export function MappingPage() {
     }
     if (!options.quiet) setLoading(true);
     setError(null);
+    // Snapshot the previous clusters' membership before any await: keys are
+    // recomputed server-side per read, so selection is re-derived from
+    // tracks, never retained by key string alone.
+    const previousTracksByKey = new Map(
+      (faceOverview?.clusters ?? []).map(
+        (cluster) => [cluster.key, cluster.track_ids] as const,
+      ),
+    );
     try {
       const detail = await api.getEpisode(id);
       const [
@@ -223,12 +236,14 @@ export function MappingPage() {
         setFaceOverview(null);
         setFaceUnavailable(true);
       }
-      setSelectedFaceKey((current) => {
-        const desired = options.faceKeyAfter ?? current;
-        return desired && nextFaceClusters.some((cluster) => cluster.key === desired)
-          ? desired
-          : null;
-      });
+      setSelectedFaceKey((current) =>
+        resolveFaceSelection({
+          explicitKey: options.faceKeyAfter,
+          currentKey: current,
+          previousTracksByKey,
+          freshClusters: nextFaceClusters,
+        }),
+      );
       setDrafts((currentDrafts) => {
         if (!options.preserveDrafts) return nextDrafts;
         // A stamp/withdraw/merge reload must not silently discard edits the
@@ -518,13 +533,44 @@ export function MappingPage() {
 
   // --- Face-cluster writes (person assignment attaches separately) ---
 
+  // Grouping dialogs already performed their write; the reload below runs
+  // under the page save slot so no sheet action can race the renumbered keys.
   const handleFaceGroupingChanged = async (newKey: string | null, message: string) => {
-    await load({
-      preserveDrafts: true,
-      quiet: true,
-      faceKeyAfter: newKey ?? undefined,
-    });
-    announce(message);
+    setSavingFace(true);
+    try {
+      await load({
+        preserveDrafts: true,
+        quiet: true,
+        faceKeyAfter: newKey,
+      });
+      announce(message);
+    } finally {
+      setSavingFace(false);
+    }
+  };
+
+  /** One-click suggestion merge, through the same page save slot as every other face write. */
+  const mergeFaceSuggestion = async (intoKey: string) => {
+    if (!selectedFace || savingFace || savingCluster) return;
+    const fromKey = selectedFace.key;
+    setSavingFace(true);
+    setFaceError(null);
+    try {
+      const result = await api.mergeFaceClusters(id, fromKey, intoKey);
+      await load({
+        preserveDrafts: true,
+        quiet: true,
+        faceKeyAfter: result.key,
+      });
+      announce(`Face clusters merged into ${faceClusterLabel(result.key)}.`);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Could not merge the face clusters.';
+      setFaceError({ key: fromKey, message });
+      announce(`Face cluster merge failed for ${faceClusterLabel(fromKey)}: ${message}`);
+    } finally {
+      setSavingFace(false);
+    }
   };
 
   const stampFaceAssignment = async (personId: string) => {
@@ -594,7 +640,9 @@ export function MappingPage() {
       const overview = await api.setFaceTrackExcluded(id, trackId, excluded);
       // Land on the cluster that still holds this sheet's remaining tracks
       // (keys are recomputed server-side, so match by membership, not key).
-      let nextKey: string | undefined;
+      // No remainder (sole track excluded) passes the explicit null sentinel
+      // so load() clears the selection instead of retaining the stale key.
+      let nextKey: string | null = null;
       if (current) {
         const remaining = current.track_ids.filter((track) => track !== trackId);
         let best: FaceCluster | undefined;
@@ -740,7 +788,7 @@ export function MappingPage() {
                 <div className="min-w-0 lg:col-span-3">
                   {selectedFace ? (
                     <FaceClusterSheet
-                      key={selectedFace.key}
+                      key={`${selectedFace.key}:${[...selectedFace.track_ids].sort().join(',')}`}
                       cluster={selectedFace}
                       clusters={faceClusters}
                       suggestions={faceOverview?.suggestions ?? []}
@@ -759,8 +807,9 @@ export function MappingPage() {
                       onExcludeTrack={(trackId, excluded) =>
                         void excludeFaceTrack(trackId, excluded)
                       }
+                      onMergeSuggestion={(intoKey) => mergeFaceSuggestion(intoKey)}
                       onGroupingChanged={(newKey, message) =>
-                        void handleFaceGroupingChanged(newKey, message)
+                        handleFaceGroupingChanged(newKey, message)
                       }
                     />
                   ) : selected ? (

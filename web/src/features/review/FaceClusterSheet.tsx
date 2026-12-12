@@ -361,8 +361,10 @@ export interface FaceClusterSheetProps {
   onStampAssignment: (personId: string) => void;
   onWithdrawAssignment: () => void;
   onExcludeTrack: (trackId: string, excluded: boolean) => void;
+  /** One-click suggestion merge, executed under the page save slot. */
+  onMergeSuggestion: (intoKey: string) => Promise<void>;
   /** A merge/split already happened elsewhere; reload in the page and land on `newKey`. */
-  onGroupingChanged: (newKey: string | null, message: string) => void;
+  onGroupingChanged: (newKey: string | null, message: string) => Promise<void>;
 }
 
 /**
@@ -386,13 +388,23 @@ export function FaceClusterSheet({
   onStampAssignment,
   onWithdrawAssignment,
   onExcludeTrack,
+  onMergeSuggestion,
   onGroupingChanged,
 }: FaceClusterSheetProps) {
   const [personId, setPersonId] = useState(cluster.person_id ?? '');
   const [mergeOpen, setMergeOpen] = useState(false);
   const [splitOpen, setSplitOpen] = useState(false);
+  // Spinner identity only; the page save slot (`saving`) owns the write.
   const [mergingSuggestion, setMergingSuggestion] = useState<string | null>(null);
-  const [localError, setLocalError] = useState<string | null>(null);
+
+  // Keys are recomputed server-side, so this sheet can be re-pointed at a
+  // different cluster under the same key string. Whenever the cluster's
+  // identity (key, membership) or its filed person changes, resync the
+  // draft from the filed assignment instead of stamping a stale choice.
+  const membership = cluster.track_ids.join(',');
+  useEffect(() => {
+    setPersonId(cluster.person_id ?? '');
+  }, [cluster.key, cluster.person_id, membership]);
   const label = faceClusterLabel(cluster.key);
   const status = faceClusterStatus(cluster);
 
@@ -442,29 +454,22 @@ export function FaceClusterSheet({
     cluster.confirmed && personId.trim() === (cluster.person_id ?? '');
   const canStamp = personId.trim().length > 0 && !alreadyStamped && !saving;
 
+  // Routed through the page handler, which holds the save slot for the
+  // whole write+reload: every sheet action stays disabled in flight, so no
+  // concurrent action can act on keys the merge is about to renumber.
   const mergeSuggestion = async (suggestion: FaceClusterSuggestion) => {
+    if (saving) return;
     const otherKey =
       suggestion.left_key === cluster.key
         ? suggestion.right_key
         : suggestion.left_key;
     setMergingSuggestion(otherKey);
-    setLocalError(null);
     try {
-      const result = await api.mergeFaceClusters(episodeId, cluster.key, otherKey);
-      onGroupingChanged(
-        result.key,
-        `Face clusters merged into ${faceClusterLabel(result.key)}.`,
-      );
-    } catch (err) {
-      setLocalError(
-        err instanceof Error ? err.message : 'Could not merge the face clusters.',
-      );
+      await onMergeSuggestion(otherKey);
     } finally {
       setMergingSuggestion(null);
     }
   };
-
-  const shownError = error ?? localError;
 
   return (
     <section className="case-sheet" aria-label={`${label} face cluster`}>
@@ -501,7 +506,7 @@ export function FaceClusterSheet({
             people. Split it before stamping.
           </Alert>
         ) : null}
-        {shownError ? <Alert variant="danger">{shownError}</Alert> : null}
+        {error ? <Alert variant="danger">{error}</Alert> : null}
 
         <Card variant="bordered" padding="none">
           <CardHeader title="Person assignment" />

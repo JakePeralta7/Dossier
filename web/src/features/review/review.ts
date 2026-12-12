@@ -361,6 +361,57 @@ export function faceClusterLabel(key: string): string {
   return key.toUpperCase();
 }
 
+/**
+ * Re-derive the selected face-cluster key after a reload. Cluster keys are
+ * recomputed server-side on every read, so a retained key can silently point
+ * at a different cluster after renumbering.
+ *
+ * - `explicitKey` string: a fresh key returned by a write; trust it while it
+ *   exists in the fresh list.
+ * - `explicitKey` null: clear the selection (explicit sentinel, distinct
+ *   from "not specified").
+ * - `explicitKey` undefined (generic reload): match the previously selected
+ *   cluster's tracks against the fresh clusters and land on the unique best
+ *   overlap; no overlap or a tie clears the selection.
+ */
+export function resolveFaceSelection({
+  explicitKey,
+  currentKey,
+  previousTracksByKey,
+  freshClusters,
+}: {
+  explicitKey?: string | null;
+  currentKey: string | null;
+  previousTracksByKey: ReadonlyMap<string, readonly string[]>;
+  freshClusters: readonly FaceCluster[];
+}): string | null {
+  if (explicitKey === null) return null;
+  if (explicitKey !== undefined) {
+    return freshClusters.some((cluster) => cluster.key === explicitKey)
+      ? explicitKey
+      : null;
+  }
+  if (!currentKey) return null;
+  const previousTracks = previousTracksByKey.get(currentKey);
+  if (!previousTracks || previousTracks.length === 0) return null;
+  const previousSet = new Set(previousTracks);
+  let bestKey: string | null = null;
+  let bestScore = 0;
+  let tied = false;
+  for (const cluster of freshClusters) {
+    const overlap = cluster.track_ids.filter((trackId) => previousSet.has(trackId)).length;
+    if (overlap === 0) continue;
+    if (overlap > bestScore) {
+      bestScore = overlap;
+      bestKey = cluster.key;
+      tied = false;
+    } else if (overlap === bestScore) {
+      tied = true;
+    }
+  }
+  return tied ? null : bestKey;
+}
+
 /** Display status for one face cluster's person assignment. */
 export function faceClusterStatus(
   cluster: FaceCluster,

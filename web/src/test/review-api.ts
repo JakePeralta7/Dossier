@@ -102,6 +102,7 @@ export function serveReviewApi({
   tracks = [makeTrack()],
   sources = [makeSource({ id: 'source-mic', kind: 'mic', key: 'host' })],
   faceClusters,
+  faceMergeDelayMs = 0,
 }: {
   matches: MatchOverview[];
   turns?: SpeakerTurn[];
@@ -111,6 +112,8 @@ export function serveReviewApi({
   tracks?: FaceTrack[];
   sources?: Source[];
   faceClusters?: FaceClusters;
+  /** Keeps a face-merge write in flight so tests can act during it. */
+  faceMergeDelayMs?: number;
 }): ReviewApiState {
   const state: ReviewApiState = {
     matches: [...matches],
@@ -126,9 +129,12 @@ export function serveReviewApi({
   let liveTracks = [...tracks];
 
   // Face-cluster mock state: grouped from the fixture tracks by their
-  // detection cluster (stable `fc<n>` keys), unless a test served an explicit
-  // overview. Assign/merge/split/exclude mutate this state, mirroring the
-  // backend's recompute-from-current-groups behaviour with stable keys.
+  // detection cluster, unless a test served an explicit overview.
+  // Assign/merge/split/exclude mutate this state, and keys are renumbered
+  // `fc1..fcN` by group order on every overview/response — mirroring the
+  // backend, which recomputes keys from the canonical grouping per read
+  // (app/services/matches.py `_face_grouping`), so a key retained across a
+  // grouping change can point at a different cluster.
   const sourceKeyById = new Map(sources.map((source) => [source.id, source.key]));
   const sourceKeysFor = (trackIds: string[]): string[] => {
     const keys: string[] = [];
@@ -174,20 +180,29 @@ export function serveReviewApi({
     track_ids: [...conflict.track_ids],
   }));
   let excludedTrackIds: string[] = [...seeded.excluded_track_ids];
-  const originalClusterByTrack = new Map<string, string>();
+  // Home cluster by object identity (keys renumber, objects don't).
+  const originalClusterByTrack = new Map<string, FaceCluster>();
   for (const cluster of liveClusters) {
-    for (const trackId of cluster.track_ids) originalClusterByTrack.set(trackId, cluster.key);
+    for (const trackId of cluster.track_ids) originalClusterByTrack.set(trackId, cluster);
   }
-  const faceOverview = (): FaceClusters => ({
-    clusters: liveClusters.map((cluster) => ({
-      ...cluster,
-      track_ids: [...cluster.track_ids],
-      source_keys: [...cluster.source_keys],
-    })),
-    suggestions: liveSuggestions,
-    conflicts: liveConflicts,
-    excluded_track_ids: [...excludedTrackIds],
-  });
+  const renumberClusters = (): void => {
+    liveClusters.forEach((cluster, index) => {
+      cluster.key = `fc${index + 1}`;
+    });
+  };
+  const faceOverview = (): FaceClusters => {
+    renumberClusters();
+    return {
+      clusters: liveClusters.map((cluster) => ({
+        ...cluster,
+        track_ids: [...cluster.track_ids],
+        source_keys: [...cluster.source_keys],
+      })),
+      suggestions: liveSuggestions,
+      conflicts: liveConflicts,
+      excluded_track_ids: [...excludedTrackIds],
+    };
+  };
   const personNameFor = (personId: string | null): string | null =>
     personId ? (people.find((person) => person.id === personId)?.name ?? null) : null;
   const nextFreeKey = (): string => {
@@ -229,6 +244,9 @@ export function serveReviewApi({
     http.post('/api/episodes/:id/face-clusters/merge', async ({ request }) => {
       const body = (await request.json()) as { from_key: string; into_key: string };
       state.faceMerges.push({ from_key: body.from_key, into_key: body.into_key });
+      if (faceMergeDelayMs) {
+        await new Promise((resolve) => setTimeout(resolve, faceMergeDelayMs));
+      }
       const from = liveClusters.find((cluster) => cluster.key === body.from_key);
       const into = liveClusters.find((cluster) => cluster.key === body.into_key);
       if (!from || !into) {
@@ -252,6 +270,7 @@ export function serveReviewApi({
         (!from.person_id || from.confirmed) &&
         (!into.person_id || into.confirmed);
       liveClusters = liveClusters.filter((cluster) => cluster.key !== from.key);
+      renumberClusters();
       return HttpResponse.json({ ...into, track_ids: [...into.track_ids], source_keys: [...into.source_keys] });
     }),
     http.post('/api/episodes/:id/face-clusters/split', async ({ request }) => {
@@ -277,6 +296,7 @@ export function serveReviewApi({
         source_keys: sourceKeysFor(moved),
       });
       liveClusters = [...liveClusters.filter((cluster) => cluster.track_ids.length > 0), created];
+      renumberClusters();
       return HttpResponse.json({ ...created, track_ids: [...created.track_ids], source_keys: [...created.source_keys] });
     }),
     http.post('/api/episodes/:id/face-clusters/:clusterKey/assign', async ({ params, request }) => {
@@ -295,6 +315,7 @@ export function serveReviewApi({
       cluster.person_name = personNameFor(personId);
       cluster.confirmed = personId !== null && body.confirmed;
       cluster.mixed = false;
+      renumberClusters();
       return HttpResponse.json({ ...cluster, track_ids: [...cluster.track_ids], source_keys: [...cluster.source_keys] });
     }),
     http.post('/api/episodes/:id/face-tracks/:trackId/exclude', async ({ params, request }) => {
@@ -303,25 +324,19 @@ export function serveReviewApi({
       state.faceExcludes.push({ track_id: trackId, excluded: body.excluded });
       if (body.excluded) {
         if (!excludedTrackIds.includes(trackId)) excludedTrackIds = [...excludedTrackIds, trackId];
-        liveClusters = liveClusters
-          .map((cluster) =>
-            cluster.track_ids.includes(trackId)
-              ? {
-                  ...cluster,
-                  track_ids: cluster.track_ids.filter((id) => id !== trackId),
-                  source_keys: sourceKeysFor(cluster.track_ids.filter((id) => id !== trackId)),
-                  representative_track_id:
-                    cluster.representative_track_id === trackId
-                      ? representativeFor(cluster.track_ids.filter((id) => id !== trackId))
-                      : cluster.representative_track_id,
-                }
-              : cluster,
-          )
-          .filter((cluster) => cluster.track_ids.length > 0);
+        const containing = liveClusters.find((cluster) => cluster.track_ids.includes(trackId));
+        if (containing) {
+          containing.track_ids = containing.track_ids.filter((id) => id !== trackId);
+          containing.source_keys = sourceKeysFor(containing.track_ids);
+          if (containing.representative_track_id === trackId) {
+            containing.representative_track_id = representativeFor(containing.track_ids);
+          }
+        }
+        liveClusters = liveClusters.filter((cluster) => cluster.track_ids.length > 0);
       } else {
         excludedTrackIds = excludedTrackIds.filter((id) => id !== trackId);
-        const originalKey = originalClusterByTrack.get(trackId);
-        const home = liveClusters.find((cluster) => cluster.key === originalKey);
+        const original = originalClusterByTrack.get(trackId);
+        const home = original && liveClusters.includes(original) ? original : undefined;
         if (home) {
           if (!home.track_ids.includes(trackId)) home.track_ids = [...home.track_ids, trackId];
           home.source_keys = sourceKeysFor(home.track_ids);
@@ -330,7 +345,7 @@ export function serveReviewApi({
           liveClusters = [
             ...liveClusters,
             makeFaceCluster({
-              key: originalKey && !liveClusters.some((c) => c.key === originalKey) ? originalKey : nextFreeKey(),
+              key: nextFreeKey(),
               track_ids: [trackId],
               representative_track_id: trackId,
               source_keys: sourceKeysFor([trackId]),
