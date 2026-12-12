@@ -58,14 +58,20 @@ function queue(): HTMLElement {
   return screen.getByRole("listbox", { name: "Subject queue" });
 }
 
-function personPicker(): HTMLElement {
+function personPickerTrigger(): HTMLElement {
   // ui-components APG focus carrier: the closed searchable trigger is a
   // button; the input carries role="combobox" only while the popup is open.
   return screen.getByRole("button", { name: "Person" });
 }
 
+function personPicker(): HTMLElement {
+  // ui-components 0.2.1 keeps the trigger overlay empty and renders the
+  // visible value/chips as its sibling, so assert on the surface around them.
+  return personPickerTrigger().parentElement as HTMLElement;
+}
+
 async function selectPerson(user: ReturnType<typeof userEvent.setup>, name: string) {
-  await user.click(personPicker());
+  await user.click(personPickerTrigger());
   const list = screen.getByRole("listbox", { name: "Person" });
   await user.click(within(list).getByRole("option", { name: new RegExp(name) }));
 }
