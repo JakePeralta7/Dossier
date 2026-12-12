@@ -15,6 +15,7 @@ import time
 import wave
 from contextlib import suppress
 from fractions import Fraction
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -139,13 +140,20 @@ def _decode_stream(
     action: str,
     media_path: Path,
     prefix: str,
+    max_samples: int | None = None,
 ) -> np.ndarray:
-    """Demux + decode + resample one stream to mono float32 at ``sample_rate``."""
+    """Demux + decode + resample one stream to mono float32 at ``sample_rate``.
+
+    ``max_samples`` stops demuxing once that many samples are collected; the
+    caller truncates. It never changes the samples that are collected, so a
+    short window stays aligned across the streams of one container.
+    """
 
     import av
 
     chunks: list[np.ndarray] = []
     decoded_frames = 0
+    collected = 0
     # Per-packet decode failures are skipped, as the old CLI pipeline skipped
     # a corrupt packet and kept the rest; a stream that yields nothing at all
     # because every packet failed (or the container stopped) is an error.
@@ -157,8 +165,11 @@ def _decode_stream(
         fifo = av.AudioFifo()
 
         def drain(frame: Any) -> None:
+            nonlocal collected
             for converted in resampler.resample(frame):
-                chunks.append(_mono_float_samples(converted))
+                samples = _mono_float_samples(converted)
+                chunks.append(samples)
+                collected += int(samples.size)
 
         packet_iter = iter(container.demux(stream))
         while True:
@@ -182,6 +193,8 @@ def _decode_stream(
                 fifo.write(frame)
                 while fifo.samples >= _BATCH_SAMPLES:
                     drain(fifo.read(_BATCH_SAMPLES))
+            if max_samples is not None and collected >= max_samples:
+                break
         while fifo.samples > 0:
             drain(fifo.read(fifo.samples))
         # Flush the resampler tail, as the old pipeline flushed its buffers.
@@ -356,6 +369,7 @@ def decode_audio(
     stream_index: int | None = None,
     sample_rate: int = DEFAULT_SAMPLE_RATE,
     timeout_s: float = _DEFAULT_TIMEOUT_S,
+    max_samples: int | None = None,
 ) -> np.ndarray:
     """Decode any audio or video file to mono float32 at ``sample_rate``.
 
@@ -391,10 +405,70 @@ def decode_audio(
             action=action,
             media_path=media_path,
             prefix=prefix,
+            max_samples=max_samples,
         )
     finally:
         with suppress(Exception):
             container.close()
+
+
+def decode_audio_head(
+    path: Path | str,
+    *,
+    stream_index: int | None = None,
+    window_s: float = 300.0,
+    skip_s: float = 3.0,
+    sample_rate: int = 16_000,
+    timeout_s: float = 300.0,
+) -> np.ndarray:
+    """Decode one fixed window from the start of a stream, for content analysis.
+
+    Always starting at sample zero keeps every stream of one container
+    sample-aligned, which is what lets a mix be recognised as a sum of the
+    isolated tracks. ``skip_s`` drops a leader/slate, identically for every
+    stream.
+    """
+
+    if window_s <= 0:
+        raise ValueError("window_s must be positive")
+    if skip_s < 0:
+        raise ValueError("skip_s must be non-negative")
+    if skip_s >= window_s:
+        raise ValueError("skip_s must be smaller than window_s")
+    start = int(round(skip_s * sample_rate))
+    take = int(round(window_s * sample_rate))
+    samples = decode_audio(
+        path,
+        stream_index=stream_index,
+        sample_rate=sample_rate,
+        timeout_s=timeout_s,
+        max_samples=start + take,
+    )
+    return samples[start : start + take]
+
+
+async def decode_audio_head_async(
+    path: Path | str,
+    *,
+    stream_index: int | None = None,
+    window_s: float = 300.0,
+    skip_s: float = 3.0,
+    sample_rate: int = 16_000,
+    timeout_s: float = 300.0,
+) -> np.ndarray:
+    """Run :func:`decode_audio_head` on a worker thread."""
+
+    return await anyio.to_thread.run_sync(
+        partial(
+            decode_audio_head,
+            path,
+            stream_index=stream_index,
+            window_s=window_s,
+            skip_s=skip_s,
+            sample_rate=sample_rate,
+            timeout_s=timeout_s,
+        )
+    )
 
 
 async def decode_audio_async(

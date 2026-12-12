@@ -71,7 +71,13 @@ from app.services.paths import (
     scratch_workspace_path,
     transcript_key,
 )
-from app.services.selection import select_audio_source, select_microphones, select_program
+from app.services.selection import (
+    select_audio_source,
+    select_microphones,
+    select_mixes,
+    select_program,
+)
+from app.services.tracks import TrackService
 from app.services.workcache import pinned_source_path, working_set_cache
 from app.storage import datasets_store
 from app.storage.base import ObjectStore
@@ -234,6 +240,12 @@ class TranscribeService(BaseService):
         """Transcribe the episode's program audio and publish both artifacts."""
 
         await _report(progress, 0.05, "loading the episode")
+        # A bundle of isolated microphones with no mix has no program audio of
+        # its own; build the synthesized one first so the transcript and the
+        # cut use the same audio.
+        await TrackService(
+            self._uow, datasets_dir=self._datasets_dir, store=self._store, cache=self._cache
+        ).ensure_program_mix(episode_id)
         (
             root,
             source_refs,
@@ -246,6 +258,7 @@ class TranscribeService(BaseService):
 
         program = select_program(source_refs)
         microphones = select_microphones(source_refs)
+        mixes = select_mixes(source_refs)
 
         await _report(progress, 0.15, "probing the program source")
         # ffprobe reads the pinned workcache copy of the bucket master -
@@ -267,6 +280,7 @@ class TranscribeService(BaseService):
         audio = select_audio_source(
             program=program,
             microphones=microphones,
+            mixes=mixes,
             probe_audio=probe.audio is not None,
         )
         if audio is None:

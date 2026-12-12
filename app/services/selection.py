@@ -60,19 +60,31 @@ def select_microphones[T: ProgramSource](sources: Sequence[T]) -> list[T]:
     )
 
 
+def select_mixes[T: ProgramSource](sources: Sequence[T]) -> list[T]:
+    """Every program-mix source by ``key`` then ``id``."""
+
+    return sorted(
+        (source for source in sources if source.kind == "mixed"),
+        key=lambda source: (source.key, str(source.id)),
+    )
+
+
 def select_audio_source[T: ProgramSource](
     *,
     program: T,
     microphones: Sequence[T],
+    mixes: Sequence[T] = (),
     probe_audio: bool,
 ) -> T | None:
     """The source whose audio a cut or a transcription uses.
 
-    The program angle's own audio is used whenever that file has an audio
-    stream (``probe_audio``); otherwise the first microphone stands in.
-    ``None`` means the episode has no audio at all.
+    An explicit program-mix source wins (a detected or synthesized mix); next
+    the program angle when that file has an audio stream (``probe_audio``);
+    otherwise the first microphone. ``None`` means the episode has no audio.
     """
 
+    if mixes:
+        return mixes[0]
     return program if probe_audio else (microphones[0] if microphones else None)
 
 
@@ -81,5 +93,6 @@ __all__ = [
     "select_angles",
     "select_audio_source",
     "select_microphones",
+    "select_mixes",
     "select_program",
 ]

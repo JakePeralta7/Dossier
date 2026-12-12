@@ -27,7 +27,13 @@ from app.media.probe import (
     VideoInfo,
     probe,
 )
-from tests.media_fixtures import make_audio, make_bundle, make_video, require_ffmpeg
+from tests.media_fixtures import (
+    make_audio,
+    make_bundle,
+    make_sum_mix_multitrack_video,
+    make_video,
+    require_ffmpeg,
+)
 
 
 def test_probe_reports_container_and_streams(tmp_path: Path) -> None:
@@ -367,59 +373,134 @@ def test_missing_spec_file_is_rejected(tmp_path: Path) -> None:
         discover(root)
 
 
-def test_discover_excludes_the_owning_programs_audio(
+def _three_stream_result(path: Path, *, titles: tuple[str, ...]) -> ProbeResult:
+    return ProbeResult(
+        path=path.resolve(),
+        format_name="mov",
+        duration_s=1.0,
+        size_bytes=1,
+        video=VideoInfo(
+            index=0,
+            codec="hevc",
+            width=160,
+            height=120,
+            fps=10.0,
+            disposition=frozenset({"default"}),
+        ),
+        audio=AudioInfo(
+            index=1,
+            codec="pcm_s24le",
+            sample_rate=48000,
+            channels=1,
+            title=titles[0],
+            disposition=frozenset({"default"}),
+        ),
+        extra_audio_streams=(
+            AudioInfo(
+                index=2, codec="pcm_s24le", sample_rate=48000, channels=1, title=titles[1]
+            ),
+            AudioInfo(
+                index=3, codec="pcm_s24le", sample_rate=48000, channels=1, title=titles[2]
+            ),
+        ),
+        programs=(
+            ProgramInfo(
+                program_id=1,
+                video_stream_indices=(0,),
+                audio_stream_indices=(1,),
+            ),
+        ),
+    )
+
+
+def test_discover_splits_streams_by_the_content_verdict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Program-owned audio is never a microphone; unlisted video → first program."""
+    """The mix is whichever stream reconstructs the others; names are only keys."""
 
     import app.media.bundle as bundle_module
+    from app.media.mix_detect import MixVerdict
 
-    path = tmp_path / "synthetic.mkv"
+    path = tmp_path / "synthetic.mov"
     path.write_bytes(b"x")
-    holder: dict[str, ProbeResult] = {}
+    result = _three_stream_result(path, titles=("Program Mix", "Illor", "Vered"))
+    monkeypatch.setattr(bundle_module, "probe", lambda _path: result)
+    monkeypatch.setattr(
+        bundle_module,
+        "detect_mix_streams",
+        lambda _path, _indexes: MixVerdict(1, reason="stream 1 reconstructs the others"),
+    )
 
-    def result_for(video_index: int) -> ProbeResult:
-        return ProbeResult(
-            path=path.resolve(),
-            format_name="matroska,webm",
-            duration_s=1.0,
-            size_bytes=1,
-            video=VideoInfo(
-                index=video_index, codec="h264", width=1, height=1, fps=1.0
-            ),
-            audio=AudioInfo(index=1, codec="aac", sample_rate=48000, channels=2),
-            extra_audio_streams=(
-                AudioInfo(index=3, codec="aac", sample_rate=48000, channels=1),
-            ),
-            programs=(
-                ProgramInfo(
-                    program_id=1,
-                    video_stream_indices=(0,),
-                    audio_stream_indices=(1,),
-                ),
-                ProgramInfo(
-                    program_id=2,
-                    video_stream_indices=(2,),
-                    audio_stream_indices=(3,),
-                ),
-            ),
-        )
-
-    monkeypatch.setattr(bundle_module, "probe", lambda _path: holder["result"])
-
-    # Video 2 belongs to program 2 (audio 3): stream 1 is the microphone.
-    holder["result"] = result_for(2)
     bundle = discover(path)
-    assert [source.stream_index for source in bundle.mics] == [1]
 
-    # A video no program lists falls back to the first program (audio 1).
-    holder["result"] = result_for(99)
+    assert [
+        (source.kind, source.stream_index)
+        for source in bundle.sources
+        if source.kind != "angle"
+    ] == [("mixed", 1), ("mic", 2), ("mic", 3)]
+    assert [source.key for source in bundle.mics] == ["illor", "vered"]
+    assert any("reconstructs the others" in warning for warning in bundle.warnings)
+
+
+def test_discover_keeps_every_stream_when_no_mix_is_detected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Isolated tracks that do not reconstruct each other are all microphones.
+
+    A person-titled stream in the program group is not evidence of a mix.
+    """
+
+    import app.media.bundle as bundle_module
+    from app.media.mix_detect import MixVerdict
+
+    path = tmp_path / "synthetic.mov"
+    path.write_bytes(b"x")
+    result = _three_stream_result(path, titles=("Illor", "Vered", "Shani"))
+    monkeypatch.setattr(bundle_module, "probe", lambda _path: result)
+    monkeypatch.setattr(
+        bundle_module,
+        "detect_mix_streams",
+        lambda _path, _indexes: MixVerdict(None, reason="no stream reconstructs the others"),
+    )
+
     bundle = discover(path)
-    assert [source.stream_index for source in bundle.mics] == [3]
+
+    assert [
+        source.kind for source in bundle.sources if source.kind != "angle"
+    ] == ["mic", "mic", "mic"]
+    assert [source.stream_index for source in bundle.mics] == [1, 2, 3]
+    assert [source.key for source in bundle.mics] == ["illor", "vered", "shani"]
+    assert bundle.mixed == ()
 
 
-def _program_only_result(path: Path) -> ProbeResult:
-    """One program owning every audio stream: no microphone candidates."""
+def test_discover_falls_back_to_all_mics_when_comparison_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decode failure must never drop a stream from the roster."""
+
+    import app.media.bundle as bundle_module
+    from app.media.probe import MediaError
+
+    path = tmp_path / "synthetic.mov"
+    path.write_bytes(b"x")
+    result = _three_stream_result(path, titles=("Illor", "Vered", "Shani"))
+    monkeypatch.setattr(bundle_module, "probe", lambda _path: result)
+
+    def boom(_path: Path, _indexes: object) -> object:
+        raise MediaError("invalid media data")
+
+    monkeypatch.setattr(bundle_module, "detect_mix_streams", boom)
+
+    bundle = discover(path)
+
+    assert [
+        source.kind for source in bundle.sources if source.kind != "angle"
+    ] == ["mic", "mic", "mic"]
+    assert any("could not compare the audio tracks" in warning for warning in bundle.warnings)
+
+
+def _single_audio_stream_result(path: Path) -> ProbeResult:
+    """One audio stream: no comparison is possible, so it is the mix."""
 
     return ProbeResult(
         path=path.resolve(),
@@ -442,52 +523,6 @@ def _program_only_result(path: Path) -> ProbeResult:
             title="Program Mix",
             disposition=frozenset({"default"}),
         ),
-        extra_audio_streams=(
-            AudioInfo(index=2, codec="aac", sample_rate=48000, channels=1),
-        ),
-        programs=(
-            ProgramInfo(
-                program_id=1,
-                video_stream_indices=(0,),
-                audio_stream_indices=(1, 2),
-            ),
-        ),
-    )
-
-
-def test_discover_keeps_a_person_track_the_program_group_owns(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A camera with isolated tracks and no mix names its first track after a person.
-
-    That stream belongs to the program group but is still a microphone; treating
-    it as the mix silently drops one speaker from the roster.
-    """
-
-    import app.media.bundle as bundle_module
-
-    path = tmp_path / "synthetic.mov"
-    path.write_bytes(b"x")
-    result = ProbeResult(
-        path=path.resolve(),
-        format_name="mov",
-        duration_s=1.0,
-        size_bytes=1,
-        video=VideoInfo(
-            index=0,
-            codec="hevc",
-            width=1,
-            height=1,
-            fps=1.0,
-            disposition=frozenset({"default"}),
-        ),
-        audio=AudioInfo(
-            index=1, codec="pcm_s24le", sample_rate=48000, channels=1, title="Illor"
-        ),
-        extra_audio_streams=(
-            AudioInfo(index=2, codec="pcm_s24le", sample_rate=48000, channels=1, title="Vered"),
-            AudioInfo(index=3, codec="pcm_s24le", sample_rate=48000, channels=1, title="Shani"),
-        ),
         programs=(
             ProgramInfo(
                 program_id=1,
@@ -496,54 +531,58 @@ def test_discover_keeps_a_person_track_the_program_group_owns(
             ),
         ),
     )
-    monkeypatch.setattr(bundle_module, "probe", lambda _path: result)
-
-    bundle = discover(path)
-
-    assert [source.stream_index for source in bundle.mics] == [1, 2, 3]
-    assert [source.key for source in bundle.mics] == ["illor", "vered", "shani"]
-    assert any("no separate program mix" in warning for warning in bundle.warnings)
 
 
-def test_a_mix_titled_stream_is_never_a_microphone(
+def test_discover_uses_the_verdict_for_a_titled_mix(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A titled mix is excluded because the content proves it, not because of the title."""
+
     import app.media.bundle as bundle_module
+    from app.media.mix_detect import MixVerdict
 
     path = tmp_path / "synthetic.mov"
     path.write_bytes(b"x")
-    result = ProbeResult(
-        path=path.resolve(),
-        format_name="mov",
-        duration_s=1.0,
-        size_bytes=1,
-        video=VideoInfo(index=0, codec="hevc", width=1, height=1, fps=1.0),
-        audio=AudioInfo(
-            index=1,
-            codec="pcm_s24le",
-            sample_rate=48000,
-            channels=2,
-            title="Program Mix",
-            disposition=frozenset({"default"}),
-        ),
-        extra_audio_streams=(
-            AudioInfo(
-                index=2, codec="pcm_s24le", sample_rate=48000, channels=2, title="Mixdown"
-            ),
-        ),
-    )
+    result = _three_stream_result(path, titles=("Program Mix", "Illor", "Vered"))
     monkeypatch.setattr(bundle_module, "probe", lambda _path: result)
+    monkeypatch.setattr(
+        bundle_module,
+        "detect_mix_streams",
+        lambda _path, _indexes: MixVerdict(1, reason="stream 1 reconstructs the others"),
+    )
 
     bundle = discover(path)
 
-    assert bundle.mics == ()
-    assert [source.stream_index for source in bundle.mixed] == [1]
+    assert [
+        (source.kind, source.stream_index)
+        for source in bundle.sources
+        if source.kind != "angle"
+    ] == [("mixed", 1), ("mic", 2), ("mic", 3)]
+    assert [source.key for source in bundle.mixed] == ["program-mix"]
+
+
+def test_a_real_derived_mix_is_found_in_the_container(tmp_path: Path) -> None:
+    """The classifier decodes aligned windows and finds a real sum mix."""
+
+    from app.media.mix_detect import detect_mix_streams
+
+    clip = make_sum_mix_multitrack_video(tmp_path / "mix.mov", duration=30.0)
+    result = probe(clip)
+
+    verdict = detect_mix_streams(clip, [stream.index for stream in result.audio_streams])
+
+    assert verdict.mix_index is not None
+    # The mix is the first audio stream the fixture muxed.
+    assert verdict.mix_index == result.audio_streams[0].index
+    assert verdict.scores[verdict.mix_index].r2 >= 0.95
 
 
 @pytest.mark.parametrize("layout", ["file", "scan"])
-def test_program_audio_without_candidates_keeps_the_mixed_path(
+def test_a_single_audio_stream_is_the_mixed_source(
     layout: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Nothing to compare: the file's only stream is the program mix."""
+
     import app.media.bundle as bundle_module
 
     if layout == "file":
@@ -555,10 +594,13 @@ def test_program_audio_without_candidates_keeps_the_mixed_path(
         path = root / "angles" / "cam0.mp4"
         target = root
     path.write_bytes(b"x")
-    result = _program_only_result(path)
+    result = _single_audio_stream_result(path)
     monkeypatch.setattr(bundle_module, "probe", lambda _path: result)
 
     bundle = discover(target)
 
     assert bundle.mics == ()
-    assert [source.stream_index for source in bundle.mixed] == [1]
+    # A single-file bundle keeps the file as the mix (no stream index); the
+    # scan path names the program stream it selected.
+    expected = [None] if layout == "file" else [1]
+    assert [source.stream_index for source in bundle.mixed] == expected

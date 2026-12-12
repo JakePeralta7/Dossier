@@ -29,6 +29,7 @@ from uuid import UUID, uuid4
 
 import anyio
 import numpy as np
+from sqlalchemy.exc import IntegrityError
 
 from app.checks import embedder_dimension_errors
 from app.config import settings
@@ -91,6 +92,7 @@ from app.services.paths import (
     resolve_workspace_prefix,
     scratch_workspace_path,
     transcript_key,
+    workspace_relative,
 )
 from app.services.workcache import (
     managed_source_key,
@@ -795,6 +797,90 @@ class TrackService(BaseService):
                     )
                 )
         return rows
+
+    # ------------------------------------------------------------------ program mix
+
+    async def ensure_program_mix(self, episode_id: UUID) -> Source | None:
+        """Create the synthesized program mix when the bundle has none.
+
+        A container with isolated microphones and no derived mix has no
+        program audio of its own: taking one microphone as the program track
+        would transcribe (and cut) one speaker only. The mix is the normalized
+        sum of the microphone tracks, cached under ``analysis/audio`` and
+        registered as a ``mixed`` source so the same audio feeds ASR and the
+        rough cut. Returns the new row, or ``None`` when a mix already exists
+        or there are fewer than two microphones.
+        """
+
+        episode = await self._episode(episode_id)
+        sources = await self._sources(episode.id)
+        if any(source.kind == "mixed" for source in sources):
+            return None
+        microphones = [source for source in sources if source.kind == "mic"]
+        if len(microphones) < 2:
+            return None
+        root, prefix = await self._workspace_ref(episode, sources)
+        await self._uow.end_read_transaction()
+        refs = [_SourceRef.of(source) for source in sources]
+        mic_refs = [_SourceRef.of(source) for source in microphones]
+        await self._ensure_audio_caches(
+            root, mic_refs, workspace_prefix=prefix, digest_sources=refs
+        )
+
+        mixed: np.ndarray | None = None
+        rate = 16_000
+        for source in microphones:
+            cached = audio_cache_file(root, source.id)
+            if not cached.is_file():
+                continue
+            samples = await anyio.to_thread.run_sync(
+                partial(decode_audio, cached, sample_rate=rate)
+            )
+            if samples.size == 0:
+                continue
+            mixed = samples if mixed is None else _add_aligned(mixed, samples)
+        if mixed is None or mixed.size == 0:
+            return None
+        peak = float(np.max(np.abs(mixed)))
+        if peak > 0:
+            mixed = mixed * (0.95 / peak)
+
+        relative = "analysis/audio/program-mix.wav"
+        local = root / relative
+        await anyio.to_thread.run_sync(partial(_write_wav, local, mixed, rate))
+        size = await anyio.to_thread.run_sync(partial(_file_size, local))
+        handle = cast(
+            BinaryIO, await anyio.to_thread.run_sync(partial(local.open, "rb"))
+        )
+        try:
+            result = await self._store.put_stream(
+                f"{workspace_relative(prefix)}/{relative}", handle, size_hint=size
+            )
+        finally:
+            with anyio.CancelScope(shield=True), suppress(Exception):
+                await anyio.to_thread.run_sync(handle.close)
+
+        try:
+            async with self._uow.transaction():
+                row = await self._uow.repo(SourceRepository).add(
+                    Source(
+                        episode_id=episode.id,
+                        kind="mixed",
+                        key="program-mix",
+                        path=f"{workspace_relative(prefix)}/{relative}",
+                        sha256=result.sha256,
+                        sample_rate=rate,
+                        channels=1,
+                    )
+                )
+        except IntegrityError:
+            # A concurrent analysis/transcription won the insert; its row is
+            # the same artifact.
+            existing = await self._sources(episode.id)
+            return next(
+                (source for source in existing if source.kind == "mixed"), None
+            )
+        return row
 
     # ------------------------------------------------------------------ voiceprints
 
@@ -3053,6 +3139,30 @@ def _read_all(stream: BinaryIO) -> bytes:
 
 def _file_size(path: Path) -> int:
     return path.stat().st_size
+
+
+def _add_aligned(mixed: np.ndarray, samples: np.ndarray) -> np.ndarray:
+    """Add two mono tracks that start at the same instant, padding the shorter."""
+
+    length = max(mixed.size, samples.size)
+    total = np.zeros(length, dtype=np.float32)
+    total[: mixed.size] = mixed
+    total[: samples.size] += samples
+    return total
+
+
+def _write_wav(target: Path, samples: np.ndarray, rate: int) -> None:
+    """Write mono float samples as a 16-bit PCM WAV."""
+
+    import wave
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    pcm = np.clip(samples, -1.0, 1.0)
+    with wave.open(str(target), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(rate)
+        handle.writeframes((pcm * 32767.0).astype("<i2").tobytes())
 
 
 def _copy_stream_to_file(stream: BinaryIO, target: Path) -> str:

@@ -185,6 +185,56 @@ def make_mixed_multitrack_video(
     return path
 
 
+def make_sum_mix_multitrack_video(
+    path: Path,
+    *,
+    speakers: tuple[str, ...] = ("Alice", "Bob", "Carol"),
+    duration: float = 40.0,
+) -> Path:
+    """Video + a program mix that is the exact sum of one mono track per speaker.
+
+    This is the layout the content classifier is meant to recognise: the mix is
+    derived from the isolated tracks, so it reconstructs them at R²≈1.
+    """
+
+    require_ffmpeg()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    argv = [
+        "ffmpeg",
+        "-y",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        f"testsrc=size=160x120:rate=10:duration={duration}",
+    ]
+    for index in range(len(speakers)):
+        argv += [
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency={220 + index * 120}:duration={duration}",
+        ]
+    labels = "".join(f"[{index + 1}:a]" for index in range(len(speakers)))
+    argv += [
+        "-filter_complex",
+        f"{labels}amix=inputs={len(speakers)}:normalize=0[mix]",
+        "-map",
+        "0:v",
+        "-map",
+        "[mix]",
+    ]
+    for index in range(len(speakers)):
+        argv += ["-map", f"{index + 1}:a"]
+    argv += ["-metadata:s:a:0", "handler_name=Program Mix"]
+    for index, speaker in enumerate(speakers):
+        argv += [f"-metadata:s:a:{index + 1}", f"handler_name={speaker}"]
+    argv += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "pcm_s24le", str(path)]
+    subprocess.run(argv, check=True, capture_output=True)
+    return path
+
+
 def make_image(path: Path, *, size: tuple[int, int] = (160, 120)) -> Path:
     """One still frame as a real image file."""
     require_ffmpeg()

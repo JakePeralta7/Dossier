@@ -92,8 +92,10 @@ from app.services.selection import (
     select_angles,
     select_audio_source,
     select_microphones,
+    select_mixes,
     select_program,
 )
+from app.services.tracks import TrackService
 from app.services.workcache import (
     pin_resources,
     pin_sources,
@@ -207,6 +209,12 @@ class EditBuildService(BaseService):
         """Plan, cut, finish, QC and publish one revision."""
 
         await _report(progress, 0.05, "loading the episode")
+        # A bundle of isolated microphones with no mix has no program audio of
+        # its own; build the synthesized one first so the cut (and the
+        # transcript) use the same audio.
+        await TrackService(
+            self._uow, datasets_dir=self._datasets_dir, store=self._store, cache=self._cache
+        ).ensure_program_mix(episode_id)
         episode = await self._uow.repository(Episode).require(episode_id)
         sources = await self._uow.repo(SourceRepository).list_for_episode(episode_id)
         turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(episode_id)
@@ -298,6 +306,7 @@ class EditBuildService(BaseService):
             program = select_program(source_refs)
             angles = select_angles(source_refs)
             microphones = select_microphones(source_refs)
+            mixes = select_mixes(source_refs)
 
             await _report(progress, 0.15, "probing the program source")
             async with pinned_source_path(
@@ -345,6 +354,7 @@ class EditBuildService(BaseService):
                 angles=angles,
                 program=program,
                 microphones=microphones,
+                mixes=mixes,
                 probe_audio=probe.audio is not None,
             )
             import_paths, pinned_imports = await pin_sources(
@@ -701,24 +711,29 @@ class EditBuildService(BaseService):
         angles: Sequence[_SourceRef],
         program: _SourceRef,
         microphones: Sequence[_SourceRef],
+        mixes: Sequence[_SourceRef] = (),
         probe_audio: bool,
     ) -> tuple[tuple[tuple[str, _SourceRef], ...], str]:
         """The import set as ``(key, source)`` pairs plus the audio key.
 
-        Program audio is used for every cut; when the program angle has no
-        audio stream the first microphone stands in. Keys are source keys, so
-        a microphone that shares an angle's key gets a namespaced entry rather
+        A program-mix source wins for every cut (a detected or synthesized
+        mix); otherwise the program angle's audio is used, or the first
+        microphone when the angle has no audio. Keys are source keys, so a
+        microphone that shares an angle's key gets a namespaced entry rather
         than silently stealing its item.
         """
 
         chosen: dict[str, _SourceRef] = {}
         for source in sorted(
-            (*angles, *microphones),
+            (*angles, *microphones, *mixes),
             key=lambda source: (source.kind != "angle", source.key, str(source.id)),
         ):
             chosen.setdefault(source.key, source)
         audio = select_audio_source(
-            program=program, microphones=microphones, probe_audio=probe_audio
+            program=program,
+            microphones=microphones,
+            mixes=mixes,
+            probe_audio=probe_audio,
         )
         audio_key = ""
         if audio is not None:

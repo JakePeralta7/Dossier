@@ -948,23 +948,24 @@ training staging, datasets/exports/resources staging).
 ## Multi-track recordings
 
 A video container may carry several named audio streams: the program mix plus
-one isolated track per speaker. On ingest Dossier keeps the program mix out of
-the microphone list (the audio streams belonging to the selected program, or the
-first `default` audio stream when the container reports no programs) and creates
-one `mic` source per remaining stream, using the stream's `handler_name` (or
-`title`) as the source key. Untitled tracks fall back to `audio<stream index>`.
+one isolated track per speaker. Ingest decides which is which from the audio
+itself, not from the stream titles: a stream is the mix when it is (nearly
+exactly) a linear combination of the other tracks, tested over a fixed window
+from the start of every stream (`app/media/mix_detect.py`). Titles are labels
+only - a camera that records isolated tracks and no mix names its first track
+after a speaker, and ffmpeg/KM defaults name tracks `SoundHandler` or
+`Core Media Audio`. A person-named track is never excluded on its name alone,
+and a decode failure keeps every track as a microphone: dropping a speaker is
+the damaging error, an extra microphone is visible and correctable.
 
-Two titles override that rule, because a camera that records isolated tracks and
-no mix writes exactly this layout:
-
-- a stream whose title names a person (anything but a generic `track 1` name or
-  a mix title) is always a microphone, even when the program group lists it;
-- a stream titled like a mix (`Mix`, `Mixdown`, `Program Mix`, `Master`, ...) is
-  never a microphone, even when it sits outside the program group.
-
-When the program audio is itself a person's track, ingest records a warning that
-the file has no separate mix: the program audio used for transcription and the
-rough cut is then that speaker's isolated track.
+A detected mix becomes one `mixed` source and each remaining stream a `mic`
+source with its `stream_index`, keyed by the stream's title (or
+`audio<index>`). When no stream reconstructs the others, every stream is a
+microphone and the program audio is synthesized: the normalized sum of the
+microphone tracks, cached as a 16 kHz mono WAV under `analysis/audio/`, is
+registered as a `mixed` source the first time transcription or the rough cut
+needs it. ASR and the cut then read the same audio, so captions describe the
+export.
 
 When no microphone candidates remain, the episode takes the single-source
 diarization path with the program audio. It analyses only the program angle's
