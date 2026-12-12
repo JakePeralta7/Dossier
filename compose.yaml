@@ -203,7 +203,7 @@ secrets:
 
 services:
   postgres:
-    image: pgvector/pgvector:0.8.7-pg19@sha256:89879f41d564f67b0c1462a491d16fcbc6de39ac10db17e7a4bba2138a5e0ba5
+    image: pgvector/pgvector:1.0.0-pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
     init: true
     # The official entrypoint chowns its data dir and drops to the postgres
     # user, so it keeps its default capabilities.
