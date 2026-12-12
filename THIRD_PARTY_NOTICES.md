@@ -9,20 +9,26 @@ licences:
 |---|---|---|
 | `faster-whisper` | MIT | <https://github.com/SYSTRAN/faster-whisper> |
 | `CTranslate2` | MIT | <https://github.com/OpenNMT/CTranslate2> |
-| `PyAV` (`av`) | BSD 3-Clause | <https://github.com/PyAV-Org/PyAV> |
 | `tokenizers` | Apache-2.0 | <https://github.com/huggingface/tokenizers> |
 | `huggingface-hub` | Apache-2.0 | <https://github.com/huggingface/huggingface_hub> |
 
 Transitive dependencies pulled in by the `asr` extra keep their own licences;
-`uv.lock` is the exact record of what is installed.
+`uv.lock` is the exact record of what is installed. (`PyAV` also arrives
+transitively through `faster-whisper`, but Dossier now depends on it
+directly — see the base dependencies below.)
 
 The object-store adapter (`app/storage/`) uses boto3 from the base
-dependencies, so every app image carries it:
+dependencies, so every app image carries it. PyAV (`av`, BSD 3-Clause,
+<https://github.com/PyAV-Org/PyAV>) is likewise a base dependency because the
+API process probes media on ingest and its image installs no extras; its
+wheel bundles the FFmpeg libraries it is built against, which keep their own
+upstream licences (the distribution `ffmpeg` below is a separate copy):
 
 | Package | Licence | Project |
 |---|---|---|
 | `boto3` | Apache-2.0 | <https://github.com/boto/boto3> |
 | `botocore` | Apache-2.0 | <https://github.com/boto/botocore> |
+| `PyAV` (`av`) | BSD 3-Clause | <https://github.com/PyAV-Org/PyAV> |
 
 Their transitive dependencies keep their own licences; `uv.lock` is the
 exact record of what is installed.

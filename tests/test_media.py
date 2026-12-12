@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import json
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
+import av
 import pytest
 
 from app.media.bundle import (
@@ -49,7 +50,6 @@ def test_probe_reports_container_and_streams(tmp_path: Path) -> None:
 
 
 def test_probe_rejects_unreadable_input(tmp_path: Path) -> None:
-    require_ffmpeg()
     bad = tmp_path / "bad.mp4"
     bad.write_bytes(b"this is not media")
 
@@ -57,68 +57,60 @@ def test_probe_rejects_unreadable_input(tmp_path: Path) -> None:
         probe(bad)
 
 
-def _stubbed_probe(
-    monkeypatch: pytest.MonkeyPatch, payloads: list[dict[str, object]]
-) -> None:
-    """Drive the public ``probe`` with canned ffprobe JSON output."""
-
-    def fake_run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(
-            argv, 0, stdout=json.dumps(payloads.pop(0)), stderr=""
-        )
-
-    # probe() shells out through the stdlib subprocess module.
-    monkeypatch.setattr(subprocess, "run", fake_run)
+def _ffmpeg(argv: list[str]) -> None:
+    subprocess.run(argv, check=True, capture_output=True)
 
 
-def test_probe_reads_language_disposition_and_programs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    payload = {
-        "streams": [
-            {
-                "index": 0,
-                "codec_type": "video",
-                "codec_name": "h264",
-                "width": 1920,
-                "height": 1080,
-                "avg_frame_rate": "25/1",
-                "tags": {"language": "und"},
-                "disposition": {"default": 1, "attached_pic": 0},
-            },
-            {
-                "index": 1,
-                "codec_type": "audio",
-                "codec_name": "aac",
-                "sample_rate": "48000",
-                "channels": 2,
-                "tags": {"language": "eng", "handler_name": "Program Mix"},
-                "disposition": {"default": 1},
-            },
-            {
-                "index": 2,
-                "codec_type": "audio",
-                "codec_name": "aac",
-                "sample_rate": "48000",
-                "channels": 1,
-                "tags": {"language": "eng", "handler_name": "Illor"},
-                "disposition": {"default": 0, "comment": 1},
-            },
-        ],
-        "programs": [
-            {
-                "program_id": 1,
-                "streams": [
-                    {"index": 0, "codec_type": "video"},
-                    {"index": 1, "codec_type": "audio"},
-                ],
-            }
-        ],
-        "format": {"format_name": "matroska,webm", "duration": "10.5", "size": "1234"},
-    }
-    clip = tmp_path / "synthetic.mkv"
-    clip.write_bytes(b"x")
-    _stubbed_probe(monkeypatch, [payload])
+def test_probe_reads_language_disposition_and_titles(tmp_path: Path) -> None:
+    require_ffmpeg()
+    clip = tmp_path / "titled.mp4"
+    _ffmpeg(
+        [
+            "ffmpeg",
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=160x120:rate=10:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=220:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=300:duration=1",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "2:a",
+            "-ac:a:0",
+            "2",
+            "-metadata:s:a:0",
+            "handler_name=Program Mix",
+            "-metadata:s:a:0",
+            "language=eng",
+            "-metadata:s:a:1",
+            "handler_name=Illor",
+            "-metadata:s:a:1",
+            "language=heb",
+            "-disposition:a:0",
+            "default",
+            "-disposition:a:1",
+            "comment",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            str(clip),
+        ]
+    )
 
     result = probe(clip)
 
@@ -127,9 +119,47 @@ def test_probe_reads_language_disposition_and_programs(
     assert result.video.disposition == frozenset({"default"})
     assert result.audio is not None
     assert result.audio.title == "Program Mix"
+    assert result.audio.language == "eng"
     assert result.audio.disposition == frozenset({"default"})
     assert result.extra_audio_streams[0].title == "Illor"
+    assert result.extra_audio_streams[0].language == "heb"
     assert result.extra_audio_streams[0].disposition == frozenset({"comment"})
+
+
+def test_probe_reads_mpegts_programs(tmp_path: Path) -> None:
+    require_ffmpeg()
+    clip = tmp_path / "program.mts"
+    _ffmpeg(
+        [
+            "ffmpeg",
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=160x120:rate=10:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+            str(clip),
+        ]
+    )
+
+    result = probe(clip)
+
     assert result.programs == (
         ProgramInfo(
             program_id=1,
@@ -137,40 +167,66 @@ def test_probe_reads_language_disposition_and_programs(
             audio_stream_indices=(1,),
         ),
     )
+    # Containers without programmes simply report none.
+    assert probe(make_video(tmp_path / "clip.mp4", audio=True)).programs == ()
 
 
-def test_probe_tolerates_missing_or_malformed_programs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    base = {
-        "streams": [
-            {
-                "index": 0,
-                "codec_type": "audio",
-                "codec_name": "aac",
-                "sample_rate": "44100",
-                "channels": 1,
-            }
-        ],
-        "format": {"format_name": "wav", "duration": "1.0", "size": "10"},
-    }
-    clip = tmp_path / "a.wav"
-    clip.write_bytes(b"x")
-    malformed_payload = {
-        **base,
-        "programs": [
-            {"program_id": 2, "streams": [None, {"index": "bad"}]},
-            "not-a-program",
-        ],
-    }
-    _stubbed_probe(
-        monkeypatch,
-        [base, {**base, "programs": "nope"}, malformed_payload],  # type: ignore[dict-item]
+def test_probe_ignores_attached_picture_cover_art(tmp_path: Path) -> None:
+    require_ffmpeg()
+    clip = tmp_path / "cover.mp3"
+    _ffmpeg(
+        [
+            "ffmpeg",
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=330:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:size=64x64:rate=1:duration=1",
+            "-map",
+            "0:a",
+            "-map",
+            "1:v",
+            "-c:a",
+            "libmp3lame",
+            "-c:v",
+            "mjpeg",
+            "-disposition:v",
+            "attached_pic",
+            "-frames:v",
+            "1",
+            str(clip),
+        ]
     )
 
-    assert probe(clip).programs == ()
-    assert probe(clip).programs == ()
-    assert probe(clip).programs == (ProgramInfo(program_id=2),)
+    result = probe(clip)
+
+    # The cover is a video stream flagged attached_pic, never the picture.
+    assert result.video is None
+    assert result.extra_video_streams == ()
+    assert result.audio is not None
+    assert result.audio.codec == "mp3"
+
+
+def test_probe_times_out_on_a_hanging_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clip = make_video(tmp_path / "clip.mp4", audio=True)
+
+    def hanging_open(*_args: object, **_kwargs: object) -> None:
+        time.sleep(30)
+
+    monkeypatch.setattr(av, "open", hanging_open)
+
+    started = time.monotonic()
+    with pytest.raises(MediaError, match="timed out"):
+        probe(clip, timeout_s=0.25)
+    assert time.monotonic() - started < 10
 
 
 def test_discover_from_spec(tmp_path: Path) -> None:

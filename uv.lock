@@ -247,6 +247,7 @@ source = { editable = "." }
 dependencies = [
     { name = "alembic" },
     { name = "arq" },
+    { name = "av" },
     { name = "boto3" },
     { name = "fastapi" },
     { name = "fonttools" },
@@ -264,7 +265,6 @@ dependencies = [
 
 [package.optional-dependencies]
 asr = [
-    { name = "av" },
     { name = "faster-whisper" },
 ]
 dev = [
@@ -286,7 +286,7 @@ worker = [
 requires-dist = [
     { name = "alembic", specifier = ">=1.20,<1.21" },
     { name = "arq", specifier = ">=0.28,<0.29" },
-    { name = "av", marker = "extra == 'asr'", specifier = ">=11,<19" },
+    { name = "av", specifier = ">=11,<19" },
     { name = "boto3", specifier = ">=1.41,<2" },
     { name = "fastapi", specifier = ">=0.165,<0.166" },
     { name = "faster-whisper", marker = "extra == 'asr'", specifier = ">=1.1,<2" },

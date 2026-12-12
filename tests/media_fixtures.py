@@ -46,8 +46,10 @@ def make_font(
 
 
 def require_ffmpeg() -> None:
-    if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
-        pytest.skip("ffmpeg and ffprobe are required for media tests")
+    # Fixtures are built with the ffmpeg binary; probing itself (PyAV) needs
+    # no external binary.
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg is required for media tests")
 
 
 def make_video(

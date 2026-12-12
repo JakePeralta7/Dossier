@@ -25,6 +25,11 @@ dependencies = [
   "numpy>=2.3",
   "fonttools>=4.59,<5",
   "boto3>=1.41,<2",
+  # PyAV probes media in the API process (its image installs no extras), so it
+  # is a core dependency. The cap stays: faster-whisper 1.2.1 (see the `asr`
+  # extra) calls av.open(metadata_errors="ignore"), which av 19 removed
+  # (av 18 still accepts it and has a cp314 wheel).
+  "av>=11,<19",
 ]
 
 [project.optional-dependencies]
@@ -43,12 +48,11 @@ worker = [
   "onnxruntime>=1.20,<2",
 ]
 # Local ASR for the `transcribe` task. The worker image installs it; the API
-# and FilmCraft images do not, so `app/asr` imports it lazily.
-# av is capped: faster-whisper 1.2.1 calls av.open(metadata_errors="ignore"),
-# which av 19 removed (av 18 still accepts it and has a cp314 wheel).
+# and FilmCraft images do not, so `app/asr` imports it lazily. (PyAV itself is
+# a core dependency now — see the cap note there — so the API image gets it
+# for probing without this extra.)
 asr = [
   "faster-whisper>=1.1,<2",
-  "av>=11,<19",
 ]
 
 [tool.setuptools.packages.find]
