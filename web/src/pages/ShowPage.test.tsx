@@ -8,6 +8,7 @@ import { ShowPage } from './ShowPage';
 import { serveShowResourcesApi } from '../test/resources-api';
 import { server, useFetchFormDataSerializer } from '../test/server';
 import {
+  EPISODE_ID,
   NEW_EPISODE_ID,
   SEASON2_ID,
   SEASON_ID,
@@ -74,8 +75,20 @@ describe('ShowPage tabs', () => {
 
   // Resources-by-kind/archived filtering and the empty-catalog state are
   // owned by ResourcesPanel.test.tsx; the tab-switch test above keeps only
-  // the ShowPage-level wiring. The editor-link semantics (route, same tab)
-  // are owned identically by EpisodePage.test.tsx.
+  // the ShowPage-level wiring.
+
+  // ShowPage renders its own inline editor Link (no shared component with
+  // EpisodePage), so its same-tab semantics need this smoke here.
+  it('links each episode row to the in-app editor route in the same tab', async () => {
+    serveShowResourcesApi();
+    renderShowPage();
+    await screen.findByText('Pilot');
+
+    const link = screen.getByRole('link', { name: /open in editor/i });
+    expect(link).toHaveAttribute('href', `/episodes/${EPISODE_ID}/editor`);
+    expect(link).not.toHaveAttribute('target');
+    expect(link).not.toHaveAttribute('rel');
+  });
 
   it('shows the upload cap hint in the new-episode dialog', async () => {
     const user = userEvent.setup();

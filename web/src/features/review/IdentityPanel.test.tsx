@@ -301,7 +301,11 @@ describe('IdentityPanel suggestions', () => {
     });
     const group = suggestionGroup();
     expect(within(group).getByText(/No suggestions/)).toBeInTheDocument();
-    expect(group.textContent).toMatch(/voice/i);
+    // Scoped to the reason span itself (not group text, which also contains
+    // the unconditional Voice thresholds line): fails if no reason renders.
+    // 'missing voiceprints.json' maps per errors.ts; exact wording is owned
+    // by errors.test.ts, so only the mapped category is pinned here.
+    expect(within(group).getByText(/not run yet/)).toBeInTheDocument();
     expect(
       within(group).queryByText(/voiceprints\.json/),
     ).not.toBeInTheDocument();
