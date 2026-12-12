@@ -144,12 +144,7 @@ describe('JobsPage row expansion', () => {
 
     await user.click(screen.getByText('Detect faces'));
 
-    // Raw job params are never dumped into the expanded detail.
-    expect(screen.queryByText(/dataset_dir/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/threshold/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Params/)).not.toBeInTheDocument();
-    // The collapsed row already shows the created date; it is not repeated.
-    expect(screen.queryByText(/Created:/)).not.toBeInTheDocument();
+    // No-raw-params behaviour is owned by the keeper test below.
     expect(screen.getByText(/Started:/).textContent).toContain(
       new Date(STARTED_AT).toLocaleString(),
     );
@@ -245,7 +240,7 @@ describe('JobsPage row expansion', () => {
         id: 'job-1',
         kind: 'analyze_episode',
         status: 'succeeded',
-        params: { blob: longValue },
+        params: { blob: longValue, dataset_dir: 'shows/s/ep1', threshold: 0.7 },
       }),
     ]);
     const { container } = renderJobsPage();
@@ -256,6 +251,10 @@ describe('JobsPage row expansion', () => {
 
     expect(container.querySelector('pre')).toBeNull();
     expect(container.textContent).not.toContain(longValue);
+    // Raw param keys/values never leak into the detail (merged from the
+    // row-expansion test, which keeps only the times/collapse behaviour).
+    expect(screen.queryByText(/dataset_dir/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/threshold/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Params/)).not.toBeInTheDocument();
   });
 });
@@ -282,14 +281,15 @@ describe('JobsPage job message', () => {
     renderJobsPage();
     expect(await screen.findByText('Embed faces')).toBeInTheDocument();
 
-    // Collapsed: the failed message is not rendered yet.
+    // Collapsed: the failed message is not rendered yet. (Exact mapped
+    // sentence owned by errors.test.ts; here only the category is pinned.)
     expect(
-      screen.queryByText('Some face tracks have no face data yet.'),
+      screen.queryByText(/no face data/i),
     ).not.toBeInTheDocument();
 
     await user.click(screen.getByText('Embed faces'));
     expect(
-      await screen.findByText('Some face tracks have no face data yet.'),
+      await screen.findByText(/no face data/i),
     ).toBeInTheDocument();
     expect(screen.queryByText('track without embedding')).not.toBeInTheDocument();
 
@@ -298,7 +298,7 @@ describe('JobsPage job message', () => {
     await user.click(screen.getByText('Detect faces'));
     expect(screen.queryByText('track without embedding')).not.toBeInTheDocument();
     expect(
-      screen.queryByText('Some face tracks have no face data yet.'),
+      screen.queryByText(/no face data/i),
     ).not.toBeInTheDocument();
   });
 });

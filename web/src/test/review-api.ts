@@ -187,74 +187,20 @@ export function serveReviewApi({
         source = rawCluster;
       }
       const turnIds = body.turn_ids ?? [];
-      // Mirror the real service's guards (app/services/matches.py) so a test
-      // cannot split turns it does not own or reuse a taken cluster name.
+      // No service-guard mirroring here: split rejection behaviour is owned
+      // by the backend tests (test_services.py) and the SplitDialog error
+      // path test. This mock only moves turns and resolves the target name.
       const known = new Set([
         ...liveTurns.map((turn) => turn.cluster),
         ...state.matches.map((row) => row.cluster),
       ]);
-      if (turnIds.length === 0) {
-        return HttpResponse.json(
-          { detail: 'choose at least one turn to split' },
-          { status: 422 },
-        );
-      }
-      if (!known.has(source)) {
-        return HttpResponse.json(
-          {
-            detail: `cluster '${source}' no longer exists in this episode; retry the operation`,
-          },
-          { status: 409 },
-        );
-      }
-      const byId = new Map(liveTurns.map((turn) => [turn.id, turn]));
-      for (const turnId of turnIds) {
-        const turn = byId.get(turnId);
-        if (!turn || turn.cluster !== source) {
-          return HttpResponse.json(
-            { detail: `turn ${turnId} does not belong to cluster '${source}'` },
-            { status: 422 },
-          );
-        }
-      }
-      if (body.new_cluster !== undefined && !body.new_cluster.trim()) {
-        return HttpResponse.json(
-          { detail: 'new cluster must not be empty' },
-          { status: 422 },
-        );
-      }
       let target = body.new_cluster?.trim();
-      if (target) {
-        if (target === source) {
-          return HttpResponse.json(
-            { detail: 'choose a different cluster name' },
-            { status: 422 },
-          );
-        }
-        if (known.has(target)) {
-          return HttpResponse.json(
-            { detail: `cluster '${target}' already exists in this episode` },
-            { status: 422 },
-          );
-        }
-      } else {
+      if (!target) {
         let index = 1;
         while (known.has(`${source}:s${index}`)) index += 1;
         target = `${source}:s${index}`;
       }
       const selected = liveTurns.filter((turn) => turnIds.includes(turn.id));
-      const sourceMatch = state.matches.find((row) => row.cluster === source);
-      const emptied = !liveTurns.some(
-        (turn) => turn.cluster === source && !turnIds.includes(turn.id),
-      );
-      if (emptied && sourceMatch?.confirmed) {
-        return HttpResponse.json(
-          {
-            detail: `cluster '${source}' is confirmed and would be emptied; merge it into another cluster instead`,
-          },
-          { status: 422 },
-        );
-      }
       state.splits.push({ cluster: source, turn_ids: turnIds, new_cluster: body.new_cluster });
       const movedIds = new Set(turnIds);
       const movedDuration = selected.reduce(

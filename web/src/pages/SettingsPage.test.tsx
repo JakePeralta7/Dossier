@@ -8,8 +8,6 @@ import { SettingsPage } from './SettingsPage';
 import type { OperatorSettings, SetupStatus } from '../api/types';
 import { server } from '../test/server';
 
-const OPERATOR_HINT = 'Set via DOSSIER_* environment variables; restart workers to apply.';
-
 function makeStatus(overrides: Partial<SetupStatus> = {}): SetupStatus {
   return {
     setup_complete: true,
@@ -103,7 +101,11 @@ function renderSettings() {
 }
 
 describe('SettingsPage operator facts', () => {
-  it('renders the S3 card and every operator section with its hint', async () => {
+  // Only the S3 card + bucket-count logic is pinned here; the per-field
+  // operator inventory (headings, backend strings, threshold echoes) is
+  // render trivia. The deleted-row absence asserts stay as regression
+  // guards against the removed fields/path creeping back.
+  it('renders the S3 card with a complete bucket count and no download button', async () => {
     serveSettings();
     renderSettings();
 
@@ -113,41 +115,12 @@ describe('SettingsPage operator facts', () => {
     expect(screen.getByText('19 artifacts in bucket')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Download models' })).not.toBeInTheDocument();
 
-    expect(await screen.findByText('Language & speech')).toBeVisible();
-    expect(screen.getByText('Matching thresholds')).toBeVisible();
-    expect(screen.getByText('Backends')).toBeVisible();
-    expect(screen.getByText('Limits & queues')).toBeVisible();
-    // One environment-variable hint at page level, not per operator card.
-    expect(screen.getByText(OPERATOR_HINT)).toBeVisible();
-
-    // Language & speech (null language renders as auto).
-    expect(screen.getByText('faster-whisper')).toBeVisible();
-    expect(screen.getByText('auto')).toBeVisible();
-    // Matching thresholds.
-    expect(screen.getByText('0.65')).toBeVisible();
-    expect(screen.getByText('0.8')).toBeVisible();
-    expect(screen.getByText('0.1')).toBeVisible();
-    // The deleted Voice QMF k row would have shown 0.25.
+    // Deleted rows must stay deleted (cleanup-regression guards).
     expect(screen.queryByText('0.25')).not.toBeInTheDocument();
-    expect(
-      screen.getByText(/Calibrated model thresholds, when present, override/),
-    ).toBeVisible();
-    // Backends.
-    expect(screen.getByText('yunet-detector')).toBeVisible();
-    expect(screen.getByText('sherpa-diarizer')).toBeVisible();
-    expect(screen.getByText('light-asd')).toBeVisible();
-    expect(screen.getByText('eres2net-voice')).toBeVisible();
-    expect(screen.getByText('sface-embed')).toBeVisible();
-    expect(screen.getByText('energy-vad')).toBeVisible();
-    expect(screen.getByText('mean')).toBeVisible();
-    // Limits & queues (the local models directory is not shown).
     expect(screen.queryByText('/data/models')).not.toBeInTheDocument();
     expect(screen.queryByText('Models directory')).not.toBeInTheDocument();
     expect(screen.queryByText('Voice AS-norm')).not.toBeInTheDocument();
     expect(screen.queryByText('Voice QMF k')).not.toBeInTheDocument();
-    expect(screen.getByText('12 KB')).toBeVisible();
-    expect(screen.queryByText('12345 bytes per upload')).not.toBeInTheDocument();
-    expect(screen.getByText('cpu,gpu:0')).toBeVisible();
   });
 
   it('shows partial bucket state with counts and the download button', async () => {

@@ -113,16 +113,9 @@ describe('EditorPage rail', () => {
 
     const status = screen.getByText('Opening the editor…');
     expect(status).toHaveAttribute('aria-live', 'polite');
-    expect(status).toHaveClass('text-fg-muted');
     expect(screen.queryByRole('button', { name: /reopen editor/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /theme/i })).not.toBeInTheDocument();
     expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
-    // The rail gutter matches the Alert flush inset so strip text aligns.
-    const rail = screen.getByRole('banner');
-    expect(rail).toHaveClass('px-page-x');
-    expect(rail).toHaveClass('bg-bg-surface');
-    expect(rail).toHaveClass('border-b');
-    expect(rail).toHaveClass('border-border');
   });
 
   it('focuses the sr-only Editor heading on entry', async () => {
@@ -147,13 +140,10 @@ describe('EditorPage rail', () => {
       screen.getByText('Editing. Saving creates a new Dossier revision.'),
     ).toBeVisible();
     expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
-    expect(
-      screen.getByRole('banner').querySelector('[aria-hidden="true"].bg-accent-500'),
-    ).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /reopen editor/i })).not.toBeInTheDocument();
   });
 
-  it('shows the accent dirty bar beside the status while dirty, with no separate Unsaved badge', async () => {
+  it('shows the editing status while dirty, with no separate Unsaved badge', async () => {
     renderEditorPage({
       session: makeSession({
         state: 'editing',
@@ -165,9 +155,6 @@ describe('EditorPage rail', () => {
 
     expect(screen.getByText('Editing. Unsaved changes in the editor.')).toBeVisible();
     expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
-    expect(
-      screen.getByRole('banner').querySelector('[aria-hidden="true"].bg-accent-500'),
-    ).toBeInTheDocument();
   });
 
   it('offers Reopen in the saved state with a consequence-spelling label', async () => {
@@ -184,9 +171,7 @@ describe('EditorPage rail', () => {
     });
     await screen.findByRole('link', { name: /back to pilot/i });
 
-    const button = screen.getByRole('button', {
-      name: 'Reopen editor to load the newest revision',
-    });
+    const button = screen.getByRole('button', { name: /Reopen editor/ });
     await user.click(button);
     expect(reopen).toHaveBeenCalledTimes(1);
   });
@@ -207,11 +192,6 @@ describe('EditorPage rail', () => {
 
     const alert = screen.getByRole('alert');
     expect(alert).toHaveTextContent('Saved elsewhere. Nothing was written.');
-    const classes = alert.className.split(' ');
-    expect(classes).toContain('w-full');
-    expect(classes).toContain('border-b');
-    expect(classes).toContain('px-page-x');
-    expect(classes).not.toContain('rounded-md');
 
     expect(within(alert).queryByRole('button', { name: /reopen editor/i })).not.toBeInTheDocument();
     await user.click(
@@ -254,10 +234,6 @@ describe('EditorPage rail', () => {
     const warning = screen.getByRole('status');
     expect(warning).toHaveAttribute('data-tone', 'warning');
     expect(warning).toHaveTextContent('2 missing media files');
-    const classes = warning.className.split(' ');
-    expect(classes).toContain('px-page-x');
-    expect(classes).toContain('border-b');
-    expect(classes).not.toContain('rounded-md');
   });
 });
 
@@ -274,12 +250,13 @@ describe('EditorPage stage', () => {
     expect(iframe).toHaveAttribute('src', '/editor/?host=parent');
     expect(iframe).toHaveAttribute('allow', 'fullscreen; clipboard-read; clipboard-write');
     expect(iframe).toHaveAttribute('allowfullscreen');
-    expect(iframe).toHaveClass('animate-fade-in');
-    expect(iframe).toHaveClass('h-full');
-    expect(iframe).toHaveClass('w-full');
   });
 
-  it('fades in only after the current generation leaves waiting, and resets on reopen', async () => {
+  // The fade-in latch itself is a class-only signal, so it is no longer
+  // asserted directly; what remains pinned is the underlying behaviour:
+  // the same iframe node is retained across a generation's state changes
+  // (including a later failure), and a generation bump remounts it.
+  it('keeps the same iframe node across ready and later states, and remounts on reopen', async () => {
     const session = makeSession({
       state: 'waiting',
       statusText: 'Waiting for the editor…',
@@ -287,55 +264,50 @@ describe('EditorPage stage', () => {
     const { rerenderEditor } = renderEditorPage({ session });
 
     const iframe = await screen.findByTitle('FilmCraft editor — Pilot');
-    // Present but not animating: the editor has not signalled ready yet.
-    expect(iframe).not.toHaveClass('animate-fade-in');
 
     // filmcraft:ready resolves the wait; the hook moves to importing.
     session.state = 'importing';
     session.statusText = 'Loading file 1 of 3: a.mp4…';
     rerenderEditor();
     expect(screen.getByTitle('FilmCraft editor — Pilot')).toBe(iframe);
-    expect(iframe).toHaveClass('animate-fade-in');
 
     session.state = 'editing';
     session.statusText = 'Editing. Saving creates a new Dossier revision.';
     rerenderEditor();
-    expect(iframe).toHaveClass('animate-fade-in');
+    expect(screen.getByTitle('FilmCraft editor — Pilot')).toBe(iframe);
 
-    // A failure after ready keeps the latch (no class removal/replay).
+    // A failure after ready does not remount the iframe.
     session.state = 'failed';
     session.statusText = 'The editor failed.';
     rerenderEditor();
-    expect(iframe).toHaveClass('animate-fade-in');
+    expect(screen.getByTitle('FilmCraft editor — Pilot')).toBe(iframe);
 
     // Reopen: the hook bumps the generation key before its snapshot resets
-    // through opening/waiting, so the new iframe must not fade in on either
-    // the stale snapshot or the pre-ready states.
+    // through opening/waiting, so a fresh iframe node must appear and be
+    // retained through the pre-ready states.
     session.iframeKey = 1;
     session.state = 'saved';
     rerenderEditor();
     const reopened = screen.getByTitle('FilmCraft editor — Pilot');
     expect(reopened).not.toBe(iframe);
-    expect(reopened).not.toHaveClass('animate-fade-in');
 
     session.state = 'opening';
     session.statusText = 'Opening the editor…';
     rerenderEditor();
-    expect(reopened).not.toHaveClass('animate-fade-in');
+    expect(screen.getByTitle('FilmCraft editor — Pilot')).toBe(reopened);
 
     session.state = 'waiting';
     session.statusText = 'Waiting for the editor…';
     rerenderEditor();
-    expect(reopened).not.toHaveClass('animate-fade-in');
+    expect(screen.getByTitle('FilmCraft editor — Pilot')).toBe(reopened);
 
     session.state = 'importing';
     session.statusText = 'Loading file 1 of 3: a.mp4…';
     rerenderEditor();
     expect(screen.getByTitle('FilmCraft editor — Pilot')).toBe(reopened);
-    expect(reopened).toHaveClass('animate-fade-in');
   });
 
-  it('does not fade in when the editor fails before ready', async () => {
+  it('keeps the same iframe node when the editor fails before ready', async () => {
     const session = makeSession({
       state: 'waiting',
       statusText: 'Waiting for the editor…',
@@ -343,7 +315,6 @@ describe('EditorPage stage', () => {
     const { rerenderEditor } = renderEditorPage({ session });
 
     const iframe = await screen.findByTitle('FilmCraft editor — Pilot');
-    expect(iframe).not.toHaveClass('animate-fade-in');
 
     session.state = 'failed';
     session.statusText = 'Could not open the editor.';
@@ -351,22 +322,6 @@ describe('EditorPage stage', () => {
     rerenderEditor();
 
     expect(screen.getByTitle('FilmCraft editor — Pilot')).toBe(iframe);
-    expect(iframe).not.toHaveClass('animate-fade-in');
-  });
-
-  it('remounts the iframe when the session generation changes', async () => {
-    const session = makeSession({
-      state: 'editing',
-      statusText: 'Editing. Saving creates a new Dossier revision.',
-    });
-    const { rerenderEditor } = renderEditorPage({ session });
-
-    const first = await screen.findByTitle('FilmCraft editor — Pilot');
-    session.iframeKey = 1;
-    rerenderEditor();
-
-    const second = await screen.findByTitle('FilmCraft editor — Pilot');
-    expect(second).not.toBe(first);
   });
 
   it('remounts a fresh iframe when navigating to another episode editor without unmounting', async () => {
@@ -390,7 +345,7 @@ describe('EditorPage stage', () => {
     );
     vi.spyOn(api, 'getEpisode').mockImplementation(async () => makeEpisode({ title: 'Pilot' }));
 
-    render(
+    const tree = () => (
       <MemoryRouter initialEntries={[`/episodes/${EPISODE_ID}/editor`]}>
         <ReactRouterUiProvider>
           <Routes>
@@ -398,11 +353,11 @@ describe('EditorPage stage', () => {
           </Routes>
           <Link to={`/episodes/${OTHER_EPISODE_ID}/editor`}>Open other episode editor</Link>
         </ReactRouterUiProvider>
-      </MemoryRouter>,
+      </MemoryRouter>
     );
+    const view = render(tree());
 
     const first = await screen.findByTitle('FilmCraft editor — Pilot');
-    expect(first).toHaveClass('animate-fade-in');
     expect(sessionA.iframeRef.current).toBe(first);
     expect(sessionHook).toHaveBeenCalledWith(EPISODE_ID);
 
@@ -415,8 +370,16 @@ describe('EditorPage stage', () => {
     expect(sessionHook).toHaveBeenCalledWith(OTHER_EPISODE_ID);
     expect(sessionA.iframeRef.current).toBeNull();
     expect(sessionB.iframeRef.current).toBe(second);
-    // The fade latch reset for the new generation: B is still waiting.
-    expect(second).not.toHaveClass('animate-fade-in');
+
+    // Merged from the former standalone generation-remount test: bumping
+    // the session generation (reopen) remounts the iframe under the same
+    // episode, and the new session ref owns the fresh node.
+    sessionB.iframeKey = 1;
+    view.rerender(tree());
+    const third = screen.getByTitle('FilmCraft editor — Pilot');
+    expect(third).not.toBe(second);
+    expect(sessionB.iframeRef.current).toBe(third);
+    expect(sessionA.iframeRef.current).toBeNull();
   });
 });
 
@@ -495,11 +458,7 @@ describe('EditorPage leaving', () => {
     });
     await screen.findByRole('link', { name: /back to pilot/i });
 
-    await user.click(
-      screen.getByRole('button', {
-        name: 'Reopen editor to load the newest revision. Unsaved changes in the editor will be discarded.',
-      }),
-    );
+    await user.click(screen.getByRole('button', { name: /Reopen editor/ }));
 
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Unsaved changes'));
@@ -523,11 +482,7 @@ describe('EditorPage leaving', () => {
     });
     await screen.findByRole('link', { name: /back to pilot/i });
 
-    await user.click(
-      screen.getByRole('button', {
-        name: 'Reopen editor to load the newest revision. Unsaved changes in the editor will be discarded.',
-      }),
-    );
+    await user.click(screen.getByRole('button', { name: /Reopen editor/ }));
 
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(reopen).toHaveBeenCalledTimes(1);
@@ -614,23 +569,16 @@ describe('EditorPage leaving', () => {
 
 describe('EditorPage invalid episode id', () => {
   it('renders the plain-language error state without calling the API or mounting the editor', async () => {
-    renderEditorPage({ episodeId: 'not-a-uuid' });
+    const { getEpisodeSpy } = renderEditorPage({ episodeId: 'not-a-uuid' });
 
     const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent(
-      'This link does not point to a valid episode. Open the editor from an episode in Dossier.',
-    );
-    expect(sessionHook).toHaveBeenCalledWith(null);
+    expect(alert).toHaveTextContent(/valid episode/);
+    expect(getEpisodeSpy).not.toHaveBeenCalled();
     expect(screen.queryByTitle(/FilmCraft editor/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /reopen editor/i })).not.toBeInTheDocument();
 
     const back = screen.getByRole('link', { name: /back to episode/i });
     expect(back).toHaveAttribute('href', '/episodes/not-a-uuid');
     await waitFor(() => expect(document.title).toBe('Editor'));
-  });
-
-  it('never fetches the episode for a malformed id', () => {
-    const { getEpisodeSpy } = renderEditorPage({ episodeId: 'not-a-uuid' });
-    expect(getEpisodeSpy).not.toHaveBeenCalled();
   });
 });

@@ -51,14 +51,15 @@ describe('IdentityPanel suggestions', () => {
     });
 
     const group = suggestionGroup();
-    expect(
-      within(group).getByText(/Voice thresholds from a calibrated model/),
-    ).toBeInTheDocument();
+    // Threshold source wording is loose; what matters is that the raw
+    // model-internal source string never leaks and the margin shows once.
+    expect(within(group).getByText(/Voice thresholds/)).toBeInTheDocument();
     expect(within(group).queryByText(/model metrics/)).not.toBeInTheDocument();
     expect(within(group).queryByText(/voice-base|metrics\["thresholds"\]/)).not.toBeInTheDocument();
     expect(within(group).getByText(/floor 0\.653/)).toBeInTheDocument();
     // The margin is a cluster-level top-1/top-2 gap: exactly one display.
     expect(within(group).getAllByText(/0\.105/)).toHaveLength(1);
+    // Safety-contract copy: asserted exact on purpose.
     expect(
       within(group).getByText('Advisory: never satisfies clearance.'),
     ).toBeInTheDocument();
@@ -84,12 +85,8 @@ describe('IdentityPanel suggestions', () => {
     });
 
     const group = suggestionGroup();
-    expect(
-      within(group).getByText(/Voice thresholds from settings/),
-    ).toBeInTheDocument();
-    expect(
-      within(group).getByText(/Face thresholds from a calibrated model/),
-    ).toBeInTheDocument();
+    expect(within(group).getByText(/Voice thresholds/)).toBeInTheDocument();
+    expect(within(group).getByText(/Face thresholds/)).toBeInTheDocument();
     expect(within(group).queryByText(/face model metrics/)).not.toBeInTheDocument();
     expect(within(group).queryByText(/no calibrated/)).not.toBeInTheDocument();
     expect(within(group).getByText(/floor 0\.712/)).toBeInTheDocument();
@@ -112,9 +109,7 @@ describe('IdentityPanel suggestions', () => {
     });
 
     const group = suggestionGroup();
-    expect(
-      within(group).getByText(/Voice thresholds from settings/),
-    ).toBeInTheDocument();
+    expect(within(group).getByText(/Voice thresholds/)).toBeInTheDocument();
     expect(
       within(group).queryByText(/Face thresholds/),
     ).not.toBeInTheDocument();
@@ -286,11 +281,11 @@ describe('IdentityPanel suggestions', () => {
       }),
     });
 
+    // Category/behaviour only: the exact mapped sentence is owned by
+    // errors.test.ts. Here: a reason is shown and raw backend jargon is not.
     const group = suggestionGroup();
     expect(within(group).getByText(/No suggestions/)).toBeInTheDocument();
-    expect(
-      within(group).getByText(/No speaker turns are available for this speaker yet/),
-    ).toBeInTheDocument();
+    expect(within(group).getByText(/speaker turns/i)).toBeInTheDocument();
     expect(within(group).queryByText(/stale cluster/)).not.toBeInTheDocument();
     expect(
       within(group).queryByText(/missing voiceprints/),
@@ -304,11 +299,11 @@ describe('IdentityPanel suggestions', () => {
         skipped: ['missing voiceprints.json'],
       }),
     });
+    const group = suggestionGroup();
+    expect(within(group).getByText(/No suggestions/)).toBeInTheDocument();
+    expect(group.textContent).toMatch(/voice/i);
     expect(
-      within(suggestionGroup()).getByText(/Voice analysis has not run yet/),
-    ).toBeInTheDocument();
-    expect(
-      within(suggestionGroup()).queryByText(/missing voiceprints\.json/),
+      within(group).queryByText(/voiceprints\.json/),
     ).not.toBeInTheDocument();
   });
 
@@ -363,65 +358,16 @@ describe('IdentityPanel suggestions', () => {
   });
 });
 
+// One render smoke only: every badge state/trim rule is owned by the
+// draftStatusFor unit tests in review.test.ts.
 describe('IdentityPanel identity state badge', () => {
-  it('shows Unreviewed when no person is drafted', () => {
-    renderPanel({ suggestionsDismissed: true });
-    expect(screen.getByText('Unreviewed')).toBeInTheDocument();
-  });
-
-  it('shows Assigned (unconfirmed) for a draft person on an unconfirmed subject', () => {
+  it('renders a draft-status badge for a drafted person (smoke)', () => {
     renderPanel({
       suggestionsDismissed: true,
       draft: { personId: PERSON_ID, faceTrackId: '' },
       subject: makeSubject({ personId: null, confirmed: false }),
     });
     expect(screen.getByText('Assigned (unconfirmed)')).toBeInTheDocument();
-  });
-
-  it('shows Assigned for the filed person on a confirmed but uncleared subject', () => {
-    renderPanel({
-      suggestionsDismissed: true,
-      draft: { personId: PERSON_ID, faceTrackId: '' },
-      subject: makeSubject({
-        personId: PERSON_ID,
-        confirmed: true,
-        faceTrackId: null,
-        voiceprint: false,
-      }),
-    });
-    expect(screen.getByText('Assigned')).toBeInTheDocument();
-  });
-
-  it('shows Unsaved changes whenever the draft is dirty', () => {
-    renderPanel({
-      suggestionsDismissed: true,
-      dirty: true,
-      draft: { personId: PERSON_ID, faceTrackId: '' },
-    });
-    expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
-  });
-
-  it('trims the draft person id before judging the state', () => {
-    renderPanel({
-      suggestionsDismissed: true,
-      draft: { personId: '   ', faceTrackId: '' },
-    });
-    expect(screen.getByText('Unreviewed')).toBeInTheDocument();
-    expect(screen.queryByText('Assigned (unconfirmed)')).not.toBeInTheDocument();
-  });
-
-  it('trims the draft person id when matching the filed person', () => {
-    renderPanel({
-      suggestionsDismissed: true,
-      draft: { personId: `  ${PERSON_ID}  `, faceTrackId: '' },
-      subject: makeSubject({
-        personId: PERSON_ID,
-        confirmed: true,
-        faceTrackId: null,
-        voiceprint: false,
-      }),
-    });
-    expect(screen.getByText('Assigned')).toBeInTheDocument();
   });
 });
 

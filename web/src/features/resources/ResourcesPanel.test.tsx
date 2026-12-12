@@ -66,6 +66,7 @@ describe('ResourcesPanel catalog', () => {
   });
 
   it('does not claim an empty catalog when every resource is archived', async () => {
+    const user = userEvent.setup();
     serveResourcesApi({
       resources: [
         makeResource({
@@ -81,23 +82,24 @@ describe('ResourcesPanel catalog', () => {
     renderPanel();
 
     // Include archived is off, so the archived-only catalog looks filtered
-    // empty — but it must not claim there are no resources yet.
-    expect(await screen.findByText('No Font resources')).toBeInTheDocument();
-    expect(screen.queryByText('No resources yet')).not.toBeInTheDocument();
-    expect(
-      screen.queryByText(/Upload your own and they become available/),
-    ).not.toBeInTheDocument();
-    expect(screen.getByText('Upload a resource to add one here.')).toBeInTheDocument();
+    // empty — but it must not claim there are no resources yet. Behavioural
+    // check: revealing archived resources surfaces the hidden row.
+    expect(await screen.findByText(/No Font resources/)).toBeInTheDocument();
+    expect(screen.queryByText(/No resources yet/)).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /Add resource/ }).length).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole('switch', { name: 'Include archived' }));
+    await user.click(screen.getByRole('tab', { name: 'SFX (1)' }));
+    expect(await screen.findByText('Boom')).toBeInTheDocument();
   });
 
   it('gives the upload next step in the empty state', async () => {
     serveResourcesApi();
     renderPanel();
 
-    expect(await screen.findByText('No resources yet')).toBeInTheDocument();
-    expect(
-      screen.getByText(/Upload your own and they become available to the editor and its pickers/),
-    ).toBeInTheDocument();
+    // Empty-catalog heading + upload affordance; copy itself is not pinned.
+    expect(await screen.findByText(/No resources yet/)).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Font (0)' })).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: /Add resource/ }).length).toBeGreaterThan(0);
   });
 });

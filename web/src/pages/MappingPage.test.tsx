@@ -5,7 +5,6 @@ import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 import { ReactRouterUiProvider } from '@ui/adapters/react-router';
 import { MappingPage } from './MappingPage';
-import { api as dossierApi } from '../api/client';
 import { CLEARED_MATCH, serveReviewApi } from '../test/review-api';
 import {
   EPISODE_ID,
@@ -366,44 +365,10 @@ describe('MappingPage status badges', () => {
     return screen.findByRole('region', { name: 'SUBJECT 01 case file' });
   }
 
-  it.each([
-    ['Unreviewed', makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
-    [
-      'Assigned (unconfirmed)',
-      makeMatch({
-        cluster: 'SPEAKER_00',
-        person_id: PERSON_ID,
-        person_name: 'Moran',
-        confirmed: false,
-        turn_count: 1,
-        duration_s: 10,
-      }),
-    ],
-    [
-      'Assigned',
-      makeMatch({
-        cluster: 'SPEAKER_00',
-        person_id: PERSON_ID,
-        person_name: 'Moran',
-        confirmed: true,
-        face_track_id: null,
-        voiceprint: false,
-        turn_count: 1,
-        duration_s: 10,
-      }),
-    ],
-  ])('shows the %s badge in both the sheet header and the identity panel', async (label, match) => {
-    serveReviewApi({ matches: [match], turns: oneTurn });
-    renderReviewPage();
-    await waitForCase();
-
-    // Sheet header badge + IdentityPanel identity-state badge: the shared
-    // draft-status helper keeps the two in agreement.
-    expect(within(await sheet()).getAllByText(label as string)).toHaveLength(2);
-  });
-
-  it('shows Unsaved changes in both badges after a draft edit', async () => {
-    const user = userEvent.setup();
+  // One render smoke only: every badge state is owned by the draftStatusFor
+  // unit tests in review.test.ts. Here we only pin that the sheet header and
+  // the identity panel agree on the badge they render.
+  it('shows the same badge in both the sheet header and the identity panel (smoke)', async () => {
     serveReviewApi({
       matches: [makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
       turns: oneTurn,
@@ -411,9 +376,7 @@ describe('MappingPage status badges', () => {
     renderReviewPage();
     await waitForCase();
 
-    await selectPerson(user, 'Moran');
-
-    expect(within(await sheet()).getAllByText('Unsaved changes')).toHaveLength(2);
+    expect(within(await sheet()).getAllByText('Unreviewed')).toHaveLength(2);
   });
 });
 
@@ -442,12 +405,12 @@ describe('MappingPage export job', () => {
     renderReviewPage();
     await waitForCase();
 
-    expect(await screen.findByText('Running · 50%')).toBeInTheDocument();
-    expect(screen.queryByText(/running · 50%/)).not.toBeInTheDocument();
+    // Status/progress shown loosely; raw backend message (and its mapped
+    // wording, owned by errors.test.ts) stays hidden while running.
+    const label = await screen.findByText(/Running/);
+    expect(label.textContent).toMatch(/50%/);
     expect(screen.queryByText('track without embedding')).not.toBeInTheDocument();
-    expect(
-      screen.queryByText('Some face tracks have no face data yet.'),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/no face data/i)).not.toBeInTheDocument();
   });
 
   it('shows the operator-mapped message for a failed export job', async () => {
@@ -455,10 +418,9 @@ describe('MappingPage export job', () => {
     renderReviewPage();
     await waitForCase();
 
-    expect(await screen.findByText('Failed · 50%')).toBeInTheDocument();
-    expect(
-      screen.getByText('Some face tracks have no face data yet.'),
-    ).toBeInTheDocument();
+    const label = await screen.findByText(/Failed/);
+    expect(label.textContent).toMatch(/50%/);
+    expect(screen.getByText(/no face data/i)).toBeInTheDocument();
     expect(screen.queryByText('track without embedding')).not.toBeInTheDocument();
   });
 });
@@ -504,28 +466,5 @@ describe('MappingPage split', () => {
         within(queue()).getByRole('option', { name: /SUBJECT 02/ }),
       ).toHaveAttribute('aria-selected', 'true'),
     );
-  });
-
-  it('mock split rejects turns from another cluster and taken target names', async () => {
-    const api = serveReviewApi({
-      matches: [
-        makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 }),
-      ],
-      turns: [
-        makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 }),
-        makeTurn({ id: 'turn-c', cluster: 'SPEAKER_01', start_s: 40, end_s: 50 }),
-      ],
-    });
-
-    await expect(
-      dossierApi.splitCluster(EPISODE_ID, 'SPEAKER_00', ['turn-c']),
-    ).rejects.toThrow(/does not belong to cluster 'SPEAKER_00'/);
-    await expect(
-      dossierApi.splitCluster(EPISODE_ID, 'SPEAKER_00', ['turn-a'], 'SPEAKER_01'),
-    ).rejects.toThrow(/already exists in this episode/);
-    await expect(
-      dossierApi.splitCluster(EPISODE_ID, 'SPEAKER_00', []),
-    ).rejects.toThrow(/at least one turn/);
-    expect(api.splits).toEqual([]);
   });
 });

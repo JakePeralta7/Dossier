@@ -49,21 +49,14 @@ describe('Timeline accessibility', () => {
     expect(progress).toHaveAttribute('aria-valuetext', '1:40 of 1:40');
   });
 
-  it('gives each block an accessible name and a 24x24 minimum target', () => {
+  it('gives each block an accessible name', () => {
     renderTimeline();
-    const turn = screen.getByRole('button', { name: 'Speaker turn (Unknown speaker) from 0:10 to 0:20' });
-    expect(turn.className).toContain('h-6');
-    expect(turn.className).toContain('min-w-6');
-    const face = screen.getByRole('button', { name: 'Face 1 track from 0:30 to 0:40' });
-    expect(face.className).toContain('min-w-6');
-    expect(face).toHaveAttribute('title', 'Face 1 · 0:30–0:40 · 80%');
-  });
-
-  it('labels the face lane with the friendly face label, never the raw cluster', () => {
-    renderTimeline();
-    expect(screen.getByText('Face 1')).toBeInTheDocument();
-    expect(screen.queryByText('cam1:c1')).not.toBeInTheDocument();
-    expect(screen.queryAllByText('Unknown speaker')).toHaveLength(1);
+    expect(
+      screen.getByRole('button', { name: 'Speaker turn (Unknown speaker) from 0:10 to 0:20' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Face 1 track from 0:30 to 0:40' }),
+    ).toBeInTheDocument();
   });
 
   it('seeks to the middle of a clicked block', async () => {

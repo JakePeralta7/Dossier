@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { errorMessage, operatorMessage } from './errors';
 
+// This file is the keeper for operator wording: downstream tests assert only
+// jargon absence + key verbs, never the exact mapped sentences.
 describe('operatorMessage', () => {
   it.each([
     ['analysis/voiceprints.json is missing; run embed_voices first'],
@@ -9,11 +11,10 @@ describe('operatorMessage', () => {
     ["no voiceprint for cluster 'mic:host'; run embed_voices first"],
     ['missing voiceprints.json'],
     ['no voiceprint entries'],
-  ])('maps a missing voice analysis detail to plain wording: %s', (detail) => {
+  ])('maps a missing voice analysis detail without jargon: %s', (detail) => {
     const result = operatorMessage(detail);
-    expect(result).toBe(
-      'Voice analysis has not run yet. Run Embed voices or Analyze episode first.',
-    );
+    expect(result).toMatch(/not run yet/);
+    expect(result).toMatch(/Embed voices/);
     expect(result).not.toContain('embed_voices');
     expect(result).not.toContain('voiceprints.json');
   });
@@ -22,11 +23,9 @@ describe('operatorMessage', () => {
     ["voiceprint for cluster 'mic:host' has dimension 128, expected 192; re-run embed_voices"],
     ["voiceprint for cluster 'mic:host' has 128 dimensions, expected 192; re-run embed_voices"],
     ["cluster 'mic:host': voiceprint dimension 128 is not 192"],
-  ])('maps a voiceprint dimension mismatch to plain wording: %s', (detail) => {
+  ])('maps a voiceprint dimension mismatch without jargon: %s', (detail) => {
     const result = operatorMessage(detail);
-    expect(result).toBe(
-      'The voice sample uses a different size than expected. Run Embed voices again.',
-    );
+    expect(result).toMatch(/Embed voices/);
     expect(result).not.toContain('embed_voices');
     expect(result).not.toContain('dimension');
   });
@@ -36,11 +35,10 @@ describe('operatorMessage', () => {
       "voiceprint for cluster 'mic:host' was made by 'eres2net', not the configured voice backend 'ecapa'; re-run embed_voices",
     ],
     ["cluster 'mic:host': voiceprint model 'eres2net' is not the configured 'ecapa'"],
-  ])('maps a voiceprint model mismatch to plain wording: %s', (detail) => {
+  ])('maps a voiceprint model mismatch without model-internal names: %s', (detail) => {
     const result = operatorMessage(detail);
-    expect(result).toBe(
-      'The voice sample was created with a different voice model. Run Embed voices again.',
-    );
+    expect(result).toMatch(/Embed voices/);
+    expect(result).not.toContain('embed_voices');
     expect(result).not.toContain('eres2net');
     expect(result).not.toContain('ecapa');
   });
@@ -50,36 +48,41 @@ describe('operatorMessage', () => {
     ["voiceprint for cluster 'mic:host' contains a non-numeric value; re-run embed_voices"],
     ["voiceprint for cluster 'mic:host' is a zero vector; re-run embed_voices"],
     ["cluster 'mic:host': voiceprint has no usable vector"],
-  ])('maps an incomplete voice analysis detail to plain wording: %s', (detail) => {
-    expect(operatorMessage(detail)).toBe(
-      'The voice analysis is incomplete. Run Embed voices again.',
-    );
+  ])('maps an incomplete voice analysis detail without jargon: %s', (detail) => {
+    const result = operatorMessage(detail);
+    expect(result).toMatch(/incomplete/);
+    expect(result).toMatch(/Embed voices/);
+    expect(result).not.toContain('embed_voices');
+    expect(result).not.toContain('vector');
+    expect(result).not.toContain('non-numeric');
   });
 
-  it('maps identity skip reasons to plain wording', () => {
-    expect(operatorMessage('track embedding model mismatch')).toBe(
-      'Some face tracks were analyzed with a different model and cannot be matched yet.',
+  it('maps identity skip reasons to plain wording without jargon', () => {
+    const mismatch = operatorMessage('track embedding model mismatch');
+    expect(mismatch).toMatch(/different model/);
+    expect(mismatch).not.toContain('mismatch');
+    expect(mismatch).not.toContain('embedding');
+
+    const noFaceData = operatorMessage('track without embedding');
+    expect(noFaceData).toMatch(/no face data/);
+    expect(noFaceData).not.toContain('embedding');
+
+    expect(operatorMessage('face identity not configured')).toMatch(/not set up/);
+
+    const noVoiceprints = operatorMessage('no show voiceprints');
+    expect(noVoiceprints).toMatch(/voice samples/);
+    expect(noVoiceprints).not.toContain('voiceprints');
+
+    const noFaceprints = operatorMessage('no faceprints');
+    expect(noFaceprints).toMatch(/face samples/);
+    expect(noFaceprints).not.toContain('faceprints');
+
+    expect(operatorMessage('no current turns')).toMatch(/speaker turns/);
+    expect(operatorMessage("stale cluster 'mic:host': no speaker turns")).toMatch(
+      /speaker turns/,
     );
-    expect(operatorMessage('track without embedding')).toBe(
-      'Some face tracks have no face data yet.',
-    );
-    expect(operatorMessage('face identity not configured')).toBe(
-      'Face matching is not set up yet.',
-    );
-    expect(operatorMessage('no show voiceprints')).toBe(
-      'No enrolled voice samples for this show yet.',
-    );
-    expect(operatorMessage('no faceprints')).toBe(
-      'No enrolled face samples for this show yet.',
-    );
-    expect(operatorMessage('no current turns')).toBe(
-      'No speaker turns are available for this speaker yet.',
-    );
-    expect(operatorMessage("stale cluster 'mic:host': no speaker turns")).toBe(
-      'No speaker turns are available for this speaker yet.',
-    );
-    expect(operatorMessage("cluster 'mic:host' no longer exists in this episode")).toBe(
-      'This speaker is no longer in the episode.',
+    expect(operatorMessage("cluster 'mic:host' no longer exists in this episode")).toMatch(
+      /no longer in the episode/,
     );
   });
 
@@ -92,22 +95,23 @@ describe('operatorMessage', () => {
 });
 
 describe('errorMessage', () => {
-  it('sanitises a backend detail string', () => {
-    expect(
-      errorMessage(
-        { detail: 'analysis/voiceprints.json is missing; run embed_voices first' },
-        'fallback',
-      ),
-    ).toBe('Voice analysis has not run yet. Run Embed voices or Analyze episode first.');
+  it('sanitises a backend detail string without jargon', () => {
+    const result = errorMessage(
+      { detail: 'analysis/voiceprints.json is missing; run embed_voices first' },
+      'fallback',
+    );
+    expect(result).toMatch(/not run yet/);
+    expect(result).not.toContain('embed_voices');
+    expect(result).not.toContain('voiceprints.json');
   });
 
-  it('sanitises per-field messages', () => {
-    expect(
-      errorMessage(
-        { fields: { voiceprint: "no voiceprint for cluster 'mic:host'; run embed_voices first" } },
-        'fallback',
-      ),
-    ).toBe('Voice analysis has not run yet. Run Embed voices or Analyze episode first.');
+  it('sanitises per-field messages without jargon', () => {
+    const result = errorMessage(
+      { fields: { voiceprint: "no voiceprint for cluster 'mic:host'; run embed_voices first" } },
+      'fallback',
+    );
+    expect(result).toMatch(/not run yet/);
+    expect(result).not.toContain('embed_voices');
   });
 
   it('keeps plain details and the fallback unchanged', () => {

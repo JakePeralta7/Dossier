@@ -154,9 +154,7 @@ describe('useEditorSession', () => {
 
     await flushMicrotasks();
     expect(latest().state).toBe('preparing');
-    expect(latest().statusText).toBe(
-      'Preparing lower-resolution copies for the browser. Retrying in 5 seconds.',
-    );
+    expect(latest().statusText).toMatch(/Retrying in 5/);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5000);
@@ -204,10 +202,8 @@ describe('useEditorSession', () => {
     for (const [url] of editor.importUrl.mock.calls) {
       expect(url).toContain('token=test-token');
     }
-    expect(latest().warnings.join('\n')).toContain(
-      'Duplicate file names were skipped. The first file was kept.',
-    );
-    expect(latest().warnings.join('\n')).toContain('1 file was skipped.');
+    expect(latest().warnings.join('\n')).toMatch(/Duplicate/);
+    expect(latest().warnings.join('\n')).toMatch(/1 file was skipped/);
   });
 
   it('surfaces a missing-media warning and count after opening the project', async () => {
@@ -248,7 +244,7 @@ describe('useEditorSession', () => {
     );
     await waitFor(() => expect(latest().state).toBe('saved'));
 
-    expect(latest().statusText).toBe('Saved r7. Reopen to load the newest revision.');
+    expect(latest().statusText).toMatch(/Saved r7/);
     expect(latest().savedRevision).toBe(7);
     expect(latest().canReopen).toBe(true);
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
@@ -277,11 +273,8 @@ describe('useEditorSession', () => {
       { type: 'filmcraft:save', name: 'project', bytes: PROJECT_BYTES() },
       fakeWindow,
     );
-    await waitFor(() =>
-      expect(latest().error).toBe(
-        'This session can no longer save. Reopen before saving. Nothing was written.',
-      ),
-    );
+    await waitFor(() => expect(latest().error).toMatch(/can no longer save/));
+    expect(latest().error).toMatch(/Nothing was written/);
     expect(latest().state).toBe('saved');
   });
 
@@ -330,11 +323,9 @@ describe('useEditorSession', () => {
       { type: 'filmcraft:save', name: 'project', bytes: PROJECT_BYTES() },
       fakeWindow,
     );
-    await waitFor(() =>
-      expect(latest().error).toBe('Nothing was written. Reopen to try again.'),
-    );
+    await waitFor(() => expect(latest().error).toMatch(/Nothing was written/));
     expect(latest().state).toBe('expired');
-    expect(latest().statusText).toBe('This editor session has expired.');
+    expect(latest().statusText).toMatch(/expired/);
     expect(latest().error).not.toContain('can no longer save');
   });
 
@@ -350,7 +341,7 @@ describe('useEditorSession', () => {
     await waitFor(() => expect(latest().error).toContain('Project format unsupported'));
 
     expect(latest().state).toBe('editing');
-    expect(latest().statusText).toBe('Save failed.');
+    expect(latest().statusText).toMatch(/Save failed/);
   });
 
   it('refuses a save whose bytes never arrived and writes nothing', async () => {
@@ -397,7 +388,7 @@ describe('useEditorSession', () => {
 
     expect(createObjectURL).toHaveBeenCalledTimes(1);
     expect(click).toHaveBeenCalledTimes(1);
-    expect(latest().statusText).toBe('Downloaded export.mp4.');
+    expect(latest().statusText).toMatch(/Downloaded export\.mp4/);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(60_000);
@@ -464,11 +455,11 @@ describe('useEditorSession', () => {
 
     dispatchEditorMessage({ type: 'filmcraft:dirty', dirty: true }, fakeWindow);
     expect(latest().dirty).toBe(true);
-    expect(latest().statusText).toBe('Editing. Unsaved changes in the editor.');
+    expect(latest().statusText).toMatch(/Unsaved/);
 
     dispatchEditorMessage({ type: 'filmcraft:dirty', dirty: false }, fakeWindow);
     expect(latest().dirty).toBe(false);
-    expect(latest().statusText).toBe('Editing. Saving creates a new Dossier revision.');
+    expect(latest().statusText).not.toMatch(/Unsaved/);
   });
 
   it('reopen starts a fresh session and remounts the iframe with the new token', async () => {

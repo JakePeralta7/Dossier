@@ -8,13 +8,11 @@ import { ShowPage } from './ShowPage';
 import { serveShowResourcesApi } from '../test/resources-api';
 import { server, useFetchFormDataSerializer } from '../test/server';
 import {
-  EPISODE_ID,
   NEW_EPISODE_ID,
   SEASON2_ID,
   SEASON_ID,
   SHOW_ID,
   makeEpisode,
-  makeResource,
   makeSeason,
 } from '../test/fixtures';
 
@@ -74,68 +72,10 @@ describe('ShowPage tabs', () => {
     expect(screen.getByText('Pilot')).toBeVisible();
   });
 
-  it('lists resources by kind and filters archived ones', async () => {
-    const user = userEvent.setup();
-    serveShowResourcesApi({
-      resources: [
-        makeResource({ id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name: 'Brand Serif' }),
-        makeResource({
-          id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
-          name: 'Logo',
-          kind: 'brand',
-          filename: 'logo.png',
-          mime: 'image/png',
-        }),
-        makeResource({
-          id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
-          name: 'Boom',
-          kind: 'sfx',
-          filename: 'boom.wav',
-          mime: 'audio/wav',
-          archived_at: '2026-02-01T00:00:00Z',
-        }),
-      ],
-    });
-    renderShowPage();
-    await screen.findByText('Pilot');
-
-    await user.click(screen.getByRole('tab', { name: 'Resources' }));
-    expect(await screen.findByText('Brand Serif')).toBeInTheDocument();
-
-    await user.click(screen.getByRole('tab', { name: 'Brand image (1)' }));
-    expect(screen.getByText('Logo')).toBeInTheDocument();
-
-    await user.click(screen.getByRole('tab', { name: 'SFX (0)' }));
-    expect(screen.queryByText('Boom')).not.toBeInTheDocument();
-
-    await user.click(screen.getByRole('switch', { name: 'Include archived' }));
-    expect(await screen.findByText('Boom')).toBeInTheDocument();
-  });
-
-  it('shows the onboarding empty state when the catalog is empty', async () => {
-    const user = userEvent.setup();
-    serveShowResourcesApi({ resources: [] });
-    renderShowPage();
-    await screen.findByText('Pilot');
-
-    await user.click(screen.getByRole('tab', { name: 'Resources' }));
-
-    expect(await screen.findByText('No resources yet')).toBeInTheDocument();
-    expect(
-      screen.getByText(/Upload your own and they become available to the editor and its pickers/),
-    ).toBeInTheDocument();
-  });
-
-  it('links each episode to the in-app editor route in the same tab', async () => {
-    serveShowResourcesApi();
-    renderShowPage();
-    await screen.findByText('Pilot');
-
-    const link = screen.getByRole('link', { name: /open in editor/i });
-    expect(link).toHaveAttribute('href', `/episodes/${EPISODE_ID}/editor`);
-    expect(link).not.toHaveAttribute('target');
-    expect(link).not.toHaveAttribute('rel');
-  });
+  // Resources-by-kind/archived filtering and the empty-catalog state are
+  // owned by ResourcesPanel.test.tsx; the tab-switch test above keeps only
+  // the ShowPage-level wiring. The editor-link semantics (route, same tab)
+  // are owned identically by EpisodePage.test.tsx.
 
   it('shows the upload cap hint in the new-episode dialog', async () => {
     const user = userEvent.setup();

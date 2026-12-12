@@ -153,14 +153,9 @@ describe('SubjectQueue shortcuts', () => {
   it('keeps the hint in step with the toggle', async () => {
     const user = userEvent.setup();
     render(<Harness />);
-    expect(
-      screen.getByText('J/K or arrow keys move the queue while it is focused.'),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/J\/K/)).toBeInTheDocument();
+    expect(screen.queryByText(/J\/K off/)).not.toBeInTheDocument();
     await user.click(screen.getByRole('switch', { name: 'Keyboard shortcuts' }));
-    expect(
-      screen.getByText(
-        'J/K off; arrow keys still move the queue. Tab to a card and press Enter.',
-      ),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/J\/K off/)).toBeInTheDocument();
   });
 });

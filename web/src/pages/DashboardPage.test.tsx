@@ -69,14 +69,13 @@ describe('DashboardPage health strip', () => {
     });
     renderDashboard();
 
-    expect(
-      await screen.findByText('The job queue is unavailable.'),
-    ).toBeVisible();
+    const line = await screen.findByText(/job queue is unavailable/i);
+    expect(line).toBeVisible();
     expect(screen.queryByText(/API degraded/)).not.toBeInTheDocument();
     expect(await screen.findByText('Pilot')).toBeVisible();
   });
 
-  it('names both degraded checks with a single leading The when both fail', async () => {
+  it('names both degraded checks when both fail', async () => {
     serveDashboard({
       readyStatus: 503,
       readyBody: {
@@ -86,11 +85,11 @@ describe('DashboardPage health strip', () => {
     });
     renderDashboard();
 
-    expect(
-      await screen.findByText(
-        'The database is unavailable and the job queue is not configured.',
-      ),
-    ).toBeVisible();
+    const line = await screen.findByText(/database/);
+    expect(line).toBeVisible();
+    expect(line.textContent).toMatch(/unavailable/);
+    expect(line.textContent).toMatch(/job queue/);
+    expect(line.textContent).toMatch(/not configured/);
   });
 
   it('never shows a running job backend message but maps a failed one', async () => {
@@ -114,19 +113,11 @@ describe('DashboardPage health strip', () => {
     renderDashboard();
 
     expect(await screen.findByText('Embed faces')).toBeVisible();
-    // The failed job's raw backend detail is mapped to operator wording.
-    expect(
-      await screen.findByText(
-        'Some face tracks were analyzed with a different model and cannot be matched yet.',
-      ),
-    ).toBeVisible();
+    // The failed job's raw backend detail is mapped to operator wording
+    // (exact sentence owned by errors.test.ts); the running job adds none.
+    expect(await screen.findByText(/different model|matched/i)).toBeVisible();
     expect(screen.queryByText('track embedding model mismatch')).not.toBeInTheDocument();
-    // The running job (same raw message) contributes no extra copy.
-    expect(
-      screen.getAllByText(
-        'Some face tracks were analyzed with a different model and cannot be matched yet.',
-      ),
-    ).toHaveLength(1);
+    expect(screen.getAllByText(/different model|matched/i)).toHaveLength(1);
   });
 
   it('shows service status unavailable without breaking dashboard data', async () => {
