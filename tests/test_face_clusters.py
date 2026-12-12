@@ -108,20 +108,45 @@ def test_same_source_shared_frame_never_merges_even_when_identical() -> None:
 
 
 def test_margin_rule_blocks_an_ambiguous_best_pair() -> None:
-    # a-b and a-c both clear the bar but are within the margin of each other:
-    # precision-first means nothing auto-merges.
+    # a sits between two different people (b at 0.86, c at 0.85) that are not
+    # similar to each other: picking either is a coin flip, so nothing merges.
     import math
 
     def vec(angle: float) -> tuple[float, ...]:
         return _emb((0, math.cos(angle)), (1, math.sin(angle)))
 
     a = _track(source_key="a", embedding=vec(0.0))
-    b = _track(source_key="b", embedding=vec(0.1))
-    c = _track(source_key="c", embedding=vec(-0.12))
+    b = _track(source_key="b", embedding=vec(0.54))
+    c = _track(source_key="c", embedding=vec(-0.55))
     blocked = compute_face_clusters([a, b, c], t_avg=0.8, t_min=0.65, margin=0.06)
     assert len(blocked.groups) == 3
     allowed = compute_face_clusters([a, b, c], t_avg=0.8, t_min=0.65, margin=0.0)
-    assert len(allowed.groups) == 1
+    # a-b clear the bar; c then misses the average bar against the merged pair.
+    assert sorted(len(group) for group in allowed.groups) == [1, 2]
+
+
+def test_three_cameras_of_one_person_merge_despite_tighter_pairs() -> None:
+    """A sibling merge (same person, another camera) is not an alternative."""
+
+    import math
+
+    def vec(angle: float) -> tuple[float, ...]:
+        return _emb((0, math.cos(angle)), (1, math.sin(angle)))
+
+    # Three tracks of one face across three cameras, all within 0.01 of each
+    # other, plus a fourth track of somebody else.
+    one = _track(source_key="cam-a", embedding=vec(0.0))
+    two = _track(source_key="cam-b", embedding=vec(0.1))
+    three = _track(source_key="cam-c", embedding=vec(-0.08))
+    other = _track(source_key="cam-d", embedding=_emb((0, 0.0), (1, 1.0)))
+
+    result = compute_face_clusters(
+        [one, two, three, other], t_avg=0.8, t_min=0.65, margin=0.06
+    )
+
+    groups = _groups(result)
+    assert {one.id, two.id, three.id} in groups
+    assert {other.id} in groups
 
 
 def test_operator_chunklet_merges_and_label_separation_blocks() -> None:

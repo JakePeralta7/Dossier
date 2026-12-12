@@ -5,14 +5,24 @@ similarity over pooled track embeddings, hard cannot-links for tracks of one
 source detected at a shared sampled timestamp, operator merges pre-merged as
 must-link chunklets, operator splits (different operator labels) cannot-link
 to each other, a complete-link guard (``min_pair_cos``), and a margin rule
-against the runner-up merge. Nothing here fabricates confidence: pairs below
-the auto bar simply stay separate groups, and the caller surfaces them as
+between *competing* merges only. Nothing here fabricates confidence: pairs
+below the auto bar simply stay separate groups, and the caller surfaces them as
 ranked suggestions instead.
+
+The margin is not a tie-break between members of one identity. A person
+recorded by three cameras produces three tracks that are all near-identical,
+so every pair among them is a candidate merge; comparing the best pair against
+such a sibling merge would block the merge forever and leave the person split
+into singletons. The reference implementation this follows (Immich's
+DBSCAN-derived facial recognition, which links core points transitively and
+never breaks ties on a margin) merges them. A competing merge is therefore only
+a genuine alternative when the two non-shared tracks are themselves not
+mergeable - two different people that both fit the same track.
 
 Deterministic by construction: tracks are canonically ordered first, every
 merge choice uses a total-order key, and the whole run recomputes from the
 pairwise matrix on every call (n is tiny). Embeddings are inputs only; no
-vector ever leaves through a result — groups carry track ids and scores.
+vector ever leaves through a result - groups carry track ids and scores.
 """
 
 from __future__ import annotations
@@ -197,17 +207,34 @@ def compute_face_clusters(
         avg, minimum, left_index, right_index = pairs[0]
         if avg < t_avg or minimum < t_min:
             break
-        runner_up = max(
-            (
-                other_avg
-                for other_avg, _minimum, other_left, other_right in pairs[1:]
-                if other_left in (left_index, right_index)
-                or other_right in (left_index, right_index)
-            ),
-            default=None,
-        )
-        if runner_up is not None and avg - runner_up < margin:
-            break
+        # Only a merge that clears both bars could be chosen, so only such a
+        # pair is a competing candidate at all; a below-bar alternative is not
+        # ambiguous, it is simply out.
+        rivals = [
+            pair
+            for pair in pairs[1:]
+            if pair[0] >= t_avg
+            and pair[1] >= t_min
+            and (pair[2] in (left_index, right_index) or pair[3] in (left_index, right_index))
+        ]
+        if rivals:
+            rival_avg, _rival_min, rival_left, rival_right = rivals[0]
+            shared = (left_index, right_index)
+            # A pair is ordered (i < j), so at most one of its ends is shared
+            # and the other end is the rival candidate.
+            if rival_left in shared:
+                rival_other, shared_end = rival_right, rival_left
+            else:
+                rival_other, shared_end = rival_left, rival_right
+            rival_owner = right_index if shared_end == left_index else left_index
+            # The competing merge is a different identity only when its other
+            # track does not itself belong with ours: three cameras of one
+            # person tie each other out, and must still merge.
+            sibling = pair_scores(clusters[rival_owner], clusters[rival_other])
+            if avg - rival_avg < margin and (
+                sibling is None or sibling[0] < t_avg or sibling[1] < t_min
+            ):
+                break
         clusters[left_index] = clusters[left_index] + clusters[right_index]
         del clusters[right_index]
 
