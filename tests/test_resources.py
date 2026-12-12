@@ -663,21 +663,29 @@ async def test_failed_insert_keeps_a_blob_another_row_references(
     assert resolved.key in fake_store.objects
 
 
-async def test_create_via_staging_resolves_to_a_store_handle(
+async def test_staging_runs_without_a_pinned_database_transaction(
     service: ResourceService,
     show: Show,
-    fake_store: FakeObjectStore,
+    uow: UnitOfWork,
     font_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Handle-validation outcome only (no in_transaction() probe): staging a
-    # new resource still promotes a resolvable store handle.
-    with upload(font_path, "a.ttf") as item:
-        row = await service.create(show.id, kind="font", name="Theme", upload=item)
+    from app.services import resources as resources_module
 
-    handle = await service.resolve_file(show.id, row.id)
-    assert handle.key == row.storage_path
-    assert handle.key in fake_store.objects
-    assert handle.sha256 == row.sha256
+    seen: list[bool] = []
+    original = resources_module.stage_resource
+
+    async def recording(*args, **kwargs):  # type: ignore[no-untyped-def]
+        seen.append(uow.session.in_transaction())
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(resources_module, "stage_resource", recording)
+    with upload(font_path, "a.ttf") as item:
+        await service.create(show.id, kind="font", name="Theme", upload=item)
+
+    # The pre-check read transaction was released before the file work, so no
+    # pooled connection is held while a large upload is staged.
+    assert seen == [False]
 
 
 async def test_thumbnail_runs_without_a_pinned_database_transaction(

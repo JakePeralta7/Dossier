@@ -843,6 +843,83 @@ def test_s3_factory_sees_persisted_values_written_after_construction(
     assert captured["config"].kwargs["s3"] == {"addressing_style": "path"}
 
 
+def test_s3_factory_env_still_wins_over_the_persisted_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_s3_env(monkeypatch)
+    from app.storage import object_store_for_datasets
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    _write_persisted_s3(config_dir)
+    parsed = Settings(
+        _env_file=None,
+        config_dir=config_dir,
+    )
+    monkeypatch.setenv("DOSSIER_S3_BUCKET", "env-live-bucket")
+    captured: dict[str, Any] = {}
+    _install_fake_boto3(monkeypatch, captured)
+
+    store = object_store_for_datasets(parsed)
+
+    assert store.bucket == "env-live-bucket"
+
+
+def test_s3_factory_init_kwargs_win_over_the_persisted_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_s3_env(monkeypatch)
+    from app.storage import object_store_for_datasets
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    _write_persisted_s3(config_dir)
+    parsed = Settings(
+        _env_file=None,
+        config_dir=config_dir,
+        s3_bucket="init-bucket",
+        s3_endpoint_url="https://init.example.test:9000",
+    )
+    captured: dict[str, Any] = {}
+    _install_fake_boto3(monkeypatch, captured)
+
+    store = object_store_for_datasets(parsed)
+
+    assert store.bucket == "init-bucket"
+    assert captured["endpoint_url"] == "https://init.example.test:9000"
+
+
+def test_resolve_s3_config_blank_env_falls_through_to_persisted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Blank region/addressing/config-dir env never shadows the file."""
+
+    _clear_s3_env(monkeypatch)
+    from app.storage import resolve_s3_config
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    access, secret = _write_persisted_s3(config_dir)
+    document = json.loads((config_dir / "settings.json").read_text(encoding="utf-8"))
+    document["s3_region"] = "eu-file-1"
+    document["s3_addressing_style"] = "virtual"
+    (config_dir / "settings.json").write_text(
+        json.dumps(document), encoding="utf-8"
+    )
+    assert access.is_file() and secret.is_file()
+    parsed = Settings(_env_file=None, config_dir=config_dir)
+
+    monkeypatch.setenv("DOSSIER_S3_REGION", "")
+    monkeypatch.setenv("DOSSIER_S3_ADDRESSING_STYLE", "  ")
+    monkeypatch.setenv("DOSSIER_CONFIG_DIR", "")
+
+    resolved = resolve_s3_config(parsed)
+
+    assert resolved.region == "eu-file-1"  # persisted, not us-east-1
+    assert resolved.addressing_style == "virtual"  # persisted, not path
+    assert resolved.bucket == "persisted-bucket"
+
+
 @pytest.mark.parametrize(
     ("addressing_style", "expected_s3"),
     [
@@ -890,6 +967,24 @@ def test_from_config_defaults_schemesless_endpoint_to_http(
     )
 
     assert captured["endpoint_url"] == "http://s3.example.test:9000"
+
+
+def test_from_config_rejects_unknown_addressing_style(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+    _install_fake_boto3(monkeypatch, captured)
+
+    with pytest.raises(StorageError):
+        S3ObjectStore.from_config(
+            endpoint_url="https://s3.example.test:9000",
+            bucket="bucket",
+            access_key="akid",
+            secret_key="secret",
+            addressing_style="bogus",
+        )
+    assert "client" not in captured
+
 
 
 def test_s3_settings_accept_complete_file_configuration(

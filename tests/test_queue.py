@@ -952,6 +952,7 @@ async def test_reconciler_reenqueues_stale_queued_from_stored_params(
     assert queue.enqueued == [job.id]
 
 
+async def test_reconciler_leaves_live_queued_row(patched_uow: UnitOfWork) -> None:
     service = JobService(patched_uow)
     job = await service.create("gc_resources")
     job.enqueued_at = datetime.now(UTC) - timedelta(minutes=10)
