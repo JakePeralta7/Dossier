@@ -65,6 +65,7 @@ from app.core.exceptions import (
     StorageNotFoundError,
 )
 from app.models.episode import Episode
+from app.models.face_identity_match import FaceIdentityMatch
 from app.models.face_track import FaceTrack
 from app.models.person import Person
 from app.models.person_match import PersonMatch
@@ -73,6 +74,7 @@ from app.models.speaker_turn import SpeakerTurn
 from app.repositories.episode import SourceRepository
 from app.repositories.person import PersonRepository, VoiceprintRepository
 from app.repositories.track import (
+    FaceIdentityMatchRepository,
     FaceTrackRepository,
     PersonMatchRepository,
     SpeakerTurnRepository,
@@ -155,12 +157,20 @@ class LabelService(BaseService):
         voiceprint_person_ids = {
             voiceprint.person_id for voiceprint in voiceprints
         }
-        clearance = _clearance_rows(confirmed, voiceprint_person_ids)
+        # Face identity attaches to a person separately from voice, so the
+        # export reads confirmed face-cluster assignments alongside the
+        # legacy per-match face track.
+        face_assignments = await self._uow.repo(
+            FaceIdentityMatchRepository
+        ).list_for_episode(episode_id)
+        clearance = _clearance_rows(
+            confirmed, voiceprint_person_ids, tracks, face_assignments
+        )
         roster_ids = sorted(str(person.id) for person in people)
 
         rttm_turns = _rttm_turns(episode, confirmed, turns)
         person_labels = _people_labels(people)
-        face_labels = _faces_labels(confirmed, tracks, sources)
+        face_labels = _faces_labels(confirmed, tracks, sources, face_assignments)
 
         manifest: dict[str, object] = {
             "schema": 1,
@@ -404,24 +414,52 @@ class _ClearanceRow:
         ]
 
 
+def _face_representative_by_person(
+    tracks: Sequence[FaceTrack],
+    assignments: Sequence[FaceIdentityMatch],
+) -> dict[UUID, FaceTrack]:
+    """Best confirmed face track per person (quality, then track id)."""
+
+    track_by_id = {track.id: track for track in tracks}
+    representatives: dict[UUID, FaceTrack] = {}
+    for assignment in assignments:
+        if not assignment.confirmed or assignment.person_id is None:
+            continue
+        track = track_by_id.get(assignment.face_track_id)
+        if track is None or track.excluded:
+            continue
+        current = representatives.get(assignment.person_id)
+        if current is None or (track.quality, str(track.id)) > (
+            current.quality,
+            str(current.id),
+        ):
+            representatives[assignment.person_id] = track
+    return representatives
+
+
 def _clearance_rows(
     matches: Sequence[PersonMatch],
     voiceprint_person_ids: Collection[UUID],
+    tracks: Sequence[FaceTrack] = (),
+    assignments: Sequence[FaceIdentityMatch] = (),
 ) -> list[_ClearanceRow]:
     """Only confirmed matches with a person, sorted for a stable digest."""
 
+    representatives = _face_representative_by_person(tracks, assignments)
     rows: list[_ClearanceRow] = []
     for match in matches:
         if match.person_id is None or not match.confirmed:
             continue
+        face_track_id = match.face_track_id
+        if face_track_id is None:
+            representative = representatives.get(match.person_id)
+            face_track_id = representative.id if representative else None
         rows.append(
             _ClearanceRow(
                 cluster=match.cluster,
                 person_id=str(match.person_id),
                 face_track_id=(
-                    None
-                    if match.face_track_id is None
-                    else str(match.face_track_id)
+                    None if face_track_id is None else str(face_track_id)
                 ),
                 voiceprint=match.person_id in voiceprint_person_ids,
                 confirmed=True,
@@ -465,10 +503,12 @@ def _faces_labels(
     matches: Sequence[PersonMatch],
     tracks: Sequence[FaceTrack],
     sources: Sequence[Source],
+    assignments: Sequence[FaceIdentityMatch] = (),
 ) -> list[FaceLabel]:
     track_by_id = {track.id: track for track in tracks}
     source_by_id = {source.id: source for source in sources}
-    rows: list[FaceLabel] = []
+    pairs: list[tuple[UUID, FaceTrack]] = []
+    seen: set[tuple[UUID, UUID]] = set()
     for match in matches:
         if match.person_id is None or match.face_track_id is None:
             continue
@@ -480,6 +520,30 @@ def _faces_labels(
                 match.face_track_id,
             )
             continue
+        key = (match.person_id, track.id)
+        if key not in seen:
+            seen.add(key)
+            pairs.append((match.person_id, track))
+    confirmed_person_ids = {
+        match.person_id for match in matches if match.person_id is not None
+    }
+    for assignment in assignments:
+        if (
+            not assignment.confirmed
+            or assignment.person_id is None
+            or assignment.person_id not in confirmed_person_ids
+        ):
+            continue
+        track = track_by_id.get(assignment.face_track_id)
+        if track is None or track.excluded:
+            continue
+        key = (assignment.person_id, track.id)
+        if key not in seen:
+            seen.add(key)
+            pairs.append((assignment.person_id, track))
+
+    rows: list[FaceLabel] = []
+    for person_id, track in pairs:
         source = source_by_id.get(track.source_id)
         if source is None:
             logger.warning(
@@ -490,7 +554,7 @@ def _faces_labels(
             continue
         rows.append(
             FaceLabel(
-                person_id=str(match.person_id),
+                person_id=str(person_id),
                 track_id=str(track.id),
                 source_id=str(track.source_id),
                 source_key=source.key,

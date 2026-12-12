@@ -20,6 +20,7 @@ EXPECTED_TABLES = {
     "edit_project",
     "edit_project_revision",
     "episode",
+    "face_identity_match",
     "face_track",
     "faceprint",
     "job",
@@ -550,6 +551,94 @@ def test_season_schema_0018() -> None:
                 )
             ).one()
             assert tuple(season_id_column) == ("uuid", "YES")
+    finally:
+        engine.dispose()
+
+
+def test_face_identity_schema_0019() -> None:
+    _config, engine, _url = _fresh_head()
+    try:
+        with engine.connect() as connection:
+            # 0019: face identity attaches to a person separately from voice.
+            # One assignment row per (episode, face track); rows die with
+            # their episode, track or person (CASCADE), and the match_event
+            # action check admits the face-cluster audit actions.
+            fim_columns = {
+                row[0]: (row[1], row[2], row[3])
+                for row in connection.execute(
+                    text(
+                        "SELECT column_name, data_type, is_nullable, column_default "
+                        "FROM information_schema.columns "
+                        "WHERE table_schema = 'public' AND table_name = 'face_identity_match'"
+                    )
+                )
+            }
+            assert fim_columns == {
+                "id": ("uuid", "NO", "uuidv7()"),
+                "episode_id": ("uuid", "NO", None),
+                "face_track_id": ("uuid", "NO", None),
+                "person_id": ("uuid", "YES", None),
+                "confirmed": ("boolean", "NO", "false"),
+                "created_at": ("timestamp with time zone", "NO", "now()"),
+                "updated_at": ("timestamp with time zone", "NO", "now()"),
+            }
+
+            track_columns = {
+                row[0]: (row[1], row[2], row[3])
+                for row in connection.execute(
+                    text(
+                        "SELECT column_name, data_type, is_nullable, column_default "
+                        "FROM information_schema.columns "
+                        "WHERE table_schema = 'public' AND table_name = 'face_track' "
+                        "AND column_name IN ('operator_cluster', 'excluded')"
+                    )
+                )
+            }
+            assert track_columns == {
+                "operator_cluster": ("text", "YES", None),
+                "excluded": ("boolean", "NO", "false"),
+            }
+
+            fim_unique = connection.execute(
+                text(
+                    "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                    "WHERE conname = 'uq_face_identity_match_episode_id_face_track_id'"
+                )
+            ).scalar_one()
+            assert "UNIQUE" in fim_unique
+            assert "episode_id" in fim_unique
+            assert "face_track_id" in fim_unique
+
+            for constraint in (
+                "fk_face_identity_match_episode_id_episode",
+                "fk_face_identity_match_face_track_id_face_track",
+                "fk_face_identity_match_person_id_person",
+            ):
+                assert connection.execute(
+                    text(
+                        "SELECT confdeltype FROM pg_constraint "
+                        "WHERE conname = :name"
+                    ),
+                    {"name": constraint},
+                ).scalar_one() == "c"
+
+            event_action_check = connection.execute(
+                text(
+                    "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                    "WHERE conname = 'ck_match_event_action'"
+                )
+            ).scalar_one()
+            for action in (
+                "assign",
+                "confirm",
+                "face_assign",
+                "face_confirm",
+                "face_merge",
+                "face_split",
+                "face_exclude",
+                "face_include",
+            ):
+                assert action in event_action_check
     finally:
         engine.dispose()
 

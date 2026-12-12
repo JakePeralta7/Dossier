@@ -13,6 +13,7 @@ from app.db.base import Base, CreatedAtMixin, UpdatedAtMixin, UUIDPrimaryKeyMixi
 from app.models.registry import register_model
 
 if TYPE_CHECKING:
+    from app.models.face_identity_match import FaceIdentityMatch
     from app.models.faceprint import Faceprint
     from app.models.mic import Mic
     from app.models.person_match import PersonMatch
@@ -74,6 +75,11 @@ class Person(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
         lazy="raise_on_sql",
     )
     person_matches: Mapped[list[PersonMatch]] = relationship(
+        back_populates="person",
+        passive_deletes=True,
+        lazy="raise_on_sql",
+    )
+    face_identity_matches: Mapped[list[FaceIdentityMatch]] = relationship(
         back_populates="person",
         passive_deletes=True,
         lazy="raise_on_sql",

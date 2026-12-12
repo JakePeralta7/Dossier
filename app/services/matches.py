@@ -11,11 +11,11 @@ from __future__ import annotations
 
 import logging
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import numpy as np
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -28,11 +28,13 @@ from app.core.exceptions import (
     NotFoundError,
 )
 from app.models.episode import Episode
+from app.models.face_identity_match import FaceIdentityMatch
 from app.models.face_track import FaceTrack
 from app.models.faceprint import Faceprint
 from app.models.match_event import MatchEvent
 from app.models.person import Person
 from app.models.person_match import PersonMatch
+from app.models.seat import Seat
 from app.models.speaker_turn import SpeakerTurn
 from app.models.voiceprint import Voiceprint
 from app.repositories.episode import EpisodeRepository, SourceRepository
@@ -40,17 +42,27 @@ from app.repositories.match_event import MatchEventRepository
 from app.repositories.person import (
     FaceprintRepository,
     PersonRepository,
+    SeatRepository,
     VoiceprintRepository,
 )
 from app.repositories.track import (
+    FaceIdentityMatchRepository,
+    FaceTrackRepository,
     PersonMatchRepository,
     SpeakerTurnRepository,
 )
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
+from app.services.face_clusters import (
+    FaceClusterTrack,
+    cannot_link,
+    compute_face_clusters,
+    pair_scores,
+)
 from app.services.identity import face_provenance_accepted
 from app.services.labels import LabelExportResult, LabelService, Progress
 from app.services.paths import resolve_workspace_prefix
+from app.services.thresholds import resolve_face_thresholds
 from app.services.voiceprints import (
     load_voiceprint_entries_from_store,
 )
@@ -81,6 +93,12 @@ class MatchOverview:
     turn_count: int
     duration_s: float
     voiceprint: bool
+    # Face evidence attached to the matched person, whichever side carries
+    # it: a legacy ``face_track_id`` on this row, or a confirmed face-cluster
+    # assignment to the same person in this episode (``face_identity_match``).
+    face: bool = False
+    # Dedicated-mic key for ``mic:<key>`` clusters, else ``None``.
+    mic_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +107,55 @@ class SplitResult:
 
     cluster: str
     moved: int
+
+
+@dataclass(frozen=True, slots=True)
+class FaceClusterOverview:
+    """One cross-camera face identity cluster plus its person assignment."""
+
+    key: str
+    track_ids: tuple[UUID, ...]
+    representative_track_id: UUID
+    person_id: UUID | None
+    person_name: str | None
+    confirmed: bool
+    mixed: bool
+    embedding_ready: bool
+    source_keys: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class FaceClusterSuggestion:
+    """A below-the-bar cluster pair the operator may merge, with reasons."""
+
+    left_key: str
+    right_key: str
+    avg_cos: float | None
+    min_cos: float | None
+    reasons: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class FaceClustersOverview:
+    """The episode's face identity clusters, suggestions and exclusions."""
+
+    clusters: tuple[FaceClusterOverview, ...]
+    suggestions: tuple[FaceClusterSuggestion, ...]
+    conflicts: tuple[tuple[UUID, UUID], ...]
+    excluded_track_ids: tuple[UUID, ...]
+
+
+@dataclass(slots=True)
+class _FaceGrouping:
+    """Loaded rows plus the current grouping, for reads and writes alike."""
+
+    groups: tuple[tuple[str, tuple[FaceClusterTrack, ...]], ...]
+    track_rows: dict[UUID, FaceTrack]
+    assignments: dict[UUID, FaceIdentityMatch]
+    people_names: dict[UUID, str]
+    conflicts: tuple[tuple[UUID, UUID], ...]
+    excluded_track_ids: tuple[UUID, ...]
+    suggestions: tuple[FaceClusterSuggestion, ...]
 
 
 class MatchService(BaseService):
@@ -157,6 +224,23 @@ class MatchService(BaseService):
                 VoiceprintRepository
             ).list_for_persons(person_ids)
         }
+        # Face evidence attaches to the person, separately from voice: a
+        # confirmed face-cluster assignment to the same person in this
+        # episode counts exactly like a legacy face track on the match row.
+        # Excluded phantom tracks never count.
+        episode_tracks = await self._uow.repo(
+            FaceTrackRepository
+        ).list_for_episode(episode_id)
+        excluded_ids = {track.id for track in episode_tracks if track.excluded}
+        face_person_ids = {
+            assignment.person_id
+            for assignment in await self._uow.repo(
+                FaceIdentityMatchRepository
+            ).list_for_episode(episode_id)
+            if assignment.confirmed
+            and assignment.person_id is not None
+            and assignment.face_track_id not in excluded_ids
+        }
 
         rows: list[MatchOverview] = []
         for cluster in sorted(set(stats) | set(matches)):
@@ -180,6 +264,13 @@ class MatchService(BaseService):
                     turn_count=count,
                     duration_s=duration,
                     voiceprint=pid is not None and pid in voiceprint_person_ids,
+                    face=(
+                        (match is not None and match.face_track_id is not None)
+                        or (pid is not None and pid in face_person_ids)
+                    ),
+                    mic_key=cluster.removeprefix("mic:")
+                    if cluster.startswith("mic:")
+                    else None,
                 )
             )
         return rows
@@ -598,6 +689,559 @@ class MatchService(BaseService):
                 f"split of {source!r} was updated concurrently; retry the operation"
             ) from exc
 
+    # ---------------------------------------------------------- face clusters
+
+    async def face_clusters(self, episode_id: UUID) -> FaceClustersOverview:
+        """Identity clusters over the episode's face tracks, with assignments.
+
+        Grouping is recomputed deterministically on every call (precision-
+        first constrained agglomeration over embeddings, operator overrides
+        replayed as must-/cannot-links); assignments are read from the
+        per-track ``face_identity_match`` rows. Grouping and person mapping
+        stay separate acts: merging clusters never assigns a person.
+        """
+
+        episode = await self.require_episode(episode_id)
+        grouping = await self._face_grouping(episode)
+        return self._face_overview(grouping)
+
+    async def assign_face_cluster(
+        self,
+        episode_id: UUID,
+        cluster_key: str,
+        *,
+        person_id: UUID | None = None,
+        confirmed: bool = False,
+    ) -> FaceClusterOverview:
+        """Attach one face cluster to a person (or clear it), per track.
+
+        Every member track gets the same assignment row outcome, so the
+        attachment travels with the track if the grouping later changes.
+        Confirming also syncs a faceprint sample from the cluster's best
+        track, exactly like a confirmed voice match with a face track does.
+        """
+
+        key = cluster_key.strip()
+        if not key:
+            raise InvalidOperationError("face cluster key must not be empty")
+        assignments = self._uow.repo(FaceIdentityMatchRepository)
+        try:
+            async with self._uow.transaction():
+                episode = await self._lock_episode(episode_id)
+                grouping = await self._face_grouping(episode)
+                group = self._group_by_key(grouping, key)
+
+                person = None
+                if person_id is not None:
+                    person = await self._uow.repository(Person).require(person_id)
+                    if person.show_id != episode.show_id:
+                        raise InvalidOperationError(
+                            "the person belongs to a different show"
+                        )
+                if confirmed and person is None:
+                    raise InvalidOperationError(
+                        "a face cluster must name a person before it can be confirmed"
+                    )
+
+                before = {
+                    str(track.id): _face_assignment_snapshot(
+                        grouping.assignments.get(track.id)
+                    )
+                    for track in group
+                }
+                for track in group:
+                    row = grouping.assignments.get(track.id)
+                    if row is None:
+                        row = await assignments.add(
+                            FaceIdentityMatch(
+                                episode_id=episode_id, face_track_id=track.id
+                            )
+                        )
+                        grouping.assignments[track.id] = row
+                    row.person_id = person.id if person is not None else None
+                    row.confirmed = bool(confirmed)
+                await self._uow.session.flush()
+
+                representative = grouping.track_rows[
+                    self._representative(group).id
+                ]
+                if (
+                    confirmed
+                    and person is not None
+                    and settings.face_embed_backend
+                    and representative.embedding is not None
+                ):
+                    await self._sync_faceprint(
+                        person_id=person.id,
+                        episode_id=episode_id,
+                        track=representative,
+                    )
+                await self._record_event(
+                    episode_id=episode_id,
+                    cluster=key,
+                    action="face_confirm" if confirmed else "face_assign",
+                    person_id=person.id if person is not None else None,
+                    face_track_id=representative.id,
+                    payload={
+                        "before": before,
+                        "after": {
+                            "person_id": str(person.id) if person else None,
+                            "confirmed": bool(confirmed),
+                        },
+                    },
+                )
+                refreshed = await self._face_grouping(episode)
+                return self._cluster_overview(
+                    refreshed, self._group_by_key(refreshed, key)
+                )
+        except DBAPIError as exc:
+            if not _is_retryable(exc):
+                raise
+            raise ConflictError(
+                f"face cluster {key!r} was updated concurrently; retry the operation"
+            ) from exc
+
+    async def merge_face_clusters(
+        self, episode_id: UUID, from_key: str, into_key: str
+    ) -> FaceClusterOverview:
+        """Must-link two face clusters (grouping only; assignments unchanged).
+
+        Refused when the clusters are hard cannot-linked (tracks of one
+        source detected in the same frame): an operator merge cannot make
+        two co-visible faces one identity.
+        """
+
+        source_key = from_key.strip()
+        target_key = into_key.strip()
+        if not source_key or not target_key:
+            raise InvalidOperationError("both face clusters are required")
+        if source_key == target_key:
+            raise InvalidOperationError("choose two different face clusters")
+        try:
+            async with self._uow.transaction():
+                episode = await self._lock_episode(episode_id)
+                grouping = await self._face_grouping(episode)
+                source_group = self._group_by_key(grouping, source_key)
+                target_group = self._group_by_key(grouping, target_key)
+                if any(
+                    cannot_link(left, right)
+                    for left in source_group
+                    for right in target_group
+                ):
+                    raise InvalidOperationError(
+                        "these face clusters share a frame; they cannot be one face"
+                    )
+                label = next(
+                    (
+                        track.operator_cluster
+                        for track in target_group
+                        if track.operator_cluster
+                    ),
+                    f"op-{uuid4().hex[:12]}",
+                )
+                for track in (*source_group, *target_group):
+                    grouping.track_rows[track.id].operator_cluster = label
+                await self._uow.session.flush()
+                await self._record_event(
+                    episode_id=episode_id,
+                    cluster=target_key,
+                    action="face_merge",
+                    face_track_id=self._representative(target_group).id,
+                    from_cluster=source_key,
+                    payload={
+                        "track_ids": [
+                            str(track.id)
+                            for track in (*source_group, *target_group)
+                        ]
+                    },
+                )
+                refreshed = await self._face_grouping(episode)
+                merged = self._group_containing(
+                    refreshed, self._representative(target_group).id
+                )
+                return self._cluster_overview(refreshed, merged)
+        except DBAPIError as exc:
+            if not _is_retryable(exc):
+                raise
+            raise ConflictError(
+                "the face clusters were updated concurrently; retry the operation"
+            ) from exc
+
+    async def split_face_cluster(
+        self, episode_id: UUID, cluster_key: str, track_ids: list[UUID]
+    ) -> FaceClusterOverview:
+        """Split selected tracks out of a face cluster into their own group.
+
+        Both sides receive fresh operator labels, so the split persists as a
+        cannot-link between them across re-clusterings.
+        """
+
+        key = cluster_key.strip()
+        if not key:
+            raise InvalidOperationError("face cluster key must not be empty")
+        ordered = list(dict.fromkeys(track_ids))
+        if not ordered:
+            raise InvalidOperationError("choose at least one track to split out")
+        try:
+            async with self._uow.transaction():
+                episode = await self._lock_episode(episode_id)
+                grouping = await self._face_grouping(episode)
+                group = self._group_by_key(grouping, key)
+                group_ids = {track.id for track in group}
+                if not set(ordered) < group_ids:
+                    raise InvalidOperationError(
+                        "choose a proper subset of the cluster's tracks to split out"
+                    )
+                subset_label = f"op-{uuid4().hex[:12]}"
+                remainder_label = f"op-{uuid4().hex[:12]}"
+                for track in group:
+                    grouping.track_rows[track.id].operator_cluster = (
+                        subset_label if track.id in set(ordered) else remainder_label
+                    )
+                await self._uow.session.flush()
+                await self._record_event(
+                    episode_id=episode_id,
+                    cluster=key,
+                    action="face_split",
+                    face_track_id=ordered[0],
+                    payload={"track_ids": [str(track_id) for track_id in ordered]},
+                )
+                refreshed = await self._face_grouping(episode)
+                subset = self._group_containing(refreshed, ordered[0])
+                return self._cluster_overview(refreshed, subset)
+        except DBAPIError as exc:
+            if not _is_retryable(exc):
+                raise
+            raise ConflictError(
+                "the face cluster was updated concurrently; retry the operation"
+            ) from exc
+
+    async def set_face_track_excluded(
+        self, episode_id: UUID, face_track_id: UUID, excluded: bool
+    ) -> FaceClustersOverview:
+        """Exclude (phantom) or re-include one face track in this episode."""
+
+        try:
+            async with self._uow.transaction():
+                episode = await self._lock_episode(episode_id)
+                track = await self._uow.repository(FaceTrack).require(face_track_id)
+                if track.episode_id != episode_id:
+                    raise InvalidOperationError(
+                        "the face track belongs to a different episode"
+                    )
+                track.excluded = bool(excluded)
+                if excluded:
+                    row = await self._uow.repo(
+                        FaceIdentityMatchRepository
+                    ).for_track(face_track_id)
+                    if row is not None:
+                        await self._uow.session.delete(row)
+                await self._uow.session.flush()
+                await self._record_event(
+                    episode_id=episode_id,
+                    cluster=track.cluster,
+                    action="face_exclude" if excluded else "face_include",
+                    face_track_id=track.id,
+                    payload={},
+                )
+                grouping = await self._face_grouping(episode)
+                return self._face_overview(grouping)
+        except DBAPIError as exc:
+            if not _is_retryable(exc):
+                raise
+            raise ConflictError(
+                "the face track was updated concurrently; retry the operation"
+            ) from exc
+
+    def _group_by_key(
+        self, grouping: _FaceGrouping, key: str
+    ) -> tuple[FaceClusterTrack, ...]:
+        for group_key, group in grouping.groups:
+            if group_key == key:
+                return group
+        raise InvalidOperationError(f"face cluster {key!r} does not exist")
+
+    @staticmethod
+    def _group_containing(
+        grouping: _FaceGrouping, track_id: UUID
+    ) -> tuple[FaceClusterTrack, ...]:
+        for _key, group in grouping.groups:
+            if any(track.id == track_id for track in group):
+                return group
+        raise InvalidOperationError("face track is not in any face cluster")
+
+    @staticmethod
+    def _representative(group: tuple[FaceClusterTrack, ...]) -> FaceClusterTrack:
+        return sorted(group, key=lambda track: (-track.quality, str(track.id)))[0]
+
+    def _cluster_overview(
+        self,
+        grouping: _FaceGrouping,
+        group: tuple[FaceClusterTrack, ...],
+    ) -> FaceClusterOverview:
+        key = next(
+            group_key for group_key, members in grouping.groups if members is group
+        )
+        person_ids = {
+            grouping.assignments[track.id].person_id
+            for track in group
+            if track.id in grouping.assignments
+            and grouping.assignments[track.id].person_id is not None
+        }
+        unanimous = len(person_ids) == 1
+        person_id = next(iter(person_ids)) if unanimous else None
+        confirmed = bool(
+            unanimous
+            and all(
+                track.id in grouping.assignments
+                and grouping.assignments[track.id].person_id == person_id
+                and grouping.assignments[track.id].confirmed
+                for track in group
+            )
+        )
+        return FaceClusterOverview(
+            key=key,
+            track_ids=tuple(track.id for track in group),
+            representative_track_id=self._representative(group).id,
+            person_id=person_id,
+            person_name=grouping.people_names.get(person_id) if person_id else None,
+            confirmed=confirmed,
+            mixed=bool(person_ids) and (
+                len(person_ids) > 1
+                or any(
+                    track.id not in grouping.assignments
+                    or grouping.assignments[track.id].person_id != person_id
+                    for track in group
+                )
+            ),
+            embedding_ready=all(track.embedding is not None for track in group),
+            source_keys=tuple(sorted({track.source_key for track in group})),
+        )
+
+    def _face_overview(self, grouping: _FaceGrouping) -> FaceClustersOverview:
+        return FaceClustersOverview(
+            clusters=tuple(
+                self._cluster_overview(grouping, group)
+                for _key, group in grouping.groups
+            ),
+            suggestions=grouping.suggestions,
+            conflicts=grouping.conflicts,
+            excluded_track_ids=grouping.excluded_track_ids,
+        )
+
+    async def _face_grouping(self, episode: Episode) -> _FaceGrouping:
+        tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(
+            episode.id
+        )
+        sources = await self._uow.repo(SourceRepository).list_for_episode(episode.id)
+        source_by_id = {source.id: source for source in sources}
+        assignment_rows = await self._uow.repo(
+            FaceIdentityMatchRepository
+        ).list_for_episode(episode.id)
+        seats = await self._uow.repo(SeatRepository).list_for_show(episode.show_id)
+        turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(
+            episode.id
+        )
+        floor, margin, _source = await resolve_face_thresholds(self._uow, None)
+        # Precision policy (research: SFace day-one values): the min-pair
+        # guard reuses the resolved floor; the average-linkage bar sits a
+        # fixed step above it (0.65 floor -> 0.80 avg). Operator merges and
+        # below-bar suggestions carry the rest; nothing here is calibrated.
+        t_min = float(floor)
+        t_avg = min(0.95, t_min + 0.15)
+
+        cluster_tracks: list[FaceClusterTrack] = []
+        for track in tracks:
+            embedding: tuple[float, ...] | None = None
+            if track.embedding is not None and face_provenance_accepted(
+                track.embedding_model,
+                settings.face_embed_backend,
+                track.embedding_dim,
+            ):
+                embedding = tuple(float(value) for value in track.embedding)
+            timestamps: set[float] = set()
+            for detection in track.detections or []:
+                if isinstance(detection, dict):
+                    ts = detection.get("ts")
+                    if isinstance(ts, (int, float)) and not isinstance(ts, bool):
+                        timestamps.add(round(float(ts), 3))
+            source = source_by_id.get(track.source_id)
+            cluster_tracks.append(
+                FaceClusterTrack(
+                    id=track.id,
+                    source_id=track.source_id,
+                    source_key=source.key if source is not None else "Unknown camera",
+                    start_s=float(track.start_s),
+                    end_s=float(track.end_s),
+                    cx=float(track.cx),
+                    cy=float(track.cy),
+                    quality=float(track.quality),
+                    embedding=embedding,
+                    timestamps=frozenset(timestamps),
+                    operator_cluster=track.operator_cluster,
+                )
+            )
+
+        active = [
+            item
+            for item in cluster_tracks
+            if not next(
+                track.excluded for track in tracks if track.id == item.id
+            )
+        ]
+        clustering = compute_face_clusters(
+            active, t_avg=t_avg, t_min=t_min, margin=float(margin)
+        )
+        groups = tuple(
+            (f"fc{index}", group)
+            for index, group in enumerate(clustering.groups, start=1)
+        )
+
+        assignments = {row.face_track_id: row for row in assignment_rows}
+        person_ids = {row.person_id for row in assignment_rows if row.person_id}
+        person_ids.update(seat.person_id for seat in seats)
+        people_names = {
+            person.id: person.name
+            for person in await self._uow.repo(PersonRepository).list_by_ids(
+                person_ids
+            )
+        }
+        suggestions = self._face_suggestions(
+            groups, seats, turns, people_names, t_min=t_min
+        )
+        return _FaceGrouping(
+            groups=groups,
+            track_rows={track.id: track for track in tracks},
+            assignments=assignments,
+            people_names=people_names,
+            conflicts=clustering.conflicts,
+            excluded_track_ids=tuple(
+                track.id for track in tracks if track.excluded
+            ),
+            suggestions=suggestions,
+        )
+
+    def _face_suggestions(
+        self,
+        groups: tuple[tuple[str, tuple[FaceClusterTrack, ...]], ...],
+        seats: list[Seat],
+        turns: list[SpeakerTurn],
+        people_names: dict[UUID, str],
+        *,
+        t_min: float,
+    ) -> tuple[FaceClusterSuggestion, ...]:
+        """Below-bar merge suggestions with their evidence as reasons."""
+
+        backend = settings.face_embed_backend or "sface"
+        band = 0.36 if backend == "sface" else t_min
+
+        seats_by_camera: dict[str, list[Seat]] = defaultdict(list)
+        for seat in seats:
+            seats_by_camera[seat.camera_key].append(seat)
+
+        def seat_person(track: FaceClusterTrack) -> UUID | None:
+            best_person: UUID | None = None
+            best_distance = 0.15
+            for seat in seats_by_camera.get(track.source_key, []):
+                distance = math.hypot(
+                    track.cx - float(seat.cx), track.cy - float(seat.cy)
+                )
+                if distance < best_distance:
+                    best_distance = distance
+                    best_person = seat.person_id
+            return best_person
+
+        def majority_person(
+            group: tuple[FaceClusterTrack, ...],
+        ) -> UUID | None:
+            votes = Counter(
+                person
+                for track in group
+                if (person := seat_person(track)) is not None
+            )
+            if not votes:
+                return None
+            ranked = votes.most_common()
+            if len(ranked) > 1 and ranked[0][1] == ranked[1][1]:
+                return None
+            return ranked[0][0]
+
+        mic_seconds: dict[UUID, dict[str, float]] = defaultdict(dict)
+        for turn in turns:
+            if turn.face_track_id is None or not turn.cluster.startswith("mic:"):
+                continue
+            if turn.asd_score is None or float(turn.asd_score) < settings.asd_floor:
+                continue
+            duration = max(
+                0.0,
+                float(cast(Any, turn.end_s)) - float(cast(Any, turn.start_s)),
+            )
+            per_mic = mic_seconds[turn.face_track_id]
+            mic_key = turn.cluster.removeprefix("mic:")
+            per_mic[mic_key] = per_mic.get(mic_key, 0.0) + duration
+
+        def mic_claimant(
+            group: tuple[FaceClusterTrack, ...],
+        ) -> str | None:
+            totals: Counter[str] = Counter()
+            for track in group:
+                totals.update(mic_seconds.get(track.id, {}))
+            total = sum(totals.values())
+            if total < 5.0 or not totals:
+                return None
+            mic, seconds = totals.most_common(1)[0]
+            return mic if seconds >= 0.6 * total else None
+
+        suggestions: list[FaceClusterSuggestion] = []
+        for left_index, (left_key, left) in enumerate(groups):
+            for right_key, right in groups[left_index + 1 :]:
+                if any(cannot_link(a, b) for a in left for b in right):
+                    continue
+                left_labels = {
+                    t.operator_cluster for t in left if t.operator_cluster
+                }
+                right_labels = {
+                    t.operator_cluster for t in right if t.operator_cluster
+                }
+                if (
+                    left_labels
+                    and right_labels
+                    and left_labels.isdisjoint(right_labels)
+                ):
+                    continue
+                scores = pair_scores(left, right)
+                avg_cos = scores[0] if scores else None
+                min_cos = scores[1] if scores else None
+                reasons: list[str] = []
+                if avg_cos is not None and avg_cos >= band:
+                    reasons.append(f"Embedding similarity {avg_cos:.2f}")
+                left_seat = majority_person(left)
+                if left_seat is not None and left_seat == majority_person(right):
+                    reasons.append(
+                        f"Same seat ({people_names.get(left_seat, 'enrolled person')})"
+                    )
+                left_mic = mic_claimant(left)
+                if left_mic is not None and left_mic == mic_claimant(right):
+                    reasons.append(f"Both speaking on the {left_mic} mic")
+                if reasons:
+                    suggestions.append(
+                        FaceClusterSuggestion(
+                            left_key=left_key,
+                            right_key=right_key,
+                            avg_cos=avg_cos,
+                            min_cos=min_cos,
+                            reasons=tuple(reasons),
+                        )
+                    )
+        suggestions.sort(
+            key=lambda item: (
+                -(item.avg_cos if item.avg_cos is not None else -1.0),
+                item.left_key,
+                item.right_key,
+            )
+        )
+        return tuple(suggestions)
+
     # ------------------------------------------------------------------ enrollment
 
     async def enroll(
@@ -826,6 +1470,19 @@ class MatchService(BaseService):
         return entries
 
 
+def _face_assignment_snapshot(
+    row: FaceIdentityMatch | None,
+) -> dict[str, Any] | None:
+    """A small, non-biometric snapshot of one face assignment row."""
+
+    if row is None:
+        return None
+    return {
+        "person_id": str(row.person_id) if row.person_id is not None else None,
+        "confirmed": bool(row.confirmed),
+    }
+
+
 def _match_snapshot(match: PersonMatch | None) -> dict[str, Any] | None:
     """A small, non-biometric snapshot of one match row for the audit payload."""
 
@@ -865,8 +1522,8 @@ def _missing_evidence(row: MatchOverview) -> list[str]:
         missing.append("unconfirmed")
     if row.person_id is None:
         missing.append("no person")
-    if row.face_track_id is None:
-        missing.append("no face track")
+    if not row.face:
+        missing.append("no face")
     if not row.voiceprint:
         missing.append("no voiceprint")
     return missing
@@ -906,6 +1563,9 @@ async def _noop_progress(_value: float, _message: str) -> None:
 
 __all__ = [
     "FACE_PRINT_DEDUPE_COSINE",
+    "FaceClusterOverview",
+    "FaceClusterSuggestion",
+    "FaceClustersOverview",
     "MatchOverview",
     "MatchService",
     "SplitResult",

@@ -63,10 +63,12 @@ class PersonOut(APIModel):
     consent: dict[str, Any]
     created_at: datetime
     updated_at: datetime
+    # Mic assignments ride along on the roster so review surfaces can match
+    # a dedicated-mic voice cluster to its person without a detail fetch.
+    mics: list[MicOut] = Field(default_factory=list)
 
 
 class PersonDetailOut(PersonOut):
     voiceprints: list[VoiceprintOut]
     faceprints: list[FaceprintOut]
     seats: list[SeatOut]
-    mics: list[MicOut]

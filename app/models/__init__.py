@@ -2,6 +2,7 @@
 
 from app.models.edit_project import EditProject, EditProjectRevision
 from app.models.episode import Episode
+from app.models.face_identity_match import FaceIdentityMatch
 from app.models.face_track import FaceTrack
 from app.models.faceprint import Faceprint
 from app.models.job import Job
@@ -25,6 +26,7 @@ __all__ = [
     "EditProject",
     "EditProjectRevision",
     "Episode",
+    "FaceIdentityMatch",
     "FaceTrack",
     "Faceprint",
     "Job",

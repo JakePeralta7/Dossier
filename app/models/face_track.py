@@ -6,7 +6,17 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import REAL, CheckConstraint, Double, ForeignKey, Index, Integer, Text, text
+from sqlalchemy import (
+    REAL,
+    Boolean,
+    CheckConstraint,
+    Double,
+    ForeignKey,
+    Index,
+    Integer,
+    Text,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -15,6 +25,7 @@ from app.models.registry import register_model
 
 if TYPE_CHECKING:
     from app.models.episode import Episode
+    from app.models.face_identity_match import FaceIdentityMatch
     from app.models.person_match import PersonMatch
     from app.models.source import Source
 
@@ -67,6 +78,16 @@ class FaceTrack(UUIDPrimaryKeyMixin, Base):
     detections: Mapped[list[dict[str, Any]] | None] = mapped_column(
         JSONB, nullable=True
     )
+    # Operator grouping override for the cross-camera identity clustering:
+    # tracks sharing a non-null label are must-linked (pre-merged chunklets);
+    # tracks with different non-null labels are cannot-linked to each other.
+    # NULL means "no operator opinion; cluster by embedding alone".
+    operator_cluster: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Operator-excluded phantom/poster/false-detection tracks leave the
+    # identity clustering and mapping entirely.
+    excluded: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
 
     episode: Mapped[Episode] = relationship(
         back_populates="face_tracks", lazy="raise_on_sql"
@@ -75,6 +96,11 @@ class FaceTrack(UUIDPrimaryKeyMixin, Base):
         back_populates="face_tracks", lazy="raise_on_sql"
     )
     person_matches: Mapped[list[PersonMatch]] = relationship(
+        back_populates="face_track",
+        passive_deletes=True,
+        lazy="raise_on_sql",
+    )
+    face_identity_match: Mapped[FaceIdentityMatch | None] = relationship(
         back_populates="face_track",
         passive_deletes=True,
         lazy="raise_on_sql",

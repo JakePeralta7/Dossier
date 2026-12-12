@@ -53,6 +53,7 @@ class PersonRepository(BaseRepository[Person]):
     ) -> list[Person]:
         stmt = (
             self._select()
+            .options(selectinload(Person.mics))
             .where(*self._filters(show_id, search))
             .order_by(*self._order_by())
             .limit(limit)

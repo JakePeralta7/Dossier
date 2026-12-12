@@ -471,8 +471,8 @@ async def test_require_cleared_names_every_unresolved_cluster(
     await service.upsert(episode.id, "mic:noa", person_id=dana.id, confirmed=True)
 
     assert await service.unresolved(episode.id) == [
-        "mic:moran (no match, no person, no face track, no voiceprint)",
-        "mic:noa (no face track, no voiceprint)",
+        "mic:moran (no match, no person, no face, no voiceprint)",
+        "mic:noa (no face, no voiceprint)",
     ]
     with pytest.raises(ConflictError) as raised:
         await service.require_cleared(episode.id)
@@ -481,7 +481,7 @@ async def test_require_cleared_names_every_unresolved_cluster(
         "mic:moran",
         "mic:noa",
         "no person",
-        "no face track",
+        "no face",
         "no voiceprint",
     ):
         assert fragment in message

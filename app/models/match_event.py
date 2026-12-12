@@ -26,7 +26,9 @@ class MatchEvent(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     __tablename__ = "match_event"
     __table_args__ = (
         CheckConstraint(
-            "action IN ('assign','confirm','unconfirm','merge','split')",
+            "action IN ('assign','confirm','unconfirm','merge','split',"
+            "'face_assign','face_confirm','face_merge','face_split',"
+            "'face_exclude','face_include')",
             name="ck_match_event_action",
         ),
         Index("ix_match_event_episode_id_created_at", "episode_id", "created_at"),

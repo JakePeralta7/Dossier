@@ -8,6 +8,7 @@ from uuid import UUID
 
 from sqlalchemy import delete, text
 
+from app.models.face_identity_match import FaceIdentityMatch
 from app.models.face_track import FaceTrack
 from app.models.person_match import PersonMatch
 from app.models.speaker_turn import SpeakerTurn
@@ -84,6 +85,28 @@ class SpeakerTurnRepository(BaseRepository[SpeakerTurn]):
         await self._session.execute(
             delete(SpeakerTurn).where(SpeakerTurn.episode_id == episode_id)
         )
+
+
+@register_repository(FaceIdentityMatch)
+class FaceIdentityMatchRepository(BaseRepository[FaceIdentityMatch]):
+    model = FaceIdentityMatch
+
+    def _order_by(self) -> Sequence[Any]:
+        return (FaceIdentityMatch.face_track_id, FaceIdentityMatch.id)
+
+    async def list_for_episode(self, episode_id: UUID) -> list[FaceIdentityMatch]:
+        stmt = (
+            self._select()
+            .where(FaceIdentityMatch.episode_id == episode_id)
+            .order_by(*self._order_by())
+        )
+        return list((await self._session.scalars(stmt)).all())
+
+    async def for_track(self, face_track_id: UUID) -> FaceIdentityMatch | None:
+        stmt = self._select().where(
+            FaceIdentityMatch.face_track_id == face_track_id
+        )
+        return await self._session.scalar(stmt)
 
 
 @register_repository(PersonMatch)

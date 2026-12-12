@@ -48,6 +48,7 @@ class PersonService(BaseService):
                         consent=record,
                     )
                 )
+                await self._uow.session.refresh(person, attribute_names=["mics"])
         except IntegrityError as exc:
             raise ConflictError(f"person {name!r} already exists on this show") from exc
         return person
@@ -99,6 +100,7 @@ class PersonService(BaseService):
                 if name is not None or role is not None or aliases is not None or record is not None:
                     await self._uow.session.flush()
                     await self._uow.session.refresh(person)
+                await self._uow.session.refresh(person, attribute_names=["mics"])
         except IntegrityError as exc:
             raise ConflictError(f"person {name!r} already exists on this show") from exc
         return person

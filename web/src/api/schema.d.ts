@@ -824,6 +824,106 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/episodes/{episode_id}/face-clusters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Face Clusters
+         * @description Cross-camera face identity clusters with person assignments.
+         */
+        get: operations["list_face_clusters_api_episodes__episode_id__face_clusters_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/face-clusters/merge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Merge Face Clusters
+         * @description Must-link two face clusters; grouping only, never assigns a person.
+         */
+        post: operations["merge_face_clusters_api_episodes__episode_id__face_clusters_merge_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/face-clusters/split": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Split Face Cluster
+         * @description Split selected tracks out of a face cluster into their own group.
+         */
+        post: operations["split_face_cluster_api_episodes__episode_id__face_clusters_split_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/face-clusters/{cluster_key}/assign": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Assign Face Cluster
+         * @description Attach a whole face cluster to a person, separately from voice.
+         */
+        post: operations["assign_face_cluster_api_episodes__episode_id__face_clusters__cluster_key__assign_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/face-tracks/{track_id}/exclude": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Exclude Face Track
+         * @description Exclude a phantom face track from clustering, or re-include it.
+         */
+        post: operations["exclude_face_track_api_episodes__episode_id__face_tracks__track_id__exclude_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/episodes/{episode_id}/clusters/merge": {
         parameters: {
             query?: never;
@@ -1436,6 +1536,101 @@ export interface components {
                 [key: string]: string;
             } | null;
         };
+        /**
+         * FaceClusterAssign
+         * @description Attach a whole face cluster to ``person_id`` (or clear it with null).
+         */
+        FaceClusterAssign: {
+            /** Person Id */
+            person_id?: string | null;
+            /**
+             * Confirmed
+             * @default false
+             */
+            confirmed: boolean;
+        };
+        /**
+         * FaceClusterMerge
+         * @description Must-link two face clusters by their current keys.
+         */
+        FaceClusterMerge: {
+            /** From Key */
+            from_key: string;
+            /** Into Key */
+            into_key: string;
+        };
+        /**
+         * FaceClusterOut
+         * @description One cross-camera face identity cluster and its person assignment.
+         */
+        FaceClusterOut: {
+            /** Key */
+            key: string;
+            /** Track Ids */
+            track_ids: string[];
+            /**
+             * Representative Track Id
+             * Format: uuid
+             */
+            representative_track_id: string;
+            /** Person Id */
+            person_id?: string | null;
+            /** Person Name */
+            person_name?: string | null;
+            /** Confirmed */
+            confirmed: boolean;
+            /** Mixed */
+            mixed: boolean;
+            /** Embedding Ready */
+            embedding_ready: boolean;
+            /** Source Keys */
+            source_keys: string[];
+        };
+        /**
+         * FaceClusterSplit
+         * @description Split ``track_ids`` out of a face cluster into their own group.
+         */
+        FaceClusterSplit: {
+            /** Cluster Key */
+            cluster_key: string;
+            /** Track Ids */
+            track_ids: string[];
+        };
+        /**
+         * FaceClusterSuggestionOut
+         * @description A below-the-bar cluster pair offered as a merge suggestion.
+         */
+        FaceClusterSuggestionOut: {
+            /** Left Key */
+            left_key: string;
+            /** Right Key */
+            right_key: string;
+            /** Avg Cos */
+            avg_cos?: number | null;
+            /** Min Cos */
+            min_cos?: number | null;
+            /** Reasons */
+            reasons: string[];
+        };
+        /** FaceClustersOut */
+        FaceClustersOut: {
+            /** Clusters */
+            clusters: components["schemas"]["FaceClusterOut"][];
+            /** Suggestions */
+            suggestions: components["schemas"]["FaceClusterSuggestionOut"][];
+            /** Conflicts */
+            conflicts: components["schemas"]["FaceConflictOut"][];
+            /** Excluded Track Ids */
+            excluded_track_ids: string[];
+        };
+        /**
+         * FaceConflictOut
+         * @description An operator must-link contradicting a hard cannot-link.
+         */
+        FaceConflictOut: {
+            /** Track Ids */
+            track_ids: string[];
+        };
         /** FaceSuggestionOut */
         FaceSuggestionOut: {
             /**
@@ -1453,6 +1648,11 @@ export interface components {
             quality: number;
             /** Candidates */
             candidates: components["schemas"]["IdentityCandidateOut"][];
+        };
+        /** FaceTrackExclude */
+        FaceTrackExclude: {
+            /** Excluded */
+            excluded: boolean;
         };
         /** FaceTrackOut */
         FaceTrackOut: {
@@ -1688,6 +1888,13 @@ export interface components {
             duration_s: number;
             /** Voiceprint */
             voiceprint: boolean;
+            /**
+             * Face
+             * @default false
+             */
+            face: boolean;
+            /** Mic Key */
+            mic_key?: string | null;
         };
         /**
          * MatchSplit
@@ -2001,14 +2208,14 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+            /** Mics */
+            mics?: components["schemas"]["MicOut"][];
             /** Voiceprints */
             voiceprints: components["schemas"]["VoiceprintOut"][];
             /** Faceprints */
             faceprints: components["schemas"]["FaceprintOut"][];
             /** Seats */
             seats: components["schemas"]["SeatOut"][];
-            /** Mics */
-            mics: components["schemas"]["MicOut"][];
         };
         /** PersonOut */
         PersonOut: {
@@ -2042,6 +2249,8 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+            /** Mics */
+            mics?: components["schemas"]["MicOut"][];
         };
         /** PersonUpdate */
         PersonUpdate: {
@@ -5109,6 +5318,260 @@ export interface operations {
             };
             /** @description Resource not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    list_face_clusters_api_episodes__episode_id__face_clusters_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FaceClustersOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    merge_face_clusters_api_episodes__episode_id__face_clusters_merge_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FaceClusterMerge"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FaceClusterOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    split_face_cluster_api_episodes__episode_id__face_clusters_split_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FaceClusterSplit"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FaceClusterOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    assign_face_cluster_api_episodes__episode_id__face_clusters__cluster_key__assign_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+                cluster_key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FaceClusterAssign"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FaceClusterOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    exclude_face_track_api_episodes__episode_id__face_tracks__track_id__exclude_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+                track_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FaceTrackExclude"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FaceClustersOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicting state */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

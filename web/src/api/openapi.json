@@ -3671,6 +3671,375 @@
         }
       }
     },
+    "/api/episodes/{episode_id}/face-clusters": {
+      "get": {
+        "tags": [
+          "matches"
+        ],
+        "summary": "List Face Clusters",
+        "description": "Cross-camera face identity clusters with person assignments.",
+        "operationId": "list_face_clusters_api_episodes__episode_id__face_clusters_get",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FaceClustersOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/episodes/{episode_id}/face-clusters/merge": {
+      "post": {
+        "tags": [
+          "matches"
+        ],
+        "summary": "Merge Face Clusters",
+        "description": "Must-link two face clusters; grouping only, never assigns a person.",
+        "operationId": "merge_face_clusters_api_episodes__episode_id__face_clusters_merge_post",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FaceClusterMerge"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FaceClusterOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/episodes/{episode_id}/face-clusters/split": {
+      "post": {
+        "tags": [
+          "matches"
+        ],
+        "summary": "Split Face Cluster",
+        "description": "Split selected tracks out of a face cluster into their own group.",
+        "operationId": "split_face_cluster_api_episodes__episode_id__face_clusters_split_post",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FaceClusterSplit"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FaceClusterOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/episodes/{episode_id}/face-clusters/{cluster_key}/assign": {
+      "post": {
+        "tags": [
+          "matches"
+        ],
+        "summary": "Assign Face Cluster",
+        "description": "Attach a whole face cluster to a person, separately from voice.",
+        "operationId": "assign_face_cluster_api_episodes__episode_id__face_clusters__cluster_key__assign_post",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          },
+          {
+            "name": "cluster_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Cluster Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FaceClusterAssign"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FaceClusterOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/episodes/{episode_id}/face-tracks/{track_id}/exclude": {
+      "post": {
+        "tags": [
+          "matches"
+        ],
+        "summary": "Exclude Face Track",
+        "description": "Exclude a phantom face track from clustering, or re-include it.",
+        "operationId": "exclude_face_track_api_episodes__episode_id__face_tracks__track_id__exclude_post",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          },
+          {
+            "name": "track_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Track Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FaceTrackExclude"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FaceClustersOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/episodes/{episode_id}/clusters/merge": {
       "post": {
         "tags": [
@@ -5535,6 +5904,269 @@
         "title": "ErrorOut",
         "description": "One error shape for every failing API response.\n\n``code`` is a stable machine-readable identifier (the domain exception's\nclass name, ``ValidationError``, ``HTTPError`` or ``InternalError``),\n``detail`` a human message, and ``fields`` - validation failures only -\nmaps a request location such as ``title`` or ``items.0.name`` to the first\nmessage reported there."
       },
+      "FaceClusterAssign": {
+        "properties": {
+          "person_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Person Id"
+          },
+          "confirmed": {
+            "type": "boolean",
+            "title": "Confirmed",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "FaceClusterAssign",
+        "description": "Attach a whole face cluster to ``person_id`` (or clear it with null)."
+      },
+      "FaceClusterMerge": {
+        "properties": {
+          "from_key": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "From Key"
+          },
+          "into_key": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Into Key"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "from_key",
+          "into_key"
+        ],
+        "title": "FaceClusterMerge",
+        "description": "Must-link two face clusters by their current keys."
+      },
+      "FaceClusterOut": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "track_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Track Ids"
+          },
+          "representative_track_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Representative Track Id"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Person Id"
+          },
+          "person_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Person Name"
+          },
+          "confirmed": {
+            "type": "boolean",
+            "title": "Confirmed"
+          },
+          "mixed": {
+            "type": "boolean",
+            "title": "Mixed"
+          },
+          "embedding_ready": {
+            "type": "boolean",
+            "title": "Embedding Ready"
+          },
+          "source_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Source Keys"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "track_ids",
+          "representative_track_id",
+          "confirmed",
+          "mixed",
+          "embedding_ready",
+          "source_keys"
+        ],
+        "title": "FaceClusterOut",
+        "description": "One cross-camera face identity cluster and its person assignment."
+      },
+      "FaceClusterSplit": {
+        "properties": {
+          "cluster_key": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Cluster Key"
+          },
+          "track_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Track Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cluster_key",
+          "track_ids"
+        ],
+        "title": "FaceClusterSplit",
+        "description": "Split ``track_ids`` out of a face cluster into their own group."
+      },
+      "FaceClusterSuggestionOut": {
+        "properties": {
+          "left_key": {
+            "type": "string",
+            "title": "Left Key"
+          },
+          "right_key": {
+            "type": "string",
+            "title": "Right Key"
+          },
+          "avg_cos": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Cos"
+          },
+          "min_cos": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Cos"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reasons"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "left_key",
+          "right_key",
+          "reasons"
+        ],
+        "title": "FaceClusterSuggestionOut",
+        "description": "A below-the-bar cluster pair offered as a merge suggestion."
+      },
+      "FaceClustersOut": {
+        "properties": {
+          "clusters": {
+            "items": {
+              "$ref": "#/components/schemas/FaceClusterOut"
+            },
+            "type": "array",
+            "title": "Clusters"
+          },
+          "suggestions": {
+            "items": {
+              "$ref": "#/components/schemas/FaceClusterSuggestionOut"
+            },
+            "type": "array",
+            "title": "Suggestions"
+          },
+          "conflicts": {
+            "items": {
+              "$ref": "#/components/schemas/FaceConflictOut"
+            },
+            "type": "array",
+            "title": "Conflicts"
+          },
+          "excluded_track_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Excluded Track Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "clusters",
+          "suggestions",
+          "conflicts",
+          "excluded_track_ids"
+        ],
+        "title": "FaceClustersOut"
+      },
+      "FaceConflictOut": {
+        "properties": {
+          "track_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Track Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "track_ids"
+        ],
+        "title": "FaceConflictOut",
+        "description": "An operator must-link contradicting a hard cannot-link."
+      },
       "FaceSuggestionOut": {
         "properties": {
           "face_track_id": {
@@ -5577,6 +6209,20 @@
           "candidates"
         ],
         "title": "FaceSuggestionOut"
+      },
+      "FaceTrackExclude": {
+        "properties": {
+          "excluded": {
+            "type": "boolean",
+            "title": "Excluded"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "excluded"
+        ],
+        "title": "FaceTrackExclude"
       },
       "FaceTrackOut": {
         "properties": {
@@ -6128,6 +6774,22 @@
           "voiceprint": {
             "type": "boolean",
             "title": "Voiceprint"
+          },
+          "face": {
+            "type": "boolean",
+            "title": "Face",
+            "default": false
+          },
+          "mic_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mic Key"
           }
         },
         "additionalProperties": false,
@@ -6897,6 +7559,13 @@
             "format": "date-time",
             "title": "Updated At"
           },
+          "mics": {
+            "items": {
+              "$ref": "#/components/schemas/MicOut"
+            },
+            "type": "array",
+            "title": "Mics"
+          },
           "voiceprints": {
             "items": {
               "$ref": "#/components/schemas/VoiceprintOut"
@@ -6917,13 +7586,6 @@
             },
             "type": "array",
             "title": "Seats"
-          },
-          "mics": {
-            "items": {
-              "$ref": "#/components/schemas/MicOut"
-            },
-            "type": "array",
-            "title": "Mics"
           }
         },
         "additionalProperties": false,
@@ -6939,8 +7601,7 @@
           "updated_at",
           "voiceprints",
           "faceprints",
-          "seats",
-          "mics"
+          "seats"
         ],
         "title": "PersonDetailOut"
       },
@@ -6985,6 +7646,13 @@
             "type": "string",
             "format": "date-time",
             "title": "Updated At"
+          },
+          "mics": {
+            "items": {
+              "$ref": "#/components/schemas/MicOut"
+            },
+            "type": "array",
+            "title": "Mics"
           }
         },
         "additionalProperties": false,
