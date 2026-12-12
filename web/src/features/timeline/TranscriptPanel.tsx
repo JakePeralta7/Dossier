@@ -1,7 +1,7 @@
 import { Button, Card, CardBody, CardHeader, cn, EmptyState, Loading } from "@ui";
 import { ChevronDown, ChevronRight, Download } from "lucide-react";
 import { useState } from "react";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { formatTimestamp, speakerLabel } from "../../api/format";
 import type { Transcript } from "../../api/types";
 
@@ -24,14 +24,23 @@ export function TranscriptPanel({ episodeId, onSeek }: TranscriptPanelProps) {
   const [transcript, setTranscript] = useState<Transcript | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A 404 means transcription simply has not run for this episode yet; that
+  // is an empty state, not a failure (and the backend detail would leak a
+  // Python UUID repr if shown verbatim).
+  const [missing, setMissing] = useState(false);
 
   const load = async () => {
     setLoading(true);
     setError(null);
+    setMissing(false);
     try {
       setTranscript(await api.getTranscript(episodeId));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not load the transcript.");
+      if (err instanceof ApiError && err.status === 404) {
+        setMissing(true);
+      } else {
+        setError(err instanceof Error ? err.message : "Could not load the transcript.");
+      }
     } finally {
       setLoading(false);
     }
@@ -91,6 +100,11 @@ export function TranscriptPanel({ episodeId, onSeek }: TranscriptPanelProps) {
             </div>
             {loading ? (
               <Loading label="Loading transcript…" />
+            ) : missing ? (
+              <EmptyState
+                title="No transcript yet"
+                description="Transcription has not run for this episode."
+              />
             ) : error ? (
               <div className="space-y-2">
                 <p role="alert" className="text-sm text-danger-700">

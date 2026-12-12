@@ -89,14 +89,16 @@ describe("TranscriptPanel", () => {
     expect(screen.queryByText("Segment 204")).not.toBeInTheDocument();
   });
 
-  it("shows the mapped error inline when the transcript is missing", async () => {
+  it("shows an empty state (not an error) when no transcript exists yet", async () => {
     const user = userEvent.setup();
     serveTranscript(null);
     renderPanel();
 
     await user.click(screen.getByRole("button", { name: /show transcript/i }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("was not found");
+    expect(await screen.findByText("No transcript yet")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /retry/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /download srt/i })).not.toBeInTheDocument();
   });
 });
