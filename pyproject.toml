@@ -91,6 +91,12 @@ warn_redundant_casts = true
 warn_unused_configs = true
 disallow_untyped_defs = true
 plugins = ["pydantic.mypy"]
+# Vendored recipes are third-party code; never type-check the trees (the
+# 3D-Speaker copy also has duplicate bare module names that break discovery).
+exclude = [
+  "training/dossier_training/(asd|voice)/vendor/",
+  "training[/\\\\]dossier_training[/\\\\](asd|voice)[/\\\\]vendor[/\\\\]",
+]
 
 # The worker-only inference libraries are intentionally absent from the base
 # environment; mypy should not require stubs for code it never sees. boto3
@@ -99,7 +105,6 @@ plugins = ["pydantic.mypy"]
 [[tool.mypy.overrides]]
 module = [
   "boto3",
-  "botocore",
   "botocore.*",
   "cv2",
   "sherpa_onnx",
@@ -108,8 +113,11 @@ module = [
   "torch.*",
   "onnx",
   "faster_whisper",
-  "ctranslate2",
   "av",
+  "yaml",
+  "speakerlab.*",
+  "torchaudio",
+  "torchaudio.*",
 ]
 ignore_missing_imports = true
 
@@ -117,7 +125,9 @@ ignore_missing_imports = true
 module = ["fontTools.*"]
 ignore_missing_imports = true
 
-# Vendored MIT recipes keep their upstream (untyped) style.
+# The ASD model imports its vendored network, so exclude alone cannot stop
+# mypy following that import; keep the vendored tree itself unchecked.
 [[tool.mypy.overrides]]
 module = ["dossier_training.asd.vendor.*"]
 ignore_errors = true
+

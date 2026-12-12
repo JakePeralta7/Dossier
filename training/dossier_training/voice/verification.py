@@ -28,8 +28,25 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Any, Protocol
 
 import numpy as np
+
+
+class _ClusterSampleLike(Protocol):
+    """The duck-typed sample shape the trial builders consume."""
+
+    @property
+    def episode_id(self) -> str: ...
+
+    @property
+    def cluster(self) -> str: ...
+
+    @property
+    def person_id(self) -> str: ...
+
+    @property
+    def vector(self) -> Any: ...
 
 BOOTSTRAP_MIN_TRIALS = 10
 BOOTSTRAP_SAMPLES = 500
@@ -92,7 +109,7 @@ class VerificationMetrics:
         }
 
 
-def trial_scores(samples: Sequence[object]) -> TrialScores:
+def trial_scores(samples: Sequence[_ClusterSampleLike]) -> TrialScores:
     """All target/non-target trials from leave-one-episode-out centroids.
 
     ``samples`` must expose ``episode_id``, ``person_id`` and ``vector`` (the
@@ -100,7 +117,7 @@ def trial_scores(samples: Sequence[object]) -> TrialScores:
     typing keeps this module importable from both the trainer and calibration.
     """
 
-    by_episode: dict[str, list[object]] = {}
+    by_episode: dict[str, list[_ClusterSampleLike]] = {}
     for sample in samples:
         by_episode.setdefault(str(sample.episode_id), []).append(sample)
     target: list[float] = []
@@ -134,7 +151,7 @@ def trial_scores(samples: Sequence[object]) -> TrialScores:
     )
 
 
-def verification_metrics(samples: Sequence[object]) -> VerificationMetrics:
+def verification_metrics(samples: Sequence[_ClusterSampleLike]) -> VerificationMetrics:
     """EER, minDCF and Cllr with bootstrap intervals over the trial set."""
 
     trials = trial_scores(samples)
@@ -142,7 +159,8 @@ def verification_metrics(samples: Sequence[object]) -> VerificationMetrics:
 
 
 def cross_split_trials(
-    centroid_samples: Sequence[object], scored_samples: Sequence[object]
+    centroid_samples: Sequence[_ClusterSampleLike],
+    scored_samples: Sequence[_ClusterSampleLike],
 ) -> TrialScores:
     """Trials scoring one split against centroids built from another.
 
@@ -181,7 +199,8 @@ def cross_split_trials(
 
 
 def cross_split_metrics(
-    centroid_samples: Sequence[object], scored_samples: Sequence[object]
+    centroid_samples: Sequence[_ClusterSampleLike],
+    scored_samples: Sequence[_ClusterSampleLike],
 ) -> VerificationMetrics:
     """Verification metrics for one split scored against another."""
 

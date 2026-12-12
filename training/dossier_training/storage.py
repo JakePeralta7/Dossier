@@ -503,7 +503,7 @@ def _is_generation_id(value: object) -> bool:
 def _object_bytes(store: TrainingObjectStore, key: str) -> bytes:
     read_bytes = getattr(store, "read_bytes", None)
     if callable(read_bytes):
-        return read_bytes(key)  # type: ignore[no-any-return]
+        return read_bytes(key)
     # Minimal-store fallback: stage through a temp file via ``download``.
     with tempfile.TemporaryDirectory() as scratch:
         staged = Path(scratch) / "object"

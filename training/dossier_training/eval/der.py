@@ -188,8 +188,8 @@ def _max_assignment(weights: np.ndarray) -> tuple[list[int], list[int]]:
 
     # Hungarian algorithm with potentials (1-indexed bookkeeping).
     infinity = float("inf")
-    u = [0] * (size + 1)
-    v = [0] * (size + 1)
+    u: list[float] = [0.0] * (size + 1)
+    v: list[float] = [0.0] * (size + 1)
     matched_row = [0] * (size + 1)
     way = [0] * (size + 1)
     for i in range(1, size + 1):

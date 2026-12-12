@@ -80,7 +80,7 @@ def export_checkpoint(config: VoiceExportConfig) -> VoiceExportResult:
     try:
         torch.onnx.export(
             module,
-            example,
+            (example,),
             str(target),
             export_params=True,
             opset_version=17,

@@ -222,7 +222,7 @@ def _onnx_scores(target: Path, audio: Any, video: Any, warnings: list[str]) -> A
             )
             return None
         evaluator = ReferenceEvaluator(str(target))
-        outputs = evaluator.run(
+        outputs: Any = evaluator.run(
             None, {"audio": audio.numpy(), "video": video.numpy()}
         )
         return outputs[0]

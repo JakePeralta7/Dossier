@@ -29,7 +29,7 @@ import os
 import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -288,7 +288,7 @@ def _materialize_episodes(store: TrainingObjectStore, scratch: Path) -> int:
     generations = resolve_label_generations(
         store, [key for key, _size in entries if _selected(key)]
     )
-    selected: list[tuple[str, Path]] = []
+    selected: list[tuple[str, PurePosixPath]] = []
     total = 0
     for key, size in entries:
         if not _selected(key):
@@ -308,8 +308,8 @@ def _materialize_episodes(store: TrainingObjectStore, scratch: Path) -> int:
             f"({bound}); raise it or train on a subset"
         )
     downloaded = 0
-    for key, relative in selected:
-        parts = relative.parts
+    for key, dest_relative in selected:
+        parts = dest_relative.parts
         if not parts or any(part in {"", ".", ".."} for part in parts):
             raise WorkerError("dataset materialization failed: invalid object key")
         store.download(key, scratch.joinpath(*parts))

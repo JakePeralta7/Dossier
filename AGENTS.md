@@ -58,8 +58,9 @@ Run these before committing backend changes (all verified against the
 repo's own `pyproject.toml` tool config):
 
 ```bash
-uv run ruff check app tests tools migrations
+uv run ruff check app tests tools migrations training
 uv run mypy app
+uv run mypy training/dossier_training
 uv run lint-imports
 uv run python tools/export_openapi.py --check
 ```

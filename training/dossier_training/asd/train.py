@@ -29,7 +29,7 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -132,16 +132,18 @@ def run_training(config: TrainConfig) -> TrainResult:
     train_dataset = AsdWindowDataset(train_windows, turns)
     val_dataset = AsdWindowDataset(val_windows, turns)
     generator = torch.Generator().manual_seed(config.seed)
-    train_loader = torch.utils.data.DataLoader(
-        train_dataset,
+    # AsdWindowDataset is a duck-typed dataset, not a torch Dataset subclass,
+    # so the loaders are built through ``Any`` casts.
+    train_loader: Any = torch.utils.data.DataLoader(
+        cast(Any, train_dataset),
         batch_size=config.batch_size,
         shuffle=True,
         num_workers=config.num_workers,
         collate_fn=_collate,
         generator=generator,
     )
-    val_loader = torch.utils.data.DataLoader(
-        val_dataset,
+    val_loader: Any = torch.utils.data.DataLoader(
+        cast(Any, val_dataset),
         batch_size=config.batch_size,
         shuffle=False,
         num_workers=config.num_workers,
