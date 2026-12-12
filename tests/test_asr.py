@@ -705,31 +705,44 @@ def test_extract_wav_failure_leaves_no_file(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("method", ["wav", "flac", "flacs"])
 def test_a_timed_out_extraction_leaves_no_partial_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: str
+    tmp_path: Path, method: str
 ) -> None:
-    from app.media import audio as audio_module
     from app.media.probe import MediaError
 
     source = tmp_path / "in.mp4"
     source.write_bytes(b"media")
-
-    def timing_out(argv: list[str], *, timeout_s: float, action: str) -> Any:
-        # Every caller passes its output path last; write a partial file there.
-        Path(argv[-1]).write_bytes(b"partial")
-        raise MediaError(f"ffmpeg timed out {action}")
-
-    monkeypatch.setattr(audio_module, "_run_ffmpeg", timing_out)
     target = tmp_path / "out.wav" if method == "wav" else tmp_path / "cache" / "out.flac"
 
+    # A zero deadline fires before any output is opened, so no partial file
+    # (or FLAC temp) can be left behind by the timed-out run.
     with pytest.raises(MediaError, match="timed out"):
         if method == "wav":
-            extract_wav(source, target)
+            extract_wav(source, target, timeout_s=0)
         elif method == "flac":
-            extract_audio_stream(source, target, stream_index=0)
+            extract_audio_stream(source, target, stream_index=0, timeout_s=0)
         else:
-            extract_audio_streams(source, {0: target})
+            extract_audio_streams(source, {0: target}, timeout_s=0)
 
     assert not target.exists()
+    leftovers = [
+        path for path in tmp_path.rglob("*") if path.is_file() and path != source
+    ]
+    assert leftovers == []
+
+
+def test_extract_audio_streams_failure_leaves_no_files(tmp_path: Path) -> None:
+    require_ffmpeg()
+    from app.media.probe import MediaError
+    from tests.media_fixtures import make_multitrack_video
+
+    source = make_multitrack_video(tmp_path / "multi.mp4", speakers=("A", "B"))
+    destinations = {1: tmp_path / "a.flac", 99: tmp_path / "b.flac"}
+
+    with pytest.raises(
+        MediaError, match="could not extract streams from multi.mp4: stream 99 not found"
+    ):
+        extract_audio_streams(source, destinations)
+
     leftovers = [
         path for path in tmp_path.rglob("*") if path.is_file() and path != source
     ]

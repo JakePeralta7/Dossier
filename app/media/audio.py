@@ -1,16 +1,22 @@
 """Decode media audio and run a small energy VAD.
 
-Everything here is deliberately model-free. ``ffmpeg`` is invoked as an argv
-list (never a shell string) and asked for raw little-endian float32 samples, so
-the returned array can go straight into sherpa-onnx or the ASD front end.
-Importing this module does not require ffmpeg: only the functions do.
+Everything here is deliberately model-free. Decoding and encoding go through
+PyAV (libavformat/libavcodec, in-process): packets are demuxed, decoded and
+resampled to mono at the requested rate with ``AudioResampler``, then either
+returned as float32 samples or encoded to WAV (pcm_s16le) / FLAC. Importing
+this module requires neither a subprocess binary nor libav: ``av`` is imported
+lazily inside the decode helpers, so import-light callers stay light.
 """
 
 from __future__ import annotations
 
-import subprocess
+import re
+import time
 import wave
+from contextlib import suppress
+from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 import anyio
 import numpy as np
@@ -19,29 +25,329 @@ from app.media.probe import MediaError, probe
 
 DEFAULT_SAMPLE_RATE = 16_000
 _DEFAULT_TIMEOUT_S = 600.0
+# Decoded frames are batched through an AudioFifo before resampling: feeding
+# the resampler ~65k-sample chunks instead of one packet-sized frame at a time
+# roughly halves the decode/resample wall time on long files (the resampler's
+# per-call overhead and small-block inefficiency dominate otherwise).
+_BATCH_SAMPLES = 65_536
 # The adaptive gate never rises closer than this to the loudest window: a
 # recording that is entirely speech has no quiet frames to estimate noise from,
 # and without the cap the margin would reject every window.
 _ADAPTIVE_PEAK_HEADROOM_DB = 3.0
 
 
-def _run_ffmpeg(
-    argv: list[str], *, timeout_s: float, action: str
-) -> subprocess.CompletedProcess[bytes]:
-    """Run ffmpeg and map every launch failure to :class:`MediaError`.
+def _make_deadline(timeout_s: float) -> float | None:
+    return None if timeout_s is None else time.monotonic() + timeout_s
+
+
+def _check_deadline(deadline: float | None, action: str) -> None:
+    """Raise the shared timeout :class:`MediaError` once ``action`` overruns.
 
     ``action`` names what was being done (``decoding clip.mp4``) for the
-    timeout message. ffmpeg always receives an argv list, never a shell string.
+    message; the wording is the one the old subprocess timeout produced.
     """
 
+    if deadline is not None and time.monotonic() >= deadline:
+        raise MediaError(f"ffmpeg timed out {action}")
+
+
+def _failure_reason(exc: BaseException, path: Path) -> str:
+    """The exception's short reason, without the host path it may carry."""
+
+    strerror = getattr(exc, "strerror", None)
+    if isinstance(strerror, str) and strerror.strip():
+        return strerror.strip()
+    message = str(exc).strip()
+    for candidate in {str(path), path.as_posix()}:
+        message = message.replace(candidate, "")
+    message = re.sub(r"\s+", " ", message).strip(" :'\"")
+    return message or "invalid media data"
+
+
+def _open_container(path: Path, timeout_s: float) -> Any:
+    """Open an input container with PyAV; fall back to a plain open if needed."""
+
+    # Imported here, not at module scope: importing this module (the ASR and
+    # service import surfaces) must not pull libav in. The import-laziness
+    # harness in tests/test_backends.py pins that.
+    import av
+
     try:
-        return subprocess.run(argv, capture_output=True, check=False, timeout=timeout_s)
-    except FileNotFoundError as exc:
-        raise MediaError("ffmpeg was not found on PATH") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise MediaError(f"ffmpeg timed out {action}") from exc
-    except OSError as exc:
-        raise MediaError(f"could not run ffmpeg: {exc}") from exc
+        if timeout_s is None:
+            return av.open(str(path), metadata_errors="ignore")
+        return av.open(str(path), metadata_errors="ignore", timeout=timeout_s)
+    except TypeError:
+        return av.open(str(path))
+
+
+def _open_input(path: Path, timeout_s: float, prefix: str) -> Any:
+    try:
+        return _open_container(path, timeout_s)
+    except MediaError:
+        raise
+    except Exception as exc:
+        raise MediaError(f"{prefix}: {_failure_reason(exc, path)}") from exc
+
+
+def _select_audio_stream(
+    container: Any, stream_index: int | None
+) -> tuple[Any | None, str | None]:
+    """Resolve ``stream_index`` to an audio stream, or explain why not.
+
+    An explicit index must name an audio stream (the per-speaker tracks in a
+    multi-track recording); without one, the first audio stream in the
+    container is used, matching the probe's primary audio stream.
+    """
+
+    streams = list(container.streams)
+    if stream_index is not None:
+        for stream in streams:
+            if stream.index == stream_index:
+                kind = str(stream.type or "").lower().rsplit(".", 1)[-1]
+                if kind != "audio":
+                    return None, f"stream {stream_index} is not an audio stream"
+                return stream, None
+        return None, f"stream {stream_index} not found"
+    for stream in streams:
+        kind = str(stream.type or "").lower().rsplit(".", 1)[-1]
+        if kind == "audio":
+            return stream, None
+    return None, "no audio stream"
+
+
+def _mono_float_samples(frame: Any) -> np.ndarray:
+    """Copy a mono packed-float frame's samples out of its plane buffer.
+
+    ``to_ndarray`` rebuilds a stacked array through several NumPy dispatch
+    layers per frame; for the single plane a mono ``flt`` frame has, reading
+    the plane directly is measurably cheaper on long files and identical.
+    """
+
+    plane = frame.planes[0]
+    buffer = getattr(plane, "buffer", None)
+    if buffer is None:
+        buffer = memoryview(plane)
+    return np.frombuffer(buffer, dtype="<f4", count=frame.samples).copy()
+
+
+def _decode_stream(
+    container: Any,
+    stream: Any,
+    *,
+    sample_rate: int,
+    deadline: float | None,
+    action: str,
+    media_path: Path,
+    prefix: str,
+) -> np.ndarray:
+    """Demux + decode + resample one stream to mono float32 at ``sample_rate``."""
+
+    import av
+
+    chunks: list[np.ndarray] = []
+    decoded_frames = 0
+    # Per-packet decode failures are skipped, as the old CLI pipeline skipped
+    # a corrupt packet and kept the rest; a stream that yields nothing at all
+    # because every packet failed (or the container stopped) is an error.
+    decode_error: BaseException | None = None
+    demux_error: BaseException | None = None
+
+    try:
+        resampler = av.AudioResampler(format="flt", layout="mono", rate=sample_rate)
+        fifo = av.AudioFifo()
+
+        def drain(frame: Any) -> None:
+            for converted in resampler.resample(frame):
+                chunks.append(_mono_float_samples(converted))
+
+        packet_iter = iter(container.demux(stream))
+        while True:
+            try:
+                packet = next(packet_iter)
+            except StopIteration:
+                break
+            except Exception as exc:  # noqa: BLE001 - handled below as partial/failed
+                demux_error = exc
+                break
+            _check_deadline(deadline, action)
+            try:
+                decoded = packet.decode()
+            except Exception as exc:  # noqa: BLE001 - skip this packet, keep going
+                decode_error = decode_error or exc
+                continue
+            for frame in decoded:
+                decoded_frames += 1
+                if frame.samples <= 0:
+                    continue
+                fifo.write(frame)
+                while fifo.samples >= _BATCH_SAMPLES:
+                    drain(fifo.read(_BATCH_SAMPLES))
+        while fifo.samples > 0:
+            drain(fifo.read(fifo.samples))
+        # Flush the resampler tail, as the old pipeline flushed its buffers.
+        drain(None)
+    except MediaError:
+        raise
+    except Exception as exc:
+        raise MediaError(f"{prefix}: {_failure_reason(exc, media_path)}") from exc
+    failure = decode_error or demux_error
+    if decoded_frames == 0 and failure is not None:
+        raise MediaError(f"{prefix}: {_failure_reason(failure, media_path)}") from failure
+    if not chunks:
+        return np.zeros(0, dtype=np.float32)
+    return np.concatenate(chunks).astype(np.float32, copy=False)
+
+
+class _StreamEncoder:
+    """One output stream: resample decoded frames to s16 mono and encode them."""
+
+    def __init__(
+        self,
+        destination: Path,
+        *,
+        codec_name: str,
+        format_name: str | None,
+        sample_rate: int,
+    ) -> None:
+        import av
+
+        # PyAV's typed ``add_stream`` returns a stream union; these are audio
+        # streams by construction, so the encoder state is held untyped.
+        if format_name is None:
+            self.container: Any = av.open(str(destination), mode="w")
+        else:
+            self.container = av.open(str(destination), mode="w", format=format_name)
+        self.stream: Any = self.container.add_stream(
+            codec_name=codec_name, rate=sample_rate, layout="mono"
+        )
+        self.stream.time_base = Fraction(1, sample_rate)
+        self.sample_rate = sample_rate
+        self.resampler: Any = av.AudioResampler(
+            format="s16", layout="mono", rate=sample_rate
+        )
+        self.fifo: Any = av.AudioFifo()
+        self.samples = 0
+
+    def feed(self, frame: Any) -> None:
+        if frame.samples <= 0:
+            return
+        self.fifo.write(frame)
+        while self.fifo.samples >= _BATCH_SAMPLES:
+            self._encode_resampled(self.fifo.read(_BATCH_SAMPLES))
+
+    def _encode_resampled(self, frame: Any) -> None:
+        for converted in self.resampler.resample(frame):
+            if converted.samples <= 0:
+                continue
+            converted.pts = self.samples
+            converted.time_base = Fraction(1, self.sample_rate)
+            self.samples += converted.samples
+            for packet in self.stream.encode(converted):
+                self.container.mux(packet)
+
+    def flush(self) -> None:
+        while self.fifo.samples > 0:
+            self._encode_resampled(self.fifo.read(self.fifo.samples))
+        self._encode_resampled(None)
+        for packet in self.stream.encode(None):
+            self.container.mux(packet)
+
+    def close(self) -> None:
+        with suppress(Exception):
+            self.container.close()
+
+
+def _extract_selected(
+    media_path: Path,
+    selections: dict[int | None, Path],
+    *,
+    codec_name: str,
+    format_name: str | None,
+    sample_rate: int,
+    timeout_s: float,
+    action: str,
+    prefix: str,
+) -> None:
+    """Write the selected streams in a single demux pass.
+
+    ``selections`` maps a stream index (``None`` for the first audio stream)
+    to its output path. Packets are routed by ``packet.stream`` — the dummy
+    flush packets at end of file carry ``stream_index`` 0 regardless of the
+    stream they flush, so the packet's stream is the only reliable key.
+    """
+
+    deadline = _make_deadline(timeout_s)
+    _check_deadline(deadline, action)
+    container = _open_input(media_path, timeout_s, prefix)
+    encoders: dict[int, _StreamEncoder] = {}
+    try:
+        streams: dict[int, Any] = {}
+        for stream_index, destination in selections.items():
+            stream, reason = _select_audio_stream(container, stream_index)
+            if stream is None:
+                raise MediaError(f"{prefix}: {reason}")
+            streams[stream.index] = stream
+            encoders[stream.index] = _StreamEncoder(
+                destination,
+                codec_name=codec_name,
+                format_name=format_name,
+                sample_rate=sample_rate,
+            )
+        try:
+            # As in decode: a corrupt packet is skipped and the rest of the
+            # stream still lands; a stream that yields no frames at all
+            # because its packets failed is reported as an error below.
+            decoded_frames: dict[int, int] = {index: 0 for index in streams}
+            stream_errors: dict[int, BaseException] = {}
+            demux_error: BaseException | None = None
+            packet_iter = iter(container.demux(list(streams.values())))
+            while True:
+                try:
+                    packet = next(packet_iter)
+                except StopIteration:
+                    break
+                except Exception as exc:  # noqa: BLE001 - partial/failed handling below
+                    demux_error = exc
+                    break
+                _check_deadline(deadline, action)
+                packet_stream = packet.stream
+                index = (
+                    packet_stream.index
+                    if packet_stream is not None
+                    else packet.stream_index
+                )
+                encoder = encoders.get(index) if index is not None else None
+                if encoder is None or index is None:
+                    continue
+                try:
+                    decoded = packet.decode()
+                except Exception as exc:  # noqa: BLE001 - skip this packet
+                    stream_errors.setdefault(index, exc)
+                    continue
+                for frame in decoded:
+                    decoded_frames[index] += 1
+                    encoder.feed(frame)
+            for index in streams:
+                failure = stream_errors.get(index, demux_error)
+                if decoded_frames[index] == 0 and failure is not None:
+                    raise MediaError(
+                        f"{prefix}: {_failure_reason(failure, media_path)}"
+                    ) from failure
+            for encoder in encoders.values():
+                encoder.flush()
+        except MediaError:
+            raise
+        except Exception as exc:
+            raise MediaError(f"{prefix}: {_failure_reason(exc, media_path)}") from exc
+    except MediaError:
+        raise
+    except Exception as exc:
+        raise MediaError(f"{prefix}: {_failure_reason(exc, media_path)}") from exc
+    finally:
+        for encoder in encoders.values():
+            encoder.close()
+        with suppress(Exception):
+            container.close()
 
 
 def decode_audio(
@@ -53,11 +359,11 @@ def decode_audio(
 ) -> np.ndarray:
     """Decode any audio or video file to mono float32 at ``sample_rate``.
 
-    ``stream_index`` selects an absolute ffprobe stream (the per-speaker tracks
-    in a multi-track recording); without it the first audio stream is used. A
-    file with no audio returns an empty array, which keeps "probe and find out"
-    callers simple. Every failure is a
-    :class:`~app.media.probe.MediaError` with the last ffmpeg line as detail.
+    ``stream_index`` selects an absolute container stream (the per-speaker
+    tracks in a multi-track recording); without it the first audio stream is
+    used. A stream that decodes to no samples returns an empty array, which
+    keeps "probe and find out" callers simple. Every failure is a
+    :class:`~app.media.probe.MediaError` with the decoder's reason as detail.
     """
 
     if sample_rate <= 0:
@@ -68,41 +374,27 @@ def decode_audio(
     if not media_path.is_file():
         raise MediaError(f"media file is missing: {media_path}")
 
-    argv = [
-        "ffmpeg",
-        "-nostdin",
-        "-v",
-        "error",
-        "-i",
-        str(media_path),
-        "-vn",
-    ]
-    if stream_index is not None:
-        argv.extend(["-map", f"0:{stream_index}"])
-    argv.extend(
-        [
-            "-ac",
-            "1",
-            "-ar",
-            str(sample_rate),
-            "-f",
-            "f32le",
-            "pipe:1",
-        ]
-    )
-    completed = _run_ffmpeg(
-        argv, timeout_s=timeout_s, action=f"decoding {media_path.name}"
-    )
-
-    if completed.returncode != 0:
-        detail = (completed.stderr or b"").decode("utf-8", "replace").strip().splitlines()
-        reason = detail[-1] if detail else "ffmpeg failed"
-        raise MediaError(f"could not decode audio from {media_path.name}: {reason}")
-
-    raw = completed.stdout or b""
-    if not raw:
-        return np.zeros(0, dtype=np.float32)
-    return np.frombuffer(raw, dtype="<f4").astype(np.float32, copy=True)
+    action = f"decoding {media_path.name}"
+    prefix = f"could not decode audio from {media_path.name}"
+    deadline = _make_deadline(timeout_s)
+    _check_deadline(deadline, action)
+    container = _open_input(media_path, timeout_s, prefix)
+    try:
+        stream, reason = _select_audio_stream(container, stream_index)
+        if stream is None:
+            raise MediaError(f"{prefix}: {reason}")
+        return _decode_stream(
+            container,
+            stream,
+            sample_rate=sample_rate,
+            deadline=deadline,
+            action=action,
+            media_path=media_path,
+            prefix=prefix,
+        )
+    finally:
+        with suppress(Exception):
+            container.close()
 
 
 async def decode_audio_async(
@@ -148,45 +440,25 @@ def extract_audio_stream(
         raise MediaError(f"media file is missing: {media_path}")
     target = Path(destination)
     target.parent.mkdir(parents=True, exist_ok=True)
-    # Keep the real suffix: ffmpeg chooses the muxer from the output extension.
+    # Keep the real suffix: the muxer is chosen from the output extension.
     temporary = target.with_name(f".{target.stem}.tmp{target.suffix}")
     if temporary.exists():
         temporary.unlink()
 
-    argv = [
-        "ffmpeg",
-        "-nostdin",
-        "-v",
-        "error",
-        "-y",
-        "-i",
-        str(media_path),
-        "-map",
-        f"0:{stream_index}",
-        "-vn",
-        "-ac",
-        "1",
-        "-ar",
-        str(sample_rate),
-        "-c:a",
-        "flac",
-        str(temporary),
-    ]
     try:
-        completed = _run_ffmpeg(
-            argv, timeout_s=timeout_s, action=f"extracting {media_path.name}"
+        _extract_selected(
+            media_path,
+            {stream_index: temporary},
+            codec_name="flac",
+            format_name=None,
+            sample_rate=sample_rate,
+            timeout_s=timeout_s,
+            action=f"extracting {media_path.name}",
+            prefix=f"could not extract stream {stream_index} from {media_path.name}",
         )
     except MediaError:
         temporary.unlink(missing_ok=True)
         raise
-
-    if completed.returncode != 0:
-        temporary.unlink(missing_ok=True)
-        detail = (completed.stderr or b"").decode("utf-8", "replace").strip().splitlines()
-        reason = detail[-1] if detail else "ffmpeg failed"
-        raise MediaError(
-            f"could not extract stream {stream_index} from {media_path.name}: {reason}"
-        )
     temporary.replace(target)
     return target
 
@@ -198,65 +470,52 @@ def extract_audio_streams(
     sample_rate: int = DEFAULT_SAMPLE_RATE,
     timeout_s: float = 3600.0,
 ) -> dict[int, Path]:
-    """Extract several streams from one container in a single ffmpeg pass.
+    """Extract several streams from one container in a single demux pass.
 
     A multi-track master is usually on a slow mount. Reading it once and writing
-    one small FLAC per speaker beats invoking ffmpeg once per track.
+    one small FLAC per speaker beats demuxing the container once per track.
     """
 
     if not destinations:
         return {}
     if sample_rate <= 0:
         raise ValueError("sample_rate must be positive")
+    for stream_index in destinations:
+        if stream_index < 0:
+            raise ValueError("stream_index must be non-negative")
     media_path = Path(path).expanduser()
     if not media_path.is_file():
         raise MediaError(f"media file is missing: {media_path}")
 
-    temporary: dict[int, Path] = {}
-    argv = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(media_path)]
+    temporary: dict[int | None, Path] = {}
     for stream_index, destination in destinations.items():
-        if stream_index < 0:
-            raise ValueError("stream_index must be non-negative")
         target = Path(destination)
         target.parent.mkdir(parents=True, exist_ok=True)
         temp = target.with_name(f".{target.stem}.tmp{target.suffix}")
         temp.unlink(missing_ok=True)
         temporary[stream_index] = temp
-        argv += [
-            "-map",
-            f"0:{stream_index}",
-            "-vn",
-            "-ac",
-            "1",
-            "-ar",
-            str(sample_rate),
-            "-c:a",
-            "flac",
-            str(temp),
-        ]
 
     try:
-        completed = _run_ffmpeg(
-            argv, timeout_s=timeout_s, action=f"extracting {media_path.name}"
+        _extract_selected(
+            media_path,
+            temporary,
+            codec_name="flac",
+            format_name=None,
+            sample_rate=sample_rate,
+            timeout_s=timeout_s,
+            action=f"extracting {media_path.name}",
+            prefix=f"could not extract streams from {media_path.name}",
         )
     except MediaError:
         for temp in temporary.values():
             temp.unlink(missing_ok=True)
         raise
 
-    if completed.returncode != 0:
-        for temp in temporary.values():
-            temp.unlink(missing_ok=True)
-        detail = (
-            (completed.stderr or b"").decode("utf-8", "replace").strip().splitlines()
-        )
-        reason = detail[-1] if detail else "ffmpeg failed"
-        raise MediaError(f"could not extract streams from {media_path.name}: {reason}")
-
     result: dict[int, Path] = {}
-    for stream_index, temp in temporary.items():
-        temp.replace(Path(destinations[stream_index]))
-        result[stream_index] = Path(destinations[stream_index])
+    for key, temp in temporary.items():
+        assert key is not None  # keys are the caller's int stream indexes
+        temp.replace(Path(destinations[key]))
+        result[key] = Path(destinations[key])
     return result
 
 
@@ -271,10 +530,10 @@ def extract_wav(
     """Extract one audio stream as a mono 16-bit PCM WAV at ``sample_rate``.
 
     Speech recognition reads this small local copy instead of decoding a master
-    that may sit on a slow mount. ``stream_index`` selects an absolute ffprobe
-    stream of a multi-track container; without it ffmpeg keeps the file's
-    default audio stream. ``destination`` is a scratch file the caller owns and
-    removes; a failed run leaves nothing behind.
+    that may sit on a slow mount. ``stream_index`` selects an absolute container
+    stream of a multi-track container; without it the first audio stream is
+    used. ``destination`` is a scratch file the caller owns and removes; a
+    failed run leaves nothing behind.
     """
 
     if stream_index is not None and stream_index < 0:
@@ -287,35 +546,21 @@ def extract_wav(
     target = Path(destination)
     target.parent.mkdir(parents=True, exist_ok=True)
 
-    argv = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(media_path)]
-    if stream_index is not None:
-        argv += ["-map", f"0:{stream_index}"]
-    argv += [
-        "-vn",
-        "-ac",
-        "1",
-        "-ar",
-        str(sample_rate),
-        "-c:a",
-        "pcm_s16le",
-        "-f",
-        "wav",
-        str(target),
-    ]
     try:
-        completed = _run_ffmpeg(
-            argv, timeout_s=timeout_s, action=f"extracting {media_path.name}"
+        _extract_selected(
+            media_path,
+            {stream_index: target},
+            codec_name="pcm_s16le",
+            format_name="wav",
+            sample_rate=sample_rate,
+            timeout_s=timeout_s,
+            action=f"extracting {media_path.name}",
+            prefix=f"could not extract audio from {media_path.name}",
         )
     except MediaError:
-        # A timeout or launch failure can leave a partial WAV behind.
+        # A timeout or decode failure can leave a partial WAV behind.
         target.unlink(missing_ok=True)
         raise
-
-    if completed.returncode != 0:
-        target.unlink(missing_ok=True)
-        detail = (completed.stderr or b"").decode("utf-8", "replace").strip().splitlines()
-        reason = detail[-1] if detail else "ffmpeg failed"
-        raise MediaError(f"could not extract audio from {media_path.name}: {reason}")
     return target
 
 
@@ -344,7 +589,7 @@ def read_pcm16_wav(path: Path | str) -> tuple[int, np.ndarray]:
 
 
 def duration(path: Path | str) -> float:
-    """Container duration in seconds, through the shared ffprobe helper."""
+    """Container duration in seconds, through the shared probe helper."""
 
     return probe(path).duration_s
 

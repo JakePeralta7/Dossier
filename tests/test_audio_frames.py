@@ -103,6 +103,33 @@ def test_decode_missing_file() -> None:
         decode_audio(Path("definitely-not-here.wav"))
 
 
+def test_decode_no_audio_stream_raises(tmp_path: Path) -> None:
+    require_ffmpeg()
+    source = make_video(tmp_path / "silent.mp4", audio=False, duration=1.0)
+
+    with pytest.raises(
+        MediaError, match="could not decode audio from silent.mp4: no audio stream"
+    ):
+        decode_audio(source)
+
+
+def test_decode_bad_stream_index_raises(tmp_path: Path) -> None:
+    require_ffmpeg()
+    source = make_video(tmp_path / "clip.mp4", audio=True, duration=1.0)
+
+    # Stream 0 is the video stream; 99 does not exist. Both keep the shared
+    # "could not decode audio from <name>:" prefix and leave no partial state.
+    with pytest.raises(
+        MediaError,
+        match="could not decode audio from clip.mp4: stream 0 is not an audio stream",
+    ):
+        decode_audio(source, stream_index=0)
+    with pytest.raises(
+        MediaError, match="could not decode audio from clip.mp4: stream 99 not found"
+    ):
+        decode_audio(source, stream_index=99)
+
+
 def test_frames_samples_a_short_clip(tmp_path: Path) -> None:
     require_ffmpeg()
     pytest.importorskip("cv2")
