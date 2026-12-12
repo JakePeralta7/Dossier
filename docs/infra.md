@@ -534,10 +534,19 @@ Known defect (verified in the browser 2026-12-12): the pinned FilmCraft
 exports; only `start` is exported). The in-app editor page therefore stops
 at “Opening the editor…” until its ready timeout fires, and no episode media
 or project is ever imported into the editor. The standalone `/editor/` app
-loads and runs normally on its own. Restoring the handoff needs a FilmCraft
-web build that exposes the bridge (upstream) or a locally patched bundle;
-the SPA bridge code and its tests are written against that contract and
-need no changes once the editor side exists.
+loads and runs normally on its own.
+
+Upstream `main` (post-0.21.1) already implements exactly this contract —
+`apps/filmcraft-web/src/api.rs` installs `window.filmcraft` and
+`host.rs`/craft-web-host post `filmcraft:ready/save/dirty/failed` with the
+shapes this host expects (verified against the Dossier bridge code
+2026-12-12) — so no upstream patch is needed. Restoring the handoff means
+building the web bundle from a pinned upstream commit (`cargo xtask web`;
+`wasm-bindgen` CLI must match the crate version exactly) instead of
+downloading the release zip, and updating the wasm size pin in
+`tests/test_editor_handoff.py`. Nightly releases ship no web asset. The SPA
+bridge code and its tests are written against that contract and need no
+changes once a bridge-capable bundle is served.
 
 The Dossier SPA links to the editor from an episode (show page row and
 episode page) with “Open in editor”, which navigates in-app to
