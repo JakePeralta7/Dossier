@@ -203,7 +203,7 @@ secrets:
 
 services:
   postgres:
-    image: pgvector/pgvector:0.8.7-pg19@sha256:89879f41d564f67b0c1462a491d16fcbc6de39ac10db17e7a4bba2138a5e0ba5
+    image: pgvector/pgvector:1.0.0-pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
     init: true
     # The official entrypoint chowns its data dir and drops to the postgres
     # user, so it keeps its default capabilities.
@@ -230,7 +230,7 @@ services:
       start_period: 30s
 
   valkey:
-    image: valkey/valkey:8-alpine@sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d89320d5c1bd9a3998f
+    image: valkey/valkey:9-alpine@sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a
     command: ["valkey-server", "--appendonly", "yes"]
     init: true
     mem_limit: 512m

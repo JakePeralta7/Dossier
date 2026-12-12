@@ -19,7 +19,7 @@ jobs:
       postgres:
         # Same image as compose.yaml; the test suite runs Alembic against
         # DOSSIER_TEST_DATABASE_URL, so the service database is dossier_test.
-        image: pgvector/pgvector:0.8.7-pg19@sha256:89879f41d564f67b0c1462a491d16fcbc6de39ac10db17e7a4bba2138a5e0ba5
+        image: pgvector/pgvector:1.0.0-pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
         env:
           POSTGRES_USER: dossier
           # Ephemeral CI-only credential; never use this value in a deployment.
@@ -67,7 +67,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           # Keep in step with the node image in docker/api.Dockerfile.
-          node-version: "24"
+          node-version: "25"
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
       - name: Install

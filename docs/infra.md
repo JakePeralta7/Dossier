@@ -12,8 +12,8 @@ Compose is the only runtime. Dev and prod are both built images; the API serves 
 | `worker-gpu` | `docker/worker.Dockerfile`, `runtime` | diarization, ASD, embeddings |
 | `filmcraft` | `docker/filmcraft.Dockerfile`, `runtime` | FilmCraft CLI jobs on the `edit` queue |
 | `train` | `docker/train.Dockerfile`, `runtime` | profile-gated fine-tuning |
-| `postgres` | `pgvector/pgvector:0.8.7-pg19` | source of truth + vector search |
-| `valkey` | `valkey/valkey:8-alpine` | queue, progress, locks, cache |
+| `postgres` | `pgvector/pgvector:1.0.0-pg19` | source of truth + vector search |
+| `valkey` | `valkey/valkey:9-alpine` | queue, progress, locks, cache |
 
 Every image is pinned by digest (`name:tag@sha256:...`); see [Image pinning](#image-pinning).
 

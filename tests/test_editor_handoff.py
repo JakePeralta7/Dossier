@@ -160,8 +160,8 @@ def test_api_dockerfile_pins_the_web_release_by_checksum() -> None:
     # The unprivileged nginx base is digest-pinned (build stage only; the
     # runtime API image is python).
     assert (
-        "nginxinc/nginx-unprivileged:1.29-alpine@"
-        "sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6"
+        "nginxinc/nginx-unprivileged:1.31-alpine@"
+        "sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e"
     ) in text
     assert "AS filmcraft-assets" in text
     # The wasm size is asserted, so a substituted build fails the image build.

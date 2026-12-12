@@ -19,7 +19,7 @@ dependencies = [
   "boto3>=1.41,<2",
 ]
 # torch is deliberately not pinned: the train image
-# (pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime) provides it. Install torch in
+# (pytorch/pytorch:2.6.0-cuda12.4-cudnn9-runtime) provides it. Install torch in
 # any other environment before `train-asd`/`export-asd`.
 # ONNX export is optional and only used when `onnx` is installed.
 
@@ -37,12 +37,13 @@ include = ["dossier_training*"]
   "NOTICE.md",
   "weight/*.pt",
 ]
-"dossier_training.voice" = ["README.md"]
-"dossier_training.voice.vendor.3d_speaker" = [
-  "LICENSE",
-  "NOTICE.md",
-  "egs/3dspeaker/sv-eres2net/conf/*.yaml",
-]
-"dossier_training.voice.vendor.3d_speaker.speakerlab" = [
-  "**/*.py",
+# The vendored 3d_speaker tree is not a package (no __init__.py, and the
+# leading digit is not a valid module name), so setuptools>=84 rejects it as
+# a package-data key; ship its files as data of the parent voice package.
+"dossier_training.voice" = [
+  "README.md",
+  "vendor/3d_speaker/LICENSE",
+  "vendor/3d_speaker/NOTICE.md",
+  "vendor/3d_speaker/egs/3dspeaker/sv-eres2net/conf/*.yaml",
+  "vendor/3d_speaker/speakerlab/**/*.py",
 ]
