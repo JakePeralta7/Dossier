@@ -84,8 +84,17 @@ def export_checkpoint(
         raise ExportError(f"checkpoint is missing: {source}")
     target_dir = Path(models_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
-    if not filename.endswith((".pt", ".pth", ".torchscript")):
-        raise ExportError("the TorchScript filename must end in .pt/.pth/.torchscript")
+    if (
+        not filename.endswith((".pt", ".pth", ".torchscript"))
+        or filename in {"", ".", ".."}
+        or "/" in filename
+        or "\\" in filename
+        or Path(filename).name != filename
+    ):
+        raise ExportError(
+            "the TorchScript filename must be a bare filename "
+            "ending in .pt/.pth/.torchscript"
+        )
 
     model, metrics, config = load_checkpoint(source, device="cpu")
     module = AsdExportModule(model).eval()

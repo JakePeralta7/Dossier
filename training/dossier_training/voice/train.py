@@ -391,6 +391,8 @@ def _run_vendor(
         str(TRAIN_SCRIPT),
         "--config",
         str(config_path),
+        "--seed",
+        str(config.seed),
         "--gpu",
         gpu,
     ]

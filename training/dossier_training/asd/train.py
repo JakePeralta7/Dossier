@@ -242,7 +242,7 @@ class AsdWindowDataset:
     def __init__(self, windows: list[ClipWindow], turns: dict[str, tuple[Any, ...]]) -> None:
         self.windows = windows
         self.turns = turns
-        self._cache: OrderedDict[tuple[str, int, int], ClipData | None] = OrderedDict()
+        self._cache: OrderedDict[tuple[str, str, int, int], ClipData | None] = OrderedDict()
 
     def __len__(self) -> int:
         return len(self.windows)
@@ -251,7 +251,12 @@ class AsdWindowDataset:
         self, index: int
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, str] | None:
         window = self.windows[index]
-        key = (window.clip.track_id, window.start_frame, window.end_frame)
+        key = (
+            window.clip.episode,
+            window.clip.track_id,
+            window.start_frame,
+            window.end_frame,
+        )
         if key in self._cache:
             data = self._cache.pop(key)
             self._cache[key] = data

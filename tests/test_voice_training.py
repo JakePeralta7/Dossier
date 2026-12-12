@@ -706,6 +706,38 @@ def test_voice_worker_params_and_registration() -> None:
     assert train_worker._voice_train_params({})["spec_augment"] is False
     with pytest.raises(train_worker.WorkerError, match="speed_perturb"):
         train_worker._voice_train_params({"speed_perturb": 1})
+    with pytest.raises(train_worker.WorkerError, match="filename"):
+        train_worker._voice_train_params({"filename": "../x.onnx"})
+    with pytest.raises(train_worker.WorkerError, match="run_name"):
+        train_worker._voice_train_params({"run_name": "../x"})
+
+
+def test_run_vendor_forwards_the_configured_seed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dossier_training.voice import train as voice_train
+
+    captured: dict[str, list[str]] = {}
+
+    def fake_run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        captured["argv"] = list(argv)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(voice_train, "_torch", lambda: object())
+    monkeypatch.setattr(voice_train.subprocess, "run", fake_run)
+    config = VoiceTrainConfig(
+        datasets_dir=tmp_path / "datasets",
+        runs_dir=tmp_path / "runs",
+        seed=42,
+        device="0",
+    )
+    voice_train._run_vendor(
+        config, tmp_path / "config.yaml", tmp_path / "data", tmp_path / "train.log"
+    )
+
+    argv = captured["argv"]
+    assert "--seed" in argv
+    assert argv[argv.index("--seed") + 1] == "42"
 
 
 def test_vendored_3d_speaker_license_present_and_size_bounded() -> None:
@@ -822,3 +854,20 @@ def test_export_voice_round_trips_through_the_app_backend(tmp_path: Path) -> Non
     )
     assert vector.shape == (192,)
     assert np.linalg.norm(vector) == pytest.approx(1.0, abs=1e-5)
+
+
+def test_voice_export_rejects_a_path_filename(tmp_path: Path) -> None:
+    pytest.importorskip("torch")
+    from dossier_training.voice.config import VoiceExportConfig
+    from dossier_training.voice.export import ExportError, export_checkpoint
+
+    checkpoint = tmp_path / "best.ckpt"
+    checkpoint.write_bytes(b"not a checkpoint")
+    with pytest.raises(ExportError, match="filename"):
+        export_checkpoint(
+            VoiceExportConfig(
+                checkpoint=checkpoint,
+                models_dir=tmp_path / "models",
+                filename="../x.onnx",
+            )
+        )

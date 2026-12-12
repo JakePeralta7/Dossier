@@ -863,6 +863,37 @@ def _string_list(value: Any, label: str) -> list[str]:
     return list(value)
 
 
+def _bare_filename(value: str, label: str) -> str:
+    """Require a single-segment filename with no directory component."""
+
+    if (
+        not value
+        or value in {".", ".."}
+        or "/" in value
+        or "\\" in value
+        or Path(value).name != value
+    ):
+        raise WorkerError(f"params.{label} must be a bare filename (no path separators)")
+    return value
+
+
+def _single_segment_run_name(value: str) -> str:
+    """Require an empty (auto-named) or single-segment run name."""
+
+    if value == "":
+        return value
+    if (
+        value in {".", ".."}
+        or "/" in value
+        or "\\" in value
+        or Path(value).name != value
+    ):
+        raise WorkerError(
+            "params.run_name must be a single path segment (no separators or '..')"
+        )
+    return value
+
+
 def _train_params(params: Mapping[str, Any]) -> dict[str, Any]:
     """Validate the arq ``params`` for one ASD fine-tune."""
 
@@ -876,12 +907,14 @@ def _train_params(params: Mapping[str, Any]) -> dict[str, Any]:
     run_name = params.get("run_name", "")
     if not isinstance(run_name, str):
         raise WorkerError("params.run_name must be a string")
+    _single_segment_run_name(run_name)
     device = params.get("device", "auto")
     if not isinstance(device, str):
         raise WorkerError("params.device must be a string")
     filename = params.get("filename", "asd.pt")
     if not isinstance(filename, str) or not filename.endswith((".pt", ".pth", ".torchscript")):
         raise WorkerError("params.filename must end in .pt/.pth/.torchscript")
+    _bare_filename(filename, "filename")
     weights = params.get("weights")
     if weights is not None and (not isinstance(weights, str) or not weights):
         raise WorkerError("params.weights must be a non-empty path")
@@ -1084,12 +1117,14 @@ def _voice_train_params(params: Mapping[str, Any]) -> dict[str, Any]:
     run_name = params.get("run_name", "")
     if not isinstance(run_name, str):
         raise WorkerError("params.run_name must be a string")
+    _single_segment_run_name(run_name)
     device = params.get("device", "auto")
     if not isinstance(device, str):
         raise WorkerError("params.device must be a string")
     filename = params.get("filename", "voice.onnx")
     if not isinstance(filename, str) or not filename.endswith(".onnx"):
         raise WorkerError("params.filename must end in .onnx")
+    _bare_filename(filename, "filename")
     weights = params.get("weights")
     if weights is not None and (not isinstance(weights, str) or not weights):
         raise WorkerError("params.weights must be a non-empty path")

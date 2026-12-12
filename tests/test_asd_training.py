@@ -331,6 +331,80 @@ def test_train_params_defaults_and_validation() -> None:
         train_worker._train_params({"holdout_fraction": 2.0})
     with pytest.raises(train_worker.WorkerError, match="filename"):
         train_worker._train_params({"filename": "asd.onnx"})
+    with pytest.raises(train_worker.WorkerError, match="filename"):
+        train_worker._train_params({"filename": "../x.pt"})
+    with pytest.raises(train_worker.WorkerError, match="run_name"):
+        train_worker._train_params({"run_name": "../x"})
+
+
+def test_window_cache_keys_include_the_episode(monkeypatch: pytest.MonkeyPatch) -> None:
+    # ``asd.train`` imports the torch-bound model module, so this stays
+    # behind the same guard as the other trainer tests.
+    pytest.importorskip("torch")
+
+    from dossier_training.asd import train as asd_train
+    from dossier_training.asd.dataset import ClipData, ClipWindow, FaceClip
+
+    def clip(episode: str) -> FaceClip:
+        return FaceClip(
+            episode=episode,
+            track_id="track-1",
+            person_id="person-a",
+            source_key="wide",
+            media=Path("wide.mp4"),
+            audio=Path("audio.wav"),
+            start_s=0.0,
+            end_s=2.0,
+            cx=0.5,
+            cy=0.4,
+            w=0.2,
+            h=0.3,
+        )
+
+    windows = [
+        ClipWindow(clip("ep-a"), 0, 10),
+        ClipWindow(clip("ep-b"), 0, 10),
+    ]
+    calls: list[str] = []
+
+    def fake_load_clip(
+        clip_obj: FaceClip, turns: object, window: ClipWindow
+    ) -> ClipData:
+        calls.append(clip_obj.episode)
+        fill = 1.0 if clip_obj.episode == "ep-a" else 2.0
+        return ClipData(
+            video=np.full((10, 4, 4), fill, dtype=np.float32),
+            audio=np.full((40, 13), fill, dtype=np.float32),
+            labels=np.full((10,), fill, dtype=np.float32),
+        )
+
+    monkeypatch.setattr(asd_train, "load_clip", fake_load_clip)
+    dataset = asd_train.AsdWindowDataset(windows, {"ep-a": (), "ep-b": ()})
+
+    first = dataset[0]
+    second = dataset[1]
+
+    assert first is not None
+    assert second is not None
+    assert calls == ["ep-a", "ep-b"]
+    assert float(first[2][0]) == 1.0
+    assert float(second[2][0]) == 2.0
+    # A repeat access hits each episode's own cache entry, not a reload.
+    assert dataset[0] is not None
+    assert dataset[1] is not None
+    assert calls == ["ep-a", "ep-b"]
+
+
+def test_export_rejects_a_path_filename(tmp_path: Path) -> None:
+    pytest.importorskip("torch")
+    from dossier_training.asd.export import ExportError, export_checkpoint
+
+    checkpoint = tmp_path / "best.pt"
+    checkpoint.write_bytes(b"not a checkpoint")
+    with pytest.raises(ExportError, match="filename"):
+        export_checkpoint(
+            checkpoint, tmp_path / "models", filename="../x.pt", onnx=False
+        )
 
 
 @requires_database

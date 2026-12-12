@@ -53,8 +53,14 @@ def export_checkpoint(config: VoiceExportConfig) -> VoiceExportResult:
     source = Path(config.checkpoint)
     if not source.is_file():
         raise ExportError(f"checkpoint is missing: {source}")
-    if not config.filename.endswith(".onnx"):
-        raise ExportError("the voice filename must end in .onnx")
+    if (
+        not config.filename.endswith(".onnx")
+        or config.filename in {"", ".", ".."}
+        or "/" in config.filename
+        or "\\" in config.filename
+        or Path(config.filename).name != config.filename
+    ):
+        raise ExportError("the voice filename must be a bare .onnx filename")
     if config.windows <= 0:
         raise ExportError("windows must be positive")
     target_dir = Path(config.models_dir)
