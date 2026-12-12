@@ -150,6 +150,14 @@ def _crop(
     return cv2.resize(patch, size, interpolation=cv2.INTER_LINEAR)
 
 
+# PyAV spike (task 6, 2026-12-12): sequential PyAV decode measured faster
+# than VideoCapture here (0.72x on a 10 s 30 fps track, bit-identical BGR)
+# and single seeks at parity, but its exact-pts labelling differs from the
+# POS_MSEC-derived ``frame_start`` in :func:`track_crops` by one frame
+# duration at grid boundaries, and frames.py sampling failed the 2x gate,
+# so crops stay on VideoCapture (see the spike note in app/media/frames.py).
+
+
 def _read_frame(path: Path, timestamp_s: float) -> np.ndarray | None:
     cv2 = _cv2()
     capture = cv2.VideoCapture(str(path))

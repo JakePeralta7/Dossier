@@ -1920,6 +1920,92 @@ def test_track_crops_align_on_detection_landmarks(
     assert calls[0][0] == pytest.approx((0.4 * 160, 0.4 * 120))
 
 
+# Characterization pins for the PyAV-spike decision (task 6): crop reads stay
+# on OpenCV VideoCapture, so their boundary behaviour is pinned as-is.
+
+
+def test_crop_at_beyond_eof_raises_and_negative_time_clamps(
+    tmp_path: Path,
+) -> None:
+    require_ffmpeg()
+    pytest.importorskip("cv2")
+    from app.media.crops import FACE_SIZE, crop_at
+
+    path = make_video(tmp_path / "clip.mp4", duration=1.0)
+
+    with pytest.raises(RuntimeError, match="could not read a frame"):
+        crop_at(path, timestamp_s=999.0, cx=0.5, cy=0.5, w=0.2, h=0.2)
+
+    # A negative timestamp clamps to the first frame instead of failing.
+    crop = crop_at(path, timestamp_s=-5.0, cx=0.5, cy=0.5, w=0.2, h=0.2)
+    assert crop.shape == (FACE_SIZE[1], FACE_SIZE[0], 3)
+
+
+def test_track_crops_entirely_beyond_eof_returns_empty(tmp_path: Path) -> None:
+    require_ffmpeg()
+    pytest.importorskip("cv2")
+    from app.media.crops import track_crops
+
+    path = make_video(tmp_path / "clip.mp4", duration=1.0)
+
+    crops = track_crops(
+        path,
+        _asd_track_data(start_s=999.0, end_s=1000.0),
+        source_fps=10.0,
+    )
+
+    assert crops == []
+
+
+def test_crops_unopened_capture_empty_and_crop_at_raises(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import sys
+    from types import SimpleNamespace
+
+    class FakeCapture:
+        def __init__(self, _path: str) -> None:
+            pass
+
+        def isOpened(self) -> bool:
+            return False
+
+        def get(self, _prop: int) -> float:
+            return 0.0
+
+        def set(self, _prop: int, _value: float) -> bool:
+            return True
+
+        def read(self) -> tuple[bool, None]:
+            return False, None
+
+        def release(self) -> None:
+            pass
+
+    fake_cv2 = SimpleNamespace(
+        CAP_PROP_FPS=1,
+        CAP_PROP_POS_MSEC=2,
+        VideoCapture=FakeCapture,
+    )
+    monkeypatch.setitem(sys.modules, "cv2", fake_cv2)
+
+    from app.media.crops import crop_at, track_crops
+
+    path = tmp_path / "fake.mp4"
+    path.write_bytes(b"not read by the fake")
+
+    with pytest.raises(RuntimeError, match="could not read a frame"):
+        crop_at(path, timestamp_s=0.0, cx=0.5, cy=0.5, w=0.2, h=0.2)
+    assert (
+        track_crops(
+            path,
+            _asd_track_data(start_s=0.0, end_s=1.0),
+            source_fps=10.0,
+        )
+        == []
+    )
+
+
 class RecordingAsdBackend:
     """A fake ASD backend that records construction and frame calls."""
 

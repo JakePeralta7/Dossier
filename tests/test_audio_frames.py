@@ -200,3 +200,108 @@ def test_frames_seeks_by_position_without_opencv(
 
     assert [frame.timestamp_s for frame in frames] == [0.0, 2.0, 4.0]
     assert [int(frame.image[0, 0, 0]) for frame in frames] == [0, 20, 40]
+
+
+def _install_fake_cv2(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    fps: float = 10.0,
+    opened: bool = True,
+    fail_on_read: int | None = None,
+) -> None:
+    """Fake ``cv2`` whose captures fill each frame with its frame position."""
+
+    from types import SimpleNamespace
+
+    class FakeCapture:
+        def __init__(self, _path: str) -> None:
+            self.position = 0
+            self.reads = 0
+
+        def isOpened(self) -> bool:
+            return opened
+
+        def get(self, _prop: int) -> float:
+            return fps
+
+        def set(self, _prop: int, value: float) -> bool:
+            self.position = int(value)
+            return True
+
+        def read(self) -> tuple[bool, np.ndarray | None]:
+            self.reads += 1
+            if fail_on_read is not None and self.reads >= fail_on_read:
+                return False, None
+            image = np.full(
+                (12, 16, 3), self.position % 256, dtype=np.uint8
+            )
+            return True, image
+
+        def release(self) -> None:
+            pass
+
+    fake_cv2 = SimpleNamespace(
+        CAP_PROP_FPS=1,
+        CAP_PROP_POS_FRAMES=2,
+        VideoCapture=FakeCapture,
+    )
+    monkeypatch.setitem(sys.modules, "cv2", fake_cv2)
+
+
+def _fake_source(tmp_path: Path) -> Path:
+    source = tmp_path / "fake.mp4"
+    source.write_bytes(b"not read by the fake")
+    return source
+
+
+# Characterization pins for the PyAV-spike decision (task 6): sampling stays
+# on OpenCV VideoCapture, so its boundary behaviour is pinned as-is.
+
+
+def test_frames_unopened_capture_raises_media_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _install_fake_cv2(monkeypatch, opened=False)
+
+    with pytest.raises(MediaError, match="could not open"):
+        sample_frames(_fake_source(tmp_path))
+
+
+def test_frames_fps_fallback_is_25_when_capture_reports_zero(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _install_fake_cv2(monkeypatch, fps=0.0)
+
+    frames = sample_frames(
+        _fake_source(tmp_path), sample_every_s=2.0, max_frames=3
+    )
+
+    # The 25 fps fallback sets the step (50 frames per 2 s sample) and the
+    # nominal timestamps derived from absolute positions.
+    assert [frame.timestamp_s for frame in frames] == [0.0, 2.0, 4.0]
+    assert [int(frame.image[0, 0, 0]) for frame in frames] == [0, 50, 100]
+
+
+def test_frames_stop_at_first_failed_read_without_raising(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _install_fake_cv2(monkeypatch, fail_on_read=2)
+
+    frames = sample_frames(
+        _fake_source(tmp_path), sample_every_s=1.0, max_frames=10
+    )
+
+    assert [frame.timestamp_s for frame in frames] == [0.0]
+    assert [frame.index for frame in frames] == [0]
+
+
+def test_frames_truncate_at_eof_instead_of_padding(tmp_path: Path) -> None:
+    require_ffmpeg()
+    pytest.importorskip("cv2")
+    source = make_video(tmp_path / "clip.mp4", duration=2.0, fps=10)
+
+    frames = sample_frames(source, sample_every_s=1.0, max_frames=10)
+
+    assert len(frames) == 2
+    assert [frame.timestamp_s for frame in frames] == [0.0, 1.0]
+    assert [frame.index for frame in frames] == [0, 1]

@@ -4,6 +4,18 @@ OpenCV is imported inside the function, never at module scope: the API image
 does not install the worker extra and must still be able to import ``app.main``.
 The blocking iterator is the primitive; :func:`sample_frames_async` is the
 event-loop-safe wrapper used by tasks.
+
+PyAV spike (task 6, 2026-12-12): a PyAV decode-seek replacement was prototyped
+and rejected on speed, not accuracy. On synthetic long angles (testsrc,
+720p/1080p, GOP 250) PyAV seek-and-scan-forward returned bit-identical BGR
+frames (MAE 0.0 against ``VideoCapture`` on every sample) but took 2.2-3.1x
+the wall time of ``CAP_PROP_POS_FRAMES`` seeks for both the default 2 s/40
+pattern and a sparse widened-interval pattern, above the 2x evidence gate;
+the per-packet Python decode loop over discarded frames up to each target is
+the cost. With 1 s keyframes (GOP 30) PyAV measured faster (0.24-0.32x), so
+the verdict is GOP-sensitive: revisit if the masters turn out short-GOP.
+Single-pass monotonic decode matched OpenCV speed (1.04x) but would decode a
+widened-interval long reel end to end, which seeking exists to avoid.
 """
 
 from __future__ import annotations
