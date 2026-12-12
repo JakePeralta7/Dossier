@@ -227,12 +227,12 @@ source through the `@ui` alias. Both are committed as gitlinks; update them deli
 is built to `web/dist` and copied to `app/ui` in the API image. The API serves it under `/ui/`; there
 is no separate frontend server.
 
-`tools/export_openapi.py` writes `web/src/api/openapi.json`; `npm run gen:api` turns it into
+`tools/export_openapi.py` writes `web/src/api/openapi.json`; `pnpm run gen:api` turns it into
 `web/src/api/schema.d.ts`. The generator lives in its own `web/codegen` workspace, pinned to
 `openapi-typescript@7.13.0` with its own TypeScript 5.x, because the web app's TypeScript 7
-toolchain is outside the generator's peer range. Install it once with `npm install` in
-`web/codegen` (the lockfile is committed); afterwards `npm run gen:api` and `npm run check:api`
-run offline. `--check` verifies the JSON without Node, and `--check-types` regenerates the
+toolchain is outside the generator's peer range. Install it once with `npm ci` in
+`web/codegen` (the lockfile is committed); afterwards `pnpm run gen:api` and
+`pnpm run check:api` run offline. `--check` verifies the JSON without Node, and `--check-types` regenerates the
 TypeScript file with the same pinned generator and compares it.
 
 The browser editor is served by the API itself, on the same origin and port as the SPA: the

@@ -60,21 +60,25 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          # Keep in step with packageManager in web/package.json.
+          version: "11.10.0"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           # Keep in step with the node image in docker/api.Dockerfile.
           node-version: "24"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
       - name: Install
-        run: npm ci
+        run: pnpm install --frozen-lockfile
         working-directory: web
       - name: Typecheck
-        run: npm run typecheck
+        run: pnpm run typecheck
         working-directory: web
       - name: Token lint
-        run: npm run lint:tokens
+        run: pnpm run lint:tokens
         working-directory: web
       - name: Icon check
-        run: npm run check:icons
+        run: pnpm run check:icons
         working-directory: web

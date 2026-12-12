@@ -1,13 +1,15 @@
 FROM node:24-alpine@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54 AS web-builder
+# The pnpm pin must match packageManager in web/package.json.
+RUN npm i -g pnpm@11.10.0
 WORKDIR /web
-COPY web/package.json web/package-lock.json ./
-RUN npm ci
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
+RUN pnpm install --frozen-lockfile
 COPY web/tsconfig.json web/vite.config.ts web/index.html ./
 COPY web/public ./public
 COPY web/src ./src
 COPY web/ui-components ./ui-components
 COPY web/icons ./icons
-RUN npm run build
+RUN pnpm run build
 
 # The pinned FilmCraft 0.21.1 web build, served by the API at /editor/. The
 # release is downloaded by BuildKit at build time and verified against its

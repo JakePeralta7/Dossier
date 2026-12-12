@@ -72,7 +72,7 @@ uv sync --extra dev
 # with a setup_completed_at marker, as tests/conftest.py does for the suite.
 # See docs/storage.md#first-run-setup-wizard-phase-3b
 uv run uvicorn app.main:app --reload --port 8000   # JSON root when no UI build
-cd web && npm install && npm run build             # writes web/dist
+cd web && pnpm install && pnpm run build           # writes web/dist
 DOSSIER_UI_DIR=web/dist uv run uvicorn app.main:app --port 8000
 ```
 
@@ -88,7 +88,7 @@ uv run mypy app
 uv run lint-imports
 uv run python tools/export_openapi.py --check
 uv run python tools/export_openapi.py --check-types   # needs a global openapi-typescript
-cd web && npm run typecheck && npm run build && npm run lint:tokens
+cd web && pnpm run typecheck && pnpm run build && pnpm run lint:tokens
 ```
 
 Tests always run against Postgres. From a host checkout, publish the database

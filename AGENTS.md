@@ -42,14 +42,14 @@ uv run pytest -q                     # needs Postgres, see Verification
 Frontend (from `web/`):
 
 ```bash
-npm ci            # or npm install
-npm run dev
-npm run build     # tsc -b && vite build
-npm run typecheck
-npm run test      # vitest run
-npm run lint:tokens
-npm run gen:api   # regenerates schema.d.ts from the exported OpenAPI
-npm run check:api
+pnpm install --frozen-lockfile   # package manager is pnpm (see packageManager)
+pnpm run dev
+pnpm run build     # tsc -b && vite build
+pnpm run typecheck
+pnpm run test      # vitest run
+pnpm run lint:tokens
+pnpm run gen:api   # regenerates schema.d.ts from the exported OpenAPI
+pnpm run check:api
 ```
 
 ## Verification
@@ -73,8 +73,8 @@ docker compose -f compose.yaml -f compose.dev.yaml -f compose.test.yaml up -d po
 uv run pytest -q
 ```
 
-Frontend checks (from `web/`): `npm run typecheck`, `npm run lint:tokens`,
-`npm run build`.
+Frontend checks (from `web/`): `pnpm run typecheck`, `pnpm run lint:tokens`,
+`pnpm run build`.
 
 ## Conventions
 
