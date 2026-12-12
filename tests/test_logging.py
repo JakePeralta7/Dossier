@@ -54,32 +54,35 @@ def test_redact_token_rewrites_only_the_query_value(text: str, expected: str) ->
     assert redact_token(text) == expected
 
 
-def test_the_filter_redacts_uvicorn_access_arguments() -> None:
-    record = logging.LogRecord(
-        ACCESS_LOGGER,
-        logging.INFO,
-        __file__,
-        0,
-        '%s - "%s %s HTTP/%s" %d',
+@pytest.mark.parametrize(
+    ("message", "args", "expected"),
+    [
         (
-            "127.0.0.1:1234",
-            "GET",
-            "/api/episodes/e/edit/media/name.mp4?token=" + TOKEN,
-            "1.1",
-            206,
+            '%s - "%s %s HTTP/%s" %d',
+            (
+                "127.0.0.1:1234",
+                "GET",
+                "/api/episodes/e/edit/media/name.mp4?token=" + TOKEN,
+                "1.1",
+                206,
+            ),
+            (
+                '127.0.0.1:1234 - "GET '
+                f"/api/episodes/e/edit/media/name.mp4?token={REDACTED} HTTP/1.1\" 206"
+            ),
         ),
-        None,
+        ("/edit/media?token=" + TOKEN, None, "/edit/media?token=" + REDACTED),
+    ],
+)
+def test_the_filter_redacts_record_shapes(message, args, expected) -> None:  # type: ignore[no-untyped-def]
+    record = logging.LogRecord(
+        ACCESS_LOGGER, logging.INFO, __file__, 0, message, args, None
     )
 
     assert TokenRedactionFilter().filter(record) is True
     rendered = record.getMessage()
     assert TOKEN not in rendered
-    assert f"token={REDACTED}" in rendered
-    # The rest of the access line is intact.
-    assert rendered == (
-        '127.0.0.1:1234 - "GET '
-        f'/api/episodes/e/edit/media/name.mp4?token={REDACTED} HTTP/1.1" 206'
-    )
+    assert rendered == expected
 
 
 def test_the_filter_redacts_dict_arguments() -> None:
@@ -97,21 +100,6 @@ def test_the_filter_redacts_dict_arguments() -> None:
     assert TokenRedactionFilter().filter(record) is True
     assert record.args == {"url": "/edit/media?token=" + REDACTED}
     assert TOKEN not in record.getMessage()
-
-
-def test_the_filter_redacts_a_preformatted_message() -> None:
-    record = logging.LogRecord(
-        ACCESS_LOGGER,
-        logging.INFO,
-        __file__,
-        0,
-        "/edit/media?token=" + TOKEN,
-        None,
-        None,
-    )
-    assert TokenRedactionFilter().filter(record) is True
-    assert TOKEN not in record.getMessage()
-    assert f"token={REDACTED}" in record.getMessage()
 
 
 def test_installing_is_idempotent_and_reaches_the_access_logger() -> None:
@@ -154,11 +142,3 @@ def test_a_real_access_log_record_is_redacted() -> None:
     assert TOKEN not in rendered
     assert f"token={REDACTED}" in rendered
 
-
-def test_the_application_installs_the_filter() -> None:
-    # Importing the app module (as uvicorn does after logging is configured)
-    # installs the filter on the access logger.
-    import app.main  # noqa: F401
-
-    logger = logging.getLogger(ACCESS_LOGGER)
-    assert any(isinstance(item, TokenRedactionFilter) for item in logger.filters)

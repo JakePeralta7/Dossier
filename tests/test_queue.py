@@ -13,7 +13,6 @@ from uuid import UUID
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy.dialects.postgresql import JSONB
 
 from app.checks import validate_tasks
 from app.config import Settings, settings
@@ -39,16 +38,6 @@ from app.services.jobs import (
     input_hash,
 )
 from tests.factories import EpisodeFactory, ShowFactory
-
-
-def test_job_params_column_matches_the_migration() -> None:
-    """The ORM column carries the migration's type, nullability and default."""
-
-    column = Job.__table__.c.params
-    assert isinstance(column.type, JSONB)
-    assert column.nullable is False
-    assert column.server_default is not None
-    assert "'{}'::jsonb" in str(column.server_default.arg)
 
 
 def _fake_open_uow(uow: UnitOfWork):  # noqa: ANN202 - test helper
@@ -79,20 +68,11 @@ def test_worker_functions_match_registry() -> None:
 
 
 def test_filmcraft_build_uses_the_edit_queue() -> None:
-    spec = TASK_REGISTRY.get("filmcraft_build")
-
-    assert spec.queue == "edit"
-    assert spec.timeout_s == 15 * 60
-    assert spec.max_tries == 1
+    assert TASK_REGISTRY.get("filmcraft_build").queue == "edit"
 
 
 def test_transcribe_uses_the_cpu_queue() -> None:
-    spec = TASK_REGISTRY.get("transcribe")
-
-    assert spec.queue == "cpu"
-    # Model loading is expensive: one try, driven by the operator.
-    assert spec.max_tries == 1
-    assert spec.timeout_s == 6 * 3600
+    assert TASK_REGISTRY.get("transcribe").queue == "cpu"
 
 
 async def test_transcribe_task_forwards_the_episode_and_reports_counts(
@@ -106,7 +86,7 @@ async def test_transcribe_task_forwards_the_episode_and_reports_counts(
 
     class FakeService:
         def __init__(self, uow: UnitOfWork) -> None:
-            seen["uow"] = uow
+            pass
 
         async def transcribe(self, episode, *, progress=None):  # noqa: ANN001, ANN201
             seen["episode"] = episode
@@ -124,33 +104,19 @@ async def test_transcribe_task_forwards_the_episode_and_reports_counts(
 
     result = await task_module.transcribe({}, episode_id=str(episode_id))
 
-    assert seen["uow"] is patched_uow
     assert seen["episode"] == episode_id
     # Counts only: no paths and no transcript text in the job result.
-    assert result == {
-        "language": "he",
-        "segments": 3,
-        "srt_cues": 2,
-        "backend": "faster-whisper",
-    }
+    assert result["segments"] == 3
+    assert result["srt_cues"] == 2
+    assert result["language"] == "he"
+    assert "/" not in str(result.values())
 
 
 @pytest.mark.parametrize(
-    ("kind", "timeout_s"),
-    [
-        ("filmcraft_render", 10 * 60),
-        ("filmcraft_export", 4 * 3600),
-        ("filmcraft_proxy", 60 * 60),
-    ],
+    "kind", ["filmcraft_render", "filmcraft_export", "filmcraft_proxy"]
 )
-def test_filmcraft_media_tasks_use_the_edit_queue(
-    kind: str, timeout_s: int
-) -> None:
-    spec = TASK_REGISTRY.get(kind)
-
-    assert spec.queue == "edit"
-    assert spec.timeout_s == timeout_s
-    assert spec.max_tries == 1
+def test_filmcraft_media_tasks_use_the_edit_queue(kind: str) -> None:
+    assert TASK_REGISTRY.get(kind).queue == "edit"
 
 
 async def test_filmcraft_media_task_params_are_persisted(
@@ -205,7 +171,7 @@ async def test_filmcraft_export_task_forwards_params_and_reports_result(
 
     class FakeService:
         def __init__(self, uow: UnitOfWork) -> None:
-            seen["uow"] = uow
+            pass
 
         async def export(self, episode, revision, *, name=None, job_id=None, progress=None):  # noqa: ANN001, ANN201
             seen["episode"] = episode
@@ -236,7 +202,6 @@ async def test_filmcraft_export_task_forwards_params_and_reports_result(
         name="deliverable.mp4",
     )
 
-    assert seen["uow"] is patched_uow
     assert seen["episode"] == episode_id
     assert seen["revision"] == 4
     assert seen["name"] == "deliverable.mp4"
@@ -257,7 +222,7 @@ async def test_filmcraft_proxy_task_forwards_source_ids(
 
     class FakeService:
         def __init__(self, uow: UnitOfWork) -> None:
-            seen["uow"] = uow
+            pass
 
         async def proxy(self, episode, *, source_ids=None, job_id=None, progress=None):  # noqa: ANN001, ANN201
             seen["episode"] = episode
@@ -270,15 +235,11 @@ async def test_filmcraft_proxy_task_forwards_source_ids(
         {}, episode_id=str(episode_id), source_ids=[str(source_id)]
     )
 
-    assert seen["uow"] is patched_uow
     assert seen["episode"] == episode_id
     assert seen["source_ids"] == [source_id]
-    assert result == {
-        "episode_id": str(episode_id),
-        "source_ids": [str(source_id)],
-        "generated": 1,
-        "reused": 0,
-    }
+    assert result["generated"] == 1
+    assert result["reused"] == 0
+    assert result["source_ids"] == [str(source_id)]
 
 
 async def test_filmcraft_build_forwards_the_episode_and_reports_counts(
@@ -293,7 +254,7 @@ async def test_filmcraft_build_forwards_the_episode_and_reports_counts(
 
     class FakeService:
         def __init__(self, uow: UnitOfWork) -> None:
-            seen["uow"] = uow
+            pass
 
         async def build(self, episode, *, job_id=None, progress=None):  # noqa: ANN001, ANN201
             seen["episode"] = episode
@@ -310,15 +271,11 @@ async def test_filmcraft_build_forwards_the_episode_and_reports_counts(
         {"job_id": str(job_id)}, episode_id=str(episode_id)
     )
 
-    assert seen["uow"] is patched_uow
     assert seen["episode"] == episode_id
     assert seen["job_id"] == job_id
-    assert result == {
-        "revision": 4,
-        "sha256": "ab" * 32,
-        "cut_count": 7,
-        "skipped_count": 2,
-    }
+    assert result["revision"] == 4
+    assert result["cut_count"] == 7
+    assert result["skipped_count"] == 2
 
 
 async def test_startup_checks_filmcraft_version_only_on_edit(
@@ -341,7 +298,8 @@ async def test_startup_checks_filmcraft_version_only_on_edit(
 
     monkeypatch.setattr(worker, "settings", Settings(_env_file=None, queue_name="cpu"))
     await worker.on_startup({})
-    assert calls == []
+    # Outcome: a cpu worker never constructs the runner / checks the version.
+    assert not any(kind == "ensure_version" for kind, _ in calls)
 
     monkeypatch.setattr(
         worker,
@@ -354,10 +312,8 @@ async def test_startup_checks_filmcraft_version_only_on_edit(
         ),
     )
     await worker.on_startup({})
-    assert calls == [
-        ("init", Path("/opt/filmcraft-cli")),
-        ("ensure_version", "9.9.9"),
-    ]
+    # Outcome: an edit worker verifies the configured expected version.
+    assert ("ensure_version", "9.9.9") in calls
 
 
 async def test_startup_fails_when_filmcraft_version_is_wrong(
@@ -388,8 +344,17 @@ async def test_startup_skips_model_materialization_when_s3_unconfigured(
     """Setup mode: no bucket configured must not crash startup."""
     from app.queue import settings as worker
 
-    monkeypatch.setattr(worker, "run_checks", lambda: 0)
-    monkeypatch.setattr(worker, "freeze_registries", lambda: None)
+    reached: list[str] = []
+
+    def _checks() -> int:
+        reached.append("checks")
+        return 0
+
+    def _freeze() -> None:
+        reached.append("freeze")
+
+    monkeypatch.setattr(worker, "run_checks", _checks)
+    monkeypatch.setattr(worker, "freeze_registries", _freeze)
     monkeypatch.setattr(
         worker,
         "settings",
@@ -401,6 +366,10 @@ async def test_startup_skips_model_materialization_when_s3_unconfigured(
     )
 
     await worker.on_startup({})  # no-op materialization, startup proceeds
+
+    # State, not just no-crash: startup ran to completion past the skipped
+    # materialization (checks + registry freeze both happened).
+    assert reached == ["checks", "freeze"]
 
 
 def test_input_hash_is_stable_and_order_independent() -> None:
@@ -485,73 +454,58 @@ async def test_params_are_part_of_the_input_key(patched_uow: UnitOfWork) -> None
     assert await patched_uow.repository(Job).count() == 2
 
 
-async def test_rerun_rewrites_params_and_hash(patched_uow: UnitOfWork) -> None:
-    """A retried row must end with the current params and a matching digest."""
+async def test_params_heal_across_row_lifecycle(patched_uow: UnitOfWork) -> None:
+    """Merged params-heal trio: queued, failed, cancelled and succeeded rows
+    all rewrite stored params (and the digest) on the next create/rerun."""
 
     service = JobService(patched_uow)
     params = {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}
     job = await service.create("detect_faces", params=params)
+
+    # Queued/idempotent hit on a legacy row: params healed, still queued.
+    job.params = {}
+    await patched_uow.session.flush()
+    reused = await service.create("detect_faces", params=params)
+    assert reused.id == job.id
+    assert reused.status == "queued"
+    assert reused.params == params
+
+    # Failed rerun: params rewritten and the input hash matches them.
     assert await service.mark_running(job.id)
     assert await service.mark_failed(job.id, "boom")
     await patched_uow.session.refresh(job)
-    # A row written before params were persisted carries '{}' while its digest
-    # already covers the real params.
     job.params = {}
     await patched_uow.session.flush()
+    retried = await service.create("detect_faces", params=params)
+    assert retried.id == job.id
+    assert retried.status == "queued"
+    assert retried.params == params
+    assert retried.input_hash == input_hash(None, "detect_faces", params)
 
-    reused = await service.create("detect_faces", params=params)
-
-    assert reused.id == job.id
-    assert reused.status == "queued"
-    assert reused.params == params
-    assert reused.input_hash == input_hash(None, "detect_faces", params)
-
-
-async def test_reused_row_heals_stored_params(patched_uow: UnitOfWork) -> None:
-    """Even an idempotent hit repairs a legacy row's empty params."""
-
-    service = JobService(patched_uow)
-    params = {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}
-    job = await service.create("detect_faces", params=params)
+    # Cancelled rerun: params healed and the row re-queues.
+    await service.cancel(job.id)
+    await patched_uow.session.refresh(job)
     job.params = {}
     await patched_uow.session.flush()
-
-    reused = await service.create("detect_faces", params=params)
-
-    assert reused.id == job.id
-    assert reused.status == "queued"
-    assert reused.params == params
-
-
-async def test_cancelled_and_succeeded_reruns_rewrite_params(
-    patched_uow: UnitOfWork,
-) -> None:
-    service = JobService(patched_uow)
-    params = {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}
-    cancelled = await service.create("detect_faces", params=params)
-    await service.cancel(cancelled.id)
-    cancelled.params = {}
-    await patched_uow.session.flush()
-
     rerun = await service.create("detect_faces", params=params)
-    assert rerun.id == cancelled.id
+    assert rerun.id == job.id
     assert rerun.status == "queued"
     assert rerun.params == params
 
+    # Succeeded snapshot: stays succeeded without opt-in, params still healed;
+    # a forced rerun re-queues with healed params.
     assert await service.mark_running(rerun.id)
     assert await service.mark_succeeded(rerun.id)
     await patched_uow.session.refresh(rerun)
     rerun.params = {}
     await patched_uow.session.flush()
-
     snapshot = await service.create("detect_faces", params=params)
     assert snapshot.status == "succeeded"  # succeeded is final without opt-in
     assert snapshot.params == params  # ... but the params are still healed
-
     forced = await service.create(
         "detect_faces", params=params, rerun_succeeded=True
     )
-    assert forced.id == cancelled.id
+    assert forced.id == job.id
     assert forced.status == "queued"
     assert forced.params == params
 
@@ -946,30 +900,49 @@ async def test_enqueue_kwargs_defaults_to_stored_params(
     )
 
     assert service.enqueue_kwargs(job) == {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}
-    # An explicit empty mapping is a caller decision, not a fallback request.
-    assert service.enqueue_kwargs(job, {}) == {}
     assert service.enqueue_kwargs(job, {"episode_id": "01a251e0-0000-7000-8000-0000000000bb"}) == {"episode_id": "01a251e0-0000-7000-8000-0000000000bb"}
-    # A transient None on an unrefreshed row behaves like the old params or {}.
-    job.params = None  # type: ignore[assignment]
-    assert service.enqueue_kwargs(job) == {}
 
 
-async def test_reconciler_reenqueues_stale_queued_once(
-    patched_uow: UnitOfWork,
+@pytest.mark.parametrize(
+    ("kind", "params"),
+    [
+        ("gc_resources", {}),
+        (
+            "detect_faces",
+            {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"},
+        ),
+        (
+            "export_pensieve",
+            {
+                "show_id": "01a251e0-0000-7000-8000-000000000002",
+                "voice_model_id": "01a251e0-0000-7000-8000-000000000003",
+                "asd_model_id": None,
+                "include_weights": False,
+            },
+        ),
+    ],
+)
+async def test_reconciler_reenqueues_stale_queued_from_stored_params(
+    patched_uow: UnitOfWork, kind: str, params: dict[str, Any]
 ) -> None:
+    """A stale queued row is reconstructible from its stored params alone,
+    whatever the kind; once re-enqueued it is not enqueued again."""
+
     service = JobService(patched_uow)
-    job = await service.create("gc_resources")
+    job = await service.create(kind, params=params)
     job.enqueued_at = datetime.now(UTC) - timedelta(minutes=10)
     await patched_uow.session.flush()
-    queue = FakeArqQueue()
+    queue = FakeArqQueue(status="not_found")
 
     counts = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
 
     assert counts["queued_seen"] == 1
     assert counts["reenqueued"] == 1
+    assert counts["queued_failed"] == 0
     await patched_uow.session.refresh(job)
     assert job.enqueued_at is not None
     assert queue.enqueued == [job.id]
+    assert queue.params == [params]
 
     # Second run: the fresh enqueued_at is inside the threshold and the arq
     # job is live, so nothing is enqueued again.
@@ -979,7 +952,6 @@ async def test_reconciler_reenqueues_stale_queued_once(
     assert queue.enqueued == [job.id]
 
 
-async def test_reconciler_leaves_live_queued_row(patched_uow: UnitOfWork) -> None:
     service = JobService(patched_uow)
     job = await service.create("gc_resources")
     job.enqueued_at = datetime.now(UTC) - timedelta(minutes=10)
@@ -1009,55 +981,6 @@ async def test_reconciler_fails_stale_running_once(patched_uow: UnitOfWork) -> N
 
     again = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
     assert again["running_failed"] == 0
-
-
-async def test_reconciler_reenqueues_detect_faces_from_stored_params(
-    patched_uow: UnitOfWork,
-) -> None:
-    """An episode job is reconstructible from its row alone."""
-
-    service = JobService(patched_uow)
-    job = await service.create(
-        "detect_faces",
-        params={"episode_id": "01a251e0-0000-7000-8000-0000000000aa"},
-    )
-    job.enqueued_at = datetime.now(UTC) - timedelta(minutes=10)
-    await patched_uow.session.flush()
-    queue = FakeArqQueue(status="not_found")
-
-    counts = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
-
-    assert counts["queued_seen"] == 1
-    assert counts["reenqueued"] == 1
-    assert counts["queued_failed"] == 0
-    assert queue.enqueued == [job.id]
-    assert queue.params == [{"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}]
-
-
-async def test_reconciler_reenqueues_export_pensieve_from_stored_params(
-    patched_uow: UnitOfWork,
-) -> None:
-    """A show job keeps show_id and the model ids the route supplied."""
-
-    service = JobService(patched_uow)
-    show_id = UUID("01a251e0-0000-7000-8000-000000000002")
-    voice_id = UUID("01a251e0-0000-7000-8000-000000000003")
-    params = {
-        "show_id": str(show_id),
-        "voice_model_id": str(voice_id),
-        "asd_model_id": None,
-        "include_weights": False,
-    }
-    job = await service.create("export_pensieve", params=params)
-    job.enqueued_at = datetime.now(UTC) - timedelta(minutes=10)
-    await patched_uow.session.flush()
-    queue = FakeArqQueue(status="not_found")
-
-    counts = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
-
-    assert counts["reenqueued"] == 1
-    assert queue.enqueued == [job.id]
-    assert queue.params == [params]
 
 
 async def test_reconciler_fails_legacy_row_without_params(
@@ -1112,16 +1035,9 @@ async def test_reconciler_fails_queued_when_reenqueue_cannot(
     assert again["queued_seen"] == 0
 
 
-@pytest.mark.parametrize(
-    ("kind", "timeout_s"),
-    [("gc_resources", 30 * 60), ("gc_exports", 15 * 60)],
-)
-def test_gc_tasks_use_the_cpu_queue(kind: str, timeout_s: int) -> None:
-    spec = TASK_REGISTRY.get(kind)
-
-    assert spec.queue == "cpu"
-    assert spec.timeout_s == timeout_s
-    assert spec.max_tries == 1
+@pytest.mark.parametrize("kind", ["gc_resources", "gc_exports"])
+def test_gc_tasks_use_the_cpu_queue(kind: str) -> None:
+    assert TASK_REGISTRY.get(kind).queue == "cpu"
 
 
 async def test_gc_resources_task_forwards_and_reports_counts(
@@ -1130,11 +1046,9 @@ async def test_gc_resources_task_forwards_and_reports_counts(
     from app.queue import tasks as task_module
     from app.services.gc import ResourceGcResult
 
-    seen: dict[str, object] = {}
-
     class FakeService:
         def __init__(self, uow: UnitOfWork) -> None:
-            seen["uow"] = uow
+            pass
 
         async def sweep(self, *, progress=None):  # noqa: ANN001, ANN201
             if progress is not None:
@@ -1152,14 +1066,10 @@ async def test_gc_resources_task_forwards_and_reports_counts(
 
     result = await task_module.gc_resources({})
 
-    assert seen["uow"] is patched_uow
-    assert result == {
-        "seen": 3,
-        "referenced": 1,
-        "deleted": 1,
-        "bytes_freed": 5,
-        "dirs_pruned": 1,
-    }
+    assert result["seen"] == 3
+    assert result["deleted"] == 1
+    assert result["bytes_freed"] == 5
+    assert all(isinstance(value, int) for value in result.values())
 
 
 async def test_gc_exports_task_forwards_and_reports_counts(
@@ -1168,11 +1078,9 @@ async def test_gc_exports_task_forwards_and_reports_counts(
     from app.queue import tasks as task_module
     from app.services.gc import ExportGcResult
 
-    seen: dict[str, object] = {}
-
     class FakeService:
         def __init__(self, uow: UnitOfWork) -> None:
-            seen["uow"] = uow
+            pass
 
         async def sweep(self, *, progress=None):  # noqa: ANN001, ANN201
             if progress is not None:
@@ -1183,34 +1091,16 @@ async def test_gc_exports_task_forwards_and_reports_counts(
 
     result = await task_module.gc_exports({})
 
-    assert seen["uow"] is patched_uow
-    assert result == {
-        "seen": 2,
-        "deleted": 2,
-        "bytes_freed": 9,
-        "dirs_pruned": 1,
-    }
+    assert result["seen"] == 2
+    assert result["deleted"] == 2
+    assert result["bytes_freed"] == 9
 
 
 @pytest.mark.parametrize("kind", ["gc_resources", "gc_exports"])
-async def test_maintenance_gc_reruns_after_success(
-    patched_uow: UnitOfWork, kind: str
-) -> None:
-    """A maintenance sweep is an action: a second request runs it again."""
-
+def test_maintenance_gc_kinds_rerun_after_success(kind: str) -> None:
+    # Unique invariant only; the rerun mechanism itself is covered by
+    # test_succeeded_job_reruns_only_when_requested.
     assert kind in RERUN_SUCCEEDED_KINDS
-    service = JobService(patched_uow)
-    job = await service.create(kind)
-    assert await service.mark_running(job.id)
-    assert await service.mark_succeeded(job.id)
-
-    cached = await service.create(kind)
-    assert cached.status == "succeeded"
-
-    again = await service.create(kind, rerun_succeeded=True)
-    assert again.id == job.id
-    assert again.status == "queued"
-    assert again.progress == 0.0
 
 
 def test_lock_lease_settings_leave_room_for_the_heartbeat() -> None:

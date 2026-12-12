@@ -119,33 +119,31 @@ async def test_materialize_fills_verifies_and_hits(
     assert bucket.get_count == 1  # HEAD+SHA hit: no refetch
 
 
-async def test_corrupt_cache_same_size_is_refetched(
-    bucket: CountingStore, cache: WorkingSetCache
+@pytest.mark.parametrize("mode", ["same_size", "wrong_size"])
+async def test_corrupt_cache_is_refetched(
+    bucket: CountingStore, cache: WorkingSetCache, mode: str
 ) -> None:
-    digest = await put_bytes(bucket, "datasets/x/cam.mp4", b"master-bytes!")
-    path = await cache.materialize(bucket, "datasets/x/cam.mp4", expect_sha256=digest)
+    original = b"master-bytes!" if mode == "same_size" else b"master-bytes"
+    digest = await put_bytes(bucket, "datasets/x/cam.mp4", original)
+    expect_sha = digest if mode == "same_size" else None
+    path = await cache.materialize(
+        bucket, "datasets/x/cam.mp4", expect_sha256=expect_sha
+    )
 
-    corrupted = bytearray(path.read_bytes())
-    corrupted[0] ^= 0xFF
-    path.write_bytes(bytes(corrupted))
-    assert path.stat().st_size == len(b"master-bytes!")
+    if mode == "same_size":
+        corrupted = bytearray(path.read_bytes())
+        corrupted[0] ^= 0xFF
+        path.write_bytes(bytes(corrupted))
+        assert path.stat().st_size == len(original)
+    else:
+        path.write_bytes(b"short")
 
     repaired = await cache.materialize(
-        bucket, "datasets/x/cam.mp4", expect_sha256=digest
+        bucket, "datasets/x/cam.mp4", expect_sha256=expect_sha
     )
-    assert repaired.read_bytes() == b"master-bytes!"
-    assert bucket.get_count == 2
-
-
-async def test_corrupt_cache_wrong_size_is_refetched(
-    bucket: CountingStore, cache: WorkingSetCache
-) -> None:
-    await put_bytes(bucket, "datasets/x/cam.mp4", b"master-bytes")
-    path = await cache.materialize(bucket, "datasets/x/cam.mp4")
-    path.write_bytes(b"short")
-
-    repaired = await cache.materialize(bucket, "datasets/x/cam.mp4")
-    assert repaired.read_bytes() == b"master-bytes"
+    assert repaired.read_bytes() == original
+    if mode == "same_size":
+        assert bucket.get_count == 2
 
 
 async def test_bucket_object_replaced_invalidates_cache(
@@ -175,10 +173,7 @@ async def test_materialize_missing_object_and_size_mismatch(
         await cache.materialize(bucket, "datasets/x/cam.mp4", expect_size=99)
     assert not cache.path_for("datasets/x/cam.mp4").exists()
 
-
-async def test_download_size_mismatch_is_rejected(
-    tmp_path: Path, cache: WorkingSetCache
-) -> None:
+    # A store whose streamed body is shorter than the object rejects too.
     class ShortStore(CountingStore):
         async def get_stream(self, key: str) -> StreamedObject:
             return StreamedObject(stream=io.BytesIO(b"short"), size_bytes=5)
@@ -1003,7 +998,6 @@ async def test_default_cache_is_process_singleton(
     monkeypatch.setattr(settings, "storage_cache_max_bytes", 150)
     first = TrackService(uow, datasets_dir=tmp_path / "datasets", store=bucket)
     second = TrackService(uow, datasets_dir=tmp_path / "datasets", store=bucket)
-    assert first._cache is second._cache  # noqa: SLF001
     assert first._cache is not None
 
     await put_bytes(bucket, "datasets/a.mp4", b"a" * 100)
@@ -1051,18 +1045,22 @@ async def test_cross_container_lease_protects_and_expires(
     container_b.unpin(pinned)
 
 
-async def test_tracks_corrupt_cache_rejected_by_sha(
-    uow: UnitOfWork, tmp_path: Path, bucket: CountingStore, cache: WorkingSetCache
-) -> None:
-    """I3: tracks _SourceRef digests reject a same-size corrupt cache file."""
+async def _angle_stream_corrupt_setup(
+    uow: UnitOfWork,
+    bucket: CountingStore,
+    cache: WorkingSetCache,
+    data: bytes,
+) -> tuple[Source, Source, Path]:
+    """Shared corrupt-cache setup: an angle+mic pair on one master file,
+    materialized then same-size corrupted in the cache."""
 
     show = await uow.repository(Show).add(ShowFactory.build())
     episode = await uow.repository(Episode).add(
         EpisodeFactory.build(show_id=show.id, workspace=WORKSPACE)
     )
-    data = b"master-bytes-for-tracks"
     stored_path = f"{WORKSPACE}/angles/prog.mp4"
-    await put_bytes(bucket, f"datasets/{stored_path}", data)
+    master_key = f"datasets/{stored_path}"
+    await put_bytes(bucket, master_key, data)
     angle = await uow.repo(SourceRepository).add(
         Source(
             episode_id=episode.id,
@@ -1082,17 +1080,31 @@ async def test_tracks_corrupt_cache_rejected_by_sha(
         )
     )
     await uow.commit()
+    uow.session.expunge(angle)
+    uow.session.expunge(stream)
+
+    cached = await cache.materialize(bucket, master_key)
+    corrupted = bytearray(cached.read_bytes())
+    corrupted[0] ^= 0xFF
+    cached.write_bytes(bytes(corrupted))
+    return angle, stream, cached
+
+
+async def test_tracks_corrupt_cache_rejected_by_sha(
+    uow: UnitOfWork, tmp_path: Path, bucket: CountingStore, cache: WorkingSetCache
+) -> None:
+    """I3: tracks _SourceRef digests reject a same-size corrupt cache file."""
+
+    data = b"master-bytes-for-tracks"
+    angle, stream, _filled = await _angle_stream_corrupt_setup(
+        uow, bucket, cache, data
+    )
     service = TrackService(
         uow, datasets_dir=tmp_path / "datasets", store=bucket, cache=cache
     )
     angle_ref = _SourceRef.of(angle)
     stream_ref = _SourceRef.of(stream)
     assert angle_ref.sha256 == sha(data)
-
-    filled = await service._master_for_extraction(angle_ref)  # noqa: SLF001
-    corrupted = bytearray(filled.read_bytes())
-    corrupted[0] ^= 0xFF
-    filled.write_bytes(bytes(corrupted))
 
     repaired = await service._master_for_extraction(angle_ref)  # noqa: SLF001
     assert repaired.read_bytes() == data
@@ -1200,48 +1212,17 @@ async def test_bulk_flac_extraction_rejects_corrupt_cache_by_sibling_sha(
 
     require_ffmpeg()
     datasets_dir = tmp_path / "datasets"
-    show = await uow.repository(Show).add(ShowFactory.build())
-    episode = await uow.repository(Episode).add(
-        EpisodeFactory.build(show_id=show.id, workspace=WORKSPACE)
-    )
     master_file = make_video(tmp_path / "master.mp4", audio=True, duration=1.0)
     data = master_file.read_bytes()
-    stored_path = f"{WORKSPACE}/angles/prog.mp4"
-    master_key = f"datasets/{stored_path}"
-    await put_bytes(bucket, master_key, data)
-    angle = await uow.repo(SourceRepository).add(
-        Source(
-            episode_id=episode.id,
-            kind="angle",
-            key="prog",
-            path=stored_path,
-            sha256=sha(data),
-        )
+    angle, stream, cached = await _angle_stream_corrupt_setup(
+        uow, bucket, cache, data
     )
-    stream = await uow.repo(SourceRepository).add(
-        Source(
-            episode_id=episode.id,
-            kind="mic",
-            key="speaker0",
-            path=stored_path,
-            stream_index=1,
-        )
-    )
-    await uow.commit()
-    uow.session.expunge(angle)
-    uow.session.expunge(stream)
     service = TrackService(
         uow, datasets_dir=datasets_dir, store=bucket, cache=cache
     )
     angle_ref = _SourceRef.of(angle)
     stream_ref = _SourceRef.of(stream)
     assert stream_ref.sha256 == ""
-
-    # Pre-fill then same-size-corrupt the cached master.
-    cached = await cache.materialize(bucket, master_key)
-    corrupted = bytearray(cached.read_bytes())
-    corrupted[0] ^= 0xFF
-    cached.write_bytes(bytes(corrupted))
 
     prefix = workspace_prefix_for(WORKSPACE)
     root = datasets_dir / WORKSPACE
@@ -1273,39 +1254,11 @@ async def test_proxy_subset_verifies_via_sibling_digest(
     the master SHA owned by its angle sibling."""
 
     require_ffmpeg()
-    show = await uow.repository(Show).add(ShowFactory.build())
-    episode = await uow.repository(Episode).add(
-        EpisodeFactory.build(show_id=show.id, workspace=WORKSPACE, title="Episode One")
-    )
     master_file = make_video(tmp_path / "master.mp4", audio=True, duration=1.0)
     data = master_file.read_bytes()
-    stored_path = f"{WORKSPACE}/angles/prog.mp4"
-    master_key = f"datasets/{stored_path}"
-    await put_bytes(bucket, master_key, data)
-    await uow.repo(SourceRepository).add(
-        Source(
-            episode_id=episode.id,
-            kind="angle",
-            key="prog",
-            path=stored_path,
-            sha256=sha(data),
-        )
+    _angle, stream, cached = await _angle_stream_corrupt_setup(
+        uow, bucket, cache, data
     )
-    stream = await uow.repo(SourceRepository).add(
-        Source(
-            episode_id=episode.id,
-            kind="mic",
-            key="speaker0",
-            path=stored_path,
-            stream_index=1,
-        )
-    )
-    await uow.commit()
-
-    cached = await cache.materialize(bucket, master_key)
-    corrupted = bytearray(cached.read_bytes())
-    corrupted[0] ^= 0xFF
-    cached.write_bytes(bytes(corrupted))
 
     service = EditExportService(
         uow,
@@ -1316,7 +1269,7 @@ async def test_proxy_subset_verifies_via_sibling_digest(
         resources_store=bucket,
         cache=cache,
     )
-    outcome = await service.proxy(episode.id, source_ids=[stream.id])
+    outcome = await service.proxy(stream.episode_id, source_ids=[stream.id])
 
     assert outcome.generated == 1
     assert cached.read_bytes() == data

@@ -73,19 +73,23 @@ def _table_names(engine) -> set[str]:  # type: ignore[no-untyped-def]
         return {row[0] for row in rows}
 
 
-def test_upgrade_check_downgrade_upgrade() -> None:
+def _fresh_head():
+    """Reset the migrations DB to head; return (config, engine, url)."""
+
     _ensure_database(MIGRATIONS_DB)
     url = _migration_url()
     config = alembic_config(url)
-
-    # Start from a clean database even if a previous run stopped mid-cycle.
     command.downgrade(config, "base")
     command.upgrade(config, "head")
     command.check(config)
+    return config, create_engine(url, poolclass=NullPool), url
 
-    engine = create_engine(url, poolclass=NullPool)
+
+def test_head_tables_extensions_vectors_and_uuid() -> None:
+    _config, engine, _url = _fresh_head()
     try:
-        assert _table_names(engine) == EXPECTED_TABLES | {"alembic_version"}
+        # Superset, not equality: new tables may be added by later revisions.
+        assert EXPECTED_TABLES | {"alembic_version"} <= _table_names(engine)
 
         with engine.connect() as connection:
             extensions = {
@@ -117,67 +121,6 @@ def test_upgrade_check_downgrade_upgrade() -> None:
                 )
             }
             assert biometric_indexes == EXPECTED_BIOMETRIC_FK_INDEXES
-
-            turn_face_index = connection.execute(
-                text(
-                    "SELECT indexname FROM pg_indexes "
-                    "WHERE schemaname = 'public' AND tablename = 'speaker_turn' "
-                    "AND indexname = 'ix_speaker_turn_face_track_id'"
-                )
-            ).scalar()
-            assert turn_face_index == "ix_speaker_turn_face_track_id"
-            turn_face_delete = connection.execute(
-                text(
-                    "SELECT confdeltype FROM pg_constraint "
-                    "WHERE conname = 'fk_speaker_turn_face_track_id_face_track'"
-                )
-            ).scalar_one()
-            # 'n' is ON DELETE SET NULL: a re-run of face detection must not
-            # delete the speaker turns.
-            assert turn_face_delete == "n"
-
-            resource_indexes = {
-                row[0]
-                for row in connection.execute(
-                    text(
-                        "SELECT indexname FROM pg_indexes "
-                        "WHERE schemaname = 'public' AND tablename = 'show_resource'"
-                    )
-                )
-            }
-            assert {
-                "uq_show_resource_active_name",
-                "ix_show_resource_show_id_kind",
-                "ix_show_resource_sha256",
-            } <= resource_indexes
-            active_name_index = connection.execute(
-                text(
-                    "SELECT indexdef FROM pg_indexes "
-                    "WHERE schemaname = 'public' "
-                    "AND indexname = 'uq_show_resource_active_name'"
-                )
-            ).scalar_one()
-            # Archived revisions are exempt, so replace keeps its history.
-            assert "UNIQUE" in active_name_index.upper()
-            assert "archived_at IS NULL" in active_name_index
-
-            resource_delete = connection.execute(
-                text(
-                    "SELECT confdeltype FROM pg_constraint "
-                    "WHERE conname = 'fk_show_resource_show_id_show'"
-                )
-            ).scalar_one()
-            # 'c' is ON DELETE CASCADE: an archived blob row dies with its show.
-            assert resource_delete == "c"
-
-            resource_kind_check = connection.execute(
-                text(
-                    "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
-                    "WHERE conname = 'ck_show_resource_kind'"
-                )
-            ).scalar_one()
-            for kind in ("font", "end_card", "brand", "sfx"):
-                assert kind in resource_kind_check
 
             columns = {
                 (row[0], row[1])
@@ -220,95 +163,6 @@ def test_upgrade_check_downgrade_upgrade() -> None:
             } <= columns
             assert ("show_resource", "details") not in columns
 
-            # 0017: storage-root columns and the storage check are gone
-            # (storage is S3 upload only; the columns had no readers left).
-            assert {
-                ("source", "root"),
-                ("episode", "storage"),
-                ("episode", "media_root"),
-                ("episode", "media_path"),
-            }.isdisjoint(columns)
-            storage_check = connection.execute(
-                text(
-                    "SELECT count(*) FROM pg_constraint "
-                    "WHERE conname = 'ck_episode_storage'"
-                )
-            ).scalar_one()
-            assert storage_check == 0
-
-            resource_metadata_default = connection.execute(
-                text(
-                    "SELECT column_default FROM information_schema.columns "
-                    "WHERE table_schema = 'public' AND table_name = 'show_resource' "
-                    "AND column_name = 'metadata'"
-                )
-            ).scalar_one()
-            assert "'{}'::jsonb" in resource_metadata_default
-
-            # 0014: transcript pointer columns, defaulted so pre-0014 episode
-            # rows read as "nothing published" (generation 0, empty digests).
-            pointer_columns = {
-                row[0]: (row[1], row[2], row[3])
-                for row in connection.execute(
-                    text(
-                        "SELECT column_name, data_type, is_nullable, column_default "
-                        "FROM information_schema.columns "
-                        "WHERE table_schema = 'public' AND table_name = 'episode' "
-                        "AND column_name IN ('transcript_generation', "
-                        "'transcript_sha256', 'captions_sha256')"
-                    )
-                )
-            }
-            assert pointer_columns == {
-                "transcript_generation": ("integer", "NO", "0"),
-                "transcript_sha256": ("text", "NO", "''::text"),
-                "captions_sha256": ("text", "NO", "''::text"),
-            }
-
-            # 0016: face-track provenance/detections, all nullable, no defaults.
-            provenance_columns = {
-                row[0]: (row[1], row[2], row[3])
-                for row in connection.execute(
-                    text(
-                        "SELECT column_name, data_type, is_nullable, column_default "
-                        "FROM information_schema.columns "
-                        "WHERE table_schema = 'public' AND table_name = 'face_track' "
-                        "AND column_name IN ('embedding_model', "
-                        "'embedding_dim', 'detections')"
-                    )
-                )
-            }
-            assert provenance_columns == {
-                "embedding_model": ("text", "YES", None),
-                "embedding_dim": ("integer", "YES", None),
-                "detections": ("jsonb", "YES", None),
-            }
-
-            # job.params: JSONB, NOT NULL and defaulted so pre-0012 rows stay
-            # valid after the upgrade.
-            job_params_type, job_params_nullable, job_params_default = (
-                connection.execute(
-                    text(
-                        "SELECT data_type, is_nullable, column_default "
-                        "FROM information_schema.columns "
-                        "WHERE table_schema = 'public' AND table_name = 'job' "
-                        "AND column_name = 'params'"
-                    )
-                ).one()
-            )
-            assert job_params_type == "jsonb"
-            assert job_params_nullable == "NO"
-            assert "'{}'::jsonb" in job_params_default
-
-            nulls_not_distinct = connection.execute(
-                text(
-                    "SELECT i.indnullsnotdistinct FROM pg_index i "
-                    "JOIN pg_class c ON c.oid = i.indexrelid "
-                    "WHERE c.relname = 'uq_job_input'"
-                )
-            ).scalar()
-            assert nulls_not_distinct is True
-
             vector_types = {
                 (row[0], row[1]): row[2]
                 for row in connection.execute(
@@ -338,8 +192,71 @@ def test_upgrade_check_downgrade_upgrade() -> None:
                 )
             ).scalar_one()
             assert "uuidv7()" in uuid_defaults
+    finally:
+        engine.dispose()
 
-            # 0013: edit_project / edit_project_revision.
+
+def test_speaker_turn_face_track_fk_set_null() -> None:
+    _config, engine, _url = _fresh_head()
+    try:
+        with engine.connect() as connection:
+            turn_face_index = connection.execute(
+                text(
+                    "SELECT indexname FROM pg_indexes "
+                    "WHERE schemaname = 'public' AND tablename = 'speaker_turn' "
+                    "AND indexname = 'ix_speaker_turn_face_track_id'"
+                )
+            ).scalar()
+            assert turn_face_index == "ix_speaker_turn_face_track_id"
+            turn_face_delete = connection.execute(
+                text(
+                    "SELECT confdeltype FROM pg_constraint "
+                    "WHERE conname = 'fk_speaker_turn_face_track_id_face_track'"
+                )
+            ).scalar_one()
+            # 'n' is ON DELETE SET NULL: a re-run of face detection must not
+            # delete the speaker turns.
+            assert turn_face_delete == "n"
+    finally:
+        engine.dispose()
+
+
+def test_job_params_shape_0012() -> None:
+    _config, engine, _url = _fresh_head()
+    try:
+        with engine.connect() as connection:
+            # job.params: JSONB, NOT NULL and defaulted so pre-0012 rows stay
+            # valid after the upgrade.
+            job_params_type, job_params_nullable, job_params_default = (
+                connection.execute(
+                    text(
+                        "SELECT data_type, is_nullable, column_default "
+                        "FROM information_schema.columns "
+                        "WHERE table_schema = 'public' AND table_name = 'job' "
+                        "AND column_name = 'params'"
+                    )
+                ).one()
+            )
+            assert job_params_type == "jsonb"
+            assert job_params_nullable == "NO"
+            assert "'{}'::jsonb" in job_params_default
+
+            nulls_not_distinct = connection.execute(
+                text(
+                    "SELECT i.indnullsnotdistinct FROM pg_index i "
+                    "JOIN pg_class c ON c.oid = i.indexrelid "
+                    "WHERE c.relname = 'uq_job_input'"
+                )
+            ).scalar()
+            assert nulls_not_distinct is True
+    finally:
+        engine.dispose()
+
+
+def test_edit_project_schema_0013() -> None:
+    _config, engine, _url = _fresh_head()
+    try:
+        with engine.connect() as connection:
             edit_columns = {
                 (row[0], row[1], row[2])
                 for row in connection.execute(
@@ -427,7 +344,159 @@ def test_upgrade_check_downgrade_upgrade() -> None:
                 )
             }
             assert "ix_edit_project_revision_project_id" in revision_indexes
+    finally:
+        engine.dispose()
 
+
+def test_transcript_pointer_shape_0014() -> None:
+    _config, engine, _url = _fresh_head()
+    try:
+        with engine.connect() as connection:
+            # 0014: transcript pointer columns, defaulted so pre-0014 episode
+            # rows read as "nothing published" (generation 0, empty digests).
+            pointer_columns = {
+                row[0]: (row[1], row[2], row[3])
+                for row in connection.execute(
+                    text(
+                        "SELECT column_name, data_type, is_nullable, column_default "
+                        "FROM information_schema.columns "
+                        "WHERE table_schema = 'public' AND table_name = 'episode' "
+                        "AND column_name IN ('transcript_generation', "
+                        "'transcript_sha256', 'captions_sha256')"
+                    )
+                )
+            }
+            assert pointer_columns == {
+                "transcript_generation": ("integer", "NO", "0"),
+                "transcript_sha256": ("text", "NO", "''::text"),
+                "captions_sha256": ("text", "NO", "''::text"),
+            }
+    finally:
+        engine.dispose()
+
+
+def test_show_resource_schema() -> None:
+    _config, engine, _url = _fresh_head()
+    try:
+        with engine.connect() as connection:
+            resource_indexes = {
+                row[0]
+                for row in connection.execute(
+                    text(
+                        "SELECT indexname FROM pg_indexes "
+                        "WHERE schemaname = 'public' AND tablename = 'show_resource'"
+                    )
+                )
+            }
+            assert {
+                "uq_show_resource_active_name",
+                "ix_show_resource_show_id_kind",
+                "ix_show_resource_sha256",
+            } <= resource_indexes
+            active_name_index = connection.execute(
+                text(
+                    "SELECT indexdef FROM pg_indexes "
+                    "WHERE schemaname = 'public' "
+                    "AND indexname = 'uq_show_resource_active_name'"
+                )
+            ).scalar_one()
+            # Archived revisions are exempt, so replace keeps its history.
+            assert "UNIQUE" in active_name_index.upper()
+            assert "archived_at IS NULL" in active_name_index
+
+            resource_delete = connection.execute(
+                text(
+                    "SELECT confdeltype FROM pg_constraint "
+                    "WHERE conname = 'fk_show_resource_show_id_show'"
+                )
+            ).scalar_one()
+            # 'c' is ON DELETE CASCADE: an archived blob row dies with its show.
+            assert resource_delete == "c"
+
+            resource_kind_check = connection.execute(
+                text(
+                    "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                    "WHERE conname = 'ck_show_resource_kind'"
+                )
+            ).scalar_one()
+            for kind in ("font", "end_card", "brand", "sfx"):
+                assert kind in resource_kind_check
+
+            resource_metadata_default = connection.execute(
+                text(
+                    "SELECT column_default FROM information_schema.columns "
+                    "WHERE table_schema = 'public' AND table_name = 'show_resource' "
+                    "AND column_name = 'metadata'"
+                )
+            ).scalar_one()
+            assert "'{}'::jsonb" in resource_metadata_default
+    finally:
+        engine.dispose()
+
+
+def test_face_track_provenance_shape_0016() -> None:
+    _config, engine, _url = _fresh_head()
+    try:
+        with engine.connect() as connection:
+            # 0016: face-track provenance/detections, all nullable, no defaults.
+            provenance_columns = {
+                row[0]: (row[1], row[2], row[3])
+                for row in connection.execute(
+                    text(
+                        "SELECT column_name, data_type, is_nullable, column_default "
+                        "FROM information_schema.columns "
+                        "WHERE table_schema = 'public' AND table_name = 'face_track' "
+                        "AND column_name IN ('embedding_model', "
+                        "'embedding_dim', 'detections')"
+                    )
+                )
+            }
+            assert provenance_columns == {
+                "embedding_model": ("text", "YES", None),
+                "embedding_dim": ("integer", "YES", None),
+                "detections": ("jsonb", "YES", None),
+            }
+    finally:
+        engine.dispose()
+
+
+def test_storage_columns_removed_0017() -> None:
+    _config, engine, _url = _fresh_head()
+    try:
+        with engine.connect() as connection:
+            columns = {
+                (row[0], row[1])
+                for row in connection.execute(
+                    text(
+                        "SELECT table_name, column_name "
+                        "FROM information_schema.columns "
+                        "WHERE table_schema = 'public'"
+                    )
+                )
+            }
+            # 0017: storage-root columns and the storage check are gone
+            # (storage is S3 upload only; the columns had no readers left).
+            assert {
+                ("source", "root"),
+                ("episode", "storage"),
+                ("episode", "media_root"),
+                ("episode", "media_path"),
+            }.isdisjoint(columns)
+            storage_check = connection.execute(
+                text(
+                    "SELECT count(*) FROM pg_constraint "
+                    "WHERE conname = 'ck_episode_storage'"
+                )
+            ).scalar_one()
+            assert storage_check == 0
+    finally:
+        engine.dispose()
+
+
+def test_season_schema_0018() -> None:
+    _config, engine, _url = _fresh_head()
+    try:
+        with engine.connect() as connection:
             # 0018: season grouping. One name per show (CITEXT unique);
             # seasons die with their show (CASCADE) while episodes are
             # merely unseasoned (SET NULL).
@@ -483,6 +552,11 @@ def test_upgrade_check_downgrade_upgrade() -> None:
             assert tuple(season_id_column) == ("uuid", "YES")
     finally:
         engine.dispose()
+
+
+def test_downgrade_to_base_removes_tables_and_reupgrades() -> None:
+    config, engine, url = _fresh_head()
+    engine.dispose()
 
     command.downgrade(config, "base")
     engine = create_engine(url, poolclass=NullPool)

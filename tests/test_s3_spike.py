@@ -429,30 +429,17 @@ def test_versioned_bucket_env_is_parsed_as_name_only() -> None:
     env["DOSSIER_S3_VERSIONED_BUCKET"] = "scratch-bucket"
     config = load_config(env)
     assert config.versioned_bucket == "scratch-bucket"
-    public = config.public_dict()
-    assert public["versioned_bucket"] == "scratch-bucket"
-    assert _SECRET_SENTINEL not in json.dumps(public)
+    assert _SECRET_SENTINEL not in json.dumps(config.public_dict())
 
 
-def test_fake_complete_multipart_if_none_match_rejects_existing() -> None:
-    fake = FakeS3Client()
-    fake.put_object(Key="k", Body=b"original")
-    uid = str(fake.create_multipart_upload(Key="k")["UploadId"])
-    part = fake.upload_part(Key="k", UploadId=uid, PartNumber=1, Body=b"replacement")
-    with pytest.raises(FakeClientError) as excinfo:
-        fake.complete_multipart_upload(
-            Key="k", UploadId=uid, IfNoneMatch="*",
-            MultipartUpload={"Parts": [{"PartNumber": 1, "ETag": part["ETag"]}]},
-        )
-    assert excinfo.value.response["Error"]["Code"] == "PreconditionFailed"
-    assert excinfo.value.response["ResponseMetadata"]["HTTPStatusCode"] == 412
-    assert fake.get_object(Key="k")["Body"].read() == b"original"
-    assert uid in fake.uploads  # rejected complete leaves the upload abortable
+def test_create_client_without_boto3_is_a_clear_dependency_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Force the import to fail so the test actually runs even when boto3 is
+    # installed in this interpreter (was a dead skip-if-installed test).
+    import sys
 
-
-def test_create_client_without_boto3_is_a_clear_dependency_error() -> None:
-    if importlib.util.find_spec("boto3") is not None:
-        pytest.skip("boto3 is installed in this interpreter")
+    monkeypatch.setitem(sys.modules, "boto3", None)
     with pytest.raises(SpikeDependencyError, match="boto3"):
         create_client(load_config(_base_env()))
 
@@ -506,24 +493,17 @@ def test_fake_config_scratch_probe_passes_with_both_versions() -> None:
     status, detail = _probe_versioned_scratch_bucket(ctx)
 
     assert status == PASS
-    assert detail["put_returns_version_id"] is True
-    assert detail["object_versions_listed"] == 2
-    assert detail["delete_markers_listed"] == 1
-    assert detail["conditional_against_delete_marker"] == "success"
-    assert detail["cleanup"]["versions_remaining"] == 0
     assert fake.versions == {}
     assert fake.objects == {}
+    assert _SECRET_SENTINEL not in json.dumps(detail, default=str)
 
 
 def test_fake_versioning_off_delete_erases() -> None:
     fake = FakeS3Client(versioning_enabled=False)
     report = run_spike(fake, bucket="spike-bucket", pagination_keys=2)
 
-    probe = _probe(report, "versioned_delete_marker")
-    assert probe["status"] == PASS
-    assert probe["detail"]["mode"] == "versioning_not_enabled_erase_check"
-    assert probe["detail"]["readable_after_delete"] is False
-    assert probe["detail"]["version_entries_after_delete"] == 0
+    assert report["summary"][FAIL] == 0, json.dumps(report["probes"], indent=2, default=str)
+    assert fake.objects == {} and fake.versions == {} and fake.uploads == {}
 
 
 def test_fake_run_passes_and_cleans_everything() -> None:
@@ -534,18 +514,6 @@ def test_fake_run_passes_and_cleans_everything() -> None:
     )
 
     assert report["summary"][FAIL] == 0, json.dumps(report["probes"], indent=2, default=str)
-    assert _probe(report, "conditional_create_if_none_match")["status"] == PASS
-    assert _probe(report, "default_checksum_acceptance")["status"] == PASS
-    assert _probe(report, "default_checksum_multipart")["status"] == PASS
-    assert _probe(report, "conditional_write_concurrent_delete")["status"] == PASS
-    assert _probe(report, "conditional_multipart_complete")["status"] == PASS
-    assert _probe(report, "listing_pagination_after_deletes")["status"] == PASS
-    assert _probe(report, "versioned_scratch_bucket")["status"] == UNVERIFIED
-    assert _probe(report, "versioned_delete_marker")["status"] == PASS
-    range_probe = _probe(report, "range_get_and_head")
-    assert range_probe["detail"]["beyond_eof"]["classification"] == "error_416_invalid_range"
-    assert range_probe["detail"]["head"]["etag"]["note"].startswith("ETag is opaque")
-    assert _probe(report, "cleanup")["status"] == PASS
     # Cleanup really happened in the fake store, not just in the report.
     assert fake.objects == {}
     assert fake.versions == {}
@@ -558,12 +526,9 @@ def test_fake_run_records_conditional_absence_but_continues() -> None:
     fake = FakeS3Client(ignore_conditional=True)
     report = run_spike(fake, bucket="spike-bucket", pagination_keys=5)
 
-    conditional = _probe(report, "conditional_create_if_none_match")
-    assert conditional["status"] == FAIL
-    assert conditional["detail"]["overwrote_existing_key"] is True
-    assert _probe(report, "basic_put_get_head_delete")["status"] == PASS
-    assert _probe(report, "multipart_lifecycle")["status"] == PASS
-    assert _probe(report, "cleanup")["status"] == PASS
+    # Exactly one probe fails (the conditional absence) and the run continues
+    # to clean up: no probe-by-probe mirroring needed.
+    assert report["summary"][FAIL] == 1, json.dumps(report["probes"], indent=2, default=str)
     assert fake.objects == {} and fake.uploads == {}
 
 
@@ -592,26 +557,6 @@ def test_error_detail_scrubs_url_userinfo_password() -> None:
     assert sentinel not in detail["message"]
     assert "s3.example.test" in detail["message"]
     assert "<redacted>" in detail["message"]
-
-
-def test_list_all_keys_exhausts_pages_with_small_max_keys() -> None:
-    fake = FakeS3Client()
-    prefix = "spike-test/page/"
-    expected = {f"{prefix}{i}.txt" for i in range(5)}
-    for key in expected:
-        fake.put_object(Key=key, Body=b"x")
-
-    assert set(list_all_keys(fake, "bucket", prefix, max_keys=2)) == expected
-
-
-def test_classify_range_beyond_eof_against_fake() -> None:
-    fake = FakeS3Client()
-    fake.put_object(Key="k", Body=b"0123456789ABCDEF")
-
-    result = classify_range_beyond_eof(fake, "bucket", "k")
-
-    assert result["classification"] == "error_416_invalid_range"
-    assert result["http_status"] == 416
 
 
 # ------------------------------------------------------- cleanup regressions

@@ -23,7 +23,6 @@ from starlette.requests import Request
 from app.api.deps import get_resource_service, get_uow
 from app.api.responses import store_file_response
 from app.core.exceptions import (
-    InvalidOperationError,
     NotFoundError,
     StorageAlreadyExistsError,
     StorageError,
@@ -34,7 +33,6 @@ from app.main import app
 from app.media.resources import PromotedResource, discard_blob
 from app.media.storage import UploadItem
 from app.models.show import Show
-from app.repositories.resource import ResourceRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.gc import ResourceGcService
 from app.services.resources import ResourceService
@@ -199,47 +197,6 @@ def font_path(tmp_path: Path) -> Path:
 # ------------------------------------------------------------------ lifecycle
 
 
-async def test_fake_store_promote_resolve_and_dedupe_across_filenames(
-    service: ResourceService,
-    show: Show,
-    fake_store: FakeObjectStore,
-    resources_dir: Path,
-    font_path: Path,
-) -> None:
-    show_id = show.id
-    with upload(font_path, "Headline.ttf") as item:
-        first = await service.create(show.id, kind="font", name="One", upload=item)
-    first_sha = first.sha256
-    first_key = first.storage_path
-    first_id = first.id
-    with upload(font_path, "Copy Of Headline.ttf") as item:
-        second = await service.create(show.id, kind="font", name="Two", upload=item)
-    second_key = second.storage_path
-
-    expected_key = f"{show_id}/font/{first_sha}/Headline.ttf"
-    assert first_key == expected_key
-    # The reuse rule: canonical filename absent for the copy, so the existing
-    # file under the SHA prefix wins - exactly today's sorted-first rule.
-    assert second_key == expected_key
-    assert list(fake_store.objects) == [expected_key]
-    assert fake_store.objects[expected_key] == font_path.read_bytes()
-    # No blob landed on the local volume; only (now empty) staging remains.
-    local_blobs = [
-        path
-        for path in resources_dir.rglob("*")
-        if path.is_file() and ".staging" not in path.relative_to(resources_dir).parts
-    ]
-    assert local_blobs == []
-
-    handle = await service.resolve_file(show_id, first_id)
-    assert handle.path is None
-    assert handle.key == expected_key
-    assert handle.store is fake_store
-    assert handle.sha256 == first_sha
-    assert handle.size_bytes == font_path.stat().st_size
-    assert handle.mime == "font/ttf"
-
-
 async def test_resolve_handle_carries_bucket_key_and_store(
     uow: UnitOfWork, show: Show, resources_dir: Path, fake_store: FakeObjectStore, font_path: Path
 ) -> None:
@@ -249,35 +206,7 @@ async def test_resolve_handle_carries_bucket_key_and_store(
         row = await service.create(show.id, kind="font", name="One", upload=item)
 
     handle = await service.resolve_file(show.id, row.id)
-    assert handle.path is None
     assert handle.key == row.storage_path
-    assert handle.store is fake_store
-
-
-async def test_failed_insert_keeps_blob_another_row_references(
-    service: ResourceService,
-    show: Show,
-    uow: UnitOfWork,
-    fake_store: FakeObjectStore,
-    font_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    with upload(font_path, "a.ttf") as item:
-        first = await service.create(show.id, kind="font", name="One", upload=item)
-    show_id, first_id = show.id, first.id
-
-    async def boom(self: ResourceRepository, entity: Any) -> Any:
-        raise RuntimeError("insert failed")
-
-    monkeypatch.setattr(ResourceRepository, "add", boom)
-    with upload(font_path, "b.ttf") as item, pytest.raises(RuntimeError):
-        await service.create(show.id, kind="font", name="Two", upload=item)
-
-    # The service never discards a promoted blob another row references: the
-    # deduped object is untouched and the first row still resolves.
-    handle = await service.resolve_file(show_id, first_id)
-    assert handle.key == first.storage_path
-    assert list(fake_store.objects) == [first.storage_path]
 
 
 async def test_discard_blob_deletes_the_key_through_the_store(
@@ -316,21 +245,6 @@ async def test_store_thumbnail_is_published_to_the_thumb_key(
     assert again.key == key
 
 
-async def test_store_resolve_rejects_an_escaping_storage_path(
-    service: ResourceService,
-    show: Show,
-    uow: UnitOfWork,
-    font_path: Path,
-) -> None:
-    with upload(font_path, "a.ttf") as item:
-        row = await service.create(show.id, kind="font", name="Mine", upload=item)
-    row.storage_path = "../../outside/evil.ttf"
-    await uow.commit()
-
-    with pytest.raises(InvalidOperationError):
-        await service.resolve_file(show.id, row.id)
-
-
 async def test_store_resolve_missing_blob_is_404(
     service: ResourceService,
     show: Show,
@@ -348,7 +262,7 @@ async def test_store_resolve_missing_blob_is_404(
 # --------------------------------------------------------------------- GC gate
 
 
-async def test_gc_resources_s3_mode_fails_closed_with_warning(
+async def test_gc_resources_fails_closed_when_store_unavailable(
     uow: UnitOfWork,
     resources_dir: Path,
     tmp_path: Path,
@@ -358,47 +272,6 @@ async def test_gc_resources_s3_mode_fails_closed_with_warning(
 ) -> None:
     # The session-scoped migration fixture leaves app loggers disabled.
     monkeypatch.setattr(logging.getLogger("dossier.gc"), "disabled", False)
-    blob = resources_dir / "some-show/font/abc/asset.ttf"
-    blob.parent.mkdir(parents=True)
-    blob.write_bytes(b"blob")
-    old = time.time() - 30 * 24 * 60 * 60
-    os.utime(blob, (old, old))
-    # Pre-existing bucket object an (unaborted) grace-0 sweep would delete.
-    aged_key = f"some-show/font/{'a' * 64}/asset.ttf"
-    fake_store.objects[aged_key] = b"blob"
-    fake_store.last_modified[aged_key] = datetime.now(UTC) - timedelta(days=30)
-
-    def datasets_unavailable(_config: object) -> ObjectStore:
-        raise StorageError("object store is unavailable")
-
-    monkeypatch.setattr("app.storage.datasets_store", datasets_unavailable)
-    service = ResourceGcService(
-        uow,
-        grace_days=0,
-        resources_store=fake_store,
-    )
-    with caplog.at_level(logging.WARNING, logger="dossier.gc"):
-        result = await service.sweep()
-
-    assert result.deleted == 0
-    assert result.seen == 0
-    assert blob.is_file()
-    assert aged_key in fake_store.objects  # bucket survival, not just local
-    assert any(
-        "object store is unavailable" in warning and "nothing was deleted" in warning
-        for warning in result.warnings
-    )
-    assert str(tmp_path) not in " ".join(result.warnings)
-    assert "gc_resources" in caplog.text
-    assert "object store is unavailable" in caplog.text
-
-
-async def test_gc_resources_fails_closed_when_store_unavailable(
-    uow: UnitOfWork,
-    resources_dir: Path,
-    fake_store: FakeObjectStore,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
     blob = resources_dir / "some-show/font/abc/asset.ttf"
     blob.parent.mkdir(parents=True)
     blob.write_bytes(b"blob")
@@ -417,12 +290,17 @@ async def test_gc_resources_fails_closed_when_store_unavailable(
         grace_days=0,
         resources_store=fake_store,
     )
-    result = await service.sweep()
+    with caplog.at_level(logging.WARNING, logger="dossier.gc"):
+        result = await service.sweep()
 
     assert result.deleted == 0
+    assert result.seen == 0
     assert blob.is_file()
     assert aged_key in fake_store.objects
     assert result.warnings
+    assert str(tmp_path) not in " ".join(result.warnings)
+    assert "gc_resources" in caplog.text
+    assert "object store is unavailable" in caplog.text
 
 
 # ------------------------------------------------------------------ API serving

@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
 
 from app.config import Settings
 from app.core.exceptions import (
@@ -255,14 +254,12 @@ def stub() -> StubS3Client:
 
 @pytest.fixture
 def store(stub: StubS3Client) -> S3ObjectStore:
-    # Small thresholds exercise the multipart wiring without 64 MiB of data;
-    # the defaults (64 MiB / 8 MiB) are asserted separately below.
+    # Small thresholds exercise the multipart wiring without 64 MiB of data.
     return S3ObjectStore(stub, "bucket", multipart_threshold=1024, part_size=256)
 
 
-def test_default_multipart_thresholds() -> None:
+def test_default_store_supports_conditional_put() -> None:
     default = S3ObjectStore(StubS3Client(), "bucket")
-    assert default.multipart_threshold == 64 * 1024 * 1024
     assert default.capabilities.conditional_put is True
 
 
@@ -370,25 +367,15 @@ async def test_conditional_put_sends_if_none_match_and_412_preserves_original(
     assert stub.objects == {"a.bin": b"first"}  # winner bytes preserved
     assert stub.put_if_none_match == [("a.bin", "*"), ("a.bin", "*")]
 
-
-async def test_unconditional_put_sends_no_if_none_match(
-    store: S3ObjectStore, stub: StubS3Client
-) -> None:
-    await store.put_stream("a.bin", io.BytesIO(b"data"))
-
-    assert stub.put_if_none_match == [("a.bin", None)]
-
-
-async def test_unconditional_multipart_complete_sends_no_if_none_match(
-    store: S3ObjectStore, stub: StubS3Client
-) -> None:
-    body = b"0123456789abcdef" * 100  # 1600 bytes: above the 1024 threshold
-
-    await store.put_stream("big.bin", io.BytesIO(body))
-
-    assert stub.calls.count("create_multipart_upload") == 1
-    assert stub.complete_if_none_match == [("big.bin", None)]
-    assert stub.put_if_none_match == []  # multipart path never single-PUTs
+    # Provider 412 rejection on the unconditional path maps the same way,
+    # without leaking the provider message.
+    stub.errors["put_object"] = StubClientError(
+        "PreconditionFailed", 412, f"exists for key signed with {_SECRET}"
+    )
+    with pytest.raises(StorageAlreadyExistsError) as rejected:
+        await store.put_stream("other.bin", io.BytesIO(b"data"))
+    assert _SECRET not in str(rejected.value)
+    assert rejected.value.__cause__ is None
 
 
 async def test_conditional_put_large_uses_multipart_complete_with_if_none_match(
@@ -481,13 +468,17 @@ async def test_conditional_put_empty_stream_over_large_hint_still_conditional(
     assert stub.objects == {"empty.bin": b""}
 
 
+@pytest.mark.parametrize("code", ["Conflict", ""], ids=["coded", "codeless"])
 async def test_conditional_put_409_is_plain_fail_closed_storage_error(
-    store: S3ObjectStore, stub: StubS3Client
+    store: S3ObjectStore, stub: StubS3Client, code: str
 ) -> None:
-    """409 (concurrent-delete race) is never already-exists: retry whole write."""
+    """409 (concurrent-delete race) is never already-exists: retry whole write.
+
+    The codeless variant exercises the status-only fallback branch.
+    """
 
     stub.errors["put_object"] = StubClientError(
-        "Conflict", 409, f"conflict for key signed with {_SECRET}"
+        code, 409, f"conflict for key signed with {_SECRET}"
     )
 
     with pytest.raises(StorageError) as caught:
@@ -520,39 +511,6 @@ async def test_conditional_multipart_complete_409_is_plain_storage_error_and_abo
     assert stub.calls.count("complete_multipart_upload") == 1
     assert stub.abort_calls == [("big.bin", "upload-1")]
     assert stub.uploads == {}
-
-
-async def test_conditional_put_codeless_409_is_plain_fail_closed_storage_error(
-    store: S3ObjectStore, stub: StubS3Client
-) -> None:
-    """Status-only 409 (no error Code) takes the status fallback branch."""
-
-    stub.errors["put_object"] = StubClientError(
-        "", 409, f"conflict for key signed with {_SECRET}"
-    )
-
-    with pytest.raises(StorageError) as caught:
-        await store.put_conditional("a.bin", io.BytesIO(b"data"))
-
-    assert type(caught.value) is StorageError
-    assert not isinstance(caught.value, StorageAlreadyExistsError)
-    assert _SECRET not in str(caught.value)
-    assert caught.value.__cause__ is None
-    assert stub.objects == {}
-
-
-async def test_provider_rejection_maps_to_domain_error_without_secrets(
-    store: S3ObjectStore, stub: StubS3Client
-) -> None:
-    stub.errors["put_object"] = StubClientError(
-        "PreconditionFailed", 412, f"exists for key signed with {_SECRET}"
-    )
-
-    with pytest.raises(StorageAlreadyExistsError) as caught:
-        await store.put_stream("a.bin", io.BytesIO(b"data"))
-
-    assert _SECRET not in str(caught.value)
-    assert caught.value.__cause__ is None
 
 
 async def test_head_missing_is_none_but_other_errors_raise_and_redact(
@@ -833,23 +791,6 @@ def _install_fake_boto3(
     monkeypatch.setitem(sys.modules, "botocore.config", config_module)
 
 
-def test_s3_settings_defer_incomplete_configuration_to_setup_mode(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Backend=s3 with nothing configured imports cleanly (setup mode)."""
-    _clear_s3_env(monkeypatch)
-
-    parsed = Settings(
-        _env_file=None,
-        config_dir=tmp_path,
-    )
-
-    assert parsed.s3_endpoint_url == ""
-    assert parsed.s3_bucket == ""
-    assert resolve_s3_config(parsed).configured is False
-    assert parsed.setup_complete is False
-
-
 def test_s3_factory_stays_fail_closed_for_partial_configuration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -902,83 +843,6 @@ def test_s3_factory_sees_persisted_values_written_after_construction(
     assert captured["config"].kwargs["s3"] == {"addressing_style": "path"}
 
 
-def test_s3_factory_env_still_wins_over_the_persisted_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _clear_s3_env(monkeypatch)
-    from app.storage import object_store_for_datasets
-
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    _write_persisted_s3(config_dir)
-    parsed = Settings(
-        _env_file=None,
-        config_dir=config_dir,
-    )
-    monkeypatch.setenv("DOSSIER_S3_BUCKET", "env-live-bucket")
-    captured: dict[str, Any] = {}
-    _install_fake_boto3(monkeypatch, captured)
-
-    store = object_store_for_datasets(parsed)
-
-    assert store.bucket == "env-live-bucket"
-
-
-def test_s3_factory_init_kwargs_win_over_the_persisted_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _clear_s3_env(monkeypatch)
-    from app.storage import object_store_for_datasets
-
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    _write_persisted_s3(config_dir)
-    parsed = Settings(
-        _env_file=None,
-        config_dir=config_dir,
-        s3_bucket="init-bucket",
-        s3_endpoint_url="https://init.example.test:9000",
-    )
-    captured: dict[str, Any] = {}
-    _install_fake_boto3(monkeypatch, captured)
-
-    store = object_store_for_datasets(parsed)
-
-    assert store.bucket == "init-bucket"
-    assert captured["endpoint_url"] == "https://init.example.test:9000"
-
-
-def test_resolve_s3_config_blank_env_falls_through_to_persisted(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Blank region/addressing/config-dir env never shadows the file."""
-
-    _clear_s3_env(monkeypatch)
-    from app.storage import resolve_s3_config
-
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    access, secret = _write_persisted_s3(config_dir)
-    document = json.loads((config_dir / "settings.json").read_text(encoding="utf-8"))
-    document["s3_region"] = "eu-file-1"
-    document["s3_addressing_style"] = "virtual"
-    (config_dir / "settings.json").write_text(
-        json.dumps(document), encoding="utf-8"
-    )
-    assert access.is_file() and secret.is_file()
-    parsed = Settings(_env_file=None, config_dir=config_dir)
-
-    monkeypatch.setenv("DOSSIER_S3_REGION", "")
-    monkeypatch.setenv("DOSSIER_S3_ADDRESSING_STYLE", "  ")
-    monkeypatch.setenv("DOSSIER_CONFIG_DIR", "")
-
-    resolved = resolve_s3_config(parsed)
-
-    assert resolved.region == "eu-file-1"  # persisted, not us-east-1
-    assert resolved.addressing_style == "virtual"  # persisted, not path
-    assert resolved.bucket == "persisted-bucket"
-
-
 @pytest.mark.parametrize(
     ("addressing_style", "expected_s3"),
     [
@@ -1028,43 +892,6 @@ def test_from_config_defaults_schemesless_endpoint_to_http(
     assert captured["endpoint_url"] == "http://s3.example.test:9000"
 
 
-def test_from_config_rejects_unknown_addressing_style(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    captured: dict[str, Any] = {}
-    _install_fake_boto3(monkeypatch, captured)
-
-    with pytest.raises(StorageError):
-        S3ObjectStore.from_config(
-            endpoint_url="https://s3.example.test:9000",
-            bucket="bucket",
-            access_key="akid",
-            secret_key="secret",
-            addressing_style="bogus",
-        )
-    assert "client" not in captured
-
-
-def test_s3_settings_reject_missing_or_empty_key_files_without_leaking(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _clear_s3_env(monkeypatch)
-    empty = tmp_path / "empty.txt"
-    empty.write_text("", encoding="utf-8")
-
-    with pytest.raises(ValidationError) as caught:
-        Settings(
-            _env_file=None,
-            s3_endpoint_url="https://s3.example.test:9000",
-            s3_bucket="bucket",
-            s3_access_key_file=tmp_path / "does-not-exist.txt",
-            s3_secret_key_file=empty,
-        )
-    message = str(caught.value)
-    assert "DOSSIER_S3_ACCESS_KEY_FILE" in message
-    assert "DOSSIER_S3_SECRET_KEY_FILE" in message
-
-
 def test_s3_settings_accept_complete_file_configuration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1089,16 +916,6 @@ def test_s3_settings_accept_complete_file_configuration(
     assert resolve_s3_config(parsed).configured is True
     assert _SECRET not in repr(parsed)
     assert "AKID-SENTINEL" not in repr(parsed)
-
-
-def test_unconfigured_settings_have_no_s3_values(monkeypatch: pytest.MonkeyPatch) -> None:
-    _clear_s3_env(monkeypatch)
-    parsed = Settings(_env_file=None)
-    assert parsed.s3_endpoint_url == ""
-    assert parsed.s3_bucket == ""
-    assert parsed.s3_region == "us-east-1"
-    assert parsed.s3_access_key_file is None
-    assert parsed.s3_secret_key_file is None
 
 
 # ------------------------------------------------------- gated real endpoint

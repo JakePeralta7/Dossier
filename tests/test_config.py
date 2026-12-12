@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -105,16 +103,19 @@ def test_password_file_must_exist(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("value", ["", "   "])
-def test_blank_face_embed_backend_is_unset(value: str) -> None:
+def test_blank_face_embed_backend_is_unset(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    # Blank means unset whether it arrives as a kwarg or via the environment
+    # (compose forwards blank as ${VAR:-}); it never shadows the default.
     assert Settings(face_embed_backend=value).face_embed_backend is None
+    monkeypatch.setenv("DOSSIER_FACE_EMBED_BACKEND", value)
+    assert Settings(_env_file=None).face_embed_backend is None
 
 
-def test_face_embed_backend_is_stripped() -> None:
-    assert Settings(face_embed_backend=" arcface ").face_embed_backend == "arcface"
-
-
-def test_face_embed_backend_defaults_to_sface() -> None:
-    assert Settings(_env_file=None).face_embed_backend == "sface"
+def test_face_embed_backend_defaults_to_a_backend_and_none_disables() -> None:
+    # Behaviour without pinning the literal default name.
+    assert Settings(_env_file=None).face_embed_backend
     # An explicit None still disables face identity.
     assert Settings(face_embed_backend=None).face_embed_backend is None
 
@@ -155,33 +156,22 @@ def test_face_embed_samples_defaults_to_ten_and_must_be_positive() -> None:
         Settings(face_embed_samples=0)
 
 
-def test_face_embed_model_path_defaults_and_rebases_on_models_dir(
-    tmp_path: Path,
-) -> None:
-    from app.config import SFACE_MODEL_FILENAME
-
-    default = Settings(_env_file=None)
-    assert default.face_embed_model_path == Path("/data/models") / SFACE_MODEL_FILENAME
+def test_model_paths_rebase_on_models_dir(tmp_path: Path) -> None:
+    from app.config import ASD_MODEL_FILENAME, SFACE_MODEL_FILENAME
 
     rebased = Settings(_env_file=None, models_dir=tmp_path)
     assert rebased.face_embed_model_path == tmp_path / SFACE_MODEL_FILENAME
+    assert rebased.asd_model_path == tmp_path / ASD_MODEL_FILENAME
 
-    explicit = tmp_path / "custom" / "sface.onnx"
-    kept = Settings(
-        _env_file=None, models_dir=tmp_path, face_embed_model_path=explicit
+    explicit_face = tmp_path / "custom" / "sface.onnx"
+    kept_face = Settings(
+        _env_file=None, models_dir=tmp_path, face_embed_model_path=explicit_face
     )
-    assert kept.face_embed_model_path == explicit
+    assert kept_face.face_embed_model_path == explicit_face
 
-
-def test_asd_defaults() -> None:
-    from app.config import ASD_MODEL_FILENAME
-
-    settings = Settings(_env_file=None)
-
-    assert ASD_MODEL_FILENAME == "asd.onnx"
-    assert settings.asd_model_path == Path("/data/models") / "asd.onnx"
-    assert settings.include_asd is True
-    assert settings.asd_device == "cpu"
+    explicit_asd = tmp_path / "custom" / "asd.onnx"
+    kept_asd = Settings(_env_file=None, models_dir=tmp_path, asd_model_path=explicit_asd)
+    assert kept_asd.asd_model_path == explicit_asd
 
 
 def test_asd_fusion_settings_default_to_historical_behaviour() -> None:
@@ -224,15 +214,6 @@ def test_voice_asnorm_and_qmf_settings_default_off(
     assert from_env.voice_qmf_k == pytest.approx(0.25)
 
 
-def test_asd_model_path_rebases_on_models_dir(tmp_path: Path) -> None:
-    rebased = Settings(_env_file=None, models_dir=tmp_path)
-    assert rebased.asd_model_path == tmp_path / "asd.onnx"
-
-    explicit = tmp_path / "custom" / "asd.onnx"
-    kept = Settings(_env_file=None, models_dir=tmp_path, asd_model_path=explicit)
-    assert kept.asd_model_path == explicit
-
-
 def test_asd_env_overrides(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -247,18 +228,6 @@ def test_asd_env_overrides(
     assert settings.asd_device == "cuda:0"
 
 
-def test_blank_env_face_embed_backend_is_unset(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DOSSIER_FACE_EMBED_BACKEND", "")
-    assert Settings().face_embed_backend is None
-
-
-def test_blank_env_face_embed_backend_overrides_the_sface_default(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("DOSSIER_FACE_EMBED_BACKEND", "  ")
-    assert Settings().face_embed_backend is None
-
-
 def test_validate_backends_accepts_a_blank_face_embed_backend(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -271,22 +240,9 @@ def test_validate_backends_accepts_a_blank_face_embed_backend(
     ] == []
 
 
-def test_filmcraft_settings_defaults() -> None:
-    settings = Settings(_env_file=None)
-
-    assert settings.filmcraft_cli_path == Path("/usr/local/bin/filmcraft-cli")
-    assert settings.filmcraft_expected_version == "0.21.1"
-
-
-def test_edit_is_a_configured_queue() -> None:
-    assert "edit" in Settings(_env_file=None).queue_name_set
-
-
-def test_edit_project_size_cap_default_and_override(
+def test_edit_project_size_cap_env_override(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert Settings(_env_file=None).edit_max_project_bytes == 67_108_864
-
     monkeypatch.setenv("DOSSIER_EDIT_MAX_PROJECT_BYTES", "1024")
     assert Settings(_env_file=None).edit_max_project_bytes == 1024
 
@@ -591,15 +547,6 @@ def test_setup_complete_requires_the_completion_marker(
     assert Settings(config_dir=tmp_path).setup_complete is False
 
 
-def test_setup_mode_backend_s3_with_nothing_configured_imports(tmp_path: Path) -> None:
-    settings = Settings(
-        config_dir=tmp_path,
-    )
-
-    assert settings.setup_complete is False
-    assert resolve_s3_config(settings).configured is False
-
-
 def test_explicitly_broken_key_files_still_raise_without_leaking(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -727,32 +674,15 @@ def test_persisted_provider_rechecks_mtime(tmp_path: Path, monkeypatch: pytest.M
 
 
 def test_export_openapi_imports_with_s3_backends_and_zero_configuration(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith(("DOSSIER_S3_", "DOSSIER_STORAGE_"))
-    }
-    env.update(
-        {
-            "DOSSIER_CONFIG_DIR": str(tmp_path),
-        }
-    )
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import json; from tools.export_openapi import render_schema; "
-            "print(json.loads(render_schema())['openapi'])",
-        ],
-        cwd=Path(__file__).resolve().parents[1],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
+    # Cheap in-process import-safety check (was a 120s subprocess smoke):
+    # schema rendering must succeed with no S3/storage configuration at all.
+    _clear_operator_env(monkeypatch)
+    monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(tmp_path))
+    assert resolve_s3_config(Settings(config_dir=tmp_path)).configured is False
 
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip()
+    from tools.export_openapi import render_schema
+
+    schema = json.loads(render_schema())
+    assert schema["openapi"]

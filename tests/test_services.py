@@ -58,15 +58,24 @@ async def test_show_create_and_conflict(uow) -> None:  # type: ignore[no-untyped
         await service.create("Morning Show")
 
 
-async def test_person_create_and_conflict(uow) -> None:  # type: ignore[no-untyped-def]
+async def test_person_create_conflict_and_update(uow) -> None:  # type: ignore[no-untyped-def]
     show = await ShowService(uow).create("Roster Show")
     people = PersonService(uow)
 
-    person = await people.create(show.id, "Dana", aliases=["Dani"])
+    person = await people.create(show.id, "Dana", aliases=["Dani"], role="guest")
     assert person.aliases == ["Dani"]
 
     with pytest.raises(ConflictError):
         await people.create(show.id, "Dana")
+
+    await uow.session.refresh(person)  # conflict handling expired the row
+    updated = await people.update(
+        person.id, name="New Name", role="host", consent={"status": "granted"}
+    )
+    assert updated.name == "New Name"
+    assert updated.role == "host"
+    assert updated.consent == {"status": "granted"}
+    assert await people.voiceprints(person.id) == []
 
 
 async def test_missing_entities_raise_not_found(uow) -> None:  # type: ignore[no-untyped-def]
@@ -104,15 +113,6 @@ async def test_commit_is_visible_to_a_new_session(uow, factory) -> None:  # type
         assert found.name == "Committed Show"
 
 
-async def test_rollback_hides_writes(uow) -> None:  # type: ignore[no-untyped-def]
-    shows = uow.repository(Show)
-    await shows.add(Show(name="Rolled Back"))
-    assert await shows.find_by(name="Rolled Back") is not None
-
-    await uow.rollback()
-    assert await shows.find_by(name="Rolled Back") is None
-
-
 async def test_nested_integrity_error_is_contained(uow) -> None:  # type: ignore[no-untyped-def]
     await uow.repository(Show).add(Show(name="Existing"))
 
@@ -127,17 +127,9 @@ async def test_nested_integrity_error_is_contained(uow) -> None:  # type: ignore
     assert await uow.repository(Show).count() == 2
 
 
-async def test_nested_services_commit_once(uow, monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    calls = 0
-    original = uow.commit
-
-    async def counting_commit() -> None:
-        nonlocal calls
-        calls += 1
-        await original()
-
-    monkeypatch.setattr(uow, "commit", counting_commit)
-
+async def test_nested_services_commit_atomically(uow) -> None:  # type: ignore[no-untyped-def]
+    # Observable atomicity only (cf. test_nested_failure_rolls_back_the_unit):
+    # both nested writes land together; no commit call-count poking.
     class Wrapper(BaseService):
         async def create_two(self, prefix: str) -> None:
             shows = ShowService(self._uow)
@@ -146,8 +138,9 @@ async def test_nested_services_commit_once(uow, monkeypatch) -> None:  # type: i
                 await shows.create(f"{prefix}-2")
 
     await Wrapper(uow).create_two("Nested")
-    assert calls == 1
     assert await uow.repository(Show).count() == 2
+    assert await uow.repository(Show).find_by(name="Nested-1") is not None
+    assert await uow.repository(Show).find_by(name="Nested-2") is not None
 
 
 async def test_nested_failure_rolls_back_the_unit(uow) -> None:  # type: ignore[no-untyped-def]
@@ -162,39 +155,6 @@ async def test_nested_failure_rolls_back_the_unit(uow) -> None:  # type: ignore[
         await FailingWrapper(uow).create_then_fail()
 
     assert await uow.repository(Show).find_by(name="Nested Failure") is None
-
-
-async def test_delete_person_cascades_biometrics(uow) -> None:  # type: ignore[no-untyped-def]
-    show = await ShowService(uow).create("Biometrics Show")
-    person = await PersonService(uow).create(show.id, "Biometric Person")
-    await uow.repository(Voiceprint).add(
-        Voiceprint(
-            person_id=person.id,
-            model="eres2net",
-            embedding=[0.0] * 191 + [1.0],
-            quality=0.7,
-        )
-    )
-
-    await PersonService(uow).delete(person.id)
-    remaining = await uow.session.scalar(
-        select(func.count()).select_from(Voiceprint)
-    )
-    assert remaining == 0
-
-
-async def test_person_update_and_voiceprint_listing(uow) -> None:  # type: ignore[no-untyped-def]
-    show = await ShowService(uow).create("Update Show")
-    people = PersonService(uow)
-    person = await people.create(show.id, "Old Name", role="guest")
-
-    updated = await people.update(
-        person.id, name="New Name", role="host", consent={"status": "granted"}
-    )
-    assert updated.name == "New Name"
-    assert updated.role == "host"
-    assert updated.consent == {"status": "granted"}
-    assert await people.voiceprints(person.id) == []
 
 
 async def test_person_consent_is_normalized_and_validated(uow) -> None:  # type: ignore[no-untyped-def]

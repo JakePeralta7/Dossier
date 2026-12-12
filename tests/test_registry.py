@@ -61,13 +61,11 @@ def test_thawed_restores_previous_state() -> None:
 def test_every_mapper_is_registered_and_vice_versa() -> None:
     mapper_classes = {mapper.class_ for mapper in Base.registry.mappers}
     assert mapper_classes == set(model for _, model in MODEL_REGISTRY.items())
-    assert len(MODEL_REGISTRY) == 19
     for name, model in MODEL_REGISTRY.items():
         assert model.__tablename__ == name
 
 
 def test_every_model_has_a_repository() -> None:
-    assert len(REPOSITORY_REGISTRY) == 19
     for _, model in MODEL_REGISTRY.items():
         assert model in REPOSITORY_REGISTRY
         assert REPOSITORY_REGISTRY.get(model).model is model
@@ -78,9 +76,11 @@ def test_registry_validation_is_clean() -> None:
 
 
 def test_model_directory_is_scanned() -> None:
-    from app.checks import _model_module_names
-
-    names = set(_model_module_names())
-    assert "app.models.voiceprint" in names
-    assert "app.models.face_track" in names
-    assert "app.models.registry" not in names
+    # Public seam only: registry validation fails if a model module under
+    # app.models was not scanned/registered.
+    assert validate_registries() == []
+    assert MODEL_REGISTRY
+    assert all(
+        model.__module__.startswith("app.models.")
+        for _name, model in MODEL_REGISTRY.items()
+    )

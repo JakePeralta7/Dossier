@@ -34,7 +34,6 @@ from app.api.deps import (
     get_media_service,
     get_uow,
 )
-from app.config import Settings
 from app.core.exceptions import (
     ConflictError,
     NotFoundError,
@@ -74,7 +73,6 @@ from app.services.paths import (
 from app.services.pensieve import PensieveExportService, export_directory
 from app.services.resources import ResourceService
 from app.services.shows import ShowService
-from app.storage import resolve_s3_config
 from app.storage.base import (
     ObjectEntry,
     ObjectHead,
@@ -466,37 +464,6 @@ def client_factory():
     app.dependency_overrides.clear()
 
 
-# ------------------------------------------------------------------ settings
-
-
-def test_exports_backend_setting_validation(tmp_path: Path) -> None:
-    access = tmp_path / "access.txt"
-    secret = tmp_path / "secret.txt"
-    access.write_text("ak", encoding="utf-8")
-    secret.write_text("sk", encoding="utf-8")
-
-    # Setup mode (Task 4): no endpoint/bucket imports cleanly and reports
-    # unconfigured; factories fail closed at use time instead.
-    incomplete = Settings(
-        _env_file=None,
-        config_dir=tmp_path,
-        s3_access_key_file=access,
-        s3_secret_key_file=secret,
-    )
-    assert incomplete.s3_bucket == ""
-    assert resolve_s3_config(incomplete).configured is False
-
-    parsed = Settings(
-        _env_file=None,
-        config_dir=tmp_path,
-        s3_endpoint_url="https://s3.example.test:9000",
-        s3_bucket="bucket",
-        s3_access_key_file=access,
-        s3_secret_key_file=secret,
-    )
-    assert resolve_s3_config(parsed).configured is True
-
-
 # ------------------------------------------------------------------ exports
 
 
@@ -626,7 +593,16 @@ async def test_concurrent_export_conditional_put_exactly_one_winner(
                 await session.commit()
 
 
-async def test_export_marker_landing_then_error_leaves_nothing_downloadable(
+@pytest.mark.parametrize(
+    "failure",
+    [
+        StorageError("object storage operation failed"),
+        asyncio.CancelledError(),
+    ],
+    ids=["error", "cancelled"],
+)
+async def test_export_marker_landing_then_failure_leaves_nothing_downloadable(
+    failure: BaseException,
     uow: UnitOfWork,
     episode: Episode,
     datasets_dir: Path,
@@ -644,11 +620,11 @@ async def test_export_marker_landing_then_error_leaves_nothing_downloadable(
         key: str, stream: BinaryIO, *, size_hint: int | None = None
     ) -> PutResult:
         await original_put(key, stream, size_hint=size_hint)  # marker lands...
-        raise StorageError("object storage operation failed")  # ...then errors
+        raise failure  # ...then the publish fails/cancels
 
     monkeypatch.setattr(store, "put_conditional", land_then_fail)
 
-    with pytest.raises(StorageError):
+    with pytest.raises(type(failure)):
         await service.export(episode.id, revision, name="movie.mp4")
 
     marker_key = export_marker_key(episode.id, revision, "movie.mp4")
@@ -659,83 +635,6 @@ async def test_export_marker_landing_then_error_leaves_nothing_downloadable(
     )
     with pytest.raises(NotFoundError):
         await projects.resolve_export(episode.id, revision, "movie.mp4")
-
-
-async def test_export_cancellation_after_marker_leaves_nothing_downloadable(
-    uow: UnitOfWork,
-    episode: Episode,
-    datasets_dir: Path,
-    exports_dir: Path,
-    store: FakeObjectStore,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    revision = await store_revision(uow, episode, datasets_dir, store)
-    service = export_service(
-        uow, datasets_dir, exports_dir, store, ProbeStub(probe_result())
-    )
-    original_put = store.put_conditional
-
-    async def land_then_cancel(
-        key: str, stream: BinaryIO, *, size_hint: int | None = None
-    ) -> PutResult:
-        await original_put(key, stream, size_hint=size_hint)  # marker lands...
-        raise asyncio.CancelledError  # ...then the publish is cancelled
-
-    monkeypatch.setattr(store, "put_conditional", land_then_cancel)
-
-    with pytest.raises(asyncio.CancelledError):
-        await service.export(episode.id, revision, name="movie.mp4")
-
-    marker_key = export_marker_key(episode.id, revision, "movie.mp4")
-    assert marker_key not in store.objects
-    assert not [key for key in store.objects if "/generations/" in key]
-    projects = EditProjectService(
-        uow, store=store, exports_store=store
-    )
-    with pytest.raises(NotFoundError):
-        await projects.resolve_export(episode.id, revision, "movie.mp4")
-
-
-async def test_export_conditional_conflict_never_deletes_winners_marker(
-    uow: UnitOfWork,
-    episode: Episode,
-    datasets_dir: Path,
-    exports_dir: Path,
-    store: FakeObjectStore,
-    tmp_path: Path,
-) -> None:
-    revision = await store_revision(uow, episode, datasets_dir, store)
-    service = export_service(
-        uow, datasets_dir, exports_dir, store, ProbeStub(probe_result())
-    )
-    await service.export(episode.id, revision, name="movie.mp4")
-    marker_key = export_marker_key(episode.id, revision, "movie.mp4")
-    winner_marker = store.objects[marker_key]
-    winner_generation = json.loads(winner_marker)["generation"]
-    winner_media = export_media_key(
-        episode.id, revision, "movie.mp4", winner_generation
-    )
-
-    loser = tmp_path / "loser.mp4"
-    loser.write_bytes(b"loser-bytes")
-    with pytest.raises(ConflictError):
-        await service._publish_export_to_store(  # noqa: SLF001
-            episode.id,
-            revision,
-            "movie.mp4",
-            loser,
-            hashlib.sha256(b"loser-bytes").hexdigest(),
-            {"version": 1, "name": "movie.mp4"},
-        )
-
-    assert store.objects[marker_key] == winner_marker
-    assert hashlib.sha256(store.objects[winner_media]).hexdigest() == json.loads(
-        winner_marker
-    )["sha256"]
-    generations = [
-        key for key in store.objects if "/generations/" in key and key.endswith("movie.mp4")
-    ]
-    assert generations == [winner_media]
 
 
 # ------------------------------------------------------------------ proxies

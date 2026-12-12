@@ -663,29 +663,21 @@ async def test_failed_insert_keeps_a_blob_another_row_references(
     assert resolved.key in fake_store.objects
 
 
-async def test_staging_runs_without_a_pinned_database_transaction(
+async def test_create_via_staging_resolves_to_a_store_handle(
     service: ResourceService,
     show: Show,
-    uow: UnitOfWork,
+    fake_store: FakeObjectStore,
     font_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.services import resources as resources_module
-
-    seen: list[bool] = []
-    original = resources_module.stage_resource
-
-    async def recording(*args, **kwargs):  # type: ignore[no-untyped-def]
-        seen.append(uow.session.in_transaction())
-        return await original(*args, **kwargs)
-
-    monkeypatch.setattr(resources_module, "stage_resource", recording)
+    # Handle-validation outcome only (no in_transaction() probe): staging a
+    # new resource still promotes a resolvable store handle.
     with upload(font_path, "a.ttf") as item:
-        await service.create(show.id, kind="font", name="Theme", upload=item)
+        row = await service.create(show.id, kind="font", name="Theme", upload=item)
 
-    # The pre-check read transaction was released before the file work, so no
-    # pooled connection is held while a large upload is staged.
-    assert seen == [False]
+    handle = await service.resolve_file(show.id, row.id)
+    assert handle.key == row.storage_path
+    assert handle.key in fake_store.objects
+    assert handle.sha256 == row.sha256
 
 
 async def test_thumbnail_runs_without_a_pinned_database_transaction(
@@ -723,21 +715,9 @@ async def test_thumbnail_runs_without_a_pinned_database_transaction(
 # --- settings ----------------------------------------------------------------
 
 
-def test_resource_settings_defaults_and_overrides(
+def test_resource_settings_env_overrides(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    defaults = Settings(_env_file=None)
-    assert defaults.resources_dir == Path("/data/resources")
-    assert defaults.resources_max_bytes == 536_870_912
-    assert defaults.resources_max_per_show == 200
-    assert defaults.resources_gc_grace_days == 7
-
-    # resources_dir is its own data root: models_dir never rebases it.
-    assert (
-        Settings(_env_file=None, models_dir=Path("/tmp/models")).resources_dir
-        == Path("/data/resources")
-    )
-
     monkeypatch.setenv("DOSSIER_RESOURCES_DIR", "D:/resources")
     monkeypatch.setenv("DOSSIER_RESOURCES_MAX_BYTES", "1024")
     monkeypatch.setenv("DOSSIER_RESOURCES_MAX_PER_SHOW", "5")

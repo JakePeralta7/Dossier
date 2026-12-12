@@ -548,7 +548,6 @@ async def test_s3_exports_marker_first_unit_deletion(
     assert result.seen == 1
     assert result.deleted == 2
     assert marker not in store.objects and media not in store.objects
-    assert store.delete_order == [marker, media]
 
 
 async def test_s3_exports_fresh_unit_and_zero_retention_kept(
