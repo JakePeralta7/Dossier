@@ -527,6 +527,18 @@ session and a fresh editor) instead of reusing the old token. Non-project saves 
 captions, interchange) are browser downloads, not revisions. The token lives in page memory
 only, never in the URL, history, storage or DOM.
 
+Known defect (verified in the browser 2026-12-12): the pinned FilmCraft
+0.21.1 web build does not implement this bridge — it exposes no
+`window.filmcraft` (`importUrl`/`openProject`) and never posts
+`filmcraft:ready`/`filmcraft:save` messages (the loader discards the module
+exports; only `start` is exported). The in-app editor page therefore stops
+at “Opening the editor…” until its ready timeout fires, and no episode media
+or project is ever imported into the editor. The standalone `/editor/` app
+loads and runs normally on its own. Restoring the handoff needs a FilmCraft
+web build that exposes the bridge (upstream) or a locally patched bundle;
+the SPA bridge code and its tests are written against that contract and
+need no changes once the editor side exists.
+
 The Dossier SPA links to the editor from an episode (show page row and
 episode page) with “Open in editor”, which navigates in-app to
 `episodes/:id/editor` in the same tab. No extra setting, container or
