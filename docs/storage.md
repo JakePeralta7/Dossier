@@ -953,6 +953,19 @@ the microphone list (the audio streams belonging to the selected program, or the
 first `default` audio stream when the container reports no programs) and creates
 one `mic` source per remaining stream, using the stream's `handler_name` (or
 `title`) as the source key. Untitled tracks fall back to `audio<stream index>`.
+
+Two titles override that rule, because a camera that records isolated tracks and
+no mix writes exactly this layout:
+
+- a stream whose title names a person (anything but a generic `track 1` name or
+  a mix title) is always a microphone, even when the program group lists it;
+- a stream titled like a mix (`Mix`, `Mixdown`, `Program Mix`, `Master`, ...) is
+  never a microphone, even when it sits outside the program group.
+
+When the program audio is itself a person's track, ingest records a warning that
+the file has no separate mix: the program audio used for transcription and the
+rough cut is then that speaker's isolated track.
+
 When no microphone candidates remain, the episode takes the single-source
 diarization path with the program audio. It analyses only the program angle's
 tracks when several angles carry the same audio, so a three-camera recording

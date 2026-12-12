@@ -1837,6 +1837,60 @@
         }
       }
     },
+    "/api/episodes/{episode_id}/edit/build": {
+      "post": {
+        "tags": [
+          "edits"
+        ],
+        "summary": "Build Edit Project",
+        "description": "Queue a fresh FilmCraft project build (a new revision on success).\n\nThis is the bootstrap path for editing: an editor session requires an\nexisting project head, and until now the only way to create the first\nrevision was the generic jobs endpoint. Rebuilding after a succeeded\nbuild always queues a new run (``rerun_succeeded``).",
+        "operationId": "build_edit_project_api_episodes__episode_id__edit_build_post",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/episodes/{episode_id}/edit/media/{name}": {
       "get": {
         "tags": [
@@ -5746,7 +5800,13 @@
         "title": "EpisodeDetailOut"
       },
       "EpisodeIngest": {
-        "properties": {},
+        "properties": {
+          "rebuild_sources": {
+            "type": "boolean",
+            "title": "Rebuild Sources",
+            "default": false
+          }
+        },
         "additionalProperties": false,
         "type": "object",
         "title": "EpisodeIngest"

@@ -514,6 +514,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/episodes/{episode_id}/edit/build": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Build Edit Project
+         * @description Queue a fresh FilmCraft project build (a new revision on success).
+         *
+         *     This is the bootstrap path for editing: an editor session requires an
+         *     existing project head, and until now the only way to create the first
+         *     revision was the generic jobs endpoint. Rebuilding after a succeeded
+         *     build always queues a new run (``rerun_succeeded``).
+         */
+        post: operations["build_edit_project_api_episodes__episode_id__edit_build_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/episodes/{episode_id}/edit/media/{name}": {
         parameters: {
             query?: never;
@@ -1474,7 +1499,13 @@ export interface components {
             already_existed: boolean;
         };
         /** EpisodeIngest */
-        EpisodeIngest: Record<string, never>;
+        EpisodeIngest: {
+            /**
+             * Rebuild Sources
+             * @default false
+             */
+            rebuild_sources: boolean;
+        };
         /** EpisodeOut */
         EpisodeOut: {
             /**
@@ -4099,6 +4130,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EditProxiesPreparingOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    build_edit_project_api_episodes__episode_id__edit_build_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
                 };
             };
             /** @description Request validation or domain rule failed */

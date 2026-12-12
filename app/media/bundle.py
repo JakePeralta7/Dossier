@@ -57,6 +57,24 @@ _ANGLE_ROLES = frozenset({ROLE_PROGRAM, ROLE_ANGLE, "wide", "tight"})
 _KINDS = frozenset({"", "auto", _BUNDLE, _PROGRAM, _MULTICAM})
 # A generic stream title ("track 1", "track-2") carries no speaker identity.
 _TRACK_TITLE = re.compile(r"^track[-_ ]?\d+$", re.IGNORECASE)
+# Container defaults: ffmpeg writes "SoundHandler"/"VideoHandler", QuickTime
+# writes "Core Media Audio". None of these names a person.
+_GENERIC_TITLE = re.compile(
+    r"^(sound ?handler|audio ?handler|video ?handler|"
+    r"core media (audio|video)|media handler|lavf[0-9.]*|ffmpeg|untitled|"
+    r"audio|sound|video)$",
+    re.IGNORECASE,
+)
+# Titles a mix carries. A stream named like this is never a microphone, and a
+# stream that carries a person's name is never the mix - even when the
+# container's program group points at it (a camera that records isolated
+# tracks and no mix writes exactly that layout).
+_MIX_TITLE = re.compile(
+    r"^(mix|mixdown|downmix|program|programme|program mix|master|"
+    r"master mix|main|main mix|stereo|stereo mix|full mix|mono|fold ?down|"
+    r"lt ?/ ?rt)$",
+    re.IGNORECASE,
+)
 
 
 class BundleError(ValueError):
@@ -182,6 +200,9 @@ def _from_file(path: Path) -> Bundle:
     if result.audio is None:
         warnings.append("no audio; supply the mix or the microphone files")
     elif len(result.audio_streams) > 1:
+        _warn_when_program_audio_is_a_mic(
+            _display(root, path), result, video_index, warnings
+        )
         embedded = _embedded_audio_sources(
             path, root, result, video_index=video_index, warnings=warnings
         )
@@ -249,6 +270,9 @@ def _from_scan(root: Path) -> Bundle:
         if len(audio_files) == 1:
             path = audio_files[0]
             result = probe(path)
+            _warn_when_program_audio_is_a_mic(
+                _display(root, path), result, None, warnings
+            )
             embedded = _embedded_audio_sources(
                 path, root, result, video_index=None, warnings=warnings
             )
@@ -281,6 +305,9 @@ def _from_scan(root: Path) -> Bundle:
         program_path, program_result = angle_probes[program_position]
         video_index = (
             program_result.video.index if program_result.video is not None else None
+        )
+        _warn_when_program_audio_is_a_mic(
+            _display(root, program_path), program_result, video_index, warnings
         )
         embedded = _embedded_audio_sources(
             program_path,
@@ -351,7 +378,10 @@ def _embedded_audio_sources(
 
     program_indices = _program_audio_indices(result, video_index)
     candidates = [
-        stream for stream in result.audio_streams if stream.index not in program_indices
+        stream
+        for stream in result.audio_streams
+        if _is_named_track(stream)
+        or (stream.index not in program_indices and not _is_mix_track(stream))
     ]
     if not candidates:
         return []
@@ -572,10 +602,56 @@ def _program_audio_stream(
 def _mic_key(stream: AudioInfo) -> str:
     """A speaker key from a meaningful title, else the stream index."""
 
-    title = (stream.title or "").strip()
-    if title and not _TRACK_TITLE.match(title):
+    title = _stream_title(stream)
+    if title and not _is_generic_title(title):
         return slugify(title, fallback=f"audio{stream.index}")
     return f"audio{stream.index}"
+
+
+def _stream_title(stream: AudioInfo) -> str:
+    return " ".join((stream.title or "").split())
+
+
+def _is_generic_title(title: str) -> bool:
+    return bool(_TRACK_TITLE.match(title) or _GENERIC_TITLE.match(title))
+
+
+def _is_mix_track(stream: AudioInfo) -> bool:
+    """True when the title says this stream is a mix, not a person."""
+
+    title = _stream_title(stream)
+    return bool(title) and bool(_MIX_TITLE.match(title))
+
+
+def _is_named_track(stream: AudioInfo) -> bool:
+    """True when the title names a person: not generic, not a mix.
+
+    A camera that records isolated per-speaker tracks and no mix gives its
+    first audio stream a speaker's name and still lists it in the program
+    group. Treating that stream as the program mix would drop one microphone,
+    so a named track always stays a microphone.
+    """
+
+    title = _stream_title(stream)
+    if not title or _is_generic_title(title):
+        return False
+    return not _is_mix_track(stream)
+
+
+def _warn_when_program_audio_is_a_mic(
+    display: str,
+    result: ProbeResult,
+    video_index: int | None,
+    warnings: list[str],
+) -> None:
+    """Say so when the file has no mix and the program audio is a person's mic."""
+
+    stream = _program_audio_stream(result, video_index)
+    if stream is not None and _is_named_track(stream):
+        warnings.append(
+            f"{display} has no separate program mix; its program audio is the "
+            f"{_stream_title(stream)!r} microphone track"
+        )
 
 
 def _dedupe_probes(

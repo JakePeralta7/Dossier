@@ -24,7 +24,13 @@ class EpisodeIngest(APIModel):
     # Re-ingest takes no path: the stored bucket copy is re-probed in place.
     # The base model forbids unknown keys, so a stale ``source_path`` fails
     # loudly (422) instead of being silently ignored.
-    pass
+    #
+    # ``rebuild_sources`` lifts the pending/failed restriction so a ready
+    # episode can re-derive its sources from the stored bundle after a
+    # discovery fix (for example a microphone the old rules dropped). It is
+    # refused while any job for the episode is active and once operator labels
+    # or matches exist, because those describe the old sources.
+    rebuild_sources: bool = False
 
 
 class EpisodeSeasonUpdate(APIModel):

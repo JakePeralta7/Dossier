@@ -17,10 +17,13 @@ from app.media.storage import (
     stage_uploads,
 )
 from app.models.episode import Episode
+from app.models.label import Label
 from app.models.show import Show
 from app.repositories.episode import EpisodeRepository, SourceRepository
+from app.repositories.label import LabelRepository
 from app.services.episodes import EpisodeService
 from app.services.ingest import IngestService
+from app.services.jobs import JobService
 from app.services.seasons import SeasonService
 from app.services.shows import ShowService
 from tests.fakes import FakeObjectStore
@@ -270,6 +273,66 @@ async def test_reingest_in_place_uses_stored_manifest(uow, tmp_path) -> None:  #
     after = {item.path for item in retried.sources}
     assert after == set(before.values())
     assert len(retried.sources) == 4
+
+
+async def test_rebuild_sources_reingests_a_ready_episode(uow, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """A ready episode can re-derive its sources when nothing depends on them."""
+
+    datasets = tmp_path / "datasets"
+    source = make_bundle(datasets / "incoming" / "bundle", spec=True)
+    show = await ShowService(uow).create("Rebuild Show")
+    service = _service(uow, tmp_path)
+
+    episode, _dup = await service.create_from_upload(
+        show.id, "Episode 13", _upload_items(source), season_id=await _season_id(uow, show.id)
+    )
+    assert episode.status == "ready"
+
+    rebuilt = await service.ingest(episode.id, rebuild=True)
+
+    assert rebuilt.status == "ready"
+    assert len(rebuilt.sources) == 4
+
+
+async def test_rebuild_sources_refuses_while_a_job_is_active(uow, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    datasets = tmp_path / "datasets"
+    source = make_bundle(datasets / "incoming" / "bundle", spec=True)
+    show = await ShowService(uow).create("Busy Show")
+    service = _service(uow, tmp_path)
+    episode, _dup = await service.create_from_upload(
+        show.id, "Episode 14", _upload_items(source), season_id=await _season_id(uow, show.id)
+    )
+
+    jobs = JobService(uow)
+    async with uow.transaction():
+        await jobs.create("detect_faces", episode_id=episode.id)
+
+    with pytest.raises(InvalidOperationError, match="queued or running jobs"):
+        await service.ingest(episode.id, rebuild=True)
+
+
+async def test_rebuild_sources_refuses_once_labels_exist(uow, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    datasets = tmp_path / "datasets"
+    source = make_bundle(datasets / "incoming" / "bundle", spec=True)
+    show = await ShowService(uow).create("Labelled Show")
+    service = _service(uow, tmp_path)
+    episode, _dup = await service.create_from_upload(
+        show.id, "Episode 15", _upload_items(source), season_id=await _season_id(uow, show.id)
+    )
+
+    async with uow.transaction():
+        await uow.repo(LabelRepository).add(
+            Label(
+                episode_id=episode.id,
+                kind="turn",
+                start_s=0.0,
+                end_s=1.0,
+                value={"cluster": "mic:illor"},
+            )
+        )
+
+    with pytest.raises(InvalidOperationError, match="operator labels or matches"):
+        await service.ingest(episode.id, rebuild=True)
 
 
 async def test_reingest_missing_bucket_object_is_invalid_operation(uow, tmp_path) -> None:  # type: ignore[no-untyped-def]

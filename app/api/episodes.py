@@ -173,7 +173,7 @@ async def delete_episode(
 async def ingest_episode(
     episode_id: UUID, payload: EpisodeIngest, service: EpisodeServiceDep
 ) -> EpisodeDetailOut:
-    episode = await service.ingest(episode_id)
+    episode = await service.ingest(episode_id, rebuild=payload.rebuild_sources)
     return EpisodeDetailOut.from_row(episode)
 
 

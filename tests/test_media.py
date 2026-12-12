@@ -455,6 +455,91 @@ def _program_only_result(path: Path) -> ProbeResult:
     )
 
 
+def test_discover_keeps_a_person_track_the_program_group_owns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A camera with isolated tracks and no mix names its first track after a person.
+
+    That stream belongs to the program group but is still a microphone; treating
+    it as the mix silently drops one speaker from the roster.
+    """
+
+    import app.media.bundle as bundle_module
+
+    path = tmp_path / "synthetic.mov"
+    path.write_bytes(b"x")
+    result = ProbeResult(
+        path=path.resolve(),
+        format_name="mov",
+        duration_s=1.0,
+        size_bytes=1,
+        video=VideoInfo(
+            index=0,
+            codec="hevc",
+            width=1,
+            height=1,
+            fps=1.0,
+            disposition=frozenset({"default"}),
+        ),
+        audio=AudioInfo(
+            index=1, codec="pcm_s24le", sample_rate=48000, channels=1, title="Illor"
+        ),
+        extra_audio_streams=(
+            AudioInfo(index=2, codec="pcm_s24le", sample_rate=48000, channels=1, title="Vered"),
+            AudioInfo(index=3, codec="pcm_s24le", sample_rate=48000, channels=1, title="Shani"),
+        ),
+        programs=(
+            ProgramInfo(
+                program_id=1,
+                video_stream_indices=(0,),
+                audio_stream_indices=(1,),
+            ),
+        ),
+    )
+    monkeypatch.setattr(bundle_module, "probe", lambda _path: result)
+
+    bundle = discover(path)
+
+    assert [source.stream_index for source in bundle.mics] == [1, 2, 3]
+    assert [source.key for source in bundle.mics] == ["illor", "vered", "shani"]
+    assert any("no separate program mix" in warning for warning in bundle.warnings)
+
+
+def test_a_mix_titled_stream_is_never_a_microphone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import app.media.bundle as bundle_module
+
+    path = tmp_path / "synthetic.mov"
+    path.write_bytes(b"x")
+    result = ProbeResult(
+        path=path.resolve(),
+        format_name="mov",
+        duration_s=1.0,
+        size_bytes=1,
+        video=VideoInfo(index=0, codec="hevc", width=1, height=1, fps=1.0),
+        audio=AudioInfo(
+            index=1,
+            codec="pcm_s24le",
+            sample_rate=48000,
+            channels=2,
+            title="Program Mix",
+            disposition=frozenset({"default"}),
+        ),
+        extra_audio_streams=(
+            AudioInfo(
+                index=2, codec="pcm_s24le", sample_rate=48000, channels=2, title="Mixdown"
+            ),
+        ),
+    )
+    monkeypatch.setattr(bundle_module, "probe", lambda _path: result)
+
+    bundle = discover(path)
+
+    assert bundle.mics == ()
+    assert [source.stream_index for source in bundle.mixed] == [1]
+
+
 @pytest.mark.parametrize("layout", ["file", "scan"])
 def test_program_audio_without_candidates_keeps_the_mixed_path(
     layout: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

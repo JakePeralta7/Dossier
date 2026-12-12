@@ -90,8 +90,10 @@ class EpisodeService(BaseService):
             await self._uow.session.flush()
         return await self.detail(episode_id)
 
-    async def ingest(self, episode_id: UUID) -> Episode:
-        return await IngestService(self._uow, store=self._store).ingest(episode_id)
+    async def ingest(self, episode_id: UUID, *, rebuild: bool = False) -> Episode:
+        return await IngestService(self._uow, store=self._store).ingest(
+            episode_id, rebuild=rebuild
+        )
 
     async def list_for_show(
         self, show_id: UUID, *, limit: int = 100, offset: int = 0

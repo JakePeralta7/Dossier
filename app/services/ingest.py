@@ -67,6 +67,9 @@ from app.models.episode import Episode
 from app.models.show import Show
 from app.models.source import Source
 from app.repositories.episode import EpisodeRepository, SourceRepository
+from app.repositories.job import JobRepository
+from app.repositories.label import LabelRepository
+from app.repositories.track import PersonMatchRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.paths import (
@@ -169,17 +172,26 @@ class IngestService(BaseService):
         finally:
             await anyio.to_thread.run_sync(shutil.rmtree, temp_root, True)
 
-    async def ingest(self, episode_id: UUID) -> Episode:
+    async def ingest(self, episode_id: UUID, *, rebuild: bool = False) -> Episode:
         """Re-run ingest for a pending/failed episode.
 
         The episode is re-probed in place from the bucket when it already
         has sources; a failed episode with no sources needs a fresh upload
-        instead.
+        instead. ``rebuild`` lifts the pending/failed restriction so a ready
+        episode can re-derive its sources after a discovery fix; it is
+        refused while the episode still has active work or operator labels,
+        because those describe the sources about to be replaced.
         """
 
         episodes = self._uow.repository(Episode)
         episode = await episodes.require(episode_id)
-        if episode.status not in _ACTIVE_STATUSES:
+        if episode.status == EpisodeStatus.INGESTING.value:
+            raise InvalidOperationError(
+                f"episode {episode_id} is already ingesting"
+            )
+        if rebuild:
+            await self._refuse_unsafe_rebuild(episode_id)
+        elif episode.status not in _ACTIVE_STATUSES:
             raise InvalidOperationError(
                 f"episode {episode_id} is {episode.status!r}; only pending or failed "
                 "episodes can be re-ingested"
@@ -211,6 +223,26 @@ class IngestService(BaseService):
             ) from None
 
     # ------------------------------------------------------------------ orchestration
+
+    async def _refuse_unsafe_rebuild(self, episode_id: UUID) -> None:
+        """A ready episode may rebuild sources only when nothing depends on them."""
+
+        active = await self._uow.repo(JobRepository).active_for_episode(episode_id)
+        if active:
+            kinds = ", ".join(sorted({job.kind for job in active}))
+            raise InvalidOperationError(
+                f"episode {episode_id} has queued or running jobs ({kinds}); "
+                "wait for them to finish before rebuilding its sources"
+            )
+        labels = await self._uow.repo(LabelRepository).list_for_episode(episode_id)
+        matches = await self._uow.repo(PersonMatchRepository).list_for_episode(
+            episode_id
+        )
+        if labels or matches:
+            raise InvalidOperationError(
+                f"episode {episode_id} has operator labels or matches; delete the "
+                "episode and re-upload it instead of rebuilding its sources"
+            )
 
     async def _create_episode(
         self,
