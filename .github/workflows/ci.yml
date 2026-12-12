@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        # Same image as compose.yaml; the test suite runs Alembic against
+        # DOSSIER_TEST_DATABASE_URL, so the service database is dossier_test.
+        image: pgvector/pgvector:0.8.7-pg19@sha256:89879f41d564f67b0c1462a491d16fcbc6de39ac10db17e7a4bba2138a5e0ba5
+        env:
+          POSTGRES_USER: dossier
+          # Ephemeral CI-only credential; never use this value in a deployment.
+          POSTGRES_PASSWORD: ci-test-only-password
+          POSTGRES_DB: dossier_test
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+      - name: Install (locked)
+        run: uv sync --frozen --extra dev
+      - name: Lint
+        run: uv run ruff check app tests tools migrations
+      - name: Type check
+        run: uv run mypy app
+      - name: Import contracts
+        run: uv run lint-imports
+      - name: Test
+        run: uv run pytest -q
+        env:
+          DOSSIER_TEST_DATABASE_URL: postgresql+psycopg://dossier:ci-test-only-password@127.0.0.1:5432/dossier_test
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          # Keep in step with the node image in docker/api.Dockerfile.
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install
+        run: npm ci
+        working-directory: web
+      - name: Typecheck
+        run: npm run typecheck
+        working-directory: web
+      - name: Token lint
+        run: npm run lint:tokens
+        working-directory: web
+      - name: Icon check
+        run: npm run check:icons
+        working-directory: web

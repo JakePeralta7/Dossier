@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "typecheck": "tsc -b --pretty false",
+    "check:icons": "node scripts/check-icons.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "lint:tokens": "node ui-components/scripts/check-tokens.mjs src",
