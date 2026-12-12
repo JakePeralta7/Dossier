@@ -211,16 +211,28 @@ class FakeJobQueue:
 
     ``enqueue_result``/``status_value`` are mutable so a test can flip the
     arq answers mid-test (duplicate enqueue, vanished job), matching the
-    per-file copies this consolidates.
+    per-file copies this consolidates. ``status=`` is an alias constructor
+    kwarg for the fallback status value (the scripted-arq spelling the former
+    ``FakeArqQueue`` in test_queue used). ``statuses`` holds per-job arq
+    statuses: a successful enqueue records ``"queued"`` for the job, tests
+    may mutate entries directly, and ``status()`` answers
+    ``statuses.get(job_id, status_value)``. ``params`` mirrors each enqueue's
+    params (copied) in call order.
     """
 
     def __init__(
-        self, *, enqueue_result: bool = True, status_value: str = "queued"
+        self,
+        *,
+        enqueue_result: bool = True,
+        status_value: str = "queued",
+        status: str | None = None,
     ) -> None:
         self.enqueued: list[dict[str, Any]] = []
         self.aborted: list[dict[str, Any]] = []
+        self.params: list[dict[str, Any] | None] = []
+        self.statuses: dict[UUID, str] = {}
         self.enqueue_result = enqueue_result
-        self.status_value = status_value
+        self.status_value = status if status is not None else status_value
 
     async def enqueue(
         self,
@@ -233,10 +245,13 @@ class FakeJobQueue:
         self.enqueued.append(
             {"kind": kind, "queue": queue, "job_id": job_id, "params": params}
         )
+        self.params.append(dict(params) if params is not None else None)
+        if self.enqueue_result:
+            self.statuses[job_id] = "queued"
         return self.enqueue_result
 
     async def status(self, *, job_id: UUID, queue: str) -> str:
-        return self.status_value
+        return self.statuses.get(job_id, self.status_value)
 
     async def abort(self, *, job_id: UUID, queue: str) -> bool:
         self.aborted.append({"job_id": job_id, "queue": queue})

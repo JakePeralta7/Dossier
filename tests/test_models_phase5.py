@@ -3,11 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-import io
-from collections.abc import AsyncIterator
-from datetime import UTC, datetime
 from pathlib import Path
-from typing import BinaryIO
 from uuid import uuid4
 
 import pytest
@@ -17,92 +13,17 @@ from app.core.exceptions import StorageError
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.paths import pensieve_file_key
 from app.services.pensieve import PensieveExportService, export_directory
-from app.storage.base import (
-    ObjectEntry,
-    ObjectHead,
-    PutResult,
-    StorageCapabilities,
-    StreamedObject,
-)
 from app.storage.models import (
     ModelDownloadCache,
     ensure_configured_models,
 )
+from tests.fakes import FakeObjectStore
 from tests.test_pensieve import _model, _person, _show
-
-_CAPS = StorageCapabilities(
-    conditional_put=True, multipart=True, server_side_copy=True, range_get=True, listing=True
-)
-
-
-class FakeModelStore:
-    """Minimal in-memory ObjectStore for model artifacts."""
-
-    def __init__(self) -> None:
-        self.objects: dict[str, bytes] = {}
-
-    @property
-    def capabilities(self) -> StorageCapabilities:
-        return _CAPS
-
-    def put(self, key: str, body: bytes) -> None:
-        self.objects[key] = body
-
-    async def head(self, key: str) -> ObjectHead | None:
-        data = self.objects.get(key)
-        if data is None:
-            return None
-        return ObjectHead(key=key, size_bytes=len(data), last_modified=datetime.now(UTC))
-
-    async def get_stream(self, key: str) -> StreamedObject:
-        data = self.objects[key]
-        return StreamedObject(
-            stream=io.BytesIO(data), size_bytes=len(data), total_size=len(data)
-        )
-
-    async def get_range(
-        self, key: str, start: int, end: int | None = None
-    ) -> StreamedObject:
-        raise StorageError("object storage operation failed")
-
-    async def put_stream(
-        self, key: str, stream: BinaryIO, *, size_hint: int | None = None
-    ) -> PutResult:
-        data = stream.read()
-        self.objects[key] = data
-        return PutResult(
-            key=key, sha256=hashlib.sha256(data).hexdigest(), size_bytes=len(data)
-        )
-
-    async def put_conditional(
-        self, key: str, stream: BinaryIO, *, size_hint: int | None = None
-    ) -> PutResult:
-        return await self.put_stream(key, stream, size_hint=size_hint)
-
-    async def list_objects(
-        self, prefix: str = "", *, delimiter: str | None = None
-    ) -> AsyncIterator[ObjectEntry]:
-        for key in sorted(self.objects):
-            if key.startswith(prefix):
-                yield ObjectEntry(
-                    key=key,
-                    size_bytes=len(self.objects[key]),
-                    last_modified=datetime.now(UTC),
-                )
-
-    async def delete(self, key: str) -> None:
-        self.objects.pop(key, None)
-
-    async def copy(self, source_key: str, destination_key: str) -> ObjectHead:
-        self.objects[destination_key] = self.objects[source_key]
-        head = await self.head(destination_key)
-        assert head is not None
-        return head
 
 
 @pytest.fixture
-def store() -> FakeModelStore:
-    return FakeModelStore()
+def store() -> FakeObjectStore:
+    return FakeObjectStore()
 
 
 # The configured-model set a default Settings must materialize, pinned
@@ -126,7 +47,7 @@ EXPECTED_MODEL_TREES = (
 
 
 def _seed_models(
-    store: FakeModelStore, files: tuple[str, ...], trees: tuple[str, ...]
+    store: FakeObjectStore, files: tuple[str, ...], trees: tuple[str, ...]
 ) -> None:
     for relative in files:
         store.put(f"models/{relative}", f"bytes:{relative}".encode())
@@ -136,7 +57,7 @@ def _seed_models(
 
 
 async def test_ensure_configured_models_materializes_files_and_trees(
-    tmp_path: Path, store: FakeModelStore
+    tmp_path: Path, store: FakeObjectStore
 ) -> None:
     config = Settings(_env_file=None, models_dir=tmp_path / "models")
     _seed_models(store, EXPECTED_MODEL_FILES, EXPECTED_MODEL_TREES)
@@ -165,7 +86,7 @@ async def test_ensure_configured_models_materializes_files_and_trees(
 
 
 async def test_ensure_skips_paths_outside_models_dir(
-    tmp_path: Path, store: FakeModelStore
+    tmp_path: Path, store: FakeObjectStore
 ) -> None:
     outside = tmp_path / "host-only" / "face.onnx"
     config = Settings(
@@ -189,7 +110,7 @@ async def test_ensure_skips_paths_outside_models_dir(
 
 
 async def test_materialize_file_verifies_expected_sha256(
-    tmp_path: Path, store: FakeModelStore
+    tmp_path: Path, store: FakeObjectStore
 ) -> None:
     store.put("models/voice.onnx", b"real-bytes")
     cache = ModelDownloadCache(tmp_path / "models", max_bytes=1024 * 1024)
@@ -203,7 +124,7 @@ async def test_materialize_file_verifies_expected_sha256(
 
 
 async def test_materialize_file_fetches_onnx_external_data_sidecar(
-    tmp_path: Path, store: FakeModelStore
+    tmp_path: Path, store: FakeObjectStore
 ) -> None:
     store.put("models/asd.onnx", b"graph-bytes")
     store.put("models/asd.onnx.data", b"weight-bytes")
@@ -216,7 +137,7 @@ async def test_materialize_file_fetches_onnx_external_data_sidecar(
 
 
 async def test_materialize_tree_missing_snapshot_fails_closed(
-    tmp_path: Path, store: FakeModelStore
+    tmp_path: Path, store: FakeObjectStore
 ) -> None:
     cache = ModelDownloadCache(tmp_path / "models", max_bytes=1024 * 1024)
     with pytest.raises(StorageError):
@@ -224,7 +145,7 @@ async def test_materialize_tree_missing_snapshot_fails_closed(
 
 
 async def test_fetch_upload_round_trip_with_hash_verification(
-    tmp_path: Path, store: FakeModelStore
+    tmp_path: Path, store: FakeObjectStore
 ) -> None:
     from tools.fetch_models import ARTIFACTS, upload_artifacts
 
@@ -245,7 +166,7 @@ async def test_fetch_upload_round_trip_with_hash_verification(
 
 
 async def test_fetch_upload_includes_onnx_external_data_sidecar(
-    tmp_path: Path, store: FakeModelStore
+    tmp_path: Path, store: FakeObjectStore
 ) -> None:
     from tools.fetch_models import ModelArtifact, upload_artifacts
 
@@ -266,7 +187,7 @@ async def test_fetch_upload_includes_onnx_external_data_sidecar(
 
 
 async def test_pensieve_resolves_bucket_relative_model_row(
-    uow: UnitOfWork, tmp_path: Path, store: FakeModelStore
+    uow: UnitOfWork, tmp_path: Path, store: FakeObjectStore
 ) -> None:
     show = await _show(uow)
     await _person(uow, show.id, "Dana", consent={"granted": True})
@@ -290,7 +211,7 @@ async def test_pensieve_resolves_bucket_relative_model_row(
 
 
 async def test_pensieve_bucket_wins_over_stale_local_cache(
-    uow: UnitOfWork, tmp_path: Path, store: FakeModelStore
+    uow: UnitOfWork, tmp_path: Path, store: FakeObjectStore
 ) -> None:
     """A newer bucket artifact (just trained) beats a stale local copy."""
     show = await _show(uow)
@@ -324,7 +245,7 @@ async def test_pensieve_bucket_wins_over_stale_local_cache(
 
 
 async def test_pensieve_absolute_legacy_row_still_resolves_locally(
-    uow: UnitOfWork, tmp_path: Path, store: FakeModelStore
+    uow: UnitOfWork, tmp_path: Path, store: FakeObjectStore
 ) -> None:
     show = await _show(uow)
     await _person(uow, show.id, "Dana", consent={"granted": True})

@@ -38,6 +38,7 @@ from app.services.jobs import (
     input_hash,
 )
 from tests.factories import EpisodeFactory, ShowFactory
+from tests.fakes import FakeJobQueue
 
 
 def _fake_open_uow(uow: UnitOfWork):  # noqa: ANN202 - test helper
@@ -803,47 +804,17 @@ async def test_wrapper_user_cancel_stays_cancelled(patched_uow: UnitOfWork) -> N
     assert job.status == "cancelled"
 
 
-class FakeArqQueue:
-    """The ``JobQueue`` subset the service uses, with scripted arq status."""
-
-    def __init__(
-        self, *, enqueue_result: bool = True, status: str = "not_found"
-    ) -> None:
-        self.enqueue_result = enqueue_result
-        self.default_status = status
-        self.statuses: dict[UUID, str] = {}
-        self.enqueued: list[UUID] = []
-        self.params: list[dict[str, Any] | None] = []
-
-    async def enqueue(
-        self,
-        *,
-        kind: str,
-        queue: str,
-        job_id: UUID,
-        params: dict[str, Any] | None = None,
-    ) -> bool:
-        self.enqueued.append(job_id)
-        self.params.append(dict(params) if params is not None else None)
-        if self.enqueue_result:
-            self.statuses[job_id] = "queued"
-        return self.enqueue_result
-
-    async def status(self, *, job_id: UUID, queue: str) -> str:
-        return self.statuses.get(job_id, self.default_status)
-
-
 async def test_enqueue_stamps_enqueued_at(patched_uow: UnitOfWork) -> None:
     service = JobService(patched_uow)
     job = await service.create("gc_resources")
-    queue = FakeArqQueue()
+    queue = FakeJobQueue()
 
     result = await service.enqueue(job, queue)  # type: ignore[arg-type]
 
     assert result.id == job.id
     assert result.status == "queued"
     assert result.enqueued_at is not None
-    assert queue.enqueued == [job.id]
+    assert [entry["job_id"] for entry in queue.enqueued] == [job.id]
 
 
 async def test_enqueue_none_with_live_arq_job_returns_row(
@@ -853,7 +824,7 @@ async def test_enqueue_none_with_live_arq_job_returns_row(
 
     service = JobService(patched_uow)
     job = await service.create("gc_resources")
-    queue = FakeArqQueue(enqueue_result=False, status="in_progress")
+    queue = FakeJobQueue(enqueue_result=False, status="in_progress")
     queue.statuses[job.id] = "in_progress"
 
     result = await service.enqueue(job, queue)  # type: ignore[arg-type]
@@ -870,7 +841,7 @@ async def test_enqueue_none_with_gone_arq_job_conflicts(
 
     service = JobService(patched_uow)
     job = await service.create("gc_resources")
-    queue = FakeArqQueue(enqueue_result=False, status="not_found")
+    queue = FakeJobQueue(enqueue_result=False, status="not_found")
 
     with pytest.raises(ConflictError, match="no longer holds it"):
         await service.enqueue(job, queue)  # type: ignore[arg-type]
@@ -883,7 +854,7 @@ async def test_enqueue_skips_rows_that_are_not_queued(
     job = await service.create("gc_resources")
     await service.mark_running(job.id)
     await patched_uow.session.refresh(job)
-    queue = FakeArqQueue()
+    queue = FakeJobQueue()
 
     result = await service.enqueue(job, queue)  # type: ignore[arg-type]
 
@@ -932,7 +903,7 @@ async def test_reconciler_reenqueues_stale_queued_from_stored_params(
     job = await service.create(kind, params=params)
     job.enqueued_at = datetime.now(UTC) - timedelta(minutes=10)
     await patched_uow.session.flush()
-    queue = FakeArqQueue(status="not_found")
+    queue = FakeJobQueue(status="not_found")
 
     counts = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
 
@@ -941,7 +912,7 @@ async def test_reconciler_reenqueues_stale_queued_from_stored_params(
     assert counts["queued_failed"] == 0
     await patched_uow.session.refresh(job)
     assert job.enqueued_at is not None
-    assert queue.enqueued == [job.id]
+    assert [entry["job_id"] for entry in queue.enqueued] == [job.id]
     assert queue.params == [params]
 
     # Second run: the fresh enqueued_at is inside the threshold and the arq
@@ -949,7 +920,7 @@ async def test_reconciler_reenqueues_stale_queued_from_stored_params(
     again = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
     assert again["queued_seen"] == 0
     assert again["reenqueued"] == 0
-    assert queue.enqueued == [job.id]
+    assert [entry["job_id"] for entry in queue.enqueued] == [job.id]
 
 
 async def test_reconciler_leaves_live_queued_row(patched_uow: UnitOfWork) -> None:
@@ -957,7 +928,7 @@ async def test_reconciler_leaves_live_queued_row(patched_uow: UnitOfWork) -> Non
     job = await service.create("gc_resources")
     job.enqueued_at = datetime.now(UTC) - timedelta(minutes=10)
     await patched_uow.session.flush()
-    queue = FakeArqQueue(status="deferred")
+    queue = FakeJobQueue(status="deferred")
 
     counts = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
 
@@ -971,7 +942,7 @@ async def test_reconciler_fails_stale_running_once(patched_uow: UnitOfWork) -> N
     service = JobService(patched_uow)
     job = await service.create("gc_resources")
     assert await service.mark_running(job.id)
-    queue = FakeArqQueue(status="not_found")
+    queue = FakeJobQueue(status="not_found")
 
     counts = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
 
@@ -997,7 +968,7 @@ async def test_reconciler_fails_legacy_row_without_params(
     job.params = {}
     job.enqueued_at = datetime.now(UTC) - timedelta(minutes=10)
     await patched_uow.session.flush()
-    queue = FakeArqQueue(status="not_found")
+    queue = FakeJobQueue(status="not_found")
 
     counts = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
 
@@ -1022,7 +993,7 @@ async def test_reconciler_fails_queued_when_reenqueue_cannot(
     job = await service.create("gc_resources")
     job.enqueued_at = datetime.now(UTC) - timedelta(minutes=10)
     await patched_uow.session.flush()
-    queue = FakeArqQueue(enqueue_result=False, status="not_found")
+    queue = FakeJobQueue(enqueue_result=False, status="not_found")
 
     counts = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
 
