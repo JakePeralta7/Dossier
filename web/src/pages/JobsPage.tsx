@@ -1,5 +1,6 @@
 import {
   Badge,
+  Breadcrumbs,
   Button,
   Card,
   CardBody,
@@ -114,6 +115,7 @@ export function JobsPage() {
     <PageLayout
       title="Jobs"
       subtitle="Queue and progress"
+      breadcrumbs={<Breadcrumbs items={[{ label: "Jobs" }]} />}
       icon={<ListChecks className="text-fg-muted" size={22} />}
     >
       <div className="mb-4 flex flex-wrap gap-2">

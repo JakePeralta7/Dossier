@@ -1,6 +1,7 @@
 import {
   Alert,
   Badge,
+  Breadcrumbs,
   Button,
   Card,
   CardBody,
@@ -295,6 +296,7 @@ export function ModelsPage() {
     <PageLayout
       title="Models"
       subtitle="Runs and metrics"
+      breadcrumbs={<Breadcrumbs items={[{ label: "Models" }]} />}
       icon={<Boxes className="text-fg-muted" size={22} />}
       actions={
         <Button onClick={openNewRun}>

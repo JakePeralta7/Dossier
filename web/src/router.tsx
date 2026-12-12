@@ -1,6 +1,6 @@
-import { ErrorBoundary, Loading } from "@ui";
+import { Breadcrumbs, ErrorBoundary, Loading } from "@ui";
 import { lazy, Suspense, useEffect, useState } from "react";
-import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
+import { Navigate, Outlet, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { api } from "./api/client";
 import { AppShell } from "./components/AppShell";
 import { DashboardPage } from "./pages/DashboardPage";
@@ -18,6 +18,27 @@ import { ShowsPage } from "./pages/ShowsPage";
 const EditorPage = lazy(() =>
   import("./features/editor/EditorPage").then((module) => ({ default: module.EditorPage })),
 );
+
+/** Loading state for the lazy editor chunk, with the same trail the loaded page shows. */
+function EditorLoadingFallback() {
+  const { id } = useParams<{ id: string }>();
+  return (
+    <div className="flex h-dvh flex-col bg-bg-app">
+      <div className="border-b border-border bg-bg-surface px-page-x py-1.5">
+        <Breadcrumbs
+          items={[
+            { label: "Shows", to: "/shows" },
+            { label: "Show", to: "/shows" },
+            { label: "Needs season", to: "/shows" },
+            { label: "Episode", to: id ? `/episodes/${id}` : "/shows" },
+            { label: "Editor" },
+          ]}
+        />
+      </div>
+      <Loading fullPage label="Opening the editor…" />
+    </div>
+  );
+}
 
 /**
  * First-run redirect guard: while setup is incomplete, the only useful
@@ -59,7 +80,7 @@ export function AppRoutes() {
           path="episodes/:id/editor"
           element={
             <ErrorBoundary>
-              <Suspense fallback={<Loading fullPage label="Opening the editor…" />}>
+              <Suspense fallback={<EditorLoadingFallback />}>
                 <EditorPage />
               </Suspense>
             </ErrorBoundary>

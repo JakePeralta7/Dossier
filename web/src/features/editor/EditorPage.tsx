@@ -1,9 +1,10 @@
-import { Alert, Button } from "@ui";
+import { Alert, Breadcrumbs, Button } from "@ui";
 import { ArrowLeft } from "lucide-react";
 import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../../api/client";
 import { isEpisodeUuid } from "../../api/format";
+import type { EpisodeDetail } from "../../api/types";
 import { type EditorSessionState, useEditorSession } from "./useEditorSession";
 
 const INVALID_EPISODE_MESSAGE =
@@ -62,7 +63,8 @@ export function EditorPage() {
   // A malformed id never reaches the API: the hook is parked on `null` (it
   // POSTs nothing for a missing id) and the label fetch below is skipped.
   const session = useEditorSession(isValidEpisodeId ? episodeId : null);
-  const [episodeTitle, setEpisodeTitle] = useState<string | null>(null);
+  const [episodeDetail, setEpisodeDetail] = useState<EpisodeDetail | null>(null);
+  const episodeTitle = episodeDetail?.title?.trim() ? episodeDetail.title : null;
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const dirtyRef = useRef(session.dirty);
   // The editor URL as of the last committed episode, captured before any
@@ -134,19 +136,19 @@ export function EditorPage() {
 
   useEffect(() => {
     if (!isValidEpisodeId) {
-      setEpisodeTitle(null);
+      setEpisodeDetail(null);
       return undefined;
     }
     let alive = true;
-    setEpisodeTitle(null);
+    setEpisodeDetail(null);
     api
       .getEpisode(episodeId)
       .then((detail) => {
         if (!alive) return;
-        setEpisodeTitle(detail.title?.trim() ? detail.title : null);
+        setEpisodeDetail(detail);
       })
       .catch(() => {
-        if (alive) setEpisodeTitle(null);
+        if (alive) setEpisodeDetail(null);
       });
     return () => {
       alive = false;
@@ -193,6 +195,37 @@ export function EditorPage() {
   // line stays empty so the sentence is not rendered twice.
   const statusText = isValidEpisodeId ? session.statusText : "";
 
+  // Full location trail, mirroring the episode page. While the editor is
+  // dirty the crumbs render as plain text (no links) so the guarded
+  // back-link above stays the only way out; links return when clean.
+  const trailLinks = !session.dirty;
+  const breadcrumbItems = isValidEpisodeId
+    ? [
+        { label: "Shows", to: trailLinks ? "/shows" : undefined },
+        {
+          label: episodeDetail?.show_name ?? "Show",
+          to: trailLinks
+            ? episodeDetail
+              ? `/shows/${episodeDetail.show_id}`
+              : "/shows"
+            : undefined,
+        },
+        {
+          label: episodeDetail?.season_name ?? "Needs season",
+          to: trailLinks
+            ? episodeDetail
+              ? `/shows/${episodeDetail.show_id}`
+              : "/shows"
+            : undefined,
+        },
+        {
+          label: episodeTitle ?? "Episode",
+          to: trailLinks ? `/episodes/${episodeId}` : undefined,
+        },
+        { label: "Editor" },
+      ]
+    : [{ label: "Shows", to: "/shows" }, { label: "Editor" }];
+
   return (
     <div className="flex h-dvh flex-col bg-bg-app text-fg">
       <header className="relative flex items-center gap-4 border-b border-border bg-bg-surface px-page-x py-2">
@@ -215,6 +248,9 @@ export function EditorPage() {
         </p>
         {canReopen ? <span className="shrink-0">{renderReopenButton()}</span> : null}
       </header>
+      <div className="border-b border-border bg-bg-surface px-page-x py-1.5">
+        <Breadcrumbs items={breadcrumbItems} />
+      </div>
 
       {!isValidEpisodeId ? (
         <Alert flush variant="error" role="alert">

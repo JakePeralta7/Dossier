@@ -1,5 +1,6 @@
 import {
   Alert,
+  Breadcrumbs,
   Button,
   Card,
   CardBody,
@@ -246,6 +247,9 @@ function SetupWizard({ status }: { status: SetupStatus }) {
       <PageLayout
         title="Setup complete"
         subtitle="Object storage is configured"
+        breadcrumbs={
+          <Breadcrumbs items={[{ label: "Settings" }, { label: "Setup complete" }]} />
+        }
         icon={<Cog className="text-fg-muted" size={22} />}
       >
         <div className="mt-4">
@@ -265,6 +269,7 @@ function SetupWizard({ status }: { status: SetupStatus }) {
     <PageLayout
       title="First-run setup"
       subtitle="Configure the S3 object store to finish installing Dossier"
+      breadcrumbs={<Breadcrumbs items={[{ label: "First-run setup" }]} />}
       icon={<Cog className="text-fg-muted" size={22} />}
     >
       <p className="mb-4 text-sm text-fg-muted">
@@ -701,6 +706,7 @@ export function SettingsPage() {
       <PageLayout
         title="Settings"
         subtitle="Object storage (S3)"
+        breadcrumbs={<Breadcrumbs items={[{ label: "Settings" }]} />}
         icon={<Cog className="text-fg-muted" size={22} />}
       >
         <Loading label="Loading settings…" />
@@ -716,6 +722,7 @@ export function SettingsPage() {
     <PageLayout
       title="Settings"
       subtitle="Object storage and read-only operator settings"
+      breadcrumbs={<Breadcrumbs items={[{ label: "Settings" }]} />}
       icon={<Cog className="text-fg-muted" size={22} />}
     >
       {loadError ? (

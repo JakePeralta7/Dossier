@@ -1,4 +1,5 @@
 import {
+  Breadcrumbs,
   Button,
   Card,
   Dialog,
@@ -64,6 +65,7 @@ export function ShowsPage() {
   return (
     <PageLayout
       title="Shows"
+      breadcrumbs={<Breadcrumbs items={[{ label: "Shows" }]} />}
       icon={<Clapperboard className="text-fg-muted" size={22} />}
       actions={
         <Button onClick={() => setOpen(true)}>

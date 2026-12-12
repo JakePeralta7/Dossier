@@ -1,5 +1,6 @@
 import {
   Badge,
+  Breadcrumbs,
   Card,
   CardBody,
   CardHeader,
@@ -107,7 +108,10 @@ export function DashboardPage() {
 
   if (loading) {
     return (
-      <PageLayout title="Dashboard">
+      <PageLayout
+        title="Dashboard"
+        breadcrumbs={<Breadcrumbs items={[{ label: "Dashboard" }]} />}
+      >
         <Loading label="Loading dashboard…" />
       </PageLayout>
     );
@@ -115,7 +119,10 @@ export function DashboardPage() {
 
   if (error || !data) {
     return (
-      <PageLayout title="Dashboard">
+      <PageLayout
+        title="Dashboard"
+        breadcrumbs={<Breadcrumbs items={[{ label: "Dashboard" }]} />}
+      >
         <ErrorState error={error} onRetry={() => void load()} />
       </PageLayout>
     );
@@ -129,7 +136,11 @@ export function DashboardPage() {
       : null;
 
   return (
-    <PageLayout title="Dashboard" icon={<Activity className="text-fg-muted" size={22} />}>
+    <PageLayout
+      title="Dashboard"
+      icon={<Activity className="text-fg-muted" size={22} />}
+      breadcrumbs={<Breadcrumbs items={[{ label: "Dashboard" }]} />}
+    >
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label="Shows"

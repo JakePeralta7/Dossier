@@ -637,7 +637,14 @@ export function MappingPage() {
         <Breadcrumbs
           items={[
             { label: "Shows", to: "/shows" },
-            { label: "Show", to: episode ? `/shows/${episode.show_id}` : "/shows" },
+            {
+              label: episode?.show_name ?? "Show",
+              to: episode ? `/shows/${episode.show_id}` : "/shows",
+            },
+            {
+              label: episode?.season_name ?? "Needs season",
+              to: episode ? `/shows/${episode.show_id}` : "/shows",
+            },
             { label: episode?.title || "Episode", to: `/episodes/${id}` },
             { label: "Identity review" },
           ]}
