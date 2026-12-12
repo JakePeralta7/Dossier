@@ -47,6 +47,7 @@ from app.media.bundle import (
     KIND_ANGLE,
     KIND_MIC,
     KIND_MIXED,
+    SPEC_NAME,
     Bundle,
     BundleError,
     BundlePathError,
@@ -68,8 +69,6 @@ from app.models.show import Show
 from app.models.source import Source
 from app.repositories.episode import EpisodeRepository, SourceRepository
 from app.repositories.job import JobRepository
-from app.repositories.label import LabelRepository
-from app.repositories.track import PersonMatchRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.paths import (
@@ -200,18 +199,26 @@ class IngestService(BaseService):
         sources = await self._uow.repo(SourceRepository).list_for_episode(episode_id)
         prefix = await resolve_workspace_prefix(self._store, episode, sources)
         cache = self._cache
+        # A rebuild re-derives the layout, so the stored manifest (which pins
+        # the old one) is not read; the stale local copy is removed below.
+        pins = [] if rebuild else [CacheRequest(self._store, episode_toml_key(prefix))]
         try:
             async with (
                 pinned_source_paths(self._store, cache, sources),
-                cache.pinned([CacheRequest(self._store, episode_toml_key(prefix))]),
+                cache.pinned(pins),
             ):
                 bundle_root = cache.path_for(prefix)
+                if rebuild:
+                    await anyio.to_thread.run_sync(
+                        partial(_unlink_if_present, bundle_root / SPEC_NAME)
+                    )
                 bundle = await self._discover(bundle_root)
                 return await self._reingest_in_place(
                     episode,
                     bundle,
                     bundle_root,
                     base_relative=workspace_relative(prefix),
+                    prefix=prefix,
                 )
         except StorageNotFoundError:
             # A missing bucket object (source or episode.toml) is a domain
@@ -225,7 +232,7 @@ class IngestService(BaseService):
     # ------------------------------------------------------------------ orchestration
 
     async def _refuse_unsafe_rebuild(self, episode_id: UUID) -> None:
-        """A ready episode may rebuild sources only when nothing depends on them."""
+        """A ready episode may rebuild sources only when nothing is running."""
 
         active = await self._uow.repo(JobRepository).active_for_episode(episode_id)
         if active:
@@ -233,15 +240,6 @@ class IngestService(BaseService):
             raise InvalidOperationError(
                 f"episode {episode_id} has queued or running jobs ({kinds}); "
                 "wait for them to finish before rebuilding its sources"
-            )
-        labels = await self._uow.repo(LabelRepository).list_for_episode(episode_id)
-        matches = await self._uow.repo(PersonMatchRepository).list_for_episode(
-            episode_id
-        )
-        if labels or matches:
-            raise InvalidOperationError(
-                f"episode {episode_id} has operator labels or matches; delete the "
-                "episode and re-upload it instead of rebuilding its sources"
             )
 
     async def _create_episode(
@@ -406,6 +404,7 @@ class IngestService(BaseService):
         root: Path,
         *,
         base_relative: str | None = None,
+        prefix: str | None = None,
     ) -> Episode:
         source_hash = await self._program_hash(bundle)
         existing = await self._uow.repo(EpisodeRepository).get_by_source_hash(
@@ -430,10 +429,20 @@ class IngestService(BaseService):
                 existing_sources = list(
                     await self._uow.repo(SourceRepository).list_for_episode(episode.id)
                 )
+                # Angle rows are kept: face tracks point at them, so keeping the
+                # row id preserves face analysis, matches and labels across a
+                # source rebuild. Only the audio-stream rows (and any derived
+                # mix) are re-derived.
+                preserved_angles = {
+                    row.id for row in existing_sources if row.kind == "angle"
+                }
                 for row in existing_sources:
-                    await self._uow.session.delete(row)
+                    if row.id not in preserved_angles:
+                        await self._uow.session.delete(row)
                 await self._uow.session.flush()
                 for entry in _dedupe(stored):
+                    if entry.source.kind == "angle":
+                        continue
                     self._uow.session.add(
                         self._source_row(
                             episode.id,
@@ -447,6 +456,25 @@ class IngestService(BaseService):
                 current.source_hash = source_hash
                 current.workspace = base_relative
                 await self._uow.session.flush()
+            if prefix is not None:
+                show = await self._uow.repository(Show).require(episode.show_id)
+                toml_bytes = await anyio.to_thread.run_sync(
+                    partial(
+                        _render_manifest_bytes,
+                        bundle,
+                        stored,
+                        title=episode.title,
+                        language=bundle.language or show.language,
+                    )
+                )
+                await self._store.put_stream(
+                    episode_toml_key(prefix),
+                    io.BytesIO(toml_bytes),
+                    size_hint=len(toml_bytes),
+                )
+                await anyio.to_thread.run_sync(
+                    partial(_write_bytes_file, root / SPEC_NAME, toml_bytes)
+                )
         except DomainError:
             await self._mark_failed(episode.id)
             raise
@@ -629,6 +657,10 @@ def _render_manifest_bytes(
 def _write_bytes_file(path: Path, content: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content)
+
+
+def _unlink_if_present(path: Path) -> None:
+    path.unlink(missing_ok=True)
 
 
 def _write_manifest(

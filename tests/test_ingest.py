@@ -311,7 +311,9 @@ async def test_rebuild_sources_refuses_while_a_job_is_active(uow, tmp_path) -> N
         await service.ingest(episode.id, rebuild=True)
 
 
-async def test_rebuild_sources_refuses_once_labels_exist(uow, tmp_path) -> None:  # type: ignore[no-untyped-def]
+async def test_rebuild_sources_preserves_angles_and_operator_labels(uow, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """Angles keep their ids (face tracks/matches/labels survive) and stream rows are re-derived."""
+
     datasets = tmp_path / "datasets"
     source = make_bundle(datasets / "incoming" / "bundle", spec=True)
     show = await ShowService(uow).create("Labelled Show")
@@ -319,6 +321,9 @@ async def test_rebuild_sources_refuses_once_labels_exist(uow, tmp_path) -> None:
     episode, _dup = await service.create_from_upload(
         show.id, "Episode 15", _upload_items(source), season_id=await _season_id(uow, show.id)
     )
+    angles_before = {
+        row.id for row in episode.sources if row.kind == "angle"
+    }
 
     async with uow.transaction():
         await uow.repo(LabelRepository).add(
@@ -331,8 +336,13 @@ async def test_rebuild_sources_refuses_once_labels_exist(uow, tmp_path) -> None:
             )
         )
 
-    with pytest.raises(InvalidOperationError, match="operator labels or matches"):
-        await service.ingest(episode.id, rebuild=True)
+    rebuilt = await service.ingest(episode.id, rebuild=True)
+
+    assert rebuilt.status == "ready"
+    angles_after = {row.id for row in rebuilt.sources if row.kind == "angle"}
+    assert angles_after == angles_before
+    labels = await uow.repo(LabelRepository).list_for_episode(episode.id)
+    assert len(labels) == 1
 
 
 async def test_reingest_missing_bucket_object_is_invalid_operation(uow, tmp_path) -> None:  # type: ignore[no-untyped-def]
