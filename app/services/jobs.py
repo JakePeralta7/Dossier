@@ -35,10 +35,29 @@ TERMINAL_STATUSES = ("succeeded", "failed", "cancelled")
 RETRYABLE_STATUSES = ("failed", "cancelled")
 # arq states that mean the job id is still held by a queue (or a worker).
 LIVE_ARQ_STATUSES = ("deferred", "queued", "in_progress")
-# Maintenance kinds are explicit actions, not cached results: repeating the
-# request must reset a succeeded row and run again. Everything else keeps the
-# idempotent "succeeded is final" behavior.
-RERUN_SUCCEEDED_KINDS = frozenset({"reconcile_jobs", "gc_resources", "gc_exports"})
+# Explicit actions, not cached results: repeating the request must reset a
+# succeeded row and run again. Maintenance sweeps belong here because their
+# input is the whole store, and the per-episode analysis steps because their
+# input is the episode's current sources and turns - a rebuild, a re-diarize or
+# a newly synthesized program mix changes what "done" means, so pressing the
+# step again has to run it. Everything else keeps the idempotent "succeeded is
+# final" behavior; the FilmCraft and training kinds are keyed on an immutable
+# revision or dataset, so their result cannot go stale.
+RERUN_SUCCEEDED_KINDS = frozenset(
+    {
+        "reconcile_jobs",
+        "gc_resources",
+        "gc_exports",
+        "analyze_episode",
+        "detect_faces",
+        "embed_faces",
+        "diarize_episode",
+        "embed_voices",
+        "transcribe",
+        "detect_asd",
+        "backfill_asd_tracks",
+    }
+)
 # Kinds whose compute device is operator-configurable. Device-aware routing
 # (``Settings.route_by_device``, experiment only) reads these; every other
 # kind follows its registered queue.

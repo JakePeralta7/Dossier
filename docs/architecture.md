@@ -164,7 +164,11 @@ through the same compare-and-set transitions, so it is idempotent and safe to ru
 concurrently. It is registered as the `reconcile_jobs` task on the `cpu` queue (120 s timeout,
 one try); invoke it manually with `POST /api/jobs` and `{"kind": "reconcile_jobs"}`. That kind is a
 maintenance action, so the generic route forces a rerun of a succeeded row: repeating the POST
-starts a new sweep instead of returning the cached result.
+starts a new sweep instead of returning the cached result. The same applies to the per-episode
+analysis steps (`analyze_episode`, `detect_faces`, `embed_faces`, `diarize_episode`, `embed_voices`,
+`transcribe`, `detect_asd`, `backfill_asd_tracks`): their input is the episode's current sources and
+turns, so pressing a step again must run it. Kinds keyed on an immutable revision or dataset
+(FilmCraft render/export, training) keep the idempotent behaviour.
 
 GPU work wraps its body in `gpu_lock`: `SET lock:gpu:<device> <job-id> NX PX 300000` (a 5-minute
 lease) with a heartbeat every 100 s (one third of the lease) that extends it through a Lua

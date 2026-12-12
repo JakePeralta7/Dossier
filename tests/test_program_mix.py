@@ -76,15 +76,42 @@ async def test_a_mix_is_synthesized_and_registered_once(  # type: ignore[no-unty
     assert first.sample_rate == 16_000
     assert first.path == f"{WORKSPACE}/analysis/audio/program-mix.wav"
     assert first.sha256
+    # The row records the workspace-relative path, but every reader (ASR, the
+    # cut) fetches the datasets-prefixed key; a store key without the prefix
+    # passes a fake-store assertion and fails against S3.
+    assert set(store.objects) == {f"datasets/{first.path}"}
 
     published = tmp_path / "published.wav"
-    published.write_bytes(store.objects[first.path])
+    published.write_bytes(store.objects[f"datasets/{first.path}"])
     with wave.open(str(published), "rb") as wav:
         assert wav.getnchannels() == 1
         assert wav.getframerate() == 16_000
         assert wav.getnframes() > 0
 
     assert await service.ensure_program_mix(episode.id) is None
+    rows = await uow.repo(SourceRepository).list_for_episode(episode.id)
+    assert len([row for row in rows if row.kind == "mixed"]) == 1
+
+
+async def test_a_registered_mix_whose_object_vanished_is_rebuilt(  # type: ignore[no-untyped-def]
+    uow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row whose object is gone must not strand ASR on unreadable audio."""
+
+    episode = await _seed(uow, mics=2)
+    store = FakeObjectStore()
+    service = TrackService(uow, datasets_dir=tmp_path / "datasets", store=store)
+    _install_fake_audio(monkeypatch)
+
+    first = await service.ensure_program_mix(episode.id)
+    assert first is not None
+    store.objects.clear()
+
+    rebuilt = await service.ensure_program_mix(episode.id)
+
+    assert rebuilt is not None
+    assert rebuilt.id != first.id
+    assert f"datasets/{rebuilt.path}" in store.objects
     rows = await uow.repo(SourceRepository).list_for_episode(episode.id)
     assert len([row for row in rows if row.kind == "mixed"]) == 1
 

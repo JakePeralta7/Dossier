@@ -814,8 +814,27 @@ class TrackService(BaseService):
 
         episode = await self._episode(episode_id)
         sources = await self._sources(episode.id)
-        if any(source.kind == "mixed" for source in sources):
-            return None
+        existing_mix = next(
+            (source for source in sources if source.kind == "mixed"), None
+        )
+        if existing_mix is not None:
+            # The row is written only after a successful PUT, but an object can
+            # still disappear (a partial failure, an operator deleting the key,
+            # an older build writing it under the wrong prefix). A missing
+            # object must not strand the episode on a source that cannot be
+            # read: drop the row and synthesize it again.
+            root, prefix = await self._workspace_ref(episode, sources)
+            object_key = analysis_key(prefix, "audio/program-mix.wav")
+            if await self._store.head(object_key) is not None:
+                return None
+            logger.warning(
+                "the stored program mix for episode %s is missing; rebuilding it",
+                episode.id,
+            )
+            async with self._uow.transaction():
+                await self._uow.session.delete(existing_mix)
+                await self._uow.session.flush()
+            sources = await self._sources(episode.id)
         microphones = [source for source in sources if source.kind == "mic"]
         if len(microphones) < 2:
             return None
@@ -853,8 +872,12 @@ class TrackService(BaseService):
             BinaryIO, await anyio.to_thread.run_sync(partial(local.open, "rb"))
         )
         try:
+            # The row records the workspace-relative path; the object key needs
+            # the datasets prefix on top, exactly like every other source read.
             result = await self._store.put_stream(
-                f"{workspace_relative(prefix)}/{relative}", handle, size_hint=size
+                analysis_key(prefix, "audio/program-mix.wav"),
+                handle,
+                size_hint=size,
             )
         finally:
             with anyio.CancelScope(shield=True), suppress(Exception):

@@ -280,32 +280,48 @@ async def test_gc_kinds_can_be_invoked_again(
     assert len(queue.enqueued) == 2
 
 
-async def test_succeeded_kinds_are_not_rerun_by_the_generic_route(
+async def test_succeeded_snapshot_kinds_are_not_rerun_by_the_generic_route(
     client: AsyncClient, queue: FakeJobQueue, uow: UnitOfWork
 ) -> None:
-    # detect_faces (not a maintenance kind): a succeeded row is final.
-    first = await client.post(
-        "/api/jobs",
-        json={
-            "kind": "detect_faces",
-            "params": {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"},
-        },
-    )
+    # A render targets one stored revision, which is immutable: the succeeded
+    # row is final and a repeat request must not render again.
+    body = {
+        "kind": "filmcraft_render",
+        "params": {"episode_id": "01a251e0-0000-7000-8000-0000000000aa", "revision": 1},
+    }
+    first = await client.post("/api/jobs", json=body)
     job_id = UUID(first.json()["id"])
     service = JobService(uow)
     assert await service.mark_running(job_id)
     assert await service.mark_succeeded(job_id)
 
-    second = await client.post(
-        "/api/jobs",
-        json={
-            "kind": "detect_faces",
-            "params": {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"},
-        },
-    )
+    second = await client.post("/api/jobs", json=body)
     assert second.status_code == 202
     assert second.json()["status"] == "succeeded"
     assert len(queue.enqueued) == 1
+
+
+@pytest.mark.parametrize("kind", ["detect_faces", "transcribe", "detect_asd"])
+async def test_analysis_steps_rerun_after_success(
+    client: AsyncClient, queue: FakeJobQueue, uow: UnitOfWork, kind: str
+) -> None:
+    """An episode step's inputs change, so pressing it again must run it."""
+
+    body = {
+        "kind": kind,
+        "params": {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"},
+    }
+    first = await client.post("/api/jobs", json=body)
+    job_id = UUID(first.json()["id"])
+    service = JobService(uow)
+    assert await service.mark_running(job_id)
+    assert await service.mark_succeeded(job_id)
+
+    second = await client.post("/api/jobs", json=body)
+    assert second.status_code == 202
+    assert second.json()["id"] == first.json()["id"]
+    assert second.json()["status"] == "queued"
+    assert len(queue.enqueued) == 2
 
 
 async def test_missing_job_is_404(client: AsyncClient) -> None:

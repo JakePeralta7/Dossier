@@ -14,6 +14,7 @@ from typing import Any
 from uuid import UUID
 
 from arq.connections import ArqRedis
+from arq.constants import abort_jobs_ss
 from arq.jobs import Job, ResultNotFound
 
 from app.config import settings
@@ -38,6 +39,12 @@ class JobQueue:
         """Enqueue one job. ``False`` means arq already knew this id."""
 
         kwargs = dict(params or {})
+        # A cancelled run leaves its id in arq's abort set, and the worker
+        # aborts the *next* run of that id before it starts. The Postgres row
+        # is queued again here, so a marker from an earlier cancel is stale by
+        # definition and is cleared first; otherwise a cancel followed by a
+        # re-run (or a reconciler retry) silently burns the new attempt.
+        await self._pool.zrem(abort_jobs_ss, str(job_id))
         # arq 0.28 renamed the queue keyword to ``_queue_name`` (it was
         # ``_queue`` in older releases); passing ``_queue`` is silently treated
         # as a task argument, so this is the one deviation worth documenting.

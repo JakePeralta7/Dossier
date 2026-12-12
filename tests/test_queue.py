@@ -21,6 +21,8 @@ from app.core.registry import UnknownRegistration
 from app.models.episode import Episode
 from app.models.job import Job
 from app.models.show import Show
+from app.queue import client as queue_client
+from app.queue.client import JobQueue
 from app.queue.locks import (
     GpuBusyError,
     GpuLock,
@@ -1137,11 +1139,58 @@ async def test_gc_exports_task_forwards_and_reports_counts(
     assert result["bytes_freed"] == 9
 
 
-@pytest.mark.parametrize("kind", ["gc_resources", "gc_exports"])
-def test_maintenance_gc_kinds_rerun_after_success(kind: str) -> None:
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "gc_resources",
+        "gc_exports",
+        "reconcile_jobs",
+        "analyze_episode",
+        "detect_faces",
+        "embed_faces",
+        "diarize_episode",
+        "embed_voices",
+        "transcribe",
+        "detect_asd",
+        "backfill_asd_tracks",
+    ],
+)
+def test_explicit_action_kinds_rerun_after_success(kind: str) -> None:
     # Unique invariant only; the rerun mechanism itself is covered by
     # test_succeeded_job_reruns_only_when_requested.
     assert kind in RERUN_SUCCEEDED_KINDS
+
+
+class _ArqPoolStub:
+    """Records the two pool calls ``JobQueue.enqueue`` makes, in order."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, Any]] = []
+
+    async def zrem(self, name: str, member: str) -> int:
+        self.calls.append(("zrem", (name, member)))
+        return 1
+
+    async def enqueue_job(
+        self, kind: str, *, _job_id: str, _queue_name: str, **kwargs: Any
+    ) -> object:
+        self.calls.append(("enqueue_job", (kind, _job_id, _queue_name, kwargs)))
+        return object()
+
+
+async def test_enqueue_clears_stale_abort_markers_first() -> None:
+    """Cancel then re-run must not be aborted by the previous cancel's marker."""
+
+    pool = _ArqPoolStub()
+    queue = JobQueue(pool)  # type: ignore[arg-type]
+    job_id = UUID("01a251e0-0000-7000-8000-0000000000aa")
+
+    assert await queue.enqueue(kind="transcribe", queue="cpu", job_id=job_id)
+
+    assert pool.calls == [
+        ("zrem", (queue_client.abort_jobs_ss, str(job_id))),
+        ("enqueue_job", ("transcribe", str(job_id), "cpu", {})),
+    ]
 
 
 def test_lock_lease_settings_leave_room_for_the_heartbeat() -> None:

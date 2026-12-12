@@ -401,8 +401,14 @@ stays in absolute program time). It runs once
 republishes identical output or fails with a conflict when another run published meanwhile.
 
 The API enqueues through `POST /api/jobs` with `{kind, episode_id?, params}`, returns 202, and is
-idempotent per `(episode_id, kind, params)`; the index treats NULL episodes as equal, and snapshot
-exports deliberately reset a succeeded job so a changed roster can be re-exported. Only registered
+idempotent per `(episode_id, kind, params)`; the index treats NULL episodes as equal. The rerun set
+(`RERUN_SUCCEEDED_KINDS`) resets a succeeded row instead of returning it: the maintenance sweeps
+(their input is the whole store) and every per-episode analysis step - `analyze_episode`,
+`detect_faces`, `embed_faces`, `diarize_episode`, `embed_voices`, `transcribe`, `detect_asd` and
+`backfill_asd_tracks` - because a source rebuild, a re-diarize or a newly synthesized program mix
+changes what "done" means. The snapshot exports reset through their own routes. FilmCraft render
+and export, and the training kinds, stay idempotent: each is keyed on an immutable revision or
+dataset, so its result cannot go stale. Only registered
 kinds are accepted (unknown kind -> 422); `POST /api/jobs/{id}/cancel` marks the row cancelled and
 best-effort aborts the arq job.
 `GET /api/jobs` filters by `status`, `kind` and `episode_id`; `/ws/jobs` polls the newest 50 jobs
@@ -413,7 +419,9 @@ heartbeat at one third of it (100 s) that extends via Lua compare-and-pexpire; r
 compare-and-delete in `finally`. A second job on the same device fails fast. `worker-gpu` runs
 with `DOSSIER_WORKER_MAX_JOBS=1`, and the `train` profile also reserves `gpu:0`, so never run
 `train` and `worker-gpu` together. A failed/cancelled row can be re-enqueued under the same id
-after the input is unchanged; `reconcile_jobs` (cpu queue) repairs rows whose arq job vanished.
+after the input is unchanged; enqueue clears that id from arq's abort set first, because a cancel
+leaves the marker behind and the worker would otherwise abort the *next* run of the same id before
+it starts. `reconcile_jobs` (cpu queue) repairs rows whose arq job vanished.
 `gc_resources` and `gc_exports` (also cpu) are maintenance sweeps: a repeated request re-runs them
 instead of returning the succeeded row, and both report counts only. See
 [storage.md](storage.md#garbage-collection).
