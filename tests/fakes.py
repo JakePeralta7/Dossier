@@ -1,15 +1,24 @@
-"""Shared in-memory ``ObjectStore`` fake for tests rebased off local mode."""
+"""Shared in-memory fakes: ``ObjectStore`` and ``JobQueue`` test doubles.
+
+One home for the fakes every API/service test file shares. ``FakeObjectStore``
+carries the GC listing/GET failure-injection knobs formerly local to
+``test_gc_s3.py`` as plain attributes (defaults off, so plain users see a
+plain in-memory store); scenario-specific subclasses in individual test
+files still subclass it for one-test fault semantics.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import io
-from collections.abc import AsyncIterator
-from datetime import UTC, datetime
-from typing import BinaryIO
+from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime, timedelta
+from typing import Any, BinaryIO
+from uuid import UUID
 
 from app.core.exceptions import (
     StorageAlreadyExistsError,
+    StorageError,
     StorageNotFoundError,
     StorageRangeNotSatisfiableError,
 )
@@ -28,23 +37,56 @@ _CAPS = StorageCapabilities(
 
 
 class FakeObjectStore:
-    """In-memory protocol implementation (no filesystem, no endpoint)."""
+    """In-memory protocol implementation (no filesystem, no endpoint).
+
+    Failure-injection config attributes (all default off/empty): ``fail_head``
+    and ``fail_delete`` raise ``StorageError`` from ``head``/``delete``;
+    ``head_override`` substitutes HEAD answers per key; ``fail_get_keys``
+    fails GETs; ``fail_list_prefixes``/``fail_list_after`` fail listings
+    (up front, or after emitting that many entries); ``omit_etag_keys``
+    drops the listing ETag for keys; ``not_listed`` hides keys from listings
+    (published-after-snapshot races); ``on_first_list`` fires once on the
+    first unprefixed listing; ``delete_order`` records delete keys in order.
+    """
 
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
         self.last_modified: dict[str, datetime] = {}
         self.uploads: list[MultipartUploadEntry] = []
         self.aborted: list[tuple[str, str]] = []
+        self.delete_order: list[str] = []
+        self.fail_head = False
+        self.fail_delete = False
+        self.head_override: dict[str, ObjectHead] = {}
+        self.fail_list_prefixes: set[str] = set()
+        self.fail_list_after: dict[str, int] = {}
+        self.fail_get_keys: set[str] = set()
+        self.omit_etag_keys: set[str] = set()
+        self.not_listed: set[str] = set()
+        self.on_first_list: Callable[[], None] | None = None
 
     @property
     def capabilities(self) -> StorageCapabilities:
         return _CAPS
 
-    def put(self, key: str, body: bytes, *, age: datetime | None = None) -> None:
+    def put(
+        self,
+        key: str,
+        body: bytes,
+        *,
+        age: datetime | None = None,
+        age_days: float | None = None,
+    ) -> None:
         self.objects[key] = body
+        if age is None and age_days is not None:
+            age = datetime.now(UTC) - timedelta(days=age_days)
         self.last_modified[key] = age or datetime.now(UTC)
 
     async def head(self, key: str) -> ObjectHead | None:
+        if key in self.head_override:
+            return self.head_override[key]
+        if self.fail_head:
+            raise StorageError("object storage operation failed")
         data = self.objects.get(key)
         if data is None:
             return None
@@ -56,6 +98,8 @@ class FakeObjectStore:
         )
 
     async def get_stream(self, key: str) -> StreamedObject:
+        if key in self.fail_get_keys:
+            raise StorageError("object storage operation failed")
         data = self.objects.get(key)
         if data is None:
             raise StorageNotFoundError("object was not found in object storage")
@@ -101,9 +145,15 @@ class FakeObjectStore:
     async def list_objects(
         self, prefix: str = "", *, delimiter: str | None = None
     ) -> AsyncIterator[ObjectEntry]:
+        if prefix in self.fail_list_prefixes:
+            raise StorageError("object storage operation failed")
+        if prefix == "" and self.on_first_list is not None:
+            hook, self.on_first_list = self.on_first_list, None
+            hook()
+        fail_after = self.fail_list_after.get(prefix)
         entries: dict[str, ObjectEntry] = {}
         for key in sorted(self.objects):
-            if not key.startswith(prefix):
+            if not key.startswith(prefix) or key in self.not_listed:
                 continue
             if delimiter:
                 remainder = key[len(prefix) :]
@@ -115,9 +165,11 @@ class FakeObjectStore:
                 key=key,
                 size_bytes=len(self.objects[key]),
                 last_modified=self.last_modified.get(key),
-                etag='"fake-opaque"',
+                etag=None if key in self.omit_etag_keys else '"fake-opaque"',
             )
-        for key in sorted(entries):
+        for emitted, key in enumerate(sorted(entries)):
+            if fail_after is not None and emitted >= fail_after:
+                raise StorageError("object storage operation failed")
             yield entries[key]
 
     async def list_multipart_uploads(
@@ -136,6 +188,9 @@ class FakeObjectStore:
         ]
 
     async def delete(self, key: str) -> None:
+        self.delete_order.append(key)
+        if self.fail_delete:
+            raise StorageError("object storage operation failed")
         self.objects.pop(key, None)
         self.last_modified.pop(key, None)
 
@@ -149,6 +204,43 @@ class FakeObjectStore:
 
     def staging_keys(self) -> list[str]:
         return sorted(key for key in self.objects if ".staging" in key)
+
+
+class FakeJobQueue:
+    """In-memory ``JobQueue`` fake recording enqueues and aborts.
+
+    ``enqueue_result``/``status_value`` are mutable so a test can flip the
+    arq answers mid-test (duplicate enqueue, vanished job), matching the
+    per-file copies this consolidates.
+    """
+
+    def __init__(
+        self, *, enqueue_result: bool = True, status_value: str = "queued"
+    ) -> None:
+        self.enqueued: list[dict[str, Any]] = []
+        self.aborted: list[dict[str, Any]] = []
+        self.enqueue_result = enqueue_result
+        self.status_value = status_value
+
+    async def enqueue(
+        self,
+        *,
+        kind: str,
+        queue: str,
+        job_id: UUID,
+        params: dict[str, Any] | None = None,
+    ) -> bool:
+        self.enqueued.append(
+            {"kind": kind, "queue": queue, "job_id": job_id, "params": params}
+        )
+        return self.enqueue_result
+
+    async def status(self, *, job_id: UUID, queue: str) -> str:
+        return self.status_value
+
+    async def abort(self, *, job_id: UUID, queue: str) -> bool:
+        self.aborted.append({"job_id": job_id, "queue": queue})
+        return True
 
 
 class CountingStore(FakeObjectStore):
@@ -176,4 +268,4 @@ class CountingStore(FakeObjectStore):
         return await super().put_stream(key, stream, size_hint=size_hint)
 
 
-__all__ = ["CountingStore", "FakeObjectStore"]
+__all__ = ["CountingStore", "FakeJobQueue", "FakeObjectStore"]

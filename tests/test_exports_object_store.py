@@ -16,15 +16,15 @@ import itertools
 import json
 import logging
 import os
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from app.api.deps import (
@@ -32,14 +32,11 @@ from app.api.deps import (
     get_edit_session_service,
     get_job_queue,
     get_media_service,
-    get_uow,
 )
 from app.core.exceptions import (
     ConflictError,
     NotFoundError,
     StorageError,
-    StorageNotFoundError,
-    StorageRangeNotSatisfiableError,
 )
 from app.edit import proxy as proxy_edit
 from app.edit.runner import FilmCraftResult
@@ -74,14 +71,11 @@ from app.services.pensieve import PensieveExportService, export_directory
 from app.services.resources import ResourceService
 from app.services.shows import ShowService
 from app.storage.base import (
-    ObjectEntry,
-    ObjectHead,
     ObjectStore,
     PutResult,
-    StorageCapabilities,
-    StreamedObject,
 )
 from tests.factories import EpisodeFactory, ShowFactory
+from tests.fakes import CountingStore, FakeJobQueue, FakeObjectStore
 from tests.filmcraft_fakes import FakeRunner, png_bytes
 from tests.media_fixtures import make_font
 
@@ -101,116 +95,6 @@ def _enabled_logger(name: str) -> Iterator[None]:
         yield
     finally:
         logger.disabled = was_disabled
-
-
-class FakeObjectStore:
-    """In-memory protocol implementation with configurable capabilities."""
-
-    def __init__(self) -> None:
-        self.objects: dict[str, bytes] = {}
-        self.last_modified: dict[str, datetime] = {}
-        self._caps = StorageCapabilities(
-            conditional_put=True,
-            multipart=True,
-            server_side_copy=True,
-            range_get=True,
-            listing=True,
-        )
-
-    @property
-    def capabilities(self) -> StorageCapabilities:
-        return self._caps
-
-    async def head(self, key: str) -> ObjectHead | None:
-        data = self.objects.get(key)
-        if data is None:
-            return None
-        return ObjectHead(
-            key=key,
-            size_bytes=len(data),
-            last_modified=self.last_modified.get(key),
-            etag='"fake-opaque"',
-        )
-
-    async def get_stream(self, key: str) -> StreamedObject:
-        data = self.objects.get(key)
-        if data is None:
-            raise StorageNotFoundError("object was not found in object storage")
-        return StreamedObject(
-            stream=io.BytesIO(data), size_bytes=len(data), total_size=len(data)
-        )
-
-    async def get_range(
-        self, key: str, start: int, end: int | None = None
-    ) -> StreamedObject:
-        data = self.objects.get(key)
-        if data is None:
-            raise StorageNotFoundError("object was not found in object storage")
-        if start < 0 or start >= len(data):
-            raise StorageRangeNotSatisfiableError("requested byte range not satisfiable")
-        clamped = len(data) - 1 if end is None else min(end, len(data) - 1)
-        body = data[start : clamped + 1]
-        return StreamedObject(
-            stream=io.BytesIO(body),
-            size_bytes=len(body),
-            content_range=f"bytes {start}-{clamped}/{len(data)}",
-            total_size=len(data),
-        )
-
-    async def put_stream(
-        self, key: str, stream: BinaryIO, *, size_hint: int | None = None
-    ) -> PutResult:
-        data = stream.read()
-        if isinstance(data, str):
-            data = data.encode()
-        self.objects[key] = data
-        self.last_modified[key] = datetime.now(UTC)
-        return PutResult(
-            key=key, sha256=hashlib.sha256(data).hexdigest(), size_bytes=len(data)
-        )
-
-    async def put_conditional(
-        self, key: str, stream: BinaryIO, *, size_hint: int | None = None
-    ) -> PutResult:
-        from app.core.exceptions import StorageAlreadyExistsError
-
-        if key in self.objects:
-            raise StorageAlreadyExistsError("object already exists in object storage")
-        return await self.put_stream(key, stream, size_hint=size_hint)
-
-    async def list_objects(
-        self, prefix: str = "", *, delimiter: str | None = None
-    ) -> AsyncIterator[ObjectEntry]:
-        entries: dict[str, ObjectEntry] = {}
-        for key in sorted(self.objects):
-            if not key.startswith(prefix):
-                continue
-            if delimiter:
-                remainder = key[len(prefix) :]
-                if delimiter in remainder:
-                    group = prefix + remainder.split(delimiter, 1)[0] + delimiter
-                    entries.setdefault(group, ObjectEntry(key=group, is_prefix=True))
-                    continue
-            entries[key] = ObjectEntry(
-                key=key,
-                size_bytes=len(self.objects[key]),
-                last_modified=self.last_modified.get(key),
-            )
-        for key in sorted(entries):
-            yield entries[key]
-
-    async def delete(self, key: str) -> None:
-        self.objects.pop(key, None)
-        self.last_modified.pop(key, None)
-
-    async def copy(self, source_key: str, destination_key: str) -> ObjectHead:
-        if source_key not in self.objects:
-            raise StorageNotFoundError("object was not found in object storage")
-        self.objects[destination_key] = self.objects[source_key]
-        self.last_modified[destination_key] = datetime.now(UTC)
-        head = await self.head(destination_key)
-        assert head is not None
-        return head
 
 
 class ProbeStub:
@@ -249,19 +133,6 @@ class FakeFfmpegRunner:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(self.data)
         return FilmCraftResult(exit_code=0, stdout="", stderr="", lines=[])
-
-
-class FakeJobQueue:
-    async def enqueue(
-        self, *, kind: str, queue: str, job_id: UUID, params: dict[str, Any] | None = None
-    ) -> bool:
-        return True
-
-    async def status(self, *, job_id: UUID, queue: str) -> str:
-        return "queued"
-
-    async def abort(self, *, job_id: UUID, queue: str) -> bool:
-        return True
 
 
 def probe_result(
@@ -446,22 +317,6 @@ async def add_source(
     await uow.commit()
     return source
 
-
-@pytest.fixture
-def client_factory():
-    async def make(uow: UnitOfWork, overrides: dict[Any, Any]) -> AsyncClient:
-        async def override_uow() -> AsyncIterator[UnitOfWork]:
-            yield uow
-
-        app.dependency_overrides[get_uow] = override_uow
-        for dependency, provider in overrides.items():
-            app.dependency_overrides[dependency] = provider
-        return AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
-        )
-
-    yield make
-    app.dependency_overrides.clear()
 
 
 # ------------------------------------------------------------------ exports
@@ -752,14 +607,12 @@ async def test_build_qc_publish_to_store_is_best_effort(
     assert set(manifest["files"]) == {"qc-00-000.000.png"}
     assert not stills.exists()
 
-    class BrokenStore(FakeObjectStore):
-        async def put_stream(self, key: Any, stream: Any, **kwargs: Any) -> Any:
-            raise StorageError("object storage operation failed")
-
     broken = tmp_path / "broken"
     broken.mkdir()
     (broken / "qc-00-000.000.png").write_bytes(png_bytes())
-    failing = EditBuildService(uow, datasets_dir=tmp_path / "ds", store=BrokenStore())
+    failing = EditBuildService(
+        uow, datasets_dir=tmp_path / "ds", store=CountingStore(fail_put_at=1)
+    )
     with _enabled_logger("dossier.edit"), caplog.at_level(
         logging.WARNING, logger="dossier.edit"
     ):
@@ -884,7 +737,7 @@ async def test_episode_playback_serves_bucket_flac(
     episode: Episode,
     datasets_dir: Path,
     store: FakeObjectStore,
-    client_factory: Any,
+    client: AsyncClient,
 ) -> None:
     source = await add_source(
         uow,
@@ -907,43 +760,40 @@ async def test_episode_playback_serves_bucket_flac(
     def override_media() -> MediaService:
         return MediaService(uow, store=store)
 
-    client = await client_factory(uow, {get_media_service: override_media})
+    app.dependency_overrides[get_media_service] = override_media
     url = f"/api/episodes/{episode.id}/media/{source.id}"
-    try:
-        full = await client.get(url)
-        assert full.status_code == 200, full.text
-        assert full.content == flac
-        assert full.headers["content-type"].startswith("audio/")
+    full = await client.get(url)
+    assert full.status_code == 200, full.text
+    assert full.content == flac
+    assert full.headers["content-type"].startswith("audio/")
 
-        partial = await client.get(url, headers={"Range": "bytes=4-7"})
-        assert partial.status_code == 206
-        assert partial.content == flac[4:8]
-        assert partial.headers["content-range"] == f"bytes 4-7/{len(flac)}"
+    partial = await client.get(url, headers={"Range": "bytes=4-7"})
+    assert partial.status_code == 206
+    assert partial.content == flac[4:8]
+    assert partial.headers["content-range"] == f"bytes 4-7/{len(flac)}"
 
-        head = await client.head(url, headers={"Range": "bytes=999-"})
-        assert head.status_code == 200
-        assert head.content == b""
-        assert head.headers["content-length"] == str(len(flac))
+    head = await client.head(url, headers={"Range": "bytes=999-"})
+    assert head.status_code == 200
+    assert head.content == b""
+    assert head.headers["content-length"] == str(len(flac))
 
-        beyond = await client.get(url, headers={"Range": f"bytes={len(flac)}-"})
-        assert beyond.status_code == 416
-        assert beyond.json()["code"] == "RangeNotSatisfiable"
-        assert beyond.headers["content-range"] == f"bytes */{len(flac)}"
+    beyond = await client.get(url, headers={"Range": f"bytes={len(flac)}-"})
+    assert beyond.status_code == 416
+    assert beyond.json()["code"] == "RangeNotSatisfiable"
+    assert beyond.headers["content-range"] == f"bytes */{len(flac)}"
 
-        multi = await client.get(url, headers={"Range": "bytes=0-3,8-11"})
-        assert multi.status_code == 200
-        assert multi.content == flac
+    multi = await client.get(url, headers={"Range": "bytes=0-3,8-11"})
+    assert multi.status_code == 200
+    assert multi.content == flac
 
-        # A stale/absent bucket pair falls back to the bucket master.
-        store.objects.pop(audio_cache_sidecar_key(PREFIX, source.id))
-        master = await client.get(url)
-        assert master.status_code == 200
-        assert master.content == b"master-audio"
+    # A stale/absent bucket pair falls back to the bucket master.
+    store.objects.pop(audio_cache_sidecar_key(PREFIX, source.id))
+    master = await client.get(url)
+    assert master.status_code == 200
+    assert master.content == b"master-audio"
 
-        unknown = await client.get(f"/api/episodes/{episode.id}/media/{uuid4()}")
-        assert unknown.status_code == 404
-    finally:
-        await client.aclose()
+    unknown = await client.get(f"/api/episodes/{episode.id}/media/{uuid4()}")
+    assert unknown.status_code == 404
 
 
 async def test_editor_session_media_and_resources_from_the_store(
@@ -953,7 +803,7 @@ async def test_editor_session_media_and_resources_from_the_store(
     exports_dir: Path,
     tmp_path: Path,
     store: FakeObjectStore,
-    client_factory: Any,
+    client: AsyncClient,
 ) -> None:
     # An item-free canonical project: session binding then only needs the
     # catalog (masters + resources), as in the local session API tests.
@@ -1018,80 +868,72 @@ async def test_editor_session_media_and_resources_from_the_store(
             resources_store=store,
         )
 
-    client = await client_factory(
-        uow,
-        {
-            get_edit_session_service: override_sessions,
-            get_job_queue: lambda: FakeJobQueue(),
-        },
-    )
+    app.dependency_overrides[get_edit_session_service] = override_sessions
+    app.dependency_overrides[get_job_queue] = lambda: FakeJobQueue()
     session_url = f"/api/episodes/{episode.id}/edit/session"
-    try:
-        created = await client.post(session_url)
-        assert created.status_code == 200, created.text
-        payload = created.json()
-        token = payload["token"]
-        headers = {"X-Dossier-Edit-Token": token}
-        assert len(payload["media"]) == 1
-        assert len(payload["resources"]) == 1
+    created = await client.post(session_url)
+    assert created.status_code == 200, created.text
+    payload = created.json()
+    token = payload["token"]
+    headers = {"X-Dossier-Edit-Token": token}
+    assert len(payload["media"]) == 1
+    assert len(payload["resources"]) == 1
 
-        media_url = payload["media"][0]["url"]
-        full = await client.get(media_url, headers=headers)
-        assert full.status_code == 200, full.text
-        assert full.content == b"proxy-bytes"
-        assert full.headers["cache-control"] == "no-store"
+    media_url = payload["media"][0]["url"]
+    full = await client.get(media_url, headers=headers)
+    assert full.status_code == 200, full.text
+    assert full.content == b"proxy-bytes"
+    assert full.headers["cache-control"] == "no-store"
 
-        partial = await client.get(media_url, headers={**headers, "Range": "bytes=0-4"})
-        assert partial.status_code == 206
-        assert partial.content == b"proxy"
-        assert partial.headers["content-range"] == "bytes 0-4/11"
+    partial = await client.get(media_url, headers={**headers, "Range": "bytes=0-4"})
+    assert partial.status_code == 206
+    assert partial.content == b"proxy"
+    assert partial.headers["content-range"] == "bytes 0-4/11"
 
-        malformed = await client.get(media_url, headers={**headers, "Range": "bytes=5-3"})
-        assert malformed.status_code == 200
-        assert malformed.content == b"proxy-bytes"
+    malformed = await client.get(media_url, headers={**headers, "Range": "bytes=5-3"})
+    assert malformed.status_code == 200
+    assert malformed.content == b"proxy-bytes"
 
-        beyond = await client.get(media_url, headers={**headers, "Range": "bytes=11-"})
-        assert beyond.status_code == 416
-        assert beyond.json()["code"] == "RangeNotSatisfiable"
+    beyond = await client.get(media_url, headers={**headers, "Range": "bytes=11-"})
+    assert beyond.status_code == 416
+    assert beyond.json()["code"] == "RangeNotSatisfiable"
 
-        head = await client.head(media_url, headers=headers)
-        assert head.status_code == 200
-        assert head.content == b""
-        assert head.headers["content-length"] == "11"
+    head = await client.head(media_url, headers=headers)
+    assert head.status_code == 200
+    assert head.content == b""
+    assert head.headers["content-length"] == "11"
 
-        unauthenticated = await client.get(media_url)
-        assert unauthenticated.status_code == 401
+    unauthenticated = await client.get(media_url)
+    assert unauthenticated.status_code == 401
 
-        unknown = await client.get(
-            f"/api/episodes/{episode.id}/edit/media/ds-unknown-1-cam.mp4",
-            headers=headers,
-        )
-        assert unknown.status_code == 404
+    unknown = await client.get(
+        f"/api/episodes/{episode.id}/edit/media/ds-unknown-1-cam.mp4",
+        headers=headers,
+    )
+    assert unknown.status_code == 404
 
-        resource_url = payload["resources"][0]["url"]
-        resource = await client.get(resource_url, headers=headers)
-        assert resource.status_code == 200, resource.text
-        assert resource.content == font.read_bytes()
+    resource_url = payload["resources"][0]["url"]
+    resource = await client.get(resource_url, headers=headers)
+    assert resource.status_code == 200, resource.text
+    assert resource.content == font.read_bytes()
 
-        resource_range = await client.get(
-            resource_url, headers={**headers, "Range": "bytes=0-9"}
-        )
-        assert resource_range.status_code == 206
-        assert resource_range.content == font.read_bytes()[:10]
+    resource_range = await client.get(
+        resource_url, headers={**headers, "Range": "bytes=0-9"}
+    )
+    assert resource_range.status_code == 206
+    assert resource_range.content == font.read_bytes()[:10]
 
-        resource_head = await client.head(resource_url, headers=headers)
-        assert resource_head.status_code == 200
-        assert resource_head.content == b""
-        assert resource_head.headers["content-length"] == str(len(font.read_bytes()))
+    resource_head = await client.head(resource_url, headers=headers)
+    assert resource_head.status_code == 200
+    assert resource_head.content == b""
+    assert resource_head.headers["content-length"] == str(len(font.read_bytes()))
 
-        # With the bucket marker gone the master on disk is served instead.
-        store.objects.pop(proxy_marker_key(episode.id, source.id))
-        fallback = await client.get(media_url, headers=headers)
-        assert fallback.status_code == 200
-        assert fallback.content == b"master-bytes"
-        assert revision == 1
-    finally:
-        await client.aclose()
+    # With the bucket marker gone the master on disk is served instead.
+    store.objects.pop(proxy_marker_key(episode.id, source.id))
+    fallback = await client.get(media_url, headers=headers)
+    assert fallback.status_code == 200
+    assert fallback.content == b"master-bytes"
+    assert revision == 1
 
 
 async def test_export_download_serving_contract_from_the_store(
@@ -1100,7 +942,7 @@ async def test_export_download_serving_contract_from_the_store(
     datasets_dir: Path,
     exports_dir: Path,
     store: FakeObjectStore,
-    client_factory: Any,
+    client: AsyncClient,
 ) -> None:
     revision = await store_revision(uow, episode, datasets_dir, store)
     probe = ProbeStub(probe_result(size_bytes=100))
@@ -1121,41 +963,38 @@ async def test_export_download_serving_contract_from_the_store(
             exports_store=store,
         )
 
-    client = await client_factory(uow, {get_edit_project_service: override_projects})
+    app.dependency_overrides[get_edit_project_service] = override_projects
     url = f"/api/episodes/{episode.id}/edit/exports/{revision}/movie.mp4"
-    try:
-        full = await client.get(url)
-        assert full.status_code == 200, full.text
-        assert full.content == b"0123456789" * 10
-        assert full.headers["cache-control"] == "no-store"
-        assert full.headers["content-disposition"].startswith("attachment")
-        assert "movie.mp4" in full.headers["content-disposition"]
+    full = await client.get(url)
+    assert full.status_code == 200, full.text
+    assert full.content == b"0123456789" * 10
+    assert full.headers["cache-control"] == "no-store"
+    assert full.headers["content-disposition"].startswith("attachment")
+    assert "movie.mp4" in full.headers["content-disposition"]
 
-        partial = await client.get(url, headers={"Range": "bytes=10-19"})
-        assert partial.status_code == 206
-        assert partial.content == b"0123456789"
+    partial = await client.get(url, headers={"Range": "bytes=10-19"})
+    assert partial.status_code == 206
+    assert partial.content == b"0123456789"
 
-        multi = await client.get(url, headers={"Range": "bytes=0-3,8-11"})
-        assert multi.status_code == 200
+    multi = await client.get(url, headers={"Range": "bytes=0-3,8-11"})
+    assert multi.status_code == 200
 
-        beyond = await client.get(url, headers={"Range": "bytes=100-"})
-        assert beyond.status_code == 416
-        assert beyond.json()["code"] == "RangeNotSatisfiable"
-        assert beyond.headers["content-range"] == "bytes */100"
+    beyond = await client.get(url, headers={"Range": "bytes=100-"})
+    assert beyond.status_code == 416
+    assert beyond.json()["code"] == "RangeNotSatisfiable"
+    assert beyond.headers["content-range"] == "bytes */100"
 
-        # The download route has no HEAD handler in either mode (405, as
-        # before Phase 3); GET range handling above is the pinned contract.
+    # The download route has no HEAD handler in either mode (405, as
+    # before Phase 3); GET range handling above is the pinned contract.
 
-        # Missing marker and unknown revision are indistinguishable 404s.
-        marker_key = export_marker_key(episode.id, revision, "movie.mp4")
-        saved = store.objects.pop(marker_key)
-        missing_marker = await client.get(url)
-        unknown = await client.get(
-            f"/api/episodes/{episode.id}/edit/exports/99/movie.mp4"
-        )
-        assert missing_marker.status_code == 404
-        assert unknown.status_code == 404
-        assert missing_marker.json()["code"] == unknown.json()["code"]
-        store.objects[marker_key] = saved
-    finally:
-        await client.aclose()
+    # Missing marker and unknown revision are indistinguishable 404s.
+    marker_key = export_marker_key(episode.id, revision, "movie.mp4")
+    saved = store.objects.pop(marker_key)
+    missing_marker = await client.get(url)
+    unknown = await client.get(
+        f"/api/episodes/{episode.id}/edit/exports/99/movie.mp4"
+    )
+    assert missing_marker.status_code == 404
+    assert unknown.status_code == 404
+    assert missing_marker.json()["code"] == unknown.json()["code"]
+    store.objects[marker_key] = saved

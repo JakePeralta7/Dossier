@@ -5,17 +5,16 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 
 import pytest
-from httpx import ASGITransport, AsyncClient, Response
+from httpx import AsyncClient, Response
 
-from app.api.deps import get_resource_service, get_uow
+from app.api.deps import get_resource_service
 from app.api.schemas.errors import ErrorOut
 from app.config import settings
 from app.core.ids import new_uuid7
-from app.main import app
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.resources import ResourceService
 from tests.fakes import FakeObjectStore
@@ -30,22 +29,10 @@ def fake_store() -> FakeObjectStore:
 
 
 @pytest.fixture
-async def client(
+def api_overrides(
     uow: UnitOfWork, fake_store: FakeObjectStore
-) -> AsyncIterator[AsyncClient]:
-    async def override_uow() -> AsyncIterator[UnitOfWork]:
-        yield uow
-
-    app.dependency_overrides[get_uow] = override_uow
-    app.dependency_overrides[get_resource_service] = lambda: ResourceService(
-        uow, store=fake_store
-    )
-    transport = ASGITransport(app=app)
-    try:
-        async with AsyncClient(transport=transport, base_url="http://test") as client:
-            yield client
-    finally:
-        app.dependency_overrides.clear()
+) -> dict[Any, Any]:
+    return {get_resource_service: lambda: ResourceService(uow, store=fake_store)}
 
 
 @pytest.fixture

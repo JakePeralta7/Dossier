@@ -150,17 +150,25 @@ export function serveReviewApi({
       if (writeDelayMs) {
         await new Promise((resolve) => setTimeout(resolve, writeDelayMs));
       }
-      state.matches = state.matches.map((row) =>
-        row.cluster === body.cluster
+      // Transport only: the stored row's score/margin/method are echoed back
+      // and the person name resolves from the people this mock serves.
+      // Scoring/name rules are owned by the backend identity tests.
+      const row = state.matches.find((match) => match.cluster === body.cluster);
+      const personName = body.person_id
+        ? (people.find((person) => person.id === body.person_id)?.name ??
+          (row?.person_id === body.person_id ? row.person_name : null))
+        : null;
+      state.matches = state.matches.map((match) =>
+        match.cluster === body.cluster
           ? {
-              ...row,
-              match_id: row.match_id ?? 'match-1',
+              ...match,
+              match_id: match.match_id ?? 'match-1',
               person_id: body.person_id ?? null,
-              person_name: body.person_id ? 'Moran' : null,
+              person_name: personName,
               face_track_id: body.face_track_id ?? null,
               confirmed: body.confirmed,
             }
-          : row,
+          : match,
       );
       return HttpResponse.json({
         id: 'match-1',
@@ -168,9 +176,9 @@ export function serveReviewApi({
         cluster: body.cluster,
         person_id: body.person_id ?? null,
         face_track_id: body.face_track_id ?? null,
-        score: 0.9,
-        margin: 0.2,
-        method: 'voice',
+        score: row?.score ?? 0,
+        margin: row?.margin ?? 0,
+        method: row?.method ?? 'voice',
         confirmed: body.confirmed,
       });
     }),

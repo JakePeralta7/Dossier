@@ -5,31 +5,26 @@ settings-independent cutover tooling. Local mode is covered unchanged by
 
 from __future__ import annotations
 
-import hashlib
 import io
 import logging
 import os
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from starlette.requests import Request
 
-from app.api.deps import get_resource_service, get_uow
+from app.api.deps import get_resource_service
 from app.api.responses import store_file_response
 from app.core.exceptions import (
     NotFoundError,
-    StorageAlreadyExistsError,
     StorageError,
-    StorageNotFoundError,
-    StorageRangeNotSatisfiableError,
 )
-from app.main import app
 from app.media.resources import PromotedResource, discard_blob
 from app.media.storage import UploadItem
 from app.models.show import Show
@@ -37,121 +32,14 @@ from app.repositories.unit_of_work import UnitOfWork
 from app.services.gc import ResourceGcService
 from app.services.resources import ResourceService
 from app.storage.base import (
-    ObjectEntry,
-    ObjectHead,
     ObjectStore,
-    PutResult,
-    StorageCapabilities,
     StreamedObject,
 )
 from tests.factories import ShowFactory
+from tests.fakes import FakeObjectStore
 from tests.media_fixtures import make_font, make_image
 
 PRIVATE_REVALIDATE = "private, max-age=0, must-revalidate"
-_CAPS = StorageCapabilities(
-    conditional_put=True, multipart=True, server_side_copy=True, range_get=True, listing=True
-)
-
-
-class FakeObjectStore:
-    """In-memory protocol implementation (tests-local, no filesystem)."""
-
-    def __init__(self) -> None:
-        self.objects: dict[str, bytes] = {}
-        self.last_modified: dict[str, datetime] = {}
-
-    @property
-    def capabilities(self) -> StorageCapabilities:
-        return _CAPS
-
-    async def head(self, key: str) -> ObjectHead | None:
-        data = self.objects.get(key)
-        if data is None:
-            return None
-        return ObjectHead(
-            key=key,
-            size_bytes=len(data),
-            last_modified=self.last_modified.get(key),
-            etag='"fake-opaque"',
-        )
-
-    async def get_stream(self, key: str) -> StreamedObject:
-        data = self.objects.get(key)
-        if data is None:
-            raise StorageNotFoundError("object was not found in object storage")
-        return StreamedObject(
-            stream=io.BytesIO(data), size_bytes=len(data), total_size=len(data)
-        )
-
-    async def get_range(
-        self, key: str, start: int, end: int | None = None
-    ) -> StreamedObject:
-        data = self.objects.get(key)
-        if data is None:
-            raise StorageNotFoundError("object was not found in object storage")
-        if start < 0 or start >= len(data):
-            raise StorageRangeNotSatisfiableError("requested byte range not satisfiable")
-        clamped = len(data) - 1 if end is None else min(end, len(data) - 1)
-        body = data[start : clamped + 1]
-        return StreamedObject(
-            stream=io.BytesIO(body),
-            size_bytes=len(body),
-            content_range=f"bytes {start}-{clamped}/{len(data)}",
-            total_size=len(data),
-        )
-
-    async def put_stream(
-        self, key: str, stream: BinaryIO, *, size_hint: int | None = None
-    ) -> PutResult:
-        data = stream.read()
-        if isinstance(data, str):
-            data = data.encode()
-        self.objects[key] = data
-        self.last_modified[key] = datetime.now(UTC)
-        return PutResult(
-            key=key, sha256=hashlib.sha256(data).hexdigest(), size_bytes=len(data)
-        )
-
-    async def put_conditional(
-        self, key: str, stream: BinaryIO, *, size_hint: int | None = None
-    ) -> PutResult:
-        if key in self.objects:
-            raise StorageAlreadyExistsError("object already exists in object storage")
-        return await self.put_stream(key, stream, size_hint=size_hint)
-
-    async def list_objects(
-        self, prefix: str = "", *, delimiter: str | None = None
-    ) -> AsyncIterator[ObjectEntry]:
-        entries: dict[str, ObjectEntry] = {}
-        for key in sorted(self.objects):
-            if not key.startswith(prefix):
-                continue
-            if delimiter:
-                remainder = key[len(prefix) :]
-                if delimiter in remainder:
-                    group = prefix + remainder.split(delimiter, 1)[0] + delimiter
-                    entries.setdefault(group, ObjectEntry(key=group, is_prefix=True))
-                    continue
-            entries[key] = ObjectEntry(
-                key=key,
-                size_bytes=len(self.objects[key]),
-                last_modified=self.last_modified.get(key),
-            )
-        for key in sorted(entries):
-            yield entries[key]
-
-    async def delete(self, key: str) -> None:
-        self.objects.pop(key, None)
-        self.last_modified.pop(key, None)
-
-    async def copy(self, source_key: str, destination_key: str) -> ObjectHead:
-        if source_key not in self.objects:
-            raise StorageNotFoundError("object was not found in object storage")
-        self.objects[destination_key] = self.objects[source_key]
-        self.last_modified[destination_key] = datetime.now(UTC)
-        head = await self.head(destination_key)
-        assert head is not None
-        return head
 
 
 @contextmanager
@@ -307,23 +195,14 @@ async def test_gc_resources_fails_closed_when_store_unavailable(
 
 
 @pytest.fixture
-async def store_client(
+def api_overrides(
     uow: UnitOfWork, resources_dir: Path, fake_store: FakeObjectStore
-) -> AsyncIterator[AsyncClient]:
-    async def override_uow() -> AsyncIterator[UnitOfWork]:
-        yield uow
-
-    def override_service() -> ResourceService:
-        return ResourceService(uow, resources_dir=resources_dir, store=fake_store)
-
-    app.dependency_overrides[get_uow] = override_uow
-    app.dependency_overrides[get_resource_service] = override_service
-    transport = ASGITransport(app=app)
-    try:
-        async with AsyncClient(transport=transport, base_url="http://test") as client:
-            yield client
-    finally:
-        app.dependency_overrides.clear()
+) -> dict[Any, Any]:
+    return {
+        get_resource_service: lambda: ResourceService(
+            uow, resources_dir=resources_dir, store=fake_store
+        )
+    }
 
 
 async def _api_show(client: AsyncClient) -> dict[str, Any]:
@@ -333,14 +212,14 @@ async def _api_show(client: AsyncClient) -> dict[str, Any]:
 
 
 async def test_resource_file_and_thumb_served_from_the_store(
-    store_client: AsyncClient,
+    client: AsyncClient,
     fake_store: FakeObjectStore,
     tmp_path: Path,
 ) -> None:
-    show = await _api_show(store_client)
+    show = await _api_show(client)
     image = make_image(tmp_path / "uploads" / "logo.png")
     body = image.read_bytes()
-    created = await store_client.post(
+    created = await client.post(
         f"/api/shows/{show['id']}/resources",
         data={"kind": "brand", "name": "Logo"},
         files={"file": ("logo.png", body)},
@@ -352,7 +231,7 @@ async def test_resource_file_and_thumb_served_from_the_store(
     assert fake_store.objects[expected_key] == body
 
     url = f"/api/shows/{show['id']}/resources/{row['id']}/file"
-    full = await store_client.get(url)
+    full = await client.get(url)
     assert full.status_code == 200, full.text
     assert full.content == body
     assert full.headers["content-type"] == "image/png"
@@ -362,28 +241,28 @@ async def test_resource_file_and_thumb_served_from_the_store(
     assert full.headers["cache-control"] == PRIVATE_REVALIDATE
     assert full.headers["content-length"] == str(len(body))
 
-    cached = await store_client.get(
+    cached = await client.get(
         url, headers={"If-None-Match": full.headers["etag"]}
     )
     assert cached.status_code == 304
     assert cached.content == b""
 
-    partial = await store_client.get(url, headers={"Range": "bytes=0-3"})
+    partial = await client.get(url, headers={"Range": "bytes=0-3"})
     assert partial.status_code == 206
     assert partial.content == body[:4]
     assert partial.headers["content-range"] == f"bytes 0-3/{len(body)}"
 
-    suffix = await store_client.get(url, headers={"Range": "bytes=-4"})
+    suffix = await client.get(url, headers={"Range": "bytes=-4"})
     assert suffix.status_code == 206
     assert suffix.content == body[-4:]
 
     # Malformed and multi-range headers drop to a plain 200, never a bare 400.
     for header in ("bytes=abc", "bytes=5-3", "bytes=0-1,3-4"):
-        ignored = await store_client.get(url, headers={"Range": header})
+        ignored = await client.get(url, headers={"Range": header})
         assert ignored.status_code == 200, header
         assert ignored.content == body
 
-    unsatisfiable = await store_client.get(
+    unsatisfiable = await client.get(
         url, headers={"Range": f"bytes={len(body)}-"}
     )
     assert unsatisfiable.status_code == 416
@@ -393,21 +272,21 @@ async def test_resource_file_and_thumb_served_from_the_store(
     assert error["code"] == "RangeNotSatisfiable"
     assert error["detail"] == "requested byte range not satisfiable"
 
-    head = await store_client.head(url)
+    head = await client.head(url)
     assert head.status_code == 200
     assert head.content == b""
     for name in ("accept-ranges", "cache-control", "content-length", "etag"):
         assert head.headers[name] == full.headers[name], name
 
     # If-Range honours the application validator: a stale one drops to 200.
-    stale = await store_client.get(
+    stale = await client.get(
         url,
         headers={"Range": "bytes=0-3", "If-Range": '"stale-etag"'},
     )
     assert stale.status_code == 200
     assert stale.content == body
 
-    fresh = await store_client.get(
+    fresh = await client.get(
         url,
         headers={"Range": "bytes=0-3", "If-Range": full.headers["etag"]},
     )
@@ -415,14 +294,14 @@ async def test_resource_file_and_thumb_served_from_the_store(
     assert fresh.content == body[:4]
 
     thumb_url = f"/api/shows/{show['id']}/resources/{row['id']}/thumb"
-    thumb = await store_client.get(thumb_url)
+    thumb = await client.get(thumb_url)
     assert thumb.status_code == 200, thumb.text
     assert thumb.headers["content-type"] == "image/jpeg"
     assert thumb.headers["etag"] == f'"thumb-{row["sha256"]}"'
     assert thumb.content[:2] == b"\xff\xd8"
     assert fake_store.objects[f'.thumbs/{row["sha256"]}.jpg'] == thumb.content
 
-    thumb_cached = await store_client.get(
+    thumb_cached = await client.get(
         thumb_url, headers={"If-None-Match": thumb.headers["etag"]}
     )
     assert thumb_cached.status_code == 304

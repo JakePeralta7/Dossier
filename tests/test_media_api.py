@@ -3,17 +3,16 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 
-from app.api.deps import get_episode_service, get_media_service, get_uow
+from app.api.deps import get_episode_service, get_media_service
 from app.config import settings
 from app.core.ids import new_uuid7
-from app.main import app
 from app.models.source import Source
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.episodes import EpisodeService
@@ -28,25 +27,13 @@ def fake_store() -> FakeObjectStore:
 
 
 @pytest.fixture
-async def client(
+def api_overrides(
     uow: UnitOfWork, fake_store: FakeObjectStore
-) -> AsyncIterator[AsyncClient]:
-    async def override_uow() -> AsyncIterator[UnitOfWork]:
-        yield uow
-
-    app.dependency_overrides[get_uow] = override_uow
-    app.dependency_overrides[get_episode_service] = lambda: EpisodeService(
-        uow, store=fake_store
-    )
-    app.dependency_overrides[get_media_service] = lambda: MediaService(
-        uow, store=fake_store
-    )
-    transport = ASGITransport(app=app)
-    try:
-        async with AsyncClient(transport=transport, base_url="http://test") as test_client:
-            yield test_client
-    finally:
-        app.dependency_overrides.clear()
+) -> dict[Any, Any]:
+    return {
+        get_episode_service: lambda: EpisodeService(uow, store=fake_store),
+        get_media_service: lambda: MediaService(uow, store=fake_store),
+    }
 
 
 @pytest.fixture

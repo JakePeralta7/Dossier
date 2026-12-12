@@ -52,6 +52,9 @@ function parseMetadata(value: FormDataEntryValue | null): Record<string, unknown
   }
 }
 
+// Error details here are neutral mock strings: the exact backend wording is
+// owned by the backend API tests, and web tests assert that an error surfaced
+// (alert role), not this copy.
 function errorResponse(status: number, code: string, detail: string) {
   return HttpResponse.json({ code, detail, fields: null }, { status });
 }
@@ -128,11 +131,7 @@ export function serveResourcesApi({
           resource.kind === kind && resource.name === name && !resource.archived_at,
       );
       if (existing) {
-        return errorResponse(
-          409,
-          'ConflictError',
-          `resource '${name}' already exists for this show and kind`,
-        );
+        return errorResponse(409, 'ConflictError', 'already exists');
       }
       const file = uploadedFile(form.get('file'));
       const created = makeResource({
@@ -163,11 +162,7 @@ export function serveResourcesApi({
             !resource.archived_at,
         );
         if (collision) {
-          return errorResponse(
-            409,
-            'ConflictError',
-            `resource '${body.name}' already exists for this show and kind`,
-          );
+          return errorResponse(409, 'ConflictError', 'already exists');
         }
         row.name = body.name;
       }
@@ -181,11 +176,7 @@ export function serveResourcesApi({
         const old = find(params.resourceId);
         if (!old) return errorResponse(404, 'NotFoundError', 'resource not found');
         if (old.archived_at) {
-          return errorResponse(
-            409,
-            'ConflictError',
-            `resource '${old.name}' was archived by another request`,
-          );
+          return errorResponse(409, 'ConflictError', 'already archived');
         }
         const form = await request.formData();
         const file = uploadedFile(form.get('file'));
@@ -225,11 +216,7 @@ export function serveResourcesApi({
             !resource.archived_at,
         );
         if (collision) {
-          return errorResponse(
-            409,
-            'ConflictError',
-            `resource '${row.name}' already exists for this show and kind`,
-          );
+          return errorResponse(409, 'ConflictError', 'already exists');
         }
         row.archived_at = null;
         state.restores += 1;
@@ -306,7 +293,7 @@ export function serveShowResourcesApi({
       state.requestOrder.push('createSeason');
       state.seasonCreations.push(body.name);
       if (duplicateOf(body.name)) {
-        return errorResponse(409, 'ConflictError', `season '${body.name}' already exists for this show`);
+        return errorResponse(409, 'ConflictError', 'already exists');
       }
       seasonCounter += 1;
       const created = makeSeason({
@@ -323,7 +310,7 @@ export function serveShowResourcesApi({
       const row = seasonList.find((season) => season.id === seasonId);
       if (!row) return errorResponse(404, 'NotFoundError', 'season not found');
       if (duplicateOf(body.name, seasonId)) {
-        return errorResponse(409, 'ConflictError', `season '${body.name}' already exists for this show`);
+        return errorResponse(409, 'ConflictError', 'already exists');
       }
       row.name = body.name.trim();
       state.seasonRenames.push({ seasonId, name: row.name });
@@ -360,7 +347,7 @@ export function serveShowResourcesApi({
       const shouldFailUpload = uploadFails || (uploadFailsOnce && uploadAttempts === 0);
       uploadAttempts += 1;
       if (shouldFailUpload) {
-        return errorResponse(500, 'StorageError', 'upload exploded');
+        return errorResponse(500, 'StorageError', 'storage unavailable');
       }
       const season = seasonList.find((row) => row.id === seasonId);
       if (season) season.episode_count += 1;

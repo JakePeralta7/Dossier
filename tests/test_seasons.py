@@ -2,17 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy import update
 
-from app.api.deps import get_episode_service, get_uow
+from app.api.deps import get_episode_service
 from app.core.ids import new_uuid7
-from app.main import app
 from app.models.episode import Episode
 from app.models.season import Season
 from app.repositories.unit_of_work import UnitOfWork
@@ -21,22 +20,12 @@ from tests.fakes import FakeObjectStore
 
 
 @pytest.fixture
-async def client(uow: UnitOfWork) -> AsyncIterator[AsyncClient]:
-    async def override_uow() -> AsyncIterator[UnitOfWork]:
-        yield uow
-
-    app.dependency_overrides[get_uow] = override_uow
+def api_overrides(uow: UnitOfWork) -> dict[Any, Any]:
     # Uploads construct an IngestService eagerly; the fake store keeps the
     # season-validation failure ahead of any real object-store wiring.
-    app.dependency_overrides[get_episode_service] = lambda: EpisodeService(
-        uow, store=FakeObjectStore()
-    )
-    transport = ASGITransport(app=app)
-    try:
-        async with AsyncClient(transport=transport, base_url="http://test") as client:
-            yield client
-    finally:
-        app.dependency_overrides.clear()
+    return {
+        get_episode_service: lambda: EpisodeService(uow, store=FakeObjectStore())
+    }
 
 
 async def _show(client: AsyncClient, name: str = "Season Show") -> dict[str, object]:

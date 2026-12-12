@@ -15,16 +15,15 @@ import itertools
 import json
 import shutil
 import subprocess
-from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 
-from app.api.deps import get_uow
 from app.config import settings
 from app.core.exceptions import (
     ConflictError,
@@ -66,22 +65,6 @@ PREFIX = workspace_prefix_for(WORKSPACE)
 
 
 # ------------------------------------------------------------------ fixtures
-
-
-@pytest.fixture
-async def client(uow: UnitOfWork) -> AsyncIterator[AsyncClient]:
-    """An ASGI client sharing the test UoW (the API service sees the rows)."""
-
-    async def override_uow() -> AsyncIterator[UnitOfWork]:
-        yield uow
-
-    app.dependency_overrides[get_uow] = override_uow
-    transport = ASGITransport(app=app)
-    try:
-        async with AsyncClient(transport=transport, base_url="http://test") as client:
-            yield client
-    finally:
-        app.dependency_overrides.clear()
 
 
 @pytest.fixture

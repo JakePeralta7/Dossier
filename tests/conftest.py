@@ -14,6 +14,7 @@ import sys
 import tempfile
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from alembic import command
@@ -26,11 +27,19 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.pool import NullPool
 
+if TYPE_CHECKING:
+    from httpx import AsyncClient
+
+    from app.repositories.unit_of_work import UnitOfWork
+    from tests.fakes import FakeJobQueue
+
 # psycopg's async driver cannot use Windows' default ProactorEventLoop.
 # pytest-asyncio's loop-factory hook avoids the deprecated event-loop policy.
 
 
-def pytest_asyncio_loop_factories(config: object, item: object):  # noqa: ARG001
+def pytest_asyncio_loop_factories(
+    config: object, item: object  # noqa: ARG001
+) -> dict[str, Any] | None:
     if sys.platform == "win32":
         return {"selector": asyncio.SelectorEventLoop}
     return {"default": asyncio.new_event_loop}
@@ -124,3 +133,47 @@ def uow(session: AsyncSession):  # type: ignore[no-untyped-def]
     from app.repositories.unit_of_work import UnitOfWork
 
     return UnitOfWork(session)
+
+
+@pytest.fixture
+def queue() -> FakeJobQueue:
+    from tests.fakes import FakeJobQueue
+
+    return FakeJobQueue()
+
+
+@pytest.fixture
+def api_overrides() -> dict[Any, Any]:
+    """Extra ``app.dependency_overrides`` a test module adds to ``client``.
+
+    Modules override this fixture (it may request the module's own fixtures:
+    ``uow``, ``queue``, its store/dirs) to register service providers; the
+    shared ``client`` fixture applies them over the ``get_uow`` override and
+    clears every override at teardown. Tests may still mutate
+    ``app.dependency_overrides`` mid-test; teardown clears those too.
+    """
+    return {}
+
+
+@pytest.fixture
+async def client(
+    uow: UnitOfWork, api_overrides: dict[Any, Any]
+) -> AsyncIterator[AsyncClient]:
+    """ASGI client sharing the test UoW (the API service sees the rows)."""
+    from httpx import ASGITransport, AsyncClient
+
+    from app.api.deps import get_uow
+    from app.main import app
+
+    async def override_uow() -> AsyncIterator[UnitOfWork]:
+        yield uow
+
+    app.dependency_overrides[get_uow] = override_uow
+    app.dependency_overrides.update(api_overrides)
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as http_client:
+            yield http_client
+    finally:
+        app.dependency_overrides.clear()

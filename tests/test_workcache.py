@@ -57,18 +57,11 @@ from app.services.tracks import TrackService, _SourceRef
 from app.storage.base import StreamedObject
 from app.storage.cache import CacheRequest, WorkingSetCache
 from tests.factories import EpisodeFactory, ShowFactory
-from tests.fakes import CountingStore as _SharedCountingStore
+from tests.fakes import CountingStore
 from tests.filmcraft_fakes import FakeRunner
 from tests.media_fixtures import make_bundle, make_video, require_ffmpeg
 
 WORKSPACE = "episodes/ep-one"
-
-
-class CountingStore(_SharedCountingStore):
-    """Fake bucket counting GETs, optionally failing PUTs mid-sequence."""
-
-    def __init__(self, *_args: object, fail_put_at: int | None = None) -> None:
-        super().__init__(fail_put_at=fail_put_at)
 
 
 @pytest.fixture

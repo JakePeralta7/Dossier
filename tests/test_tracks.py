@@ -15,9 +15,8 @@ from uuid import UUID
 
 import numpy as np
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 
-from app.api.deps import get_uow
 from app.config import settings
 from app.core.exceptions import InvalidOperationError, StorageError
 from app.core.ids import new_uuid7
@@ -2934,20 +2933,6 @@ async def test_gpu_task_takes_and_releases_the_device_lock(
     # The lock was actually taken while the GPU work ran, and released after.
     assert observed_locked == [True]
     assert "lock:gpu:0" not in client.values
-
-
-@pytest.fixture
-async def client(uow: UnitOfWork) -> AsyncIterator[AsyncClient]:
-    async def override_uow() -> AsyncIterator[UnitOfWork]:
-        yield uow
-
-    app.dependency_overrides[get_uow] = override_uow
-    transport = ASGITransport(app=app)
-    try:
-        async with AsyncClient(transport=transport, base_url="http://test") as test_client:
-            yield test_client
-    finally:
-        app.dependency_overrides.clear()
 
 
 async def test_tracks_and_turns_api(

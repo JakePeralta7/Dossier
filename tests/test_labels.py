@@ -10,7 +10,7 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy import delete, func, select
 
 from app import __version__
@@ -24,7 +24,7 @@ from app.annotate.labels import (
     render_people,
 )
 from app.annotate.rttm import RttmParseError, RttmTurn, format_rttm, parse_rttm
-from app.api.deps import get_job_queue, get_match_service, get_uow
+from app.api.deps import get_job_queue, get_match_service
 from app.config import settings
 from app.core.exceptions import (
     ConflictError,
@@ -53,7 +53,7 @@ from app.services.labels import LABEL_FILES, LabelService
 from app.services.matches import MatchService
 from app.services.people import PersonService
 from app.services.shows import ShowService
-from tests.fakes import FakeObjectStore
+from tests.fakes import FakeJobQueue, FakeObjectStore
 
 MODEL = "fake-voice"
 
@@ -938,55 +938,19 @@ async def test_enroll_fails_loudly_without_a_usable_voiceprint(
 # --------------------------------------------------------------------------- API
 
 
-class FakeJobQueue:
-    def __init__(self) -> None:
-        self.enqueued: list[dict[str, Any]] = []
-
-    async def enqueue(
-        self,
-        *,
-        kind: str,
-        queue: str,
-        job_id: UUID,
-        params: dict[str, Any] | None = None,
-    ) -> bool:
-        self.enqueued.append(
-            {"kind": kind, "queue": queue, "job_id": job_id, "params": params}
-        )
-        return True
-
-    async def abort(self, *, job_id: UUID, queue: str) -> bool:
-        return True
-
-
 @pytest.fixture
-async def client(
-    uow: UnitOfWork,
-) -> AsyncIterator[tuple[AsyncClient, FakeJobQueue]]:
-    queue = FakeJobQueue()
-
-    async def override_uow() -> AsyncIterator[UnitOfWork]:
-        yield uow
-
-    app.dependency_overrides[get_uow] = override_uow
-    app.dependency_overrides[get_job_queue] = lambda: queue
-    transport = ASGITransport(app=app)
-    try:
-        async with AsyncClient(
-            transport=transport, base_url="http://test"
-        ) as test_client:
-            yield test_client, queue
-    finally:
-        app.dependency_overrides.clear()
+def api_overrides(queue: FakeJobQueue) -> dict[Any, Any]:
+    return {get_job_queue: lambda: queue}
 
 
 async def test_match_api_status_codes_and_export_enqueue(
-    client: tuple[AsyncClient, FakeJobQueue],
+    client: AsyncClient,
+    queue: FakeJobQueue,
     uow: UnitOfWork,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    http, queue = client
+    http = client
     monkeypatch.setattr(settings, "voice_backend", MODEL)
     show, episode, sources, datasets, root, store = await _setup(uow, tmp_path)
     monkeypatch.setattr(settings, "datasets_dir", datasets)
@@ -1072,11 +1036,12 @@ async def test_match_api_status_codes_and_export_enqueue(
 
 
 async def test_export_route_is_gated_on_clearance(
-    client: tuple[AsyncClient, FakeJobQueue],
+    client: AsyncClient,
+    queue: FakeJobQueue,
     uow: UnitOfWork,
     tmp_path: Path,
 ) -> None:
-    http, queue = client
+    http = client
     show, episode, sources, _, _, store = await _setup(uow, tmp_path)
     app.dependency_overrides[get_match_service] = lambda: MatchService(
         uow, datasets_dir=tmp_path / "datasets", store=store
@@ -1121,13 +1086,14 @@ async def test_export_route_is_gated_on_clearance(
 
 
 async def test_export_route_allows_an_episode_without_clusters(
-    client: tuple[AsyncClient, FakeJobQueue],
+    client: AsyncClient,
+    queue: FakeJobQueue,
     uow: UnitOfWork,
     tmp_path: Path,
 ) -> None:
     """Zero turns means nothing is unresolved; the task exports empty files."""
 
-    http, queue = client
+    http = client
     _, episode, _, _, _, store = await _setup(uow, tmp_path)
     app.dependency_overrides[get_match_service] = lambda: MatchService(
         uow, datasets_dir=tmp_path / "datasets", store=store

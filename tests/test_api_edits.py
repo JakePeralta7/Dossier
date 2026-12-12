@@ -6,17 +6,17 @@ import hashlib
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 from uuid import uuid4
 
 import pytest
-from httpx import ASGITransport, AsyncClient, Response
+from httpx import AsyncClient, Response
 
 from app.api.deps import (
     get_edit_project_service,
     get_edit_session_service,
     get_edit_translation_service,
-    get_uow,
 )
 from app.api.schemas.errors import ErrorOut
 from app.config import settings
@@ -90,31 +90,23 @@ def _seed_export(
 
 
 @pytest.fixture
-async def client(
+def api_overrides(
     uow: UnitOfWork, fake_store: FakeObjectStore
-) -> AsyncIterator[AsyncClient]:
-    async def override_uow() -> AsyncIterator[UnitOfWork]:
-        yield uow
-
-    app.dependency_overrides[get_uow] = override_uow
-    app.dependency_overrides[get_edit_project_service] = lambda: EditProjectService(
-        uow, store=fake_store, exports_store=fake_store
-    )
-    app.dependency_overrides[get_edit_translation_service] = lambda: (
-        EditTranslationService(uow, object_store=fake_store)
-    )
-    app.dependency_overrides[get_edit_session_service] = lambda: EditSessionService(
-        uow,
-        datasets_store=fake_store,
-        exports_store=fake_store,
-        resources_store=fake_store,
-    )
-    transport = ASGITransport(app=app)
-    try:
-        async with AsyncClient(transport=transport, base_url="http://test") as client:
-            yield client
-    finally:
-        app.dependency_overrides.clear()
+) -> dict[Any, Any]:
+    return {
+        get_edit_project_service: lambda: EditProjectService(
+            uow, store=fake_store, exports_store=fake_store
+        ),
+        get_edit_translation_service: lambda: EditTranslationService(
+            uow, object_store=fake_store
+        ),
+        get_edit_session_service: lambda: EditSessionService(
+            uow,
+            datasets_store=fake_store,
+            exports_store=fake_store,
+            resources_store=fake_store,
+        ),
+    }
 
 
 @pytest.fixture

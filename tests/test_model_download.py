@@ -12,7 +12,6 @@ from pathlib import Path
 
 import pytest
 
-from app.core.exceptions import StorageError
 from app.services import model_download
 from app.services.model_download import (
     ModelArtifact,
@@ -230,11 +229,6 @@ async def test_download_failure_code(
     assert store.objects == {}
 
 
-class _FailingHeadStore(FakeObjectStore):
-    async def head(self, key: str):  # type: ignore[override]
-        raise StorageError("object storage operation failed")
-
-
 @pytest.mark.parametrize(
     ("scenario", "expected_code"),
     [
@@ -253,7 +247,8 @@ async def test_upload_error_taxonomy(
 
     store: FakeObjectStore | None
     if scenario == "head_failure":
-        store = _FailingHeadStore()
+        store = FakeObjectStore()
+        store.fail_head = True
     elif scenario == "put_failure":
         store = CountingStore(fail_put_at=1)
     else:

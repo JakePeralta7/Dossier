@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 from typing import Any
 from uuid import UUID
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy import func, select
 
-from app.api.deps import get_episode_service, get_uow
+from app.api.deps import get_episode_service
 from app.core.exceptions import NotFoundError, StorageError
 from app.main import app
 from app.models.edit_project import EditProject, EditProjectRevision
@@ -30,20 +29,9 @@ from app.services.episodes import EpisodeService
 from app.services.people import PersonService
 from app.services.seasons import SeasonService
 from app.services.shows import ShowService
-from tests.fakes import FakeObjectStore
+from tests.fakes import FakeJobQueue, FakeObjectStore
 
 WORKSPACE = "shows/delete-show/pilot-1"
-
-
-class FakeJobQueue:
-    """Records aborts; the service only needs ``abort(job_id=, queue=)``."""
-
-    def __init__(self) -> None:
-        self.aborted: list[tuple[UUID, str]] = []
-
-    async def abort(self, *, job_id: UUID, queue: str) -> bool:
-        self.aborted.append((job_id, queue))
-        return True
 
 
 async def _seed_episode_graph(uow: UnitOfWork) -> dict[str, Any]:
@@ -232,7 +220,7 @@ async def test_delete_cascades_detaches_and_cleans_the_bucket(uow) -> None:  # t
     succeeded = await uow.repository(Job).require(seeded["succeeded_job"].id)
     assert succeeded.episode_id is None
     assert succeeded.status == "succeeded"
-    assert [job_id for job_id, _queue in queue.aborted] == [seeded["queued_job"].id]
+    assert [entry["job_id"] for entry in queue.aborted] == [seeded["queued_job"].id]
 
     # Bucket: prefix emptied (multipart aborted first), neighbours untouched.
     assert store.aborted == [(f"{prefix}angles/upload.mp4", "upload-1")]
@@ -248,19 +236,6 @@ async def test_delete_missing_episode_raises_not_found(uow) -> None:  # type: ig
         await EpisodeService(uow, store=FakeObjectStore()).delete(new_uuid7())
 
 
-class _ExplodingStore(FakeObjectStore):
-    """Fails object deletes until ``fail`` is cleared (row-last ordering)."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.fail = True
-
-    async def delete(self, key: str) -> None:
-        if self.fail:
-            raise StorageError("object storage operation failed")
-        await super().delete(key)
-
-
 async def test_object_failure_keeps_the_row_and_retry_succeeds(uow) -> None:  # type: ignore[no-untyped-def]
     show = await ShowService(uow).create("Retry Show")
     episode = await uow.repository(Episode).add(
@@ -274,7 +249,9 @@ async def test_object_failure_keeps_the_row_and_retry_succeeds(uow) -> None:  # 
             path=f"{WORKSPACE}/angles/cam0.mp4",
         )
     )
-    store = _ExplodingStore()
+    # fail_delete keeps the row (row-last ordering) until cleared for retry.
+    store = FakeObjectStore()
+    store.fail_delete = True
     store.put(f"datasets/{WORKSPACE}/angles/cam0.mp4", b"master")
     service = EpisodeService(uow, store=store)
 
@@ -286,7 +263,7 @@ async def test_object_failure_keeps_the_row_and_retry_succeeds(uow) -> None:  # 
     assert await _count(uow, Source, episode_id=episode.id) == 1
     assert store.objects  # nothing was deleted underneath the failure
 
-    store.fail = False
+    store.fail_delete = False
     await service.delete(episode.id)
     assert await uow.repository(Episode).get(episode.id) is None
     assert not store.objects
@@ -319,22 +296,8 @@ def fake_store() -> FakeObjectStore:
 
 
 @pytest.fixture
-async def client(
-    uow: UnitOfWork, fake_store: FakeObjectStore
-) -> AsyncIterator[AsyncClient]:
-    async def override_uow() -> AsyncIterator[UnitOfWork]:
-        yield uow
-
-    app.dependency_overrides[get_uow] = override_uow
-    app.dependency_overrides[get_episode_service] = lambda: EpisodeService(
-        uow, store=fake_store
-    )
-    transport = ASGITransport(app=app)
-    try:
-        async with AsyncClient(transport=transport, base_url="http://test") as client:
-            yield client
-    finally:
-        app.dependency_overrides.clear()
+def api_overrides(uow: UnitOfWork, fake_store: FakeObjectStore) -> dict[Any, Any]:
+    return {get_episode_service: lambda: EpisodeService(uow, store=fake_store)}
 
 
 async def test_delete_route_hard_deletes_and_aborts(

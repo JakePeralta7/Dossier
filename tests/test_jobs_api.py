@@ -2,75 +2,29 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 from typing import Any
 from uuid import UUID
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 
 from app.api import websocket as websocket_api
-from app.api.deps import get_job_queue, get_uow
+from app.api.deps import get_job_queue
 from app.api.websocket import get_job_feed
 from app.core.ids import new_uuid7
-from app.main import app
 from app.models.episode import Episode
 from app.models.job import Job
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.jobs import JobService
 from app.services.shows import ShowService
-
-
-class FakeJobQueue:
-    def __init__(self) -> None:
-        self.enqueued: list[dict[str, Any]] = []
-        self.aborted: list[dict[str, Any]] = []
-        self.enqueue_result = True
-        self.status_value = "queued"
-
-    async def enqueue(
-        self,
-        *,
-        kind: str,
-        queue: str,
-        job_id: UUID,
-        params: dict[str, Any] | None = None,
-    ) -> bool:
-        self.enqueued.append(
-            {"kind": kind, "queue": queue, "job_id": job_id, "params": params}
-        )
-        return self.enqueue_result
-
-    async def status(self, *, job_id: UUID, queue: str) -> str:
-        return self.status_value
-
-    async def abort(self, *, job_id: UUID, queue: str) -> bool:
-        self.aborted.append({"job_id": job_id, "queue": queue})
-        return True
+from tests.fakes import FakeJobQueue
 
 
 @pytest.fixture
-def queue() -> FakeJobQueue:
-    return FakeJobQueue()
-
-
-@pytest.fixture
-async def client(
-    uow: UnitOfWork, queue: FakeJobQueue
-) -> AsyncIterator[AsyncClient]:
-    async def override_uow() -> AsyncIterator[UnitOfWork]:
-        yield uow
-
-    app.dependency_overrides[get_uow] = override_uow
-    app.dependency_overrides[get_job_queue] = lambda: queue
-    transport = ASGITransport(app=app)
-    try:
-        async with AsyncClient(transport=transport, base_url="http://test") as client:
-            yield client
-    finally:
-        app.dependency_overrides.clear()
+def api_overrides(queue: FakeJobQueue) -> dict[Any, Any]:
+    return {get_job_queue: lambda: queue}
 
 
 async def test_enqueue_is_idempotent(

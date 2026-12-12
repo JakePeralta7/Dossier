@@ -8,17 +8,16 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 import numpy as np
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from sqlalchemy import func, select
 
-from app.api.deps import get_identity_service, get_uow
+from app.api.deps import get_identity_service
 from app.config import settings
 from app.core.exceptions import ConflictError, InvalidOperationError
 from app.core.ids import new_uuid7
@@ -1324,20 +1323,6 @@ async def test_print_repositories_list_show_rows(
 
 
 # --------------------------------------------------------------------------- API
-
-
-@pytest.fixture
-async def client(uow: UnitOfWork) -> AsyncIterator[AsyncClient]:
-    async def override_uow() -> AsyncIterator[UnitOfWork]:
-        yield uow
-
-    app.dependency_overrides[get_uow] = override_uow
-    transport = ASGITransport(app=app)
-    try:
-        async with AsyncClient(transport=transport, base_url="http://test") as client:
-            yield client
-    finally:
-        app.dependency_overrides.clear()
 
 
 async def test_suggestions_endpoint_returns_200_and_404(

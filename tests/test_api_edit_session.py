@@ -11,7 +11,7 @@ from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import pytest
-from httpx import ASGITransport, AsyncClient, Response
+from httpx import AsyncClient, Response
 
 from app.api.deps import (
     get_edit_project_service,
@@ -19,14 +19,12 @@ from app.api.deps import (
     get_edit_translation_service,
     get_job_queue,
     get_resource_service,
-    get_uow,
 )
 from app.api.schemas.errors import ErrorOut
 from app.config import settings
 from app.core.ids import new_uuid7
 from app.edit import proxy as proxy_edit
 from app.edit.proxy import sidecar_bytes as _proxy_sidecar_bytes
-from app.main import app
 from app.media.probe import AudioInfo, MediaError, ProbeResult, VideoInfo
 from app.media.storage import resolve_under
 from app.models.episode import Episode
@@ -41,38 +39,10 @@ from app.services.edit_translation import EditTranslationService
 from app.services.paths import proxy_marker_key, proxy_media_key
 from app.services.resources import ResourceService
 from tests.factories import EpisodeFactory, ShowFactory
-from tests.fakes import FakeObjectStore
+from tests.fakes import FakeJobQueue, FakeObjectStore
 from tests.media_fixtures import make_font
 
 WORKSPACE = "episodes/session-api"
-
-
-class FakeJobQueue:
-    """The arq adapter surface the enqueue path uses."""
-
-    def __init__(self) -> None:
-        self.enqueued: list[dict[str, Any]] = []
-        self.enqueue_result = True
-        self.status_value = "queued"
-
-    async def enqueue(
-        self,
-        *,
-        kind: str,
-        queue: str,
-        job_id: UUID,
-        params: dict[str, Any] | None = None,
-    ) -> bool:
-        self.enqueued.append(
-            {"kind": kind, "queue": queue, "job_id": job_id, "params": params}
-        )
-        return self.enqueue_result
-
-    async def status(self, *, job_id: UUID, queue: str) -> str:
-        return self.status_value
-
-    async def abort(self, *, job_id: UUID, queue: str) -> bool:
-        return True
 
 
 class ProbeStub:
@@ -123,11 +93,6 @@ def clean_sessions() -> AsyncIterator[None]:
 
 
 @pytest.fixture
-def queue() -> FakeJobQueue:
-    return FakeJobQueue()
-
-
-@pytest.fixture
 def probe() -> ProbeStub:
     return ProbeStub()
 
@@ -152,17 +117,14 @@ def fake_store() -> FakeObjectStore:
 
 
 @pytest.fixture
-async def client(
+def api_overrides(
     uow: UnitOfWork,
     queue: FakeJobQueue,
     probe: ProbeStub,
     datasets_dir: Path,
     resources_dir: Path,
     fake_store: FakeObjectStore,
-) -> AsyncIterator[AsyncClient]:
-    async def override_uow() -> AsyncIterator[UnitOfWork]:
-        yield uow
-
+) -> dict[Any, Any]:
     def override_sessions() -> EditSessionService:
         return EditSessionService(
             uow,
@@ -174,29 +136,22 @@ async def client(
             resources_store=fake_store,
         )
 
-    app.dependency_overrides[get_uow] = override_uow
-    app.dependency_overrides[get_job_queue] = lambda: queue
-    app.dependency_overrides[get_edit_session_service] = override_sessions
-    app.dependency_overrides[get_edit_project_service] = lambda: EditProjectService(
-        uow, store=fake_store, exports_store=fake_store
-    )
-    app.dependency_overrides[get_edit_translation_service] = lambda: (
-        EditTranslationService(
+    return {
+        get_job_queue: lambda: queue,
+        get_edit_session_service: override_sessions,
+        get_edit_project_service: lambda: EditProjectService(
+            uow, store=fake_store, exports_store=fake_store
+        ),
+        get_edit_translation_service: lambda: EditTranslationService(
             uow,
             datasets_dir=datasets_dir,
             resources_dir=resources_dir,
             object_store=fake_store,
-        )
-    )
-    app.dependency_overrides[get_resource_service] = lambda: ResourceService(
-        uow, resources_dir=resources_dir, store=fake_store
-    )
-    transport = ASGITransport(app=app)
-    try:
-        async with AsyncClient(transport=transport, base_url="http://test") as client:
-            yield client
-    finally:
-        app.dependency_overrides.clear()
+        ),
+        get_resource_service: lambda: ResourceService(
+            uow, resources_dir=resources_dir, store=fake_store
+        ),
+    }
 
 
 @pytest.fixture

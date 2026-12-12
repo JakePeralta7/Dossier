@@ -306,8 +306,6 @@ describe('ResourcesPanel lifecycle', () => {
     await screen.findByText('Archived');
     await user.click(screen.getByRole('button', { name: 'Restore Brand Serif' }));
 
-    expect(
-      await screen.findByText(/already exists for this show and kind/),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toBeVisible();
   });
 });

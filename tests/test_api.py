@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from httpx import ASGITransport, AsyncClient, Response
+from httpx import AsyncClient, Response
 
-from app.api.deps import get_match_service, get_media_service, get_uow
+from app.api.deps import get_match_service, get_media_service
 from app.api.errors import install_error_handlers
 from app.api.schemas.errors import ErrorOut
 from app.config import settings
@@ -57,25 +57,13 @@ def fake_store() -> FakeObjectStore:
 
 
 @pytest.fixture
-async def client(
+def api_overrides(
     uow: UnitOfWork, fake_store: FakeObjectStore
-) -> AsyncIterator[AsyncClient]:
-    async def override_uow() -> AsyncIterator[UnitOfWork]:
-        yield uow
-
-    app.dependency_overrides[get_uow] = override_uow
-    app.dependency_overrides[get_match_service] = lambda: MatchService(
-        uow, store=fake_store
-    )
-    app.dependency_overrides[get_media_service] = lambda: MediaService(
-        uow, store=fake_store
-    )
-    transport = ASGITransport(app=app)
-    try:
-        async with AsyncClient(transport=transport, base_url="http://test") as client:
-            yield client
-    finally:
-        app.dependency_overrides.clear()
+) -> dict[Any, Any]:
+    return {
+        get_match_service: lambda: MatchService(uow, store=fake_store),
+        get_media_service: lambda: MediaService(uow, store=fake_store),
+    }
 
 
 async def test_show_routes(client: AsyncClient) -> None:

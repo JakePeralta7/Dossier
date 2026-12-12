@@ -13,14 +13,13 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 
 from app import __version__
-from app.api.deps import get_job_queue, get_pensieve_export_service, get_uow
+from app.api.deps import get_job_queue, get_pensieve_export_service
 from app.config import settings
 from app.core.exceptions import InvalidOperationError
 from app.core.ids import new_uuid7
-from app.main import app
 from app.models.faceprint import Faceprint
 from app.models.mic import Mic
 from app.models.model import Model
@@ -47,7 +46,7 @@ from app.services.pensieve import (
 )
 from app.services.people import PersonService
 from app.services.shows import ShowService
-from tests.fakes import FakeObjectStore
+from tests.fakes import FakeJobQueue, FakeObjectStore
 
 ROOT = Path(__file__).resolve().parents[1]
 PENSIEVE_ROOT = Path(os.environ.get("PENSIEVE_ROOT", r"E:\Git\Pensieve"))
@@ -717,59 +716,27 @@ def test_schema_copy_is_structurally_show_v1() -> None:
 # --------------------------------------------------------------------------- API / task
 
 
-class FakeJobQueue:
-    def __init__(self) -> None:
-        self.enqueued: list[dict[str, Any]] = []
-
-    async def enqueue(
-        self,
-        *,
-        kind: str,
-        queue: str,
-        job_id: UUID,
-        params: dict[str, Any] | None = None,
-    ) -> bool:
-        self.enqueued.append(
-            {"kind": kind, "queue": queue, "job_id": job_id, "params": params}
-        )
-        return True
-
-    async def abort(self, *, job_id: UUID, queue: str) -> bool:
-        return True
-
-
 @pytest.fixture
-async def client(
-    uow: UnitOfWork, fake_store: FakeObjectStore
-) -> AsyncIterator[tuple[AsyncClient, FakeJobQueue]]:
-    queue = FakeJobQueue()
-
-    async def override_uow() -> AsyncIterator[UnitOfWork]:
-        yield uow
-
-    app.dependency_overrides[get_uow] = override_uow
-    app.dependency_overrides[get_job_queue] = lambda: queue
-    app.dependency_overrides[get_pensieve_export_service] = lambda: (
-        PensieveExportService(uow, exports_store=fake_store, models_store=fake_store)
-    )
-    transport = ASGITransport(app=app)
-    try:
-        async with AsyncClient(
-            transport=transport, base_url="http://test"
-        ) as test_client:
-            yield test_client, queue
-    finally:
-        app.dependency_overrides.clear()
+def api_overrides(
+    uow: UnitOfWork, fake_store: FakeObjectStore, queue: FakeJobQueue
+) -> dict[Any, Any]:
+    return {
+        get_job_queue: lambda: queue,
+        get_pensieve_export_service: lambda: PensieveExportService(
+            uow, exports_store=fake_store, models_store=fake_store
+        ),
+    }
 
 
 @pytest.mark.parametrize("with_models", [False, True])
 async def test_api_enqueues_the_cpu_job(
-    client: tuple[AsyncClient, FakeJobQueue],
+    client: AsyncClient,
+    queue: FakeJobQueue,
     uow: UnitOfWork,
     tmp_path: Path,
     with_models: bool,
 ) -> None:
-    http, queue = client
+    http = client
     show = await _show(uow)
     payload: dict[str, Any] = {}
     expected_params: dict[str, Any] = {
