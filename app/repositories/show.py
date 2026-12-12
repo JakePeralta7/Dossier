@@ -8,6 +8,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import selectinload
 
+from app.models.person import Person
 from app.models.show import Show
 from app.repositories.base import BaseRepository
 from app.repositories.registry import register_repository
@@ -23,7 +24,7 @@ class ShowRepository(BaseRepository[Show]):
     async def with_people(self, show_id: UUID) -> Show | None:
         stmt = (
             self._select()
-            .options(selectinload(Show.people))
+            .options(selectinload(Show.people).selectinload(Person.mics))
             .where(Show.id == show_id)
         )
         return await self._session.scalar(stmt)

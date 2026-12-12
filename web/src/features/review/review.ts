@@ -130,9 +130,13 @@ export function draftStatusFor(
   return { label: 'Unreviewed', variant: 'neutral' };
 }
 
-/** Whether the filed person carries face evidence: the overview `face` flag, falling back to a legacy face track. */
+/**
+ * Whether the filed person carries face evidence. The backend overview `face`
+ * flag is authoritative: it already includes non-excluded legacy tracks and
+ * excludes excluded ones, so a stale `faceTrackId` must never re-admit them.
+ */
 export function subjectHasFace(subject: Subject): boolean {
-  return subject.face || Boolean(subject.faceTrackId);
+  return subject.face;
 }
 
 /**

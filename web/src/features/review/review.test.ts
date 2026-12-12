@@ -51,6 +51,7 @@ describe('clearedSubject', () => {
     confirmed: true,
     personId: PERSON_ID,
     faceTrackId: FACE_ID,
+    face: true,
     voiceprint: true,
   });
 
@@ -61,7 +62,7 @@ describe('clearedSubject', () => {
   it.each([
     ['unconfirmed', { confirmed: false }],
     ['no person', { personId: null }],
-    ['no face track', { faceTrackId: null }],
+    ['no face', { face: false }],
     ['no voiceprint', { voiceprint: false }],
   ])('is false with %s', (_label, overrides) => {
     expect(clearedSubject({ ...cleared, ...overrides })).toBe(false);
@@ -77,9 +78,15 @@ describe('clearedSubject', () => {
     ).toBe(true);
   });
 
-  it('falls back to a legacy face track when face is false', () => {
+  it('trusts the backend face flag over a stale legacy face track', () => {
+    // face=false with a faceTrackId set is an excluded legacy track: the
+    // backend already judged it, so it must not re-admit the subject.
+    const excludedLegacy = { ...cleared, face: false };
     expect(subjectHasFace(cleared)).toBe(true);
-    expect(subjectHasFace({ ...cleared, faceTrackId: null })).toBe(false);
+    expect(subjectHasFace({ ...cleared, faceTrackId: null })).toBe(true);
+    expect(subjectHasFace(excludedLegacy)).toBe(false);
+    expect(clearedSubject(excludedLegacy)).toBe(false);
+    expect(personsWithFaceEvidence([excludedLegacy])).toEqual(new Set());
   });
 });
 
@@ -126,6 +133,7 @@ describe('draftStatusFor', () => {
       confirmed: true,
       personId: PERSON_ID,
       faceTrackId: FACE_ID,
+      face: true,
       voiceprint: true,
     });
     expect(draftStatusFor(cleared, PERSON_ID, false)).toEqual({
@@ -143,6 +151,7 @@ describe('missingEvidence', () => {
           confirmed: true,
           personId: PERSON_ID,
           faceTrackId: FACE_ID,
+          face: true,
           voiceprint: true,
         }),
       ),
@@ -162,6 +171,7 @@ describe('missingEvidence', () => {
     const unconfirmed = makeSubject({
       personId: PERSON_ID,
       faceTrackId: FACE_ID,
+      face: true,
       voiceprint: true,
     });
     expect(missingEvidence(unconfirmed)).toEqual(['an unconfirmed match']);
@@ -288,6 +298,7 @@ describe('nextSelectedCluster', () => {
     confirmed: true,
     personId: PERSON_ID,
     faceTrackId: FACE_ID,
+    face: true,
     voiceprint: true,
   });
   const openB = makeSubject({ cluster: 'b' });
@@ -602,9 +613,9 @@ describe('draftPersonHasFace', () => {
     expect(draftPersonHasFace(subject, '   ')).toBe(false);
   });
 
-  it('falls back to the legacy face track for the filed person', () => {
+  it('does not fall back to a legacy face track the backend excluded', () => {
     const legacy = makeSubject({ personId: PERSON_ID, face: false, faceTrackId: FACE_ID });
-    expect(draftPersonHasFace(legacy, PERSON_ID)).toBe(true);
+    expect(draftPersonHasFace(legacy, PERSON_ID)).toBe(false);
     expect(draftPersonHasFace(legacy, 'person-dana')).toBe(false);
   });
 });
@@ -613,7 +624,7 @@ describe('personsWithFaceEvidence', () => {
   it('unions filed subjects and confirmed clusters, counting each person once', () => {
     const subjects = [
       makeSubject({ personId: PERSON_ID, face: true }),
-      makeSubject({ cluster: 'b', personId: PERSON_ID, faceTrackId: FACE_ID }),
+      makeSubject({ cluster: 'b', personId: PERSON_ID, faceTrackId: FACE_ID, face: true }),
       makeSubject({ cluster: 'c', personId: 'person-dana' }),
     ];
     const clusters = [
@@ -624,6 +635,15 @@ describe('personsWithFaceEvidence', () => {
     expect(personsWithFaceEvidence(subjects, clusters)).toEqual(
       new Set([PERSON_ID, 'person-dana']),
     );
+  });
+
+  it('does not count a stale legacy face track when face is false', () => {
+    const excluded = makeSubject({
+      personId: PERSON_ID,
+      face: false,
+      faceTrackId: FACE_ID,
+    });
+    expect(personsWithFaceEvidence([excluded])).toEqual(new Set());
   });
 });
 
