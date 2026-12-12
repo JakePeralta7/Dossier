@@ -21,6 +21,19 @@ function parseResponse(text: string): unknown {
 }
 
 /**
+ * Starlette rejects a truncated or malformed multipart body with a generic
+ * `400 {"detail": "There was an error parsing the body"}`, which reads like a
+ * client bug. The usual cause is an interrupted transfer (a rebuild, a closed
+ * laptop, a stalled source drive), so say that instead.
+ */
+function readableUploadError(status: number, message: string): string {
+  if (status === 400 && /parsing the body/i.test(message)) {
+    return "The upload was interrupted before it finished. Check the connection and try again.";
+  }
+  return message;
+}
+
+/**
  * Send one multipart form with `XMLHttpRequest` so the browser reports upload
  * progress (`fetch` cannot). A non-2xx response rejects with `ApiError` built
  * from the same `ErrorOut` envelope the fetch client uses.
@@ -58,7 +71,13 @@ export function uploadForm<T>({
         resolve(body as T);
         return;
       }
-      reject(new ApiError(xhr.status, errorMessage(body, `Upload failed (${xhr.status})`), body));
+      reject(
+        new ApiError(
+          xhr.status,
+          readableUploadError(xhr.status, errorMessage(body, `Upload failed (${xhr.status})`)),
+          body,
+        ),
+      );
     };
     xhr.onerror = () => {
       cleanup();

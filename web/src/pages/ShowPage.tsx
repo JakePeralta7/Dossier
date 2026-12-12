@@ -151,8 +151,22 @@ export function ShowPage() {
 
   const chooseFiles = (event: ChangeEvent<HTMLInputElement>) => {
     const picked = Array.from(event.target.files ?? []);
+    // The operator cap is what ingest enforces after parsing; Starlette's
+    // multipart parser additionally refuses more than 1000 parts before any
+    // app code runs, with an opaque 400. Enforce the tighter of the two here
+    // so the dialog explains the limit instead of surfacing a parser error.
+    const limit = Math.min(uploadCap?.upload_max_files ?? 1000, 1000);
+    if (picked.length > limit) {
+      setFiles([]);
+      setFormError(
+        `That selection has ${picked.length} files; one upload accepts at most ${limit}.`,
+      );
+      event.target.value = "";
+      return;
+    }
     if (picked.length > 0) {
       setFiles(picked);
+      setFormError(null);
     }
     event.target.value = "";
   };
@@ -169,6 +183,13 @@ export function ShowPage() {
     }
     if (files.length === 0) {
       setFormError("Choose files or a folder to upload.");
+      return;
+    }
+    const limit = Math.min(uploadCap?.upload_max_files ?? 1000, 1000);
+    if (files.length > limit) {
+      setFormError(
+        `That selection has ${files.length} files; one upload accepts at most ${limit}.`,
+      );
       return;
     }
     setSaving(true);

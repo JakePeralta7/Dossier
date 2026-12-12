@@ -256,6 +256,33 @@ describe("ShowPage seasons", () => {
     expect(state.seasonDeletes).toEqual([SEASON_ID]);
   });
 
+  it("blocks a selection above the upload file cap before any request", async () => {
+    const user = userEvent.setup();
+    const state = serveShowResourcesApi({ seasons: [season7], episodes: [alpha()] });
+    serveUploadCap();
+    const { container } = renderShowPage();
+    await screen.findByText("Alpha");
+
+    await user.click(screen.getByRole("button", { name: /new episode/i }));
+    const dialog = await screen.findByRole("dialog");
+    await user.selectOptions(within(dialog).getByLabelText("Season"), SEASON_ID);
+
+    const tooMany = Array.from(
+      { length: 43 },
+      (_, index) => new File(["x"], `angle-${index}.mp4`, { type: "video/mp4" }),
+    );
+    const fileInput = container.querySelector('input[type="file"]');
+    expect(fileInput).not.toBeNull();
+    fireEvent.change(fileInput as HTMLInputElement, { target: { files: tooMany } });
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      /one upload accepts at most 42/,
+    );
+    await user.click(within(dialog).getByRole("button", { name: /ingest episode/i }));
+    expect(state.uploads).toEqual([]);
+    expect(state.requestOrder).not.toContain("uploadEpisode");
+  });
+
   it("blocks upload submit without a season and sends no upload request", async () => {
     const user = userEvent.setup();
     const state = serveShowResourcesApi({ seasons: [season7], episodes: [alpha()] });
