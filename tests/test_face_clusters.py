@@ -24,7 +24,11 @@ from app.models.speaker_turn import SpeakerTurn
 from app.models.voiceprint import Voiceprint
 from app.repositories.episode import SourceRepository
 from app.repositories.person import FaceprintRepository
-from app.repositories.track import FaceIdentityMatchRepository, FaceTrackRepository
+from app.repositories.track import (
+    FaceIdentityMatchRepository,
+    FaceTrackRepository,
+    PersonMatchRepository,
+)
 from app.services.episodes import EpisodeService
 from app.services.face_clusters import FaceClusterTrack, compute_face_clusters
 from app.services.labels import _clearance_rows, _faces_labels
@@ -361,6 +365,60 @@ async def test_face_cluster_assign_requires_same_show_person(uow) -> None:  # ty
         )
     with pytest.raises(InvalidOperationError, match="must name a person"):
         await service.assign_face_cluster(episode_id, key, confirmed=True)
+
+
+async def test_excluded_legacy_face_track_no_longer_clears(uow) -> None:  # type: ignore[no-untyped-def]
+    # Regression: a phantom track the operator excluded must not satisfy
+    # clearance through the legacy face_track_id on a confirmed voice match.
+    _show, episode, sources, person = await _world(uow)
+    wide_a, _close_a, _wide_b = await _seed_faces(uow, episode, sources)
+    service = MatchService(uow, store=FakeObjectStore())
+    episode_id = episode.id
+    person_id = person.id
+    wide_a_id = wide_a.id
+
+    async with uow.transaction():
+        uow.session.add(
+            SpeakerTurn(episode_id=episode_id, cluster="mic:moran", start_s=0.0, end_s=10.0)
+        )
+        uow.session.add(
+            Voiceprint(
+                person_id=person_id,
+                model=settings.voice_backend,
+                embedding=[0.01] * 192,
+                quality=0.9,
+                episode_id=episode_id,
+            )
+        )
+        await uow.session.flush()
+    await service.upsert(
+        episode_id,
+        "mic:moran",
+        person_id=person_id,
+        face_track_id=wide_a_id,
+        confirmed=True,
+    )
+    row = (await service.overview(episode_id))[0]
+    assert row.face is True
+    await service.require_cleared(episode_id)
+
+    await service.set_face_track_excluded(episode_id, wide_a_id, True)
+
+    row = (await service.overview(episode_id))[0]
+    assert row.face is False
+    with pytest.raises(Exception, match="no face"):
+        await service.require_cleared(episode_id)
+
+    # The export omits the phantom from face labels and clearance rows.
+    matches = await uow.repo(PersonMatchRepository).list_for_episode(episode_id)
+    tracks = await uow.repo(FaceTrackRepository).list_for_episode(episode_id)
+    assignments = await uow.repo(FaceIdentityMatchRepository).list_for_episode(
+        episode_id
+    )
+    source_rows = await uow.repo(SourceRepository).list_for_episode(episode_id)
+    assert _faces_labels(matches, tracks, source_rows, assignments) == []
+    clearance = _clearance_rows(matches, {person_id}, tracks, assignments)
+    assert clearance[0].face_track_id is None
 
 
 # ------------------------------------------------------------------- labels

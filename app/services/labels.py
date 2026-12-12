@@ -446,12 +446,16 @@ def _clearance_rows(
     """Only confirmed matches with a person, sorted for a stable digest."""
 
     representatives = _face_representative_by_person(tracks, assignments)
+    track_by_id = {track.id: track for track in tracks}
     rows: list[_ClearanceRow] = []
     for match in matches:
         if match.person_id is None or not match.confirmed:
             continue
         face_track_id = match.face_track_id
-        if face_track_id is None:
+        legacy = (
+            track_by_id.get(face_track_id) if face_track_id is not None else None
+        )
+        if legacy is None or legacy.excluded:
             representative = representatives.get(match.person_id)
             face_track_id = representative.id if representative else None
         rows.append(
@@ -519,6 +523,8 @@ def _faces_labels(
                 match.id,
                 match.face_track_id,
             )
+            continue
+        if track.excluded:
             continue
         key = (match.person_id, track.id)
         if key not in seen:

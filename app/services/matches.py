@@ -265,7 +265,11 @@ class MatchService(BaseService):
                     duration_s=duration,
                     voiceprint=pid is not None and pid in voiceprint_person_ids,
                     face=(
-                        (match is not None and match.face_track_id is not None)
+                        (
+                            match is not None
+                            and match.face_track_id is not None
+                            and match.face_track_id not in excluded_ids
+                        )
                         or (pid is not None and pid in face_person_ids)
                     ),
                     mic_key=cluster.removeprefix("mic:")
