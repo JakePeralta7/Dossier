@@ -62,6 +62,8 @@ export function ShowPage() {
   const [deleteSeasonError, setDeleteSeasonError] = useState<string | null>(null);
   const [files, setFiles] = useState<File[]>([]);
   const [saving, setSaving] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [uploadCap, setUploadCap] = useState<OperatorSettings | null>(null);
 
@@ -181,11 +183,16 @@ export function ShowPage() {
         setUploadSeason(created.id);
         setUploadNewSeasonName("");
       }
+      const controller = new AbortController();
+      uploadAbortRef.current = controller;
+      setUploadProgress(0);
       const episode = await api.uploadEpisode(id, {
         title: title.trim(),
         seasonId,
         files,
         paths: files.map((file) => file.webkitRelativePath || file.name),
+        onProgress: (percent) => setUploadProgress(percent),
+        signal: controller.signal,
       });
       closeDialog(false);
       if (episode.already_existed) {
@@ -198,9 +205,15 @@ export function ShowPage() {
       await load();
       navigate(`/episodes/${episode.id}`);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : "Ingest failed.");
+      if (err instanceof DOMException && err.name === "AbortError") {
+        setFormError("Upload cancelled.");
+      } else {
+        setFormError(err instanceof Error ? err.message : "Ingest failed.");
+      }
     } finally {
       setSaving(false);
+      setUploadProgress(null);
+      uploadAbortRef.current = null;
     }
   };
 
@@ -475,14 +488,31 @@ export function ShowPage() {
 
       <Dialog
         open={open}
-        onOpenChange={closeDialog}
+        onOpenChange={(next) => {
+          // While an upload is running, dismissal aborts it instead of
+          // stranding a half-finished transfer behind a closed dialog.
+          if (!next && saving) {
+            uploadAbortRef.current?.abort();
+            return;
+          }
+          closeDialog(next);
+        }}
         title="New episode"
         description="Upload the camera angles and microphone files."
         maxWidth="max-w-2xl"
         footer={
           <>
-            <Button variant="secondary" onClick={() => closeDialog(false)}>
-              Cancel
+            <Button
+              variant="secondary"
+              onClick={() => {
+                if (saving) {
+                  uploadAbortRef.current?.abort();
+                } else {
+                  closeDialog(false);
+                }
+              }}
+            >
+              {saving ? "Cancel upload" : "Cancel"}
             </Button>
             <Button onClick={() => void submit()} loading={saving}>
               Ingest episode
@@ -544,6 +574,25 @@ export function ShowPage() {
                 Up to {(uploadCap.upload_max_bytes / 1024 ** 3).toFixed(1)} GiB per upload, up to{" "}
                 {uploadCap.upload_max_files} files.
               </p>
+            ) : null}
+            {saving && uploadProgress !== null ? (
+              <div className="space-y-1">
+                <p role="status" className="text-xs text-fg-muted">
+                  Uploading… {uploadProgress}%
+                </p>
+                <div
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={uploadProgress}
+                  className="h-1.5 overflow-hidden rounded-full bg-bg-muted"
+                >
+                  <div
+                    className="h-full bg-accent-500 transition-[width]"
+                    style={{ width: `${Math.max(0, Math.min(100, uploadProgress))}%` }}
+                  />
+                </div>
+              </div>
             ) : null}
             {files.length > 0 ? (
               <div className="rounded-md border border-border bg-bg-inset p-3 text-xs text-fg-muted">

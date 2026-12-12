@@ -296,6 +296,28 @@ async def test_no_project_head_is_404(
     )
 
 
+async def test_build_enqueues_filmcraft_build_job(
+    client: AsyncClient, episode: Episode, queue: FakeJobQueue
+) -> None:
+    response = await client.post(f"/api/episodes/{episode.id}/edit/build")
+
+    assert response.status_code == 202, response.text
+    body = response.json()
+    assert body["kind"] == "filmcraft_build"
+    assert body["episode_id"] == str(episode.id)
+    assert queue.enqueued[-1]["kind"] == "filmcraft_build"
+    assert queue.enqueued[-1]["queue"] == "edit"
+    assert queue.enqueued[-1]["params"] == {"episode_id": str(episode.id)}
+
+
+async def test_build_for_missing_episode_is_404(client: AsyncClient) -> None:
+    assert_error(
+        await client.post(f"/api/episodes/{new_uuid7()}/edit/build"),
+        404,
+        "NotFoundError",
+    )
+
+
 async def test_missing_proxy_is_409_with_retry_after(
     client: AsyncClient,
     uow: UnitOfWork,

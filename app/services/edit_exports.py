@@ -581,13 +581,27 @@ class EditExportService(BaseService):
             partial((edit_dir(root) / "proxies").mkdir, parents=True, exist_ok=True)
         )
         items: list[ProxyItem] = []
-        for index, ref in enumerate(refs):
-            await _report(
-                progress,
-                0.05 + 0.9 * index / max(1, len(refs)),
-                f"proxy {index + 1}/{len(refs)}",
-            )
-            items.append(await self._one_proxy(episode_id, ref, root, all_refs))
+        # Rows backed by the same stored file (an angle plus its embedded
+        # mic streams) encode to identical bytes: the encoder always picks
+        # the probe's first video/audio streams and ignores stream_index.
+        # Encode once per path and copy the donor temp for the duplicates
+        # instead of re-encoding the same file per row.
+        encoded_cache: dict[str, Path] = {}
+        try:
+            for index, ref in enumerate(refs):
+                await _report(
+                    progress,
+                    0.05 + 0.9 * index / max(1, len(refs)),
+                    f"proxy {index + 1}/{len(refs)}",
+                )
+                items.append(
+                    await self._one_proxy(
+                        episode_id, ref, root, all_refs, encoded_cache=encoded_cache
+                    )
+                )
+        finally:
+            if encoded_cache:
+                await _cleanup(*encoded_cache.values())
         await _report(progress, 1.0, "proxies ready")
         return ProxyOutcome(items=tuple(items))
 
@@ -597,6 +611,8 @@ class EditExportService(BaseService):
         source: _SourceRef,
         root: Path,
         digest_sources: Sequence[_SourceRef] | None = None,
+        *,
+        encoded_cache: dict[str, Path] | None = None,
     ) -> ProxyItem:
         source_paths, pinned = await pin_sources(
             self._store,
@@ -621,17 +637,24 @@ class EditExportService(BaseService):
                 return ProxyItem(source_id=source.id, reused=True)
 
             temporary = proxy_file(root, source.id, f".tmp-{uuid4().hex}.mp4")
+            donor = encoded_cache.get(source.path) if encoded_cache is not None else None
             try:
                 try:
-                    await proxy_edit.encode_proxy(
-                        source=source_path,
-                        target=temporary,
-                        probe=source_probe,
-                        max_width=settings.proxy_max_width,
-                        crf=settings.proxy_crf,
-                        audio_bitrate_k=settings.proxy_audio_bitrate_k,
-                        timeout_s=settings.proxy_timeout_s,
-                    )
+                    if donor is not None:
+                        # Same stored file already encoded this run: copy the
+                        # donor bytes and run the same probe/gate/publish
+                        # steps under this row's own sidecar below.
+                        await anyio.to_thread.run_sync(shutil.copyfile, donor, temporary)
+                    else:
+                        await proxy_edit.encode_proxy(
+                            source=source_path,
+                            target=temporary,
+                            probe=source_probe,
+                            max_width=settings.proxy_max_width,
+                            crf=settings.proxy_crf,
+                            audio_bitrate_k=settings.proxy_audio_bitrate_k,
+                            timeout_s=settings.proxy_timeout_s,
+                        )
                 except proxy_edit.ProxyError as exc:
                     raise InvalidOperationError(
                         f"the proxy could not be encoded: {exc}"
@@ -653,6 +676,10 @@ class EditExportService(BaseService):
                     created_at=utc_now(),
                 )
                 await self._publish_proxy_to_store(episode_id, source.id, temporary, document)
+                if encoded_cache is not None and donor is None:
+                    cached = proxy_file(root, source.id, ".reuse.mp4")
+                    await anyio.to_thread.run_sync(shutil.copyfile, temporary, cached)
+                    encoded_cache[source.path] = cached
             except proxy_edit.ProxyError as exc:
                 raise InvalidOperationError(
                     f"the proxy failed its gate: {exc}"

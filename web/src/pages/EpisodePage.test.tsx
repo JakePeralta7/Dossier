@@ -49,6 +49,7 @@ function serveEpisodeApi({
   const exports: ExportCall[] = [];
   const deletes: string[] = [];
   const moves: MoveCall[] = [];
+  const builds: string[] = [];
 
   server.use(
     http.get("/api/episodes/:id", () => HttpResponse.json(episode)),
@@ -109,6 +110,18 @@ function serveEpisodeApi({
       liveJobs.unshift(job);
       return HttpResponse.json(job);
     }),
+    http.post("/api/episodes/:id/edit/build", ({ params }) => {
+      builds.push(String(params.id));
+      const job = makeJob({
+        id: "build-job-1",
+        kind: "filmcraft_build",
+        status: "queued",
+        progress: 0,
+        episode_id: String(params.id),
+      });
+      liveJobs.unshift(job);
+      return HttpResponse.json(job, { status: 202 });
+    }),
     http.delete("/api/episodes/:id", ({ params }) => {
       deletes.push(String(params.id));
       if (deleteFails) {
@@ -121,7 +134,7 @@ function serveEpisodeApi({
     }),
   );
 
-  return { exports, deletes, moves };
+  return { exports, deletes, moves, builds };
 }
 
 function renderEpisodePage() {
@@ -153,6 +166,18 @@ describe("EpisodePage header actions", () => {
     expect(editor).not.toHaveAttribute("rel");
     expect(screen.getByRole("link", { name: /identity review/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /export labels/i })).toBeEnabled();
+  });
+
+  it("queues an edit project build from the header actions", async () => {
+    const user = userEvent.setup();
+    const state = serveEpisodeApi();
+    renderEpisodePage();
+    await waitForEpisode();
+
+    await user.click(screen.getByRole("button", { name: /build edit project/i }));
+
+    await waitFor(() => expect(state.builds).toEqual([EPISODE_ID]));
+    expect(await screen.findByText("Edit project build queued.")).toBeVisible();
   });
 
   it("exports labels for the episode and disables while the queued job is listed", async () => {

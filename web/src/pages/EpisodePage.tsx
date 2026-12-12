@@ -16,7 +16,7 @@ import {
   Select,
   StatusBadge,
 } from "@ui";
-import { Clapperboard, Download, Film, Scissors, Trash2 } from "lucide-react";
+import { Clapperboard, Download, Film, Hammer, Scissors, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/client";
@@ -51,6 +51,9 @@ export function EpisodePage() {
   const { jobs, enqueue, refresh: refreshJobs } = useEpisodeJobs(id);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [buildingProject, setBuildingProject] = useState(false);
+  const [buildNote, setBuildNote] = useState<string | null>(null);
+  const [buildError, setBuildError] = useState<string | null>(null);
 
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -86,8 +89,11 @@ export function EpisodePage() {
   const loadAnalysis = async () => {
     if (!id) return;
     try {
-      const [trackPage, allTurns] = await Promise.all([api.listTracks(id), api.listAllTurns(id)]);
-      setTracks(trackPage.items);
+      const [allTracks, allTurns] = await Promise.all([
+        api.listAllTracks(id),
+        api.listAllTurns(id),
+      ]);
+      setTracks(allTracks);
       setTurns(allTurns);
       setAnalysisError(null);
     } catch (err) {
@@ -160,6 +166,21 @@ export function EpisodePage() {
       setExportError(err instanceof Error ? err.message : "Could not start the export.");
     } finally {
       setExporting(false);
+    }
+  };
+
+  const buildProject = async () => {
+    setBuildingProject(true);
+    setBuildNote(null);
+    setBuildError(null);
+    try {
+      await api.buildEditProject(id);
+      setBuildNote("Edit project build queued.");
+      await refreshJobs();
+    } catch (err) {
+      setBuildError(err instanceof Error ? err.message : "Could not start the build.");
+    } finally {
+      setBuildingProject(false);
     }
   };
 
@@ -288,6 +309,14 @@ export function EpisodePage() {
             </Button>
             <Button
               variant="secondary"
+              loading={buildingProject}
+              disabled={buildingProject || !episode}
+              onClick={() => void buildProject()}
+            >
+              <Hammer size={15} /> Build edit project
+            </Button>
+            <Button
+              variant="secondary"
               loading={exporting}
               disabled={exportRunning}
               onClick={() => void exportLabels()}
@@ -307,6 +336,15 @@ export function EpisodePage() {
           {exportError ? (
             <p role="alert" className="text-sm text-danger-700">
               {exportError}
+            </p>
+          ) : null}
+          {buildError ? (
+            <p role="alert" className="text-sm text-danger-700">
+              {buildError}
+            </p>
+          ) : buildNote ? (
+            <p role="status" className="text-sm text-fg-muted">
+              {buildNote}
             </p>
           ) : null}
         </div>

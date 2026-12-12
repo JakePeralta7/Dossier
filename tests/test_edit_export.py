@@ -1132,6 +1132,60 @@ async def test_proxy_is_generated_validated_and_then_reused(
 
 
 @pytest.mark.skipif(_FFMPEG_MISSING, reason="ffmpeg is required to build the clip")
+async def test_proxy_encodes_a_shared_file_once_for_duplicate_rows(
+    uow: UnitOfWork,
+    episode: Episode,
+    datasets_dir: Path,
+    fake_store: FakeObjectStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clip = synthetic_clip(tmp_path / "source.mp4", seconds=2.0)
+    data = clip.read_bytes()
+    angle = await add_clip_source(
+        uow, episode, datasets_dir, fake_store, data, key="cam-1", rel="angles/cam-1.mp4"
+    )
+    # A second row backed by the same stored file (embedded-stream mic):
+    # the encoder ignores stream_index, so both rows encode identically.
+    # Real embedded rows are kind="mic" with no file hash of their own.
+    mic = await uow.repo(SourceRepository).add(
+        Source(
+            episode_id=episode.id,
+            kind="mic",
+            key="mic-1",
+            path="angles/cam-1.mp4",
+            sha256="",
+            stream_index=2,
+        )
+    )
+    await uow.commit()
+    service = proxy_service(uow, datasets_dir, fake_store)
+
+    real_encode = proxy_module.encode_proxy
+    encode_calls: list[int] = []
+
+    async def counting_encode(*args: object, **kwargs: object) -> None:
+        encode_calls.append(1)
+        await real_encode(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(proxy_module, "encode_proxy", counting_encode)
+
+    outcome = await service.proxy(episode.id)
+
+    assert len(encode_calls) == 1
+    assert outcome.generated == 2
+    media_by_source: dict[object, bytes] = {}
+    for source in (angle, mic):
+        marker = json.loads(fake_store.objects[proxy_marker_key(episode.id, source.id)])
+        assert marker["source_id"] == str(source.id)
+        generation = marker["generation"]
+        media_by_source[source.id] = fake_store.objects[
+            f"exports/{episode.id}/proxies/generations/{generation}/{source.id}.mp4"
+        ]
+    assert media_by_source[angle.id] == media_by_source[mic.id]
+
+
+@pytest.mark.skipif(_FFMPEG_MISSING, reason="ffmpeg is required to build the clip")
 async def test_a_stale_proxy_is_replaced(
     uow: UnitOfWork,
     episode: Episode,

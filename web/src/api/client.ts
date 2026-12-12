@@ -76,6 +76,10 @@ export interface UploadEpisodeInput {
   files: File[];
   /** Relative paths matching `files`; folder uploads keep their root prefix. */
   paths: string[];
+  /** Upload percentage (0–100), fired only when the browser reports a total. */
+  onProgress?: (percent: number) => void;
+  /** Cancels the upload; the promise rejects with an `AbortError`. */
+  signal?: AbortSignal;
 }
 
 export interface ListJobsParams {
@@ -232,9 +236,13 @@ export const api = {
     for (const file of input.files) {
       form.append("files", file, file.name);
     }
-    return request<EpisodeDetail>(`/api/shows/${showId}/episodes/upload`, {
-      method: "POST",
-      body: form,
+    // XHR (not fetch) so the browser reports upload progress and the
+    // caller can abort a multi-GiB transfer instead of waiting it out.
+    return uploadForm<EpisodeDetail>({
+      path: `/api/shows/${showId}/episodes/upload`,
+      form,
+      onProgress: input.onProgress,
+      signal: input.signal,
     });
   },
   getEpisode: (episodeId: string) => request<EpisodeDetail>(`/api/episodes/${episodeId}`),
@@ -247,6 +255,10 @@ export const api = {
   // `isProxiesPreparingBody` callers that retry on `retry_after_s`.
   createEditSession: (episodeId: string) =>
     request<EditSession>(`/api/episodes/${episodeId}/edit/session`, { method: "POST" }),
+  // Queues a fresh FilmCraft project build (a new revision on success); this
+  // is how the first edit revision is bootstrapped from the UI.
+  buildEditProject: (episodeId: string) =>
+    request<Job>(`/api/episodes/${episodeId}/edit/build`, { method: "POST" }),
 
   mediaUrl: (episodeId: string, sourceId: string) => `/api/episodes/${episodeId}/media/${sourceId}`,
 
@@ -254,6 +266,21 @@ export const api = {
     request<Page<FaceTrack>>(`/api/episodes/${episodeId}/tracks?limit=${limit}&offset=${offset}`),
   listTurns: (episodeId: string, limit = 500, offset = 0) =>
     request<Page<SpeakerTurn>>(`/api/episodes/${episodeId}/turns?limit=${limit}&offset=${offset}`),
+  listAllTracks: async (episodeId: string, pageSize = 500): Promise<FaceTrack[]> => {
+    const tracks: FaceTrack[] = [];
+    let total = Number.POSITIVE_INFINITY;
+    let offset = 0;
+    for (;;) {
+      const page = await request<Page<FaceTrack>>(
+        `/api/episodes/${episodeId}/tracks?limit=${pageSize}&offset=${offset}`,
+      );
+      if (offset === 0) total = page.total;
+      tracks.push(...page.items);
+      offset += page.items.length;
+      if (page.items.length < pageSize || tracks.length >= total) break;
+    }
+    return tracks;
+  },
   listAllTurns: async (episodeId: string, pageSize = 500): Promise<SpeakerTurn[]> => {
     const turns: SpeakerTurn[] = [];
     let total = Number.POSITIVE_INFINITY;

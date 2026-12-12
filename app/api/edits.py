@@ -28,6 +28,7 @@ from app.api.deps import (
     EditProjectServiceDep,
     EditSessionServiceDep,
     EditTranslationServiceDep,
+    EpisodeServiceDep,
     JobQueueDep,
     JobServiceDep,
 )
@@ -44,6 +45,7 @@ from app.api.schemas.edits import (
     EditSessionOut,
 )
 from app.api.schemas.errors import errors
+from app.api.schemas.jobs import JobOut
 from app.config import settings
 from app.core.exceptions import PayloadTooLargeError, UnauthorizedError
 from app.edit.token import MAX_TOKEN_CHARS
@@ -339,6 +341,34 @@ async def create_edit_session(
             headers={"Retry-After": str(_PROXY_RETRY_AFTER_S)},
         )
     return EditSessionOut.from_session(prepared.session)
+
+
+@router.post(
+    "/api/episodes/{episode_id}/edit/build",
+    response_model=JobOut,
+    status_code=status.HTTP_202_ACCEPTED,
+    responses=errors(404, 422),
+)
+async def build_edit_project(
+    episode_id: UUID,
+    episodes: EpisodeServiceDep,
+    jobs: JobServiceDep,
+    queue: JobQueueDep,
+) -> JobOut:
+    """Queue a fresh FilmCraft project build (a new revision on success).
+
+    This is the bootstrap path for editing: an editor session requires an
+    existing project head, and until now the only way to create the first
+    revision was the generic jobs endpoint. Rebuilding after a succeeded
+    build always queues a new run (``rerun_succeeded``).
+    """
+
+    await episodes.detail(episode_id)
+    job = await jobs.create(
+        "filmcraft_build", episode_id=episode_id, rerun_succeeded=True
+    )
+    job = await jobs.enqueue(job, queue)
+    return JobOut.model_validate(job)
 
 
 @router.get(
