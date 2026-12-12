@@ -59,9 +59,9 @@ only backend; there are no per-root backend switches):
 - The staged file is PUT (multipart above 64 MiB) to its content-addressed
   key; HEAD-ing the canonical filename, then listing the SHA prefix,
   replicates the existing-file-wins reuse rule. Staging and validation stay
-  on local scratch because ffprobe/fontTools need a seekable file.
-  Thumbnails are published to the `.thumbs/<sha256>.jpg` key (decoded from a
-  temporary local download by the same bounded ffmpeg run), and
+  on local scratch because the PyAV probe/fontTools need a seekable file.
+  Thumbnails are published to the `.thumbs/<sha256>.jpg` key (decoded
+  in-process by PyAV from a temporary local download), and
   file/thumbnail reads stream through the API with the unchanged
   `ETag: "<sha256>"`, 304 and single-range / JSON-416 contract - there are
   no presigned URLs. See "Object store (Phase 1)" below.
@@ -72,9 +72,9 @@ Accepted content is validated from the file itself, not from the browser's
 | Kind | Extensions | Content check |
 |---|---|---|
 | `font` | `.ttf`, `.otf`, `.ttc` | parsed with fontTools (first face for a collection); stores family, subfamily and version |
-| `end_card` | `.png`, `.jpg`, `.jpeg`, `.webp`, `.mp4`, `.mov`, `.webm` | ffprobe: a decodable image or a video stream |
-| `brand` | `.png`, `.jpg`, `.jpeg`, `.webp` | ffprobe: a decodable image |
-| `sfx` | `.wav`, `.flac`, `.mp3`, `.ogg`, `.m4a`, `.aif`, `.aiff`, `.opus` | ffprobe: an audio stream |
+| `end_card` | `.png`, `.jpg`, `.jpeg`, `.webp`, `.mp4`, `.mov`, `.webm` | PyAV probe: a decodable image or a video stream |
+| `brand` | `.png`, `.jpg`, `.jpeg`, `.webp` | PyAV probe: a decodable image |
+| `sfx` | `.wav`, `.flac`, `.mp3`, `.ogg`, `.m4a`, `.aif`, `.aiff`, `.opus` | PyAV probe: an audio stream |
 
 SVG is rejected. Caps are `DOSSIER_RESOURCES_MAX_BYTES` (default 512 MiB per
 file, 413 when exceeded) and `DOSSIER_RESOURCES_MAX_PER_SHOW` (default 200
@@ -526,7 +526,8 @@ Publish protocols per site (each documented in its module):
   manifest to their immutable final keys, and inserts the row. Losers delete
   staging and never copy; readers resolve via DB rows and SHA-verify bytes.
 - **Analysis JSON and thumbnails** are single PUTs to their final keys (the
-  bytes are rendered locally first; ffmpeg still needs local scratch).
+  bytes are rendered locally first; PyAV decode/thumbnailing runs in-process
+  but still needs a seekable local copy).
 - **Labels** publish a generation: data files under `labels/<generation>/`,
   `labels/manifest-<generation>.json` (same payload with per-file digests, plus
   the generation id), then the `labels/current` pointer PUT last. Readers go
@@ -558,10 +559,11 @@ on it.
 
 Rendered exports, browser proxies and the Pensieve handoff live on the
 same bucket behind the same single key, under an `exports/` prefix.
-FilmCraft/ffmpeg still render to local scratch (they need seekable files);
-only the publish and the reads move. An export download requires its
-`.json` sidecar marker - media without a sidecar is a uniform 404 (no
-existence leak).
+FilmCraft still renders exports and stills to local scratch (the ffmpeg it
+spawns internally needs seekable files), and browser proxies are PyAV-encoded
+in-process on local scratch; only the publish and the reads move. An export
+download requires its `.json` sidecar marker - media without a sidecar is a
+uniform 404 (no existence leak).
 
 Publish protocols (each documented in its module):
 

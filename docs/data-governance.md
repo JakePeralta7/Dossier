@@ -116,7 +116,10 @@ Voiceprints and faceprints are biometric templates:
   - SFace face recognition (OpenCV Zoo): Apache-2.0.
   - sherpa-onnx (segmentation and embedding runtime): Apache-2.0.
   - ffmpeg (media decode): LGPL by default; builds with GPL components are GPL. Dossier
-    invokes ffmpeg but does not redistribute it.
+    invokes the distribution ffmpeg binary only in the train and FilmCraft images
+    (the training loaders shell out to it and `filmcraft-cli` spawns it internally;
+    the API/worker decode paths use PyAV's bundled FFmpeg libraries in-process) and
+    does not redistribute that binary.
 - The Pensieve handoff includes `THIRD_PARTY_NOTICES.md` with exactly this list. It makes no
   new claims; update this section first if an upstream licence changes.
 - InsightFace pretrained models are **non-commercial**. Do not ship them in a commercial build.
