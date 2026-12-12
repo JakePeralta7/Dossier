@@ -8,7 +8,11 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from app.core.exceptions import InvalidMediaError, InvalidOperationError
+from app.core.exceptions import (
+    InvalidMediaError,
+    InvalidOperationError,
+    StorageError,
+)
 from app.media.bundle import discover
 from app.media.storage import (
     UploadItem,
@@ -26,7 +30,7 @@ from app.services.ingest import IngestService
 from app.services.jobs import JobService
 from app.services.seasons import SeasonService
 from app.services.shows import ShowService
-from tests.fakes import FakeObjectStore
+from tests.fakes import CountingStore, FakeObjectStore
 from tests.media_fixtures import make_bundle, make_video
 
 
@@ -343,6 +347,58 @@ async def test_rebuild_sources_preserves_angles_and_operator_labels(uow, tmp_pat
     assert angles_after == angles_before
     labels = await uow.repo(LabelRepository).list_for_episode(episode.id)
     assert len(labels) == 1
+
+
+async def test_rebuild_manifest_put_failure_leaves_episode_unchanged(uow, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """A failed ``episode.toml`` PUT on rebuild changes nothing DB-visible.
+
+    The manifest is written before the DB transaction (as on the create
+    path), so when that PUT fails the pre-existing sources, episode status
+    and manifest bytes must all be exactly as they were.
+    """
+
+    datasets = tmp_path / "datasets"
+    source = make_bundle(datasets / "incoming" / "bundle", spec=True)
+    show = await ShowService(uow).create("Manifest Failure Show")
+    store = CountingStore()
+    service = IngestService(
+        uow,
+        datasets_dir=datasets,
+        upload_dir=tmp_path / "uploads",
+        store=store,
+    )
+
+    episode, _dup = await service.create_from_upload(
+        show.id, "Episode 16", _upload_items(source), season_id=await _season_id(uow, show.id)
+    )
+    assert episode.status == "ready"
+    sources_before = {
+        (row.id, row.kind, row.key, row.path, row.stream_index, row.sha256)
+        for row in episode.sources
+    }
+    toml_key = f"datasets/{episode.workspace}/episode.toml"
+    manifest_before = store.objects[toml_key]
+    local_mirror_before = (datasets / episode.workspace / "episode.toml").read_bytes()
+
+    # The rebuild's only PUT is the episode.toml PUT; fail it.
+    store.put_count = 0
+    store.fail_put_at = 1
+    with pytest.raises(StorageError):
+        await service.ingest(episode.id, rebuild=True)
+    assert store.put_count == 1
+
+    after = await uow.repo(EpisodeRepository).with_sources(episode.id)
+    assert after is not None
+    assert after.status == "ready"
+    assert {
+        (row.id, row.kind, row.key, row.path, row.stream_index, row.sha256)
+        for row in after.sources
+    } == sources_before
+    assert after.source_hash == episode.source_hash
+    assert after.duration_s == episode.duration_s
+    assert after.workspace == episode.workspace
+    assert store.objects[toml_key] == manifest_before
+    assert (datasets / episode.workspace / "episode.toml").read_bytes() == local_mirror_before
 
 
 async def test_reingest_missing_bucket_object_is_invalid_operation(uow, tmp_path) -> None:  # type: ignore[no-untyped-def]

@@ -178,8 +178,10 @@ class IngestService(BaseService):
         has sources; a failed episode with no sources needs a fresh upload
         instead. ``rebuild`` lifts the pending/failed restriction so a ready
         episode can re-derive its sources after a discovery fix; it is
-        refused while the episode still has active work or operator labels,
-        because those describe the sources about to be replaced.
+        refused while the episode has queued or running jobs, because those
+        may be reading the sources about to be replaced. Operator labels do
+        not block a rebuild: angle rows keep their ids, so labels attached
+        to them survive it.
         """
 
         episodes = self._uow.repository(Episode)
@@ -415,6 +417,8 @@ class IngestService(BaseService):
                 "another episode in this show already uses this source"
             )
 
+        original_status = episode.status
+        manifest_write_failed = False
         try:
             stored = await anyio.to_thread.run_sync(
                 partial(_hash_in_place, bundle, root)
@@ -424,6 +428,35 @@ class IngestService(BaseService):
                     relative_to, self._datasets_dir, root
                 )
             await self._set_status(episode.id, EpisodeStatus.INGESTING)
+            # Manifest first, mirroring _run_into_store: PUT episode.toml
+            # (bucket + local mirror) before the DB transaction, so a PUT
+            # failure leaves the stored sources and the manifest describing
+            # the same layout. A failed manifest write happened before any
+            # DB change, so the prior status is restored on abort below
+            # instead of marking failed; pre-existing objects are kept.
+            if prefix is not None:
+                try:
+                    show = await self._uow.repository(Show).require(episode.show_id)
+                    toml_bytes = await anyio.to_thread.run_sync(
+                        partial(
+                            _render_manifest_bytes,
+                            bundle,
+                            stored,
+                            title=episode.title,
+                            language=bundle.language or show.language,
+                        )
+                    )
+                    await self._store.put_stream(
+                        episode_toml_key(prefix),
+                        io.BytesIO(toml_bytes),
+                        size_hint=len(toml_bytes),
+                    )
+                    await anyio.to_thread.run_sync(
+                        partial(_write_bytes_file, root / SPEC_NAME, toml_bytes)
+                    )
+                except BaseException:
+                    manifest_write_failed = True
+                    raise
             async with self._uow.transaction():
                 current = await self._uow.repository(Episode).require(episode.id)
                 existing_sources = list(
@@ -456,33 +489,20 @@ class IngestService(BaseService):
                 current.source_hash = source_hash
                 current.workspace = base_relative
                 await self._uow.session.flush()
-            if prefix is not None:
-                show = await self._uow.repository(Show).require(episode.show_id)
-                toml_bytes = await anyio.to_thread.run_sync(
-                    partial(
-                        _render_manifest_bytes,
-                        bundle,
-                        stored,
-                        title=episode.title,
-                        language=bundle.language or show.language,
-                    )
-                )
-                await self._store.put_stream(
-                    episode_toml_key(prefix),
-                    io.BytesIO(toml_bytes),
-                    size_hint=len(toml_bytes),
-                )
-                await anyio.to_thread.run_sync(
-                    partial(_write_bytes_file, root / SPEC_NAME, toml_bytes)
-                )
         except DomainError:
-            await self._mark_failed(episode.id)
+            await self._abort_reingest(
+                episode.id, original_status, restore_status=manifest_write_failed
+            )
             raise
         except (OSError, BundleError, MediaError, ValueError) as exc:
-            await self._mark_failed(episode.id)
+            await self._abort_reingest(
+                episode.id, original_status, restore_status=manifest_write_failed
+            )
             raise InvalidMediaError(str(exc)) from exc
         except BaseException:
-            await self._mark_failed(episode.id)
+            await self._abort_reingest(
+                episode.id, original_status, restore_status=manifest_write_failed
+            )
             raise
         return await self._detail(episode.id)
 
@@ -548,6 +568,24 @@ class IngestService(BaseService):
             await self._set_status(episode_id, EpisodeStatus.FAILED)
         except Exception:  # noqa: BLE001 - never mask the original failure
             logger.exception("could not mark episode %s failed", episode_id)
+
+    async def _abort_reingest(
+        self, episode_id: UUID, original_status: str, *, restore_status: bool
+    ) -> None:
+        """Fail a re-ingest without masking the original error.
+
+        A manifest-write failure precedes the DB transaction, so the
+        episode's prior status is restored and nothing DB-visible changes;
+        any later failure marks the episode failed, as before.
+        """
+
+        if not restore_status:
+            await self._mark_failed(episode_id)
+            return
+        try:
+            await self._set_status(episode_id, EpisodeStatus(original_status))
+        except Exception:  # noqa: BLE001 - never mask the original failure
+            logger.exception("could not restore episode %s status", episode_id)
 
     async def _cleanup_store(
         self, episode_id: UUID, prefix: str, local_dir: Path
