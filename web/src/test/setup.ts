@@ -9,6 +9,11 @@ if (!Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = () => {};
 }
 
+// jsdom cannot play media and logs "Not implemented" for play/pause; the
+// review voice exhibit pauses its clip on unmount, so stub both methods.
+HTMLMediaElement.prototype.play = () => Promise.resolve();
+HTMLMediaElement.prototype.pause = () => {};
+
 // index.html declares the language; mirror it for axe's page-level rules.
 document.documentElement.lang = 'en';
 

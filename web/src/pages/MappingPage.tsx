@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Mic, ScanFace } from 'lucide-react';
 import { useParams } from 'react-router-dom';
 import {
@@ -17,6 +17,8 @@ import { operatorMessage } from '../api/errors';
 import { jobStatusLabel } from '../api/format';
 import type {
   EpisodeDetail,
+  FaceCluster,
+  FaceClusters,
   FaceTrack,
   IdentitySuggestions,
   MatchOverview,
@@ -27,12 +29,19 @@ import { useEpisodeJobs } from '../features/timeline/useEpisodeJobs';
 import {
   buildSubjects,
   clearedSubject,
+  draftPersonHasFace,
+  faceClusterLabel,
   isDraftDirty,
+  micPrefillPersonId,
   micSourceFor,
   nextSelectedCluster,
+  personsWithFaceEvidence,
+  subjectMicLabel,
 } from '../features/review/review';
 import type { ReviewDraft, Subject } from '../features/review/types';
 import { CaseHeader } from '../features/review/CaseHeader';
+import { FaceClusterQueue } from '../features/review/FaceClusterQueue';
+import { FaceClusterSheet } from '../features/review/FaceClusterSheet';
 import { MergeDialog } from '../features/review/MergeDialog';
 import { SplitDialog } from '../features/review/SplitDialog';
 import { SubjectQueue } from '../features/review/SubjectQueue';
@@ -46,7 +55,7 @@ function draftFromRow(row: MatchOverview): ReviewDraft {
 }
 
 function subjectName(subject: Subject): string {
-  return subject.personName ?? subject.code;
+  return subject.personName ?? subjectMicLabel(subject) ?? subject.code;
 }
 
 interface LoadOptions {
@@ -56,6 +65,8 @@ interface LoadOptions {
   preserveDrafts?: boolean;
   /** Reload in place instead of replacing the page with the loading state. */
   quiet?: boolean;
+  /** Land on this face cluster after a grouping write (its fresh key). */
+  faceKeyAfter?: string;
 }
 
 export function MappingPage() {
@@ -83,6 +94,17 @@ export function MappingPage() {
     Record<string, Voiceprint[] | undefined>
   >({});
   const [selectedCluster, setSelectedCluster] = useState<string | null>(null);
+  const [faceOverview, setFaceOverview] = useState<FaceClusters | null>(null);
+  const [faceUnavailable, setFaceUnavailable] = useState(false);
+  const [selectedFaceKey, setSelectedFaceKey] = useState<string | null>(null);
+  const [savingFace, setSavingFace] = useState(false);
+  const [faceError, setFaceError] = useState<{
+    key: string;
+    message: string;
+  } | null>(null);
+  // Mic prefills already offered this session, keyed by cluster: clearing a
+  // prefill removes its entry so a reload does not resurrect it.
+  const micPrefillsRef = useRef<Map<string, string>>(new Map());
   const [savingCluster, setSavingCluster] = useState<string | null>(null);
   const [stampError, setStampError] = useState<{
     cluster: string;
@@ -122,20 +144,33 @@ export function MappingPage() {
     setError(null);
     try {
       const detail = await api.getEpisode(id);
-      const [show, matches, peoplePage, trackPage, turns, suggestionResult] =
-        await Promise.all([
-          api.getShow(detail.show_id),
-          api.listMatches(id),
-          api.listPeople(detail.show_id),
-          api.listTracks(id),
-          api.listAllTurns(id),
-          // Suggestions are advisory: a failed read must not blank the case
-          // file or block stamping, so it settles into its own state.
-          api.getIdentitySuggestions(id).then(
-            (value) => ({ ok: true as const, value }),
-            () => ({ ok: false as const }),
-          ),
-        ]);
+      const [
+        show,
+        matches,
+        peoplePage,
+        trackPage,
+        turns,
+        suggestionResult,
+        faceResult,
+      ] = await Promise.all([
+        api.getShow(detail.show_id),
+        api.listMatches(id),
+        api.listPeople(detail.show_id),
+        api.listTracks(id),
+        api.listAllTurns(id),
+        // Suggestions are advisory: a failed read must not blank the case
+        // file or block stamping, so it settles into its own state.
+        api.getIdentitySuggestions(id).then(
+          (value) => ({ ok: true as const, value }),
+          () => ({ ok: false as const }),
+        ),
+        // Face clusters are advisory in the same way: a failed read leaves
+        // the subject review usable, with the face rail marked unavailable.
+        api.listFaceClusters(id).then(
+          (value) => ({ ok: true as const, value }),
+          () => ({ ok: false as const }),
+        ),
+      ]);
 
       const nextSubjects = buildSubjects({
         episode: detail,
@@ -143,9 +178,30 @@ export function MappingPage() {
         tracks: trackPage.items,
         turns,
       });
-      const nextDrafts = Object.fromEntries(
-        matches.map((row) => [row.cluster, draftFromRow(row)]),
+      const rowByClusterLoaded = new Map(
+        matches.map((row) => [row.cluster, row]),
       );
+      const nextDrafts: Record<string, ReviewDraft> = {};
+      for (const subject of nextSubjects) {
+        const row = rowByClusterLoaded.get(subject.cluster);
+        const draft = row ? draftFromRow(row) : { ...EMPTY_DRAFT };
+        // Dedicated-mic prefill: a draft-only suggestion from a unique
+        // normalised name/alias/mic-title match, only while the filed match
+        // has no person yet. Never auto-confirmed.
+        if (!draft.personId && !row?.person_id) {
+          let prefilled = micPrefillsRef.current.get(subject.cluster);
+          if (!prefilled) {
+            const found = micPrefillPersonId(subject.micKey, peoplePage.items);
+            if (found) {
+              micPrefillsRef.current.set(subject.cluster, found);
+              prefilled = found;
+            }
+          }
+          if (prefilled) draft.personId = prefilled;
+        }
+        nextDrafts[subject.cluster] = draft;
+      }
+      const nextFaceClusters = faceResult.ok ? faceResult.value.clusters : [];
 
       setEpisode(detail);
       setShowName(show.name);
@@ -160,6 +216,19 @@ export function MappingPage() {
         setSuggestions(null);
         setSuggestionsUnavailable(true);
       }
+      if (faceResult.ok) {
+        setFaceOverview(faceResult.value);
+        setFaceUnavailable(false);
+      } else {
+        setFaceOverview(null);
+        setFaceUnavailable(true);
+      }
+      setSelectedFaceKey((current) => {
+        const desired = options.faceKeyAfter ?? current;
+        return desired && nextFaceClusters.some((cluster) => cluster.key === desired)
+          ? desired
+          : null;
+      });
       setDrafts((currentDrafts) => {
         if (!options.preserveDrafts) return nextDrafts;
         // A stamp/withdraw/merge reload must not silently discard edits the
@@ -195,6 +264,9 @@ export function MappingPage() {
   useEffect(() => {
     // A new episode is a new review session: dismissals never leak across it.
     setDismissedClusters(new Set());
+    micPrefillsRef.current = new Map();
+    setSelectedFaceKey(null);
+    setFaceError(null);
     void load();
   }, [id]);
 
@@ -227,10 +299,25 @@ export function MappingPage() {
 
   /** Merge a patch into one subject's unsaved draft. */
   const updateDraft = (cluster: string, patch: Partial<ReviewDraft>) => {
+    if (patch.personId !== undefined && patch.personId.trim() === '') {
+      // Clearing the picker withdraws any mic prefill for this cluster.
+      micPrefillsRef.current.delete(cluster);
+    }
     setDrafts((current) => ({
       ...current,
       [cluster]: { ...(current[cluster] ?? EMPTY_DRAFT), ...patch },
     }));
+  };
+
+  // Selecting one kind of file replaces the other kind's sheet.
+  const selectSubject = (cluster: string) => {
+    setSelectedFaceKey(null);
+    setSelectedCluster(cluster);
+  };
+
+  const selectFaceCluster = (key: string) => {
+    setFaceError(null);
+    setSelectedFaceKey(key);
   };
 
   const handleVoiceprintsChange = useCallback(
@@ -250,9 +337,10 @@ export function MappingPage() {
     );
   });
   const clearedCount = subjects.filter(clearedSubject).length;
-  const faceCount = subjects.filter(
-    (subject) => (drafts[subject.cluster]?.faceTrackId ?? '').length > 0,
-  ).length;
+  const faceClusters = faceOverview?.clusters ?? [];
+  // Faces count people with face evidence (filed subjects plus confirmed
+  // face-cluster assignments), each person once.
+  const faceCount = personsWithFaceEvidence(subjects, faceClusters).size;
   // Voices: a subject's draft person wins over its filed match; each person
   // counts once even when two subjects are tentatively the same person.
   const countedVoicePersons = new Set<string>();
@@ -314,9 +402,18 @@ export function MappingPage() {
     : false;
   // One save slot: while any stamp/withdraw is in flight the sheet stays busy
   // even after the user switches subjects, so a second save cannot start.
-  const savingAny = savingCluster !== null;
+  const savingAny = savingCluster !== null || savingFace;
   const selectedError =
     stampError && stampError.cluster === selectedCluster ? stampError.message : null;
+  const selectedFaceReady = selected
+    ? draftPersonHasFace(selected, selectedDraft.personId, faceClusters)
+    : false;
+  const selectedFace =
+    faceClusters.find((cluster) => cluster.key === selectedFaceKey) ?? null;
+  const selectedFaceError =
+    faceError && selectedFace && faceError.key === selectedFace.key
+      ? faceError.message
+      : null;
   const exportJob = jobs.find((job) => job.kind === 'export_labels');
 
   // A stale error must not follow the user to another subject or draft.
@@ -325,11 +422,13 @@ export function MappingPage() {
   }, [selectedCluster, selectedDraft.personId, selectedDraft.faceTrackId]);
 
   const stamp = async () => {
-    if (!selected || savingCluster) return;
+    if (!selected || savingCluster || savingFace) return;
     const draft = drafts[selected.cluster] ?? EMPTY_DRAFT;
     const personId = draft.personId.trim();
-    const faceTrackId = draft.faceTrackId.trim();
-    if (!personId || !faceTrackId || (!voiceOnFile && !canEnroll)) return;
+    // Voice stamps separately from face: no face pick is required, and any
+    // legacy face_track_id on the filed row is preserved untouched.
+    const faceTrackId = draft.faceTrackId.trim() || selected.faceTrackId || '';
+    if (!personId || (!voiceOnFile && !canEnroll)) return;
     const cluster = selected.cluster;
     const name = subjectName(selected);
     setSavingCluster(cluster);
@@ -357,7 +456,7 @@ export function MappingPage() {
       await api.upsertMatch(id, {
         cluster,
         person_id: personId,
-        face_track_id: faceTrackId,
+        face_track_id: faceTrackId || null,
         confirmed: true,
       });
       await load({ after: cluster, preserveDrafts: true, quiet: true });
@@ -373,7 +472,7 @@ export function MappingPage() {
   };
 
   const withdraw = async () => {
-    if (!selected || savingCluster) return;
+    if (!selected || savingCluster || savingFace) return;
     const cluster = selected.cluster;
     const name = subjectName(selected);
     setSavingCluster(cluster);
@@ -400,12 +499,14 @@ export function MappingPage() {
   const handleMerged = async (intoCluster: string) => {
     setMergeOpen(false);
     await load({ preserveDrafts: true, quiet: true });
+    setSelectedFaceKey(null);
     setSelectedCluster(intoCluster);
   };
 
   const handleSplit = async (newCluster: string) => {
     setSplitOpen(false);
     const nextSubjects = await load({ preserveDrafts: true, quiet: true });
+    setSelectedFaceKey(null);
     setSelectedCluster(newCluster);
     const newSubject = nextSubjects?.find(
       (subject) => subject.cluster === newCluster,
@@ -413,6 +514,116 @@ export function MappingPage() {
     announce(
       newSubject ? `Subject split into ${newSubject.code}.` : 'Subject split.',
     );
+  };
+
+  // --- Face-cluster writes (person assignment attaches separately) ---
+
+  const handleFaceGroupingChanged = async (newKey: string | null, message: string) => {
+    await load({
+      preserveDrafts: true,
+      quiet: true,
+      faceKeyAfter: newKey ?? undefined,
+    });
+    announce(message);
+  };
+
+  const stampFaceAssignment = async (personId: string) => {
+    if (!selectedFace || savingFace || savingCluster) return;
+    const key = selectedFace.key;
+    const label = faceClusterLabel(key);
+    const personName =
+      people.find((person) => person.id === personId)?.name ?? 'the selected person';
+    setSavingFace(true);
+    setFaceError(null);
+    try {
+      const result = await api.assignFaceCluster(id, key, {
+        person_id: personId,
+        confirmed: true,
+      });
+      await load({
+        preserveDrafts: true,
+        quiet: true,
+        faceKeyAfter: result.key,
+      });
+      announce(`Face cluster ${label} stamped to ${personName}.`);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Could not stamp the face assignment.';
+      setFaceError({ key, message });
+      announce(`Face assignment failed for ${label}: ${message}`);
+    } finally {
+      setSavingFace(false);
+    }
+  };
+
+  const withdrawFaceAssignment = async () => {
+    if (!selectedFace || savingFace || savingCluster) return;
+    const key = selectedFace.key;
+    const label = faceClusterLabel(key);
+    setSavingFace(true);
+    setFaceError(null);
+    try {
+      const result = await api.assignFaceCluster(id, key, {
+        person_id: null,
+        confirmed: false,
+      });
+      await load({
+        preserveDrafts: true,
+        quiet: true,
+        faceKeyAfter: result.key,
+      });
+      announce(`Face assignment withdrawn for ${label}.`);
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Could not withdraw the face assignment.';
+      setFaceError({ key, message });
+      announce(`Face assignment withdraw failed for ${label}: ${message}`);
+    } finally {
+      setSavingFace(false);
+    }
+  };
+
+  const excludeFaceTrack = async (trackId: string, excluded: boolean) => {
+    if (savingFace || savingCluster) return;
+    const current = selectedFace;
+    setSavingFace(true);
+    setFaceError(null);
+    try {
+      const overview = await api.setFaceTrackExcluded(id, trackId, excluded);
+      // Land on the cluster that still holds this sheet's remaining tracks
+      // (keys are recomputed server-side, so match by membership, not key).
+      let nextKey: string | undefined;
+      if (current) {
+        const remaining = current.track_ids.filter((track) => track !== trackId);
+        let best: FaceCluster | undefined;
+        let bestScore = 0;
+        for (const candidate of overview.clusters) {
+          const score = candidate.track_ids.filter((track) =>
+            remaining.includes(track),
+          ).length;
+          if (score > bestScore) {
+            best = candidate;
+            bestScore = score;
+          }
+        }
+        if (best && bestScore > 0) nextKey = best.key;
+      }
+      await load({
+        preserveDrafts: true,
+        quiet: true,
+        faceKeyAfter: nextKey,
+      });
+      announce(excluded ? 'Face track excluded.' : 'Face track re-included.');
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Could not update the face track.';
+      if (current) setFaceError({ key: current.key, message });
+      announce(`Face track update failed: ${message}`);
+    } finally {
+      setSavingFace(false);
+    }
   };
 
   return (
@@ -486,7 +697,7 @@ export function MappingPage() {
             </Card>
           ) : null}
 
-          {subjects.length === 0 ? (
+          {subjects.length === 0 && faceClusters.length === 0 ? (
             <Card variant="bordered" padding="none">
               <CardBody>
                 <EmptyState
@@ -511,15 +722,48 @@ export function MappingPage() {
               />
 
               <div className="mt-4 grid gap-4 lg:grid-cols-4">
-                <div className="min-w-0 lg:col-span-1">
-                  <SubjectQueue
-                    subjects={subjects}
-                    selectedCluster={selectedCluster}
-                    onSelect={setSelectedCluster}
+                <div className="min-w-0 space-y-4 lg:col-span-1">
+                  {subjects.length > 0 ? (
+                    <SubjectQueue
+                      subjects={subjects}
+                      selectedCluster={selectedFace ? null : selectedCluster}
+                      onSelect={selectSubject}
+                    />
+                  ) : null}
+                  <FaceClusterQueue
+                    clusters={faceClusters}
+                    selectedKey={selectedFaceKey}
+                    onSelect={selectFaceCluster}
+                    unavailable={faceUnavailable}
                   />
                 </div>
                 <div className="min-w-0 lg:col-span-3">
-                  {selected ? (
+                  {selectedFace ? (
+                    <FaceClusterSheet
+                      key={selectedFace.key}
+                      cluster={selectedFace}
+                      clusters={faceClusters}
+                      suggestions={faceOverview?.suggestions ?? []}
+                      conflicts={faceOverview?.conflicts ?? []}
+                      people={people}
+                      tracks={tracks}
+                      sources={episode.sources}
+                      excludedTrackIds={faceOverview?.excluded_track_ids ?? []}
+                      episodeId={episode.id}
+                      saving={savingAny}
+                      error={selectedFaceError}
+                      onStampAssignment={(personId) =>
+                        void stampFaceAssignment(personId)
+                      }
+                      onWithdrawAssignment={() => void withdrawFaceAssignment()}
+                      onExcludeTrack={(trackId, excluded) =>
+                        void excludeFaceTrack(trackId, excluded)
+                      }
+                      onGroupingChanged={(newKey, message) =>
+                        void handleFaceGroupingChanged(newKey, message)
+                      }
+                    />
+                  ) : selected ? (
                     <SubjectSheet
                       subject={{ ...selected, personName: selectedPersonName }}
                       draft={selectedDraft}
@@ -527,6 +771,8 @@ export function MappingPage() {
                       people={people}
                       showId={episode.show_id}
                       tracks={tracks}
+                      faceClusters={faceClusters}
+                      faceReady={selectedFaceReady}
                       sources={episode.sources}
                       episodeId={episode.id}
                       episodeDurationS={episode.duration_s ?? 0}
@@ -544,9 +790,6 @@ export function MappingPage() {
                         updateDraft(selected.cluster, { personId })
                       }
                       onPeopleChange={setPeople}
-                      onFaceChange={(trackId) =>
-                        updateDraft(selected.cluster, { faceTrackId: trackId })
-                      }
                       onDismissSuggestions={() =>
                         setDismissedClusters(
                           (current) => new Set(current).add(selected.cluster),
@@ -558,11 +801,19 @@ export function MappingPage() {
                       onWithdraw={() => void withdraw()}
                       onVoiceprintsChange={handleVoiceprintsChange}
                     />
-                  ) : null}
+                  ) : (
+                    <Card variant="bordered" padding="none">
+                      <CardBody>
+                        <p className="text-sm text-fg-muted">
+                          Select a subject or a face cluster to review it.
+                        </p>
+                      </CardBody>
+                    </Card>
+                  )}
                 </div>
               </div>
 
-              {selected ? (
+              {selected && !selectedFace ? (
                 <MergeDialog
                   open={mergeOpen}
                   episodeId={id}
@@ -572,7 +823,7 @@ export function MappingPage() {
                   onMerged={(intoCluster) => void handleMerged(intoCluster)}
                 />
               ) : null}
-              {selected ? (
+              {selected && !selectedFace ? (
                 <SplitDialog
                   open={splitOpen}
                   episodeId={id}

@@ -1,7 +1,7 @@
 import { useRef } from 'react';
 import { Check, Clock3, X } from 'lucide-react';
 import { Alert, Badge, Button, Stamp } from '@ui';
-import { clearedSubject } from './review';
+import { clearedSubject, draftPersonHasFace } from './review';
 import type { ReviewDraft, Subject } from './types';
 
 export interface StampActionProps {
@@ -10,6 +10,12 @@ export interface StampActionProps {
   dirty: boolean;
   voiceOnFile: boolean;
   canEnroll: boolean;
+  /**
+   * Whether the draft person already carries face evidence (a confirmed face
+   * cluster assignment, or their legacy track). Advisory only: face evidence
+   * never gates the voice stamp.
+   */
+  faceReady?: boolean;
   saving: boolean;
   error: string | null;
   onStamp: () => void;
@@ -77,6 +83,7 @@ export function StampAction({
   dirty,
   voiceOnFile,
   canEnroll,
+  faceReady,
   saving,
   error,
   onStamp,
@@ -97,9 +104,11 @@ export function StampAction({
       ? (subject.personName ?? 'the selected person')
       : 'the selected person';
   const identity = draft.personId.trim().length > 0;
-  const face = draft.faceTrackId.trim().length > 0;
+  // Face evidence belongs to the person and attaches separately (Face
+  // clusters section); the voice stamp needs identity + voice only.
+  const face = faceReady ?? draftPersonHasFace(subject, draft.personId);
   const voice = voiceOnFile || canEnroll;
-  const canStamp = identity && face && voice && !saving;
+  const canStamp = identity && voice && !saving;
   const showVerdict = cleared && !dirty;
 
   const animate =
@@ -136,8 +145,8 @@ export function StampAction({
           state={face ? 'ready' : 'missing'}
           detail={
             face
-              ? 'A face track is mounted.'
-              : 'Choose a face from the face exhibit.'
+              ? 'Face attached to this person.'
+              : 'No face attached to this person yet. Assign one in the Face clusters section — stamping voice does not need it.'
           }
         />
         <EvidenceItem

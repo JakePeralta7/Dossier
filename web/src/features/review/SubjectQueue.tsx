@@ -3,7 +3,7 @@ import { User } from 'lucide-react';
 import { Badge, Switch } from '@ui';
 import { api } from '../../api/client';
 import { formatDuration } from '../../api/format';
-import { draftStatusFor } from './review';
+import { draftStatusFor, subjectMicLabel } from './review';
 import { persistShortcuts, readShortcutsEnabled } from './shortcuts';
 import type { Subject } from './types';
 
@@ -177,6 +177,7 @@ export function SubjectQueue({ subjects, selectedCluster, onSelect }: SubjectQue
         {subjects.map((subject, index) => {
           const selected = subject.cluster === selectedCluster;
           const status = statusFor(subject);
+          const micLabel = subjectMicLabel(subject);
           return (
             <button
               key={subject.cluster}
@@ -208,14 +209,21 @@ export function SubjectQueue({ subjects, selectedCluster, onSelect }: SubjectQue
               <span className="min-w-0 flex-1">
                 <span className="case-meta block">{subject.code}</span>
                 <span className="block truncate text-sm font-medium text-fg">
-                  {subject.personName ?? (
-                    <>
-                      <span className="sr-only">Unidentified</span>
-                      <span className="case-redaction" aria-hidden="true" />
-                    </>
-                  )}
+                  {micLabel ??
+                    subject.personName ?? (
+                      <>
+                        <span className="sr-only">Unidentified</span>
+                        <span className="case-redaction" aria-hidden="true" />
+                      </>
+                    )}
                 </span>
+                {micLabel && subject.personName ? (
+                  <span className="block truncate text-xs text-fg-muted">
+                    {subject.personName}
+                  </span>
+                ) : null}
                 <span className="mt-1 flex flex-wrap items-center gap-2">
+                  {micLabel ? <Badge variant="info">Dedicated mic</Badge> : null}
                   <Badge variant={status.variant}>{status.label}</Badge>
                   <span className="case-meta">{formatDuration(subject.durationS)}</span>
                 </span>

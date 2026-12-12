@@ -1,8 +1,12 @@
 import { http, HttpResponse } from 'msw';
 import type {
+  FaceCluster,
+  FaceClusters,
+  FaceTrack,
   IdentitySuggestions,
   MatchOverview,
   Person,
+  Source,
   SpeakerTurn,
 } from '../api/types';
 import { server } from './server';
@@ -10,6 +14,8 @@ import {
   EPISODE_ID,
   FACE_ID,
   makeEpisode,
+  makeFaceCluster,
+  makeFaceClusters,
   makeIdentitySuggestions,
   makeJob,
   makeMatch,
@@ -53,11 +59,31 @@ export interface SplitWrite {
   new_cluster?: string;
 }
 
+/** The last face-cluster assignment a test wrote through the assign endpoint. */
+export interface FaceAssignWrite {
+  key: string;
+  person_id: string | null;
+  confirmed: boolean;
+}
+
 export interface ReviewApiState {
   matches: MatchOverview[];
   writes: number;
   lastWrite: MatchWrite | null;
   splits: SplitWrite[];
+  faceAssigns: FaceAssignWrite[];
+  faceMerges: Array<{ from_key: string; into_key: string }>;
+  faceSplits: Array<{ cluster_key: string; track_ids: string[] }>;
+  faceExcludes: Array<{ track_id: string; excluded: boolean }>;
+}
+
+function decodeParam(value: string | readonly string[] | undefined): string {
+  const raw = Array.isArray(value) ? (value[0] ?? '') : (value ?? '');
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
 }
 
 /**
@@ -73,28 +99,106 @@ export function serveReviewApi({
   writeDelayMs = 0,
   people = [makePerson()],
   suggestions = makeIdentitySuggestions({ clusters: [], skipped: [] }),
+  tracks = [makeTrack()],
+  sources = [makeSource({ id: 'source-mic', kind: 'mic', key: 'host' })],
+  faceClusters,
 }: {
   matches: MatchOverview[];
   turns?: SpeakerTurn[];
   writeDelayMs?: number;
   people?: Person[];
   suggestions?: IdentitySuggestions;
+  tracks?: FaceTrack[];
+  sources?: Source[];
+  faceClusters?: FaceClusters;
 }): ReviewApiState {
   const state: ReviewApiState = {
     matches: [...matches],
     writes: 0,
     lastWrite: null,
     splits: [],
+    faceAssigns: [],
+    faceMerges: [],
+    faceSplits: [],
+    faceExcludes: [],
   };
   let liveTurns = [...turns];
+  let liveTracks = [...tracks];
+
+  // Face-cluster mock state: grouped from the fixture tracks by their
+  // detection cluster (stable `fc<n>` keys), unless a test served an explicit
+  // overview. Assign/merge/split/exclude mutate this state, mirroring the
+  // backend's recompute-from-current-groups behaviour with stable keys.
+  const sourceKeyById = new Map(sources.map((source) => [source.id, source.key]));
+  const sourceKeysFor = (trackIds: string[]): string[] => {
+    const keys: string[] = [];
+    for (const trackId of trackIds) {
+      const track = liveTracks.find((item) => item.id === trackId);
+      const key = track ? (sourceKeyById.get(track.source_id) ?? 'Unknown camera') : 'Unknown camera';
+      if (!keys.includes(key)) keys.push(key);
+    }
+    return keys;
+  };
+  const representativeFor = (trackIds: string[]): string => {
+    let best: FaceTrack | undefined;
+    for (const trackId of trackIds) {
+      const track = liveTracks.find((item) => item.id === trackId);
+      if (track && (!best || track.quality > best.quality)) best = track;
+    }
+    return best?.id ?? trackIds[0] ?? '';
+  };
+  const groupedDefaults = (): FaceCluster[] => {
+    const byDetection = new Map<string, string[]>();
+    for (const track of liveTracks) {
+      const bucket = byDetection.get(track.cluster);
+      if (bucket) bucket.push(track.id);
+      else byDetection.set(track.cluster, [track.id]);
+    }
+    return [...byDetection.values()].map((trackIds, index) =>
+      makeFaceCluster({
+        key: `fc${index + 1}`,
+        track_ids: [...trackIds],
+        representative_track_id: representativeFor(trackIds),
+        source_keys: sourceKeysFor(trackIds),
+      }),
+    );
+  };
+  const seeded = faceClusters ?? makeFaceClusters({ clusters: groupedDefaults() });
+  let liveClusters: FaceCluster[] = seeded.clusters.map((cluster) => ({
+    ...cluster,
+    track_ids: [...cluster.track_ids],
+    source_keys: [...cluster.source_keys],
+  }));
+  const liveSuggestions = [...seeded.suggestions];
+  const liveConflicts = seeded.conflicts.map((conflict) => ({
+    track_ids: [...conflict.track_ids],
+  }));
+  let excludedTrackIds: string[] = [...seeded.excluded_track_ids];
+  const originalClusterByTrack = new Map<string, string>();
+  for (const cluster of liveClusters) {
+    for (const trackId of cluster.track_ids) originalClusterByTrack.set(trackId, cluster.key);
+  }
+  const faceOverview = (): FaceClusters => ({
+    clusters: liveClusters.map((cluster) => ({
+      ...cluster,
+      track_ids: [...cluster.track_ids],
+      source_keys: [...cluster.source_keys],
+    })),
+    suggestions: liveSuggestions,
+    conflicts: liveConflicts,
+    excluded_track_ids: [...excludedTrackIds],
+  });
+  const personNameFor = (personId: string | null): string | null =>
+    personId ? (people.find((person) => person.id === personId)?.name ?? null) : null;
+  const nextFreeKey = (): string => {
+    let index = 1;
+    while (liveClusters.some((cluster) => cluster.key === `fc${index}`)) index += 1;
+    return `fc${index}`;
+  };
 
   server.use(
     http.get('/api/episodes/:id', () =>
-      HttpResponse.json(
-        makeEpisode({
-          sources: [makeSource({ id: 'source-mic', kind: 'mic', key: 'host' })],
-        }),
-      ),
+      HttpResponse.json(makeEpisode({ sources })),
     ),
     http.get('/api/shows/:id', () => HttpResponse.json(makeShow())),
     http.get('/api/episodes/:id/matches', () =>
@@ -113,12 +217,129 @@ export function serveReviewApi({
     ),
     http.get('/api/episodes/:id/tracks', () =>
       HttpResponse.json({
-        items: [makeTrack()],
-        total: 1,
+        items: liveTracks,
+        total: liveTracks.length,
         limit: 500,
         offset: 0,
       }),
     ),
+    http.get('/api/episodes/:id/face-clusters', () =>
+      HttpResponse.json(faceOverview()),
+    ),
+    http.post('/api/episodes/:id/face-clusters/merge', async ({ request }) => {
+      const body = (await request.json()) as { from_key: string; into_key: string };
+      state.faceMerges.push({ from_key: body.from_key, into_key: body.into_key });
+      const from = liveClusters.find((cluster) => cluster.key === body.from_key);
+      const into = liveClusters.find((cluster) => cluster.key === body.into_key);
+      if (!from || !into) {
+        return HttpResponse.json(
+          { code: 'NotFound', detail: 'face cluster does not exist' },
+          { status: 404 },
+        );
+      }
+      const mergedIds = [...into.track_ids, ...from.track_ids.filter((id) => !into.track_ids.includes(id))];
+      const samePerson =
+        from.person_id && into.person_id ? from.person_id === into.person_id : true;
+      const personId = samePerson ? (into.person_id ?? from.person_id ?? null) : null;
+      into.track_ids = mergedIds;
+      into.source_keys = sourceKeysFor(mergedIds);
+      into.representative_track_id = representativeFor(mergedIds);
+      into.person_id = personId;
+      into.person_name = personNameFor(personId);
+      into.mixed = !samePerson;
+      into.confirmed =
+        personId !== null &&
+        (!from.person_id || from.confirmed) &&
+        (!into.person_id || into.confirmed);
+      liveClusters = liveClusters.filter((cluster) => cluster.key !== from.key);
+      return HttpResponse.json({ ...into, track_ids: [...into.track_ids], source_keys: [...into.source_keys] });
+    }),
+    http.post('/api/episodes/:id/face-clusters/split', async ({ request }) => {
+      const body = (await request.json()) as { cluster_key: string; track_ids: string[] };
+      state.faceSplits.push({ cluster_key: body.cluster_key, track_ids: body.track_ids });
+      const source = liveClusters.find((cluster) => cluster.key === body.cluster_key);
+      if (!source) {
+        return HttpResponse.json(
+          { code: 'NotFound', detail: 'face cluster does not exist' },
+          { status: 404 },
+        );
+      }
+      const moved = source.track_ids.filter((id) => body.track_ids.includes(id));
+      source.track_ids = source.track_ids.filter((id) => !moved.includes(id));
+      source.source_keys = sourceKeysFor(source.track_ids);
+      if (source.track_ids.length > 0) {
+        source.representative_track_id = representativeFor(source.track_ids);
+      }
+      const created = makeFaceCluster({
+        key: nextFreeKey(),
+        track_ids: [...moved],
+        representative_track_id: representativeFor(moved),
+        source_keys: sourceKeysFor(moved),
+      });
+      liveClusters = [...liveClusters.filter((cluster) => cluster.track_ids.length > 0), created];
+      return HttpResponse.json({ ...created, track_ids: [...created.track_ids], source_keys: [...created.source_keys] });
+    }),
+    http.post('/api/episodes/:id/face-clusters/:clusterKey/assign', async ({ params, request }) => {
+      const key = decodeParam(params.clusterKey);
+      const body = (await request.json()) as { person_id?: string | null; confirmed: boolean };
+      const personId = body.person_id ?? null;
+      state.faceAssigns.push({ key, person_id: personId, confirmed: body.confirmed });
+      const cluster = liveClusters.find((item) => item.key === key);
+      if (!cluster) {
+        return HttpResponse.json(
+          { code: 'NotFound', detail: 'face cluster does not exist' },
+          { status: 404 },
+        );
+      }
+      cluster.person_id = personId;
+      cluster.person_name = personNameFor(personId);
+      cluster.confirmed = personId !== null && body.confirmed;
+      cluster.mixed = false;
+      return HttpResponse.json({ ...cluster, track_ids: [...cluster.track_ids], source_keys: [...cluster.source_keys] });
+    }),
+    http.post('/api/episodes/:id/face-tracks/:trackId/exclude', async ({ params, request }) => {
+      const trackId = decodeParam(params.trackId);
+      const body = (await request.json()) as { excluded: boolean };
+      state.faceExcludes.push({ track_id: trackId, excluded: body.excluded });
+      if (body.excluded) {
+        if (!excludedTrackIds.includes(trackId)) excludedTrackIds = [...excludedTrackIds, trackId];
+        liveClusters = liveClusters
+          .map((cluster) =>
+            cluster.track_ids.includes(trackId)
+              ? {
+                  ...cluster,
+                  track_ids: cluster.track_ids.filter((id) => id !== trackId),
+                  source_keys: sourceKeysFor(cluster.track_ids.filter((id) => id !== trackId)),
+                  representative_track_id:
+                    cluster.representative_track_id === trackId
+                      ? representativeFor(cluster.track_ids.filter((id) => id !== trackId))
+                      : cluster.representative_track_id,
+                }
+              : cluster,
+          )
+          .filter((cluster) => cluster.track_ids.length > 0);
+      } else {
+        excludedTrackIds = excludedTrackIds.filter((id) => id !== trackId);
+        const originalKey = originalClusterByTrack.get(trackId);
+        const home = liveClusters.find((cluster) => cluster.key === originalKey);
+        if (home) {
+          if (!home.track_ids.includes(trackId)) home.track_ids = [...home.track_ids, trackId];
+          home.source_keys = sourceKeysFor(home.track_ids);
+          home.representative_track_id = representativeFor(home.track_ids);
+        } else {
+          liveClusters = [
+            ...liveClusters,
+            makeFaceCluster({
+              key: originalKey && !liveClusters.some((c) => c.key === originalKey) ? originalKey : nextFreeKey(),
+              track_ids: [trackId],
+              representative_track_id: trackId,
+              source_keys: sourceKeysFor([trackId]),
+            }),
+          ];
+        }
+      }
+      return HttpResponse.json(faceOverview());
+    }),
     http.get('/api/episodes/:id/turns', () =>
       HttpResponse.json({
         items: liveTurns,
@@ -133,6 +354,23 @@ export function serveReviewApi({
     http.get('/api/people/:id/voiceprints', () =>
       HttpResponse.json([makeVoiceprint()]),
     ),
+    http.post('/api/people/:id/enroll', async ({ params }) => {
+      const personId = decodeParam(params.id);
+      state.matches = state.matches.map((row) =>
+        row.person_id === personId ? { ...row, voiceprint: true } : row,
+      );
+      return HttpResponse.json(makeVoiceprint({ episode_id: EPISODE_ID }));
+    }),
+    http.post('/api/people', async ({ request }) => {
+      const body = (await request.json()) as { name?: string; role?: string };
+      return HttpResponse.json(
+        makePerson({
+          id: '99999999-9999-4999-8999-999999999999',
+          name: body.name ?? 'New person',
+          role: body.role ?? '',
+        }),
+      );
+    }),
     http.post('/api/episodes/:id/match', async ({ request }) => {
       state.writes += 1;
       const body = (await request.json()) as {
@@ -141,10 +379,11 @@ export function serveReviewApi({
         face_track_id?: string | null;
         confirmed: boolean;
       };
+      const writtenFaceTrackId = body.face_track_id ? body.face_track_id : null;
       state.lastWrite = {
         cluster: body.cluster,
         person_id: body.person_id ?? null,
-        face_track_id: body.face_track_id ?? null,
+        face_track_id: writtenFaceTrackId,
         confirmed: body.confirmed,
       };
       if (writeDelayMs) {
@@ -165,7 +404,15 @@ export function serveReviewApi({
               match_id: match.match_id ?? 'match-1',
               person_id: body.person_id ?? null,
               person_name: personName,
-              face_track_id: body.face_track_id ?? null,
+              face_track_id: writtenFaceTrackId,
+              face:
+                writtenFaceTrackId !== null ||
+                (body.person_id !== null &&
+                body.person_id !== undefined &&
+                liveClusters.some(
+                  (cluster) =>
+                    cluster.confirmed && cluster.person_id === body.person_id,
+                )),
               confirmed: body.confirmed,
             }
           : match,
@@ -175,7 +422,7 @@ export function serveReviewApi({
         episode_id: EPISODE_ID,
         cluster: body.cluster,
         person_id: body.person_id ?? null,
-        face_track_id: body.face_track_id ?? null,
+        face_track_id: writtenFaceTrackId,
         score: row?.score ?? 0,
         margin: row?.margin ?? 0,
         method: row?.method ?? 'voice',

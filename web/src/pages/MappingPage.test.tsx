@@ -9,13 +9,20 @@ import { CLEARED_MATCH, serveReviewApi } from '../test/review-api';
 import {
   EPISODE_ID,
   FACE_ID,
+  FACE_TRACK_2_ID,
   makeClusterSuggestion,
+  makeFaceCluster,
+  makeFaceClusterSuggestion,
+  makeFaceClusters,
+  makeFaceConflict,
   makeFaceSuggestion,
   makeIdentityCandidate,
   makeIdentitySuggestions,
   makeJob,
   makeMatch,
   makePerson,
+  makeSource,
+  makeTrack,
   makeTurn,
   PERSON_ID,
 } from '../test/fixtures';
@@ -217,7 +224,7 @@ describe('MappingPage suggestions', () => {
     });
   }
 
-  it('Use fills only the draft, writes nothing, and Stamp sends the values', async () => {
+  it('Use fills only the person draft, writes nothing, and Stamp sends it without a face pick', async () => {
     const user = userEvent.setup();
     const api = serveReviewApi({
       matches: [
@@ -241,9 +248,11 @@ describe('MappingPage suggestions', () => {
     expect(personPicker()).toHaveTextContent('Dana');
     expect(api.writes).toBe(0);
 
-    await user.click(screen.getByRole('button', { name: /Use face/ }));
-    expect(await screen.findByText('Assigned face')).toBeInTheDocument();
-    expect(api.writes).toBe(0);
+    // The face-suggestion row and the contact-sheet picker are gone from the
+    // voice flow: face evidence attaches to the person separately.
+    expect(screen.queryByRole('button', { name: /Use face/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Contact sheet/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Face candidates' })).not.toBeInTheDocument();
 
     const stamp = screen.getByRole('button', { name: 'Stamp identity' });
     await waitFor(() => expect(stamp).toBeEnabled());
@@ -253,7 +262,7 @@ describe('MappingPage suggestions', () => {
     expect(api.lastWrite).toEqual({
       cluster: 'SPEAKER_01',
       person_id: DANA_ID,
-      face_track_id: FACE_ID,
+      face_track_id: null,
       confirmed: true,
     });
   });
@@ -465,6 +474,409 @@ describe('MappingPage split', () => {
       expect(
         within(queue()).getByRole('option', { name: /SUBJECT 02/ }),
       ).toHaveAttribute('aria-selected', 'true'),
+    );
+  });
+});
+
+describe('MappingPage dedicated mics', () => {
+  it('shows the mic label, prefills the unique person, and stamps voice without a face pick', async () => {
+    const user = userEvent.setup();
+    const api = serveReviewApi({
+      matches: [
+        makeMatch({
+          cluster: 'mic:host',
+          mic_key: 'host',
+          turn_count: 1,
+          duration_s: 10,
+        }),
+      ],
+      turns: [makeTurn({ id: 'turn-mic', cluster: 'mic:host', start_s: 0, end_s: 10 })],
+      people: [makePerson({ mics: [{ track_title: 'Host', gain_db: null }] })],
+    });
+    renderReviewPage();
+    await waitForCase();
+
+    const row = within(queue()).getByRole('option', { name: /HOST/ });
+    expect(row).toHaveTextContent('HOST');
+    expect(row).toHaveTextContent('SUBJECT 01');
+    expect(row).toHaveTextContent('Dedicated mic');
+
+    const sheet = await screen.findByRole('region', { name: 'SUBJECT 01 case file' });
+    expect(within(sheet).getByRole('heading', { name: 'HOST' })).toBeInTheDocument();
+    expect(within(sheet).getByText('Dedicated mic')).toBeInTheDocument();
+
+    // Prefilled from the unique mic-title match, but never auto-confirmed.
+    expect(personPicker()).toHaveTextContent('Moran');
+    expect(api.writes).toBe(0);
+
+    const stamp = screen.getByRole('button', { name: 'Stamp identity' });
+    await waitFor(() => expect(stamp).toBeEnabled());
+    await user.click(stamp);
+
+    await waitFor(() => expect(api.writes).toBe(1));
+    expect(api.lastWrite).toEqual({
+      cluster: 'mic:host',
+      person_id: PERSON_ID,
+      face_track_id: null,
+      confirmed: true,
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByRole('status', { name: 'Review updates' }),
+      ).toHaveTextContent(/stamped\./),
+    );
+  });
+
+  it('does not prefill when the mic key matches two people', async () => {
+    serveReviewApi({
+      matches: [
+        makeMatch({
+          cluster: 'mic:host',
+          mic_key: 'host',
+          turn_count: 1,
+          duration_s: 10,
+        }),
+      ],
+      turns: [makeTurn({ id: 'turn-mic', cluster: 'mic:host', start_s: 0, end_s: 10 })],
+      people: [
+        makePerson({ name: 'Host' }),
+        makePerson({ id: DANA_ID, name: 'Dana', aliases: ['host'] }),
+      ],
+    });
+    renderReviewPage();
+    await waitForCase();
+
+    expect(personPicker()).toHaveTextContent('Unassigned');
+  });
+
+  it('does not prefill over a filed person', async () => {
+    serveReviewApi({
+      matches: [
+        makeMatch({
+          cluster: 'mic:host',
+          mic_key: 'host',
+          person_id: DANA_ID,
+          person_name: 'Dana',
+          turn_count: 1,
+          duration_s: 10,
+        }),
+      ],
+      turns: [makeTurn({ id: 'turn-mic', cluster: 'mic:host', start_s: 0, end_s: 10 })],
+      people: [
+        makePerson({ mics: [{ track_title: 'Host', gain_db: null }] }),
+        makePerson({ id: DANA_ID, name: 'Dana' }),
+      ],
+    });
+    renderReviewPage();
+    await waitForCase();
+
+    expect(personPicker()).toHaveTextContent('Dana');
+  });
+
+  it('stamps voice alone and preserves a legacy face track on the row', async () => {
+    const user = userEvent.setup();
+    const api = serveReviewApi({
+      matches: [
+        makeMatch({
+          cluster: 'SPEAKER_00',
+          face_track_id: FACE_ID,
+          turn_count: 1,
+          duration_s: 10,
+          voiceprint: true,
+        }),
+      ],
+      turns: [makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 })],
+      people: [
+        makePerson(),
+        makePerson({ id: DANA_ID, name: 'Dana', role: 'guest' }),
+      ],
+    });
+    renderReviewPage();
+    await waitForCase();
+
+    await selectPerson(user, 'Dana');
+    expect(await screen.findByText(/No face attached to Dana/)).toBeInTheDocument();
+    expect(screen.queryByText(/Contact sheet/)).not.toBeInTheDocument();
+
+    const stamp = screen.getByRole('button', { name: 'Stamp identity' });
+    await waitFor(() => expect(stamp).toBeEnabled());
+    await user.click(stamp);
+
+    await waitFor(() => expect(api.writes).toBe(1));
+    expect(api.lastWrite).toEqual({
+      cluster: 'SPEAKER_00',
+      person_id: DANA_ID,
+      face_track_id: FACE_ID,
+      confirmed: true,
+    });
+  });
+});
+
+describe('MappingPage face clusters', () => {
+  const dana = makePerson({ id: DANA_ID, name: 'Dana', role: 'guest' });
+
+  function faceQueueList(): HTMLElement {
+    return screen.getByRole('listbox', { name: 'Face cluster queue' });
+  }
+
+  async function openFaceSheet(user: ReturnType<typeof userEvent.setup>, label: string) {
+    await user.click(within(faceQueueList()).getByRole('option', { name: new RegExp(label) }));
+    return screen.findByRole('region', { name: `${label} face cluster` });
+  }
+
+  it('assigns a person to the whole cluster from its sheet', async () => {
+    const user = userEvent.setup();
+    const api = serveReviewApi({
+      matches: [makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 })],
+      people: [makePerson(), dana],
+    });
+    renderReviewPage();
+    await waitForCase();
+
+    const row = within(faceQueueList()).getByRole('option', { name: /FC1/ });
+    expect(row).toHaveTextContent('Unidentified');
+
+    const sheet = await openFaceSheet(user, 'FC1');
+    // The face sheet replaces the subject sheet.
+    expect(screen.queryByRole('region', { name: 'SUBJECT 01 case file' })).not.toBeInTheDocument();
+
+    await selectPerson(user, 'Dana');
+    await user.click(within(sheet).getByRole('button', { name: 'Stamp assignment' }));
+
+    await waitFor(() =>
+      expect(api.faceAssigns).toEqual([
+        { key: 'fc1', person_id: DANA_ID, confirmed: true },
+      ]),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole('status', { name: 'Review updates' }),
+      ).toHaveTextContent('Face cluster FC1 stamped to Dana.'),
+    );
+    expect(within(faceQueueList()).getByRole('option', { name: /FC1/ })).toHaveTextContent(
+      'Dana',
+    );
+  });
+
+  it('selecting a subject replaces the face sheet', async () => {
+    const user = userEvent.setup();
+    serveReviewApi({
+      matches: [makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 })],
+    });
+    renderReviewPage();
+    await waitForCase();
+
+    await openFaceSheet(user, 'FC1');
+    await user.click(within(queue()).getByRole('option', { name: /SUBJECT 01/ }));
+
+    expect(
+      await screen.findByRole('region', { name: 'SUBJECT 01 case file' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'FC1 face cluster' })).not.toBeInTheDocument();
+  });
+
+  it('withdraws the assignment', async () => {
+    const user = userEvent.setup();
+    const api = serveReviewApi({
+      matches: [makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 })],
+      faceClusters: makeFaceClusters({
+        clusters: [
+          makeFaceCluster({
+            person_id: PERSON_ID,
+            person_name: 'Moran',
+            confirmed: true,
+          }),
+        ],
+      }),
+    });
+    renderReviewPage();
+    await waitForCase();
+
+    const sheet = await openFaceSheet(user, 'FC1');
+    await user.click(within(sheet).getByRole('button', { name: /Withdraw assignment/ }));
+
+    await waitFor(() =>
+      expect(api.faceAssigns).toEqual([
+        { key: 'fc1', person_id: null, confirmed: false },
+      ]),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole('status', { name: 'Review updates' }),
+      ).toHaveTextContent('Face assignment withdrawn for FC1.'),
+    );
+    expect(within(faceQueueList()).getByRole('option', { name: /FC1/ })).toHaveTextContent(
+      'Unidentified',
+    );
+  });
+
+  it('merges with another cluster via the merge dialog', async () => {
+    const user = userEvent.setup();
+    const api = serveReviewApi({
+      matches: [makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 })],
+      tracks: [
+        makeTrack(),
+        makeTrack({
+          id: FACE_TRACK_2_ID,
+          cluster: 'FACE_01',
+          source_id: 'source-cam',
+          start_s: 20,
+          end_s: 30,
+        }),
+      ],
+      sources: [
+        makeSource({ id: 'source-mic', kind: 'mic', key: 'host' }),
+        makeSource({ id: 'source-cam', kind: 'camera', key: 'cam2' }),
+      ],
+    });
+    renderReviewPage();
+    await waitForCase();
+
+    const sheet = await openFaceSheet(user, 'FC1');
+    await user.click(within(sheet).getByRole('button', { name: /Merge with/ }));
+    await user.click(screen.getByRole('radio', { name: /FC2/ }));
+    await user.click(screen.getByRole('button', { name: 'Merge into FC2' }));
+
+    await waitFor(() =>
+      expect(api.faceMerges).toEqual([{ from_key: 'fc1', into_key: 'fc2' }]),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole('status', { name: 'Review updates' }),
+      ).toHaveTextContent('Face clusters merged into FC2.'),
+    );
+    expect(
+      await screen.findByRole('region', { name: 'FC2 face cluster' }),
+    ).toBeInTheDocument();
+  });
+
+  it('splits selected tracks into a new cluster via the split dialog', async () => {
+    const user = userEvent.setup();
+    const api = serveReviewApi({
+      matches: [makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 })],
+      tracks: [
+        makeTrack(),
+        makeTrack({ id: FACE_TRACK_2_ID, cluster: 'FACE_00', start_s: 30, end_s: 40 }),
+      ],
+    });
+    renderReviewPage();
+    await waitForCase();
+
+    const sheet = await openFaceSheet(user, 'FC1');
+    await user.click(within(sheet).getByRole('button', { name: /^Split…/ }));
+    await user.click(screen.getByRole('checkbox', { name: /0:30/ }));
+    await user.click(screen.getByRole('button', { name: 'Split face cluster' }));
+
+    await waitFor(() =>
+      expect(api.faceSplits).toEqual([
+        { cluster_key: 'fc1', track_ids: [FACE_TRACK_2_ID] },
+      ]),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole('status', { name: 'Review updates' }),
+      ).toHaveTextContent('Face cluster FC1 split into FC2.'),
+    );
+    expect(
+      await screen.findByRole('region', { name: 'FC2 face cluster' }),
+    ).toBeInTheDocument();
+  });
+
+  it('excludes a phantom track and re-includes it', async () => {
+    const user = userEvent.setup();
+    const api = serveReviewApi({
+      matches: [makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 })],
+      tracks: [
+        makeTrack(),
+        makeTrack({ id: FACE_TRACK_2_ID, cluster: 'FACE_00', start_s: 30, end_s: 40 }),
+      ],
+    });
+    renderReviewPage();
+    await waitForCase();
+
+    const sheet = await openFaceSheet(user, 'FC1');
+    await user.click(
+      within(sheet).getByRole('button', { name: /Exclude track at 0:30/ }),
+    );
+
+    await waitFor(() =>
+      expect(api.faceExcludes).toEqual([
+        { track_id: FACE_TRACK_2_ID, excluded: true },
+      ]),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole('status', { name: 'Review updates' }),
+      ).toHaveTextContent('Face track excluded.'),
+    );
+
+    const reinState = await within(sheet).findByRole('button', {
+      name: /Re-include track at 0:30/,
+    });
+    await user.click(reinState);
+
+    await waitFor(() =>
+      expect(api.faceExcludes).toEqual([
+        { track_id: FACE_TRACK_2_ID, excluded: true },
+        { track_id: FACE_TRACK_2_ID, excluded: false },
+      ]),
+    );
+    expect(
+      await within(sheet).findByRole('button', { name: /Exclude track at 0:30/ }),
+    ).toBeInTheDocument();
+  });
+
+  it('shows suggestion reasons and one-click merges, with a conflict warning', async () => {
+    const user = userEvent.setup();
+    const api = serveReviewApi({
+      matches: [makeMatch({ cluster: 'SPEAKER_00', turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: 'turn-a', cluster: 'SPEAKER_00', start_s: 0, end_s: 10 })],
+      tracks: [
+        makeTrack(),
+        makeTrack({ id: FACE_TRACK_2_ID, cluster: 'FACE_01', start_s: 20, end_s: 30 }),
+      ],
+      faceClusters: makeFaceClusters({
+        clusters: [
+          makeFaceCluster(),
+          makeFaceCluster({
+            key: 'fc2',
+            track_ids: [FACE_TRACK_2_ID],
+            representative_track_id: FACE_TRACK_2_ID,
+          }),
+        ],
+        suggestions: [
+          makeFaceClusterSuggestion({
+            reasons: ['same seat on both cameras', 'similar angle'],
+          }),
+        ],
+        conflicts: [makeFaceConflict({ track_ids: [FACE_ID] })],
+      }),
+    });
+    renderReviewPage();
+    await waitForCase();
+
+    const sheet = await openFaceSheet(user, 'FC1');
+    expect(within(sheet).getByText(/Conflict/)).toBeInTheDocument();
+    expect(within(sheet).getByText('same seat on both cameras')).toBeInTheDocument();
+    expect(within(sheet).getByText(/avg cosine 0\.720/)).toBeInTheDocument();
+
+    await user.click(
+      within(sheet).getByRole('button', { name: 'Merge FC1 with FC2' }),
+    );
+
+    await waitFor(() =>
+      expect(api.faceMerges).toEqual([{ from_key: 'fc1', into_key: 'fc2' }]),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole('status', { name: 'Review updates' }),
+      ).toHaveTextContent('Face clusters merged into FC2.'),
     );
   });
 });

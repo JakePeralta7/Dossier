@@ -306,7 +306,7 @@ export function PeoplePage() {
                   </div>
                   <div className="flex justify-between gap-3">
                     <dt className="text-fg-muted">Microphones</dt>
-                    <dd className="text-fg">{selected.mics.length}</dd>
+                    <dd className="text-fg">{(selected.mics ?? []).length}</dd>
                   </div>
                   {selected.voiceprints.length > 0 ? (
                     <div className="border-t border-border pt-3">
@@ -362,10 +362,10 @@ export function PeoplePage() {
                       </ul>
                     </div>
                   ) : null}
-                  {selected.mics.length > 0 ? (
+                  {(selected.mics ?? []).length > 0 ? (
                     <div className="border-t border-border pt-3">
                       <ul className="space-y-1">
-                        {selected.mics.slice(0, 6).map((mic) => (
+                        {(selected.mics ?? []).slice(0, 6).map((mic) => (
                           <li
                             key={mic.track_title}
                             className="flex items-center justify-between gap-3 text-xs"

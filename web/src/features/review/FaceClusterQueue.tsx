@@ -1,0 +1,99 @@
+import { useState } from 'react';
+import { ScanFace } from 'lucide-react';
+import { Badge } from '@ui';
+import { api } from '../../api/client';
+import type { FaceCluster } from '../../api/types';
+import { faceClusterLabel, faceClusterStatus } from './review';
+
+export interface FaceClusterQueueProps {
+  clusters: FaceCluster[];
+  selectedKey: string | null;
+  onSelect: (key: string) => void;
+  /** The face-cluster read failed; the subject queue still works. */
+  unavailable?: boolean;
+}
+
+function RepThumb({ trackId, label }: { trackId: string; label: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return (
+      <span className="flex h-full w-full items-center justify-center bg-bg-muted text-fg-subtle">
+        <ScanFace size={22} aria-hidden="true" />
+      </span>
+    );
+  }
+  return (
+    <img
+      src={api.faceThumbUrl(trackId)}
+      alt={`Representative face for ${label}`}
+      className="h-full w-full object-cover"
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
+function countLabel(count: number, singular: string, plural: string): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+/**
+ * The face-cluster rail, below the subject queue. One row per cross-camera
+ * face identity cluster; selecting a row replaces the subject sheet with the
+ * face-cluster sheet.
+ */
+export function FaceClusterQueue({
+  clusters,
+  selectedKey,
+  onSelect,
+  unavailable = false,
+}: FaceClusterQueueProps) {
+  return (
+    <div className="space-y-2">
+      <h3 className="text-sm font-medium text-fg">Face clusters</h3>
+      {unavailable ? (
+        <p className="case-meta">Face clusters unavailable</p>
+      ) : clusters.length === 0 ? (
+        <p className="case-meta">No face clusters yet.</p>
+      ) : (
+        <div
+          role="listbox"
+          aria-label="Face cluster queue"
+          className="flex gap-2 overflow-x-auto rounded-sm pb-2 lg:flex-col lg:overflow-x-visible lg:pb-0"
+        >
+          {clusters.map((cluster) => {
+            const selected = cluster.key === selectedKey;
+            const status = faceClusterStatus(cluster);
+            const label = faceClusterLabel(cluster.key);
+            return (
+              <button
+                key={cluster.key}
+                type="button"
+                role="option"
+                aria-selected={selected}
+                onClick={() => onSelect(cluster.key)}
+                className="case-queue-item flex min-w-60 shrink-0 items-center gap-3 p-2 text-left lg:w-full lg:min-w-0"
+              >
+                <span className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-sm border border-border bg-bg-muted">
+                  <RepThumb trackId={cluster.representative_track_id} label={label} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="case-meta block">{label}</span>
+                  <span className="block truncate text-sm font-medium text-fg">
+                    {cluster.person_name ?? 'Unidentified'}
+                  </span>
+                  <span className="mt-1 flex flex-wrap items-center gap-2">
+                    <Badge variant={status.variant}>{status.label}</Badge>
+                    <span className="case-meta">
+                      {countLabel(cluster.track_ids.length, 'track', 'tracks')} ·{' '}
+                      {countLabel(cluster.source_keys.length, 'camera', 'cameras')}
+                    </span>
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

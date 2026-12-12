@@ -150,6 +150,29 @@ describe('SubjectQueue shortcuts', () => {
     expect(selectedCode()).toBe('SUBJECT 01');
   });
 
+  it('labels a dedicated-mic subject by its mic key with the code secondary', () => {
+    render(
+      <SubjectQueue
+        subjects={[
+          makeSubject({
+            cluster: 'mic:host',
+            code: 'SUBJECT 01',
+            micKey: 'host',
+            personName: null,
+          }),
+          makeSubject({ cluster: 'c2', code: 'SUBJECT 02' }),
+        ]}
+        selectedCluster="mic:host"
+        onSelect={() => {}}
+      />,
+    );
+
+    const row = screen.getByRole('option', { name: /HOST/ });
+    expect(row).toHaveTextContent('HOST');
+    expect(row).toHaveTextContent('SUBJECT 01');
+    expect(row).toHaveTextContent('Dedicated mic');
+  });
+
   it('keeps the hint in step with the toggle', async () => {
     const user = userEvent.setup();
     render(<Harness />);

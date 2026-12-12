@@ -3,6 +3,8 @@ import type {
   EditSession,
   Episode,
   EpisodeDetail,
+  FaceCluster,
+  FaceClusters,
   FaceTrack,
   Health,
   IdentitySuggestions,
@@ -84,6 +86,11 @@ export interface MatchUpsertInput {
   cluster: string;
   person_id?: string | null;
   face_track_id?: string | null;
+  confirmed: boolean;
+}
+
+export interface FaceClusterAssignInput {
+  person_id?: string | null;
   confirmed: boolean;
 }
 
@@ -270,6 +277,34 @@ export const api = {
     return turns;
   },
   faceThumbUrl: (trackId: string) => `/api/face-tracks/${trackId}/thumb`,
+  listFaceClusters: (episodeId: string) =>
+    request<FaceClusters>(`/api/episodes/${episodeId}/face-clusters`),
+  assignFaceCluster: (
+    episodeId: string,
+    clusterKey: string,
+    input: FaceClusterAssignInput,
+  ) =>
+    jsonRequest<FaceCluster>(
+      `/api/episodes/${episodeId}/face-clusters/${encodeURIComponent(clusterKey)}/assign`,
+      'POST',
+      input,
+    ),
+  mergeFaceClusters: (episodeId: string, fromKey: string, intoKey: string) =>
+    jsonRequest<FaceCluster>(`/api/episodes/${episodeId}/face-clusters/merge`, 'POST', {
+      from_key: fromKey,
+      into_key: intoKey,
+    }),
+  splitFaceCluster: (episodeId: string, clusterKey: string, trackIds: string[]) =>
+    jsonRequest<FaceCluster>(`/api/episodes/${episodeId}/face-clusters/split`, 'POST', {
+      cluster_key: clusterKey,
+      track_ids: trackIds,
+    }),
+  setFaceTrackExcluded: (episodeId: string, trackId: string, excluded: boolean) =>
+    jsonRequest<FaceClusters>(
+      `/api/episodes/${episodeId}/face-tracks/${encodeURIComponent(trackId)}/exclude`,
+      'POST',
+      { excluded },
+    ),
 
   getTranscript: (episodeId: string) =>
     request<Transcript>(`/api/episodes/${episodeId}/transcript`),

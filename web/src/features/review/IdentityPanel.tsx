@@ -11,9 +11,7 @@ import {
 } from '@ui';
 import { api } from '../../api/client';
 import { operatorMessage } from '../../api/errors';
-import { formatTimestamp } from '../../api/format';
 import type {
-  FaceSuggestion,
   IdentityCandidate,
   IdentitySuggestions,
   Person,
@@ -35,7 +33,6 @@ export interface IdentityPanelProps {
   suggestionsDismissed: boolean;
   onPersonChange: (personId: string) => void;
   onPeopleChange: (people: Person[]) => void;
-  onFaceChange: (trackId: string) => void;
   onDismiss: () => void;
   onOpenMerge: () => void;
   onOpenSplit: () => void;
@@ -43,8 +40,6 @@ export interface IdentityPanelProps {
 
 /** Voice rows shown before the rest are summarized. */
 const VOICE_ROWS = 3;
-/** Face tracks shown before the rest are cut off. */
-const FACE_ROWS = 5;
 
 function metric(value: number): string {
   return Number.isFinite(value) ? value.toFixed(3) : '0.000';
@@ -111,43 +106,10 @@ function VoiceCandidateRow({
   );
 }
 
-function FaceSuggestionRow({
-  suggestion,
-  subjectCode,
-  onUse,
-}: {
-  suggestion: FaceSuggestion;
-  subjectCode: string;
-  onUse: (trackId: string) => void;
-}) {
-  const top = suggestion.candidates[0];
-  const range = `${formatTimestamp(suggestion.start_s)}–${formatTimestamp(suggestion.end_s)}`;
-  return (
-    <li className="flex items-center justify-between gap-2">
-      <div className="min-w-0">
-        <p className="text-sm text-fg">{range}</p>
-        <p className="case-meta">
-          quality {metric(suggestion.quality)}
-          {top?.accepted ? ` · ${top.person_name} ${metric(top.score)}` : ''}
-        </p>
-      </div>
-      <Button
-        size="xs"
-        variant="secondary"
-        className="shrink-0"
-        aria-label={`Use face ${range} for ${subjectCode}`}
-        onClick={() => onUse(suggestion.face_track_id)}
-      >
-        Use face
-      </Button>
-    </li>
-  );
-}
-
 /**
- * Advisory suggestions for one subject: ranked voice candidates and the face
- * tracks seen during its turns. Read-only: `Use` fills the draft, and the
- * stamp action remains the only writer.
+ * Advisory suggestions for one subject: ranked voice candidates only (face
+ * evidence attaches to the person in the Face clusters section). Read-only:
+ * `Use` fills the draft, and the stamp action remains the only writer.
  */
 function SuggestionsBlock({
   subject,
@@ -155,7 +117,6 @@ function SuggestionsBlock({
   suggestions,
   unavailable,
   onPersonChange,
-  onFaceChange,
   onDismiss,
 }: {
   subject: Subject;
@@ -163,22 +124,17 @@ function SuggestionsBlock({
   suggestions: IdentitySuggestions | null;
   unavailable: boolean;
   onPersonChange: (personId: string) => void;
-  onFaceChange: (trackId: string) => void;
   onDismiss: () => void;
 }) {
   const clusterSuggestion = suggestionForCluster(suggestions, subject.cluster);
   const voice = clusterSuggestion?.voice_candidates ?? [];
-  const faces = clusterSuggestion?.face_suggestions ?? [];
   const reason = suggestions
     ? skipReason(suggestions.skipped, subject.cluster)
     : null;
   const voiceSource = suggestions
     ? thresholdSourceLabel(suggestions.threshold_source)
     : null;
-  const faceSource = suggestions
-    ? thresholdSourceLabel(suggestions.face_threshold_source)
-    : null;
-  const empty = voice.length === 0 && faces.length === 0;
+  const empty = voice.length === 0;
 
   return (
     <div
@@ -196,13 +152,6 @@ function SuggestionsBlock({
                 {metric(suggestions.match_floor)} · margin{' '}
                 {metric(suggestions.match_margin)}
               </p>
-              {faces.length > 0 ? (
-                <p className="mt-1 text-xs text-fg-muted">
-                  Face thresholds{faceSource ? ` from ${faceSource}` : ''} ·
-                  floor {metric(suggestions.face_match_floor)} · margin{' '}
-                  {metric(suggestions.face_match_margin)}
-                </p>
-              ) : null}
             </>
           ) : null}
           <p className="mt-1 text-xs text-fg-muted">
@@ -250,22 +199,6 @@ function SuggestionsBlock({
               ) : null}
             </div>
           ) : null}
-
-          {faces.length > 0 ? (
-            <div className="mt-3 space-y-2">
-              <p className="case-meta">Face tracks</p>
-              <ul className="space-y-2">
-                {faces.slice(0, FACE_ROWS).map((suggestion) => (
-                  <FaceSuggestionRow
-                    key={suggestion.face_track_id}
-                    suggestion={suggestion}
-                    subjectCode={subject.code}
-                    onUse={onFaceChange}
-                  />
-                ))}
-              </ul>
-            </div>
-          ) : null}
         </>
       )}
     </div>
@@ -289,7 +222,6 @@ export function IdentityPanel({
   suggestionsDismissed,
   onPersonChange,
   onPeopleChange,
-  onFaceChange,
   onDismiss,
   onOpenMerge,
   onOpenSplit,
@@ -366,7 +298,6 @@ export function IdentityPanel({
           suggestions={suggestions}
           unavailable={suggestionsUnavailable}
           onPersonChange={onPersonChange}
-          onFaceChange={onFaceChange}
           onDismiss={onDismiss}
         />
       )}

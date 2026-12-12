@@ -1,13 +1,14 @@
 import { Badge, Card, CardBody, CardHeader } from '@ui';
 import { formatDuration, formatTimestamp } from '../../api/format';
 import type {
+  FaceCluster,
   FaceTrack,
   IdentitySuggestions,
   Person,
   Source,
   Voiceprint,
 } from '../../api/types';
-import { draftStatusFor, micSourceFor } from './review';
+import { draftStatusFor, micSourceFor, subjectMicLabel } from './review';
 import { FaceEvidence } from './FaceEvidence';
 import { IdentityPanel } from './IdentityPanel';
 import { StampAction } from './StampAction';
@@ -21,6 +22,8 @@ export interface SubjectSheetProps {
   people: Person[];
   showId: string;
   tracks: FaceTrack[];
+  faceClusters: readonly FaceCluster[];
+  faceReady: boolean;
   sources: Source[];
   episodeId: string;
   episodeDurationS: number;
@@ -34,7 +37,6 @@ export interface SubjectSheetProps {
   stampError: string | null;
   onPersonChange: (personId: string) => void;
   onPeopleChange: (people: Person[]) => void;
-  onFaceChange: (trackId: string) => void;
   onDismissSuggestions: () => void;
   onOpenMerge: () => void;
   onOpenSplit: () => void;
@@ -58,6 +60,8 @@ export function SubjectSheet({
   people,
   showId,
   tracks,
+  faceClusters,
+  faceReady,
   sources,
   episodeId,
   episodeDurationS,
@@ -71,7 +75,6 @@ export function SubjectSheet({
   stampError,
   onPersonChange,
   onPeopleChange,
-  onFaceChange,
   onDismissSuggestions,
   onOpenMerge,
   onOpenSplit,
@@ -81,6 +84,12 @@ export function SubjectSheet({
 }: SubjectSheetProps) {
   const micSource = micSourceFor(sources, subject.cluster);
   const status = draftStatusFor(subject, draft.personId, dirty);
+  const micLabel = subjectMicLabel(subject);
+  const draftPersonId = draft.personId.trim();
+  const exhibitPersonName = draftPersonId
+    ? (people.find((person) => person.id === draftPersonId)?.name ??
+      (draftPersonId === (subject.personId ?? '') ? subject.personName : null))
+    : null;
 
   return (
     <section className="case-sheet" aria-label={`${subject.code} case file`}>
@@ -88,7 +97,9 @@ export function SubjectSheet({
         <div className="min-w-0">
           <p className="case-meta">{subject.code}</p>
           <h2 className="mt-1 flex items-center gap-2 text-section-title text-fg">
-            {subject.personName ? (
+            {micLabel ? (
+              <span className="truncate">{micLabel}</span>
+            ) : subject.personName ? (
               <span className="truncate">{subject.personName}</span>
             ) : (
               <>
@@ -97,12 +108,18 @@ export function SubjectSheet({
               </>
             )}
           </h2>
+          {micLabel && subject.personName ? (
+            <p className="mt-1 text-sm text-fg">{subject.personName}</p>
+          ) : null}
           <p className="case-meta mt-1">
             First heard {formatTimestamp(subject.firstS)} · last heard {formatTimestamp(subject.lastS)} · airtime{' '}
             {formatDuration(subject.durationS)}
           </p>
         </div>
-        <Badge variant={status.variant}>{status.label}</Badge>
+        <div className="flex flex-wrap items-center gap-2">
+          {micLabel ? <Badge variant="info">Dedicated mic</Badge> : null}
+          <Badge variant={status.variant}>{status.label}</Badge>
+        </div>
       </header>
 
       <div className="grid gap-4 lg:grid-cols-2">
@@ -112,10 +129,11 @@ export function SubjectSheet({
             <FaceEvidence
               key={subject.cluster}
               subject={subject}
-              draft={draft}
+              personId={draftPersonId}
+              personName={exhibitPersonName}
+              faceClusters={faceClusters}
               tracks={tracks}
               sources={sources}
-              onFaceChange={onFaceChange}
             />
           </CardBody>
         </Card>
@@ -153,7 +171,6 @@ export function SubjectSheet({
                 suggestionsDismissed={suggestionsDismissed}
                 onPersonChange={onPersonChange}
                 onPeopleChange={onPeopleChange}
-                onFaceChange={onFaceChange}
                 onDismiss={onDismissSuggestions}
                 onOpenMerge={onOpenMerge}
                 onOpenSplit={onOpenSplit}
@@ -166,6 +183,7 @@ export function SubjectSheet({
                   dirty={dirty}
                   voiceOnFile={voiceOnFile}
                   canEnroll={canEnroll}
+                  faceReady={faceReady}
                   saving={saving}
                   error={stampError}
                   onStamp={onStamp}

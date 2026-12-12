@@ -20,6 +20,10 @@ export interface Subject {
   personId: string | null;
   personName: string | null;
   faceTrackId: string | null;
+  /** Whether the filed person has face evidence (confirmed cluster or legacy track). */
+  face: boolean;
+  /** Dedicated-mic key for `mic:<key>` clusters, else null. */
+  micKey: string | null;
   score: number;
   margin: number;
   method: string;

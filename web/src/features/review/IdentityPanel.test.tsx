@@ -26,7 +26,6 @@ function renderPanel(overrides: Partial<IdentityPanelProps> = {}) {
     suggestionsDismissed: false,
     onPersonChange: vi.fn(),
     onPeopleChange: vi.fn(),
-    onFaceChange: vi.fn(),
     onDismiss: vi.fn(),
     onOpenMerge: vi.fn(),
     onOpenSplit: vi.fn(),
@@ -65,7 +64,7 @@ describe('IdentityPanel suggestions', () => {
     ).toBeInTheDocument();
   });
 
-  it('shows the face thresholds line when the subject has face suggestions', () => {
+  it('never renders face thresholds or face rows (face attaches in Face clusters)', () => {
     renderPanel({
       suggestions: makeIdentitySuggestions({
         threshold_source:
@@ -86,34 +85,13 @@ describe('IdentityPanel suggestions', () => {
 
     const group = suggestionGroup();
     expect(within(group).getByText(/Voice thresholds/)).toBeInTheDocument();
-    expect(within(group).getByText(/Face thresholds/)).toBeInTheDocument();
-    expect(within(group).queryByText(/face model metrics/)).not.toBeInTheDocument();
-    expect(within(group).queryByText(/no calibrated/)).not.toBeInTheDocument();
-    expect(within(group).getByText(/floor 0\.712/)).toBeInTheDocument();
-    expect(within(group).getAllByText(/0\.088/)).toHaveLength(1);
-  });
-
-  it('omits the face thresholds line without face suggestions for the subject', () => {
-    renderPanel({
-      suggestions: makeIdentitySuggestions({
-        face_threshold_source: 'face model metrics',
-        face_match_floor: 0.7123,
-        face_match_margin: 0.0876,
-        clusters: [
-          makeClusterSuggestion({
-            voice_candidates: [makeIdentityCandidate()],
-            face_suggestions: [],
-          }),
-        ],
-      }),
-    });
-
-    const group = suggestionGroup();
-    expect(within(group).getByText(/Voice thresholds/)).toBeInTheDocument();
+    expect(within(group).queryByText(/Face thresholds/)).not.toBeInTheDocument();
+    expect(within(group).queryByText(/Face tracks/)).not.toBeInTheDocument();
     expect(
-      within(group).queryByText(/Face thresholds/),
+      within(group).queryByRole('button', { name: /Use face/ }),
     ).not.toBeInTheDocument();
     expect(within(group).queryByText(/0\.712/)).not.toBeInTheDocument();
+    expect(within(group).queryByText(/no calibrated/)).not.toBeInTheDocument();
   });
 
   it('shows no threshold lines when suggestions are unavailable', () => {
@@ -171,7 +149,7 @@ describe('IdentityPanel suggestions', () => {
     expect(within(rows[1]).queryByText('Threshold met')).toBeNull();
   });
 
-  it('Use fills the person draft and never touches the face draft', async () => {
+  it('Use fills the person draft', async () => {
     const user = userEvent.setup();
     const props = renderPanel({
       suggestions: makeIdentitySuggestions({
@@ -189,12 +167,10 @@ describe('IdentityPanel suggestions', () => {
     await user.click(screen.getByRole('button', { name: /Use Dana/ }));
 
     expect(props.onPersonChange).toHaveBeenCalledWith(PERSON_ID);
-    expect(props.onFaceChange).not.toHaveBeenCalled();
   });
 
-  it('Use face fills the face track draft and never touches the person draft', async () => {
-    const user = userEvent.setup();
-    const props = renderPanel({
+  it('ignores face suggestions even when they are the only candidates', () => {
+    renderPanel({
       suggestions: makeIdentitySuggestions({
         clusters: [
           makeClusterSuggestion({
@@ -221,14 +197,11 @@ describe('IdentityPanel suggestions', () => {
     });
 
     const group = suggestionGroup();
-    expect(within(group).getByText('1:05–1:12')).toBeInTheDocument();
-    expect(within(group).getByText(/quality 0\.820/)).toBeInTheDocument();
-    expect(within(group).getByText(/Dana 0\.770/)).toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: /Use face/ }));
-
-    expect(props.onFaceChange).toHaveBeenCalledWith(FACE_ID);
-    expect(props.onPersonChange).not.toHaveBeenCalled();
+    expect(within(group).getByText(/No suggestions/)).toBeInTheDocument();
+    expect(
+      within(group).queryByRole('button', { name: /Use face/ }),
+    ).not.toBeInTheDocument();
+    expect(within(group).queryByText(/0\.820/)).not.toBeInTheDocument();
   });
 
   it('marks the already-selected person and disables its Use', () => {
@@ -330,7 +303,7 @@ describe('IdentityPanel suggestions', () => {
     expect(within(group).getByText('1 more candidates')).toBeInTheDocument();
   });
 
-  it('caps face tracks at five', () => {
+  it('renders no face-track rows however many face suggestions arrive', () => {
     renderPanel({
       suggestions: makeIdentitySuggestions({
         clusters: [
@@ -349,8 +322,8 @@ describe('IdentityPanel suggestions', () => {
     });
 
     expect(
-      within(suggestionGroup()).getAllByRole('button', { name: /Use face/ }),
-    ).toHaveLength(5);
+      within(suggestionGroup()).queryAllByRole('button', { name: /Use face/ }),
+    ).toHaveLength(0);
   });
 
   it('reports an unavailable suggestions read without an error state', () => {

@@ -3,23 +3,32 @@ import {
   buildSubjects,
   clearedSubject,
   clipRange,
+  draftPersonHasFace,
   draftStatusFor,
   faceCandidates,
+  faceClusterLabel,
+  faceClusterStatus,
   isDraftDirty,
   latestVoiceprint,
+  micPrefillPersonId,
   micSourceFor,
   missingEvidence,
   nextSelectedCluster,
+  normalizeMicKey,
+  personsWithFaceEvidence,
   presenceBins,
   subjectCode,
+  subjectHasFace,
   suggestionForCluster,
 } from './review';
 import {
   EPISODE_ID,
   makeClusterSuggestion,
   makeEpisode,
+  makeFaceCluster,
   makeIdentitySuggestions,
   makeMatch,
+  makePerson,
   makeSource,
   makeSubject,
   makeTrack,
@@ -55,6 +64,21 @@ describe('clearedSubject', () => {
     ['no voiceprint', { voiceprint: false }],
   ])('is false with %s', (_label, overrides) => {
     expect(clearedSubject({ ...cleared, ...overrides })).toBe(false);
+  });
+
+  it('is true with face evidence but no legacy face track', () => {
+    expect(
+      clearedSubject({
+        ...cleared,
+        face: true,
+        faceTrackId: null,
+      }),
+    ).toBe(true);
+  });
+
+  it('falls back to a legacy face track when face is false', () => {
+    expect(subjectHasFace(cleared)).toBe(true);
+    expect(subjectHasFace({ ...cleared, faceTrackId: null })).toBe(false);
   });
 });
 
@@ -149,7 +173,7 @@ describe('missingEvidence', () => {
       faceTrackId: null,
       voiceprint: false,
     });
-    expect(missingEvidence(subject)).toEqual(['no face track', 'no voiceprint']);
+    expect(missingEvidence(subject)).toEqual(['no face', 'no voiceprint']);
   });
 });
 
@@ -218,6 +242,8 @@ describe('buildSubjects', () => {
           person_id: PERSON_ID,
           person_name: 'Moran',
           face_track_id: FACE_ID,
+          face: true,
+          mic_key: 'host',
           confirmed: true,
           voiceprint: true,
         }),
@@ -228,7 +254,20 @@ describe('buildSubjects', () => {
     expect(subject.personId).toBe(PERSON_ID);
     expect(subject.personName).toBe('Moran');
     expect(subject.micSourceId).toBe('mic-1');
+    expect(subject.micKey).toBe('host');
+    expect(subject.face).toBe(true);
     expect(subject.suggested).toBe(false);
+  });
+
+  it('derives the mic key from the cluster when the overview omits it', () => {
+    const [subject] = buildSubjects({
+      episode: makeEpisode(),
+      matches: [],
+      tracks: [],
+      turns: [makeTurn({ cluster: 'mic:guest', start_s: 1, end_s: 2 })],
+    });
+    expect(subject.micKey).toBe('guest');
+    expect(subject.face).toBe(false);
   });
 
   it('marks an unconfirmed person suggestion as suggested', () => {
@@ -470,5 +509,144 @@ describe('suggestionForCluster', () => {
 
   it('tolerates a missing payload', () => {
     expect(suggestionForCluster(null, 'SPEAKER_01')).toBeNull();
+  });
+});
+
+describe('normalizeMicKey', () => {
+  it('casefolds and strips non-alphanumerics', () => {
+    expect(normalizeMicKey('  Host Mic! ')).toBe('hostmic');
+    expect(normalizeMicKey('HOST')).toBe('host');
+    expect(normalizeMicKey('mic-1')).toBe('mic1');
+    expect(normalizeMicKey('---')).toBe('');
+  });
+});
+
+describe('micPrefillPersonId', () => {
+  const moran = makePerson({ id: PERSON_ID, name: 'Moran' });
+  const dana = makePerson({
+    id: 'person-dana',
+    name: 'Dana',
+    aliases: ['Host Mic'],
+    mics: [{ track_title: 'Guest', gain_db: null }],
+  });
+
+  it('matches a unique person name', () => {
+    expect(micPrefillPersonId('moran', [moran, dana])).toBe(PERSON_ID);
+  });
+
+  it('matches a unique alias, normalised both ways', () => {
+    expect(micPrefillPersonId('host-mic', [moran, dana])).toBe('person-dana');
+    expect(micPrefillPersonId('HOSTMIC', [moran, dana])).toBe('person-dana');
+  });
+
+  it('matches a unique mic track title', () => {
+    expect(micPrefillPersonId('guest', [moran, dana])).toBe('person-dana');
+  });
+
+  it('returns null when two people match (ambiguous)', () => {
+    const other = makePerson({ id: 'person-other', name: 'HOST' });
+    const aliased = makePerson({
+      id: 'person-aliased',
+      name: 'Dana',
+      aliases: ['host'],
+    });
+    expect(micPrefillPersonId('host', [aliased, other])).toBeNull();
+    expect(micPrefillPersonId('hostmic', [dana, makePerson({ name: 'HostMic' })])).toBeNull();
+  });
+
+  it('returns null with no match, an empty key, or an empty roster', () => {
+    expect(micPrefillPersonId('nobody', [moran, dana])).toBeNull();
+    expect(micPrefillPersonId('', [moran, dana])).toBeNull();
+    expect(micPrefillPersonId(null, [moran, dana])).toBeNull();
+    expect(micPrefillPersonId('moran', [])).toBeNull();
+  });
+
+  it('counts one person matching via several fields once', () => {
+    const both = makePerson({
+      id: 'person-both',
+      name: 'Host',
+      aliases: ['host'],
+      mics: [{ track_title: 'host', gain_db: null }],
+    });
+    expect(micPrefillPersonId('host', [moran, both])).toBe('person-both');
+  });
+});
+
+describe('draftPersonHasFace', () => {
+  const subject = makeSubject({ personId: PERSON_ID, face: true });
+  const confirmedForOther = makeFaceCluster({
+    key: 'fc9',
+    person_id: 'person-dana',
+    person_name: 'Dana',
+    confirmed: true,
+  });
+
+  it('is ready for the filed person with filed face evidence', () => {
+    expect(draftPersonHasFace(subject, PERSON_ID)).toBe(true);
+    expect(draftPersonHasFace(subject, `  ${PERSON_ID}  `)).toBe(true);
+  });
+
+  it('is ready for a draft person with a confirmed face cluster', () => {
+    expect(draftPersonHasFace(subject, 'person-dana', [confirmedForOther])).toBe(true);
+  });
+
+  it('is not ready for unconfirmed clusters, other people, or no person', () => {
+    expect(
+      draftPersonHasFace(subject, 'person-dana', [
+        { ...confirmedForOther, confirmed: false },
+      ]),
+    ).toBe(false);
+    expect(draftPersonHasFace(subject, 'person-dana')).toBe(false);
+    expect(draftPersonHasFace(subject, '')).toBe(false);
+    expect(draftPersonHasFace(subject, '   ')).toBe(false);
+  });
+
+  it('falls back to the legacy face track for the filed person', () => {
+    const legacy = makeSubject({ personId: PERSON_ID, face: false, faceTrackId: FACE_ID });
+    expect(draftPersonHasFace(legacy, PERSON_ID)).toBe(true);
+    expect(draftPersonHasFace(legacy, 'person-dana')).toBe(false);
+  });
+});
+
+describe('personsWithFaceEvidence', () => {
+  it('unions filed subjects and confirmed clusters, counting each person once', () => {
+    const subjects = [
+      makeSubject({ personId: PERSON_ID, face: true }),
+      makeSubject({ cluster: 'b', personId: PERSON_ID, faceTrackId: FACE_ID }),
+      makeSubject({ cluster: 'c', personId: 'person-dana' }),
+    ];
+    const clusters = [
+      makeFaceCluster({ person_id: 'person-dana', confirmed: true }),
+      makeFaceCluster({ key: 'fc2', person_id: PERSON_ID, confirmed: true }),
+      makeFaceCluster({ key: 'fc3', person_id: 'person-unconfirmed' }),
+    ];
+    expect(personsWithFaceEvidence(subjects, clusters)).toEqual(
+      new Set([PERSON_ID, 'person-dana']),
+    );
+  });
+});
+
+describe('faceClusterLabel and faceClusterStatus', () => {
+  it('uppercases the cluster key', () => {
+    expect(faceClusterLabel('fc12')).toBe('FC12');
+  });
+
+  it('labels confirmed, unconfirmed, unidentified and mixed clusters', () => {
+    expect(
+      faceClusterStatus(makeFaceCluster({ person_id: PERSON_ID, confirmed: true })),
+    ).toEqual({ label: 'Confirmed', variant: 'success' });
+    expect(faceClusterStatus(makeFaceCluster({ person_id: PERSON_ID }))).toEqual({
+      label: 'Assigned (unconfirmed)',
+      variant: 'warning',
+    });
+    expect(faceClusterStatus(makeFaceCluster())).toEqual({
+      label: 'Unidentified',
+      variant: 'neutral',
+    });
+    expect(
+      faceClusterStatus(
+        makeFaceCluster({ person_id: PERSON_ID, confirmed: true, mixed: true }),
+      ),
+    ).toEqual({ label: 'Mixed assignment', variant: 'warning' });
   });
 });

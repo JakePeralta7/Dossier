@@ -2,8 +2,10 @@ import type { BadgeVariant } from '@ui';
 import { api } from '../../api/client';
 import type {
   ClusterSuggestion,
+  FaceCluster,
   FaceTrack,
   IdentitySuggestions,
+  Person,
   Source,
   SpeakerTurn,
   Voiceprint,
@@ -77,6 +79,10 @@ export function buildSubjects({
       personId,
       personName: match?.person_name ?? null,
       faceTrackId: match?.face_track_id ?? null,
+      face: match?.face ?? false,
+      micKey:
+        match?.mic_key ??
+        (cluster.startsWith('mic:') ? cluster.slice('mic:'.length) || null : null),
       score: match?.score ?? 0,
       margin: match?.margin ?? 0,
       method: match?.method ?? '',
@@ -124,12 +130,51 @@ export function draftStatusFor(
   return { label: 'Unreviewed', variant: 'neutral' };
 }
 
+/** Whether the filed person carries face evidence: the overview `face` flag, falling back to a legacy face track. */
+export function subjectHasFace(subject: Subject): boolean {
+  return subject.face || Boolean(subject.faceTrackId);
+}
+
+/**
+ * Whether `face` attaches to the person (face evidence belongs to the person,
+ * not to the voice cluster). A confirmed face-cluster assignment to that
+ * person counts, as does the subject's own filed face evidence when the
+ * draft still names the filed person.
+ */
+export function draftPersonHasFace(
+  subject: Subject,
+  personId: string,
+  clusters: readonly FaceCluster[] = [],
+): boolean {
+  const trimmed = personId.trim();
+  if (!trimmed) return false;
+  if (clusters.some((cluster) => cluster.confirmed && cluster.person_id === trimmed)) {
+    return true;
+  }
+  return trimmed === (subject.personId ?? '') && subjectHasFace(subject);
+}
+
+/** Distinct people with face evidence, from filed subjects and confirmed face clusters. */
+export function personsWithFaceEvidence(
+  subjects: readonly Subject[],
+  clusters: readonly FaceCluster[] = [],
+): Set<string> {
+  const persons = new Set<string>();
+  for (const subject of subjects) {
+    if (subject.personId && subjectHasFace(subject)) persons.add(subject.personId);
+  }
+  for (const cluster of clusters) {
+    if (cluster.confirmed && cluster.person_id) persons.add(cluster.person_id);
+  }
+  return persons;
+}
+
 /** A committed subject is cleared only when the match is confirmed and carries all three evidence gates. */
 export function clearedSubject(subject: Subject): boolean {
   return (
     subject.confirmed &&
     Boolean(subject.personId) &&
-    Boolean(subject.faceTrackId) &&
+    subjectHasFace(subject) &&
     subject.voiceprint
   );
 }
@@ -190,7 +235,7 @@ export function missingEvidence(subject: Subject): string[] {
     missing.push(subject.personId ? 'an unconfirmed match' : 'no stamped match');
   }
   if (!subject.personId) missing.push('no person');
-  if (!subject.faceTrackId) missing.push('no face track');
+  if (!subjectHasFace(subject)) missing.push('no face');
   if (!subject.voiceprint) missing.push('no voiceprint');
   return missing;
 }
@@ -277,6 +322,55 @@ export function clipRange(
   const cap = Math.max(0, maxSeconds);
   const endS = Math.min(Math.max(longest.end_s, startS), startS + cap);
   return { startS, endS };
+}
+
+/** Normalise a mic key or person label for matching: casefold, strip non-alphanumerics. */
+export function normalizeMicKey(value: string): string {
+  return value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+/**
+ * The unique person a dedicated mic key names, matched (normalised) against
+ * person names, aliases and mic track titles. Ambiguous or absent matches
+ * prefill nothing; a prefill is a draft suggestion, never a confirmation.
+ */
+export function micPrefillPersonId(
+  micKey: string | null | undefined,
+  people: readonly Person[],
+): string | null {
+  const needle = normalizeMicKey(micKey ?? '');
+  if (!needle) return null;
+  const matches = people.filter((person) => {
+    const labels = [
+      person.name,
+      ...(person.aliases ?? []),
+      ...((person.mics ?? []).map((mic) => mic.track_title)),
+    ];
+    return labels.some((label) => normalizeMicKey(label) === needle);
+  });
+  return matches.length === 1 ? matches[0].id : null;
+}
+
+/** Display label for a dedicated-mic subject: the mic key, uppercased. */
+export function subjectMicLabel(subject: Subject): string | null {
+  return subject.micKey ? subject.micKey.toUpperCase() : null;
+}
+
+/** Display label for a face cluster key (`fc1` → `FC1`). */
+export function faceClusterLabel(key: string): string {
+  return key.toUpperCase();
+}
+
+/** Display status for one face cluster's person assignment. */
+export function faceClusterStatus(
+  cluster: FaceCluster,
+): { label: string; variant: BadgeVariant } {
+  if (cluster.mixed) return { label: 'Mixed assignment', variant: 'warning' };
+  if (cluster.confirmed) return { label: 'Confirmed', variant: 'success' };
+  if (cluster.person_id) {
+    return { label: 'Assigned (unconfirmed)', variant: 'warning' };
+  }
+  return { label: 'Unidentified', variant: 'neutral' };
 }
 
 /** The mic source feeding a `mic:<key>` cluster, if the episode has one. */

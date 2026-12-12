@@ -129,7 +129,6 @@ describe('axe', () => {
         suggestionsDismissed={false}
         onPersonChange={() => {}}
         onPeopleChange={() => {}}
-        onFaceChange={() => {}}
         onDismiss={() => {}}
         onOpenMerge={() => {}}
         onOpenSplit={() => {}}

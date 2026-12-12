@@ -2,6 +2,10 @@ import type {
   ClusterSuggestion,
   EditSession,
   EpisodeDetail,
+  FaceCluster,
+  FaceClusterSuggestion,
+  FaceClusters,
+  FaceConflict,
   Faceprint,
   FaceSuggestion,
   FaceTrack,
@@ -96,6 +100,7 @@ export function makePerson(overrides: Partial<Person> = {}): Person {
     name: 'Moran',
     role: 'host',
     aliases: [],
+    mics: [],
     consent: {},
     created_at: '2026-01-01T00:00:00Z',
     updated_at: '2026-01-01T00:00:00Z',
@@ -161,6 +166,55 @@ export function makeMatch(overrides: Partial<MatchOverview> = {}): MatchOverview
     turn_count: 1,
     duration_s: 10,
     voiceprint: false,
+    face: false,
+    mic_key: null,
+    ...overrides,
+  };
+}
+
+export const FACE_TRACK_2_ID = '45454545-4545-4545-8545-454545454545';
+
+export function makeFaceCluster(overrides: Partial<FaceCluster> = {}): FaceCluster {
+  return {
+    key: 'fc1',
+    track_ids: [FACE_ID],
+    representative_track_id: FACE_ID,
+    person_id: null,
+    person_name: null,
+    confirmed: false,
+    mixed: false,
+    embedding_ready: true,
+    source_keys: ['host'],
+    ...overrides,
+  };
+}
+
+export function makeFaceClusterSuggestion(
+  overrides: Partial<FaceClusterSuggestion> = {},
+): FaceClusterSuggestion {
+  return {
+    left_key: 'fc1',
+    right_key: 'fc2',
+    avg_cos: 0.72,
+    min_cos: 0.66,
+    reasons: ['same seat on both cameras'],
+    ...overrides,
+  };
+}
+
+export function makeFaceConflict(overrides: Partial<FaceConflict> = {}): FaceConflict {
+  return {
+    track_ids: [FACE_ID, FACE_TRACK_2_ID],
+    ...overrides,
+  };
+}
+
+export function makeFaceClusters(overrides: Partial<FaceClusters> = {}): FaceClusters {
+  return {
+    clusters: [makeFaceCluster()],
+    suggestions: [],
+    conflicts: [],
+    excluded_track_ids: [],
     ...overrides,
   };
 }
@@ -266,6 +320,8 @@ export function makeSubject(overrides: Partial<Subject> = {}): Subject {
     personId: null,
     personName: null,
     faceTrackId: null,
+    face: false,
+    micKey: null,
     score: 0,
     margin: 0,
     method: '',

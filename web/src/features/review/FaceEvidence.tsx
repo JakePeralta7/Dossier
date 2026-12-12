@@ -1,39 +1,19 @@
 import { useState } from 'react';
-import { ImageOff, User, X } from 'lucide-react';
-import { Button } from '@ui';
+import { ImageOff, User } from 'lucide-react';
 import { api } from '../../api/client';
 import { formatTimestamp } from '../../api/format';
-import type { FaceTrack, Source } from '../../api/types';
-import { faceCandidates } from './review';
-import type { FaceCandidate, ReviewDraft, Subject } from './types';
-
-/** Candidates shown before the contact sheet is expanded. */
-const INITIAL_CANDIDATES = 12;
+import type { FaceCluster, FaceTrack, Source } from '../../api/types';
+import { faceClusterLabel, subjectHasFace } from './review';
+import type { Subject } from './types';
 
 export interface FaceEvidenceProps {
   subject: Subject;
-  draft: ReviewDraft;
+  /** The draft (or filed) person the exhibit describes. */
+  personId: string;
+  personName: string | null;
+  faceClusters: readonly FaceCluster[];
   tracks: FaceTrack[];
   sources: Source[];
-  onFaceChange: (trackId: string) => void;
-}
-
-/**
- * The collapsed contact sheet, capped at `INITIAL_CANDIDATES` but always
- * keeping the assigned candidate on screen so its selected ring stays visible.
- */
-function visibleCandidates(
-  all: FaceCandidate[],
-  assignedTrackId: string | null,
-  expanded: boolean,
-): FaceCandidate[] {
-  if (expanded || all.length <= INITIAL_CANDIDATES) return all;
-  const head = all.slice(0, INITIAL_CANDIDATES);
-  if (!assignedTrackId || head.some((candidate) => candidate.trackId === assignedTrackId)) {
-    return head;
-  }
-  const assigned = all.find((candidate) => candidate.trackId === assignedTrackId);
-  return assigned ? [...all.slice(0, INITIAL_CANDIDATES - 1), assigned] : head;
 }
 
 function quality(value: number): string {
@@ -69,152 +49,96 @@ function FaceThumb({
   );
 }
 
-/** The candidate shape for a track that `faceCandidates` did not return. */
-function candidateForTrack(
-  track: FaceTrack,
-  sourceById: Map<string, Source>,
-): FaceCandidate {
-  return {
-    trackId: track.id,
-    cluster: track.cluster,
-    angleKey: sourceById.get(track.source_id)?.key ?? 'Unknown camera',
-    startS: track.start_s,
-    endS: track.end_s,
-    quality: track.quality,
-    thumbUrl: api.faceThumbUrl(track.id),
-  };
-}
-
 /**
- * Face half of the subject sheet: the mounted exhibit portrait plus a contact
- * sheet of the best face track per cluster. It only edits the review draft;
- * persisting the choice belongs to the stamp action.
+ * Read-only face half of the subject sheet. Face evidence attaches to the
+ * person, separately from voice, in the Face clusters section; this exhibit
+ * only shows what is already attached to the chosen person (a confirmed
+ * face-cluster assignment, else their legacy face track) and never picks one.
  */
 export function FaceEvidence({
   subject,
-  draft,
+  personId,
+  personName,
+  faceClusters,
   tracks,
   sources,
-  onFaceChange,
 }: FaceEvidenceProps) {
-  const [expanded, setExpanded] = useState(false);
-
   const sourceById = new Map(sources.map((source) => [source.id, source]));
-  const assignedTrackId = draft.faceTrackId;
-  const assignedTrack = tracks.find((track) => track.id === assignedTrackId) ?? null;
-  const assignedAngle = assignedTrack
-    ? (sourceById.get(assignedTrack.source_id)?.key ?? 'Unknown camera')
+  const trimmedPersonId = personId.trim();
+  const attachedCluster =
+    faceClusters.find(
+      (cluster) => cluster.confirmed && cluster.person_id === trimmedPersonId,
+    ) ?? null;
+  const legacyTrackId =
+    trimmedPersonId && trimmedPersonId === (subject.personId ?? '')
+      ? (subject.faceTrackId ?? '')
+      : '';
+  const displayTrackId = attachedCluster
+    ? attachedCluster.representative_track_id
+    : legacyTrackId;
+  const displayTrack =
+    tracks.find((track) => track.id === displayTrackId) ?? null;
+  const displayAngle = displayTrack
+    ? (sourceById.get(displayTrack.source_id)?.key ?? 'Unknown camera')
     : null;
-
-  const baseCandidates = faceCandidates(tracks, sources);
-  // A persisted assignment may not be its cluster's best track; keep it on the
-  // sheet so the selected ring has a tile to live on.
-  const candidates =
-    assignedTrack && !baseCandidates.some((candidate) => candidate.trackId === assignedTrack.id)
-      ? [...baseCandidates, candidateForTrack(assignedTrack, sourceById)].sort(
-          (left, right) => right.quality - left.quality,
-        )
-      : baseCandidates;
-  const visible = visibleCandidates(candidates, assignedTrackId, expanded);
+  const hasFace = Boolean(
+    attachedCluster ||
+      legacyTrackId ||
+      (trimmedPersonId &&
+        trimmedPersonId === (subject.personId ?? '') &&
+        subjectHasFace(subject)),
+  );
+  const who = personName ?? 'this person';
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-start gap-4">
-        <div className="photo-mount h-40 w-32 shrink-0">
-          {assignedTrackId ? (
-            <FaceThumb
-              key={assignedTrackId}
-              src={api.faceThumbUrl(assignedTrackId)}
-              alt={`Assigned face exhibit for ${subject.code}`}
-              iconSize={28}
-            />
-          ) : (
-            <div className="case-silhouette flex h-full w-full flex-col items-center justify-center gap-2 px-3">
-              <User size={32} aria-hidden="true" />
-              <span className="case-redaction w-full" aria-hidden="true" />
-              <span className="sr-only">No face attached</span>
-            </div>
-          )}
-        </div>
-        <div className="min-w-0 flex-1 space-y-2">
-          {assignedTrackId ? (
-            <>
-              <p className="text-sm font-medium text-fg">Assigned face</p>
-              <p className="case-meta">
-                {assignedAngle ?? 'Unknown camera'} · start{' '}
-                {formatTimestamp(assignedTrack?.start_s ?? Number.NaN)} · quality{' '}
-                {quality(assignedTrack?.quality ?? Number.NaN)}
-              </p>
-              <Button
-                variant="ghost"
-                size="xs"
-                onClick={() => onFaceChange('')}
-                startIcon={<X size={14} />}
-              >
-                Remove from draft
-              </Button>
-            </>
-          ) : (
-            <p className="text-sm text-fg-muted">
-              No face attached. Pick a candidate from the contact sheet to mount one.
-            </p>
-          )}
-        </div>
-      </div>
-
-      <div className="space-y-2 border-t border-border pt-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="case-meta">
-            Contact sheet · {candidates.length}{' '}
-            {candidates.length === 1 ? 'candidate' : 'candidates'}
-          </p>
-          {candidates.length > INITIAL_CANDIDATES ? (
-            <Button
-              variant="ghost"
-              size="xs"
-              aria-expanded={expanded}
-              aria-controls="face-candidate-grid"
-              onClick={() => setExpanded((current) => !current)}
-            >
-              {expanded ? 'Show fewer' : `Show all ${candidates.length}`}
-            </Button>
-          ) : null}
-        </div>
-
-        {candidates.length === 0 ? null : (
-          <div
-            id="face-candidate-grid"
-            role="group"
-            aria-label="Face candidates"
-            className="grid grid-cols-3 gap-2 sm:grid-cols-4"
-          >
-            {visible.map((candidate) => {
-              const selected = candidate.trackId === assignedTrackId;
-              return (
-                <button
-                  key={candidate.trackId}
-                  type="button"
-                  aria-pressed={selected}
-                  title={`${candidate.angleKey} · ${formatTimestamp(candidate.startS)} · quality ${quality(candidate.quality)}`}
-                  onClick={() => onFaceChange(candidate.trackId)}
-                  className="case-face-candidate focus-ring overflow-hidden text-left"
-                >
-                  <span className="block aspect-square overflow-hidden bg-bg-muted">
-                    <FaceThumb src={candidate.thumbUrl} alt="" />
-                  </span>
-                  <span className="block space-y-0.5 p-2">
-                    <span className="case-meta block break-words">
-                      {candidate.angleKey}
-                    </span>
-                    <span className="block text-xs text-fg-muted">
-                      {formatTimestamp(candidate.startS)}
-                    </span>
-                    <span className="case-meta block">quality {quality(candidate.quality)}</span>
-                  </span>
-                </button>
-              );
-            })}
+    <div className="flex flex-wrap items-start gap-4">
+      <div className="photo-mount h-40 w-32 shrink-0">
+        {displayTrackId ? (
+          <FaceThumb
+            key={displayTrackId}
+            src={api.faceThumbUrl(displayTrackId)}
+            alt={`Face attached to ${who}`}
+            iconSize={28}
+          />
+        ) : (
+          <div className="case-silhouette flex h-full w-full flex-col items-center justify-center gap-2 px-3">
+            <User size={32} aria-hidden="true" />
+            <span className="case-redaction w-full" aria-hidden="true" />
+            <span className="sr-only">No face attached</span>
           </div>
+        )}
+      </div>
+      <div className="min-w-0 flex-1 space-y-2">
+        {hasFace ? (
+          <>
+            <p className="text-sm font-medium text-fg">Face attached to {who}</p>
+            <p className="case-meta">
+              {attachedCluster
+                ? `Face cluster ${faceClusterLabel(attachedCluster.key)}`
+                : 'Legacy face track'}
+              {displayTrack
+                ? ` · ${displayAngle ?? 'Unknown camera'} · start ${formatTimestamp(displayTrack.start_s)} · quality ${quality(displayTrack.quality)}`
+                : ''}
+            </p>
+            <p className="text-xs text-fg-muted">
+              Managed in the Face clusters section; the voice stamp does not
+              change it.
+            </p>
+          </>
+        ) : trimmedPersonId ? (
+          <>
+            <p className="text-sm font-medium text-fg">
+              No face attached to {who}
+            </p>
+            <p className="text-sm text-fg-muted">
+              Assign one in the Face clusters section. Stamping voice is still
+              possible without it.
+            </p>
+          </>
+        ) : (
+          <p className="text-sm text-fg-muted">
+            No person chosen yet. Their attached face, if any, shows here.
+          </p>
         )}
       </div>
     </div>
