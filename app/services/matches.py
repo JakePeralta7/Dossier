@@ -94,6 +94,12 @@ logger = logging.getLogger("dossier.matches")
 # the data model, not an operator preference.
 FACE_PRINT_DEDUPE_COSINE = 0.90
 
+# Seat-cascade episode enumeration: page size mirrors the repository
+# default; the cap (100 pages = 10,000 episodes) bounds the loop
+# provably and fails loudly instead of truncating the desired set.
+_SHOW_EPISODE_PAGE_SIZE = 100
+_SHOW_EPISODE_MAX_PAGES = 100
+
 
 @dataclass(frozen=True, slots=True)
 class MatchOverview:
@@ -1635,6 +1641,39 @@ class MatchService(BaseService):
             )
             desired[key] = (float(cx), float(cy), float(confidence), len(points))
         return desired
+    async def _all_show_episodes(self, show_id: UUID) -> list[Episode]:
+        """Every episode of a show via bounded offset pagination.
+
+        `EpisodeRepository.list_for_show` orders by (created_at desc,
+        id desc) — a total order — so pages are stable. The loop is
+        hard-capped and RAISES beyond the cap instead of silently
+        truncating: a truncated union could delete seats another
+        episode still derives. Duplicate ids across pages are dropped;
+        a repository that keeps returning the same page stalls the
+        offset and exits through the same loud cap, never an infinite
+        loop. Other callers keep the repository default page size.
+        """
+
+        repo = self._uow.repo(EpisodeRepository)
+        episodes: list[Episode] = []
+        seen: set[UUID] = set()
+        for _page in range(_SHOW_EPISODE_MAX_PAGES):
+            batch = await repo.list_for_show(
+                show_id, limit=_SHOW_EPISODE_PAGE_SIZE, offset=len(episodes)
+            )
+            for episode in batch:
+                if episode.id not in seen:
+                    seen.add(episode.id)
+                    episodes.append(episode)
+            if len(batch) < _SHOW_EPISODE_PAGE_SIZE:
+                return episodes
+        raise InvalidOperationError(
+            f"show {show_id} exceeds the "
+            f"{_SHOW_EPISODE_PAGE_SIZE * _SHOW_EPISODE_MAX_PAGES}-episode "
+            "seat-cascade cap; refusing to reconcile seats against a "
+            "truncated episode list"
+        )
+
     async def _apply_derived_seats(
         self, episode: Episode, grouping: _FaceGrouping
     ) -> tuple[tuple[DerivedSeat, ...], tuple[DerivedSeatRemoved, ...]]:
@@ -1645,20 +1684,26 @@ class MatchService(BaseService):
         seat must survive while ANY episode's current confirmed
         assignment still derives it (a per-episode desired set would
         delete other episodes' live seats on every cascade here). Cost
-        is one grouping per episode of the show per cascade, bounded by
-        show size. Derived rows desired by no episode are deleted
-        (revocation/reassignment cascade), desired derived rows are
-        upserted, and manual rows are never touched: an operator
-        adjustment survives both re-derivation and cascade, and wins
-        over a derived seat for the same (person, camera). Callers own
-        the transaction and episode lock.
+        is accepted linear in show size: one grouping per episode per
+        cascade. Locking note: the union read runs under the TRIGGER
+        episode's lock only (a show-scoped lock would invert lock
+        ordering against paths that lock the episode first, for a
+        self-healing transient): a derivation committed by another
+        episode after this snapshot can still be deleted here, but
+        the next cascade re-derives it, and the error direction is a
+        transiently missing seat (program fallback in the rough cut),
+        never a seat persisting for a revoked assignment. Derived
+        rows desired by no episode are deleted (revocation/
+        reassignment cascade), desired derived rows are upserted, and
+        manual rows are never touched: an operator adjustment
+        survives both re-derivation and cascade, and wins over a
+        derived seat for the same (person, camera). Callers own the
+        transaction and episode lock.
         """
 
         seats_repo = self._uow.repo(SeatRepository)
         desired = self._desired_seats_from_grouping(grouping)
-        episodes = await self._uow.repo(EpisodeRepository).list_for_show(
-            episode.show_id
-        )
+        episodes = await self._all_show_episodes(episode.show_id)
         for other in episodes:
             if other.id == episode.id:
                 continue

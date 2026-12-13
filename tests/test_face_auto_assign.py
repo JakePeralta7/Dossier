@@ -626,6 +626,73 @@ async def test_fit_excludes_auto_assigned_clusters_from_labels(
     calibration = models[0].metrics["thresholds"]["calibration"]
     assert calibration["auto_clusters_excluded_n"] == 1
     assert calibration["operator_labelled_only"] is True
+async def test_seat_union_paginates_beyond_first_page(
+    uow: UnitOfWork,
+) -> None:
+    show, episode_old, _sources, person_a, person_b, tracks = await _world(uow)
+    service = await _enrol_ab(uow, episode_old.id, tracks, person_a.id, person_b.id)
+    await service.derive_seats(episode_old.id)
+    repo = uow.repo(SeatRepository)
+    old_seat = await repo.get(person_a.id, "wide")
+    assert old_seat is not None and old_seat.cx == pytest.approx(0.30)
+    # Newest episode derives the same (person, camera) seat at a new centre.
+    season_b, _count = await SeasonService(uow).create(show.id, "Season 2")
+    episode_new = await EpisodeService(uow).create(
+        show.id, "New Episode", season_id=season_b.id
+    )
+    source_new = await uow.repo(SourceRepository).add(
+        Source(episode_id=episode_new.id, kind="angle", key="wide", path="wide/new")
+    )
+    track_new = _track_row(
+        episode_new.id,
+        source_new.id,
+        "wide:n1",
+        _emb((0, 1.0), (1, 0.02)),
+        operator="op-new",
+        centres=[(0.8, 0.8), (0.8, 0.8)],
+    )
+    async with uow.transaction():
+        uow.session.add(track_new)
+        await uow.session.flush()
+    key_new = await _key_for(service, episode_new.id, track_new.id)
+    await service.assign_face_cluster(
+        episode_new.id, key_new, person_id=person_a.id, confirmed=True
+    )
+    moved = await repo.get(person_a.id, "wide")
+    assert moved is not None and moved.cx == pytest.approx(0.8)
+    # 99 filler episodes: the old episode is now beyond the first page
+    # (repository order is created_at desc, id desc; 101 episodes total).
+    for index in range(99):
+        await EpisodeService(uow).create(
+            show.id, f"Filler {index}", season_id=season_b.id
+        )
+    # Revoking in the newest episode must consult the oldest episode too:
+    # the seat survives and falls back to the old episode's centre.
+    await service.assign_face_cluster(episode_new.id, key_new, person_id=None)
+    surviving = await repo.get(person_a.id, "wide")
+    assert surviving is not None
+    assert surviving.cx == pytest.approx(0.30)
+    assert surviving.origin == "derived"
+
+
+async def test_show_episode_pagination_cap_is_loud(
+    uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _show, episode, _sources, _a, _b, _tracks = await _world(uow)
+    import app.services.matches as matches_module
+    from app.repositories.episode import EpisodeRepository
+
+    monkeypatch.setattr(matches_module, "_SHOW_EPISODE_MAX_PAGES", 2)
+
+    async def endless(self, show_id, *, limit=100, offset=0):  # type: ignore[no-untyped-def]
+        return [
+            type("Ep", (), {"id": new_uuid7()})() for _ in range(limit)
+        ]
+
+    monkeypatch.setattr(EpisodeRepository, "list_for_show", endless)
+    service = MatchService(uow, store=FakeObjectStore())
+    with pytest.raises(InvalidOperationError, match="cap"):
+        await service._all_show_episodes(episode.show_id)
 
 async def test_api_enrol_fit_auto_assign_seats(
     client: AsyncClient, uow: UnitOfWork
