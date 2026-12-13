@@ -13,6 +13,7 @@ from app.api.resources import router as resources_router
 from app.api.seasons import router as seasons_router
 from app.api.setup import router as setup_router
 from app.api.shows import router as shows_router
+from app.api.stats import router as stats_router
 from app.api.tracks import router as tracks_router
 from app.api.training import router as training_router
 from app.api.websocket import router as websocket_router
@@ -21,6 +22,7 @@ api_router = APIRouter()
 api_router.include_router(health_router)
 api_router.include_router(setup_router)
 api_router.include_router(shows_router)
+api_router.include_router(stats_router)
 api_router.include_router(episodes_router)
 api_router.include_router(edits_router)
 api_router.include_router(resources_router)
@@ -46,6 +48,7 @@ __all__ = [
     "seasons_router",
     "setup_router",
     "shows_router",
+    "stats_router",
     "tracks_router",
     "training_router",
     "websocket_router",

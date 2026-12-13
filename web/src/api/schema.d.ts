@@ -230,6 +230,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/episodes/{episode_id}/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Episode Stats */
+        get: operations["get_episode_stats_api_episodes__episode_id__stats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/shows/{show_id}/seasons/{season_id}/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Season Stats */
+        get: operations["get_season_stats_api_shows__show_id__seasons__season_id__stats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/shows/{show_id}/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Show Stats */
+        get: operations["get_show_stats_api_shows__show_id__stats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/shows/{show_id}/episodes": {
         parameters: {
             query?: never;
@@ -1715,6 +1766,47 @@ export interface components {
             /** Face Suggestions */
             face_suggestions: components["schemas"]["FaceSuggestionOut"][];
         };
+        /** CoverageStatsOut */
+        CoverageStatsOut: {
+            /** Segments Total */
+            segments_total: number;
+            /** Segments Attributed */
+            segments_attributed: number;
+            /** Segments Attributed Pct */
+            segments_attributed_pct: number;
+            /** Segment Duration S */
+            segment_duration_s: number;
+            /** Segment Duration Attributed S */
+            segment_duration_attributed_s: number;
+            /** Segment Duration Attributed Pct */
+            segment_duration_attributed_pct: number;
+            /** Turns Total */
+            turns_total: number;
+            /** Turns Attributed */
+            turns_attributed: number;
+            /** Turns Attributed Pct */
+            turns_attributed_pct: number;
+            /** Unattributed S */
+            unattributed_s: number;
+            /** Unattributed Segment S */
+            unattributed_segment_s: number;
+            /** Asd Available */
+            asd_available: boolean;
+            /** Asd Scored Share Pct */
+            asd_scored_share_pct: number;
+            /** Asd Chunked Entries */
+            asd_chunked_entries: number;
+            /** Asd Legacy Entries */
+            asd_legacy_entries: number;
+            /** Asd Frame S */
+            asd_frame_s: number;
+            /** Unassigned Face Clusters */
+            unassigned_face_clusters: number;
+            /** Transcript Available */
+            transcript_available: boolean;
+            /** Mean Speaker Confidence */
+            mean_speaker_confidence: number | null;
+        };
         /** DeriveSeatsOut */
         DeriveSeatsOut: {
             /**
@@ -1990,6 +2082,48 @@ export interface components {
         EpisodeSeasonUpdate: {
             /** Season Id */
             season_id: string | null;
+        };
+        /** EpisodeStatsOut */
+        EpisodeStatsOut: {
+            /**
+             * Episode Id
+             * Format: uuid
+             */
+            episode_id: string;
+            /**
+             * Show Id
+             * Format: uuid
+             */
+            show_id: string;
+            /** Season Id */
+            season_id: string | null;
+            /** Runtime S */
+            runtime_s: number;
+            /** Cast Size */
+            cast_size: number;
+            /** Total Speaking S */
+            total_speaking_s: number;
+            /** Speech S */
+            speech_s: number;
+            /** Overlapped S */
+            overlapped_s: number;
+            /** Overlapped Pct Runtime */
+            overlapped_pct_runtime: number;
+            /** Silence S */
+            silence_s: number;
+            /** Silence Ratio */
+            silence_ratio: number;
+            /** Pairwise */
+            pairwise: components["schemas"]["PairOverlapOut"][];
+            /** Median Response Latency S */
+            median_response_latency_s: number | null;
+            /** Response Latency Count */
+            response_latency_count: number;
+            /** Longest Pause S */
+            longest_pause_s: number;
+            /** Persons */
+            persons: components["schemas"]["PersonStatsOut"][];
+            coverage: components["schemas"]["CoverageStatsOut"];
         };
         /**
          * EpisodeStatus
@@ -2690,6 +2824,27 @@ export interface components {
             /** Offset */
             offset: number;
         };
+        /** PairOverlapOut */
+        PairOverlapOut: {
+            /**
+             * Person Id
+             * Format: uuid
+             */
+            person_id: string;
+            /** Person Name */
+            person_name: string;
+            /**
+             * Other Person Id
+             * Format: uuid
+             */
+            other_person_id: string;
+            /** Other Person Name */
+            other_person_name: string;
+            /** Overlap S */
+            overlap_s: number;
+            /** Events */
+            events: number;
+        };
         /**
          * PensieveExportRequest
          * @description Optional body for ``POST /api/shows/{id}/export/pensieve``.
@@ -2802,6 +2957,69 @@ export interface components {
             /** Mics */
             mics?: components["schemas"]["MicOut"][];
         };
+        /** PersonStatsOut */
+        PersonStatsOut: {
+            /**
+             * Person Id
+             * Format: uuid
+             */
+            person_id: string;
+            /** Person Name */
+            person_name: string;
+            /** Speaking S */
+            speaking_s: number;
+            /** Speaking Share Pct */
+            speaking_share_pct: number;
+            /** Turn Count */
+            turn_count: number;
+            /** Mean Turn S */
+            mean_turn_s: number;
+            /** Median Turn S */
+            median_turn_s: number;
+            /** Words */
+            words: number;
+            /** Words Per Minute */
+            words_per_minute: number;
+            /** Segment S */
+            segment_s: number;
+            /** Longest Monologue S */
+            longest_monologue_s: number;
+            /** Screen S */
+            screen_s: number;
+            /** Screen Pct Runtime */
+            screen_pct_runtime: number;
+            /** Speaking Visible S */
+            speaking_visible_s: number;
+            /** Speaking Visible Share Pct */
+            speaking_visible_share_pct: number;
+            /** Interruptions */
+            interruptions: number;
+            /** Interruption Attempts */
+            interruption_attempts: number;
+            /** Successful Interruption Rate */
+            successful_interruption_rate: number;
+            /** Backchannels */
+            backchannels: number;
+            /** Appearances Speaking */
+            appearances_speaking: number;
+            /** Appearances Visible */
+            appearances_visible: number;
+            /** Cleared */
+            cleared?: boolean | null;
+            /** Clearance Missing */
+            clearance_missing?: string[];
+            /**
+             * Clusters Total
+             * @default 0
+             */
+            clusters_total: number;
+            /**
+             * Clusters Cleared
+             * @default 0
+             */
+            clusters_cleared: number;
+            audit?: components["schemas"]["SpeakerAuditStatsOut"] | null;
+        };
         /** PersonUpdate */
         PersonUpdate: {
             /** Name */
@@ -2907,6 +3125,51 @@ export interface components {
             metadata?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /** RollupStatsOut */
+        RollupStatsOut: {
+            /** Scope */
+            scope: string;
+            /**
+             * Show Id
+             * Format: uuid
+             */
+            show_id: string;
+            /** Season Id */
+            season_id: string | null;
+            /** Episode Count */
+            episode_count: number;
+            /** Runtime S */
+            runtime_s: number;
+            /** Cast Sizes */
+            cast_sizes: number[];
+            /** Cast Size Mean */
+            cast_size_mean: number;
+            /** Total Speaking S */
+            total_speaking_s: number;
+            /** Speech S */
+            speech_s: number;
+            /** Overlapped S */
+            overlapped_s: number;
+            /** Overlapped Pct Runtime */
+            overlapped_pct_runtime: number;
+            /** Silence S */
+            silence_s: number;
+            /** Silence Ratio */
+            silence_ratio: number;
+            /** Pairwise */
+            pairwise: components["schemas"]["PairOverlapOut"][];
+            /** Median Response Latency S */
+            median_response_latency_s: number | null;
+            /** Response Latency Count */
+            response_latency_count: number;
+            /** Longest Pause S */
+            longest_pause_s: number;
+            /** Audit Flag Episodes */
+            audit_flag_episodes: number;
+            /** Persons */
+            persons: components["schemas"]["PersonStatsOut"][];
+            coverage: components["schemas"]["CoverageStatsOut"];
         };
         /**
          * S3ConnectionTestOut
@@ -3311,6 +3574,17 @@ export interface components {
             person_id: string;
             /** Person Name */
             person_name: string;
+            /** Expected Speech S */
+            expected_speech_s: number;
+            /** Detected Speech S */
+            detected_speech_s: number;
+            /** Detected */
+            detected: boolean;
+            /** Reason */
+            reason: string;
+        };
+        /** SpeakerAuditStatsOut */
+        SpeakerAuditStatsOut: {
             /** Expected Speech S */
             expected_speech_s: number;
             /** Detected Speech S */
@@ -4014,6 +4288,127 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Page_PersonOut_"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    get_episode_stats_api_episodes__episode_id__stats_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EpisodeStatsOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    get_season_stats_api_shows__show_id__seasons__season_id__stats_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                show_id: string;
+                season_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RollupStatsOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    get_show_stats_api_shows__show_id__stats_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                show_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RollupStatsOut"];
                 };
             };
             /** @description Resource not found */

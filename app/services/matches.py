@@ -2615,6 +2615,12 @@ def _missing_evidence(row: MatchOverview) -> list[str]:
     return missing
 
 
+def missing_evidence(row: MatchOverview) -> list[str]:
+    """Public reuse of the clearance rule (see _missing_evidence)."""
+
+    return _missing_evidence(row)
+
+
 def _normalised_vector(raw: Any, cluster: str) -> list[float]:
     if not isinstance(raw, list) or not raw:
         raise InvalidOperationError(

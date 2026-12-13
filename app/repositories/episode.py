@@ -38,6 +38,25 @@ class EpisodeRepository(BaseRepository[Episode]):
         )
         return list((await self._session.scalars(stmt)).all())
 
+    async def list_all_for_rollup(
+        self, show_id: UUID, season_id: UUID | None = None
+    ) -> list[Episode]:
+        """Every episode of a show (optionally one season), oldest first.
+
+        Stats rollups aggregate over the whole scope, so there is no
+        pagination here; chronological order keeps per-episode lists
+        (cast sizes) deterministic.
+        """
+
+        stmt = (
+            self._select()
+            .where(Episode.show_id == show_id)
+            .order_by(Episode.created_at, Episode.id)
+        )
+        if season_id is not None:
+            stmt = stmt.where(Episode.season_id == season_id)
+        return list((await self._session.scalars(stmt)).all())
+
     async def count_for_show(self, show_id: UUID) -> int:
         stmt = (
             select(func.count())

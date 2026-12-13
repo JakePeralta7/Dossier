@@ -28,6 +28,7 @@ import {
   sourceKindLabel,
 } from "../api/format";
 import type { EpisodeDetail, FaceTrack, Season, Source, SpeakerTurn } from "../api/types";
+import { EpisodeStatsPanel } from "../features/stats/StatsPanel";
 import { AnalysisPanel } from "../features/timeline/AnalysisPanel";
 import { FaceGallery } from "../features/timeline/FaceGallery";
 import { Timeline } from "../features/timeline/Timeline";
@@ -271,9 +272,7 @@ export function EpisodePage() {
       await api.setSourceKind(episode.id, source.id, kind);
       await load();
     } catch (err) {
-      setSourceKindError(
-        err instanceof Error ? err.message : "Could not update the source role.",
-      );
+      setSourceKindError(err instanceof Error ? err.message : "Could not update the source role.");
     } finally {
       setSourceKindBusyId(null);
     }
@@ -527,6 +526,7 @@ export function EpisodePage() {
               selectedSourceId={selectedId}
               onSeek={seek}
             />
+            <EpisodeStatsPanel episodeId={episode.id} />
             <TranscriptPanel
               key={episode.id}
               episodeId={episode.id}

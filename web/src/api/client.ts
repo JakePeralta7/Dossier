@@ -1,13 +1,14 @@
 import { ApiError, errorMessage } from "./errors";
 import type {
+  AutoAssignFit,
+  AutoAssignRun,
+  DeriveSeatsOut,
   EditBundle,
   EditRevision,
   EditSession,
   Episode,
   EpisodeDetail,
-  AutoAssignFit,
-  AutoAssignRun,
-  DeriveSeatsOut,
+  EpisodeStats,
   FaceCluster,
   FaceClusterEnrolOut,
   FaceClusters,
@@ -25,24 +26,24 @@ import type {
   PersonMatch,
   Ready,
   Resource,
-  SeatOut,
-  SeedProposals,
+  RollupStats,
   S3AddressingStyle,
   S3ConnectionTest,
   Season,
+  SeatOut,
+  SeedProposals,
   SetupStatus,
   Show,
   ShowDetail,
   Source,
-
-  SpeakerResolution,
-  TurnSpeakerOverride,
-  UnattributedTurn,
   SpeakerAudit,
+  SpeakerResolution,
   SpeakerTurn,
   TrainingRun,
   TrainingRunCreate,
   Transcript,
+  TurnSpeakerOverride,
+  UnattributedTurn,
   Voiceprint,
 } from "./types";
 import { uploadForm } from "./upload";
@@ -279,11 +280,19 @@ export const api = {
   listTurns: (episodeId: string, limit = 500, offset = 0) =>
     request<Page<SpeakerTurn>>(`/api/episodes/${episodeId}/turns?limit=${limit}&offset=${offset}`),
   listSpeakerAudit: (episodeId: string, limit = 500, offset = 0) =>
-    request<Page<SpeakerAudit>>(`/api/episodes/${episodeId}/speaker-audit?limit=${limit}&offset=${offset}`),
+    request<Page<SpeakerAudit>>(
+      `/api/episodes/${episodeId}/speaker-audit?limit=${limit}&offset=${offset}`,
+    ),
+  getEpisodeStats: (episodeId: string) => request<EpisodeStats>(`/api/episodes/${episodeId}/stats`),
+  getSeasonStats: (showId: string, seasonId: string) =>
+    request<RollupStats>(`/api/shows/${showId}/seasons/${seasonId}/stats`),
+  getShowStats: (showId: string) => request<RollupStats>(`/api/shows/${showId}/stats`),
   runSpeakerResolution: (episodeId: string) =>
     request<SpeakerResolution>(`/api/episodes/${episodeId}/speaker-resolution`, { method: "POST" }),
   listUnattributedTurns: (episodeId: string, limit = 500, offset = 0) =>
-    request<Page<UnattributedTurn>>(`/api/episodes/${episodeId}/unattributed-turns?limit=${limit}&offset=${offset}`),
+    request<Page<UnattributedTurn>>(
+      `/api/episodes/${episodeId}/unattributed-turns?limit=${limit}&offset=${offset}`,
+    ),
   assignTurnSpeaker: (episodeId: string, turnId: string, personId: string) =>
     request<TurnSpeakerOverride>(`/api/episodes/${episodeId}/turns/${turnId}/speaker-override`, {
       method: "POST",
@@ -360,11 +369,7 @@ export const api = {
       {},
     ),
   runFaceAutoAssign: (episodeId: string) =>
-    jsonRequest<AutoAssignRun>(
-      `/api/episodes/${episodeId}/face-clusters/auto-assign`,
-      "POST",
-      {},
-    ),
+    jsonRequest<AutoAssignRun>(`/api/episodes/${episodeId}/face-clusters/auto-assign`, "POST", {}),
   deriveSeats: (episodeId: string) =>
     jsonRequest<DeriveSeatsOut>(`/api/episodes/${episodeId}/seats/derive`, "POST", {}),
   setPersonSeat: (

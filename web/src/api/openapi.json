@@ -664,6 +664,175 @@
         }
       }
     },
+    "/api/episodes/{episode_id}/stats": {
+      "get": {
+        "tags": [
+          "stats"
+        ],
+        "summary": "Get Episode Stats",
+        "operationId": "get_episode_stats_api_episodes__episode_id__stats_get",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EpisodeStatsOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/shows/{show_id}/seasons/{season_id}/stats": {
+      "get": {
+        "tags": [
+          "stats"
+        ],
+        "summary": "Get Season Stats",
+        "operationId": "get_season_stats_api_shows__show_id__seasons__season_id__stats_get",
+        "parameters": [
+          {
+            "name": "show_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Show Id"
+            }
+          },
+          {
+            "name": "season_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Season Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RollupStatsOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/shows/{show_id}/stats": {
+      "get": {
+        "tags": [
+          "stats"
+        ],
+        "summary": "Get Show Stats",
+        "operationId": "get_show_stats_api_shows__show_id__stats_get",
+        "parameters": [
+          {
+            "name": "show_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Show Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RollupStatsOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/shows/{show_id}/episodes": {
       "get": {
         "tags": [
@@ -6759,6 +6928,117 @@
         ],
         "title": "ClusterSuggestionOut"
       },
+      "CoverageStatsOut": {
+        "properties": {
+          "segments_total": {
+            "type": "integer",
+            "title": "Segments Total"
+          },
+          "segments_attributed": {
+            "type": "integer",
+            "title": "Segments Attributed"
+          },
+          "segments_attributed_pct": {
+            "type": "number",
+            "title": "Segments Attributed Pct"
+          },
+          "segment_duration_s": {
+            "type": "number",
+            "title": "Segment Duration S"
+          },
+          "segment_duration_attributed_s": {
+            "type": "number",
+            "title": "Segment Duration Attributed S"
+          },
+          "segment_duration_attributed_pct": {
+            "type": "number",
+            "title": "Segment Duration Attributed Pct"
+          },
+          "turns_total": {
+            "type": "integer",
+            "title": "Turns Total"
+          },
+          "turns_attributed": {
+            "type": "integer",
+            "title": "Turns Attributed"
+          },
+          "turns_attributed_pct": {
+            "type": "number",
+            "title": "Turns Attributed Pct"
+          },
+          "unattributed_s": {
+            "type": "number",
+            "title": "Unattributed S"
+          },
+          "unattributed_segment_s": {
+            "type": "number",
+            "title": "Unattributed Segment S"
+          },
+          "asd_available": {
+            "type": "boolean",
+            "title": "Asd Available"
+          },
+          "asd_scored_share_pct": {
+            "type": "number",
+            "title": "Asd Scored Share Pct"
+          },
+          "asd_chunked_entries": {
+            "type": "integer",
+            "title": "Asd Chunked Entries"
+          },
+          "asd_legacy_entries": {
+            "type": "integer",
+            "title": "Asd Legacy Entries"
+          },
+          "asd_frame_s": {
+            "type": "number",
+            "title": "Asd Frame S"
+          },
+          "unassigned_face_clusters": {
+            "type": "integer",
+            "title": "Unassigned Face Clusters"
+          },
+          "transcript_available": {
+            "type": "boolean",
+            "title": "Transcript Available"
+          },
+          "mean_speaker_confidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Speaker Confidence"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "segments_total",
+          "segments_attributed",
+          "segments_attributed_pct",
+          "segment_duration_s",
+          "segment_duration_attributed_s",
+          "segment_duration_attributed_pct",
+          "turns_total",
+          "turns_attributed",
+          "turns_attributed_pct",
+          "unattributed_s",
+          "unattributed_segment_s",
+          "asd_available",
+          "asd_scored_share_pct",
+          "asd_chunked_entries",
+          "asd_legacy_entries",
+          "asd_frame_s",
+          "unassigned_face_clusters",
+          "transcript_available",
+          "mean_speaker_confidence"
+        ],
+        "title": "CoverageStatsOut"
+      },
       "DeriveSeatsOut": {
         "properties": {
           "episode_id": {
@@ -7363,6 +7643,122 @@
           "season_id"
         ],
         "title": "EpisodeSeasonUpdate"
+      },
+      "EpisodeStatsOut": {
+        "properties": {
+          "episode_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Episode Id"
+          },
+          "show_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Show Id"
+          },
+          "season_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Season Id"
+          },
+          "runtime_s": {
+            "type": "number",
+            "title": "Runtime S"
+          },
+          "cast_size": {
+            "type": "integer",
+            "title": "Cast Size"
+          },
+          "total_speaking_s": {
+            "type": "number",
+            "title": "Total Speaking S"
+          },
+          "speech_s": {
+            "type": "number",
+            "title": "Speech S"
+          },
+          "overlapped_s": {
+            "type": "number",
+            "title": "Overlapped S"
+          },
+          "overlapped_pct_runtime": {
+            "type": "number",
+            "title": "Overlapped Pct Runtime"
+          },
+          "silence_s": {
+            "type": "number",
+            "title": "Silence S"
+          },
+          "silence_ratio": {
+            "type": "number",
+            "title": "Silence Ratio"
+          },
+          "pairwise": {
+            "items": {
+              "$ref": "#/components/schemas/PairOverlapOut"
+            },
+            "type": "array",
+            "title": "Pairwise"
+          },
+          "median_response_latency_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Response Latency S"
+          },
+          "response_latency_count": {
+            "type": "integer",
+            "title": "Response Latency Count"
+          },
+          "longest_pause_s": {
+            "type": "number",
+            "title": "Longest Pause S"
+          },
+          "persons": {
+            "items": {
+              "$ref": "#/components/schemas/PersonStatsOut"
+            },
+            "type": "array",
+            "title": "Persons"
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/CoverageStatsOut"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "episode_id",
+          "show_id",
+          "season_id",
+          "runtime_s",
+          "cast_size",
+          "total_speaking_s",
+          "speech_s",
+          "overlapped_s",
+          "overlapped_pct_runtime",
+          "silence_s",
+          "silence_ratio",
+          "pairwise",
+          "median_response_latency_s",
+          "response_latency_count",
+          "longest_pause_s",
+          "persons",
+          "coverage"
+        ],
+        "title": "EpisodeStatsOut"
       },
       "EpisodeStatus": {
         "type": "string",
@@ -9152,6 +9548,47 @@
         ],
         "title": "Page[UnattributedTurnOut]"
       },
+      "PairOverlapOut": {
+        "properties": {
+          "person_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Person Id"
+          },
+          "person_name": {
+            "type": "string",
+            "title": "Person Name"
+          },
+          "other_person_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Other Person Id"
+          },
+          "other_person_name": {
+            "type": "string",
+            "title": "Other Person Name"
+          },
+          "overlap_s": {
+            "type": "number",
+            "title": "Overlap S"
+          },
+          "events": {
+            "type": "integer",
+            "title": "Events"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "person_id",
+          "person_name",
+          "other_person_id",
+          "other_person_name",
+          "overlap_s",
+          "events"
+        ],
+        "title": "PairOverlapOut"
+      },
       "PensieveExportRequest": {
         "properties": {
           "voice_model_id": {
@@ -9380,6 +9817,159 @@
           "updated_at"
         ],
         "title": "PersonOut"
+      },
+      "PersonStatsOut": {
+        "properties": {
+          "person_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Person Id"
+          },
+          "person_name": {
+            "type": "string",
+            "title": "Person Name"
+          },
+          "speaking_s": {
+            "type": "number",
+            "title": "Speaking S"
+          },
+          "speaking_share_pct": {
+            "type": "number",
+            "title": "Speaking Share Pct"
+          },
+          "turn_count": {
+            "type": "integer",
+            "title": "Turn Count"
+          },
+          "mean_turn_s": {
+            "type": "number",
+            "title": "Mean Turn S"
+          },
+          "median_turn_s": {
+            "type": "number",
+            "title": "Median Turn S"
+          },
+          "words": {
+            "type": "integer",
+            "title": "Words"
+          },
+          "words_per_minute": {
+            "type": "number",
+            "title": "Words Per Minute"
+          },
+          "segment_s": {
+            "type": "number",
+            "title": "Segment S"
+          },
+          "longest_monologue_s": {
+            "type": "number",
+            "title": "Longest Monologue S"
+          },
+          "screen_s": {
+            "type": "number",
+            "title": "Screen S"
+          },
+          "screen_pct_runtime": {
+            "type": "number",
+            "title": "Screen Pct Runtime"
+          },
+          "speaking_visible_s": {
+            "type": "number",
+            "title": "Speaking Visible S"
+          },
+          "speaking_visible_share_pct": {
+            "type": "number",
+            "title": "Speaking Visible Share Pct"
+          },
+          "interruptions": {
+            "type": "integer",
+            "title": "Interruptions"
+          },
+          "interruption_attempts": {
+            "type": "integer",
+            "title": "Interruption Attempts"
+          },
+          "successful_interruption_rate": {
+            "type": "number",
+            "title": "Successful Interruption Rate"
+          },
+          "backchannels": {
+            "type": "integer",
+            "title": "Backchannels"
+          },
+          "appearances_speaking": {
+            "type": "integer",
+            "title": "Appearances Speaking"
+          },
+          "appearances_visible": {
+            "type": "integer",
+            "title": "Appearances Visible"
+          },
+          "cleared": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleared"
+          },
+          "clearance_missing": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Clearance Missing"
+          },
+          "clusters_total": {
+            "type": "integer",
+            "title": "Clusters Total",
+            "default": 0
+          },
+          "clusters_cleared": {
+            "type": "integer",
+            "title": "Clusters Cleared",
+            "default": 0
+          },
+          "audit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SpeakerAuditStatsOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "person_id",
+          "person_name",
+          "speaking_s",
+          "speaking_share_pct",
+          "turn_count",
+          "mean_turn_s",
+          "median_turn_s",
+          "words",
+          "words_per_minute",
+          "segment_s",
+          "longest_monologue_s",
+          "screen_s",
+          "screen_pct_runtime",
+          "speaking_visible_s",
+          "speaking_visible_share_pct",
+          "interruptions",
+          "interruption_attempts",
+          "successful_interruption_rate",
+          "backchannels",
+          "appearances_speaking",
+          "appearances_visible"
+        ],
+        "title": "PersonStatsOut"
       },
       "PersonUpdate": {
         "properties": {
@@ -9612,6 +10202,139 @@
         "additionalProperties": false,
         "type": "object",
         "title": "ResourceUpdate"
+      },
+      "RollupStatsOut": {
+        "properties": {
+          "scope": {
+            "type": "string",
+            "title": "Scope"
+          },
+          "show_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Show Id"
+          },
+          "season_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Season Id"
+          },
+          "episode_count": {
+            "type": "integer",
+            "title": "Episode Count"
+          },
+          "runtime_s": {
+            "type": "number",
+            "title": "Runtime S"
+          },
+          "cast_sizes": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Cast Sizes"
+          },
+          "cast_size_mean": {
+            "type": "number",
+            "title": "Cast Size Mean"
+          },
+          "total_speaking_s": {
+            "type": "number",
+            "title": "Total Speaking S"
+          },
+          "speech_s": {
+            "type": "number",
+            "title": "Speech S"
+          },
+          "overlapped_s": {
+            "type": "number",
+            "title": "Overlapped S"
+          },
+          "overlapped_pct_runtime": {
+            "type": "number",
+            "title": "Overlapped Pct Runtime"
+          },
+          "silence_s": {
+            "type": "number",
+            "title": "Silence S"
+          },
+          "silence_ratio": {
+            "type": "number",
+            "title": "Silence Ratio"
+          },
+          "pairwise": {
+            "items": {
+              "$ref": "#/components/schemas/PairOverlapOut"
+            },
+            "type": "array",
+            "title": "Pairwise"
+          },
+          "median_response_latency_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Response Latency S"
+          },
+          "response_latency_count": {
+            "type": "integer",
+            "title": "Response Latency Count"
+          },
+          "longest_pause_s": {
+            "type": "number",
+            "title": "Longest Pause S"
+          },
+          "audit_flag_episodes": {
+            "type": "integer",
+            "title": "Audit Flag Episodes"
+          },
+          "persons": {
+            "items": {
+              "$ref": "#/components/schemas/PersonStatsOut"
+            },
+            "type": "array",
+            "title": "Persons"
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/CoverageStatsOut"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "scope",
+          "show_id",
+          "season_id",
+          "episode_count",
+          "runtime_s",
+          "cast_sizes",
+          "cast_size_mean",
+          "total_speaking_s",
+          "speech_s",
+          "overlapped_s",
+          "overlapped_pct_runtime",
+          "silence_s",
+          "silence_ratio",
+          "pairwise",
+          "median_response_latency_s",
+          "response_latency_count",
+          "longest_pause_s",
+          "audit_flag_episodes",
+          "persons",
+          "coverage"
+        ],
+        "title": "RollupStatsOut"
       },
       "S3ConnectionTestOut": {
         "properties": {
@@ -10497,6 +11220,35 @@
           "reason"
         ],
         "title": "SpeakerAuditOut"
+      },
+      "SpeakerAuditStatsOut": {
+        "properties": {
+          "expected_speech_s": {
+            "type": "number",
+            "title": "Expected Speech S"
+          },
+          "detected_speech_s": {
+            "type": "number",
+            "title": "Detected Speech S"
+          },
+          "detected": {
+            "type": "boolean",
+            "title": "Detected"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_speech_s",
+          "detected_speech_s",
+          "detected",
+          "reason"
+        ],
+        "title": "SpeakerAuditStatsOut"
       },
       "SpeakerOverrideRequest": {
         "properties": {

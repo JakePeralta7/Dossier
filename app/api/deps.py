@@ -32,6 +32,7 @@ from app.services.people import PersonService
 from app.services.resources import ResourceService
 from app.services.seasons import SeasonService
 from app.services.shows import ShowService
+from app.services.stats import StatsService
 from app.services.tracks import TrackService
 
 
@@ -102,6 +103,10 @@ def get_track_service(uow: UoWDep) -> TrackService:
     return TrackService(uow)
 
 
+def get_stats_service(uow: UoWDep) -> StatsService:
+    return StatsService(uow)
+
+
 def get_match_service(uow: UoWDep) -> MatchService:
     async def recompute_speaker_audit(episode_id: UUID) -> None:
         await TrackService(uow).audit_episode_speakers(episode_id)
@@ -153,6 +158,7 @@ MediaServiceDep = Annotated[MediaService, Depends(get_media_service)]
 JobServiceDep = Annotated[JobService, Depends(get_job_service)]
 JobQueueDep = Annotated[JobQueue, Depends(get_job_queue)]
 TrackServiceDep = Annotated[TrackService, Depends(get_track_service)]
+StatsServiceDep = Annotated[StatsService, Depends(get_stats_service)]
 MatchServiceDep = Annotated[MatchService, Depends(get_match_service)]
 IdentityServiceDep = Annotated[IdentityService, Depends(get_identity_service)]
 TrainingRunServiceDep = Annotated[

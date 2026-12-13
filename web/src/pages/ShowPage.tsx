@@ -27,6 +27,7 @@ import { api } from "../api/client";
 import { formatDuration } from "../api/format";
 import type { Episode, OperatorSettings, Season, ShowDetail } from "../api/types";
 import { ResourcesPanel } from "../features/resources/ResourcesPanel";
+import { ShowStatsPanel } from "../features/stats/StatsPanel";
 
 const EPISODE_TONES: Record<string, BadgeVariant> = {
   pending: "neutral",
@@ -386,6 +387,7 @@ export function ShowPage() {
           <TabList>
             <TabItem id="episodes">Episodes</TabItem>
             <TabItem id="resources">Resources</TabItem>
+            <TabItem id="stats">Stats</TabItem>
           </TabList>
           <TabPanel id="episodes">
             {duplicateNotice ? (
@@ -500,6 +502,9 @@ export function ShowPage() {
           </TabPanel>
           <TabPanel id="resources" keepMounted={false}>
             <ResourcesPanel showId={id} />
+          </TabPanel>
+          <TabPanel id="stats" keepMounted={false}>
+            <ShowStatsPanel showId={id} seasons={seasons} />
           </TabPanel>
         </Tabs>
       )}

@@ -8,7 +8,9 @@ import type { EpisodeDetail, Job, Season, SpeakerTurn } from "../api/types";
 import {
   EPISODE_ID,
   makeEpisode,
+  makeEpisodeStats,
   makeJob,
+  makePersonStats,
   makeSeason,
   makeSource,
   makeTurn,
@@ -40,6 +42,7 @@ function serveEpisodeApi({
   exportFails = false,
   deleteFails = false,
   turns = [],
+  stats = makeEpisodeStats({ persons: [] }),
   episode = makeEpisode(),
   seasons = [],
   moveFails = false,
@@ -48,6 +51,7 @@ function serveEpisodeApi({
   exportFails?: boolean;
   deleteFails?: boolean;
   turns?: SpeakerTurn[];
+  stats?: ReturnType<typeof makeEpisodeStats>;
   episode?: EpisodeDetail;
   seasons?: Season[];
   moveFails?: boolean;
@@ -78,26 +82,24 @@ function serveEpisodeApi({
         season_name: season?.name ?? null,
       });
     }),
-    http.patch(
-      "/api/episodes/:id/sources/:sourceId/kind",
-      async ({ params, request }) => {
-        const body = (await request.json()) as { kind: "mic" | "mixed" };
-        const sourceId = String(params.sourceId);
-        kinds.push({ sourceId, kind: body.kind });
-        const source = episode.sources.find((row) => row.id === sourceId);
-        if (!source) {
-          return HttpResponse.json(
-            { code: "NotFoundError", detail: "source missing" },
-            { status: 404 },
-          );
-        }
-        source.kind = body.kind;
-        return HttpResponse.json(source);
-      },
-    ),
+    http.patch("/api/episodes/:id/sources/:sourceId/kind", async ({ params, request }) => {
+      const body = (await request.json()) as { kind: "mic" | "mixed" };
+      const sourceId = String(params.sourceId);
+      kinds.push({ sourceId, kind: body.kind });
+      const source = episode.sources.find((row) => row.id === sourceId);
+      if (!source) {
+        return HttpResponse.json(
+          { code: "NotFoundError", detail: "source missing" },
+          { status: 404 },
+        );
+      }
+      source.kind = body.kind;
+      return HttpResponse.json(source);
+    }),
     http.get("/api/episodes/:id/tracks", () =>
       HttpResponse.json({ items: [], total: 0, limit: 500, offset: 0 }),
     ),
+    http.get("/api/episodes/:id/stats", () => HttpResponse.json(stats)),
     http.get("/api/episodes/:id/turns", ({ request }) => {
       const params = new URL(request.url).searchParams;
       const limit = Number(params.get("limit") ?? 500);
@@ -533,5 +535,21 @@ describe("EpisodePage source roles", () => {
 
     await waitFor(() => expect(state.kinds).toEqual([{ sourceId: "src-mic", kind: "mixed" }]));
     await waitFor(() => expect(select).toHaveValue("mixed"));
+  });
+});
+
+describe("EpisodePage statistics", () => {
+  it("renders the statistics panel with a person row and coverage line", async () => {
+    serveEpisodeApi({
+      stats: makeEpisodeStats({
+        persons: [makePersonStats({ person_name: "Ada", speaking_s: 300 })],
+      }),
+    });
+    renderEpisodePage();
+    await waitForEpisode();
+
+    expect(await screen.findByText("Statistics")).toBeInTheDocument();
+    expect(await screen.findByText("Ada")).toBeInTheDocument();
+    expect(screen.getByText(/Coverage: 100\.0% of segments attributed/)).toBeInTheDocument();
   });
 });

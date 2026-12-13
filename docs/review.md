@@ -189,3 +189,96 @@ sample makes the voiceprint less trustworthy, so:
 - for a genuinely quiet mic, fix the source (gain, cabling, re-record) and
   re-run ingest/analysis rather than forcing a clearance;
 - if the clip is silent because the source is wrong, do not clear the subject.
+
+## Statistics definitions
+
+Episode, season and show statistics (GET /api/episodes/{id}/stats,
+GET /api/shows/{id}/seasons/{season_id}/stats, GET /api/shows/{id}/stats)
+are computed in app/services/stats.py from materialised tables and stored
+artifacts only (resolved speaker turns, face tracks and their confirmed
+assignments, the stored transcript, analysis/asd.json, speaker-audit rows
+and the identity-review clearance overview). No model runs at request time.
+Names below keep AMI/NIST conversation-analysis conventions as the reference
+frame; every constant was validated for magnitude against the pilot episode
+S7E10 (5,591.686 s, 8,399 resolved mic turns, 1,444 transcript segments).
+
+### Constants
+
+| Constant | Value | Rationale | S7E10 pilot magnitude |
+| --- | --- | --- | --- |
+| SEGMENT_JOIN_GAP_S | 0.3 s | Same-speaker fragments separated by at most 300 ms are one utterance for event counting (the Task 4 voice-window join precedent). Speaking seconds still use the raw resolved-turn union, so joins never invent speaking time. | 8,399 raw turns become 5,326 gap-joined segments. |
+| MIN_OVERLAP_EVENT_S | 0.3 s | Turn-transition overlaps up to roughly 200 ms are normal floor transfer, not talk-over; shorter intersections are micro-overlaps and do not count as events. | 16,177 directional talk-over events across ordered pairs (bleed-inflated, see below). |
+| INTERRUPT_GRACE_S | 1.0 s | An interruption counts only when the interrupted speaker stops within 1.0 s of the onset. | 16,383 onset attempts, 318 successful (1.9%). |
+| INTERRUPT_MIN_CONTINUE_S | 1.0 s | The interrupter must continue at least 1.0 s past the interrupted speaker's end to count as taking the floor. | Included in the 318 above. |
+| BACKCHANNEL_MAX_S | 1.0 s | Backchannels are the brief short-turn class under 1 s that overlap another person's ongoing turn without taking the floor. | 908 candidate backchannels. |
+| ASD_FPS (existing) | 25 fps | Chunked ASD entries place frame i at start_s + i / 25 (the app/services/tracks.py timeline). | Legacy file: 0 chunked entries, so scored share is honestly 0%. |
+
+### Metric definitions
+
+- Speaking seconds per person: the union (not the sum) of that person's
+  resolved turns (speaker_turn.resolved_person_id). Speaking share is
+  that person's seconds divided by the total attributed speaking seconds
+  across all people, recomputed from totals in every rollup (never an average
+  of percentages). Turn count, mean/median turn duration and longest
+  monologue use the raw resolved turns of the person.
+- Words per person: whitespace tokens (text.split()) over transcript
+  segments attributed to the person by the Task 5 segment rule. Words/min
+  divides by that person's attributed segment seconds, so the numerator and
+  denominator come from the same segments.
+- Overlap: on gap-joined segments, overlapped_s is the time at least
+  two attributed people are active at once. The pairwise matrix reports, per
+  ordered pair, the intersection seconds of the two people's segments and
+  directional onset events at or above MIN_OVERLAP_EVENT_S (the later
+  starter is the talker-over; simultaneous starts count for both directions).
+- Interruptions: per ordered pair, an attempt is a segment onset by person
+  B while person A's segment is active. It succeeds when A stops within
+  INTERRUPT_GRACE_S of B's onset and B continues at least
+  INTERRUPT_MIN_CONTINUE_S past A's end. Per-person counts are as the
+  interrupter (B); the rate is successful / attempted, pooled in rollups.
+- Backchannels: a gap-joined segment shorter than BACKCHANNEL_MAX_S
+  that lies inside another person's ongoing segment (the other person is
+  active at its start and still active at its end), counted once per segment.
+- Silence: runtime minus the union of all speaker turns (attributed or
+  not). Longest pause is the largest internal gap of that union.
+- Response latency: the median gap between consecutive attributed
+  transcript segments of different people (next segment start minus previous
+  segment end, non-negative gaps only). Transcript segments are the only
+  sequential floor in the materialised data: resolved mic segments overlap
+  almost everywhere and have no floor to measure a response against.
+- Screen seconds per person: the union of face-track intervals whose
+  face_identity_match row is confirmed to that person, excluding
+  operator-excluded tracks. Speaking-while-visible is the intersection of
+  the speaking union and the screen union; its share divides by speaking
+  seconds.
+- Coverage: segment attribution counts/durations come from the enriched
+  transcript; turn attribution and unattributed_s (union seconds of turns
+  with no resolved person) come from speaker turns. The ASD scored share is
+  the share of speaking-union time covered by chunked (timestamped)
+  asd.json frame intervals; legacy untimestamped entries are excluded from
+  the numerator and counted separately. Unassigned face clusters come from
+  the face-clustering overview (clusters with no person). Clearance per
+  person reuses identity-review logic (MatchService.overview plus
+  missing_evidence): a person is cleared when every speaker cluster
+  matched to them has no missing evidence. Audit flags join Task 4's
+  episode_speaker_audit rows verbatim. Cast size is the number of people
+  with attributed speaking time; appearances count episodes with speaking
+  (resp. visible) seconds above zero.
+
+### Bleed disclosure (read every pilot number above through this)
+
+Per-mic VAD on lav microphones hears the room: on S7E10 each person's resolved
+union is 4,673-4,877 s (84-87% of runtime), at least two people are active for
+4,920 s on raw unions (88% of runtime; 5,066.8 s / 90.6% on the gap-joined
+segments the API uses), and every person's screen union is
+5,576.3 s (99.7% of runtime, since all five sit in frame on the wide angle).
+Segment attribution confidence averages about 0.2 for the same reason. The
+>= 6 dB dominance signal from Task 4 (some mic dominates by at least 6 dB in
+80.7% of frames; 47-81% of each mic's VAD time happens while another mic
+dominates) is not materialised, and computing it per stats request would
+decode every microphone track of every episode in scope, so the stats surface
+does not use it. Consequences, stated plainly: speaking seconds, overlap
+seconds/events, interruptions and backchannels are bleed-inflated upper
+bounds, not clean conversation measurements; words, attributed segment time,
+segment confidence and transcript-floor latency are the cleaner floor-time
+signal. If dominant-mic intervals are ever materialised per episode, overlap
+and interruption counting should be redefined on them.

@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   EPISODE_ID,
   makeEpisode,
+  makePersonStats,
+  makeRollupStats,
   makeSeason,
   NEW_EPISODE_ID,
   SEASON_ID,
@@ -71,6 +73,46 @@ describe("ShowPage tabs", () => {
 
     await user.click(screen.getByRole("tab", { name: "Episodes" }));
     expect(screen.getByText("Pilot")).toBeVisible();
+  });
+
+  it("switches to Stats and renders show and season rollups", async () => {
+    const user = userEvent.setup();
+    serveShowResourcesApi();
+    server.use(
+      http.get("/api/shows/:showId/seasons", () => HttpResponse.json([makeSeason()])),
+      http.get("/api/shows/:showId/stats", () =>
+        HttpResponse.json(
+          makeRollupStats({
+            episode_count: 2,
+            persons: [
+              makePersonStats({
+                person_name: "Ada",
+                appearances_speaking: 2,
+                appearances_visible: 1,
+              }),
+            ],
+          }),
+        ),
+      ),
+      http.get("/api/shows/:showId/seasons/:seasonId/stats", () =>
+        HttpResponse.json(
+          makeRollupStats({
+            scope: "season",
+            season_id: SEASON_ID,
+            persons: [makePersonStats({ person_name: "Ada", appearances_speaking: 2 })],
+          }),
+        ),
+      ),
+    );
+    renderShowPage();
+
+    expect(await screen.findByText("Pilot")).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Stats" }));
+
+    expect(await screen.findByText("Show statistics")).toBeInTheDocument();
+    expect(screen.getAllByText("Ada").length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/2 speaking · 1 visible/).length).toBeGreaterThan(0);
+    expect(await screen.findByText("Season 1 statistics")).toBeInTheDocument();
   });
 
   // Resources-by-kind/archived filtering and the empty-catalog state are
