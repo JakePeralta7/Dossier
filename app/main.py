@@ -68,8 +68,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from arq.connections import RedisSettings
 
     logger.info("dossier %s starting (env=%s)", __version__, settings.env)
-    # First boot: mint the one-time setup token on the config volume when
-    # setup is incomplete (retrieved host-side, never logged). The setup
+    # First boot: mint the per-boot setup token in memory when setup is
+    # incomplete (logged once as ``setup_token=<token>`` for host-side
+    # retrieval from the API logs; it dies with this process). The setup
     # routes also ensure it lazily, which covers in-process transports
     # that never run this lifespan.
     ensure_token_when_incomplete(settings)

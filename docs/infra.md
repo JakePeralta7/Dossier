@@ -83,17 +83,19 @@ docker compose -f compose.yaml -f compose.dev.yaml up --build
 On first boot (no completion marker on the config volume) the API runs in **setup mode**:
 `/health` answers 200, `/readyz` answers 503 `{"setup_complete": false}`, every other API
 route answers 503 `setup_required`, and the SPA redirects to the wizard. Retrieve the
-one-time token and open the wizard:
+per-boot one-time token (minted in memory and logged once at boot; it dies with the
+process) from the API logs and open the wizard:
 
 ```bash
-docker compose exec api cat /config/setup.token
+docker compose logs api   # find the setup_token=<token> line from this boot
 # open http://localhost:8000 and enter the token in the wizard
+# (restarting the API mints and logs a new token)
 ```
 
 The wizard collects the S3 endpoint, bucket, region, addressing style and the access/secret
 keys, probes the bucket read-only (`HeadBucket`), then downloads, verifies, and uploads the
 pinned model artifacts to the bucket's `models/` prefix and only after that succeeds persists
-`settings.json` and the mode-600 key files on the config volume and deletes the token;
+`settings.json` and the mode-600 key files on the config volume and invalidates the token;
 `/setup/*` answers 404 from then on. If the model download/upload fails, setup stays
 incomplete with the token valid for a retry from the wizard; already-configured installs
 can retry the same download+upload via `POST /api/settings/download-models` (returns

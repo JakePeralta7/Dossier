@@ -10,12 +10,14 @@ have no endpoint by design; they are host-side operations.
 Request bodies (which carry secrets) are never logged here.
 
 Setup-token attempt budget: consecutive ``_require_token`` failures are
-counted in process state; 10 failures invalidate the token (file deleted -
-``ensure_setup_token`` re-mints while setup is incomplete, so the operator
-recovers by re-reading the token file host-side). The counter resets on a
-successful verification, on process restart, and whenever the token file's
+counted in process state; 10 failures invalidate the per-boot in-memory
+token for this process (the service's invalidation latch blocks any
+re-mint until restart, so the operator recovers by restarting the API,
+which mints and logs a fresh ``setup_token=`` line). The counter resets on
+a successful verification, on process restart, and whenever the token's
 value changes (its SHA-256 digest keys the counter; neither the token nor
-a presented candidate is ever logged).
+a presented candidate is ever logged here - the token itself is logged
+only by the service, once per mint).
 """
 
 from __future__ import annotations
@@ -49,15 +51,16 @@ logger = logging.getLogger("dossier.setup")
 router = APIRouter(tags=["setup"])
 
 # Failed-attempt budget for the setup token (process state; Dossier runs a
-# single API process). At the budget the token file is deleted, which
-# invalidates it irreversibly - subsequent attempts fail closed and the
-# next ``ensure_setup_token`` (while incomplete) mints a fresh one.
+# single API process). At the budget the per-boot token is invalidated in
+# the service, which latches: subsequent attempts fail closed and no lazy
+# mint recreates it in this process - only a restart mints a fresh one.
 SETUP_TOKEN_MAX_FAILED_ATTEMPTS = 10
 
 _TOKEN_ATTEMPT_LOCK = threading.Lock()
 _token_failed_attempts = 0
-# SHA-256 digest of the stored token the failures are counted against;
-# a change means the file was regenerated/rotated and the count restarts.
+# SHA-256 digest of the current token the failures are counted against;
+# a change means a new token was minted (e.g. after a restart-simulating
+# reset) and the count restarts.
 _token_attempt_fingerprint: str | None = None
 
 
@@ -103,35 +106,35 @@ def _require_token(request: Request, provided: str | None) -> None:
 
     if _complete_live():
         raise HTTPException(status_code=404, detail="Not Found")
-    # Generate on first boot when incomplete and absent (the operator
-    # retrieves it host-side from the config volume; never logged).
-    setup_service.ensure_token_when_incomplete(settings)
+    # Mint on first need while incomplete (per-boot, in memory; logged
+    # once by the service at mint). Returns None once invalidated, and
+    # the getter then refuses to re-mint in this process.
+    stored = setup_service.ensure_token_when_incomplete(settings)
     candidate = provided if provided is not None else request.headers.get(
         "x-setup-token"
     )
     # Digest only - the stored value itself is never kept or logged here.
-    stored = setup_service.read_setup_token(settings.config_dir)
     fingerprint = (
         hashlib.sha256(stored.encode("utf-8")).hexdigest() if stored else None
     )
     with _TOKEN_ATTEMPT_LOCK:
         if fingerprint != _token_attempt_fingerprint:
-            # Token file changed (regenerated/rotated/deleted): restart.
+            # Token changed (new mint after restart/reset) or was
+            # invalidated: the budget restarts against the new value.
             _token_failed_attempts = 0
             _token_attempt_fingerprint = fingerprint
-        if setup_service.setup_token_matches(settings.config_dir, candidate):
+        if setup_service.setup_token_matches(candidate):
             _token_failed_attempts = 0
             return
         _token_failed_attempts += 1
         attempts = _token_failed_attempts
         if attempts >= SETUP_TOKEN_MAX_FAILED_ATTEMPTS:
-            setup_service.delete_setup_token(settings.config_dir)
+            setup_service.invalidate_setup_token()
             _token_failed_attempts = 0
             _token_attempt_fingerprint = None
             logger.warning(
                 "setup token invalidated after %d consecutive failed "
-                "attempts; a new token is minted while setup is "
-                "incomplete (restart or re-read the token file)",
+                "attempts; restart the API to mint a new token",
                 SETUP_TOKEN_MAX_FAILED_ATTEMPTS,
             )
         else:

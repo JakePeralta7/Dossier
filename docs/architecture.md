@@ -308,7 +308,8 @@ Background knobs arrive as environment variables (host shell / Compose interpola
 `settings.json` on the `config` volume (env vars override the file when set), written by the
 first-run setup wizard: with no completion marker the API boots into setup mode — `/health`
 200, `/readyz` 503 `{"setup_complete": false}`, every other API route 503 `setup_required` —
-and the wizard (loopback `Host` + one-time token from `/config/setup.token`) collects and
+and the wizard (loopback `Host` + per-boot one-time token logged as `setup_token=` in the
+API logs) collects and
 probes the bucket settings. See [storage.md](storage.md#persisted-operator-settings-settingsjson).
 
 ## Deferred decisions

@@ -198,17 +198,21 @@ lives. Routes:
   `/config/secrets/s3_access_key|s3_secret_key` (0600, atomic), settings
   without the marker, settings with `setup_completed_at` (the marker is
   what `setup_complete` reads, written only after the model
-  download/upload succeeds), and finally deletes the setup token. If the
-  model download/upload fails, setup stays incomplete (no marker) with
-  the token still valid: retry completion from the wizard. Blank key
-  fields keep the stored secret; blank with nothing stored is
+  download/upload succeeds), and finally invalidates the setup token in
+  memory. If the model download/upload fails, setup stays incomplete (no
+  marker) with the token still valid: retry completion from the wizard.
+  Blank key fields keep the stored secret; blank with nothing stored is
   an error on first setup.
 
-Both POSTs require the one-time token generated to `/config/setup.token`
-(0600) on first boot - retrieve it host-side, e.g.
-`docker compose exec api cat /config/setup.token`; it is never logged -
-sent as `X-Setup-Token`, plus a loopback-only `Host`
-(`localhost`/`127.0.0.1`/`[::1]`; use localhost or an SSH tunnel).
+Both POSTs require the one-time per-boot token: minted in memory while
+setup is incomplete (no token file is written) and logged once at warning
+as `setup_token=<token>` - retrieve it host-side from the API logs, e.g.
+`docker compose logs api` and find that line; it is sent as
+`X-Setup-Token`, plus a loopback-only `Host`
+(`localhost`/`127.0.0.1`/`[::1]`; use localhost or an SSH tunnel). The
+token dies with the API process; after 10 consecutive failed attempts it
+is invalidated and cannot be re-minted in the same process - restart the
+API to mint (and log) a new one.
 After completion all of `/setup/*` returns 404: re-setup and S3 secret
 rotation are host-side operations (replace the volume secret files, or
 reset the volume), never web endpoints. The Settings page reads the

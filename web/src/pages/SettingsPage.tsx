@@ -70,16 +70,16 @@ interface SetupFormError {
 /**
  * Map a setup POST rejection to summary copy. A token rejection (the backend's
  * "invalid setup token" 403 - as opposed to the loopback-host 403, which stays
- * form-level) names the host-side recovery: re-read the token file from the
- * config volume. After the attempt budget invalidates a token, the next
- * guarded request mints a fresh one while setup is incomplete, so the file
- * holds the current token again.
+ * form-level) names the host-side recovery: check the API logs for this boot's
+ * `setup_token=` line. The token is per-boot and in memory only, so after the
+ * attempt budget invalidates it (or simply to get a fresh one), restarting
+ * the API mints and logs a new token.
  */
 function setupPostError(err: unknown, fallback: string): SetupFormError {
   if (err instanceof ApiError && err.status === 403 && /invalid setup token/i.test(err.message)) {
     return {
       message:
-        "That setup token isn't valid. Re-read it on the host from /config/setup.token and try again.",
+        "That setup token isn't valid. Check the API logs (docker compose logs api) for this boot's setup_token= line and try again — if too many attempts invalidated it, restart the API to mint a new one.",
       fieldId: SETUP_TOKEN_FIELD_ID,
     };
   }
@@ -345,8 +345,9 @@ function SetupWizard({ status }: { status: SetupStatus }) {
               Completion saves these values and downloads the model artifacts. Dossier stores media
               and model artifacts in an external S3 bucket. Enter the endpoint and credentials
               below; the keys are written to the config volume with restrictive file permissions and
-              are never sent back by the API. Retrieve the one-time setup token on the host with{" "}
-              <code className="text-xs">docker compose exec api cat /config/setup.token</code>, and
+              are never sent back by the API. Retrieve the one-time setup token for this API boot on
+              the host with <code className="text-xs">docker compose logs api</code> and look for{" "}
+              <code className="text-xs">setup_token=</code> (restarting the API mints a new one), and
               open this page from <code className="text-xs">localhost</code> (or an SSH tunnel)
               while setup is pending.
             </>
@@ -461,7 +462,7 @@ function SetupWizard({ status }: { status: SetupStatus }) {
                 required
                 disabled={formDisabled}
                 autoComplete="off"
-                hint="One-time; deleted after setup."
+                hint="One-time for this API boot; invalidated after setup."
                 error={tokenError}
               />
               <CheckboxField

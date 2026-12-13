@@ -106,11 +106,18 @@ def stub_model_download(monkeypatch: pytest.MonkeyPatch):
 
 @pytest.fixture(autouse=True)
 def reset_token_attempt_budget():
-    """Reset the process-state setup-token attempt budget per test."""
+    """Reset per-boot token state and the attempt budget per test.
+
+    ``reset_setup_token_state`` is the restart simulation: it clears the
+    in-memory token and the invalidation latch exactly as a fresh process
+    would, so each test starts tokenless (mint-on-first-need).
+    """
 
     reset_setup_token_attempts()
+    setup_service.reset_setup_token_state()
     yield
     reset_setup_token_attempts()
+    setup_service.reset_setup_token_state()
 
 
 @pytest.fixture
@@ -123,9 +130,12 @@ async def client(config_dir: Path) -> AsyncIterator[AsyncClient]:
         yield http_client
 
 
-def _token(config_dir: Path) -> str:
-    setup_service.ensure_setup_token(config_dir)
-    return (config_dir / "setup.token").read_text(encoding="utf-8").strip()
+def _token() -> str:
+    """The current per-boot token, minted on first need."""
+
+    token = setup_service.get_or_create_setup_token()
+    assert token
+    return token
 
 
 def _stub_probe(
@@ -151,7 +161,7 @@ async def _complete(
     return await client.post(
         "/setup/complete",
         json=payload,
-        headers={"X-Setup-Token": _token(config_dir)},
+        headers={"X-Setup-Token": _token()},
     )
 
 
@@ -209,11 +219,12 @@ async def test_status_pre_setup_is_secret_free_and_tokenless(
     assert body["access_key_present"] is False
     assert body["secret_key_present"] is False
     _assert_secret_free(response.text)
-    # First boot mints the token file (0600 on POSIX) for host retrieval.
-    token_path = config_dir / "setup.token"
-    assert token_path.is_file()
-    if os.name == "posix":
-        assert stat.S_IMODE(token_path.stat().st_mode) == 0o600
+    # First need mints the per-boot token in memory; no token file is
+    # ever created on the config volume.
+    token = setup_service.get_or_create_setup_token()
+    assert token
+    assert setup_service.setup_token_matches(token) is True
+    assert not (config_dir / "setup.token").exists()
 
 
 async def test_status_requires_loopback_host_while_incomplete(
@@ -228,50 +239,12 @@ async def test_status_requires_loopback_host_while_incomplete(
     assert response.status_code == 403
 
 
-def test_empty_token_file_is_regenerated_instead_of_bricking(
+def test_setup_token_mints_on_first_need_logged_once_no_file(
     tmp_path: Path,
-) -> None:
-    token_path = tmp_path / "setup.token"
-    token_path.write_text("", encoding="utf-8")
-
-    setup_service.ensure_setup_token(tmp_path)
-    token = setup_service.read_setup_token(tmp_path)
-    assert token
-
-    # A whitespace-only file is equally unusable and also regenerates.
-    token_path.write_text("   \n", encoding="utf-8")
-    setup_service.ensure_setup_token(tmp_path)
-    regenerated = setup_service.read_setup_token(tmp_path)
-    assert regenerated and regenerated != token
-
-    # A healthy token is stable across calls (never regenerated away).
-    setup_service.ensure_setup_token(tmp_path)
-    assert setup_service.read_setup_token(tmp_path) == regenerated
-
-
-def test_non_utf8_setup_token_reads_as_absent_and_regenerates(tmp_path: Path) -> None:
-    token_path = tmp_path / "setup.token"
-    token_path.write_bytes(b"\xff\xfe-not-utf8")
-
-    assert setup_service.read_setup_token(tmp_path) is None
-    assert setup_service.setup_token_matches(tmp_path, "anything") is False
-
-    setup_service.ensure_setup_token(tmp_path)
-    token = setup_service.read_setup_token(tmp_path)
-    assert token
-    assert setup_service.setup_token_matches(tmp_path, token) is True
-
-
-def test_token_creation_failure_when_incomplete_warns_naming_config_dir(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    def denied(_config_dir: Path | str) -> Path:
-        raise OSError("denied")
-
-    monkeypatch.setattr(setup_service, "ensure_setup_token", denied)
     config = Settings(config_dir=tmp_path)
+    assert setup_service.setup_token_matches("anything") is False
 
     # Alembic's fileConfig disables loggers created at collection time
     # (see tests/test_logging.py); re-enable this one for the capture.
@@ -280,23 +253,82 @@ def test_token_creation_failure_when_incomplete_warns_naming_config_dir(
     setup_logger.disabled = False
     try:
         with caplog.at_level(logging.WARNING, logger="dossier.setup"):
-            setup_service.ensure_token_when_incomplete(config)
+            token = setup_service.get_or_create_setup_token()
+            # Stable across calls: the same per-boot token, never re-minted
+            # away and never re-logged.
+            assert setup_service.get_or_create_setup_token() == token
+            assert setup_service.ensure_token_when_incomplete(config) == token
     finally:
         setup_logger.disabled = was_disabled
 
-    # A warning names the config dir (never the token) so a host run pointed
-    # at an unwritable directory is diagnosable; the wording is not pinned.
+    assert token
+    mint_logs = [
+        r.getMessage() for r in caplog.records if "setup_token=" in r.getMessage()
+    ]
+    assert mint_logs == [f"setup_token={token}"]
+    assert setup_service.setup_token_matches(token) is True
+    assert not (tmp_path / "setup.token").exists()
+
+
+def test_setup_token_ignores_stale_token_file_and_reset_mints_fresh(
+    tmp_path: Path,
+) -> None:
+    # A token file left on the volume by an older version is ignored: the
+    # per-boot token is minted in memory and never read from disk.
+    stale = tmp_path / "setup.token"
+    stale.write_text("stale-file-token\n", encoding="utf-8")
+
+    token = _token()
+    assert token != "stale-file-token"
+    assert setup_service.setup_token_matches("stale-file-token") is False
+    assert setup_service.setup_token_matches(token) is True
+    assert stale.read_text(encoding="utf-8").strip() == "stale-file-token"
+
+    # The test-only reset simulates a restart: a fresh token is minted and
+    # the previous boot's token no longer matches.
+    setup_service.reset_setup_token_state()
+    fresh = _token()
+    assert fresh != token
+    assert setup_service.setup_token_matches(token) is False
+    assert setup_service.setup_token_matches(fresh) is True
+
+
+def test_token_not_minted_when_setup_state_unavailable_warns(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    config = Settings(config_dir=tmp_path)
+    # Corrupt the persisted file after construction: the live
+    # ``setup_complete`` read now fails closed with ValueError.
+    (tmp_path / "settings.json").write_text("{not json", encoding="utf-8")
+
+    # Alembic's fileConfig disables loggers created at collection time
+    # (see tests/test_logging.py); re-enable this one for the capture.
+    setup_logger = logging.getLogger("dossier.setup")
+    was_disabled = setup_logger.disabled
+    setup_logger.disabled = False
+    try:
+        with caplog.at_level(logging.WARNING, logger="dossier.setup"):
+            result = setup_service.ensure_token_when_incomplete(config)
+    finally:
+        setup_logger.disabled = was_disabled
+
+    # Fail closed: no mint (hence no ``setup_token=`` log), and a warning
+    # names the config dir (never a token) for diagnosability.
+    assert result is None
+    assert "setup_token=" not in caplog.text
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert warnings
     assert str(tmp_path) in caplog.text
+    assert setup_service.setup_token_matches("anything") is False
 
 
 async def test_non_ascii_setup_token_header_is_403_not_500(
     client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _stub_probe(monkeypatch, None)
-    setup_service.ensure_setup_token(config_dir)
-    assert setup_service.setup_token_matches(config_dir, "tökén-€") is False
+    _token()
+    assert setup_service.setup_token_matches("tökén-€") is False
 
     # Bytes on the wire: starlette decodes latin-1, so the service sees
     # the non-ASCII str that used to crash compare_digest.
@@ -337,13 +369,14 @@ async def _post_test_s3_wrong_token(client: AsyncClient, count: int) -> None:
         assert response.status_code == 403, response.text
 
 
-async def test_setup_token_budget_deletes_token_after_ten_failures(
+async def test_setup_token_budget_invalidates_token_after_ten_failures(
     client: AsyncClient,
     config_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    token = _token(config_dir)
-    token_path = config_dir / "setup.token"
+    _stub_probe(monkeypatch, None)
+    token = _token()
 
     # Alembic's fileConfig disables loggers created at collection time
     # (see tests/test_logging.py); re-enable this one for the capture.
@@ -356,33 +389,57 @@ async def test_setup_token_budget_deletes_token_after_ten_failures(
     finally:
         setup_logger.disabled = was_disabled
 
-    # Budget exhausted: token file deleted, failures audit-logged by
-    # count only - neither the stored token nor the guess is logged.
-    assert not token_path.exists()
+    # Budget exhausted: the per-boot token is invalidated in memory and
+    # the latch blocks re-minting in this process; failures are
+    # audit-logged by count only - neither the stored token nor the guess
+    # is logged by the budget path (the mint log happened before capture).
+    assert setup_service.setup_token_matches(token) is False
+    assert setup_service.get_or_create_setup_token() is None
+    assert not (config_dir / "setup.token").exists()
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert warnings
     assert token not in caplog.text
     assert "wrong-token-guess" not in caplog.text
     _assert_secret_free(caplog.text)
 
-    # Fail closed: even the (now invalidated) correct token is rejected.
+    # Fail closed: even the (now invalidated) correct token is rejected,
+    # and guarded requests still do not re-mint it in this process.
     response = await client.post(
         "/setup/test-s3",
         json=PAYLOAD,
         headers={"X-Setup-Token": token},
     )
     assert response.status_code == 403, response.text
+    assert setup_service.get_or_create_setup_token() is None
     _assert_secret_free(response.text)
+
+    # Restart simulation: the test-only reset clears the latch (and the
+    # attempt budget, as a fresh process would), so a new token is minted
+    # and works; the invalidated boot's token stays dead.
+    setup_service.reset_setup_token_state()
+    reset_setup_token_attempts()
+    fresh = _token()
+    assert fresh != token
+    assert setup_service.setup_token_matches(token) is False
+    recovered = await client.post(
+        "/setup/test-s3",
+        json=PAYLOAD,
+        headers={"X-Setup-Token": fresh},
+    )
+    assert recovered.status_code == 200, recovered.text
+    assert recovered.json()["ok"] is True
+    _assert_secret_free(recovered.text)
 
 
 async def test_correct_setup_token_works_after_failures_under_budget(
     client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _stub_probe(monkeypatch, None)
-    token = _token(config_dir)
+    token = _token()
 
     await _post_test_s3_wrong_token(client, 9)
-    assert (config_dir / "setup.token").is_file()
+    assert setup_service.setup_token_matches(token) is True
+    assert not (config_dir / "setup.token").exists()
 
     response = await client.post(
         "/setup/test-s3",
@@ -398,7 +455,7 @@ async def test_setup_token_failure_counter_resets_on_success(
     client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _stub_probe(monkeypatch, None)
-    token = _token(config_dir)
+    token = _token()
 
     await _post_test_s3_wrong_token(client, 9)
     ok = await client.post(
@@ -409,9 +466,9 @@ async def test_setup_token_failure_counter_resets_on_success(
     assert ok.status_code == 200, ok.text
 
     # Without the success reset these would cross the cumulative budget
-    # and delete the token; the correct token must still work.
+    # and invalidate the token; the correct token must still work.
     await _post_test_s3_wrong_token(client, 9)
-    assert (config_dir / "setup.token").is_file()
+    assert setup_service.setup_token_matches(token) is True
     again = await client.post(
         "/setup/test-s3",
         json=PAYLOAD,
@@ -421,23 +478,29 @@ async def test_setup_token_failure_counter_resets_on_success(
     _assert_secret_free(ok.text, again.text)
 
 
-async def test_setup_token_failure_counter_resets_on_token_change(
+async def test_setup_token_failure_counter_resets_on_new_token(
     client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _stub_probe(monkeypatch, None)
-    _token(config_dir)
+    first_token = _token()
 
     await _post_test_s3_wrong_token(client, 9)
 
-    # Operator-side rotation of the token file restarts the budget.
-    (config_dir / "setup.token").write_text("rotated-token-value\n", encoding="utf-8")
+    # A new per-boot token (restart simulation via the test-only reset,
+    # deliberately WITHOUT resetting the attempt budget) restarts the
+    # budget via the fingerprint change: without it the next failure
+    # would cross the cumulative budget and invalidate the new token.
+    setup_service.reset_setup_token_state()
+    rotated = _token()
+    assert rotated != first_token
     await _post_test_s3_wrong_token(client, 9)
-    assert (config_dir / "setup.token").is_file()
+    assert setup_service.setup_token_matches(rotated) is True
+    assert not (config_dir / "setup.token").exists()
 
     response = await client.post(
         "/setup/test-s3",
         json=PAYLOAD,
-        headers={"X-Setup-Token": "rotated-token-value"},
+        headers={"X-Setup-Token": rotated},
     )
     assert response.status_code == 200, response.text
     assert response.json()["ok"] is True
@@ -453,7 +516,7 @@ async def test_non_loopback_host_on_setup_post_forbidden(
     response = await client.post(
         "/setup/test-s3",
         json=PAYLOAD,
-        headers={"Host": "nas.local:8000", "X-Setup-Token": _token(config_dir)},
+        headers={"Host": "nas.local:8000", "X-Setup-Token": _token()},
     )
 
     assert response.status_code == 403
@@ -482,7 +545,7 @@ async def test_test_s3_stubbed_probe_outcomes(
     response = await client.post(
         "/setup/test-s3",
         json=PAYLOAD,
-        headers={"X-Setup-Token": _token(config_dir)},
+        headers={"X-Setup-Token": _token()},
     )
 
     assert response.status_code == 200, response.text
@@ -507,7 +570,7 @@ async def test_test_s3_not_configured_without_secrets(
     response = await client.post(
         "/setup/test-s3",
         json={**PAYLOAD, "s3_access_key": "", "s3_secret_key": ""},
-        headers={"X-Setup-Token": _token(config_dir)},
+        headers={"X-Setup-Token": _token()},
     )
 
     assert response.status_code == 200
@@ -537,7 +600,7 @@ async def test_test_s3_blank_fields_fall_back_to_stored_volume_secrets(
     response = await client.post(
         "/setup/test-s3",
         json={**PAYLOAD, "s3_access_key": "", "s3_secret_key": ""},
-        headers={"X-Setup-Token": _token(config_dir)},
+        headers={"X-Setup-Token": _token()},
     )
 
     assert response.status_code == 200
@@ -547,11 +610,11 @@ async def test_test_s3_blank_fields_fall_back_to_stored_volume_secrets(
     _assert_secret_free(response.text)
 
 
-async def test_complete_writes_secrets_settings_marker_and_deletes_token(
+async def test_complete_writes_secrets_settings_marker_and_invalidates_token(
     client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _stub_probe(monkeypatch, None)
-    token = _token(config_dir)
+    token = _token()
 
     response = await client.post(
         "/setup/complete",
@@ -567,7 +630,11 @@ async def test_complete_writes_secrets_settings_marker_and_deletes_token(
     assert body["access_key_present"] is True
     _assert_secret_free(response.text)
 
+    # Completion invalidates the per-boot token for this process (and no
+    # token file ever existed on the volume).
     assert not (config_dir / "setup.token").exists()
+    assert setup_service.setup_token_matches(token) is False
+    assert setup_service.get_or_create_setup_token() is None
 
     access = config_dir / "secrets" / "s3_access_key"
     secret = config_dir / "secrets" / "s3_secret_key"
@@ -598,11 +665,12 @@ async def test_complete_probe_failure_persists_nothing(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     _stub_probe(monkeypatch, FakeS3Error("NoSuchBucket", 404))
+    token = _token()
 
     response = await client.post(
         "/setup/complete",
         json=PAYLOAD,
-        headers={"X-Setup-Token": _token(config_dir)},
+        headers={"X-Setup-Token": token},
     )
 
     assert response.status_code == 422, response.text
@@ -610,7 +678,9 @@ async def test_complete_probe_failure_persists_nothing(
     _assert_secret_free(response.text, caplog.text)
     assert not (config_dir / "settings.json").exists()
     assert not (config_dir / "secrets").exists()
-    assert (config_dir / "setup.token").is_file()
+    # Probe failure withholds the marker and keeps the token valid.
+    assert setup_service.setup_token_matches(token) is True
+    assert not (config_dir / "setup.token").exists()
     status = await client.get("/setup/status")
     assert status.json()["setup_complete"] is False
 
@@ -678,7 +748,7 @@ async def test_complete_blank_secret_without_stored_is_error(
 async def test_complete_validation_errors(
     client: AsyncClient, config_dir: Path
 ) -> None:
-    token = _token(config_dir)
+    token = _token()
 
     bad_scheme = await client.post(
         "/setup/complete",
@@ -714,17 +784,19 @@ async def test_complete_validation_errors(
 async def test_complete_rejects_userinfo_query_fragment_endpoints(
     client: AsyncClient, config_dir: Path, endpoint: str
 ) -> None:
+    token = _token()
     response = await client.post(
         "/setup/complete",
         json={**PAYLOAD, "s3_endpoint_url": endpoint},
-        headers={"X-Setup-Token": _token(config_dir)},
+        headers={"X-Setup-Token": token},
     )
 
     assert response.status_code == 422, response.text
     assert "urlpass123" not in response.text
     _assert_secret_free(response.text)
     assert not (config_dir / "settings.json").exists()
-    assert (config_dir / "setup.token").is_file()
+    assert setup_service.setup_token_matches(token) is True
+    assert not (config_dir / "setup.token").exists()
 
 
 async def test_complete_normalizes_schemesless_endpoint_to_http(
@@ -777,7 +849,7 @@ def test_missing_host_is_rejected_over_http_and_websocket(
 def test_concurrent_completes_keep_bucket_and_secrets_consistent(
     config_dir: Path,
 ) -> None:
-    setup_service.ensure_setup_token(config_dir)
+    token = _token()
     barrier = threading.Barrier(3)
     errors: list[BaseException] = []
 
@@ -823,6 +895,7 @@ def test_concurrent_completes_keep_bucket_and_secrets_consistent(
     # completer's pair, never an interleaved mismatch.
     assert pairs[document["s3_bucket"]] == (written_access, written_secret)
     assert not (config_dir / "setup.token").exists()
+    assert setup_service.setup_token_matches(token) is False
 
 
 async def test_post_complete_setup_routes_return_404(
@@ -979,7 +1052,7 @@ async def test_complete_blocked_when_model_download_fails_then_retry_completes(
         raise ModelDownloadError("download_failed", "YuNet face detector: download failed")
 
     monkeypatch.setattr(setup_service, "_run_model_download", fail)
-    token = _token(config_dir)
+    token = _token()
 
     for extra in ({}, {"force": True}):
         # Force only skips the S3 probe: completion stays blocked.
@@ -992,7 +1065,8 @@ async def test_complete_blocked_when_model_download_fails_then_retry_completes(
         assert response.json()["error_code"] == "download_failed"
         _assert_secret_free(response.text)
         # Marker withheld (settings persisted without it), token intact.
-        assert (config_dir / "setup.token").is_file()
+        assert setup_service.setup_token_matches(token) is True
+        assert not (config_dir / "setup.token").exists()
         assert settings.setup_complete is False
         document = json.loads((config_dir / "settings.json").read_text(encoding="utf-8"))
         assert not document.get("setup_completed_at")
@@ -1019,6 +1093,7 @@ async def test_complete_blocked_when_model_download_fails_then_retry_completes(
     assert retry.json()["setup_complete"] is True
     assert retry.json()["models_state"] == "complete"
     assert not (config_dir / "setup.token").exists()
+    assert setup_service.setup_token_matches(token) is False
     _assert_secret_free(retry.text)
 
 

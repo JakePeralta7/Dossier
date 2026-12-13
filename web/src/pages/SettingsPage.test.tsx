@@ -288,7 +288,7 @@ describe("SettingsPage first-run setup", () => {
     await user.click(screen.getByRole("button", { name: "Test connection" }));
 
     const message =
-      "That setup token isn't valid. Re-read it on the host from /config/setup.token and try again.";
+      "That setup token isn't valid. Check the API logs (docker compose logs api) for this boot's setup_token= line and try again — if too many attempts invalidated it, restart the API to mint a new one.";
     expect(captured.test?.tokenHeader).toBe("wrong-token");
     expect(await screen.findByText("Please fix the following problem")).toBeVisible();
     // Summary item and the inline field error both carry the message.

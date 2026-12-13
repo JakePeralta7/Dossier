@@ -21,11 +21,12 @@ git submodule update --init --recursive
 docker compose -f compose.yaml -f compose.dev.yaml up --build
 ```
 
-Then open <http://localhost:8000> (you land on the wizard) and retrieve the one-time setup
-token:
+Then open <http://localhost:8000> (you land on the wizard) and retrieve the per-boot setup
+token from the API logs (it is minted in memory at boot and logged once; it dies with the
+process, and restarting the API mints and logs a new one):
 
 ```bash
-docker compose exec api cat /config/setup.token
+docker compose logs api   # find the setup_token=<token> line from this boot
 ```
 
 Enter the token plus your S3 endpoint/bucket/region/addressing and access keys in the wizard
@@ -65,11 +66,12 @@ uv sync --extra dev
 # Host runs ALWAYS boot in setup mode until first-run setup completes: setting
 # DOSSIER_S3_* env vars alone does not complete setup (setup_complete reads
 # only the persisted marker). Point DOSSIER_CONFIG_DIR at a writable directory
-# first - on Windows the default config dir is C:\config, which token/marker
+# first - on Windows the default config dir is C:\config, which marker
 # writes usually cannot use - then either complete the wizard once (it writes
-# <config_dir>/settings.json, the marker, and the key files; the one-time
-# token is at <config_dir>/setup.token) or write that settings.json yourself
-# with a setup_completed_at marker, as tests/conftest.py does for the suite.
+# <config_dir>/settings.json, the marker, and the key files; the per-boot
+# one-time token is in memory only, logged once as setup_token=<token>) or
+# write that settings.json yourself with a setup_completed_at marker, as
+# tests/conftest.py does for the suite.
 # See docs/storage.md#first-run-setup-wizard-phase-3b
 uv run uvicorn app.main:app --reload --port 8000   # JSON root when no UI build
 cd web && pnpm install && pnpm run build           # writes web/dist

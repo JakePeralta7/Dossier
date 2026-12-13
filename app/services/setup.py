@@ -11,12 +11,12 @@ Completion write order is the safety contract: volume secret files first,
 then ``settings.json`` *without* the completion marker (which by itself is
 never ``setup_complete``), then the pinned model artifacts are downloaded
 and uploaded to the bucket, then ``settings.json`` *with* the marker, and
-the setup token deleted last. A crash or a model-download failure between
-steps leaves a resumable, visibly incomplete setup - never a half-complete
-one that reads complete. The download runs awaited inside completion (the
-wizard polls status concurrently for progress); its failure withholds the
-marker and keeps the token, including under ``force`` (force only skips
-the S3 probe).
+the per-boot in-memory setup token invalidated last. A crash or a
+model-download failure between steps leaves a resumable, visibly
+incomplete setup - never a half-complete one that reads complete. The
+download runs awaited inside completion (the wizard polls status
+concurrently for progress); its failure withholds the marker and keeps the
+token, including under ``force`` (force only skips the S3 probe).
 """
 
 from __future__ import annotations
@@ -53,7 +53,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("dossier.setup")
 
-SETUP_TOKEN_FILENAME = "setup.token"
 SECRETS_DIRNAME = "secrets"
 ACCESS_KEY_FILENAME = "s3_access_key"
 SECRET_KEY_FILENAME = "s3_secret_key"
@@ -123,10 +122,88 @@ def is_loopback_host(host: str | None) -> bool:
 
 
 # --------------------------------------------------------------------- token
+#
+# Per-boot, in-memory only: the token is minted lazily (or at boot, via
+# ``ensure_token_when_incomplete``) while setup is incomplete, lives solely
+# in this process's memory, and dies with the process - no token file is
+# ever written. Minting logs the token exactly once, at WARNING, as
+# ``setup_token=<token>`` (the operator retrieves it host-side from the API
+# logs, e.g. ``docker compose logs api``); the value is never logged
+# anywhere else. ``_setup_token_invalidated`` latches on budget exhaustion
+# (in ``app.api.setup``) and on completion: once set, the getter returns
+# ``None`` and never re-mints in this process - only a restart (fresh
+# process state) or the test-only reset below clears it.
+
+_TOKEN_STATE_LOCK = threading.Lock()
+_setup_token: str | None = None
+_setup_token_invalidated = False
 
 
-def setup_token_path(config_dir: Path | str) -> Path:
-    return Path(config_dir) / SETUP_TOKEN_FILENAME
+def get_or_create_setup_token() -> str | None:
+    """Return the per-boot setup token, minting it on first need.
+
+    Minting (``secrets.token_urlsafe(32)``) happens at most once per boot
+    and logs ``setup_token=<token>`` once at WARNING, under the state lock
+    so concurrent first-needs cannot double-mint or double-log. Returns
+    ``None`` when the token has been invalidated for this process (attempt
+    budget exhausted or setup completed); the lazy mint must not recreate
+    it in the same process.
+    """
+
+    global _setup_token
+    with _TOKEN_STATE_LOCK:
+        if _setup_token_invalidated:
+            return None
+        if _setup_token is None:
+            _setup_token = secrets.token_urlsafe(32)
+            logger.warning("setup_token=%s", _setup_token)
+        return _setup_token
+
+
+def setup_token_matches(provided: str | None) -> bool:
+    """Constant-time check of the ``X-Setup-Token`` header against memory."""
+
+    if not provided:
+        return False
+    with _TOKEN_STATE_LOCK:
+        stored = None if _setup_token_invalidated else _setup_token
+    if not stored:
+        return False
+    # Compare on encoded bytes: compare_digest rejects non-ASCII str,
+    # so a non-ASCII header must be a plain mismatch (403), never a 500.
+    return secrets.compare_digest(
+        provided.strip().encode("utf-8"), stored.encode("utf-8")
+    )
+
+
+def invalidate_setup_token() -> None:
+    """Invalidate the per-boot token for the rest of this process.
+
+    Used when the failed-attempt budget is exhausted and on setup
+    completion: the value is dropped and re-minting is blocked until
+    restart, so a lazy ``get_or_create_setup_token`` in the same process
+    cannot immediately recreate a usable token.
+    """
+
+    global _setup_token, _setup_token_invalidated
+    with _TOKEN_STATE_LOCK:
+        _setup_token = None
+        _setup_token_invalidated = True
+
+
+def reset_setup_token_state() -> None:
+    """Reset per-boot token state. Test-only: simulates a process restart.
+
+    Clears the minted token and the invalidation latch so the next
+    ``get_or_create_setup_token`` mints (and logs) a fresh token, exactly
+    as a restarted API process would. Production code must never call
+    this - in production only a real restart clears the state.
+    """
+
+    global _setup_token, _setup_token_invalidated
+    with _TOKEN_STATE_LOCK:
+        _setup_token = None
+        _setup_token_invalidated = False
 
 
 def volume_secret_paths(config_dir: Path | str) -> tuple[Path, Path]:
@@ -152,69 +229,6 @@ def _restrict_permissions(handle: int) -> None:
     if fchmod is not None:
         with suppress(OSError):
             fchmod(handle, 0o600)
-
-
-def ensure_setup_token(config_dir: Path | str) -> Path:
-    """Create ``<config_dir>/setup.token`` (0600) if absent; return its path.
-
-    The token is generated with ``secrets.token_urlsafe(32)`` and is never
-    logged. ``O_EXCL`` makes concurrent first-boots converge on one token.
-    """
-
-    path = setup_token_path(config_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        # A crashed first boot can leave an empty file behind (created,
-        # never written): that token can never match, so regenerate it
-        # instead of bricking setup. A non-empty token is left untouched.
-        try:
-            existing = path.read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeDecodeError):
-            existing = ""
-        if existing:
-            with suppress(OSError):
-                os.chmod(path, 0o600)
-            return path
-        write_secret_file(path, secrets.token_urlsafe(32))
-        return path
-    try:
-        _restrict_permissions(handle)
-        os.write(handle, (secrets.token_urlsafe(32) + "\n").encode("utf-8"))
-        os.fsync(handle)
-    finally:
-        os.close(handle)
-    _fsync_dir(path.parent)
-    return path
-
-
-def read_setup_token(config_dir: Path | str) -> str | None:
-    try:
-        value = setup_token_path(config_dir).read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError):
-        return None
-    return value or None
-
-
-def setup_token_matches(config_dir: Path | str, provided: str | None) -> bool:
-    """Constant-time check of the ``X-Setup-Token`` header against the file."""
-
-    if not provided:
-        return False
-    stored = read_setup_token(config_dir)
-    if not stored:
-        return False
-    # Compare on encoded bytes: compare_digest rejects non-ASCII str,
-    # so a non-ASCII header must be a plain mismatch (403), never a 500.
-    return secrets.compare_digest(
-        provided.strip().encode("utf-8"), stored.encode("utf-8")
-    )
-
-
-def delete_setup_token(config_dir: Path | str) -> None:
-    with suppress(OSError):
-        setup_token_path(config_dir).unlink(missing_ok=True)
 
 
 # ------------------------------------------------------------------- secrets
@@ -815,13 +829,13 @@ def _persist_without_marker(
 
 
 def _write_completion_marker(config: Settings, values: dict[str, Any]) -> None:
-    """Marker last, then the one-time token is deleted (final step)."""
+    """Marker last, then the per-boot token is invalidated (final step)."""
 
     with _COMPLETE_WRITE_LOCK:
         config_dir = Path(config.config_dir)
         marker = datetime.now(UTC).isoformat().replace("+00:00", "Z")
         write_persisted_settings(config_dir, values, setup_completed_at=marker)
-        delete_setup_token(config_dir)
+        invalidate_setup_token()
 
 
 async def complete_setup_async(
@@ -838,9 +852,10 @@ async def complete_setup_async(
     """Persist a completed setup. See the module docstring for write order.
 
     Probe (unless ``force``) -> secrets+settings without marker ->
-    awaited model download -> marker + token deletion. A download
-    failure raises a secret-free 422 SetupProblem with the marker
-    withheld and the token intact (``force`` does not skip the download).
+    awaited model download -> marker + in-memory token invalidation. A
+    download failure raises a secret-free 422 SetupProblem with the marker
+    withheld and the token still valid (``force`` does not skip the
+    download).
     """
 
     async with _COMPLETE_FLOW_LOCK:
@@ -972,24 +987,28 @@ def complete_setup(
     return outcome["value"]
 
 
-def ensure_token_when_incomplete(config: Settings) -> None:
-    """Generate the first-boot token when setup is incomplete and absent."""
+def ensure_token_when_incomplete(config: Settings) -> str | None:
+    """Mint the per-boot token when setup is incomplete; return it or None.
+
+    Thin incomplete-guard over :func:`get_or_create_setup_token` (the single
+    minting getter): the boot lifespan and the setup routes call this so a
+    token exists exactly while setup is pending, and never after completion
+    or after budget invalidation (the getter returns ``None`` then). A
+    malformed persisted file surfaces on the setup routes themselves as
+    503; here it must not wedge boot, must not mint (fail closed), and is
+    warned naming the config dir (never the token) for diagnosability.
+    """
 
     try:
         if not config.setup_complete:
-            ensure_setup_token(config.config_dir)
-    except (ValueError, OSError):
-        # A malformed persisted file or an unwritable config dir surfaces on
-        # the setup routes themselves; token creation must not wedge boot.
-        # Still name the config dir (never the token) so a host run pointed
-        # at an unwritable default (e.g. C:\config on Windows) is diagnosable
-        # instead of silently bricked.
+            return get_or_create_setup_token()
+    except ValueError:
         logger.warning(
-            "setup incomplete but the setup token could not be created "
-            "under config dir %s; point DOSSIER_CONFIG_DIR at a writable "
-            "directory",
+            "setup token not minted: setup state under config dir %s is "
+            "unavailable",
             getattr(config, "config_dir", "<unknown>"),
         )
+    return None
 
 
 __all__ = [
@@ -1006,19 +1025,18 @@ __all__ = [
     "classify_s3_error",
     "complete_setup",
     "complete_setup_async",
-    "delete_setup_token",
-    "ensure_setup_token",
     "ensure_token_when_incomplete",
+    "get_or_create_setup_token",
+    "invalidate_setup_token",
     "is_loopback_host",
     "model_download_snapshot",
     "parse_host_header",
     "probe_bucket_model_count",
     "probe_s3_bucket",
-    "read_setup_token",
     "reset_model_download_state",
+    "reset_setup_token_state",
     "run_model_download",
     "setup_token_matches",
-    "setup_token_path",
     "test_connection",
     "volume_secret_paths",
     "write_secret_file",
