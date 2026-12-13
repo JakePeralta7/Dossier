@@ -183,6 +183,60 @@ def test_segment_attribution_majority_tie_and_coverage() -> None:
     assert bare.person_id is None and bare.speaker_label == "Unknown speaker"
 
 
+
+def test_segment_confidence_five_way_bleed_dilutes_to_plurality_share() -> None:
+    ids = [_pid() for _ in range(5)]
+    names = ["Ada", "Ben", "Cid", "Dee", "Eli"]
+    turns = [
+        ResolvedTurnRef(f"mic:{name.lower()}", 0.0, 4.0, pid, name, 0.99, "mic")
+        for pid, name in zip(ids, names, strict=True)
+    ]
+    result = segment_attribution(0.0, 4.0, turns)
+    # Gate passes (winner union = whole segment) but the confidence is the
+    # plurality share 1/5 of the competing union mass, not the pairwise cap.
+    assert result.person_id is not None and result.tie is True
+    assert result.confidence is not None
+    assert math.isclose(result.confidence, 0.99 * 0.2, abs_tol=1e-9)
+
+
+def test_segment_confidence_unattributed_competitor_dilutes() -> None:
+    ada = _pid()
+    turns = [
+        ResolvedTurnRef("mic:ada", 0.0, 4.0, ada, "Ada", 0.99, "mic"),
+        ResolvedTurnRef("S9", 0.0, 4.0, None, None, None, "unattributed"),
+    ]
+    result = segment_attribution(0.0, 4.0, turns)
+    assert result.person_id == ada
+    assert result.confidence is not None
+    assert math.isclose(result.confidence, 0.99 * 0.5, abs_tol=1e-9)
+
+
+def test_segment_overlap_is_union_not_sum() -> None:
+    ada, ben = _pid(), _pid()
+    turns = [
+        ResolvedTurnRef("mic:ada", 0.0, 3.0, ada, "Ada", 0.99, "mic"),
+        ResolvedTurnRef("mic:ada", 1.0, 4.0, ada, "Ada", 0.99, "mic"),
+        ResolvedTurnRef("mic:ben", 0.0, 4.0, ben, "Ben", 0.99, "mic"),
+    ]
+    # Ada's summed overlap (5) exceeds Ben's (4) but unions tie at 4;
+    # Ben's longest single turn (4 > 3) then decides. Sum semantics
+    # would have picked Ada.
+    result = segment_attribution(0.0, 4.0, turns)
+    assert result.person_id == ben
+
+
+def test_segment_gate_uses_winner_union_coverage() -> None:
+    ids = [_pid() for _ in range(5)]
+    names = ["Ada", "Ben", "Cid", "Dee", "Eli"]
+    turns = [
+        ResolvedTurnRef(f"mic:{name.lower()}", 0.0, 4.0, pid, name, 0.99, "mic")
+        for pid, name in zip(ids, names, strict=True)
+    ]
+    # Best union covers 4/10 = 40% < 50% gate: nobody attributes, even
+    # though the winner's plurality share among competitors is 1/5.
+    result = segment_attribution(0.0, 10.0, turns, stored_speaker="mic:ada")
+    assert result.person_id is None
+    assert result.speaker_label == "mic:ada"
 # --------------------------------------------------------------- service
 
 
@@ -493,3 +547,93 @@ async def test_list_turns_carries_person_and_summary(
         assert item["evidence_summary"]["kind"] == "mic"
     finally:
         app.dependency_overrides.pop(get_track_service, None)
+
+async def test_refresh_after_embed_and_asd_updates_stale_turns(
+    uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Re-resolution tails: a turn abstained before embed_voices/detect_asd
+    # must refresh after those stages land, without any confirmation.
+    monkeypatch.setattr(settings, "match_floor", 0.65)
+    monkeypatch.setattr(settings, "match_margin", 0.06)
+    _show, episode, people, source = await _world(uow)
+    store = FakeObjectStore()
+    prefix = workspace_prefix_for(episode.workspace or "")
+    uow.session.add_all(
+        [
+            Voiceprint(person_id=people["Ada"].id, model="eres2net", embedding=_vec(1.0), quality=1.0),
+            Voiceprint(person_id=people["Ben"].id, model="eres2net", embedding=_vec(0.0, 1.0), quality=1.0),
+        ]
+    )
+    ada_track = _face_track(episode.id, source.id, 40.0, 100.0)
+    ben_track = _face_track(episode.id, source.id, 40.0, 100.0)
+    uow.session.add_all([ada_track, ben_track])
+    await uow.commit()
+    uow.session.add_all(
+        [
+            _turn(episode.id, "S0", 20.0, 28.0),
+            _turn(episode.id, "S2", 60.0, 68.0),
+            FaceIdentityMatch(episode_id=episode.id, face_track_id=ada_track.id, person_id=people["Ada"].id, confirmed=True),
+            FaceIdentityMatch(episode_id=episode.id, face_track_id=ben_track.id, person_id=people["Ben"].id, confirmed=True),
+        ]
+    )
+    await uow.commit()
+    service = TrackService(uow, store=store)
+    await service.resolve_speaker_turns(episode.id)
+    turns = await uow.repo(SpeakerTurnRepository).list_for_episode(episode.id)
+    by_cluster = {turn.cluster: turn for turn in turns}
+    assert by_cluster["S0"].resolution_kind == "unattributed"
+    assert by_cluster["S2"].resolution_kind == "unattributed"
+
+    # embed_voices lands: stored windows now exist for S0 (Ada's vector).
+    store.objects[analysis_key(prefix, "voiceprints.json")] = json.dumps(
+        [
+            {
+                "cluster": "S0",
+                "model": "eres2net",
+                "windows": [
+                    {"start_s": 20.0, "end_s": 24.0, "quality": 1.0, "vector": _vec(1.0)}
+                ],
+            }
+        ]
+    ).encode()
+    await service.refresh_speaker_resolution(episode.id)
+    refreshed = await uow.repo(SpeakerTurnRepository).get(by_cluster["S0"].id)
+    assert refreshed is not None
+    assert refreshed.resolution_kind == "voiceprint"
+    assert refreshed.resolved_person_id == people["Ada"].id
+
+    # detect_asd + backfill land: S2's materialised score/track appear.
+    # (Ada and Ben face tracks both cover S2, so face_voice tied out;
+    # the ASD step now decides for Ben.)
+    s2 = await uow.repo(SpeakerTurnRepository).get(by_cluster["S2"].id)
+    assert s2 is not None
+    s2.asd_score = 0.9
+    s2.face_track_id = ben_track.id
+    await uow.commit()
+    await service.refresh_speaker_resolution(episode.id)
+    refreshed_s2 = await uow.repo(SpeakerTurnRepository).get(by_cluster["S2"].id)
+    assert refreshed_s2 is not None
+    assert refreshed_s2.resolution_kind == "asd"
+    assert refreshed_s2.resolved_person_id == people["Ben"].id
+
+    # A manual override then survives every later refresh pass.
+    await service.assign_turn_speaker(episode.id, by_cluster["S0"].id, people["Ben"].id)
+    await service.refresh_speaker_resolution(episode.id)
+    final = await uow.repo(SpeakerTurnRepository).get(by_cluster["S0"].id)
+    assert final is not None and final.resolution_kind == "manual"
+    assert final.resolved_person_id == people["Ben"].id
+
+
+async def test_refresh_speaker_resolution_swallows_failures(
+    uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _show, episode, _people, _source = await _world(uow)
+
+    async def failing_resolve(self: TrackService, episode_id: UUID) -> Any:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(TrackService, "resolve_speaker_turns", failing_resolve)
+    # Must not raise: the tail boundary keeps prior materialised rows.
+    await TrackService(uow, store=FakeObjectStore()).refresh_speaker_resolution(
+        episode.id
+    )

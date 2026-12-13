@@ -102,9 +102,11 @@ async def embed_voices(
     async with gpu_lock(ctx, "0"):
         await report_progress(ctx, 0.01, "voice embedding started")
         async with open_uow() as uow:
-            entries = await TrackService(uow).embed_voices(
+            service = TrackService(uow)
+            entries = await service.embed_voices(
                 UUID(str(episode_id)), progress=_reporter(ctx)
             )
+            await service.refresh_speaker_resolution(UUID(str(episode_id)))
             return {
                 "episode_id": str(episode_id),
                 "cluster_count": len(entries),
@@ -116,9 +118,11 @@ async def detect_asd(ctx: dict[str, Any], episode_id: str) -> dict[str, object]:
     async with gpu_lock(ctx, "0"):
         await report_progress(ctx, 0.01, "active-speaker scoring started")
         async with open_uow() as uow:
-            scores = await TrackService(uow).detect_asd(
+            service = TrackService(uow)
+            scores = await service.detect_asd(
                 UUID(str(episode_id)), progress=_reporter(ctx)
             )
+            await service.refresh_speaker_resolution(UUID(str(episode_id)))
             return {
                 "episode_id": str(episode_id),
                 "scored_count": len(scores),
@@ -133,9 +137,9 @@ async def backfill_asd_tracks(
 
     await report_progress(ctx, 0.01, "ASD backfill started")
     async with open_uow() as uow:
-        linked = await TrackService(uow).backfill_asd_face_tracks(
-            UUID(str(episode_id))
-        )
+        service = TrackService(uow)
+        linked = await service.backfill_asd_face_tracks(UUID(str(episode_id)))
+        await service.refresh_speaker_resolution(UUID(str(episode_id)))
         await report_progress(ctx, 1.0, "ASD backfill complete")
         return {
             "episode_id": str(episode_id),

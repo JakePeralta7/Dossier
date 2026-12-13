@@ -472,6 +472,10 @@ class TrackService(BaseService):
                 )
             else:
                 asd_count = len(scored)
+        # Diarize resolved mid-pipeline, before embed_voices and ASD:
+        # re-resolve now that voices and ASD scores exist, or fresh
+        # episodes would keep pre-embedding/pre-ASD attribution forever.
+        await self.refresh_speaker_resolution(episode_key)
         return {
             "episode_id": str(episode_key),
             "track_count": len(tracks),
@@ -882,16 +886,7 @@ class TrackService(BaseService):
             logger.exception(
                 "speaker audit failed after diarization of episode %s", episode_key
             )
-        try:
-            await self.resolve_speaker_turns(episode_key)
-        except Exception:
-            # Same boundary as the audit above: turns (and the audit) are
-            # already committed. The next confirmation or an explicit
-            # re-resolution recomputes the materialised attribution.
-            logger.exception(
-                "speaker resolution failed after diarization of episode %s",
-                episode_key,
-            )
+        await self.refresh_speaker_resolution(episode_key)
         return rows
 
     # ------------------------------------------------------------------ speaker audit
@@ -2223,6 +2218,27 @@ class TrackService(BaseService):
         return PageResult(items=tracks[offset : offset + limit], total=len(tracks))
 
     # ------------------------------------------------------------------ speaker resolution
+
+    async def refresh_speaker_resolution(self, episode_id: UUID) -> None:
+        """Best-effort re-resolution after an attribution-changing stage.
+
+        Voice embeddings, ASD scores and face assignments all change what
+        the resolution precedence chain would decide, and diarize runs
+        *before* embed_voices/detect_asd in the analyze pipeline --
+        without this tail the materialised attribution goes stale the
+        moment a later stage lands. Same boundary as the speaker audit:
+        a failure is logged and swallowed (prior materialised rows stay
+        in place) because the stage that already committed must not fail
+        for a downstream recompute. Re-resolution is idempotent and
+        never touches manual evidence rows.
+        """
+
+        try:
+            await self.resolve_speaker_turns(episode_id)
+        except Exception:
+            logger.exception(
+                "speaker resolution refresh failed for episode %s", episode_id
+            )
 
     async def resolve_speaker_turns(
         self, episode_id: UUID

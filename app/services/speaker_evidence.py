@@ -445,22 +445,30 @@ def segment_attribution(
 ) -> SegmentAttribution:
     """Attribute one transcript segment to a person by turn overlap.
 
-    Rule (stated deliberately): each person's overlap is the total
-    duration of the segment covered by that person's resolved turns. The
-    person with the largest total ("majority" overlap) wins, but only
-    when that total covers at least SEGMENT_COVERAGE (50%) of the segment
-    -- the same gate TranscribeService.speaker_for applies to clusters,
-    so a stray overlap in a pause never attributes speech. Ties in total
-    overlap are common under concurrent mic bleed (every lav's turns
-    cover the whole segment, so totals saturate at the segment duration)
-    and are broken by evidence, never by name alone: longest single
-    covering turn first (the producer's own criterion), then earliest
-    turn start; person name is only the deterministic last resort. A
-    tied segment's confidence is *lowered* by the ambiguity factor
-    ``winner / (winner + runner_up)`` (exactly 0.5 on a tie, 1.0 with no
-    runner-up), so concurrent bleed turns cannot produce near-certain
-    labels. Confidence otherwise is the overlap-weighted mean of the
-    winning turns' resolution confidences.
+    Rule (stated deliberately): each person's overlap is their *union*
+    overlap -- the wall-clock duration of the segment covered by at
+    least one of their resolved turns (overlapping turns of one person
+    union instead of double-counting). The person with the largest
+    union ("majority" overlap) wins, but only when that union covers at
+    least SEGMENT_COVERAGE (50%) of the segment -- the same gate
+    TranscribeService.speaker_for applies to clusters, so a stray
+    overlap in a pause never attributes speech. Ties in union overlap
+    are common under concurrent mic bleed (every lav's turns cover the
+    whole segment, so unions saturate at the segment duration) and are
+    broken by evidence, never by name alone: longest single covering
+    turn first (the producer's own criterion), then earliest turn start;
+    person name is only the deterministic last resort.
+
+    Gate and dilution are orthogonal: the 50% gate tests the winner's
+    *absolute* union coverage, while confidence measures the winner's
+    *share* of all competing overlap mass -- winner union divided by
+    (the sum of every person's union overlap plus the union overlap of
+    unattributed competing turns). A saturated five-way bleed segment
+    therefore still attributes (winner union = 100% passes the gate) at
+    plurality-share confidence (~1/5), while a segment whose best person
+    covers under half never attributes however large that share is.
+    Confidence is otherwise the overlap-weighted mean of the winning
+    turns' resolution confidences.
     The speaker label is the person name when attributed; otherwise the
     stored producer label, else the cluster with the longest overlap,
     else UNKNOWN_SPEAKER -- never blank once resolution has run.
@@ -469,7 +477,9 @@ def segment_attribution(
     start_s = float(start_s)
     end_s = float(end_s)
     duration = end_s - start_s
-    per_person: dict[tuple[UUID, str], float] = {}
+    per_person_intervals: dict[tuple[UUID, str], list[tuple[float, float]]] = {}
+    per_person_sum: dict[tuple[UUID, str], float] = {}
+    unattributed_intervals: list[tuple[float, float]] = []
     per_person_single: dict[tuple[UUID, str], float] = {}
     per_person_earliest: dict[tuple[UUID, str], float] = {}
     weighted_conf: dict[tuple[UUID, str], float] = {}
@@ -482,10 +492,22 @@ def segment_attribution(
         candidate = (overlap, float(turn.start_s), turn.cluster)
         if best_cluster is None or _cluster_ranks_before(candidate, best_cluster):
             best_cluster = candidate
+        if duration > 0:
+            clipped = (
+                max(start_s, float(turn.start_s)),
+                min(end_s, float(turn.end_s)),
+            )
+        else:
+            clipped = (0.0, 1.0)
         if turn.person_id is None or turn.person_name is None:
+            # Unattributed competing turns dilute confidence (below)
+            # instead of being skipped: their union mass joins the
+            # denominator even though they name nobody.
+            unattributed_intervals.append(clipped)
             continue
         key = (turn.person_id, turn.person_name)
-        per_person[key] = per_person.get(key, 0.0) + overlap
+        per_person_intervals.setdefault(key, []).append(clipped)
+        per_person_sum[key] = per_person_sum.get(key, 0.0) + overlap
         per_person_single[key] = max(per_person_single.get(key, 0.0), overlap)
         per_person_earliest[key] = min(
             per_person_earliest.get(key, float("inf")), float(turn.start_s)
@@ -496,6 +518,13 @@ def segment_attribution(
         kinds = per_kind.setdefault(key, {})
         if turn.kind:
             kinds[turn.kind] = kinds.get(turn.kind, 0.0) + overlap
+    per_person: dict[tuple[UUID, str], float] = {
+        key: sum(end - start for start, end in merge_intervals(intervals))
+        for key, intervals in per_person_intervals.items()
+    }
+    unattributed_mass = sum(
+        end - start for start, end in merge_intervals(unattributed_intervals)
+    )
     fallback = stored_speaker or (best_cluster[2] if best_cluster else None) or UNKNOWN_SPEAKER
     if not per_person:
         return SegmentAttribution(None, None, None, None, fallback, False)
@@ -515,10 +544,11 @@ def segment_attribution(
     covers = winner_overlap > 0 if duration <= 0 else winner_overlap >= SEGMENT_COVERAGE * duration
     if not covers:
         return SegmentAttribution(None, None, None, None, fallback, tie)
-    mean_confidence = weighted_conf[(winner_id, winner_name)] / winner_overlap
-    ambiguity = (
-        winner_overlap / (winner_overlap + runner_overlap) if runner_overlap > 0 else 1.0
-    )
+    mean_confidence = weighted_conf[(winner_id, winner_name)] / per_person_sum[
+        (winner_id, winner_name)
+    ]
+    competing_mass = sum(per_person.values()) + unattributed_mass
+    ambiguity = winner_overlap / competing_mass if competing_mass > 0 else 1.0
     confidence = _clip01(mean_confidence * ambiguity)
     kinds = per_kind.get((winner_id, winner_name), {})
     kind = max(kinds.items(), key=lambda item: (item[1], item[0]))[0] if kinds else None
@@ -530,7 +560,6 @@ def segment_attribution(
         speaker_label=winner_name,
         tie=tie,
     )
-
 
 def _cluster_ranks_before(
     candidate: tuple[float, float, str], best: tuple[float, float, str]
