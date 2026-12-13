@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 from bisect import bisect_left
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -199,6 +199,16 @@ def crop_at(
     return _crop(image, cx=cx, cy=cy, w=w, h=h, size=size, scale=scale)
 
 
+def _target_count(start_s: float, end_s: float, *, fps: float) -> int:
+    """Number of fps-grid targets in [start_s, end_s) (see _target_times)."""
+
+    start = max(0.0, float(start_s))
+    end = max(start, float(end_s))
+    if end <= start:
+        return 1
+    return max(1, math.ceil((end - start) * fps - 1e-9))
+
+
 def _target_times(
     start_s: float, end_s: float, *, fps: float, max_frames: int
 ) -> list[float]:
@@ -211,12 +221,7 @@ def _target_times(
     """
 
     start = max(0.0, float(start_s))
-    end = max(start, float(end_s))
-    count = (
-        1
-        if end <= start
-        else max(1, math.ceil((end - start) * fps - 1e-9))
-    )
+    count = _target_count(start_s, end_s, fps=fps)
     return [start + index / fps for index in range(min(count, max_frames))]
 
 
@@ -378,48 +383,41 @@ def _tracked_crop_geometry(
     )
 
 
-def track_crops(
+# Crops per streamed chunk: 750 frames = 30 s of 25 fps video, one
+# Light-ASD scoring window. Chunked iteration bounds the crops held in
+# memory at any moment regardless of track length.
+TRACK_CROP_CHUNK_FRAMES = 750
+
+
+def _iter_track_crop_chunks(
     path: Path,
     track: FaceTrackData,
     *,
     fps: float = 25.0,
     size: tuple[int, int] = FACE_SIZE,
-    max_frames: int = 750,
+    chunk_frames: int = TRACK_CROP_CHUNK_FRAMES,
     source_fps: float | None = None,
     detections: Sequence[Mapping[str, object]] | None = None,
     max_detection_gap_s: float | None = None,
     tracked_crops: bool = False,
     asd_tracked_crops: bool | None = None,
-) -> list[np.ndarray]:
-    """Crops on the ``fps`` grid over one track's interval for Light-ASD.
+) -> Iterator[tuple[float, list[np.ndarray]]]:
+    """Yield (chunk_start_s, crops) chunks on the fps grid over one track.
 
-    The source is decoded once from ``track.start_s`` and each decoded frame is
-    mapped to the ``fps`` grid by its real timestamp and the source frame rate:
-    a 30 fps source drops frames, a 15 fps source repeats one. ``source_fps``
-    lets a provider probe once per angle instead of once per track; without it
-    the open capture's rate is used.
-
-    Tracked crops are opt-in (``tracked_crops``; ``asd_tracked_crops`` is
-    accepted as an alias, matching the ``DOSSIER_ASD_TRACKED_CROPS``
-    setting). When disabled -- the default -- stored detections are
-    ignored entirely and every crop is the historical median-box 1.5x
-    crop, exactly the pre-tracking behaviour.
-
-    When enabled, per-track detections (``face_track.detections`` shape)
-    come from the ``detections`` argument when given, else from
-    ``track.detections``. Each target timestamp uses the nearest
-    detection within ``max_detection_gap_s`` -- the face sampling interval
-    when the caller knows it, else ``DEFAULT_MAX_DETECTION_GAP_S`` (2.0 s),
-    always capped at ``MAX_TRACKED_DETECTION_GAP_S`` (2.0 s) regardless of
-    the sampling interval: its box expands the resized crop exactly like
-    the median box does today, and its landmarks align the crop like
-    :func:`crop_at` when five finite points are stored. No detection
-    within the gap (including ``None``/empty detections on legacy tracks)
-    keeps the track's median box.
+    Single sequential decode from track.start_s: each decoded frame is
+    mapped to the fps grid exactly as track_crops documents, and crops
+    are yielded in groups of at most chunk_frames so callers can score
+    and discard chunk by chunk instead of holding a whole track. The
+    chunk start is the timestamp of its first crop (track.start_s plus
+    the frame index over fps), so chunk starts plus the 25 fps grid
+    reproduce every crop timestamp. Tracked-crop behaviour (opt-in,
+    gap-capped detections, median-box fallback) matches track_crops.
     """
 
     if fps <= 0:
         raise ValueError("fps must be positive")
+    if chunk_frames < 1:
+        raise ValueError("chunk_frames must be at least 1")
     enabled = bool(tracked_crops if asd_tracked_crops is None else asd_tracked_crops)
     max_gap_s = (
         DEFAULT_MAX_DETECTION_GAP_S
@@ -438,20 +436,26 @@ def track_crops(
     else:
         tracked = []
     fallback = (track.cx, track.cy, track.w, track.h)
-    targets = _target_times(track.start_s, track.end_s, fps=fps, max_frames=max_frames)
+    targets = _target_times(
+        track.start_s,
+        track.end_s,
+        fps=fps,
+        max_frames=_target_count(track.start_s, track.end_s, fps=fps),
+    )
     if not targets:
-        return []
+        return
     cv2 = _cv2()
     capture = cv2.VideoCapture(str(path))
-    crops: list[np.ndarray] = []
+    buffer: list[np.ndarray] = []
+    buffer_start = targets[0]
     try:
         if not capture.isOpened():
-            return crops
+            return
         rate = float(source_fps) if source_fps and source_fps > 0 else 0.0
         if rate <= 0:
             rate = float(capture.get(cv2.CAP_PROP_FPS) or 0.0)
         if not math.isfinite(rate) or rate <= 0:
-            return crops
+            return
         frame_duration = 1.0 / rate
         capture.set(cv2.CAP_PROP_POS_MSEC, max(0.0, track.start_s) * 1000.0)
         next_target = 0
@@ -460,8 +464,6 @@ def track_crops(
             if not ok or image is None:
                 break
             position_s = float(capture.get(cv2.CAP_PROP_POS_MSEC) or 0.0) / 1000.0
-            # POS_MSEC is the position of the next frame to read on the
-            # backends we use; without one, assume consecutive frames.
             frame_start = (
                 position_s - frame_duration if position_s > 0.0 else targets[0]
             )
@@ -488,8 +490,6 @@ def track_crops(
                             size=size,
                         )
                     except (RuntimeError, ValueError):
-                        # Degenerate landmarks: the detection's box crop
-                        # below is still the tracked crop for this target.
                         crop = None
                 if crop is None:
                     crop = _crop(
@@ -501,11 +501,61 @@ def track_crops(
                         size=size,
                         scale=1.5,
                     )
-                crops.append(crop)
+                if not buffer:
+                    buffer_start = targets[next_target]
+                buffer.append(crop)
                 next_target += 1
+                if len(buffer) >= chunk_frames:
+                    yield buffer_start, buffer
+                    buffer = []
     finally:
         capture.release()
-    return crops
+    if buffer:
+        yield buffer_start, buffer
+
+
+def track_crops(
+    path: Path,
+    track: FaceTrackData,
+    *,
+    fps: float = 25.0,
+    size: tuple[int, int] = FACE_SIZE,
+    max_frames: int | None = None,
+    source_fps: float | None = None,
+    detections: Sequence[Mapping[str, object]] | None = None,
+    max_detection_gap_s: float | None = None,
+    tracked_crops: bool = False,
+    asd_tracked_crops: bool | None = None,
+) -> list[np.ndarray]:
+    """Crops on the fps grid over one track interval for Light-ASD.
+
+    Uncapped by default: every grid target inside the track is returned,
+    however long the track. Pass max_frames to stop after that many
+    crops (the historical first-750 behaviour is max_frames=750). For
+    long tracks prefer _iter_track_crop_chunks (or the chunk provider),
+    which streams the same crops in bounded chunks; see there for the
+    tracked-crop rules this collector inherits unchanged.
+    """
+
+    if max_frames is not None and max_frames <= 0:
+        return []
+    collected: list[np.ndarray] = []
+    chunks = _iter_track_crop_chunks(
+        path,
+        track,
+        fps=fps,
+        size=size,
+        source_fps=source_fps,
+        detections=detections,
+        max_detection_gap_s=max_detection_gap_s,
+        tracked_crops=tracked_crops,
+        asd_tracked_crops=asd_tracked_crops,
+    )
+    for _chunk_start, chunk in chunks:
+        collected.extend(chunk)
+        if max_frames is not None and len(collected) >= max_frames:
+            return collected[:max_frames]
+    return collected
 
 
 def make_track_crop_provider(
@@ -566,6 +616,57 @@ def make_track_crop_provider(
     return provider
 
 
+def make_track_chunk_provider(
+    path: Path,
+    *,
+    fps: float = 25.0,
+    size: tuple[int, int] = FACE_SIZE,
+    chunk_frames: int = TRACK_CROP_CHUNK_FRAMES,
+    source_fps: float | None = None,
+    sampling_interval_s: float | None = None,
+    tracked_crops: bool = False,
+    asd_tracked_crops: bool | None = None,
+) -> Callable[[FaceTrackData], Iterator[tuple[float, list[np.ndarray]]]]:
+    """Chunk-streaming sibling of make_track_crop_provider.
+
+    One provider per angle (the source frame rate is probed once and
+    reused). provider(track) yields (chunk_start_s, crops) chunks of at
+    most chunk_frames crops from a single sequential decode, so the ASD
+    service can score a whole track while holding one chunk at a time.
+    Tracked-crop staleness is capped exactly as in
+    make_track_crop_provider.
+    """
+
+    enabled = bool(tracked_crops if asd_tracked_crops is None else asd_tracked_crops)
+    effective_gap_s = (
+        None
+        if sampling_interval_s is None
+        else min(float(sampling_interval_s), MAX_TRACKED_DETECTION_GAP_S)
+        if enabled
+        else float(sampling_interval_s)
+    )
+    resolved = source_fps
+    probed = source_fps is not None
+
+    def provider(track: FaceTrackData) -> Iterator[tuple[float, list[np.ndarray]]]:
+        nonlocal resolved, probed
+        if not probed:
+            resolved = _source_fps(Path(path))
+            probed = True
+        return _iter_track_crop_chunks(
+            Path(path),
+            track,
+            fps=fps,
+            size=size,
+            chunk_frames=chunk_frames,
+            source_fps=resolved,
+            max_detection_gap_s=effective_gap_s,
+            tracked_crops=enabled,
+        )
+
+    return provider
+
+
 __all__ = [
     "ARCFACE_TEMPLATE",
     "DEFAULT_MAX_DETECTION_GAP_S",
@@ -574,6 +675,8 @@ __all__ = [
     "align_face",
     "crop_at",
     "laplacian_variance",
+    "TRACK_CROP_CHUNK_FRAMES",
     "make_track_crop_provider",
+    "make_track_chunk_provider",
     "track_crops",
 ]

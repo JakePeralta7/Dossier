@@ -8,7 +8,7 @@ import json
 import logging
 import math
 import wave
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -1644,6 +1644,30 @@ def test_track_crops_resamples_decoded_frames_to_25_fps(
         ), "a 15 fps source must duplicate frames onto the 25 fps grid"
 
 
+def test_track_crop_chunks_match_track_crops_and_cap(tmp_path: Path) -> None:
+    require_ffmpeg()
+    from app.media.crops import _iter_track_crop_chunks, track_crops
+
+    path = make_video(tmp_path / "clip.mp4", duration=2.0, fps=30)
+    track = _asd_track_data(start_s=0.0, end_s=2.0)
+
+    chunks = list(
+        _iter_track_crop_chunks(path, track, source_fps=30.0, chunk_frames=10)
+    )
+    flat = [crop for _start, chunk in chunks for crop in chunk]
+    whole = track_crops(path, track, source_fps=30.0)
+
+    assert len(flat) == len(whole) > 0
+    assert all(len(chunk) <= 10 for _start, chunk in chunks)
+    assert all(
+        np.array_equal(flat_crop, whole_crop)
+        for flat_crop, whole_crop in zip(flat, whole, strict=True)
+    )
+    assert chunks[0][0] == pytest.approx(0.0)
+    assert chunks[1][0] == pytest.approx(0.4)
+    assert len(track_crops(path, track, source_fps=30.0, max_frames=7)) == 7
+
+
 def test_crop_provider_probes_the_source_fps_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2047,7 +2071,7 @@ async def test_detect_asd_builds_one_scorer_and_decodes_once_per_angle(
     )
     for source in angles:
         await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=source)
-        await _face_track(uow, episode, start_s=1.0, end_s=2.0, source=source)
+        await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=source)
     RecordingAsdBackend.instances = []
     decodes: list[Path] = []
     probes: list[Path] = []
@@ -2127,10 +2151,16 @@ async def test_detect_asd_scores_every_angle_and_persists_frame_scores(
 
     entries = await TrackService(uow, datasets_dir=datasets, store=store).detect_asd(episode.id)
 
-    assert scorer.calls == [
-        (angles[0].id, 0.0, 1.0),
-        (angles[1].id, 0.0, 2.0),
+    assert [(sid, start) for sid, start, _end in scorer.calls] == [
+        (angles[0].id, 0.0),
+        (angles[1].id, 0.0),
     ]
+    assert all(
+        0.0 < end <= duration
+        for (_sid, _start, end), duration in zip(
+            scorer.calls, (1.0, 2.0), strict=True
+        )
+    )
     assert [entry["track_id"] for entry in entries] == [
         str(first.id),
         str(second.id),
@@ -2143,11 +2173,17 @@ async def test_detect_asd_scores_every_angle_and_persists_frame_scores(
         {
             "source_id": str(angles[0].id),
             "track_id": str(first.id),
+            "start_s": 0.0,
+            "end_s": 0.08,
+            "fps": 25,
             "frame_scores": [0.1, 0.3],
         },
         {
             "source_id": str(angles[1].id),
             "track_id": str(second.id),
+            "start_s": 0.0,
+            "end_s": 0.12,
+            "fps": 25,
             "frame_scores": [0.2, 0.4, 0.6],
         },
     ]
@@ -2202,6 +2238,19 @@ async def test_detect_asd_fuses_max_in_turn_frame_into_speaker_turn(
     )
     await _face_track(
         uow, episode, start_s=10.0, end_s=12.0, source=other
+    )
+    monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
+
+    def fake_chunk_provider_factory(_path: Any, **_kwargs: Any) -> Any:
+        def provider(track: Any) -> Iterator[tuple[float, list[np.ndarray]]]:
+            count = max(1, round((track.end_s - track.start_s) * 25))
+            return [(float(track.start_s), [np.zeros((112, 112), np.uint8)] * count)]
+
+        return provider
+
+    monkeypatch.setattr(
+        "app.services.tracks.make_track_chunk_provider",
+        fake_chunk_provider_factory,
     )
     frames = [0.05] * 76
     frames[0] = 0.1  # t=10.0, the turn start
@@ -2285,6 +2334,7 @@ async def test_detect_asd_clamps_and_zeros_empty_frame_scores(
         )
     )
     await uow.commit()
+    monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
     warnings: list[str] = []
     scorer = FakeAsdScorer()
     scorer.frames = {(angle.id, 0.0): [1.5, -0.2]}
@@ -2507,6 +2557,9 @@ def _single_track_payload(
             {
                 "source_id": str(angle.id),
                 "track_id": str(track_id),
+                "start_s": 0.0,
+                "end_s": len(frame_scores) / 25,
+                "fps": 25,
                 "frame_scores": list(frame_scores),
             }
         ],
@@ -2546,6 +2599,7 @@ async def test_backfill_asd_links_turns_without_running_inference(
 
     monkeypatch.setattr(TrackService, "_make_asd_scorer", no_scorer)
 
+    monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
     linked = await TrackService(
         uow, datasets_dir=tmp_path / "datasets", store=store
     ).backfill_asd_face_tracks(episode.id)
@@ -2615,11 +2669,17 @@ async def test_backfill_asd_angle_selection(
             {
                 "source_id": str(angles[1].id),
                 "track_id": str(tracks[1].id),
+                "start_s": 0.0,
+                "end_s": 0.04,
+                "fps": 25,
                 "frame_scores": [other_score],
             },
             {
                 "source_id": str(angles[0].id),
                 "track_id": str(tracks[0].id),
+                "start_s": 0.0,
+                "end_s": 0.04,
+                "fps": 25,
                 "frame_scores": [expected_score],
             },
         ],
@@ -2714,6 +2774,71 @@ async def test_backfill_asd_rejects_unknown_tracks_without_writing(
     await uow.session.refresh(turn)
     assert turn.asd_score == pytest.approx(0.25)
     assert turn.face_track_id == track.id
+
+async def test_backfill_asd_excludes_legacy_timestampless_entries(
+    uow: UnitOfWork, tmp_path: Path
+) -> None:
+    episode, angles, store = await _backfill_episode(uow, angles=1)
+    angle = angles[0]
+    track = await _face_track(uow, episode, start_s=0.0, end_s=2.0, source=angle)
+    turn = await _stored_turn(uow, episode)
+    await uow.commit()
+    _write_asd_payload(
+        store,
+        angle,
+        [
+            {
+                "source_id": str(angle.id),
+                "track_id": str(track.id),
+                "frame_scores": [0.2, 0.6, 0.4],
+            }
+        ],
+    )
+
+    linked = await TrackService(
+        uow, datasets_dir=tmp_path / "datasets", store=store
+    ).backfill_asd_face_tracks(episode.id)
+
+    # Legacy entries stay readable but fuse nothing: no crash, no link.
+    assert linked == 0
+    assert turn.asd_score is None
+    assert turn.face_track_id is None
+
+
+async def test_backfill_asd_uses_stored_start_origin(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    episode, angles, store = await _backfill_episode(uow, angles=1)
+    angle = angles[0]
+    track = await _face_track(uow, episode, start_s=0.0, end_s=2.0, source=angle)
+    # Stored frames sit at 0.50/0.54/0.58; only the last is inside the
+    # turn. With the legacy track-start origin none of them would be.
+    turn = await _stored_turn(uow, episode, start_s=0.56, end_s=0.62)
+    await uow.commit()
+    _write_asd_payload(
+        store,
+        angle,
+        [
+            {
+                "source_id": str(angle.id),
+                "track_id": str(track.id),
+                "start_s": 0.5,
+                "end_s": 0.62,
+                "fps": 25,
+                "frame_scores": [0.1, 0.2, 0.9],
+            }
+        ],
+    )
+    monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
+
+    linked = await TrackService(
+        uow, datasets_dir=tmp_path / "datasets", store=store
+    ).backfill_asd_face_tracks(episode.id)
+
+    assert linked == 1
+    assert turn.asd_score == pytest.approx(0.9)
+    assert turn.face_track_id == track.id
+
 
 
 async def test_embed_voices_writes_normalised_analysis_file(

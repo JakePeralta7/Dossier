@@ -302,8 +302,16 @@ def test_malformed_faces_are_rejected(tmp_path: Path) -> None:
 def test_mfcc_and_crop_match_the_app_contract() -> None:
     features = mfcc_module.mfcc(np.zeros(16_000, dtype=np.float32))
 
-    assert features.shape == (98, 13)
+    assert features.shape == (99, 13)
     assert features.dtype == np.float32
+    from app.detect.asd import mfcc as app_mfcc
+
+    probe = np.sin(np.arange(16_000, dtype=np.float64) / 16_000.0 * 440.0).astype(
+        np.float32
+    )
+    np.testing.assert_allclose(
+        mfcc_module.mfcc(probe), app_mfcc(probe), atol=1e-4, rtol=1e-4
+    )
     crop = prepare_crop(np.zeros((112, 112), dtype=np.uint8))
     assert crop.shape == (112, 112)
     assert crop.dtype == np.float32

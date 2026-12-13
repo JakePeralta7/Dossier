@@ -174,11 +174,12 @@ def test_model_paths_rebase_on_models_dir(tmp_path: Path) -> None:
     assert kept_asd.asd_model_path == explicit_asd
 
 
-def test_asd_fusion_settings_default_to_historical_behaviour() -> None:
+def test_asd_fusion_settings_defaults_and_validation() -> None:
     defaults = Settings(_env_file=None)
 
     assert defaults.asd_aggregation == "max"
-    assert defaults.asd_smoothing_frames == 1
+    # Decision-time smoothing: centred 5-frame median by default.
+    assert defaults.asd_smoothing_frames == 5
     assert defaults.asd_competition is False
     # Tracked (landmark-warped) ASD crops ship default-off until golden
     # labels validate them; the median-box crop is the default behaviour.

@@ -14,6 +14,7 @@ checkpoint (see ``docs/models.md``).
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -32,6 +33,12 @@ MFCC_RATE = 100
 FACE_SIZE = 112
 N_MFCC = 13
 _AUDIO_PER_VIDEO = int(MFCC_RATE / VIDEO_FPS)  # 4 MFCC frames per video frame
+# Crops per ONNX run inside frame_scores_blocking: bounds the video
+# tensor for direct long-sequence callers (the track service already
+# streams 30 s chunks, so this is a safety net there).
+_MAX_CROPS_PER_RUN = 750
+
+logger = logging.getLogger("dossier.asd")
 
 CropProvider = Callable[[FaceTrackData], Sequence[np.ndarray]]
 
@@ -44,15 +51,20 @@ def mfcc(
     frame_length_s: float = 0.025,
     hop_s: float = 0.01,
     n_fft: int = 512,
-    n_mels: int = 40,
-    fmin: float = 20.0,
+    n_mels: int = 26,
+    fmin: float = 0.0,
     fmax: float | None = None,
+    preemphasis: float = 0.97,
+    ceplifter: int = 22,
 ) -> np.ndarray:
-    """Return ``(frames, n_mfcc)`` MFCCs without a torch/torchaudio dependency.
+    """Return ``(frames, n_mfcc)`` MFCCs matching the Light-ASD training front end.
 
-    This is the small numpy front end Light-ASD documents (25 ms frames, 10 ms
-    hop). It is intentionally not a full feature extractor: no energy/liftering
-    normalisation, because the exported network consumes the raw coefficients.
+    This is the python_speech_features default parameterisation the
+    exported network was trained on: pre-emphasis 0.97, rectangular
+    (no) window, 26 mel filters over 0 Hz to Nyquist, power spectrum
+    scaled by 1/n_fft, log filter energies, ortho DCT-II, cepstral
+    lifter 22, and c0 replaced by log frame energy. Framing uses the
+    reference ceil frame count with a zero-padded tail frame.
     """
 
     if sample_rate != DEFAULT_SAMPLE_RATE:
@@ -62,33 +74,50 @@ def mfcc(
     if frame_length_s <= 0 or hop_s <= 0:
         raise ValueError("frame_length_s and hop_s must be positive")
 
-    wave = np.asarray(waveform, dtype=np.float32).reshape(-1)
+    wave = np.asarray(waveform, dtype=np.float64).reshape(-1)
     if wave.size == 0:
         return np.zeros((0, n_mfcc), dtype=np.float32)
 
     frame_length = max(1, int(round(sample_rate * frame_length_s)))
     hop_length = max(1, int(round(sample_rate * hop_s)))
-    if wave.size < frame_length:
-        wave = np.pad(wave, (0, frame_length - wave.size))
 
-    frame_count = 1 + (wave.size - frame_length) // hop_length
+    if preemphasis:
+        wave = np.append(wave[0], wave[1:] - preemphasis * wave[:-1])
+
+    if wave.size <= frame_length:
+        frame_count = 1
+    else:
+        frame_count = 1 + int(np.ceil((wave.size - frame_length) / hop_length))
+    padded_length = (frame_count - 1) * hop_length + frame_length
+    if padded_length > wave.size:
+        wave = np.pad(wave, (0, padded_length - wave.size))
     frames = np.lib.stride_tricks.sliding_window_view(wave, frame_length)[::hop_length]
-    frames = frames[:frame_count] * np.hamming(frame_length).astype(np.float32)
+    frames = frames[:frame_count]
 
-    spectrum = np.fft.rfft(frames.astype(np.float64), n=n_fft, axis=1)
-    power = spectrum.real**2 + spectrum.imag**2
+    spectrum = np.fft.rfft(frames, n=n_fft, axis=1)
+    power = (spectrum.real**2 + spectrum.imag**2) / n_fft
     filterbank = _mel_filterbank(
         sample_rate, n_fft, n_mels, fmin, sample_rate / 2.0 if fmax is None else fmax
     )
+    eps = np.finfo(np.float64).eps
     energies = power @ filterbank.T
-    log_energies = np.log(np.maximum(energies, 1e-10))
+    energies = np.where(energies == 0, eps, energies)
+    log_energies = np.log(energies)
 
     mel_points = np.arange(n_mels, dtype=np.float64)
     coeffs = np.arange(n_mfcc, dtype=np.float64)[:, None]
     dct = np.cos(np.pi * coeffs * (2.0 * mel_points + 1.0) / (2.0 * n_mels))
     dct *= np.sqrt(2.0 / n_mels)
     dct[0] *= np.sqrt(0.5)
-    return (log_energies @ dct.T).astype(np.float32)
+    cepstra = log_energies @ dct.T
+    if ceplifter > 0:
+        lift = 1.0 + (ceplifter / 2.0) * np.sin(
+            np.pi * np.arange(n_mfcc, dtype=np.float64) / ceplifter
+        )
+        cepstra = cepstra * lift
+    frame_energy = np.where(power.sum(axis=1) == 0, eps, power.sum(axis=1))
+    cepstra[:, 0] = np.log(frame_energy)
+    return cepstra.astype(np.float32)
 
 
 def _mel_filterbank(
@@ -106,18 +135,17 @@ def _mel_filterbank(
 
     mel_points = np.linspace(hz_to_mel(fmin), hz_to_mel(fmax), n_mels + 2)
     hz_points = mel_to_hz(mel_points)
-    bins = np.floor((n_fft + 1) * hz_points / sample_rate).astype(int)
-    bins = np.clip(bins, 0, n_fft // 2)
+    bins = np.floor((n_fft + 1) * hz_points / sample_rate)
 
     bank = np.zeros((n_mels, n_fft // 2 + 1), dtype=np.float64)
     for index in range(n_mels):
-        left, center, right = int(bins[index]), int(bins[index + 1]), int(bins[index + 2])
-        center = max(center, left + 1)
-        right = max(right, center + 1)
-        for bin_index in range(left, min(center, bank.shape[1])):
-            bank[index, bin_index] = (bin_index - left) / (center - left)
-        for bin_index in range(center, min(right, bank.shape[1])):
-            bank[index, bin_index] = (right - bin_index) / (right - center)
+        left, center, right = bins[index], bins[index + 1], bins[index + 2]
+        if center != left:
+            for bin_index in range(int(left), int(center)):
+                bank[index, bin_index] = (bin_index - left) / (center - left)
+        if right != center:
+            for bin_index in range(int(center), int(right)):
+                bank[index, bin_index] = (right - bin_index) / (right - center)
     return bank
 
 
@@ -182,9 +210,19 @@ class LightAsdScorer:
                     "onnxruntime is not installed; install the Dossier worker "
                     "extra (`uv sync --extra worker`)"
                 ) from exc
-            providers = ["CPUExecutionProvider"]
-            if device and device != "cpu":
-                providers.insert(0, "CUDAExecutionProvider")
+            available = onnxruntime.get_available_providers()
+            providers = _onnx_providers(device, available)
+            if (
+                device
+                and device.strip().lower() not in {"", "cpu"}
+                and "CUDAExecutionProvider" not in available
+            ):
+                logger.warning(
+                    "Light-ASD device %r requested but the CUDA execution "
+                    "provider is unavailable %s; falling back to CPU",
+                    device,
+                    available,
+                )
             self._session = onnxruntime.InferenceSession(
                 str(self.model_path), providers=providers
             )
@@ -197,7 +235,7 @@ class LightAsdScorer:
                     "export the ASD artifact to ONNX"
                 ) from exc
             self._module = torch.jit.load(
-                str(self.model_path), map_location=device or "cpu"
+                str(self.model_path), map_location=_torch_device(device)
             )
             self._module.eval()
         else:
@@ -323,17 +361,35 @@ class LightAsdScorer:
         if not crop_list:
             raise ValueError("a face track needs at least one crop")
 
-        video = np.stack([_prepare_crop(crop) for crop in crop_list], axis=0)
         features = _fit_length(
             mfcc(np.asarray(audio, dtype=np.float32).reshape(-1)),
             len(crop_list) * _AUDIO_PER_VIDEO,
         )
-        with self._lock:
-            if self._session is not None:
-                scores = self._run_onnx(video, features)
-            else:
-                scores = self._run_torch(video, features)
-        return np.clip(np.asarray(scores, dtype=np.float32).reshape(-1), 0.0, 1.0)
+        # Score in bounded runs so a long direct sequence never builds
+        # one giant video tensor; each run consumes its own crops and
+        # the matching MFCC slice (4 frames per video frame).
+        collected: list[np.ndarray] = []
+        for offset in range(0, len(crop_list), _MAX_CROPS_PER_RUN):
+            batch = crop_list[offset : offset + _MAX_CROPS_PER_RUN]
+            video = np.stack([_prepare_crop(crop) for crop in batch], axis=0)
+            audio_batch = features[
+                offset * _AUDIO_PER_VIDEO : (offset + len(batch))
+                * _AUDIO_PER_VIDEO
+            ]
+            with self._lock:
+                if self._session is not None:
+                    batch_scores = self._run_onnx(video, audio_batch)
+                else:
+                    batch_scores = self._run_torch(video, audio_batch)
+            collected.append(
+                np.asarray(batch_scores, dtype=np.float32).reshape(-1)
+            )
+        scores = (
+            np.concatenate(collected)
+            if len(collected) > 1
+            else collected[0]
+        )
+        return np.clip(scores, 0.0, 1.0)
 
     def _run_onnx(self, video: np.ndarray, audio: np.ndarray) -> np.ndarray:
         inputs = list(self._session.get_inputs())
@@ -368,6 +424,57 @@ class LightAsdScorer:
             except (TypeError, RuntimeError):
                 output = self._module(video_tensor, audio_tensor)
         return _normalise_scores(output.detach().cpu().numpy())
+
+
+def _cuda_device_id(device: str) -> int | None:
+    """GPU index from a device string (cuda, cuda:2, cuda2, 2), else None."""
+
+    name = device.strip().lower()
+    if name.isdigit():
+        return int(name)
+    for prefix in ("cuda:", "cuda"):
+        if name.startswith(prefix):
+            suffix = name[len(prefix) :]
+            return int(suffix) if suffix.isdigit() else None
+    return None
+
+
+def _onnx_providers(
+    device: str | None, available: Sequence[str]
+) -> list[str | tuple[str, dict[str, int]]]:
+    """ONNX provider list honouring the configured device.
+
+    A CPU/empty device stays CPU-only. Any other device (cuda, cuda:N,
+    a bare index) requests CUDA first with CPU fallback — but only
+    when this onnxruntime build actually has the CUDA provider;
+    otherwise CPU only (the caller logs the fallback), so GPU-less
+    hosts run instead of failing session creation.
+    """
+
+    if device is None or device.strip().lower() in {"", "cpu"}:
+        return ["CPUExecutionProvider"]
+    if "CUDAExecutionProvider" not in available:
+        return ["CPUExecutionProvider"]
+    device_id = _cuda_device_id(device)
+    if device_id is not None:
+        return [
+            ("CUDAExecutionProvider", {"device_id": device_id}),
+            "CPUExecutionProvider",
+        ]
+    return ["CUDAExecutionProvider", "CPUExecutionProvider"]
+
+
+def _torch_device(device: str | None) -> str:
+    """Normalise a device string for torch map_location."""
+
+    if device is None or device.strip().lower() in {"", "cpu"}:
+        return "cpu"
+    name = device.strip().lower()
+    if name.isdigit():
+        return f"cuda:{name}"
+    if name == "gpu":
+        return "cuda"
+    return name if name.startswith("cuda") else device.strip()
 
 
 def _pick_input(inputs: Sequence[Any], needles: Sequence[str]) -> Any | None:

@@ -336,6 +336,70 @@ def test_light_asd_mfcc_shape() -> None:
         mfcc(np.zeros(160, dtype=np.float32), sample_rate=8_000)
 
 
+def _mfcc_fixture_signal() -> np.ndarray:
+    "Deterministic 1 s signal the reference MFCC fixture was made from."
+
+    time = np.arange(16_000, dtype=np.float64) / 16_000.0
+    signal = (
+        0.30 * np.sin(2 * np.pi * 220 * time)
+        + 0.20 * np.sin(2 * np.pi * 1000 * time + 0.3)
+        + 0.10 * np.sin(2 * np.pi * 3000 * time + 1.0)
+    )
+    signal[9600:12000] = 0.0
+    return signal.astype(np.float32)
+
+
+def test_light_asd_mfcc_matches_reference_fixture() -> None:
+    """Pinned parity with python_speech_features mfcc() defaults.
+
+    tests/fixtures/asd_mfcc_reference.npy was generated once from the
+    reference library (defaults: 26 mel filters over 0-8000 Hz, rectangular
+    window, pre-emphasis 0.97, lifter 22, c0 = log frame energy, ceil frame
+    count with a zero-padded tail) on _mfcc_fixture_signal. The tolerance
+    covers only the float32 output cast (atol=rtol=1e-4); the old front end
+    (40 filters, Hamming, no pre-emphasis/lifter, DCT c0) differs by ~12.65
+    mean / 70.9 max absolute on real audio and fails this test.
+    """
+
+    from app.detect.asd import mfcc
+
+    fixture = Path(__file__).parent / "fixtures" / "asd_mfcc_reference.npy"
+    expected = np.load(fixture)
+
+    features = mfcc(_mfcc_fixture_signal())
+
+    assert features.shape == expected.shape == (99, 13)
+    np.testing.assert_allclose(features, expected, atol=1e-4, rtol=1e-4)
+
+
+def test_light_asd_device_provider_selection() -> None:
+    from app.detect.asd import _onnx_providers, _torch_device
+
+    cpu = ["CPUExecutionProvider"]
+    both = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+
+    assert _onnx_providers(None, both) == cpu
+    assert _onnx_providers("cpu", both) == cpu
+    assert _onnx_providers("", both) == cpu
+    assert _onnx_providers("cuda", both) == both
+    assert _onnx_providers("CUDA", both) == both
+    assert _onnx_providers("cuda:1", both) == [
+        ("CUDAExecutionProvider", {"device_id": 1}),
+        "CPUExecutionProvider",
+    ]
+    assert _onnx_providers("2", both) == [
+        ("CUDAExecutionProvider", {"device_id": 2}),
+        "CPUExecutionProvider",
+    ]
+    # GPU-less host: CUDA requested but unavailable -> CPU fallback.
+    assert _onnx_providers("cuda", cpu) == cpu
+    assert _torch_device(None) == "cpu"
+    assert _torch_device("cpu") == "cpu"
+    assert _torch_device("cuda") == "cuda"
+    assert _torch_device("cuda:3") == "cuda:3"
+    assert _torch_device("3") == "cuda:3"
+
+
 def _asd_track(*, start_s: float = 0.0, end_s: float = 1.0) -> FaceTrackData:
     return FaceTrackData(
         source_id=uuid4(),

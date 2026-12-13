@@ -67,7 +67,7 @@ from app.media.crops import (
     _read_frame,
     align_face,
     laplacian_variance,
-    make_track_crop_provider,
+    make_track_chunk_provider,
 )
 from app.media.frames import sample_frames_async
 from app.media.probe import probe_async
@@ -1188,7 +1188,10 @@ class TrackService(BaseService):
         async with pinned_source_paths(
             self._store, self._cache, scored_angles
         ) as paths:
-            providers: dict[UUID, Callable[[FaceTrackData], Sequence[np.ndarray]]] = {}
+            providers: dict[
+                UUID,
+                Callable[[FaceTrackData], Iterable[tuple[float, Sequence[np.ndarray]]]],
+            ] = {}
             # Tracked crops are opt-in (``asd_tracked_crops``, default off):
             # when enabled a stored detection may be used only within the
             # effective face-sampling interval of the target timestamp,
@@ -1198,7 +1201,7 @@ class TrackService(BaseService):
                 path = paths[source.id]
                 info = await probe_async(path)
                 source_fps = info.video.fps if info.video is not None else 0.0
-                providers[source.id] = make_track_crop_provider(
+                providers[source.id] = make_track_chunk_provider(
                     path,
                     fps=ASD_FPS,
                     source_fps=source_fps,
@@ -1228,17 +1231,42 @@ class TrackService(BaseService):
                         quality=track.quality,
                         detections=track.detections,
                     )
-                    frame_scores = [
-                        float(score)
-                        for score in await scorer.frame_scores(
-                            data, path, samples=samples
+                    # Stream the track in chunks (30 s at 25 fps): score
+                    # each chunk as its crops arrive and keep only the
+                    # scores, so a full-length track never materialises
+                    # as one crop/feature array. Chunk starts sit on the
+                    # track grid, so concatenated frame i belongs at
+                    # track.start_s + i / ASD_FPS.
+                    chunk_provider = providers[track.source_id]
+                    frame_scores: list[float] = []
+                    for chunk_start, chunk_crops in chunk_provider(data):
+                        chunk_data = FaceTrackData(
+                            source_id=track.source_id,
+                            start_s=float(chunk_start),
+                            end_s=float(chunk_start)
+                            + len(chunk_crops) / ASD_FPS,
+                            cx=track.cx,
+                            cy=track.cy,
+                            w=track.w,
+                            h=track.h,
+                            quality=track.quality,
+                            detections=track.detections,
                         )
-                    ]
+                        chunk_scores = await scorer.frame_scores(
+                            chunk_data, path, crops=chunk_crops, samples=samples
+                        )
+                        frame_scores.extend(
+                            float(score) for score in chunk_scores
+                        )
                     frames_by_track[track.id] = frame_scores
                     frame_entries.append(
                         {
                             "source_id": str(track.source_id),
                             "track_id": str(track.id),
+                            "start_s": float(track.start_s),
+                            "end_s": float(track.start_s)
+                            + len(frame_scores) / ASD_FPS,
+                            "fps": 25,
                             "frame_scores": frame_scores,
                         }
                     )
@@ -1286,6 +1314,7 @@ class TrackService(BaseService):
             program_id=program.id,
             tracks=[track for track in track_refs if track.source_id == program.id],
             frames=frames_by_track,
+            origins={track.id: float(track.start_s) for track in track_refs},
         )
         await report(0.95 if frame_entries else 1.0, f"scored {len(entries)} tracks")
         return entries
@@ -1297,6 +1326,7 @@ class TrackService(BaseService):
         program_id: UUID | None,
         tracks: Sequence[_TrackRef],
         frames: dict[UUID, list[float]],
+        origins: dict[UUID, float] | None = None,
     ) -> int:
         """Write ``speaker_turn.asd_score`` and ``face_track_id`` in one transaction.
 
@@ -1318,6 +1348,7 @@ class TrackService(BaseService):
             tracks,
             smoothing_frames=settings.asd_smoothing_frames,
             competition=settings.asd_competition,
+            origins=origins,
         )
         aggregation = settings.asd_aggregation
         linked = 0
@@ -1327,7 +1358,12 @@ class TrackService(BaseService):
             )
             for turn in turns:
                 score, track_id = _turn_asd_score(
-                    turn, program_id, tracks, prepared, aggregation=aggregation
+                    turn,
+                    program_id,
+                    tracks,
+                    prepared,
+                    aggregation=aggregation,
+                    origins=origins,
                 )
                 turn.asd_score = score
                 turn.face_track_id = track_id
@@ -1379,7 +1415,7 @@ class TrackService(BaseService):
             raise InvalidOperationError(
                 "analysis/asd.json is not valid JSON; run detect_asd first"
             ) from exc
-        frames = _program_frame_scores(
+        frames, origins = _program_frame_scores(
             payload, program_id=program.id, tracks=program_tracks
         )
         return await self._fuse_asd(
@@ -1387,6 +1423,7 @@ class TrackService(BaseService):
             program_id=program.id,
             tracks=program_tracks,
             frames=frames,
+            origins=origins,
         )
 
     # ------------------------------------------------------------------ optional face identity
@@ -2039,22 +2076,21 @@ class TrackService(BaseService):
 
     def _make_asd_scorer(
         self,
-        providers: dict[UUID, Callable[[FaceTrackData], Sequence[np.ndarray]]],
+        providers: dict[
+            UUID,
+            Callable[[FaceTrackData], Iterable[tuple[float, Sequence[np.ndarray]]]],
+        ],
     ) -> ActiveSpeakerDetector:
+        # detect_asd streams chunk crops through frame_scores(crops=...)
+        # from the per-angle chunk providers, so the scorer is built
+        # without a constructor crop provider. The providers argument is
+        # retained for the established call shape (tests patch this
+        # method with a fake scorer).
+        _ = providers
         kind = ASD_BACKENDS.get(settings.asd_backend)
-
-        def provider(track: FaceTrackData) -> Sequence[np.ndarray]:
-            angle_provider = providers.get(track.source_id)
-            if angle_provider is None:
-                raise InvalidOperationError(
-                    f"no crops were prepared for face track source {track.source_id}"
-                )
-            return angle_provider(track)
-
         scorer = kind(
             settings.asd_model_path,
             device=settings.asd_device,
-            crop_provider=provider,
         )
         return cast(ActiveSpeakerDetector, scorer)
 
@@ -2422,6 +2458,8 @@ def _smooth_asd_scores(scores: Sequence[float], window: int) -> list[float]:
 def _compete_asd_scores(
     frames_by_track: dict[UUID, list[float]],
     tracks: Sequence[_TrackRef],
+    *,
+    origins: dict[UUID, float] | None = None,
 ) -> dict[UUID, list[float]]:
     """Divide contested timestamps by their max score, per source angle.
 
@@ -2442,8 +2480,11 @@ def _compete_asd_scores(
         by_track.setdefault(track.id, track)
     groups: dict[tuple[UUID, float], list[tuple[UUID, int]]] = defaultdict(list)
     for track_id, track in by_track.items():
+        origin = (
+            track.start_s if origins is None else origins.get(track_id, track.start_s)
+        )
         for index in range(len(result.get(track_id, []))):
-            timestamp_s = track.start_s + index / ASD_FPS
+            timestamp_s = origin + index / ASD_FPS
             groups[(track.source_id, round(timestamp_s, 6))].append((track_id, index))
     for entries in groups.values():
         if len({track_id for track_id, _index in entries}) < 2:
@@ -2462,6 +2503,7 @@ def _prepare_asd_frames(
     *,
     smoothing_frames: int = 1,
     competition: bool = False,
+    origins: dict[UUID, float] | None = None,
 ) -> dict[UUID, list[float]]:
     """Apply the configured smoothing then competition to fusion frames.
 
@@ -2482,7 +2524,7 @@ def _prepare_asd_frames(
     for track_id, scores in frames.items():
         prepared.setdefault(track_id, list(scores))
     if competition:
-        prepared = _compete_asd_scores(prepared, tracks)
+        prepared = _compete_asd_scores(prepared, tracks, origins=origins)
     return prepared
 
 
@@ -2493,10 +2535,12 @@ def _turn_asd_score(
     frames: dict[UUID, list[float]],
     *,
     aggregation: AsdAggregation = "max",
+    origins: dict[UUID, float] | None = None,
 ) -> tuple[float | None, UUID | None]:
     """Aggregated in-turn score over the program angle's overlapping tracks.
 
-    Frame ``i`` of a track sits at ``track.start_s + i / ASD_FPS``. A track
+    Frame i of a track sits at its origin (the stored start_s when
+    given, else track.start_s) plus i / ASD_FPS. A track
     contributes only when its interval positively overlaps the turn
     (``max(starts) < min(ends)``), and a frame only when its timestamp is
     inside ``[turn.start_s, turn.end_s]`` up to ``ASD_TIME_EPSILON``. Each
@@ -2528,9 +2572,12 @@ def _turn_asd_score(
         frame_scores = frames.get(track.id)
         if not frame_scores:
             continue
+        origin = (
+            track.start_s if origins is None else origins.get(track.id, track.start_s)
+        )
         in_turn: list[tuple[float, float]] = []
         for index, score in enumerate(frame_scores):
-            timestamp_s = track.start_s + index / ASD_FPS
+            timestamp_s = origin + index / ASD_FPS
             if not (
                 turn_start - ASD_TIME_EPSILON
                 <= timestamp_s
@@ -2575,12 +2622,14 @@ def _program_frame_scores(
     *,
     program_id: UUID,
     tracks: Sequence[_TrackRef],
-) -> dict[UUID, list[float]]:
+) -> tuple[dict[UUID, list[float]], dict[UUID, float]]:
     """Validate ``analysis/asd.json`` and keep the program angle's frame arrays.
 
     The file is written by :meth:`TrackService.detect_asd`; its ``tracks``
-    entries carry ``source_id``, ``track_id`` and ``frame_scores``. Only the
-    program angle's entries are kept, keyed by track id. Anything malformed
+    entries carry source_id, track_id, start_s/end_s/fps
+    and frame_scores. Only timestamped program-angle entries are kept,
+    keyed by track id, with their start_s origins; legacy entries
+    without start_s are unknown-time and excluded. Anything malformed
     raises before any turn is touched, so a stale file can never half-link.
     """
 
@@ -2606,6 +2655,7 @@ def _program_frame_scores(
         )
     known = {track.id for track in tracks}
     frames: dict[UUID, list[float]] = {}
+    origins: dict[UUID, float] = {}
     for entry in entries:
         if not isinstance(entry, dict):
             raise InvalidOperationError(
@@ -2641,6 +2691,27 @@ def _program_frame_scores(
             scores.append(score)
         if source_id != program_id:
             continue
+        if "start_s" not in entry:
+            # Legacy entry written before per-entry timestamps: its
+            # frames have no known time origin, so they stay readable
+            # but never fuse. Re-running detect_asd rewrites the entry
+            # with start_s/end_s.
+            logger.warning(
+                "analysis/asd.json track %s has no start_s (legacy "
+                "unknown-time entry); excluded from ASD fusion",
+                track_id,
+            )
+            continue
+        raw_origin = entry.get("start_s")
+        if (
+            isinstance(raw_origin, bool)
+            or not isinstance(raw_origin, (int, float))
+            or not math.isfinite(float(raw_origin))
+        ):
+            raise InvalidOperationError(
+                f"analysis/asd.json track {track_id} has an invalid "
+                "start_s; run detect_asd first"
+            )
         if track_id not in known:
             raise InvalidOperationError(
                 f"analysis/asd.json references face track {track_id}, which is "
@@ -2652,7 +2723,8 @@ def _program_frame_scores(
                 "re-run detect_asd"
             )
         frames[track_id] = scores
-    return frames
+        origins[track_id] = float(raw_origin)
+    return frames, origins
 
 
 def _normalise_detections(

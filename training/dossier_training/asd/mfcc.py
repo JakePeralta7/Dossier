@@ -32,14 +32,20 @@ def mfcc(
     frame_length_s: float = 0.025,
     hop_s: float = 0.01,
     n_fft: int = 512,
-    n_mels: int = 40,
-    fmin: float = 20.0,
+    n_mels: int = 26,
+    fmin: float = 0.0,
     fmax: float | None = None,
+    preemphasis: float = 0.97,
+    ceplifter: int = 22,
 ) -> np.ndarray:
-    """Return ``(frames, n_mfcc)`` MFCCs without torch/torchaudio.
+    """Return ``(frames, n_mfcc)`` MFCCs matching the Light-ASD training front end.
 
-    This is the same small numpy front end the app uses: 25 ms frames, 10 ms hop,
-    40 mel filters, no energy or liftering normalisation.
+    This is the python_speech_features default parameterisation the
+    exported network was trained on: pre-emphasis 0.97, rectangular
+    (no) window, 26 mel filters over 0 Hz to Nyquist, power spectrum
+    scaled by 1/n_fft, log filter energies, ortho DCT-II, cepstral
+    lifter 22, and c0 replaced by log frame energy. Framing uses the
+    reference ceil frame count with a zero-padded tail frame.
     """
 
     if sample_rate != DEFAULT_SAMPLE_RATE:
@@ -49,33 +55,50 @@ def mfcc(
     if frame_length_s <= 0 or hop_s <= 0:
         raise ValueError("frame_length_s and hop_s must be positive")
 
-    wave = np.asarray(waveform, dtype=np.float32).reshape(-1)
+    wave = np.asarray(waveform, dtype=np.float64).reshape(-1)
     if wave.size == 0:
         return np.zeros((0, n_mfcc), dtype=np.float32)
 
     frame_length = max(1, int(round(sample_rate * frame_length_s)))
     hop_length = max(1, int(round(sample_rate * hop_s)))
-    if wave.size < frame_length:
-        wave = np.pad(wave, (0, frame_length - wave.size))
 
-    frame_count = 1 + (wave.size - frame_length) // hop_length
+    if preemphasis:
+        wave = np.append(wave[0], wave[1:] - preemphasis * wave[:-1])
+
+    if wave.size <= frame_length:
+        frame_count = 1
+    else:
+        frame_count = 1 + int(np.ceil((wave.size - frame_length) / hop_length))
+    padded_length = (frame_count - 1) * hop_length + frame_length
+    if padded_length > wave.size:
+        wave = np.pad(wave, (0, padded_length - wave.size))
     frames = np.lib.stride_tricks.sliding_window_view(wave, frame_length)[::hop_length]
-    frames = frames[:frame_count] * np.hamming(frame_length).astype(np.float32)
+    frames = frames[:frame_count]
 
-    spectrum = np.fft.rfft(frames.astype(np.float64), n=n_fft, axis=1)
-    power = spectrum.real**2 + spectrum.imag**2
+    spectrum = np.fft.rfft(frames, n=n_fft, axis=1)
+    power = (spectrum.real**2 + spectrum.imag**2) / n_fft
     filterbank = _mel_filterbank(
         sample_rate, n_fft, n_mels, fmin, sample_rate / 2.0 if fmax is None else fmax
     )
+    eps = np.finfo(np.float64).eps
     energies = power @ filterbank.T
-    log_energies = np.log(np.maximum(energies, 1e-10))
+    energies = np.where(energies == 0, eps, energies)
+    log_energies = np.log(energies)
 
     mel_points = np.arange(n_mels, dtype=np.float64)
     coeffs = np.arange(n_mfcc, dtype=np.float64)[:, None]
     dct = np.cos(np.pi * coeffs * (2.0 * mel_points + 1.0) / (2.0 * n_mels))
     dct *= np.sqrt(2.0 / n_mels)
     dct[0] *= np.sqrt(0.5)
-    return (log_energies @ dct.T).astype(np.float32)
+    cepstra = log_energies @ dct.T
+    if ceplifter > 0:
+        lift = 1.0 + (ceplifter / 2.0) * np.sin(
+            np.pi * np.arange(n_mfcc, dtype=np.float64) / ceplifter
+        )
+        cepstra = cepstra * lift
+    frame_energy = np.where(power.sum(axis=1) == 0, eps, power.sum(axis=1))
+    cepstra[:, 0] = np.log(frame_energy)
+    return cepstra.astype(np.float32)
 
 
 def _mel_filterbank(
@@ -93,18 +116,17 @@ def _mel_filterbank(
 
     mel_points = np.linspace(hz_to_mel(fmin), hz_to_mel(fmax), n_mels + 2)
     hz_points = mel_to_hz(mel_points)
-    bins = np.floor((n_fft + 1) * hz_points / sample_rate).astype(int)
-    bins = np.clip(bins, 0, n_fft // 2)
+    bins = np.floor((n_fft + 1) * hz_points / sample_rate)
 
     bank = np.zeros((n_mels, n_fft // 2 + 1), dtype=np.float64)
     for index in range(n_mels):
-        left, center, right = int(bins[index]), int(bins[index + 1]), int(bins[index + 2])
-        center = max(center, left + 1)
-        right = max(right, center + 1)
-        for bin_index in range(left, min(center, bank.shape[1])):
-            bank[index, bin_index] = (bin_index - left) / (center - left)
-        for bin_index in range(center, min(right, bank.shape[1])):
-            bank[index, bin_index] = (right - bin_index) / (right - center)
+        left, center, right = bins[index], bins[index + 1], bins[index + 2]
+        if center != left:
+            for bin_index in range(int(left), int(center)):
+                bank[index, bin_index] = (bin_index - left) / (center - left)
+        if right != center:
+            for bin_index in range(int(center), int(right)):
+                bank[index, bin_index] = (right - bin_index) / (right - center)
     return bank
 
 
