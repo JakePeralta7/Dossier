@@ -13,6 +13,7 @@ from app.models.face_track import FaceTrack
 from app.models.person import Person
 from app.models.person_match import PersonMatch
 from app.models.speaker_audit import EpisodeSpeakerAudit
+from app.models.speaker_evidence import TurnSpeakerEvidence
 from app.models.speaker_turn import SpeakerTurn
 from app.repositories.base import BaseRepository
 from app.repositories.registry import register_repository
@@ -171,3 +172,61 @@ class EpisodeSpeakerAuditRepository(BaseRepository[EpisodeSpeakerAudit]):
         )
         rows = (await self._session.execute(stmt)).all()
         return [(row[0], row[1]) for row in rows]
+
+
+@register_repository(TurnSpeakerEvidence)
+class TurnSpeakerEvidenceRepository(BaseRepository[TurnSpeakerEvidence]):
+    model = TurnSpeakerEvidence
+
+    def _order_by(self) -> Sequence[Any]:
+        return (TurnSpeakerEvidence.resolved_at, TurnSpeakerEvidence.id)
+
+    async def list_for_episode(self, episode_id: UUID) -> list[TurnSpeakerEvidence]:
+        stmt = (
+            self._select()
+            .where(TurnSpeakerEvidence.episode_id == episode_id)
+            .order_by(*self._order_by())
+        )
+        return list((await self._session.scalars(stmt)).all())
+
+    async def list_for_turns(
+        self, turn_ids: Sequence[UUID]
+    ) -> list[TurnSpeakerEvidence]:
+        if not turn_ids:
+            return []
+        stmt = (
+            self._select()
+            .where(TurnSpeakerEvidence.turn_id.in_(list(turn_ids)))
+            .order_by(*self._order_by())
+        )
+        return list((await self._session.scalars(stmt)).all())
+
+    async def manual_for_turns(
+        self, turn_ids: Sequence[UUID]
+    ) -> dict[UUID, TurnSpeakerEvidence]:
+        """The operator-owned manual row per turn (at most one exists)."""
+
+        rows = await self.list_for_turns(turn_ids)
+        return {row.turn_id: row for row in rows if row.kind == "manual"}
+
+    async def delete_auto_for_episode(self, episode_id: UUID) -> None:
+        """Drop every non-manual evidence row for an episode.
+
+        Re-resolution regenerates the auto trail from scratch; manual
+        operator rows survive by construction.
+        """
+
+        await self._session.execute(
+            delete(TurnSpeakerEvidence).where(
+                TurnSpeakerEvidence.episode_id == episode_id,
+                TurnSpeakerEvidence.kind != "manual",
+            )
+        )
+
+    async def delete_manual_for_turn(self, turn_id: UUID) -> None:
+        await self._session.execute(
+            delete(TurnSpeakerEvidence).where(
+                TurnSpeakerEvidence.turn_id == turn_id,
+                TurnSpeakerEvidence.kind == "manual",
+            )
+        )

@@ -399,6 +399,9 @@ export function serveReviewApi({
       }
       return HttpResponse.json(faceOverview());
     }),
+    http.get("/api/episodes/:id/unattributed-turns", () =>
+      HttpResponse.json({ items: [], total: 0, limit: 500, offset: 0 })
+    ),
     http.get("/api/episodes/:id/turns", () =>
       HttpResponse.json({
         items: liveTurns,

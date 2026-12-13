@@ -66,4 +66,17 @@ describe("SpeakerAuditSection", () => {
       expect(screen.getByText("Speaker audit unavailable")).toBeInTheDocument(),
     );
   });
+
+  it("refetches when the refresh key changes (post-confirmation)", async () => {
+    listSpeakerAudit.mockResolvedValue({
+      items: [],
+      total: 0,
+      limit: 500,
+      offset: 0,
+    });
+    const { rerender } = render(<SpeakerAuditSection episodeId="ep-1" refreshKey={0} />);
+    await waitFor(() => expect(listSpeakerAudit).toHaveBeenCalledTimes(1));
+    rerender(<SpeakerAuditSection episodeId="ep-1" refreshKey={1} />);
+    await waitFor(() => expect(listSpeakerAudit).toHaveBeenCalledTimes(2));
+  });
 });

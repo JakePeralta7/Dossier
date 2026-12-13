@@ -34,6 +34,10 @@ import type {
   Show,
   ShowDetail,
   Source,
+
+  SpeakerResolution,
+  TurnSpeakerOverride,
+  UnattributedTurn,
   SpeakerAudit,
   SpeakerTurn,
   TrainingRun,
@@ -276,6 +280,15 @@ export const api = {
     request<Page<SpeakerTurn>>(`/api/episodes/${episodeId}/turns?limit=${limit}&offset=${offset}`),
   listSpeakerAudit: (episodeId: string, limit = 500, offset = 0) =>
     request<Page<SpeakerAudit>>(`/api/episodes/${episodeId}/speaker-audit?limit=${limit}&offset=${offset}`),
+  runSpeakerResolution: (episodeId: string) =>
+    request<SpeakerResolution>(`/api/episodes/${episodeId}/speaker-resolution`, { method: "POST" }),
+  listUnattributedTurns: (episodeId: string, limit = 500, offset = 0) =>
+    request<Page<UnattributedTurn>>(`/api/episodes/${episodeId}/unattributed-turns?limit=${limit}&offset=${offset}`),
+  assignTurnSpeaker: (episodeId: string, turnId: string, personId: string) =>
+    request<TurnSpeakerOverride>(`/api/episodes/${episodeId}/turns/${turnId}/speaker-override`, {
+      method: "POST",
+      body: JSON.stringify({ person_id: personId }),
+    }),
   listAllTracks: async (episodeId: string, pageSize = 500): Promise<FaceTrack[]> => {
     const tracks: FaceTrack[] = [];
     let total = Number.POSITIVE_INFINITY;

@@ -21,7 +21,7 @@ from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any, BinaryIO, Literal, cast
@@ -31,6 +31,7 @@ import anyio
 import numpy as np
 from sqlalchemy.exc import IntegrityError
 
+from app.annotate.srt import build_cues, format_srt
 from app.checks import embedder_dimension_errors
 from app.config import settings
 from app.core.exceptions import (
@@ -78,14 +79,17 @@ from app.models.episode import Episode
 from app.models.face_track import FaceTrack
 from app.models.source import Source
 from app.models.speaker_audit import EpisodeSpeakerAudit
+from app.models.speaker_evidence import TurnSpeakerEvidence
 from app.models.speaker_turn import SpeakerTurn
 from app.repositories.episode import SourceRepository
-from app.repositories.person import MicRepository, PersonRepository
+from app.repositories.person import MicRepository, PersonRepository, VoiceprintRepository
 from app.repositories.track import (
     EpisodeSpeakerAuditRepository,
+    FaceIdentityMatchRepository,
     FaceTrackRepository,
     PersonMatchRepository,
     SpeakerTurnRepository,
+    TurnSpeakerEvidenceRepository,
 )
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService, PageResult
@@ -101,6 +105,26 @@ from app.services.paths import (
     transcript_key,
     workspace_relative,
 )
+from app.services.speaker_evidence import (
+    ASD_CORROBORATION_FLOOR,
+    MANUAL_CONFIDENCE,
+    PRECEDENCE,
+    UNATTRIBUTED_KIND,
+    UNKNOWN_SPEAKER,
+    ResolvedTurnRef,
+    TurnDecision,
+    asd_assessment,
+    attribute_segments,
+    decide_turn,
+    face_voice_assessment,
+    face_voice_fractions,
+    manual_assessment,
+    mic_assessment,
+    pool_window_vectors,
+    voiceprint_assessment,
+)
+from app.services.thresholds import resolve_match_thresholds
+from app.services.voiceprints import load_voiceprint_entries_from_store
 from app.services.workcache import (
     managed_source_key,
     pinned_source_path,
@@ -306,6 +330,36 @@ class ThumbnailHandle:
     size_bytes: int | None = None
     store: ObjectStore | None = field(default=None, repr=False, compare=False)
     last_modified: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SpeakerResolutionOutcome:
+    """Counts from one resolution run: materialised kinds across turns."""
+
+    run_id: UUID
+    total_turns: int
+    by_kind: dict[str, int]
+    unattributed: int
+
+
+@dataclass(frozen=True, slots=True)
+class TurnSpeakerOverrideOutcome:
+    """One manual override as written by assign_turn_speaker."""
+
+    turn_id: UUID
+    person_id: UUID
+    person_name: str
+    kind: str
+    score: float
+    confidence: float
+    resolved_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class _CaptionSegment:
+    start_s: float
+    end_s: float
+    text: str
 
 
 class TrackService(BaseService):
@@ -828,6 +882,16 @@ class TrackService(BaseService):
             logger.exception(
                 "speaker audit failed after diarization of episode %s", episode_key
             )
+        try:
+            await self.resolve_speaker_turns(episode_key)
+        except Exception:
+            # Same boundary as the audit above: turns (and the audit) are
+            # already committed. The next confirmation or an explicit
+            # re-resolution recomputes the materialised attribution.
+            logger.exception(
+                "speaker resolution failed after diarization of episode %s",
+                episode_key,
+            )
         return rows
 
     # ------------------------------------------------------------------ speaker audit
@@ -942,9 +1006,11 @@ class TrackService(BaseService):
         """Content identity for one mic source, for cache keying.
 
         Prefers the extracted-FLAC bucket pair (sidecar SHA-256 plus the
-        object HEAD etag/size, so any re-PUT changes the identity);
-        falls back to the master file row digest (the same digest the
-        pinned-source machinery verifies) plus its object HEAD. Returns
+        object HEAD etag/size); falls back to the master file row digest
+        (the same digest the pinned-source machinery verifies) plus one
+        HEAD etag/size probe of the master object. The identity is
+        best-effort content evidence, not a proof: a re-PUT that
+        preserves digest, etag and size would not change it. Returns
         None when no trustworthy identity exists: callers then compute
         intervals uncached rather than risk serving stale ones.
         """
@@ -962,7 +1028,16 @@ class TrackService(BaseService):
                 digests[ref.path] = digest
         master_digest = digests.get(source.path)
         if master_digest:
-            return f"master:{master_digest}:{source.path}"
+            # One HEAD probe folds the object's current etag/size into the
+            # fallback identity, so a re-PUT of the master changes it too.
+            # Best-effort: an unreachable object degrades to digest+path.
+            try:
+                head = await self._store.head(source.path)
+            except Exception:  # noqa: BLE001 - probe is best-effort
+                head = None
+            etag = head.etag if head is not None else ""
+            size = head.size_bytes if head is not None else ""
+            return f"master:{master_digest}:{source.path}:{etag}:{size}"
         return None
 
     async def _read_mic_truth_cache(
@@ -979,18 +1054,26 @@ class TrackService(BaseService):
                 self._mic_truth_cache_key(prefix, source_id)
             )
             payload = json.loads(handle.stream.read())
-        except Exception:
-            return None
-        if not isinstance(payload, dict) or payload.get("fingerprint") != fingerprint:
-            return None
-        raw = payload.get("intervals")
-        if not isinstance(raw, list):
-            return None
-        intervals: list[tuple[float, float]] = []
-        for item in raw:
-            if not isinstance(item, list) or len(item) != 2:
+            if not isinstance(payload, dict) or payload.get("fingerprint") != fingerprint:
                 return None
-            intervals.append((float(item[0]), float(item[1])))
+            raw = payload.get("intervals")
+            if not isinstance(raw, list):
+                return None
+            intervals: list[tuple[float, float]] = []
+            for item in raw:
+                if not isinstance(item, list) or len(item) != 2:
+                    return None
+                start_s = float(item[0])
+                end_s = float(item[1])
+                if not (math.isfinite(start_s) and math.isfinite(end_s)):
+                    return None
+                if end_s < start_s:
+                    return None
+                intervals.append((start_s, end_s))
+        except Exception:
+            # Corrupt cache entry (bad JSON, non-numeric or non-finite
+            # bounds): a miss the caller recomputes, never a wedge.
+            return None
         return intervals
 
     async def _write_mic_truth_cache(
@@ -1088,7 +1171,9 @@ class TrackService(BaseService):
         decode, speech_intervals). Intervals are cached in the bucket per
         mic source, keyed by a fingerprint of source content identity
         plus the full VAD configuration, so a warm audit is arithmetic
-        only and a stale entry is impossible by construction. Any mic
+        only and a stale entry is rejected by fingerprint mismatch
+        (identity is best-effort content evidence; see _mic_identity).
+        Any mic
         failure raises: callers must never write audit rows from partial
         truth (a failed mic reads as expected=0 and would disguise a
         genuinely lost speaker as no_speech).
@@ -2137,42 +2222,579 @@ class TrackService(BaseService):
         tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(episode_id)
         return PageResult(items=tracks[offset : offset + limit], total=len(tracks))
 
+    # ------------------------------------------------------------------ speaker resolution
+
+    async def resolve_speaker_turns(
+        self, episode_id: UUID
+    ) -> SpeakerResolutionOutcome:
+        """Resolve every turn of an episode to a person, with evidence.
+
+        Precedence per turn (app.services.speaker_evidence.decide_turn):
+        manual override, confirmed mic match, margin-gated voiceprint,
+        face-voice interval overlap, materialised ASD score, else
+        unattributed. Auto evidence rows are regenerated wholesale;
+        manual rows are operator-owned and survive untouched. The
+        materialised columns on speaker_turn are rewritten in the same
+        transaction as the evidence rows.
+        """
+
+        episode = await self._episode(episode_id)
+        sources = await self._sources(episode.id)
+        _root, prefix = await self._workspace_ref(episode, sources)
+        turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(episode.id)
+        run_id = new_uuid7()
+        if not turns:
+            return SpeakerResolutionOutcome(
+                run_id=run_id, total_turns=0, by_kind={}, unattributed=0
+            )
+        floor, margin_bar, threshold_source = await resolve_match_thresholds(
+            self._uow, None
+        )
+        people = await self._uow.repo(PersonRepository).search(
+            show_id=episode.show_id, limit=500
+        )
+        names = {person.id: person.name for person in people}
+        matches = await self._uow.repo(PersonMatchRepository).list_for_episode(
+            episode.id
+        )
+        confirmed_mic: dict[str, UUID] = {
+            match.cluster: match.person_id
+            for match in matches
+            if match.confirmed
+            and match.person_id is not None
+            and match.cluster.startswith("mic:")
+        }
+        face_matches = await self._uow.repo(
+            FaceIdentityMatchRepository
+        ).list_for_episode(episode.id)
+        track_person: dict[UUID, UUID] = {
+            row.face_track_id: row.person_id
+            for row in face_matches
+            if row.confirmed and row.person_id is not None
+        }
+        face_tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(
+            episode.id
+        )
+        source_keys = {source.id: source.key for source in sources}
+        assigned_tracks: list[tuple[UUID, str, float, float]] = [
+            (
+                track_person[track.id],
+                source_keys.get(track.source_id, str(track.source_id)),
+                float(cast(Any, track.start_s)),
+                float(cast(Any, track.end_s)),
+            )
+            for track in face_tracks
+            if track.id in track_person
+        ]
+        evidence_repo = self._uow.repo(TurnSpeakerEvidenceRepository)
+        manual_rows = await evidence_repo.manual_for_turns([turn.id for turn in turns])
+        # Voice windows / enrolled prints load lazily: episodes whose
+        # turns all resolve at the mic step never touch the artifact.
+        voice_state: dict[str, Any] = {"loaded": False, "error": None}
+        windows_by_cluster: dict[str, list[tuple[float, float, list[float], float]]] = {}
+        enrolled: dict[UUID, tuple[str, Sequence[float], str]] = {}
+
+        async def load_voice_evidence() -> None:
+            if voice_state["loaded"]:
+                return
+            voice_state["loaded"] = True
+            try:
+                entries = await load_voiceprint_entries_from_store(
+                    self._store, prefix
+                )
+            except InvalidOperationError as exc:
+                voice_state["error"] = str(exc)
+                logger.warning(
+                    "voiceprint artifact unreadable for episode %s: %s", episode.id, exc
+                )
+                return
+            if not entries:
+                voice_state["error"] = "voiceprints artifact missing"
+                return
+            for entry in entries:
+                cluster = entry.get("cluster")
+                if not isinstance(cluster, str):
+                    continue
+                windows: list[tuple[float, float, list[float], float]] = []
+                raw_windows = entry.get("windows")
+                if isinstance(raw_windows, list):
+                    for raw in raw_windows:
+                        if not isinstance(raw, dict):
+                            continue
+                        vector = raw.get("vector")
+                        start_s = raw.get("start_s")
+                        end_s = raw.get("end_s")
+                        if not isinstance(vector, list) or not _is_number(start_s):
+                            continue
+                        if not _is_number(end_s):
+                            continue
+                        quality = raw.get("quality")
+                        windows.append(
+                            (
+                                float(cast(Any, start_s)),
+                                float(cast(Any, end_s)),
+                                [float(value) for value in vector if _is_number(value)],
+                                float(cast(Any, quality)) if _is_number(quality) else 1.0,
+                            )
+                        )
+                windows_by_cluster[cluster] = windows
+            models = {
+                str(entry["model"])
+                for entry in entries
+                if isinstance(entry.get("model"), str) and entry.get("model")
+            }
+            prints_by_person: dict[UUID, list[Sequence[float]]] = defaultdict(list)
+            print_models: dict[UUID, str] = {}
+            for model in sorted(models):
+                for person_id, _name, embedding in await self._uow.repo(
+                    VoiceprintRepository
+                ).list_for_show(episode.show_id, model):
+                    prints_by_person[person_id].append(embedding)
+                    print_models[person_id] = model
+            for person_id, embeddings in prints_by_person.items():
+                pooled = pool_window_vectors([(vector, 1.0) for vector in embeddings])
+                if pooled is not None and person_id in names:
+                    enrolled[person_id] = (names[person_id], pooled, print_models[person_id])
+
+        decisions: list[tuple[SpeakerTurn, TurnDecision, dict[str, str], dict[str, str]]] = []
+        by_kind: dict[str, int] = defaultdict(int)
+        for turn in turns:
+            start_s = float(cast(Any, turn.start_s))
+            end_s = float(cast(Any, turn.end_s))
+            manual_row = manual_rows.get(turn.id)
+            if manual_row is not None and manual_row.person_id is not None:
+                manual_person = manual_row.person_id
+                decision = decide_turn(
+                    manual=manual_assessment(
+                        manual_person, names.get(manual_person)
+                    )
+                )
+                decisions.append((turn, decision, {}, {}))
+                by_kind[decision.kind] += 1
+                continue
+            mic_person_id = confirmed_mic.get(turn.cluster)
+            mic = (
+                mic_assessment(mic_person_id, names.get(mic_person_id))
+                if mic_person_id is not None
+                else None
+            )
+            absent: dict[str, str] = {}
+            if mic is None:
+                absent["mic"] = (
+                    "cluster_not_mic"
+                    if not turn.cluster.startswith("mic:")
+                    else "mic_unconfirmed_or_unassigned"
+                )
+                await load_voice_evidence()
+                if voice_state["error"] is not None and not windows_by_cluster:
+                    absent["voiceprint"] = "artifact_unavailable"
+                window_vectors = [
+                    (vector, quality)
+                    for w_start, w_end, vector, quality in windows_by_cluster.get(
+                        turn.cluster, []
+                    )
+                    if _window_covers_turn(w_start, w_end, start_s, end_s)
+                ]
+                voiceprint = voiceprint_assessment(
+                    window_vectors,
+                    enrolled,
+                    floor=floor,
+                    margin_bar=margin_bar,
+                    threshold_source=threshold_source,
+                )
+                if voiceprint is None:
+                    absent["voiceprint"] = (
+                        "no_enrolled_voiceprints"
+                        if not enrolled
+                        else "no_stored_windows_in_turn"
+                    )
+            else:
+                voiceprint = None
+            face_voice = None
+            if mic is None and (voiceprint is None or not voiceprint.accepted):
+                fractions = face_voice_fractions(start_s, end_s, assigned_tracks)
+                face_voice = face_voice_assessment(fractions, names)
+                if face_voice is None:
+                    absent["face_voice"] = "no_assigned_face_track_overlap"
+            asd = None
+            if (
+                mic is None
+                and (voiceprint is None or not voiceprint.accepted)
+                and (face_voice is None or not face_voice.accepted)
+            ):
+                asd_score = (
+                    float(cast(Any, turn.asd_score))
+                    if turn.asd_score is not None
+                    else None
+                )
+                asd_person_id = (
+                    track_person.get(turn.face_track_id)
+                    if turn.face_track_id is not None
+                    else None
+                )
+                asd = asd_assessment(
+                    asd_score,
+                    asd_person_id,
+                    names.get(asd_person_id) if asd_person_id is not None else None,
+                )
+                if asd is None:
+                    absent["asd"] = "no_materialised_asd_score"
+            decision = decide_turn(
+                mic=mic, voiceprint=voiceprint, face_voice=face_voice, asd=asd
+            )
+            fingerprints = {
+                "mic": f"mic-confirm:{turn.cluster}",
+                "voiceprint": (
+                    f"voiceprint:{voiceprint.detail.get('model', 'none')}"
+                    f":floor={floor}:margin={margin_bar}:src={threshold_source}"
+                    if voiceprint is not None
+                    else "voiceprint:unavailable"
+                ),
+                "face_voice": "face-voice:interval-overlap:v1:min_fraction=0.5",
+                "asd": f"asd:floor={ASD_CORROBORATION_FLOOR}:materialised-top-track",
+                UNATTRIBUTED_KIND: "unattributed:v1",
+            }
+            decisions.append((turn, decision, absent, fingerprints))
+            by_kind[decision.kind] += 1
+        async with self._uow.transaction():
+            await evidence_repo.delete_auto_for_episode(episode.id)
+            for turn, decision, absent, fps_map in decisions:
+                if decision.kind == "manual":
+                    turn.resolved_person_id = decision.person_id
+                    turn.resolution_confidence = decision.confidence
+                    turn.resolution_kind = "manual"
+                    continue
+                absent_clean = absent
+                summary = _attempt_summary(decision, absent_clean)
+                for attempt in decision.attempts:
+                    is_winner = (
+                        decision.kind != UNATTRIBUTED_KIND
+                        and attempt.kind == decision.kind
+                        and attempt.person_id == decision.person_id
+                    )
+                    if attempt.person_id is None:
+                        continue
+                    detail: dict[str, Any] = dict(attempt.detail)
+                    if is_winner:
+                        detail["attempts"] = summary
+                    await evidence_repo.add(
+                        TurnSpeakerEvidence(
+                            turn_id=turn.id,
+                            episode_id=episode.id,
+                            person_id=attempt.person_id,
+                            kind=attempt.kind,
+                            score=attempt.score,
+                            detail=detail,
+                            fingerprint=fps_map.get(attempt.kind, decision.kind),
+                            run_id=run_id,
+                        )
+                    )
+                if decision.kind == UNATTRIBUTED_KIND:
+                    best_kind = next(
+                        (
+                            attempt.kind
+                            for attempt in decision.attempts
+                            if attempt.person_id is not None
+                        ),
+                        None,
+                    )
+                    await evidence_repo.add(
+                        TurnSpeakerEvidence(
+                            turn_id=turn.id,
+                            episode_id=episode.id,
+                            person_id=None,
+                            kind=UNATTRIBUTED_KIND,
+                            score=None,
+                            detail={
+                                "outcome": "unattributed",
+                                "best_attempt_kind": best_kind,
+                                "attempts": summary,
+                            },
+                            fingerprint=fps_map.get(UNATTRIBUTED_KIND, "unattributed:v1"),
+                            run_id=run_id,
+                        )
+                    )
+                turn.resolved_person_id = decision.person_id
+                turn.resolution_confidence = decision.confidence
+                turn.resolution_kind = decision.kind
+        return SpeakerResolutionOutcome(
+            run_id=run_id,
+            total_turns=len(turns),
+            by_kind=dict(by_kind),
+            unattributed=int(by_kind.get(UNATTRIBUTED_KIND, 0)),
+        )
+
+    async def assign_turn_speaker(
+        self, episode_id: UUID, turn_id: UUID, person_id: UUID
+    ) -> TurnSpeakerOverrideOutcome:
+        """Write the operator's manual override for one turn, immediately."""
+
+        episode = await self._episode(episode_id)
+        turn = await self._uow.repo(SpeakerTurnRepository).get(turn_id)
+        if turn is None or turn.episode_id != episode.id:
+            raise NotFoundError("SpeakerTurn", turn_id)
+        person = await self._uow.repo(PersonRepository).require(person_id)
+        if person.show_id != episode.show_id:
+            raise InvalidOperationError(
+                "the person does not belong to this episode's show"
+            )
+        evidence_repo = self._uow.repo(TurnSpeakerEvidenceRepository)
+        async with self._uow.transaction():
+            await evidence_repo.delete_manual_for_turn(turn.id)
+            row = await evidence_repo.add(
+                TurnSpeakerEvidence(
+                    turn_id=turn.id,
+                    episode_id=episode.id,
+                    person_id=person.id,
+                    kind="manual",
+                    score=MANUAL_CONFIDENCE,
+                    detail={
+                        "outcome": "accepted",
+                        "basis": "operator override",
+                        "previous_kind": turn.resolution_kind,
+                        "previous_person_id": (
+                            str(turn.resolved_person_id)
+                            if turn.resolved_person_id is not None
+                            else None
+                        ),
+                    },
+                    fingerprint="manual:operator-override",
+                    run_id=None,
+                )
+            )
+            turn.resolved_person_id = person.id
+            turn.resolution_confidence = MANUAL_CONFIDENCE
+            turn.resolution_kind = "manual"
+        return TurnSpeakerOverrideOutcome(
+            turn_id=turn.id,
+            person_id=person.id,
+            person_name=person.name,
+            kind="manual",
+            score=MANUAL_CONFIDENCE,
+            confidence=MANUAL_CONFIDENCE,
+            resolved_at=row.resolved_at or datetime.now(UTC),
+        )
+
+    async def list_unattributed_turns(
+        self, episode_id: UUID, *, limit: int = 100, offset: int = 0
+    ) -> PageResult[dict[str, Any]]:
+        """Resolved-but-unattributed turns with best-guess candidates."""
+
+        episode = await self._episode(episode_id)
+        turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(episode.id)
+        pending = [
+            turn
+            for turn in turns
+            if turn.resolution_kind == UNATTRIBUTED_KIND
+            and turn.resolved_person_id is None
+        ]
+        page = pending[offset : offset + limit]
+        evidence = await self._uow.repo(
+            TurnSpeakerEvidenceRepository
+        ).list_for_turns([turn.id for turn in page])
+        people = await self._uow.repo(PersonRepository).search(
+            show_id=episode.show_id, limit=500
+        )
+        names = {person.id: person.name for person in people}
+        try:
+            payload = await self._stored_transcript_payload(episode)
+            segments = payload.get("segments") or []
+        except (NotFoundError, InvalidOperationError):
+            segments = []
+        items: list[dict[str, Any]] = []
+        for turn in page:
+            start_s = float(cast(Any, turn.start_s))
+            end_s = float(cast(Any, turn.end_s))
+            best_by_person: dict[UUID, dict[str, Any]] = {}
+            for row in evidence:
+                if (
+                    row.turn_id != turn.id
+                    or row.kind not in ("voiceprint", "face_voice", "asd")
+                    or row.person_id is None
+                    or row.person_id not in names
+                ):
+                    continue
+                current = best_by_person.get(row.person_id)
+                score_value: float | None = (
+                    float(row.score) if row.score is not None else None
+                )
+                candidate = {
+                    "person_id": row.person_id,
+                    "person_name": names[row.person_id],
+                    "kind": row.kind,
+                    "score": score_value,
+                }
+                if current is None or (
+                    (score_value or 0.0) > float(cast(Any, current["score"]) or 0.0)
+                ):
+                    best_by_person[row.person_id] = candidate
+            candidates = sorted(
+                best_by_person.values(),
+                key=lambda item: (
+                    -(item["score"] or 0.0),
+                    PRECEDENCE.index(item["kind"]),
+                    item["person_name"],
+                ),
+            )
+            snippet = " ".join(
+                str(segment.get("text", ""))
+                for segment in segments
+                if isinstance(segment, dict)
+                and _is_number(segment.get("start_s"))
+                and _is_number(segment.get("end_s"))
+                and min(float(segment["end_s"]), end_s)
+                > max(float(segment["start_s"]), start_s)
+            ).strip()[:200]
+            items.append(
+                {
+                    "turn_id": turn.id,
+                    "cluster": turn.cluster,
+                    "start_s": start_s,
+                    "end_s": end_s,
+                    "snippet": snippet,
+                    "candidates": candidates,
+                }
+            )
+        return PageResult(items=items, total=len(pending))
+
     async def list_turns(
         self,
         episode_id: UUID,
         *,
         limit: int = 100,
         offset: int = 0,
-    ) -> PageResult[SpeakerTurn]:
-        await self._episode(episode_id)
-        turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(episode_id)
-        return PageResult(items=turns[offset : offset + limit], total=len(turns))
+    ) -> PageResult[dict[str, Any]]:
+        """Turns with materialised person attribution and evidence summary."""
+
+        episode = await self._episode(episode_id)
+        turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(episode.id)
+        page = turns[offset : offset + limit]
+        names = await self._person_names(
+            episode, {turn.resolved_person_id for turn in page if turn.resolved_person_id}
+        )
+        evidence = await self._uow.repo(
+            TurnSpeakerEvidenceRepository
+        ).list_for_turns([turn.id for turn in page])
+        items = [
+            {
+                "id": turn.id,
+                "episode_id": turn.episode_id,
+                "cluster": turn.cluster,
+                "start_s": float(cast(Any, turn.start_s)),
+                "end_s": float(cast(Any, turn.end_s)),
+                "origin": turn.origin,
+                "confidence": float(cast(Any, turn.confidence)),
+                "overlap": turn.overlap,
+                "asd_score": (
+                    float(cast(Any, turn.asd_score))
+                    if turn.asd_score is not None
+                    else None
+                ),
+                "face_track_id": turn.face_track_id,
+                "person_id": turn.resolved_person_id,
+                "person_name": (
+                    names.get(turn.resolved_person_id)
+                    if turn.resolved_person_id is not None
+                    else None
+                ),
+                "resolution_confidence": turn.resolution_confidence,
+                "resolution_kind": turn.resolution_kind,
+                "evidence_summary": _evidence_summary(turn, evidence),
+            }
+            for turn in page
+        ]
+        return PageResult(items=items, total=len(turns))
+
+    async def _person_names(
+        self, episode: Episode, person_ids: set[UUID]
+    ) -> dict[UUID, str]:
+        if not person_ids:
+            return {}
+        people = await self._uow.repo(PersonRepository).search(
+            show_id=episode.show_id, limit=500
+        )
+        return {person.id: person.name for person in people if person.id in person_ids}
+
+    async def _resolved_turn_refs(
+        self, episode: Episode, turns: Sequence[SpeakerTurn]
+    ) -> list[ResolvedTurnRef]:
+        names = await self._person_names(
+            episode,
+            {turn.resolved_person_id for turn in turns if turn.resolved_person_id},
+        )
+        return [
+            ResolvedTurnRef(
+                cluster=turn.cluster,
+                start_s=float(cast(Any, turn.start_s)),
+                end_s=float(cast(Any, turn.end_s)),
+                person_id=turn.resolved_person_id,
+                person_name=names.get(turn.resolved_person_id)
+                if turn.resolved_person_id is not None
+                else None,
+                confidence=turn.resolution_confidence,
+                kind=turn.resolution_kind,
+            )
+            for turn in turns
+        ]
 
     async def get_transcript(self, episode_id: UUID) -> dict[str, Any]:
-        """The parsed stored transcript for one episode (passthrough).
+        """The stored transcript, person-enriched once resolution has run.
 
-        The producer (``TranscribeService._transcript_payload``) writes
-        ``{version, backend, model, language, duration_s, segments}`` where
-        each segment is ``{start_s, end_s, text}`` plus ``speaker`` when a
-        diarization turn labelled it (the key is omitted otherwise). The
-        current publish is resolved through the episode's generation
-        pointer (``analysis/transcript/gen-<n>.json``), falling back to the
-        legacy fixed ``analysis/transcript.json`` key before any generation
-        was published. A missing object is the same 404 as a missing
-        thumbnail; malformed stored JSON (or a payload that does not match
-        the producer shape) is a mapped domain error, never a silent empty
-        transcript. Storage failures other than a missing object propagate
-        as :class:`StorageError`.
+        Before the first resolution run the stored payload passes through
+        unchanged (existing consumers keep the producer shape byte-for-
+        byte in spirit). Afterwards each segment gains ``person_id``,
+        ``person_name``, ``speaker_confidence`` and ``resolution_kind``
+        from overlapping resolved turns (majority overlap duration with
+        the inherited 50% coverage gate; ties lower the confidence --
+        see app.services.speaker_evidence.segment_attribution), and
+        ``speaker`` carries the person name, falling back to the stored
+        or overlapping cluster label and finally "Unknown speaker" --
+        never blank.
         """
 
         episode = await self._episode(episode_id)
+        payload = await self._stored_transcript_payload(episode)
+        turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(episode.id)
+        if not any(turn.resolution_kind is not None for turn in turns):
+            return payload
+        refs = await self._resolved_turn_refs(episode, turns)
+        segments = payload.get("segments") or []
+        attributions = attribute_segments(
+            [
+                (float(segment.get("start_s", 0.0)), float(segment.get("end_s", 0.0)))
+                if isinstance(segment, dict)
+                else (0.0, 0.0)
+                for segment in segments
+            ],
+            refs,
+            [
+                segment.get("speaker") if isinstance(segment, dict) else None
+                for segment in segments
+            ],
+        )
+        enriched: list[dict[str, Any]] = []
+        for segment, attribution in zip(segments, attributions, strict=True):
+            record = dict(segment) if isinstance(segment, dict) else {}
+            record["speaker"] = attribution.speaker_label
+            record["person_id"] = (
+                str(attribution.person_id) if attribution.person_id else None
+            )
+            record["person_name"] = attribution.person_name
+            record["speaker_confidence"] = attribution.confidence
+            record["resolution_kind"] = attribution.kind
+            enriched.append(record)
+        return {**payload, "segments": enriched}
+
+    async def _stored_transcript_payload(self, episode: Episode) -> dict[str, Any]:
+        """The parsed stored transcript for one episode (passthrough load)."""
+
         sources = await self._sources(episode.id)
         prefix = await resolve_workspace_prefix(self._store, episode, sources)
         key, _captions = _current_transcript_keys(prefix, episode)
         try:
             text = await _get_store_text(self._store, key)
         except StorageNotFoundError as exc:
-            raise NotFoundError("transcript", episode_id) from exc
+            raise NotFoundError("transcript", episode.id) from exc
         except UnicodeDecodeError as exc:
             raise InvalidOperationError(
                 "the stored transcript is not valid JSON"
@@ -2186,15 +2808,46 @@ class TrackService(BaseService):
         return _validate_transcript_payload(payload)
 
     async def get_captions(self, episode_id: UUID) -> bytes:
-        """The stored SRT captions for one episode, as raw bytes.
+        """SRT captions carrying speaker names once resolution has run.
 
-        Resolved through the same generation pointer as
-        :meth:`get_transcript` (``analysis/captions/gen-<n>.srt``, legacy
-        ``analysis/captions.srt``). A missing object is a 404; other
-        storage failures propagate as :class:`StorageError`.
+        Enriched generation: cues are rebuilt from the person-enriched
+        transcript with a ``"<label>: "`` prefix per segment (person
+        name, else cluster/unknown fallback -- never blank). Before any
+        resolution run, or when no transcript exists to enrich from, the
+        stored SRT bytes are served unchanged.
         """
 
         episode = await self._episode(episode_id)
+        try:
+            payload = await self.get_transcript(episode_id)
+            segments = payload.get("segments") or []
+            enriched = any(
+                isinstance(segment, dict) and "speaker_confidence" in segment
+                for segment in segments
+            )
+        except (NotFoundError, InvalidOperationError):
+            enriched = False
+            payload = {}
+            segments = []
+        if enriched:
+            caption_segments = [
+                _CaptionSegment(
+                    start_s=float(segment.get("start_s", 0.0)),
+                    end_s=float(segment.get("end_s", 0.0)),
+                    text=f"{segment.get('speaker') or UNKNOWN_SPEAKER}: "
+                    f"{segment.get('text', '')}",
+                )
+                for segment in segments
+                if isinstance(segment, dict)
+            ]
+            duration = payload.get("duration_s")
+            cues = build_cues(
+                caption_segments,
+                max_chars=int(settings.asr_max_chars_per_cue),
+                cps=float(settings.asr_cps),
+                duration_s=float(cast(Any, duration)) if _is_number(duration) else None,
+            )
+            return format_srt(cues).encode("utf-8")
         sources = await self._sources(episode.id)
         prefix = await resolve_workspace_prefix(self._store, episode, sources)
         _transcript, key = _current_transcript_keys(prefix, episode)
@@ -2202,7 +2855,6 @@ class TrackService(BaseService):
             return await _get_store_bytes(self._store, key)
         except StorageNotFoundError as exc:
             raise NotFoundError("captions", episode_id) from exc
-
     async def thumbnail_handle(self, track_id: UUID) -> ThumbnailHandle:
         """Resolve a thumbnail from the bucket; missing is the same 404."""
 
@@ -3966,6 +4618,82 @@ async def _get_store_bytes(store: ObjectStore, key: str) -> bytes:
         with anyio.CancelScope(shield=True), suppress(Exception):
             await anyio.to_thread.run_sync(streamed.stream.close)
 
+
+def _window_covers_turn(
+    window_start_s: float, window_end_s: float, turn_start_s: float, turn_end_s: float
+) -> bool:
+    """A stored voice window speaks for a turn when half of it lies inside."""
+
+    duration = float(window_end_s) - float(window_start_s)
+    if duration <= 0:
+        return False
+    overlap = min(float(window_end_s), float(turn_end_s)) - max(
+        float(window_start_s), float(turn_start_s)
+    )
+    return overlap >= 0.5 * duration
+
+
+def _attempt_summary(
+    decision: TurnDecision, absent: dict[str, str]
+) -> list[dict[str, Any]]:
+    """Every precedence kind's outcome, for the deciding row's detail."""
+
+    summary: list[dict[str, Any]] = []
+    for kind in ("mic", "voiceprint", "face_voice", "asd"):
+        attempt = next(
+            (item for item in decision.attempts if item.kind == kind), None
+        )
+        if attempt is not None:
+            summary.append(
+                {
+                    "kind": kind,
+                    "outcome": attempt.detail.get("outcome"),
+                    "person_id": str(attempt.person_id)
+                    if attempt.person_id is not None
+                    else None,
+                    "person_name": attempt.person_name,
+                    "score": attempt.score,
+                }
+            )
+        else:
+            summary.append(
+                {
+                    "kind": kind,
+                    "outcome": absent.get(kind, "not_tried"),
+                    "person_id": None,
+                    "person_name": None,
+                    "score": None,
+                }
+            )
+    return summary
+
+
+def _evidence_summary(
+    turn: SpeakerTurn, evidence: Sequence[TurnSpeakerEvidence]
+) -> dict[str, Any] | None:
+    """The deciding row's kind/score/detail for the turn API shape."""
+
+    if turn.resolution_kind is None:
+        return None
+    rows = [row for row in evidence if row.turn_id == turn.id]
+    manual = [row for row in rows if row.kind == "manual"]
+    deciding = manual[-1] if manual else None
+    if deciding is None:
+        matching = [row for row in rows if row.kind == turn.resolution_kind]
+        deciding = matching[-1] if matching else None
+    if deciding is None:
+        return None
+    summary: dict[str, Any] = {
+        "kind": deciding.kind,
+        "score": deciding.score,
+        "fingerprint": deciding.fingerprint,
+        "resolved_at": deciding.resolved_at.isoformat()
+        if deciding.resolved_at is not None
+        else None,
+    }
+    if isinstance(deciding.detail, dict):
+        summary.update(deciding.detail)
+    return summary
 
 async def _get_store_text(store: ObjectStore, key: str) -> str:
     """Read one small object as UTF-8 text (streams closed shielded)."""

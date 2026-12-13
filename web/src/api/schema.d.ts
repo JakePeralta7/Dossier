@@ -1386,6 +1386,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/episodes/{episode_id}/speaker-resolution": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resolve Speakers */
+        post: operations["resolve_speakers_api_episodes__episode_id__speaker_resolution_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/unattributed-turns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Unattributed Turns */
+        get: operations["list_unattributed_turns_api_episodes__episode_id__unattributed_turns_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/turns/{turn_id}/speaker-override": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Override Turn Speaker */
+        post: operations["override_turn_speaker_api_episodes__episode_id__turns__turn_id__speaker_override_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/episodes/{episode_id}/transcript": {
         parameters: {
             query?: never;
@@ -1964,6 +2015,20 @@ export interface components {
             fields?: {
                 [key: string]: string;
             } | null;
+        };
+        /** EvidenceCandidateOut */
+        EvidenceCandidateOut: {
+            /**
+             * Person Id
+             * Format: uuid
+             */
+            person_id: string;
+            /** Person Name */
+            person_name: string;
+            /** Kind */
+            kind: string;
+            /** Score */
+            score: number | null;
         };
         /**
          * FaceClusterAssign
@@ -2614,6 +2679,17 @@ export interface components {
             /** Offset */
             offset: number;
         };
+        /** Page[UnattributedTurnOut] */
+        Page_UnattributedTurnOut_: {
+            /** Items */
+            items: components["schemas"]["UnattributedTurnOut"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+        };
         /**
          * PensieveExportRequest
          * @description Optional body for ``POST /api/shows/{id}/export/pensieve``.
@@ -3244,6 +3320,37 @@ export interface components {
             /** Reason */
             reason: string;
         };
+        /** SpeakerOverrideRequest */
+        SpeakerOverrideRequest: {
+            /**
+             * Person Id
+             * Format: uuid
+             */
+            person_id: string;
+        };
+        /** SpeakerResolutionOut */
+        SpeakerResolutionOut: {
+            /**
+             * Episode Id
+             * Format: uuid
+             */
+            episode_id: string;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Total Turns */
+            total_turns: number;
+            /** Attributed */
+            attributed: number;
+            /** Unattributed */
+            unattributed: number;
+            /** By Kind */
+            by_kind: {
+                [key: string]: number;
+            };
+        };
         /** SpeakerTurnOut */
         SpeakerTurnOut: {
             /**
@@ -3272,6 +3379,18 @@ export interface components {
             asd_score: number | null;
             /** Face Track Id */
             face_track_id: string | null;
+            /** Person Id */
+            person_id?: string | null;
+            /** Person Name */
+            person_name?: string | null;
+            /** Resolution Confidence */
+            resolution_confidence?: number | null;
+            /** Resolution Kind */
+            resolution_kind?: string | null;
+            /** Evidence Summary */
+            evidence_summary?: {
+                [key: string]: unknown;
+            } | null;
         };
         /**
          * TrainingRunCreate
@@ -3342,8 +3461,60 @@ export interface components {
             text: string;
             /** Speaker */
             speaker?: string | null;
+            /** Person Id */
+            person_id?: string | null;
+            /** Person Name */
+            person_name?: string | null;
+            /** Speaker Confidence */
+            speaker_confidence?: number | null;
+            /** Resolution Kind */
+            resolution_kind?: string | null;
         } & {
             [key: string]: unknown;
+        };
+        /** TurnSpeakerOverrideOut */
+        TurnSpeakerOverrideOut: {
+            /**
+             * Turn Id
+             * Format: uuid
+             */
+            turn_id: string;
+            /**
+             * Person Id
+             * Format: uuid
+             */
+            person_id: string;
+            /** Person Name */
+            person_name: string;
+            /** Kind */
+            kind: string;
+            /** Score */
+            score: number;
+            /** Confidence */
+            confidence: number;
+            /**
+             * Resolved At
+             * Format: date-time
+             */
+            resolved_at: string;
+        };
+        /** UnattributedTurnOut */
+        UnattributedTurnOut: {
+            /**
+             * Turn Id
+             * Format: uuid
+             */
+            turn_id: string;
+            /** Cluster */
+            cluster: string;
+            /** Start S */
+            start_s: number;
+            /** End S */
+            end_s: number;
+            /** Snippet */
+            snippet: string;
+            /** Candidates */
+            candidates: components["schemas"]["EvidenceCandidateOut"][];
         };
         /** VoiceprintOut */
         VoiceprintOut: {
@@ -7294,6 +7465,134 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Page_SpeakerAuditOut_"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    resolve_speakers_api_episodes__episode_id__speaker_resolution_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpeakerResolutionOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    list_unattributed_turns_api_episodes__episode_id__unattributed_turns_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_UnattributedTurnOut_"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    override_turn_speaker_api_episodes__episode_id__turns__turn_id__speaker_override_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+                turn_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpeakerOverrideRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TurnSpeakerOverrideOut"];
                 };
             };
             /** @description Resource not found */

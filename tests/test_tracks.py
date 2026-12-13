@@ -3712,6 +3712,10 @@ async def test_transcript_and_captions_api_serve_published_generation(
         "end_s": 1.25,
         "text": "שלום",
         "speaker": "mic:host",
+        "person_id": None,
+        "person_name": None,
+        "speaker_confidence": None,
+        "resolution_kind": None,
     }
     # The producer omits `speaker` when unlabelled; the schema answers null.
     assert body["segments"][1]["speaker"] is None

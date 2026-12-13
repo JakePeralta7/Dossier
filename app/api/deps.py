@@ -106,7 +106,14 @@ def get_match_service(uow: UoWDep) -> MatchService:
     async def recompute_speaker_audit(episode_id: UUID) -> None:
         await TrackService(uow).audit_episode_speakers(episode_id)
 
-    return MatchService(uow, audit_recomputer=recompute_speaker_audit)
+    async def recompute_speaker_resolution(episode_id: UUID) -> None:
+        await TrackService(uow).resolve_speaker_turns(episode_id)
+
+    return MatchService(
+        uow,
+        audit_recomputer=recompute_speaker_audit,
+        resolution_recomputer=recompute_speaker_resolution,
+    )
 
 
 def get_identity_service(uow: UoWDep) -> IdentityService:

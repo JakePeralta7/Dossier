@@ -557,6 +557,85 @@ def test_speaker_audit_schema_0021() -> None:
         engine.dispose()
 
 
+def test_turn_speaker_evidence_schema_0022() -> None:
+    _config, engine, _url = _fresh_head()
+    try:
+        with engine.connect() as connection:
+            # 0022: evidence trail + materialised attribution columns.
+            columns = {
+                row[0]: (row[1], row[2])
+                for row in connection.execute(
+                    text(
+                        "SELECT column_name, data_type, is_nullable "
+                        "FROM information_schema.columns "
+                        "WHERE table_schema = 'public' AND table_name = 'turn_speaker_evidence'"
+                    )
+                )
+            }
+            assert set(columns) == {
+                "id",
+                "turn_id",
+                "episode_id",
+                "person_id",
+                "kind",
+                "score",
+                "detail",
+                "fingerprint",
+                "run_id",
+                "resolved_at",
+            }
+            assert columns["person_id"] == ("uuid", "YES")
+            assert columns["turn_id"] == ("uuid", "NO")
+            turn_columns = {
+                row[0]
+                for row in connection.execute(
+                    text(
+                        "SELECT column_name FROM information_schema.columns "
+                        "WHERE table_schema = 'public' AND table_name = 'speaker_turn' "
+                        "AND column_name IN ('resolved_person_id', "
+                        "'resolution_confidence', 'resolution_kind')"
+                    )
+                )
+            }
+            assert turn_columns == {
+                "resolved_person_id",
+                "resolution_confidence",
+                "resolution_kind",
+            }
+            indexes = {
+                row[0]
+                for row in connection.execute(
+                    text(
+                        "SELECT indexname FROM pg_indexes WHERE schemaname = 'public' "
+                        "AND tablename = 'turn_speaker_evidence'"
+                    )
+                )
+            }
+            assert {
+                "ix_turn_speaker_evidence_turn_id",
+                "ix_turn_speaker_evidence_episode_id",
+                "ix_turn_speaker_evidence_person_id",
+                "uq_turn_speaker_evidence_manual_per_turn",
+            } <= indexes
+            for constraint, expected in (
+                ("fk_turn_speaker_evidence_turn_id_speaker_turn", "c"),
+                ("fk_turn_speaker_evidence_episode_id_episode", "c"),
+                ("fk_turn_speaker_evidence_person_id_person", "n"),
+                ("fk_speaker_turn_resolved_person_id_person", "n"),
+            ):
+                assert connection.execute(
+                    text("SELECT confdeltype FROM pg_constraint WHERE conname = :name"),
+                    {"name": constraint},
+                ).scalar_one() == expected
+            kind_check = connection.execute(
+                text(
+                    "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                    "WHERE conname = 'ck_turn_speaker_evidence_kind'"
+                )
+            ).scalar_one()
+            assert "manual" in kind_check and "unattributed" in kind_check
+    finally:
+        engine.dispose()
 def test_season_schema_0018() -> None:
     _config, engine, _url = _fresh_head()
     try:

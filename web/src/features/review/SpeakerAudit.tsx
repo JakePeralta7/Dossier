@@ -20,7 +20,14 @@ function reasonBadge(row: SpeakerAudit) {
  * lost or low-activity. Read-only: rows refresh when confirmations
  * change attribution or a new diarization lands.
  */
-export function SpeakerAuditSection({ episodeId }: { episodeId: string }) {
+export function SpeakerAuditSection({
+  episodeId,
+  refreshKey = 0,
+}: {
+  episodeId: string;
+  /** Bump after an in-session confirmation to refetch attribution. */
+  refreshKey?: number;
+}) {
   const [rows, setRows] = useState<SpeakerAudit[]>([]);
   const [failed, setFailed] = useState(false);
 
@@ -39,7 +46,7 @@ export function SpeakerAuditSection({ episodeId }: { episodeId: string }) {
     return () => {
       cancelled = true;
     };
-  }, [episodeId]);
+  }, [episodeId, refreshKey]);
 
   return (
     <section aria-label="Speaker audit" className="rounded-sm border border-border bg-bg-muted p-3">

@@ -181,3 +181,54 @@ async def test_speaker_audit_endpoint_returns_stored_rows(
 
     missing = await client.get(f"/api/episodes/{new_uuid7()}/speaker-audit")
     assert missing.status_code == 404
+
+
+async def test_mic_truth_cache_corrupt_entry_is_a_miss(uow: UnitOfWork) -> None:
+    # A corrupt cache entry (non-numeric / non-finite bounds) must read as
+    # a cache miss the caller recomputes -- never raise out of the read.
+    import json as _json
+
+    store = FakeObjectStore()
+    service = TrackService(uow, store=store)
+    source_id = new_uuid7()
+    key = service._mic_truth_cache_key("ws", source_id)
+    for intervals in (
+        [["not-a-number", 1.0]],
+        [[0.0, float("inf")]],
+        [[5.0, 1.0]],
+        [[0.0, 1.0], ["x", 2.0]],
+    ):
+        store.objects[key] = _json.dumps(
+            {"fingerprint": "fp", "intervals": intervals}
+        ).encode()
+        assert await service._read_mic_truth_cache("ws", source_id, "fp") is None
+    # A well-formed entry still hits.
+    store.objects[key] = _json.dumps(
+        {"fingerprint": "fp", "intervals": [[0.0, 1.5]]}
+    ).encode()
+    assert await service._read_mic_truth_cache("ws", source_id, "fp") == [(0.0, 1.5)]
+
+
+async def test_mic_identity_fallback_includes_head_probe(uow: UnitOfWork) -> None:
+    # Fallback identity (no FLAC sidecar): master digest + path + one HEAD
+    # etag/size probe, so a re-PUT of the master busts the cache.
+    from app.services.tracks import _SourceRef
+
+    store = FakeObjectStore()
+    store.objects["master.mov"] = b"audio-bytes"
+    service = TrackService(uow, store=store)
+    ref = _SourceRef(
+        id=new_uuid7(),
+        kind="mic",
+        key="mic0",
+        path="master.mov",
+        role="",
+        stream_index=1,
+        sha256="digest-abc",
+        sample_rate=48000,
+    )
+    identity = await service._mic_identity("ws", ref, [ref])
+    assert identity is not None
+    assert identity.startswith("master:digest-abc:master.mov:")
+    assert "fake-opaque" in identity
+    assert str(len(b"audio-bytes")) in identity

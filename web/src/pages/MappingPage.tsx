@@ -29,6 +29,7 @@ import type {
 import { CaseHeader } from "../features/review/CaseHeader";
 import { FaceClusterQueue } from "../features/review/FaceClusterQueue";
 import { SpeakerAuditSection } from "../features/review/SpeakerAudit";
+import { UnattributedTurnsSection } from "../features/review/UnattributedTurns";
 import { FaceClusterSheet } from "../features/review/FaceClusterSheet";
 import { MergeDialog } from "../features/review/MergeDialog";
 import {
@@ -123,6 +124,9 @@ export function MappingPage() {
   const [mergeOpen, setMergeOpen] = useState(false);
   const [splitOpen, setSplitOpen] = useState(false);
   const [loading, setLoading] = useState(true);
+  // Bumped by write-triggered (quiet) reloads so the self-fetching
+  // audit/unattributed sections refetch attribution after a confirmation.
+  const [attributionRefreshKey, setAttributionRefreshKey] = useState(0);
   const [error, setError] = useState<unknown>(null);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -274,6 +278,7 @@ export function MappingPage() {
         return preserved;
       });
       setSelectedCluster((current) => nextSelectedCluster(nextSubjects, current, options.after));
+      if (options.quiet) setAttributionRefreshKey((key) => key + 1);
       return nextSubjects;
     } catch (err) {
       if (isCurrent()) setError(err);
@@ -865,7 +870,8 @@ export function MappingPage() {
                       void enrolSeedProposal(personId, clusterKey)
                     }
                   />
-                  <SpeakerAuditSection episodeId={episode.id} />
+                  <SpeakerAuditSection episodeId={episode.id} refreshKey={attributionRefreshKey} />
+                  <UnattributedTurnsSection episodeId={episode.id} refreshKey={attributionRefreshKey} />
                 </div>
                 <div className="min-w-0 lg:col-span-3">
                   {selectedFace ? (

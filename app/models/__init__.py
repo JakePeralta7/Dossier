@@ -19,6 +19,7 @@ from app.models.show import Show
 from app.models.show_resource import ShowResource
 from app.models.source import Source
 from app.models.speaker_audit import EpisodeSpeakerAudit
+from app.models.speaker_evidence import TurnSpeakerEvidence
 from app.models.speaker_turn import SpeakerTurn
 from app.models.voiceprint import Voiceprint
 
@@ -44,6 +45,7 @@ __all__ = [
     "ShowResource",
     "Source",
     "SpeakerTurn",
+    "TurnSpeakerEvidence",
     "Voiceprint",
     "register_model",
 ]

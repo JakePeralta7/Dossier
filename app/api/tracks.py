@@ -18,10 +18,15 @@ from app.api.responses import drop_implausible_range, file_response, store_file_
 from app.api.schemas.common import Page
 from app.api.schemas.errors import errors
 from app.api.schemas.tracks import (
+    EvidenceCandidateOut,
     FaceTrackOut,
     SpeakerAuditOut,
+    SpeakerOverrideRequest,
+    SpeakerResolutionOut,
     SpeakerTurnOut,
     TranscriptOut,
+    TurnSpeakerOverrideOut,
+    UnattributedTurnOut,
 )
 
 router = APIRouter(tags=["tracks"])
@@ -60,7 +65,7 @@ async def list_turns(
 ) -> Page[SpeakerTurnOut]:
     result = await service.list_turns(episode_id, limit=limit, offset=offset)
     return Page(
-        items=[SpeakerTurnOut.model_validate(turn) for turn in result.items],
+        items=[SpeakerTurnOut(**item) for item in result.items],
         total=result.total,
         limit=limit,
         offset=offset,
@@ -86,6 +91,82 @@ async def list_speaker_audit(
         offset=offset,
     )
 
+
+@router.post(
+    "/api/episodes/{episode_id}/speaker-resolution",
+    response_model=SpeakerResolutionOut,
+    responses=errors(404, 422),
+)
+async def resolve_speakers(
+    episode_id: UUID, service: TrackServiceDep
+) -> SpeakerResolutionOut:
+    outcome = await service.resolve_speaker_turns(episode_id)
+    return SpeakerResolutionOut(
+        episode_id=episode_id,
+        run_id=outcome.run_id,
+        total_turns=outcome.total_turns,
+        attributed=outcome.total_turns - outcome.unattributed,
+        unattributed=outcome.unattributed,
+        by_kind=outcome.by_kind,
+    )
+
+
+@router.get(
+    "/api/episodes/{episode_id}/unattributed-turns",
+    response_model=Page[UnattributedTurnOut],
+    responses=errors(404, 422),
+)
+async def list_unattributed_turns(
+    episode_id: UUID,
+    service: TrackServiceDep,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> Page[UnattributedTurnOut]:
+    result = await service.list_unattributed_turns(
+        episode_id, limit=limit, offset=offset
+    )
+    return Page(
+        items=[
+            UnattributedTurnOut(
+                turn_id=item["turn_id"],
+                cluster=item["cluster"],
+                start_s=item["start_s"],
+                end_s=item["end_s"],
+                snippet=item["snippet"],
+                candidates=[
+                    EvidenceCandidateOut(**candidate)
+                    for candidate in item["candidates"]
+                ],
+            )
+            for item in result.items
+        ],
+        total=result.total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.post(
+    "/api/episodes/{episode_id}/turns/{turn_id}/speaker-override",
+    response_model=TurnSpeakerOverrideOut,
+    responses=errors(404, 422),
+)
+async def override_turn_speaker(
+    episode_id: UUID,
+    turn_id: UUID,
+    body: SpeakerOverrideRequest,
+    service: TrackServiceDep,
+) -> TurnSpeakerOverrideOut:
+    outcome = await service.assign_turn_speaker(episode_id, turn_id, body.person_id)
+    return TurnSpeakerOverrideOut(
+        turn_id=outcome.turn_id,
+        person_id=outcome.person_id,
+        person_name=outcome.person_name,
+        kind=outcome.kind,
+        score=outcome.score,
+        confidence=outcome.confidence,
+        resolved_at=outcome.resolved_at,
+    )
 
 @router.get(
     "/api/episodes/{episode_id}/transcript",

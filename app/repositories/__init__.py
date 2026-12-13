@@ -26,6 +26,7 @@ from app.repositories.track import (
     FaceTrackRepository,
     PersonMatchRepository,
     SpeakerTurnRepository,
+    TurnSpeakerEvidenceRepository,
 )
 from app.repositories.unit_of_work import UnitOfWork
 
@@ -51,6 +52,7 @@ __all__ = [
     "ShowRepository",
     "SourceRepository",
     "SpeakerTurnRepository",
+    "TurnSpeakerEvidenceRepository",
     "UnitOfWork",
     "VoiceprintRepository",
     "register_repository",

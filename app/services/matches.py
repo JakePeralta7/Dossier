@@ -326,9 +326,11 @@ class MatchService(BaseService):
         datasets_dir: Path | None = None,
         store: ObjectStore | None = None,
         audit_recomputer: Callable[[UUID], Awaitable[None]] | None = None,
+        resolution_recomputer: Callable[[UUID], Awaitable[None]] | None = None,
     ) -> None:
         super().__init__(uow)
         self._audit_recomputer = audit_recomputer
+        self._resolution_recomputer = resolution_recomputer
         self._datasets_dir = Path(
             settings.datasets_dir if datasets_dir is None else datasets_dir
         )
@@ -350,6 +352,25 @@ class MatchService(BaseService):
             logger.exception(
                 "speaker audit recompute failed for episode %s", episode_id
             )
+
+    async def _refresh_speaker_resolution(self, episode_id: UUID) -> None:
+        # Post-commit resolution recompute after any attribution change
+        # (voice matches move the mic step; face assignments move the
+        # face-voice/ASD steps). Same boundary as the audit hook: a
+        # failure logs and leaves the previous materialised attribution
+        # in place for the next trigger to recompute idempotently.
+        if self._resolution_recomputer is None:
+            return
+        try:
+            await self._resolution_recomputer(episode_id)
+        except Exception:
+            logger.exception(
+                "speaker resolution recompute failed for episode %s", episode_id
+            )
+
+    async def _refresh_attribution(self, episode_id: UUID) -> None:
+        await self._refresh_speaker_audit(episode_id)
+        await self._refresh_speaker_resolution(episode_id)
 
     # ------------------------------------------------------------------ reads
 
@@ -577,7 +598,7 @@ class MatchService(BaseService):
             raise ConflictError(
                 f"cluster {name!r} was updated concurrently; retry the operation"
             ) from exc
-        await self._refresh_speaker_audit(episode_id)
+        await self._refresh_attribution(episode_id)
         return match
 
     async def merge_clusters(
@@ -703,7 +724,7 @@ class MatchService(BaseService):
             episode_id,
             moved,
         )
-        await self._refresh_speaker_audit(episode_id)
+        await self._refresh_attribution(episode_id)
         return moved
 
     async def unconfirm(self, episode_id: UUID, cluster: str) -> PersonMatch:
@@ -740,7 +761,7 @@ class MatchService(BaseService):
             raise ConflictError(
                 f"cluster {name!r} was updated concurrently; retry the operation"
             ) from exc
-        await self._refresh_speaker_audit(episode_id)
+        await self._refresh_attribution(episode_id)
         return existing
 
     async def split_cluster(
@@ -872,7 +893,7 @@ class MatchService(BaseService):
             raise ConflictError(
                 f"split of {source!r} was updated concurrently; retry the operation"
             ) from exc
-        await self._refresh_speaker_audit(episode_id)
+        await self._refresh_attribution(episode_id)
         return result
 
     # ---------------------------------------------------------- face clusters
@@ -978,7 +999,7 @@ class MatchService(BaseService):
                 )
                 refreshed = await self._face_grouping(episode)
                 await self._apply_derived_seats(episode, refreshed)
-                return self._cluster_overview(
+                result = self._cluster_overview(
                     refreshed, self._group_by_key(refreshed, key)
                 )
         except DBAPIError as exc:
@@ -987,6 +1008,9 @@ class MatchService(BaseService):
             raise ConflictError(
                 f"face cluster {key!r} was updated concurrently; retry the operation"
             ) from exc
+
+        await self._refresh_speaker_resolution(episode_id)
+        return result
 
     async def enrol_face_exemplar(
         self, episode_id: UUID, cluster_key: str, *, person_id: UUID
