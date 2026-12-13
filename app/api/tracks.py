@@ -17,7 +17,12 @@ from app.api.deps import TrackServiceDep
 from app.api.responses import drop_implausible_range, file_response, store_file_response
 from app.api.schemas.common import Page
 from app.api.schemas.errors import errors
-from app.api.schemas.tracks import FaceTrackOut, SpeakerTurnOut, TranscriptOut
+from app.api.schemas.tracks import (
+    FaceTrackOut,
+    SpeakerAuditOut,
+    SpeakerTurnOut,
+    TranscriptOut,
+)
 
 router = APIRouter(tags=["tracks"])
 
@@ -56,6 +61,26 @@ async def list_turns(
     result = await service.list_turns(episode_id, limit=limit, offset=offset)
     return Page(
         items=[SpeakerTurnOut.model_validate(turn) for turn in result.items],
+        total=result.total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get(
+    "/api/episodes/{episode_id}/speaker-audit",
+    response_model=Page[SpeakerAuditOut],
+    responses=errors(404, 422),
+)
+async def list_speaker_audit(
+    episode_id: UUID,
+    service: TrackServiceDep,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> Page[SpeakerAuditOut]:
+    result = await service.list_speaker_audit(episode_id, limit=limit, offset=offset)
+    return Page(
+        items=[SpeakerAuditOut(**item) for item in result.items],
         total=result.total,
         limit=limit,
         offset=offset,

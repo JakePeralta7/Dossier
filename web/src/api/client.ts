@@ -34,6 +34,7 @@ import type {
   Show,
   ShowDetail,
   Source,
+  SpeakerAudit,
   SpeakerTurn,
   TrainingRun,
   TrainingRunCreate,
@@ -273,6 +274,8 @@ export const api = {
     request<Page<FaceTrack>>(`/api/episodes/${episodeId}/tracks?limit=${limit}&offset=${offset}`),
   listTurns: (episodeId: string, limit = 500, offset = 0) =>
     request<Page<SpeakerTurn>>(`/api/episodes/${episodeId}/turns?limit=${limit}&offset=${offset}`),
+  listSpeakerAudit: (episodeId: string, limit = 500, offset = 0) =>
+    request<Page<SpeakerAudit>>(`/api/episodes/${episodeId}/speaker-audit?limit=${limit}&offset=${offset}`),
   listAllTracks: async (episodeId: string, pageSize = 500): Promise<FaceTrack[]> => {
     const tracks: FaceTrack[] = [];
     let total = Number.POSITIVE_INFINITY;

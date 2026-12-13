@@ -28,6 +28,7 @@ import type {
 } from "../api/types";
 import { CaseHeader } from "../features/review/CaseHeader";
 import { FaceClusterQueue } from "../features/review/FaceClusterQueue";
+import { SpeakerAuditSection } from "../features/review/SpeakerAudit";
 import { FaceClusterSheet } from "../features/review/FaceClusterSheet";
 import { MergeDialog } from "../features/review/MergeDialog";
 import {
@@ -864,6 +865,7 @@ export function MappingPage() {
                       void enrolSeedProposal(personId, clusterKey)
                     }
                   />
+                  <SpeakerAuditSection episodeId={episode.id} />
                 </div>
                 <div className="min-w-0 lg:col-span-3">
                   {selectedFace ? (

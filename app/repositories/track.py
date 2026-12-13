@@ -6,10 +6,11 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, text
+from sqlalchemy import delete, select, text
 
 from app.models.face_identity_match import FaceIdentityMatch
 from app.models.face_track import FaceTrack
+from app.models.person import Person
 from app.models.person_match import PersonMatch
 from app.models.speaker_audit import EpisodeSpeakerAudit
 from app.models.speaker_turn import SpeakerTurn
@@ -156,3 +157,17 @@ class EpisodeSpeakerAuditRepository(BaseRepository[EpisodeSpeakerAudit]):
                 EpisodeSpeakerAudit.episode_id == episode_id
             )
         )
+
+    async def list_for_episode_detailed(
+        self, episode_id: UUID
+    ) -> list[tuple[EpisodeSpeakerAudit, str]]:
+        """Audit rows with person names, ordered by name for display."""
+
+        stmt = (
+            select(EpisodeSpeakerAudit, Person.name)
+            .join(Person, Person.id == EpisodeSpeakerAudit.person_id)
+            .where(EpisodeSpeakerAudit.episode_id == episode_id)
+            .order_by(Person.name, EpisodeSpeakerAudit.id)
+        )
+        rows = (await self._session.execute(stmt)).all()
+        return [(row[0], row[1]) for row in rows]

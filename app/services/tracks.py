@@ -80,7 +80,7 @@ from app.models.source import Source
 from app.models.speaker_audit import EpisodeSpeakerAudit
 from app.models.speaker_turn import SpeakerTurn
 from app.repositories.episode import SourceRepository
-from app.repositories.person import PersonRepository
+from app.repositories.person import MicRepository, PersonRepository
 from app.repositories.track import (
     EpisodeSpeakerAuditRepository,
     FaceTrackRepository,
@@ -734,6 +734,7 @@ class TrackService(BaseService):
         mics = [source for source in source_refs if source.kind == "mic"]
         episode_key = episode.id
         turns: list[SpeakerTurnData] = []
+        mic_truth: dict[str, list[tuple[float, float]]] | None = None
 
         if len(mics) >= 2:
             root, prefix = await self._workspace_ref(episode, sources)
@@ -758,7 +759,11 @@ class TrackService(BaseService):
                         )
                     except (OSError, ValueError) as exc:
                         raise InvalidMediaError(str(exc)) from exc
-                for start_s, end_s in speech_intervals(samples):
+                intervals = speech_intervals(samples)
+                if mic_truth is None:
+                    mic_truth = {}
+                mic_truth[source.key] = [(float(s), float(e)) for s, e in intervals]
+                for start_s, end_s in intervals:
                     turns.append(
                         SpeakerTurnData(
                             cluster=f"mic:{source.key}",
@@ -811,21 +816,42 @@ class TrackService(BaseService):
                         )
                     )
                 )
-        await self.audit_episode_speakers(episode_key)
+        await self.audit_episode_speakers(episode_key, mic_truth=mic_truth)
         return rows
 
     # ------------------------------------------------------------------ speaker audit
 
     async def audit_episode_speakers(
-        self, episode_id: UUID
+        self,
+        episode_id: UUID,
+        *,
+        mic_truth: dict[str, list[tuple[float, float]]] | None = None,
     ) -> list[EpisodeSpeakerAudit]:
-        # Recompute expected-vs-detected speech rows for the show roster.
-        # Expected speech is the union of a person's confirmed
-        # mic-cluster turns (mic truth; bleed-inflated on lav sources, so
-        # an upper bound, not solo speech). Detected speech is the union
-        # of materialised turn time in clusters confirmed-matched to the
-        # person. Unconfirmed matches never attribute speech.
+        """Recompute expected-vs-detected speech rows for the show roster.
+
+        Expected speech is independent mic truth: per-mic VAD recomputed
+        from mic source audio with the same speech_intervals helper the
+        per-mic diarization uses (or intervals passed in by diarize, which
+        computed them this run and avoids a second decode). A person's
+        expected intervals come from mic sources linked by Mic rows
+        (track_title equals the mic source key) or by a confirmed
+        mic:<key> match. Detected speech is the union of materialised
+        turn time in clusters confirmed-matched to the person;
+        unconfirmed matches never attribute detected speech. Because
+        expected does not derive from materialised turns, lost (expected
+        at or above the floor, nothing detected) genuinely fires when a
+        diarizer or a missing match drops a speaker. Bleed note: per-mic
+        VAD on lav sources is an upper bound on solo speech, not solo
+        speech itself.
+
+        Cost: without passed-in intervals this decodes every mic source
+        of the episode once (the diarize mic branch already pays this;
+        confirmation-time recomputes pay it again). Episodes without mic
+        sources skip audio entirely.
+        """
+
         episode = await self._episode(episode_id)
+        sources = await self._sources(episode.id)
         turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(
             episode.id
         )
@@ -835,30 +861,46 @@ class TrackService(BaseService):
         persons = await self._uow.repo(PersonRepository).list_by_show(
             episode.show_id
         )
+        mic_rows = await self._uow.repo(MicRepository).list_for_show(episode.show_id)
         cluster_person: dict[str, UUID] = {
             match.cluster: match.person_id
             for match in matches
             if match.confirmed and match.person_id is not None
         }
-        expected: dict[UUID, list[tuple[float, float]]] = defaultdict(list)
+        mic_keys_by_person: dict[UUID, set[str]] = defaultdict(set)
+        for mic_row in mic_rows:
+            mic_keys_by_person[mic_row.person_id].add(mic_row.track_title)
+        for cluster, matched_person in cluster_person.items():
+            if cluster.startswith("mic:"):
+                mic_keys_by_person[matched_person].add(cluster.removeprefix("mic:"))
         detected_map: dict[UUID, list[tuple[float, float]]] = defaultdict(list)
         for turn in turns:
             person_id = cluster_person.get(turn.cluster)
             if person_id is None:
                 continue
-            interval = (float(cast(Any, turn.start_s)), float(cast(Any, turn.end_s)))
-            detected_map[person_id].append(interval)
-            if turn.cluster.startswith("mic:"):
-                expected[person_id].append(interval)
+            detected_map[person_id].append(
+                (float(cast(Any, turn.start_s)), float(cast(Any, turn.end_s)))
+            )
+        # Snapshot ids before any read-transaction end expires ORM state.
+        episode_id_value = episode.id
+        person_ids = [person.id for person in persons]
+        if mic_truth is None:
+            await self._uow.end_read_transaction()
+            mic_truth = await self._mic_truth_intervals(episode, sources)
         rows: list[EpisodeSpeakerAudit] = []
-        for person in persons:
-            expected_s = _union_speech_s(expected.get(person.id, []))
-            detected_s = _union_speech_s(detected_map.get(person.id, []))
+        for person_id in person_ids:
+            expected_intervals = [
+                interval
+                for key in mic_keys_by_person.get(person_id, ())
+                for interval in mic_truth.get(key, ())
+            ]
+            expected_s = _union_speech_s(expected_intervals)
+            detected_s = _union_speech_s(detected_map.get(person_id, []))
             detected_flag, reason = _audit_reason(expected_s, detected_s)
             rows.append(
                 EpisodeSpeakerAudit(
-                    episode_id=episode.id,
-                    person_id=person.id,
+                    episode_id=episode_id_value,
+                    person_id=person_id,
                     expected_speech_s=expected_s,
                     detected_speech_s=detected_s,
                     detected=detected_flag,
@@ -867,11 +909,88 @@ class TrackService(BaseService):
             )
         repository = self._uow.repo(EpisodeSpeakerAuditRepository)
         async with self._uow.transaction():
-            await repository.delete_for_episode(episode.id)
+            await repository.delete_for_episode(episode_id_value)
             for row in rows:
                 await repository.add(row)
         return rows
 
+    async def _mic_truth_intervals(
+        self, episode: Episode, sources: Sequence[Source]
+    ) -> dict[str, list[tuple[float, float]]]:
+        """Per-mic VAD intervals keyed by mic source key (audit mic truth).
+
+        Reuses the per-mic diarization path (audio caches, pinned source,
+        decode, speech_intervals). A mic that fails to decode contributes
+        no intervals and logs a warning; the audit then understates
+        expected speech for its owner rather than failing the
+        confirmation that triggered it. Episodes without mic sources
+        return {} without touching the workspace.
+        """
+
+        source_refs = [_SourceRef.of(source) for source in sources]
+        mics = [ref for ref in source_refs if ref.kind == "mic"]
+        if not mics:
+            return {}
+        try:
+            root, prefix = await self._workspace_ref(episode, sources)
+            await self._ensure_audio_caches(
+                root, mics, workspace_prefix=prefix, digest_sources=source_refs
+            )
+        except Exception:
+            logger.warning(
+                "speaker audit: cannot prepare mic audio caches", exc_info=True
+            )
+            return {}
+        truth: dict[str, list[tuple[float, float]]] = {}
+        for source in mics:
+            try:
+                async with pinned_source_path(
+                    self._store,
+                    self._cache,
+                    [source],
+                    source.id,
+                    digest_sources=source_refs,
+                ) as master:
+                    path, stream_index = await self._audio_input(
+                        root, source, workspace_prefix=prefix, master_path=master
+                    )
+                    samples = await anyio.to_thread.run_sync(
+                        partial(decode_audio, stream_index=stream_index), path
+                    )
+                truth[source.key] = [
+                    (float(start_s), float(end_s))
+                    for start_s, end_s in speech_intervals(samples)
+                ]
+            except Exception:
+                logger.warning(
+                    "speaker audit: cannot compute mic truth for %s",
+                    source.key,
+                    exc_info=True,
+                )
+                continue
+        return truth
+
+    async def list_speaker_audit(
+        self, episode_id: UUID, *, limit: int = 100, offset: int = 0
+    ) -> PageResult[dict[str, Any]]:
+        """Stored audit rows for one episode, person name attached."""
+
+        episode = await self._episode(episode_id)
+        detailed = await self._uow.repo(
+            EpisodeSpeakerAuditRepository
+        ).list_for_episode_detailed(episode.id)
+        items = [
+            {
+                "person_id": row.person_id,
+                "person_name": name,
+                "expected_speech_s": float(cast(Any, row.expected_speech_s)),
+                "detected_speech_s": float(cast(Any, row.detected_speech_s)),
+                "detected": bool(row.detected),
+                "reason": row.reason,
+            }
+            for row, name in detailed[offset : offset + limit]
+        ]
+        return PageResult(items=items, total=len(detailed))
     # ------------------------------------------------------------------ program mix
 
     async def ensure_program_mix(self, episode_id: UUID) -> Source | None:

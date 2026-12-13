@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -102,7 +103,10 @@ def get_track_service(uow: UoWDep) -> TrackService:
 
 
 def get_match_service(uow: UoWDep) -> MatchService:
-    return MatchService(uow)
+    async def recompute_speaker_audit(episode_id: UUID) -> None:
+        await TrackService(uow).audit_episode_speakers(episode_id)
+
+    return MatchService(uow, audit_recomputer=recompute_speaker_audit)
 
 
 def get_identity_service(uow: UoWDep) -> IdentityService:

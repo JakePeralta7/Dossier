@@ -1,4 +1,4 @@
-﻿"""Mapping use cases: cluster overview, human confirmation and enrollment.
+"""Mapping use cases: cluster overview, human confirmation and enrollment.
 
 ``person_match`` is the boundary between a model guess and ground truth. Only a
 row with ``confirmed`` set may reach :mod:`app.services.labels`. A confirmed
@@ -13,7 +13,7 @@ import logging
 import math
 import statistics
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
@@ -325,12 +325,31 @@ class MatchService(BaseService):
         *,
         datasets_dir: Path | None = None,
         store: ObjectStore | None = None,
+        audit_recomputer: Callable[[UUID], Awaitable[None]] | None = None,
     ) -> None:
         super().__init__(uow)
+        self._audit_recomputer = audit_recomputer
         self._datasets_dir = Path(
             settings.datasets_dir if datasets_dir is None else datasets_dir
         )
         self._store = datasets_store(settings, injected=store)
+
+    async def _refresh_speaker_audit(self, episode_id: UUID) -> None:
+        # Post-commit speaker-audit recompute after any attribution
+        # change. The hook does audio work (per-mic VAD) outside the
+        # confirmation transaction; when no hook is wired (direct
+        # service construction in tests/tasks) rows simply stay until
+        # the next diarize or wired confirmation. A failure here must
+        # not fail the confirmation that already committed: log it and
+        # let the next trigger recompute idempotently.
+        if self._audit_recomputer is None:
+            return
+        try:
+            await self._audit_recomputer(episode_id)
+        except Exception:
+            logger.exception(
+                "speaker audit recompute failed for episode %s", episode_id
+            )
 
     # ------------------------------------------------------------------ reads
 
@@ -558,6 +577,7 @@ class MatchService(BaseService):
             raise ConflictError(
                 f"cluster {name!r} was updated concurrently; retry the operation"
             ) from exc
+        await self._refresh_speaker_audit(episode_id)
         return match
 
     async def merge_clusters(
@@ -683,6 +703,7 @@ class MatchService(BaseService):
             episode_id,
             moved,
         )
+        await self._refresh_speaker_audit(episode_id)
         return moved
 
     async def unconfirm(self, episode_id: UUID, cluster: str) -> PersonMatch:
@@ -719,6 +740,7 @@ class MatchService(BaseService):
             raise ConflictError(
                 f"cluster {name!r} was updated concurrently; retry the operation"
             ) from exc
+        await self._refresh_speaker_audit(episode_id)
         return existing
 
     async def split_cluster(
@@ -843,13 +865,15 @@ class MatchService(BaseService):
                         "after": _match_snapshot(target_match),
                     },
                 )
-                return SplitResult(cluster=target, moved=len(selected))
+                result = SplitResult(cluster=target, moved=len(selected))
         except DBAPIError as exc:
             if not _is_retryable(exc):
                 raise
             raise ConflictError(
                 f"split of {source!r} was updated concurrently; retry the operation"
             ) from exc
+        await self._refresh_speaker_audit(episode_id)
+        return result
 
     # ---------------------------------------------------------- face clusters
 

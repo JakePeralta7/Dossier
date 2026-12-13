@@ -33,11 +33,17 @@ from app.models.speaker_turn import SpeakerTurn
 from app.models.voiceprint import Voiceprint
 from app.queue.registry import TASK_REGISTRY
 from app.queue.tasks import diarize_episode
-from app.repositories.track import FaceTrackRepository, SpeakerTurnRepository
+from app.repositories.track import (
+    EpisodeSpeakerAuditRepository,
+    FaceTrackRepository,
+    SpeakerTurnRepository,
+)
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.episodes import EpisodeService
 from app.services.ingest import IngestService
+from app.services.matches import MatchService
 from app.services.paths import analysis_key, captions_key, transcript_key, workspace_prefix_for
+from app.services.people import PersonService
 from app.services.seasons import SeasonService
 from app.services.shows import ShowService
 from app.services.tracks import (
@@ -3202,6 +3208,65 @@ def test_voice_windows_join_preserves_overlap_flag() -> None:
         (0.0, 4.0, True),
         (4.0, 6.0, False),
     ]
+
+
+async def test_speaker_audit_marks_lost_when_mic_speech_has_no_turns(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=2)
+    service = TrackService(uow, datasets_dir=datasets, store=store)
+    await service.diarize(episode.id)
+    person = await PersonService(uow).create(episode.show_id, "Lost Person")
+    await PersonService(uow).add_mic(person.id, "mic0")
+    # Materialised mic0 turns vanish (a diarizer dropped this speaker);
+    # mic0 audio still contains speech the audit must see on its own.
+    turns = await uow.repo(SpeakerTurnRepository).list_for_episode(episode.id)
+    for turn in turns:
+        if turn.cluster == "mic:mic0":
+            await uow.session.delete(turn)
+    await uow.commit()
+    monkeypatch.setattr("app.services.tracks.AUDIT_MIN_DETECTED_SPEECH_S", 0.5)
+    rows = await service.audit_episode_speakers(episode.id)
+    row = next(item for item in rows if item.person_id == person.id)
+    assert row.expected_speech_s > 0.5
+    assert row.detected_speech_s == 0.0
+    assert row.detected is False
+    assert row.reason == "lost"
+
+
+async def test_match_confirmation_recomputes_speaker_audit(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=2)
+    service = TrackService(uow, datasets_dir=datasets, store=store)
+    await service.diarize(episode.id)
+    person = await PersonService(uow).create(episode.show_id, "Confirmed Person")
+    monkeypatch.setattr("app.services.tracks.AUDIT_MIN_DETECTED_SPEECH_S", 0.5)
+
+    async def recompute(episode_id: UUID) -> None:
+        await TrackService(
+            uow, datasets_dir=datasets, store=store
+        ).audit_episode_speakers(episode_id)
+
+    matches = MatchService(
+        uow, datasets_dir=datasets, store=store, audit_recomputer=recompute
+    )
+    await matches.upsert(
+        episode.id, "mic:mic0", person_id=person.id, confirmed=True
+    )
+    stored = await uow.repo(EpisodeSpeakerAuditRepository).list_for_episode(
+        episode.id
+    )
+    row = next(item for item in stored if item.person_id == person.id)
+    assert row.detected_speech_s > 0.5
+    assert row.expected_speech_s > 0.5
+    assert row.reason == "ok"
 
 
 def test_voice_window_quality_weights() -> None:

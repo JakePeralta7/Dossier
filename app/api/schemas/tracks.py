@@ -36,6 +36,15 @@ class SpeakerTurnOut(APIModel):
     face_track_id: UUID | None
 
 
+class SpeakerAuditOut(APIModel):
+    person_id: UUID
+    person_name: str
+    expected_speech_s: float
+    detected_speech_s: float
+    detected: bool
+    reason: str
+
+
 class TranscriptSegmentOut(APIModel):
     # The stored transcript is passed through as-is: the producer writes
     # exactly these fields today (``speaker`` omitted when unlabelled), but
@@ -62,4 +71,10 @@ class TranscriptOut(APIModel):
     segments: list[TranscriptSegmentOut]
 
 
-__all__ = ["FaceTrackOut", "SpeakerTurnOut", "TranscriptOut", "TranscriptSegmentOut"]
+__all__ = [
+    "FaceTrackOut",
+    "SpeakerAuditOut",
+    "SpeakerTurnOut",
+    "TranscriptOut",
+    "TranscriptSegmentOut",
+]

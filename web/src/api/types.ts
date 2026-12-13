@@ -39,6 +39,7 @@ export type EpisodeStatus = Schemas["EpisodeStatus"];
 export type Source = Schemas["SourceOut"];
 export type FaceTrack = Schemas["FaceTrackOut"];
 export type SpeakerTurn = Schemas["SpeakerTurnOut"];
+export type SpeakerAudit = Schemas["SpeakerAuditOut"];
 export type Transcript = Schemas["TranscriptOut"];
 export type TranscriptSegment = Schemas["TranscriptSegmentOut"];
 export type Job = Schemas["JobOut"];

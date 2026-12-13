@@ -1369,6 +1369,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/episodes/{episode_id}/speaker-audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Speaker Audit */
+        get: operations["list_speaker_audit_api_episodes__episode_id__speaker_audit_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/episodes/{episode_id}/transcript": {
         parameters: {
             query?: never;
@@ -2575,6 +2592,17 @@ export interface components {
             /** Offset */
             offset: number;
         };
+        /** Page[SpeakerAuditOut] */
+        Page_SpeakerAuditOut_: {
+            /** Items */
+            items: components["schemas"]["SpeakerAuditOut"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+        };
         /** Page[SpeakerTurnOut] */
         Page_SpeakerTurnOut_: {
             /** Items */
@@ -3197,6 +3225,24 @@ export interface components {
             sample_rate?: number | null;
             /** Channels */
             channels?: number | null;
+        };
+        /** SpeakerAuditOut */
+        SpeakerAuditOut: {
+            /**
+             * Person Id
+             * Format: uuid
+             */
+            person_id: string;
+            /** Person Name */
+            person_name: string;
+            /** Expected Speech S */
+            expected_speech_s: number;
+            /** Detected Speech S */
+            detected_speech_s: number;
+            /** Detected */
+            detected: boolean;
+            /** Reason */
+            reason: string;
         };
         /** SpeakerTurnOut */
         SpeakerTurnOut: {
@@ -7205,6 +7251,49 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Page_SpeakerTurnOut_"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    list_speaker_audit_api_episodes__episode_id__speaker_audit_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_SpeakerAuditOut_"];
                 };
             };
             /** @description Resource not found */

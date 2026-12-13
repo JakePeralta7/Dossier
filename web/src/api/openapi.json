@@ -5705,6 +5705,82 @@
         }
       }
     },
+    "/api/episodes/{episode_id}/speaker-audit": {
+      "get": {
+        "tags": [
+          "tracks"
+        ],
+        "summary": "List Speaker Audit",
+        "operationId": "list_speaker_audit_api_episodes__episode_id__speaker_audit_get",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_SpeakerAuditOut_"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/episodes/{episode_id}/transcript": {
       "get": {
         "tags": [
@@ -8741,6 +8817,38 @@
         ],
         "title": "Page[ShowOut]"
       },
+      "Page_SpeakerAuditOut_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SpeakerAuditOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "title": "Page[SpeakerAuditOut]"
+      },
       "Page_SpeakerTurnOut_": {
         "properties": {
           "items": {
@@ -10078,6 +10186,46 @@
           "sha256"
         ],
         "title": "SourceOut"
+      },
+      "SpeakerAuditOut": {
+        "properties": {
+          "person_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Person Id"
+          },
+          "person_name": {
+            "type": "string",
+            "title": "Person Name"
+          },
+          "expected_speech_s": {
+            "type": "number",
+            "title": "Expected Speech S"
+          },
+          "detected_speech_s": {
+            "type": "number",
+            "title": "Detected Speech S"
+          },
+          "detected": {
+            "type": "boolean",
+            "title": "Detected"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "person_id",
+          "person_name",
+          "expected_speech_s",
+          "detected_speech_s",
+          "detected",
+          "reason"
+        ],
+        "title": "SpeakerAuditOut"
       },
       "SpeakerTurnOut": {
         "properties": {
