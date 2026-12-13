@@ -3,23 +3,51 @@
 # review the changelog before merging (see docs/infra.md).
 version: 2
 updates:
-  - package-ecosystem: docker
-    directory: /docker
-    schedule:
-      interval: weekly
-  - package-ecosystem: docker-compose
+  - package-ecosystem: uv
     directory: /
-    schedule:
-      interval: weekly
-  - package-ecosystem: github-actions
-    directory: /
+    group:
+      name: python
     schedule:
       interval: weekly
   - package-ecosystem: pip
-    directory: /
+    directory: /training
+    group:
+      name: python-training
     schedule:
       interval: weekly
   - package-ecosystem: npm
     directory: /web
+    group:
+      name: npm
+    schedule:
+      interval: weekly
+  - package-ecosystem: npm
+    directory: /web/codegen
+    group:
+      name: npm
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /docker
+    group:
+      name: docker
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker-compose
+    directory: /
+    group:
+      name: docker-compose
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    group:
+      name: github-actions
+    schedule:
+      interval: weekly
+  - package-ecosystem: gitsubmodule
+    directory: /
+    group:
+      name: submodules
     schedule:
       interval: weekly
