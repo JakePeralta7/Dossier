@@ -401,6 +401,68 @@ async def test_rebuild_manifest_put_failure_leaves_episode_unchanged(uow, tmp_pa
     assert (datasets / episode.workspace / "episode.toml").read_bytes() == local_mirror_before
 
 
+async def test_rebuild_mirror_write_failure_marks_failed(
+    uow,  # type: ignore[no-untyped-def]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A local-mirror failure after a successful bucket PUT marks failed.
+
+    The bucket ``episode.toml`` has already been PUT when the mirror write
+    fails, so silently restoring the prior ``ready`` status would hide the
+    divergence between the bucket manifest and the unchanged DB rows. The
+    episode must instead end ``failed`` (loudly), with the old source rows
+    untouched because the DB transaction was never opened.
+    """
+
+    datasets = tmp_path / "datasets"
+    source = make_bundle(datasets / "incoming" / "bundle", spec=True)
+    show = await ShowService(uow).create("Mirror Failure Show")
+    store = CountingStore()
+    service = IngestService(
+        uow,
+        datasets_dir=datasets,
+        upload_dir=tmp_path / "uploads",
+        store=store,
+    )
+
+    episode, _dup = await service.create_from_upload(
+        show.id, "Episode 17", _upload_items(source), season_id=await _season_id(uow, show.id)
+    )
+    assert episode.status == "ready"
+    sources_before = {
+        (row.id, row.kind, row.key, row.path, row.stream_index, row.sha256)
+        for row in episode.sources
+    }
+    toml_key = f"datasets/{episode.workspace}/episode.toml"
+    local_mirror_before = (datasets / episode.workspace / "episode.toml").read_bytes()
+
+    def boom(_path: Path, _content: bytes) -> None:
+        raise OSError("mirror write failed")
+
+    monkeypatch.setattr("app.services.ingest._write_bytes_file", boom)
+    # The rebuild's only PUT is the episode.toml PUT; let it succeed, then
+    # fail the local-mirror write that follows it.
+    store.put_count = 0
+    store.fail_put_at = None
+    with pytest.raises(InvalidMediaError, match="mirror write failed"):
+        await service.ingest(episode.id, rebuild=True)
+    assert store.put_count == 1
+
+    after = await uow.repo(EpisodeRepository).with_sources(episode.id)
+    assert after is not None
+    assert after.status == "failed"
+    assert {
+        (row.id, row.kind, row.key, row.path, row.stream_index, row.sha256)
+        for row in after.sources
+    } == sources_before
+    assert after.source_hash == episode.source_hash
+    assert after.duration_s == episode.duration_s
+    assert after.workspace == episode.workspace
+    assert toml_key in store.objects
+    assert (datasets / episode.workspace / "episode.toml").read_bytes() == local_mirror_before
+
+
 async def test_reingest_missing_bucket_object_is_invalid_operation(uow, tmp_path) -> None:  # type: ignore[no-untyped-def]
     """Missing-object on the in-place path maps at the ingest boundary."""
 

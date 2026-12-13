@@ -418,7 +418,7 @@ class IngestService(BaseService):
             )
 
         original_status = episode.status
-        manifest_write_failed = False
+        bucket_manifest_failed = False
         try:
             stored = await anyio.to_thread.run_sync(
                 partial(_hash_in_place, bundle, root)
@@ -431,9 +431,14 @@ class IngestService(BaseService):
             # Manifest first, mirroring _run_into_store: PUT episode.toml
             # (bucket + local mirror) before the DB transaction, so a PUT
             # failure leaves the stored sources and the manifest describing
-            # the same layout. A failed manifest write happened before any
-            # DB change, so the prior status is restored on abort below
-            # instead of marking failed; pre-existing objects are kept.
+            # the same layout. The two writes are separate failure phases:
+            # a failure before the bucket PUT completes happened before any
+            # DB-visible (or bucket-visible) change, so the prior status is
+            # restored on abort below; a local-mirror failure after a
+            # successful PUT leaves the bucket describing the new layout
+            # while DB rows are still the old ones, so it must mark the
+            # episode failed loudly instead of restoring ``ready``.
+            # Pre-existing objects are kept either way.
             if prefix is not None:
                 try:
                     show = await self._uow.repository(Show).require(episode.show_id)
@@ -451,12 +456,12 @@ class IngestService(BaseService):
                         io.BytesIO(toml_bytes),
                         size_hint=len(toml_bytes),
                     )
-                    await anyio.to_thread.run_sync(
-                        partial(_write_bytes_file, root / SPEC_NAME, toml_bytes)
-                    )
                 except BaseException:
-                    manifest_write_failed = True
+                    bucket_manifest_failed = True
                     raise
+                await anyio.to_thread.run_sync(
+                    partial(_write_bytes_file, root / SPEC_NAME, toml_bytes)
+                )
             async with self._uow.transaction():
                 current = await self._uow.repository(Episode).require(episode.id)
                 existing_sources = list(
@@ -491,17 +496,17 @@ class IngestService(BaseService):
                 await self._uow.session.flush()
         except DomainError:
             await self._abort_reingest(
-                episode.id, original_status, restore_status=manifest_write_failed
+                episode.id, original_status, restore_status=bucket_manifest_failed
             )
             raise
         except (OSError, BundleError, MediaError, ValueError) as exc:
             await self._abort_reingest(
-                episode.id, original_status, restore_status=manifest_write_failed
+                episode.id, original_status, restore_status=bucket_manifest_failed
             )
             raise InvalidMediaError(str(exc)) from exc
         except BaseException:
             await self._abort_reingest(
-                episode.id, original_status, restore_status=manifest_write_failed
+                episode.id, original_status, restore_status=bucket_manifest_failed
             )
             raise
         return await self._detail(episode.id)
@@ -574,9 +579,12 @@ class IngestService(BaseService):
     ) -> None:
         """Fail a re-ingest without masking the original error.
 
-        A manifest-write failure precedes the DB transaction, so the
-        episode's prior status is restored and nothing DB-visible changes;
-        any later failure marks the episode failed, as before.
+        A bucket-manifest-write failure precedes any successful PUT and
+        the DB transaction, so the episode's prior status is restored and
+        nothing DB-visible changes. Any later failure — including a
+        local-mirror failure after a successful bucket PUT, where the
+        bucket already describes the new layout while DB rows are still
+        the old ones — marks the episode failed, as before.
         """
 
         if not restore_status:
