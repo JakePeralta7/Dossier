@@ -22,6 +22,7 @@ from app.storage.base import StreamedObject
 
 PROJECT = b'{"format":"filmcraft.project","schema_version":19,"project":{}}'
 LOCAL_HEADER = struct.Struct("<IHHHHHIIIHH")
+CENTRAL_HEADER = struct.Struct("<IHHHHHHIIIHHHHHII")
 DATA_DESCRIPTOR = struct.Struct("<IIII")
 DATA_DESCRIPTOR_64 = struct.Struct("<IIQQ")
 ZIP64_EXTRA = 0x0001
@@ -233,3 +234,80 @@ async def test_a_source_that_disagrees_with_the_plan_fails_the_stream() -> None:
         await read_archive(zip_archive("cut.fcproj", PROJECT, entries))
 
     assert store.streams["masters/cam.mov"].closed
+
+async def test_a_non_ascii_name_is_flagged_utf8() -> None:
+    store = FakeStore({"masters/cam.mov": b"master"})
+    project_name = "עריכה-r3.fcproj"
+    entry_name = "files/ds-abc-1-עריכה.mov"
+    entries = [ZipEntry(entry_name, 6, store, "masters/cam.mov")]
+
+    data = await read_archive(zip_archive(project_name, PROJECT, entries))
+
+    archive = zipfile.ZipFile(io.BytesIO(data))
+    # Without flag bit 11 every reader decodes these as CP437 (mojibake).
+    assert archive.namelist() == [project_name, entry_name]
+    assert archive.read(project_name) == PROJECT
+    for name in (project_name, entry_name):
+        info = archive.getinfo(name)
+        assert local_header_at(data, info.header_offset)[2] & 0x0800
+    central = 0
+    while (central := data.find(b"PK\x01\x02", central)) != -1:
+        assert struct.unpack_from("<H", data, central + 8)[0] & 0x0800
+        central += 4
+
+
+async def test_a_header_offset_past_the_limit_goes_into_the_central_extra() -> None:
+    first = b"a" * 4096
+    store = FakeStore({"masters/a.mov": first, "masters/b.mov": b"b"})
+    entries = [
+        ZipEntry("files/a.mov", len(first), store, "masters/a.mov"),
+        ZipEntry("files/b.mov", 1, store, "masters/b.mov"),
+    ]
+
+    data = await read_archive(
+        zip_archive("cut.fcproj", PROJECT, entries, chunk_bytes=1024, limit=512)
+    )
+    archive = zipfile.ZipFile(io.BytesIO(data))
+    info = archive.getinfo("files/b.mov")
+    assert info.header_offset > 512
+
+    # The second entry's central record carries its offset in the zip64 extra
+    # (only the offset overflows: the entry itself is one byte).
+    central = data.rfind(b"PK\x01\x02")
+    (
+        _signature,
+        _made_by,
+        _needed,
+        _flag,
+        _method,
+        _time,
+        _date,
+        _crc,
+        _compressed,
+        _uncompressed,
+        name_length,
+        extra_length,
+        _comment_length,
+        _disk,
+        _internal,
+        _external,
+        offset_field,
+    ) = CENTRAL_HEADER.unpack_from(data, central)
+    assert offset_field == 0xFFFFFFFF
+    name_at = central + CENTRAL_HEADER.size
+    assert data[name_at : name_at + name_length] == b"files/b.mov"
+    extra = data[name_at + name_length : name_at + name_length + extra_length]
+    extra_id, extra_size, offset = struct.unpack("<HHQ", extra)
+    assert (extra_id, extra_size) == (ZIP64_EXTRA, 8)
+    assert offset == info.header_offset
+    assert archive.read("files/a.mov") == first
+    assert archive.read("files/b.mov") == b"b"
+
+
+async def test_an_archive_with_no_bundle_files_still_reads_back() -> None:
+    data = await read_archive(zip_archive("cut-r1.fcproj", PROJECT, []))
+
+    archive = zipfile.ZipFile(io.BytesIO(data))
+    assert archive.namelist() == ["cut-r1.fcproj"]
+    assert archive.testzip() is None
+    assert archive.read("cut-r1.fcproj") == PROJECT

@@ -49,6 +49,9 @@ _STORED = 0
 _VERSION = 20
 _ZIP64_VERSION = 45
 _DATA_DESCRIPTOR_FLAG = 0x0008
+# Bit 11: the name is UTF-8. Without it every reader decodes the name as
+# CP437, so a Hebrew episode title would arrive as box-drawing characters.
+_UTF8_FLAG = 0x0800
 _SENTINEL_16 = 0xFFFF
 # 1980-01-01 00:00:00, the earliest DOS timestamp: a deterministic stamp for
 # every entry instead of the object's Last-Modified (which a bundle copy does
@@ -174,7 +177,7 @@ def _local_header(name: bytes, size_bytes: int, limit: int) -> bytes:
         _LOCAL.pack(
             _LOCAL_SIGNATURE,
             _ZIP64_VERSION if zip64 else _VERSION,
-            _DATA_DESCRIPTOR_FLAG,
+            _name_flags(name),
             _STORED,
             _DOS_TIME,
             _DOS_DATE,
@@ -218,7 +221,7 @@ def _central_record(
         _CENTRAL_SIGNATURE,
         _ZIP64_VERSION if extra else _VERSION,
         _ZIP64_VERSION if extra else _VERSION,
-        _DATA_DESCRIPTOR_FLAG,
+        _name_flags(name),
         _STORED,
         _DOS_TIME,
         _DOS_DATE,
@@ -269,6 +272,15 @@ def _end_record(
             0,
         )
     )
+
+
+def _name_flags(name: bytes) -> int:
+    """The local/central flag bits: a data descriptor, and UTF-8 when needed."""
+
+    flags = _DATA_DESCRIPTOR_FLAG
+    if not name.isascii():
+        flags |= _UTF8_FLAG
+    return flags
 
 
 def _is_zip64(size_bytes: int, limit: int) -> bool:

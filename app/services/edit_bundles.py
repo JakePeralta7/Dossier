@@ -24,28 +24,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import UUID
 
-from app.config import settings
-from app.core.exceptions import (
-    ConflictError,
-    NotFoundError,
-    PayloadTooLargeError,
-    StorageNotFoundError,
-    TranslationError,
-)
+from app.core.exceptions import NotFoundError, StorageNotFoundError
 from app.edit.translation import desktop_project
 from app.media.storage import slugify
 from app.models.episode import Episode
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.edit_bundle_zip import ZipEntry
-from app.services.edit_projects import EditProjectService
-from app.services.edit_sessions import (
-    SESSIONS,
-    EditSession,
-    EditSessionService,
-    EditSessionStore,
-)
-from app.storage import datasets_store
+from app.services.edit_sessions import SESSIONS, EditSession, EditSessionStore
+from app.services.edit_translation import EditTranslationService
 from app.storage.base import ObjectStore
 
 BUNDLE_FILES_FOLDER = "files"
@@ -77,28 +64,16 @@ class EditBundleService(BaseService):
         object_store: ObjectStore | None = None,
     ) -> None:
         super().__init__(uow)
-        self._datasets_dir = Path(
-            settings.datasets_dir if datasets_dir is None else datasets_dir
-        )
-        self._resources_dir = Path(
-            settings.resources_dir if resources_dir is None else resources_dir
-        )
-        self._exports_dir = Path(
-            settings.exports_dir if exports_dir is None else exports_dir
-        )
-        self._store = SESSIONS if store is None else store
-        resolved = datasets_store(settings, injected=object_store)
-        # Only the capability check is needed from the session service, and
-        # only the project read from the project service: the files themselves
-        # are read through the store handles the session already resolved.
-        self._sessions = EditSessionService(
+        # The bundle reuses the browser project's preamble (authorize, pin the
+        # base, translate, cap, token guard) and differs only in the translator.
+        self._translation = EditTranslationService(
             uow,
-            datasets_dir=self._datasets_dir,
-            resources_dir=self._resources_dir,
-            store=self._store,
-            datasets_store=object_store,
+            datasets_dir=datasets_dir,
+            resources_dir=resources_dir,
+            exports_dir=exports_dir,
+            store=SESSIONS if store is None else store,
+            object_store=object_store,
         )
-        self._projects = EditProjectService(uow, store=resolved)
 
     async def plan(self, episode_id: UUID, *, token: str | None) -> BundlePlan:
         """Resolve the exact bundle for this session, or raise before streaming.
@@ -109,16 +84,11 @@ class EditBundleService(BaseService):
         the project's 404 envelope instead of a truncated download.
         """
 
-        session = self._sessions.authorize(episode_id, token)
         title = await self._episode_title(episode_id)
-        canonical = await self._pinned_base(episode_id, session)
-        project = desktop_project(
-            canonical, session.bindings, host_roots=self._host_roots()
+        session, project = await self._translation.session_project(
+            episode_id, token=token, translate=desktop_project
         )
-        if len(project) > settings.edit_max_project_bytes:
-            raise PayloadTooLargeError("the desktop project exceeds the size limit")
-        if session.token and session.token.encode("ascii", "ignore") in project:
-            raise TranslationError("the desktop project would carry the editor token")
+        # The size HEADs below must not pin a pooled connection.
         await self._uow.end_read_transaction()
         entries = await self._entries(session)
         revision = session.base_revision
@@ -165,33 +135,6 @@ class EditBundleService(BaseService):
 
         episode = await self._uow.repository(Episode).require(episode_id)
         return episode.title
-
-    async def _pinned_base(self, episode_id: UUID, session: EditSession) -> bytes:
-        """The verified bytes of the session base, or a 409 when it is stale."""
-
-        head = await self._projects.head(episode_id)
-        if head is None or head.revision is None:
-            raise NotFoundError("edit project", episode_id)
-        if head.head_revision != session.base_revision:
-            raise ConflictError(
-                "the edit project moved since this editor session was opened; "
-                "open a new session"
-            )
-        return await self._projects.read(episode_id, session.base_revision)
-
-    def _host_roots(self) -> tuple[str, ...]:
-        """Spellings of the storage roots the translation must never return."""
-
-        roots: set[str] = set()
-        for path in (
-            self._datasets_dir,
-            self._resources_dir,
-            self._exports_dir,
-            settings.storage_cache_dir,
-        ):
-            roots.add(str(path))
-            roots.add(path.as_posix())
-        return tuple(sorted(roots))
 
 
 async def _entry(name: str, store: ObjectStore, key: str) -> ZipEntry:

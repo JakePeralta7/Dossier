@@ -1995,10 +1995,11 @@
         ],
         "responses": {
           "200": {
-            "description": "The master bytes in the master's own content type (video/mp4, video/quicktime, audio/wav or another container), or the requested range",
+            "description": "The master bytes in the master's own content type (for example video/mp4, video/quicktime or audio/wav; application/octet-stream for a container the media types do not name), or the requested range",
             "content": {
               "video/mp4": {},
               "video/quicktime": {},
+              "audio/wav": {},
               "application/octet-stream": {}
             }
           },

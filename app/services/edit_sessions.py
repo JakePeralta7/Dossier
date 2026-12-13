@@ -35,7 +35,7 @@ from app.core.exceptions import (
     TranslationError,
     UnauthorizedError,
 )
-from app.edit.token import mint, verify
+from app.edit.token import UNAUTHORIZED_DETAIL, mint, verify
 from app.edit.translation import MediaBinding, bind_media
 from app.models.episode import Episode
 from app.repositories.episode import SourceRepository
@@ -319,7 +319,8 @@ class EditSessionService(BaseService):
             # Masters come from the bucket object and nowhere else: the API
             # never materializes one, so a source without a managed object
             # cannot be served and is refused here (never named "None").
-            if ref.bucket_key is None:
+            bucket_key = ref.bucket_key
+            if bucket_key is None:
                 raise InvalidOperationError(
                     "the source master is not in the object store"
                 )
@@ -334,10 +335,10 @@ class EditSessionService(BaseService):
                 kind=ref.kind,
                 master_type=ref.master_type,
                 source_id=ref.id,
-                master_key=ref.bucket_key,
+                master_key=bucket_key,
                 master_store=self._datasets_store,
                 canonical_paths=ref.canonical_paths,
-                size_bytes=await self._master_size(ref, name),
+                size_bytes=await self._master_size(bucket_key, name),
             )
         named_resources: dict[str, SessionResource] = {}
         # One running index across both namespaces: a master and a resource can
@@ -452,16 +453,17 @@ class EditSessionService(BaseService):
         entry = session.media.get(name)
         if entry is None:
             raise NotFoundError("edit media", name)
-        master = await self._master_from_store(entry)
-        if master is not None:
-            return master
-        raise NotFoundError("edit media", name)
+        return await self._master_from_store(entry, name)
 
-    async def _master_from_store(self, entry: SessionMedia) -> ServedFile | None:
-        """The bucket master, resolved fresh; None when it is gone.
+    async def _master_from_store(
+        self, entry: SessionMedia, name: str
+    ) -> ServedFile:
+        """The bucket master, resolved fresh; a missing object is the media 404.
 
         Tier 2: the API never materializes a master, it streams the object (the
-        shared ranged file response adds Range/HEAD support).
+        shared ranged file response adds Range/HEAD support). Every
+        ``SessionMedia` carries a key and its store, so there is no local-file
+        fallback to test for.
         """
 
         try:
@@ -469,7 +471,7 @@ class EditSessionService(BaseService):
         except StorageNotFoundError:
             head = None
         if head is None:
-            return None
+            raise NotFoundError("edit media", name)
         return ServedFile(
             path=None,
             media_type=entry.master_type,
@@ -479,17 +481,15 @@ class EditSessionService(BaseService):
             last_modified=head.last_modified,
         )
 
-    async def _master_size(self, ref: _SourceRef, name: str) -> int | None:
+    async def _master_size(self, key: str, name: str) -> int:
         """One bucket master's exact size (a HEAD; nothing is materialized).
 
         The session payload states it because it is what the browser downloads
         on open. A master that is gone is a 404 here.
         """
 
-        if ref.bucket_key is None:
-            return None
         try:
-            head = await self._datasets_store.head(ref.bucket_key)
+            head = await self._datasets_store.head(key)
         except StorageNotFoundError:
             head = None
         if head is None:
@@ -683,7 +683,7 @@ def _content_type(path: Path) -> str:
 
 
 def _unauthorized() -> UnauthorizedError:
-    return UnauthorizedError("the edit token is missing, invalid or expired")
+    return UnauthorizedError(UNAUTHORIZED_DETAIL)
 
 
 __all__ = [

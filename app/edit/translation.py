@@ -204,20 +204,38 @@ def desktop_project(
 ) -> bytes:
     """The head project as a desktop build opens it from a bundle folder.
 
-    It is the browser translation with every virtual name made relative:
-    ``/files/<name>`` becomes ``files/<name>``. A desktop build opens a stored
-    relative path from the project file's own folder (an absolute one names a
-    host path), so a project saved beside its ``files/`` folder opens directly
-    after the archive is extracted. Everything else - the names, the cleared
-    host paths, the removed ``saved_media_paths`` fallback - is the browser's.
+    It is the browser translation with every *path-typed* virtual name made
+    relative: the media items' ``File.path`` values (and the settings/view
+    containers the forward pass rewrites), so ``/files/<name>`` becomes
+    ``files/<name>``. A desktop build opens a stored relative path from the
+    project file's own folder (an absolute one names a host path), so a project
+    saved beside its ``files/`` folder opens directly after the archive is
+    extracted. Everything else - the names, the cleared host paths, the removed
+    ``saved_media_paths`` fallback, and every label or caption that merely
+    starts with ``/files/`` - is the browser's.
     """
 
     document = _loads(
         forward_project(canonical, bindings, host_roots=host_roots), canonical=False
     )
-    rerooted = _reroot_files(document)
-    assert isinstance(rerooted, dict)
-    return _dump(rerooted)
+    project = document["project"]
+    assert isinstance(project, dict)
+    for _, item in _items(project.get("items"), canonical=False):
+        media = _media_payload(item)
+        if media is None:
+            continue
+        file = media.get("File")
+        if isinstance(file, dict) and isinstance(file.get("path"), str):
+            file["path"] = _bundle_relative(file["path"])
+    # `settings` and `view` are the only other containers the forward pass
+    # rewrites known media paths in; user text lives in items and is untouched.
+    settings = project.get("settings")
+    if isinstance(settings, dict | list):
+        project["settings"] = _reroot_paths(settings)
+    view = document.get("view")
+    if isinstance(view, dict | list):
+        document["view"] = _reroot_paths(view)
+    return _dump(document)
 
 
 # --------------------------------------------------------------------- reverse
@@ -230,24 +248,32 @@ def reverse_project(
     *,
     host_roots: Sequence[str] = (),
 ) -> bytes:
-    """Translate saved browser bytes back into a canonical v19 project.
+    """Translate saved browser or desktop bytes into a canonical v19 project.
 
-    Only ``/files/<name>`` with a name bound in ``bindings`` is accepted; each
-    is rewritten to the canonical item path and its ``proxy``/``identity`` are
-    taken from the verified base item. ``saved_media_paths``, ``root``,
-    ``scratch``, ``ingest.destination`` and every other stripped path are
-    restored from ``base``, never from the browser.
+    Only ``/files/<name>`` (the browser) or ``files/<name>`` (the desktop
+    bundle, which resolves the same names from its own folder) with a name
+    bound in ``bindings`` is accepted; each is rewritten to the canonical item
+    path and its machine-specific records (``proxy``, ``identity``,
+    ``last_read``, ``proxy_made_from``) are taken from the verified base item.
+    ``saved_media_paths``, ``root``, ``scratch``, ``ingest.destination`` and every
+    other stripped path are restored from ``base``, never from the browser or
+    the desktop copy.
     """
 
     document = _loads(browser, canonical=False)
     base_document = _parse_canonical(base)
     schema = base_document["schema_version"]
     _require_document(document, schema=schema, canonical=False)
-    _reject_browser_paths(document, host_roots)
     project = document["project"]
     base_project = base_document["project"]
     assert isinstance(project, dict)
     assert isinstance(base_project, dict)
+    # A desktop build writes each media's absolute location beside its relative
+    # path (``saved_media_paths``), i.e. paths on the operator's own machine.
+    # The canonical values come from the verified base, so the field is dropped
+    # before the path scan instead of being validated against it.
+    project.pop("saved_media_paths", None)
+    _reject_browser_paths(document, host_roots)
     base_items = base_project.get("items")
     base_items = base_items if isinstance(base_items, dict) else {}
     base_saved = base_project.get("saved_media_paths")
@@ -275,7 +301,9 @@ def reverse_project(
         file = media.get("File")
         assert isinstance(file, dict)
         file["path"] = _canonical_file_path(base_media)
-        for field in ("proxy", "identity"):
+        # Machine-specific records never travel with an edit: the one that
+        # describes this server's copy (or its absence) wins.
+        for field in ("proxy", "identity", "last_read", "proxy_made_from"):
             if field in base_media:
                 media[field] = _copy(base_media[field])
             else:
@@ -404,11 +432,20 @@ def _browser_file_path(media: Mapping[str, Any]) -> str:
 
 
 def _virtual_name(raw: str) -> str:
-    """The name of one ``/files/<name>`` value; the manifest is the allowlist."""
+    """The name of one ``/files/<name>`` (or bundle ``files/<name>``) value.
 
-    if not raw.startswith(FILES_PREFIX):
+    A desktop bundle's project names the same session files relative to itself,
+    so both spellings resolve to the one virtual name and the manifest stays
+    the only allowlist. An arbitrary relative path ("media/x.mov") or an
+    absolute one is refused exactly as before.
+    """
+
+    for prefix in (FILES_PREFIX, BUNDLE_FILES_PREFIX):
+        if raw.startswith(prefix):
+            name = raw[len(prefix) :]
+            break
+    else:
         raise _invalid("a media path is not a /files/ name")
-    name = raw[len(FILES_PREFIX) :]
     unsafe = (
         not name
         or len(name) > _MAX_NAME_CHARS
@@ -466,16 +503,24 @@ def _copy(value: Any) -> Any:
 # --------------------------------------------------------------------- paths
 
 
-def _reroot_files(value: Any) -> Any:
-    """Rewrite every virtual media name to its bundle-relative spelling."""
+def _reroot_paths(value: Any) -> Any:
+    """Rewrite the virtual media names of one path container, recursively."""
 
     if isinstance(value, dict):
-        return {key: _reroot_files(item) for key, item in value.items()}
+        return {key: _reroot_paths(item) for key, item in value.items()}
     if isinstance(value, list):
-        return [_reroot_files(item) for item in value]
-    if isinstance(value, str) and value.startswith(FILES_PREFIX):
-        return BUNDLE_FILES_PREFIX + value[len(FILES_PREFIX) :]
+        return [_reroot_paths(item) for item in value]
+    if isinstance(value, str):
+        return _bundle_relative(value)
     return value
+
+
+def _bundle_relative(path: str) -> str:
+    """One virtual media path in its bundle-relative spelling."""
+
+    if path.startswith(FILES_PREFIX):
+        return BUNDLE_FILES_PREFIX + path[len(FILES_PREFIX) :]
+    return path
 
 
 def _is_absolute_path(value: str) -> bool:
@@ -605,7 +650,7 @@ def _reject_leftover_names(document: Mapping[str, Any]) -> None:
 
 def _reject_name_strings(value: Any) -> None:
     for item in _strings(value):
-        if item.startswith(FILES_PREFIX):
+        if item.startswith(FILES_PREFIX) or item.startswith(BUNDLE_FILES_PREFIX):
             raise _invalid("the project still names a virtual media file")
 
 

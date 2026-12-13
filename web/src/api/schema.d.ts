@@ -4320,7 +4320,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The master bytes in the master's own content type (video/mp4, video/quicktime, audio/wav or another container), or the requested range */
+            /** @description The master bytes in the master's own content type (for example video/mp4, video/quicktime or audio/wav; application/octet-stream for a container the media types do not name), or the requested range */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -4328,6 +4328,7 @@ export interface operations {
                 content: {
                     "video/mp4": unknown;
                     "video/quicktime": unknown;
+                    "audio/wav": unknown;
                     "application/octet-stream": unknown;
                 };
             };

@@ -902,7 +902,8 @@ async def test_session_prepare_streams_the_bucket_master(
     session = await service.prepare(episode.id)
 
     (entry,) = session.media.values()
-    assert entry.master is None
+    # A master is always the bucket object: there is no local-file fallback.
+    assert entry.master_store is bucket
     assert entry.master_key == master_key
     assert entry.size_bytes == len(master_data)
     # Both rows share the one canonical spelling, bound to the one name.

@@ -77,10 +77,10 @@ export interface UseEditorSessionResult {
   /** The desktop editing bundle's size, once the session states it. */
   bundle: DesktopBundle | null;
   /**
-   * Start the desktop bundle download. The session token and the URL stay in
-   * page memory; the click hands the browser a complete, token-bearing URL.
+   * Start the desktop bundle download. The plan is re-checked first, so a
+   * failed download is an in-page error rather than a corrupt file.
    */
-  downloadBundle: () => void;
+  downloadBundle: () => Promise<void>;
   /** Start over: bump the generation, remount the iframe, open a fresh session. */
   reopen: () => void;
   /**
@@ -438,24 +438,41 @@ export function useEditorSession(episodeId: string | null | undefined): UseEdito
   };
 
   /**
-   * Start the bundle download through a transient anchor. A browser
-   * navigation cannot send a header, so the capability rides the URL's query
-   * parameter - the same shape the host's media fetches use, and the API's
-   * access log redacts it. The anchor never stays in the document.
+   * Start the bundle download through a transient anchor. The plan is fetched
+   * again first: a moved head (409) or an expired session (401) must surface
+   * as the API's message in the rail, never as an error envelope saved under
+   * the download's name. A navigation cannot send a header, so the capability
+   * rides that request's query - the same shape the host's media fetches use,
+   * and the API's access log redacts it. The anchor never stays in the
+   * document.
    */
-  const downloadBundle = useCallback(() => {
+  const downloadBundle = useCallback(async (): Promise<void> => {
     const control = controlRef.current;
     if (!control || control.cancelled || !control.bundleUrl || !control.capabilityToken) {
       return;
     }
+    const token = control.capabilityToken;
+    let url = control.bundleUrl;
+    try {
+      const plan = await api.getEditBundle(episodeId ?? "", token);
+      if (!isCurrent(control)) return;
+      if (typeof plan?.url === "string") url = plan.url;
+    } catch (error) {
+      if (!isCurrent(control)) return;
+      update(control, {
+        statusText: "Download failed.",
+        error: scrubToken(messageOf(error)),
+      });
+      return;
+    }
     const anchor = document.createElement("a");
-    anchor.href = withToken(control.bundleUrl, control.capabilityToken);
+    anchor.href = withToken(url, token);
     anchor.download = "";
     anchor.rel = "noopener";
     document.body.append(anchor);
     anchor.click();
     anchor.remove();
-  }, []);
+  }, [episodeId]);
 
   const runFlow = async (control: SessionControl): Promise<void> => {
     dirtyRef.current = false;

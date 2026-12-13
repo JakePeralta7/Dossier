@@ -19,6 +19,7 @@ from app.edit.translation import (
     FILES_PREFIX,
     MediaBinding,
     bind_media,
+    desktop_project,
     forward_project,
     reverse_project,
 )
@@ -436,6 +437,75 @@ def test_reverse_round_trips_to_the_canonical_document() -> None:
     assert restored_media["Media"]["media"]["File"]["path"] == str(CAM)
 
 
+def test_desktop_project_round_trips_through_reverse() -> None:
+    """The bundle's own project saves back as the same canonical project."""
+
+    document = canonical_project()
+    # User text is not a path: a label or caption may start with /files/.
+    document["project"]["items"]["1"]["metadata"]["note"] = "/files/keep me"
+    document["project"]["sequence"]["tracks"][0]["clips"][0]["captions"][0][
+        "text"
+    ] = "/files/sighs"
+    base = dumps(document)
+    manifest = bind_media(base, CATALOG)
+
+    desktop = desktop_project(base, manifest)
+    bundle = json.loads(desktop)
+    assert media_of(bundle, "1")["File"]["path"] == f"files/{CAM_NAME}"
+    assert media_of(bundle, "4")["File"]["path"] == f"files/{MIC_NAME}"
+    # Only path-typed fields are re-rooted; user text keeps its spelling.
+    assert bundle["project"]["items"]["1"]["metadata"]["note"] == "/files/keep me"
+    assert (
+        bundle["project"]["sequence"]["tracks"][0]["clips"][0]["captions"][0]["text"]
+        == "/files/sighs"
+    )
+
+    restored = json.loads(reverse_project(desktop, manifest, base))
+
+    assert restored == json.loads(base)
+    assert media_of(restored, "1")["File"]["path"] == str(CAM)
+    assert media_of(restored, "4")["File"]["path"] == str(MIC_ORIGINAL)
+
+
+def test_reverse_accepts_the_fallbacks_a_desktop_save_adds() -> None:
+    """A desktop build writes absolute fallbacks and read records; drop them."""
+
+    base = canonical_bytes()
+    manifest = bind_media(base, CATALOG)
+    document = json.loads(desktop_project(base, manifest))
+    operator = "C:/Users/op/Downloads/episode"
+    document["project"]["saved_media_paths"] = {
+        "1": {"media": f"{operator}/files/{CAM_NAME}"},
+        "4": {"media": f"/home/op/episode/files/{MIC_NAME}"},
+    }
+    media_of(document, "1")["last_read"] = {
+        "file": f"{operator}/files/{CAM_NAME}",
+        "stamp": "0x1234-0x5678",
+        "identity": {"size": 1, "fingerprint": "operator"},
+    }
+    media_of(document, "4")["last_read"] = {"file": "/home/op/mic.wav"}
+    media_of(document, "1")["proxy_made_from"] = {"file": "/home/op/proxy.mp4"}
+
+    restored = json.loads(reverse_project(dumps(document), manifest, base))
+
+    # The base's fallback paths and records win: nothing from the operator's
+    # machine is stored, and the canonical document is unchanged.
+    assert restored == json.loads(base)
+    assert restored["project"]["saved_media_paths"]["4"]["media"] == str(MIC)
+    assert "last_read" not in media_of(restored, "1")
+    assert "proxy_made_from" not in media_of(restored, "1")
+
+
+def test_reverse_rejects_a_bundle_name_outside_the_manifest() -> None:
+    base = canonical_bytes()
+    manifest = bind_media(base, CATALOG)
+    document = json.loads(desktop_project(base, manifest))
+    media_of(document, "1")["File"]["path"] = "files/unknown.mp4"
+
+    with pytest.raises(InvalidOperationError):
+        reverse_project(dumps(document), manifest, base)
+
+
 def test_reverse_takes_media_identity_from_the_base_not_the_browser() -> None:
     base = canonical_bytes()
     manifest = bind_media(base, CATALOG)
@@ -649,12 +719,6 @@ def test_reverse_rejects_a_host_path_in_another_field() -> None:
                 "proxy", {"File": {"path": "C:\\evil.mp4"}}
             ),
             id="proxy",
-        ),
-        pytest.param(
-            lambda d: d["project"].__setitem__(
-                "saved_media_paths", {"1": {"media": "C:\\evil.mp4"}}
-            ),
-            id="saved-media",
         ),
         pytest.param(
             lambda d: d["view"].__setitem__("recent", "file:///etc"),

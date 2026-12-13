@@ -51,7 +51,7 @@ from app.api.schemas.errors import errors
 from app.api.schemas.jobs import JobOut
 from app.config import settings
 from app.core.exceptions import PayloadTooLargeError, UnauthorizedError
-from app.edit.token import MAX_TOKEN_CHARS
+from app.edit.token import MAX_TOKEN_CHARS, UNAUTHORIZED_DETAIL
 from app.services.edit_bundle_zip import zip_archive
 from app.services.edit_bundles import BundlePlan
 from app.services.edit_projects import PROJECT_SCHEMA_VERSION
@@ -348,12 +348,14 @@ async def build_edit_project(
         200: {
             "description": (
                 "The master bytes in the master's own content type "
-                "(video/mp4, video/quicktime, audio/wav or another container), "
-                "or the requested range"
+                "(for example video/mp4, video/quicktime or audio/wav; "
+                "application/octet-stream for a container the media types do "
+                "not name), or the requested range"
             ),
             "content": {
                 "video/mp4": {},
                 "video/quicktime": {},
+                "audio/wav": {},
                 "application/octet-stream": {},
             },
         },
@@ -591,7 +593,7 @@ def _edit_token(request: Request, query: str | None) -> str | None:
 
     header = request.headers.get(_EDIT_TOKEN_HEADER)
     if header is not None and query is not None and header != query:
-        raise UnauthorizedError("the edit token is missing, invalid or expired")
+        raise UnauthorizedError(UNAUTHORIZED_DETAIL)
     return header if header is not None else query
 
 

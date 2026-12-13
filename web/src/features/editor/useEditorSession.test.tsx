@@ -316,10 +316,12 @@ describe("useEditorSession", () => {
     expect(api.getEditBundle).toHaveBeenCalledWith(EPISODE_ID, "test-token");
   });
 
-  it("starts the bundle download through a transient token-bearing link", async () => {
+  it("re-checks the plan and starts the download through a transient link", async () => {
     const editor = makeEditor();
     await renderToEditing(makeEditSession(), editor);
     await waitFor(() => expect(latest().bundle).not.toBeNull());
+    const plan = vi.mocked(api.getEditBundle);
+    plan.mockClear();
 
     let clickedHref: string | null = null;
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
@@ -328,10 +330,37 @@ describe("useEditorSession", () => {
       clickedHref = this.getAttribute("href");
     });
 
-    latest().downloadBundle();
+    await latest().downloadBundle();
 
+    // The plan is fetched again so a moved head or expired session fails
+    // before the browser navigates.
+    expect(plan).toHaveBeenCalledWith(EPISODE_ID, "test-token");
     expect(clickedHref).toBe(`/api/episodes/${EPISODE_ID}/edit/bundle/download?token=test-token`);
     expect(document.querySelector("a[download]")).toBeNull();
+    click.mockRestore();
+  });
+
+  it("reports a failed download instead of saving an error envelope", async () => {
+    const editor = makeEditor();
+    await renderToEditing(makeEditSession(), editor);
+    await waitFor(() => expect(latest().bundle).not.toBeNull());
+    vi.mocked(api.getEditBundle).mockRejectedValue(
+      new ApiError(409, "the edit project moved since this editor session was opened", {
+        code: "ConflictError",
+        detail: "the edit project moved since this editor session was opened",
+      }),
+    );
+
+    let clicked = false;
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {
+      clicked = true;
+    });
+
+    await latest().downloadBundle();
+
+    await waitFor(() => expect(latest().statusText).toBe("Download failed."));
+    expect(clicked).toBe(false);
+    expect(latest().error).toContain("moved since this editor session");
     click.mockRestore();
   });
 

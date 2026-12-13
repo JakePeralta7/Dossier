@@ -1528,3 +1528,106 @@ async def test_a_bundle_head_reports_the_size_without_building_the_archive(
     assert head.headers["content-type"] == "application/zip"
     # No body is sent, so no Content-Length describes one.
     assert "content-length" not in head.headers
+
+
+async def test_the_bundle_project_round_trips_through_the_save_route(
+    client: AsyncClient,
+    bundle_ready: tuple[dict[str, Any], Episode, bytes, bytes],
+) -> None:
+    """A desktop edit re-uploads the bundle's own .fcproj as a new revision."""
+
+    session, episode, _, _ = bundle_ready
+    media_name = session["media"][0]["name"]
+    resource_name = session["resources"][0]["name"]
+    download = await client.get(
+        bundle_download_url(episode.id), headers=token_headers(session["token"])
+    )
+    assert download.status_code == 200, download.text
+    archive = zipfile.ZipFile(io.BytesIO(download.content))
+    project_name = archive.namelist()[0]
+    document = json.loads(archive.read(project_name))
+    document["project"]["name"] = "Edited on the desktop"
+    # A desktop save writes the media's location on the operator's machine
+    # beside each relative path, and records what it read of the file there.
+    operator = "C:/Users/op/Downloads/episode-r1"
+    document["project"]["saved_media_paths"] = {
+        "1": {"media": f"{operator}/files/{media_name}"},
+        "2": {"media": f"{operator}/files/{resource_name}"},
+    }
+    for index, name in ((1, media_name), (2, resource_name)):
+        media = document["project"]["items"][str(index)]["kind"]["Media"]["media"]
+        media["last_read"] = {"file": f"{operator}/files/{name}", "stamp": "0x1"}
+
+    saved = await client.put(
+        project_url(episode.id),
+        params={"browser": 1, "token": session["token"]},
+        headers={"If-Match": '"rev-1"'},
+        content=json.dumps(document).encode("utf-8"),
+    )
+
+    assert saved.status_code == 200, saved.text
+    row = saved.json()
+    assert row["revision"] == 2
+    assert row["source"] == "web"
+
+    # The canonical store holds the host paths again, restored from the base.
+    base = json.loads(
+        (
+            await client.get(
+                f"/api/episodes/{episode.id}/edit/revisions/1"
+            )
+        ).content
+    )
+    canonical = (await client.get(project_url(episode.id))).json()
+    assert canonical["project"]["name"] == "Edited on the desktop"
+    assert canonical["project"]["saved_media_paths"] == (
+        base["project"]["saved_media_paths"]
+    )
+    for key in ("1", "2"):
+        assert canonical["project"]["items"][key]["kind"]["Media"]["media"] == (
+            base["project"]["items"][key]["kind"]["Media"]["media"]
+        )
+
+    # A session opened on the new revision resolves every item again, so the
+    # browser editor, render and export all see the media.
+    fresh = await create_session(client, episode.id)
+    assert fresh["base_revision"] == 2
+    fetched = await client.get(
+        project_url(episode.id),
+        params={"browser": 1, "token": fresh["token"]},
+    )
+    assert fetched.status_code == 200, fetched.text
+    reopened = fetched.json()
+    expected = {
+        "1": f"/files/{fresh['media'][0]['name']}",
+        "2": f"/files/{fresh['resources'][0]['name']}",
+    }
+    for key, path in expected.items():
+        assert reopened["project"]["items"][key]["kind"]["Media"]["media"]["File"][
+            "path"
+        ] == path
+
+
+async def test_a_desktop_reupload_after_the_session_is_gone_says_to_reopen(
+    client: AsyncClient,
+    bundle_ready: tuple[dict[str, Any], Episode, bytes, bytes],
+) -> None:
+    """A restart or TTL expiry cannot authenticate an old bundle; say so."""
+
+    session, episode, _, _ = bundle_ready
+    download = await client.get(
+        bundle_download_url(episode.id), headers=token_headers(session["token"])
+    )
+    archive = zipfile.ZipFile(io.BytesIO(download.content))
+    document = archive.read(archive.namelist()[0])
+    SESSIONS.clear()  # a restart drops the process-local session
+
+    response = await client.put(
+        project_url(episode.id),
+        params={"browser": 1, "token": session["token"]},
+        headers={"If-Match": '"rev-1"'},
+        content=document,
+    )
+
+    error = assert_error(response, 401, "UnauthorizedError")
+    assert "reopen the episode" in error.detail

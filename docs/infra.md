@@ -552,9 +552,9 @@ editing** button states the bundle size first (the session route reports it) and
 starts the archive download with the capability in that request's query string,
 exactly like the host's media fetches. Non-project saves (exports,
 captions, interchange) are browser downloads, not revisions. The token lives in page memory
-only, never in the page URL, history or storage; the only URLs that carry it are the host's own
-media and project fetches and the bundle download request, none of which the browser history
-keeps and all of which the access-log redaction covers.
+only: it is never in the page's address, history or storage. The only request URLs that carry it
+are the host's own media and project fetches and the bundle download, all of which the access-log
+redaction covers.
 
 **Editor media rule: masters only.** A session's media names are the episode's
 physical masters, served by the API exactly as stored (HEVC 4K included); the
@@ -586,10 +586,19 @@ active show resources, and leaves out a master the project never opens, so a
 session capability as the media routes (header, or the `token` query the access
 log redacts; never a file name), a `HEAD` answers the size headers without
 building the archive, and the download is named
-`<episode-slug>-r<revision>-desktop.zip`. Editing the extracted project and
-uploading only the `.fcproj` through the existing save route lands a new
-revision; render/export stay server-side on the masters. **Windows desktop is
-the tested target; macOS is untested.**
+`<episode-slug>-r<revision>-desktop.zip`. **Round trip:** edit the extracted
+project in the desktop app, then upload only the saved `.fcproj` with
+`PUT /api/episodes/{id}/edit/project?browser=1`, `If-Match: "rev-<the revision
+the bundle came from>"` and a fresh `X-Dossier-Edit-Token`; the save route
+accepts the bundle's relative `files/<name>` spelling, restores the canonical
+host paths and lands a new revision, and render/export stay server-side on the
+masters. Editor sessions are process-local and expire (12 h by default), so a
+re-upload after an API restart or past the TTL is **401** with the message to
+reopen the episode - reopen it (which mints a new session), download the bundle
+again if the head moved, and retry. Upload the edited project through the
+`browser=1` route only: the raw route stores bytes verbatim, so a
+bundle-relative project sent there would not resolve its media. **Windows
+desktop is the tested target; macOS is untested.**
 
 The host does not use upstream `importUrl` for media or the project. That
 helper assembles the whole HTTP response via `resp.blob()` before

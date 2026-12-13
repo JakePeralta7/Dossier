@@ -11,6 +11,7 @@ No host path ever leaves this module: errors name the failure, never a file.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from uuid import UUID
 
@@ -34,6 +35,9 @@ from app.services.edit_sessions import (
 )
 from app.storage import datasets_store
 from app.storage.base import ObjectStore
+
+ProjectTranslator = Callable[..., bytes]
+"""One pure translation of canonical bytes plus session bindings."""
 
 
 class EditTranslationService(BaseService):
@@ -78,19 +82,26 @@ class EditTranslationService(BaseService):
 
     # -------------------------------------------------------------- browser GET
 
-    async def browser_project(
-        self, episode_id: UUID, *, token: str | None
-    ) -> tuple[int, bytes]:
-        """The translated project bytes plus the base revision they belong to.
+    async def session_project(
+        self,
+        episode_id: UUID,
+        *,
+        token: str | None,
+        translate: ProjectTranslator = forward_project,
+    ) -> tuple[EditSession, bytes]:
+        """The session and its verified base, translated by ``translate``.
 
-        The session's base is pinned: when the project head moved since the
-        session opened, this is a 409 and no bytes are produced, so the client
-        can never edit a stale copy without knowing it.
+        One home for the guards every translated project shares: the capability
+        is authorized, the base is pinned (a moved head is a 409, so no client
+        ever edits a stale copy), the result is capped, and bytes that would
+        carry the token are refused. ``translate`` is a pure function of the
+        canonical bytes and the session bindings - the browser project and the
+        desktop bundle differ only in it.
         """
 
         session = self._sessions.authorize(episode_id, token)
         canonical = await self._pinned_base(episode_id, session)
-        content = forward_project(
+        content = translate(
             canonical, session.bindings, host_roots=self._host_roots()
         )
         if len(content) > settings.edit_max_project_bytes:
@@ -101,6 +112,14 @@ class EditTranslationService(BaseService):
             raise TranslationError(
                 "the translated project would carry the editor token"
             )
+        return session, content
+
+    async def browser_project(
+        self, episode_id: UUID, *, token: str | None
+    ) -> tuple[int, bytes]:
+        """The translated project bytes plus the base revision they belong to."""
+
+        session, content = await self.session_project(episode_id, token=token)
         return session.base_revision, content
 
     # -------------------------------------------------------------- browser PUT

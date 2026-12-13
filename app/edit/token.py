@@ -188,10 +188,28 @@ def _decode(token: str) -> bytes:
     return base64.b64decode(padded, altchars=b"-_", validate=True)
 
 
+UNAUTHORIZED_DETAIL = (
+    "the edit token is missing, invalid or expired; reopen the episode to "
+    "start a new editor session"
+)
+"""The one uniform failure message: it never says which check failed.
+
+Sessions are process-local and short-lived (12 h by default), so a token from
+a previous boot or a stale page is the common cause; the message names the
+operator action (reopen) instead of leaving a bare 401.
+"""
+
+
 def _invalid() -> UnauthorizedError:
     """The one uniform failure: never says which check failed."""
 
-    return UnauthorizedError("the edit token is missing, invalid or expired")
+    return UnauthorizedError(UNAUTHORIZED_DETAIL)
 
 
-__all__ = ["MAX_TOKEN_CHARS", "EditToken", "mint", "verify"]
+__all__ = [
+    "MAX_TOKEN_CHARS",
+    "UNAUTHORIZED_DETAIL",
+    "EditToken",
+    "mint",
+    "verify",
+]
