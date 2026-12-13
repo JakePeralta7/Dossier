@@ -529,23 +529,25 @@ nosniff` and `Referrer-Policy: no-referrer` apply everywhere.
 There is no proxy any more: the editor, the SPA and the API are one
 origin, so the iframe's session, media (`^/api/episodes/[^/]+/edit/`) and
 show-resource (`^/api/shows/[^/]+/resources/`) calls go to the API
-directly. The media URLs `importUrl` fetches carry the session token in
-the query string, so the API's access-log redaction (not a proxy access
-log) keeps tokens out of the logs, and every message shown in the SPA is
-token-scrubbed first. Range requests and project uploads are handled by
-the API session routes themselves.
+directly. The media and project URLs the host fetches carry the session
+token in the query string, so the API's access-log redaction (not a proxy
+access log) keeps tokens out of the logs, and every message shown in the
+SPA is token-scrubbed first. Range requests and project uploads are
+handled by the API session routes themselves.
 
 `/host/` is only a redirect, kept as bookmark compatibility for the old
 host page: `/host/?episode=<uuid>` (or `/host?episode=<uuid>`) answers
 307 to `/ui/episodes/<uuid>/editor`, and anything else — a missing or
 invalid episode id, or a static host file path — is a 404. The host page
 itself is gone; its bridge logic now lives in the SPA at
-`web/src/features/editor/` (`useEditorSession` + `hostLogic`).
+`web/src/features/editor/` (`useEditorSession` + `hostLogic` +
+`streamImport`).
 
 The in-app editor page requires a valid episode id, creates the session,
-waits for the same-origin `filmcraft:ready` message, imports every media
-and resource under its virtual name, opens
-`/api/episodes/{id}/edit/project?browser=1&token=…`, and writes each
+waits for the same-origin `filmcraft:ready` message, streams every media
+and resource under its virtual name into the editor, streams the project
+from `/api/episodes/{id}/edit/project?browser=1` (the token rides only the
+host's fetch URL) and opens it from the resulting file, and writes each
 `filmcraft:save` project payload back with `PUT`, `If-Match: "rev-<base>"` and
 `X-Dossier-Edit-Token`. A stale base is a 409 and writes nothing; after a successful save the
 session is stale by design, so the page says so and offers Reopen (a reload that starts a fresh
@@ -553,26 +555,24 @@ session and a fresh editor) instead of reusing the old token. Non-project saves 
 captions, interchange) are browser downloads, not revisions. The token lives in page memory
 only, never in the URL, history, storage or DOM.
 
-Known defect (verified in the browser 2026-12-12): the pinned FilmCraft
-0.21.1 web build does not implement this bridge — it exposes no
-`window.filmcraft` (`importUrl`/`openProject`) and never posts
-`filmcraft:ready`/`filmcraft:save` messages (the loader discards the module
-exports; only `start` is exported). The in-app editor page therefore stops
-at “Opening the editor…” until its ready timeout fires, and no episode media
-or project is ever imported into the editor. The standalone `/editor/` app
-loads and runs normally on its own.
-
-Upstream `main` (post-0.21.1) already implements exactly this contract —
-`apps/filmcraft-web/src/api.rs` installs `window.filmcraft` and
-`host.rs`/craft-web-host post `filmcraft:ready/save/dirty/failed` with the
-shapes this host expects (verified against the Dossier bridge code
-2026-12-12) — so no upstream patch is needed. Restoring the handoff means
-building the web bundle from a pinned upstream commit (`cargo xtask web`;
-`wasm-bindgen` CLI must match the crate version exactly) instead of
-downloading the release zip, and updating the wasm size pin in
-`tests/test_editor_handoff.py`. Nightly releases ship no web asset. The SPA
-bridge code and its tests are written against that contract and need no
-changes once a bridge-capable bundle is served.
+The host does not use upstream `importUrl` for media or the project. That
+helper assembles the whole HTTP response via `resp.blob()` before
+registering the file, which fails on multi-hundred-MB proxies in Chrome
+(`TypeError: Failed to fetch` / `net::ERR_FAILED`), while a progressive
+`response.body` reader receives the same bytes fine. Instead the host
+streams each session file itself (`streamImport.ts`): it fetches the
+token-appended URL, reads the body progressively, coalesces chunks into
+8 MiB Blob parts (releasing each chunk buffer as its part wraps, so JS
+heap stays bounded whatever the file size), builds a `File` in the iframe
+realm (`new iframe.contentWindow.File(parts, name)`, with the parent-realm
+`File` as fallback), and calls `filmcraft.importFiles([file])`. The
+project is streamed the same way, named by the last path segment of its
+URL, and passed as a `File` to `openProject`, so the session token never
+reaches the editor. A `Content-Length` mismatch fails the import instead
+of registering a truncated file, and reopening or leaving mid-transfer
+aborts the fetch. Upstream's `keep_media` additionally copies imported
+media into OPFS (≤ 4 GiB), so editor sessions consume browser-profile
+disk on top of page memory.
 
 The Dossier SPA links to the editor from an episode (show page row and
 episode page) with “Open in editor”, which navigates in-app to

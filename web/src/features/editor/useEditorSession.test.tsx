@@ -44,20 +44,20 @@ function stubIframe(editor: FilmCraftEditorApi): Window {
 }
 
 function makeEditor(overrides: Partial<FilmCraftEditorApi> = {}): {
-  importUrl: Mock<(url: string, name: string) => Promise<FilmCraftImportResult | void>>;
-  openProject: Mock<(url: string) => Promise<unknown>>;
+  importFiles: Mock<(files: File[]) => Promise<FilmCraftImportResult | void>>;
+  openProject: Mock<(src: string | File) => Promise<unknown>>;
 } {
-  const importUrl = vi.fn(async (_url: string, name: string) => ({
-    paths: [`/files/${name}`],
+  const importFiles = vi.fn(async (files: File[]) => ({
+    paths: files.map((file) => `/files/${file.name}`),
     errors: [] as string[],
   }));
-  const openProject = vi.fn(async () => ({ missingMedia: 0 }));
+  const openProject = vi.fn(async (_src: string | File) => ({ missingMedia: 0 }));
   return {
-    importUrl: (overrides.importUrl ?? importUrl) as unknown as Mock<
-      (url: string, name: string) => Promise<FilmCraftImportResult | void>
+    importFiles: (overrides.importFiles ?? importFiles) as unknown as Mock<
+      (files: File[]) => Promise<FilmCraftImportResult | void>
     >,
     openProject: (overrides.openProject ?? openProject) as unknown as Mock<
-      (url: string) => Promise<unknown>
+      (src: string | File) => Promise<unknown>
     >,
   };
 }
@@ -88,6 +88,53 @@ function stubFetch(impl: typeof fetch): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn(impl);
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
+}
+
+const textBytes = (text: string): Uint8Array => Uint8Array.from(text, (char) => char.charCodeAt(0));
+
+/** A streamed 200 response delivering `payload` in two uneven chunks. */
+function streamedResponse(payload: string): Response {
+  const all = textBytes(payload);
+  const chunks = [all.subarray(0, 3), all.subarray(3)];
+  let index = 0;
+  const reader = {
+    read: async () =>
+      index < chunks.length
+        ? { done: false, value: chunks[index++] }
+        : { done: true, value: undefined },
+    cancel: async () => {
+      index = chunks.length;
+    },
+    releaseLock: () => {},
+  };
+  return {
+    ok: true,
+    status: 200,
+    headers: {
+      get: (name: string) =>
+        name.toLowerCase() === "content-length" ? String(all.byteLength) : null,
+    },
+    body: { getReader: () => reader },
+    json: async () => ({}),
+  } as unknown as Response;
+}
+
+/**
+ * Install the media/project fetch the streamed import drives. Every GET
+ * resolves with streamed bytes for its URL; `handler` may override
+ * individual URLs (failures, gated readers).
+ */
+function stubMediaFetch(handler?: (url: string) => Promise<Response>): ReturnType<typeof vi.fn> {
+  const fetchMock = vi.fn(async (input: unknown, _init?: RequestInit) => {
+    const url = String(input);
+    return handler ? handler(url) : streamedResponse(`bytes:${url}`);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+function fetchedUrls(fetchMock: ReturnType<typeof vi.fn>): string[] {
+  return fetchMock.mock.calls.map(([url]) => String(url));
 }
 
 function saveResponse(status: number, body: unknown = {}): Response {
@@ -123,6 +170,9 @@ async function renderToEditing(
 
 beforeEach(() => {
   captured = null;
+  // The streamed import drives fetch for every media/resource/project
+  // file; save tests replace this with their own PUT stub after editing.
+  stubMediaFetch();
 });
 
 afterEach(() => {
@@ -163,7 +213,7 @@ describe("useEditorSession", () => {
     dispatchEditorMessage({ type: "filmcraft:ready" }, fakeWindow);
     await flushMicrotasks();
     expect(latest().state).toBe("editing");
-    expect(editor.importUrl).toHaveBeenCalledTimes(3);
+    expect(editor.importFiles).toHaveBeenCalledTimes(3);
   });
 
   it("stops with reopen guidance when preparing exceeds the wait cap", async () => {
@@ -186,6 +236,7 @@ describe("useEditorSession", () => {
 
   it("imports media then resources in order and warns on conflicts and invalid entries", async () => {
     const editor = makeEditor();
+    const fetchMock = stubMediaFetch();
     const session = makeEditSession({
       resources: [
         { name: "logo.png", url: "/edit/resources/logo.png", kind: "image", id: "rid-1" },
@@ -195,9 +246,19 @@ describe("useEditorSession", () => {
     });
     await renderToEditing(session, editor);
 
-    const names = editor.importUrl.mock.calls.map((call) => call[1]);
+    // One streamed File per kept entry, in media-then-resources order.
+    const names = editor.importFiles.mock.calls.flatMap(([files]) =>
+      files.map((file) => file.name),
+    );
     expect(names).toEqual(["a.mp4", "b.wav", "logo.png"]);
-    for (const [url] of editor.importUrl.mock.calls) {
+    for (const [files] of editor.importFiles.mock.calls) {
+      expect(files).toHaveLength(1);
+      expect(files[0]).toBeInstanceOf(File);
+    }
+    // The token rides the host's streamed fetch URLs, never the editor.
+    const mediaUrls = fetchedUrls(fetchMock).filter((url) => !url.includes("/edit/project"));
+    expect(mediaUrls).toHaveLength(3);
+    for (const url of mediaUrls) {
       expect(url).toContain("token=test-token");
     }
     expect(latest().warnings.join("\n")).toMatch(/Duplicate/);
@@ -213,10 +274,12 @@ describe("useEditorSession", () => {
     expect(latest().state).toBe("editing");
     expect(latest().missingMediaCount).toBe(2);
     expect(latest().warnings.join("\n")).toContain("2 missing media files");
-    // The project itself is opened through the token-appended URL.
-    expect(editor.openProject).toHaveBeenCalledWith(
-      `/api/episodes/${EPISODE_ID}/edit/project?browser=1&token=test-token`,
-    );
+    // The project is streamed by the host and handed over as a File
+    // named by the last path segment of its session URL.
+    expect(editor.openProject).toHaveBeenCalledTimes(1);
+    const [projectSrc] = editor.openProject.mock.calls[0] as [string | File];
+    expect(projectSrc).toBeInstanceOf(File);
+    expect((projectSrc as File).name).toBe("project");
   });
 
   it("scrubs the capability token out of a flow error shown to the operator", async () => {
@@ -233,9 +296,9 @@ describe("useEditorSession", () => {
 
   it("surfaces the editor's import rejection detail, token-scrubbed", async () => {
     const editor = makeEditor({
-      importUrl: vi.fn(async () => {
+      importFiles: vi.fn(async () => {
         throw new Error("engine refused: bad moov token=super-secret");
-      }) as unknown as FilmCraftEditorApi["importUrl"],
+      }) as unknown as FilmCraftEditorApi["importFiles"],
     });
     vi.spyOn(api, "createEditSession").mockResolvedValue(makeEditSession());
     render(<Harness episodeId={EPISODE_ID} />);
@@ -250,28 +313,163 @@ describe("useEditorSession", () => {
   });
 
   it("retries a transient import failure once", async () => {
-    const importUrl = vi
-      .fn(async (_url: string, name: string) => ({
-        paths: [`/files/${name}`],
+    const importFiles = vi
+      .fn(async (files: File[]) => ({
+        paths: files.map((file) => `/files/${file.name}`),
         errors: [] as string[],
       }))
       .mockRejectedValueOnce(new TypeError("Failed to fetch"));
     const editor = makeEditor({
-      importUrl: importUrl as unknown as FilmCraftEditorApi["importUrl"],
+      importFiles: importFiles as unknown as FilmCraftEditorApi["importFiles"],
     });
     await renderToEditing(makeEditSession(), editor);
 
     expect(latest().state).toBe("editing");
     // First file: one failed attempt + one retry; remaining files once each.
-    expect(importUrl).toHaveBeenCalledTimes(4);
+    expect(importFiles).toHaveBeenCalledTimes(4);
+  });
+
+  it("retries the whole fetch+import attempt when the streamed fetch fails once", async () => {
+    const editor = makeEditor();
+    let failed = false;
+    const fetchMock = stubMediaFetch(async (url) => {
+      if (!failed && url.includes("/edit/media/a.mp4")) {
+        failed = true;
+        throw new TypeError("Failed to fetch");
+      }
+      return streamedResponse(`bytes:${url}`);
+    });
+    await renderToEditing(makeEditSession(), editor);
+
+    expect(latest().state).toBe("editing");
+    // The failed fetch rejects before the editor is called, so only the
+    // three successful imports reach importFiles; a.mp4 is fetched twice.
+    expect(editor.importFiles).toHaveBeenCalledTimes(3);
+    const urls = fetchedUrls(fetchMock);
+    expect(urls.filter((url) => url.includes("/edit/media/a.mp4"))).toHaveLength(2);
+    expect(urls).toHaveLength(5);
+  });
+
+  it("shows MB progress in the importing status while a file streams", async () => {
+    const editor = makeEditor();
+    let releaseSecondChunk: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseSecondChunk = resolve;
+    });
+    stubMediaFetch(async (url) => {
+      if (!url.includes("/edit/media/a.mp4")) return streamedResponse(`bytes:${url}`);
+      let step = 0;
+      const reader = {
+        read: async () => {
+          step += 1;
+          if (step === 1) return { done: false, value: textBytes("ab") };
+          if (step === 2) {
+            await gate;
+            return { done: false, value: textBytes("cd") };
+          }
+          return { done: true, value: undefined };
+        },
+        cancel: async () => {
+          releaseSecondChunk();
+          step = 99;
+        },
+        releaseLock: () => {},
+      };
+      return {
+        ok: true,
+        status: 200,
+        headers: {
+          get: (name: string) => (name.toLowerCase() === "content-length" ? "4" : null),
+        },
+        body: { getReader: () => reader },
+        json: async () => ({}),
+      } as unknown as Response;
+    });
+    vi.spyOn(api, "createEditSession").mockResolvedValue(makeEditSession());
+    render(<Harness episodeId={EPISODE_ID} />);
+    const fakeWindow = stubIframe(editor);
+    await waitFor(() => expect(latest().state).toBe("waiting"));
+    dispatchEditorMessage({ type: "filmcraft:ready" }, fakeWindow);
+
+    await waitFor(() => expect(latest().statusText).toContain("MB"));
+    expect(latest().statusText).toMatch(/Loading file 1 of 3/);
+
+    releaseSecondChunk();
+    await waitFor(() => expect(latest().state).toBe("editing"));
+  });
+
+  it("aborts an in-flight streamed import when the generation is reopened away", async () => {
+    const editor = makeEditor();
+    let gateUsed = false;
+    let releaseRead: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const fetchMock = stubMediaFetch(async (url) => {
+      if (gateUsed || !url.includes("/edit/media/a.mp4")) {
+        return streamedResponse(`bytes:${url}`);
+      }
+      gateUsed = true;
+      let step = 0;
+      const reader = {
+        read: async () => {
+          step += 1;
+          if (step === 1) return { done: false, value: textBytes("ab") };
+          if (step === 2) {
+            await gate;
+            return { done: false, value: textBytes("cd") };
+          }
+          return { done: true, value: undefined };
+        },
+        cancel: async () => {
+          releaseRead();
+        },
+        releaseLock: () => {},
+      };
+      return {
+        ok: true,
+        status: 200,
+        headers: {
+          get: (name: string) => (name.toLowerCase() === "content-length" ? "4" : null),
+        },
+        body: { getReader: () => reader },
+        json: async () => ({}),
+      } as unknown as Response;
+    });
+    vi.spyOn(api, "createEditSession").mockResolvedValue(makeEditSession());
+    render(<Harness episodeId={EPISODE_ID} />);
+    const firstWindow = stubIframe(editor);
+    await waitFor(() => expect(latest().state).toBe("waiting"));
+    dispatchEditorMessage({ type: "filmcraft:ready" }, firstWindow);
+    await waitFor(() => expect(latest().state).toBe("importing"));
+
+    act(() => {
+      latest().reopen();
+    });
+
+    // Retiring the old generation aborts its streamed fetch signal.
+    await waitFor(() => {
+      const signals = fetchMock.mock.calls
+        .map(([, init]) => (init as RequestInit | undefined)?.signal)
+        .filter(Boolean) as AbortSignal[];
+      expect(signals.some((signal) => signal.aborted)).toBe(true);
+    });
+
+    // The new generation completes cleanly with ungated fetches.
+    await waitFor(() => expect(latest().iframeKey).toBe(1));
+    const secondWindow = stubIframe(editor);
+    await waitFor(() => expect(latest().state).toBe("waiting"));
+    dispatchEditorMessage({ type: "filmcraft:ready" }, secondWindow);
+    await waitFor(() => expect(latest().state).toBe("editing"));
+    expect(editor.importFiles).toHaveBeenCalledTimes(3);
   });
 
   it("surfaces the editor's import errors, token-scrubbed", async () => {
     const editor = makeEditor({
-      importUrl: vi.fn(async (_url: string, name: string) => ({
-        paths: [`/files/${name}`],
+      importFiles: vi.fn(async (files: File[]) => ({
+        paths: files.map((file) => `/files/${file.name}`),
         errors: ["engine said no: unsupported stream token=super-secret"],
-      })) as unknown as FilmCraftEditorApi["importUrl"],
+      })) as unknown as FilmCraftEditorApi["importFiles"],
     });
     vi.spyOn(api, "createEditSession").mockResolvedValue(makeEditSession());
     render(<Harness episodeId={EPISODE_ID} />);
@@ -490,12 +688,12 @@ describe("useEditorSession", () => {
     dispatchEditorMessage({ type: "filmcraft:ready" }, fakeWindow, "https://evil.example");
     await flushMicrotasks();
     expect(latest().state).toBe("waiting");
-    expect(editor.importUrl).not.toHaveBeenCalled();
+    expect(editor.importFiles).not.toHaveBeenCalled();
 
     dispatchEditorMessage({ type: "filmcraft:ready" }, {} as Window);
     await flushMicrotasks();
     expect(latest().state).toBe("waiting");
-    expect(editor.importUrl).not.toHaveBeenCalled();
+    expect(editor.importFiles).not.toHaveBeenCalled();
 
     dispatchEditorMessage({ type: "filmcraft:ready" }, fakeWindow);
     await waitFor(() => expect(latest().state).toBe("editing"));
@@ -516,6 +714,7 @@ describe("useEditorSession", () => {
 
   it("reopen starts a fresh session and remounts the iframe with the new token", async () => {
     const editor = makeEditor();
+    const fetchMock = stubMediaFetch();
     const create = vi
       .spyOn(api, "createEditSession")
       .mockResolvedValueOnce(makeEditSession({ token: "token-one" }))
@@ -525,8 +724,13 @@ describe("useEditorSession", () => {
     await waitFor(() => expect(latest().state).toBe("waiting"));
     dispatchEditorMessage({ type: "filmcraft:ready" }, firstWindow);
     await waitFor(() => expect(latest().state).toBe("editing"));
-    const firstRoundCalls = editor.importUrl.mock.calls.length;
+    const firstRoundCalls = editor.importFiles.mock.calls.length;
     expect(firstRoundCalls).toBeGreaterThan(0);
+    const firstRoundFetchCalls = fetchMock.mock.calls.length;
+    expect(firstRoundFetchCalls).toBeGreaterThan(0);
+    for (const url of fetchedUrls(fetchMock)) {
+      expect(url).toContain("token=token-one");
+    }
 
     act(() => {
       latest().reopen();
@@ -538,9 +742,8 @@ describe("useEditorSession", () => {
     await waitFor(() => expect(latest().state).toBe("editing"));
 
     expect(create).toHaveBeenCalledTimes(2);
-    const secondRoundUrls = editor.importUrl.mock.calls
-      .slice(firstRoundCalls)
-      .map((call) => call[0] as string);
+    expect(editor.importFiles.mock.calls.length).toBeGreaterThan(firstRoundCalls);
+    const secondRoundUrls = fetchedUrls(fetchMock).slice(firstRoundFetchCalls);
     expect(secondRoundUrls.length).toBeGreaterThan(0);
     for (const url of secondRoundUrls) {
       expect(url).toContain("token=token-two");
@@ -588,6 +791,6 @@ describe("useEditorSession", () => {
     resolveSession(makeEditSession());
     await flushMicrotasks();
 
-    expect(editor.importUrl).not.toHaveBeenCalled();
+    expect(editor.importFiles).not.toHaveBeenCalled();
   });
 });

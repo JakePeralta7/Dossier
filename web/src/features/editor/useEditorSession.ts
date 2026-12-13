@@ -10,6 +10,7 @@ import {
   scrubToken,
   withToken,
 } from "./hostLogic";
+import { fetchAsFile } from "./streamImport";
 
 /** The FilmCraft build is served from the API origin at `/editor/`. */
 export const EDITOR_IFRAME_SRC = "/editor/?host=parent";
@@ -36,7 +37,7 @@ export type EditorSessionState =
   | "expired"
   | "failed";
 
-/** The resolved shape of one `filmcraft.importUrl` call. */
+/** The resolved shape of one `filmcraft.importFiles` call. */
 export interface FilmCraftImportResult {
   paths?: string[];
   errors?: string[];
@@ -44,8 +45,8 @@ export interface FilmCraftImportResult {
 
 /** The minimal FilmCraft surface the host drives on its iframe window. */
 export interface FilmCraftEditorApi {
-  importUrl(url: string, name: string): Promise<FilmCraftImportResult | void>;
-  openProject(url: string): Promise<unknown>;
+  importFiles(files: File[]): Promise<FilmCraftImportResult | void>;
+  openProject(src: string | File): Promise<unknown>;
 }
 
 export interface UseEditorSessionResult {
@@ -123,6 +124,7 @@ interface SessionControl {
   sleepTimer: ReturnType<typeof setTimeout> | null;
   sleepResolve: (() => void) | null;
   cancelTimer: ReturnType<typeof setTimeout> | null;
+  streamAbort: AbortController | null;
 }
 
 interface SavePayload {
@@ -214,6 +216,8 @@ export function useEditorSession(episodeId: string | null | undefined): UseEdito
   /** Permanently stop a generation: wake its sleeps and fail its waits. */
   const retire = (control: SessionControl): void => {
     control.cancelled = true;
+    control.streamAbort?.abort();
+    control.streamAbort = null;
     if (control.cancelTimer) clearTimeout(control.cancelTimer);
     control.cancelTimer = null;
     const settle = control.readySettle;
@@ -256,12 +260,40 @@ export function useEditorSession(episodeId: string | null | undefined): UseEdito
     const candidate = frameWindow?.filmcraft as Partial<FilmCraftEditorApi> | undefined;
     if (
       !candidate ||
-      typeof candidate.importUrl !== "function" ||
+      typeof candidate.importFiles !== "function" ||
       typeof candidate.openProject !== "function"
     ) {
       throw new Error("The editor could not be opened.");
     }
     return candidate as FilmCraftEditorApi;
+  };
+
+  /**
+   * Stream one session file into an iframe-realm `File`. The abort
+   * controller is parked on the control record so `retire()` (reopen,
+   * episode change, unmount) cancels the fetch/reader mid-transfer; the
+   * `finally` clears it only if it is still the current controller.
+   */
+  const fetchStreamedFile = async (
+    control: SessionControl,
+    url: string,
+    name: string,
+    onProgress?: (receivedBytes: number, totalBytes: number | null) => void,
+  ): Promise<File> => {
+    const frameWindow = iframeRef.current?.contentWindow;
+    if (!frameWindow) {
+      throw new Error("The editor could not be opened.");
+    }
+    const controller = new AbortController();
+    control.streamAbort = controller;
+    try {
+      return await fetchAsFile(url, name, frameWindow, {
+        signal: controller.signal,
+        onProgress,
+      });
+    } finally {
+      if (control.streamAbort === controller) control.streamAbort = null;
+    }
   };
 
   /**
@@ -319,30 +351,45 @@ export function useEditorSession(episodeId: string | null | undefined): UseEdito
       if (!isCurrent(control)) return;
       const item = imports[index];
       const friendlyName = friendlyEditorFileName(item.name);
+      const baseStatus = `Loading file ${index + 1} of ${imports.length}: ${friendlyName}…`;
       update(control, {
         state: "importing",
-        statusText: scrubToken(`Loading file ${index + 1} of ${imports.length}: ${friendlyName}…`),
+        statusText: scrubToken(baseStatus),
         error: null,
       });
-      let result: FilmCraftImportResult | void;
-      try {
-        result = await editor.importUrl(
+      let lastProgressStatus = baseStatus;
+      const onProgress = (receivedBytes: number, totalBytes: number | null): void => {
+        if (totalBytes === null) return;
+        const receivedMb = (receivedBytes / (1024 * 1024)).toFixed(1);
+        const totalMb = (totalBytes / (1024 * 1024)).toFixed(1);
+        const statusText = `${baseStatus} ${receivedMb} / ${totalMb} MB`;
+        if (statusText === lastProgressStatus) return;
+        lastProgressStatus = statusText;
+        update(control, { state: "importing", statusText: scrubToken(statusText) });
+      };
+      const attemptImport = async (): Promise<FilmCraftImportResult | void> => {
+        const file = await fetchStreamedFile(
+          control,
           withToken(item.url, control.capabilityToken ?? ""),
           item.name,
+          onProgress,
         );
+        if (!isCurrent(control)) throw new FlowCancelledError();
+        return editor.importFiles([file]);
+      };
+      let result: FilmCraftImportResult | void;
+      try {
+        result = await attemptImport();
       } catch (firstError) {
+        if (!isCurrent(control)) throw new FlowCancelledError();
         // Multi-hundred-megabyte imports can abort transiently in the
-        // renderer (a fetch that dies mid-transfer); one retry absorbs
-        // those without hiding a deterministic failure.
+        // renderer (a fetch that dies mid-transfer); one retry of the
+        // whole fetch+import attempt absorbs those without hiding a
+        // deterministic failure.
         try {
-          result = await editor.importUrl(
-            withToken(item.url, control.capabilityToken ?? ""),
-            item.name,
-          );
+          result = await attemptImport();
         } catch {
-          throw new Error(
-            `Importing ${friendlyName} failed: ${scrubToken(messageOf(firstError))}`,
-          );
+          throw new Error(`Importing ${friendlyName} failed: ${scrubToken(messageOf(firstError))}`);
         }
       }
       if (result && Array.isArray(result.errors) && result.errors.length > 0) {
@@ -367,9 +414,12 @@ export function useEditorSession(episodeId: string | null | undefined): UseEdito
   ): Promise<void> => {
     const editor = editorApi();
     update(control, { state: "opening-project", statusText: OPENING_PROJECT_TEXT });
-    const result = await editor.openProject(
-      withToken(session.project.url, control.capabilityToken ?? ""),
-    );
+    const projectUrl = withToken(session.project.url, control.capabilityToken ?? "");
+    const projectName =
+      projectUrl.split("?")[0].split("#")[0].split("/").filter(Boolean).pop() ?? "project";
+    const projectFile = await fetchStreamedFile(control, projectUrl, projectName);
+    if (!isCurrent(control)) return;
+    const result = await editor.openProject(projectFile);
     if (!isCurrent(control)) return;
     const missing = missingMediaCount(result);
     if (missing > 0) {
@@ -612,6 +662,7 @@ export function useEditorSession(episodeId: string | null | undefined): UseEdito
         sleepTimer: null,
         sleepResolve: null,
         cancelTimer: null,
+        streamAbort: null,
       };
       controlRef.current = control;
       void runFlow(control);
