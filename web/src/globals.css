@@ -2,6 +2,7 @@
 @import "tw-animate-css";
 @import "../ui-components/src/styles/tokens.css";
 @import "../ui-components/src/styles/theme.css";
+@import "./accent.css";
 
 @source "../ui-components/src";
 @source not "../ui-components/src/**/*.stories.tsx";
