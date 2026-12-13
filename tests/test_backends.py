@@ -669,7 +669,8 @@ def test_fetch_model_pins(case: str) -> None:
     if case == "sface":
         artifact = only("face_recognition_sface_2021dec.onnx")
         assert artifact.url == (
-            "https://huggingface.co/opencv/face_recognition_sface/resolve/main/"
+            "https://huggingface.co/opencv/face_recognition_sface/resolve/"
+            "3d7082438a6e4551e840c9b2bb60b71e8da4b524/"
             "face_recognition_sface_2021dec.onnx"
         )
         assert artifact.size_bytes == 38_696_353
@@ -706,7 +707,7 @@ def test_fetch_model_pins(case: str) -> None:
         model = by_path["faster-whisper-large-v3-turbo-ct2/model.bin"]
         assert model.url == (
             "https://huggingface.co/deepdml/faster-whisper-large-v3-turbo-ct2/"
-            "resolve/main/model.bin"
+            "resolve/4df90f75321148c3a29a9e2351b7ddf8f5b115a8/model.bin"
         )
         assert model.size_bytes == 1_617_884_929
         assert model.sha256 == (
@@ -720,7 +721,8 @@ def test_fetch_model_pins(case: str) -> None:
     elif case == "faster-whisper-hebrew":
         hebrew_model = by_path["faster-whisper-large-v3-turbo-ct2-he/model.bin"]
         assert hebrew_model.url == (
-            "https://huggingface.co/ivrit-ai/whisper-large-v3-turbo-ct2/resolve/main/model.bin"
+            "https://huggingface.co/ivrit-ai/whisper-large-v3-turbo-ct2/resolve/"
+            "72ad623a37947395efcc3933132353790e5a12f5/model.bin"
         )
         assert hebrew_model.size_bytes == 1_617_884_968
         assert hebrew_model.sha256 == (

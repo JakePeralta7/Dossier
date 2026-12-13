@@ -78,7 +78,7 @@ class ModelArtifact:
     # ``None`` marks a local/manual artifact: it is never downloaded.
     url: str | None
     relative_path: Path
-    # Fill these in when a release is pinned; unknown values are skipped.
+    # Pinned for every catalog artifact; `_verify` skips a `None` value.
     sha256: str | None = None
     size_bytes: int | None = None
     # For tar archives, copy the member whose path ends with this suffix.
@@ -94,14 +94,16 @@ def _asr_artifacts() -> tuple[ModelArtifact, ...]:
     large-v3-turbo. The default (``deepdml``, MIT) is multilingual; the Hebrew
     snapshot (``ivrit-ai``, Apache-2.0) is the fine-tune a Hebrew show selects.
     ``tokenizer.json`` and ``vocabulary.json`` are byte-identical in both. The
-    sherpa-onnx fallback triple is size-pinned only (its hashes are not
-    recorded here).
+    sherpa-onnx fallback triple is pinned by size and sha256 alongside them.
+    Every Hugging Face URL is pinned to a repo revision commit (not ``main``)
+    and every pin below was computed from the bytes at that revision.
     """
 
     snapshots = (
         (
             "faster-whisper large-v3-turbo",
             "deepdml/faster-whisper-large-v3-turbo-ct2",
+            "4df90f75321148c3a29a9e2351b7ddf8f5b115a8",
             ASR_MODEL_DIRNAME,
             {
                 "model.bin": (
@@ -129,6 +131,7 @@ def _asr_artifacts() -> tuple[ModelArtifact, ...]:
         (
             "faster-whisper large-v3-turbo (Hebrew)",
             "ivrit-ai/whisper-large-v3-turbo-ct2",
+            "72ad623a37947395efcc3933132353790e5a12f5",
             ASR_HEBREW_MODEL_DIRNAME,
             {
                 "model.bin": (
@@ -155,31 +158,48 @@ def _asr_artifacts() -> tuple[ModelArtifact, ...]:
         ),
     )
     artifacts: list[ModelArtifact] = []
-    for label, repo, dirname, files in snapshots:
+    for label, repo, revision, dirname, files in snapshots:
         for filename, (size_bytes, sha256) in files.items():
             artifacts.append(
                 ModelArtifact(
                     name=f"{label} {filename}",
-                    url=f"https://huggingface.co/{repo}/resolve/main/{filename}",
+                    url=f"https://huggingface.co/{repo}/resolve/{revision}/{filename}",
                     relative_path=Path(dirname) / filename,
                     sha256=sha256,
                     size_bytes=size_bytes,
                 )
             )
     sherpa_files = (
-        ("encoder", SHERPA_WHISPER_ENCODER_FILENAME, 112_442_483),
-        ("decoder", SHERPA_WHISPER_DECODER_FILENAME, 262_226_114),
-        ("tokens", SHERPA_WHISPER_TOKENS_FILENAME, 816_730),
+        (
+            "encoder",
+            SHERPA_WHISPER_ENCODER_FILENAME,
+            112_442_483,
+            "4cbe7b22fa9026b843b60a68640c747de05bafb1a11b57edc0e66c232d9f33a9",
+        ),
+        (
+            "decoder",
+            SHERPA_WHISPER_DECODER_FILENAME,
+            262_226_114,
+            "acad50b5c782696e91b55914cc5ab4f756f1532f76e22aa6fc615f39fb69a8ee",
+        ),
+        (
+            "tokens",
+            SHERPA_WHISPER_TOKENS_FILENAME,
+            816_730,
+            "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
+        ),
     )
-    for label, relative, size_bytes in sherpa_files:
+    for label, relative, size_bytes, sha256 in sherpa_files:
         artifacts.append(
             ModelArtifact(
                 name=f"sherpa-onnx whisper small {label}",
                 url=(
                     "https://huggingface.co/csukuangfj/"
-                    f"sherpa-onnx-whisper-small/resolve/main/{Path(relative).name}"
+                    "sherpa-onnx-whisper-small/resolve/"
+                    f"8f3c18b358db4d1f2fc1eae49d75cd20989e4309/{Path(relative).name}"
                 ),
                 relative_path=Path(relative),
+                sha256=sha256,
                 size_bytes=size_bytes,
             )
         )
@@ -189,11 +209,16 @@ def _asr_artifacts() -> tuple[ModelArtifact, ...]:
 ARTIFACTS: tuple[ModelArtifact, ...] = (
     ModelArtifact(
         name="YuNet face detector",
+        # Pinned to the commit that last touched this file upstream
+        # (2023-06-06, "update yunet to v2"), not the mutable `main` branch.
         url=(
-            "https://github.com/opencv/opencv_zoo/raw/main/models/"
+            "https://github.com/opencv/opencv_zoo/raw/"
+            "f12e12798e8314f7c074a6656816c048dcc95b7a/models/"
             f"face_detection_yunet/{YUNET_MODEL_FILENAME}"
         ),
         relative_path=Path(YUNET_MODEL_FILENAME),
+        sha256="8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+        size_bytes=232_589,
     ),
     ModelArtifact(
         name="sherpa-onnx pyannote segmentation",
@@ -203,6 +228,11 @@ ARTIFACTS: tuple[ModelArtifact, ...] = (
             "sherpa-onnx-pyannote-segmentation-3-0.tar.bz2"
         ),
         relative_path=Path(DIARIZATION_SEGMENTATION_FILENAME),
+        # Pin covers the extracted model.onnx member (what `_verify` checks);
+        # the downloaded tar.bz2 is 6_958_444 bytes, sha256
+        # 24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488.
+        sha256="220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079",
+        size_bytes=5_992_913,
         archive_member_suffix="/model.onnx",
     ),
     ModelArtifact(
@@ -213,12 +243,14 @@ ARTIFACTS: tuple[ModelArtifact, ...] = (
             f"{DIARIZATION_EMBEDDING_FILENAME}"
         ),
         relative_path=Path(DIARIZATION_EMBEDDING_FILENAME),
+        sha256="d4aa9d4b74dd8ed152d38690208b8033341cf14cc2b4f8f8fb8ec386cc3d2020",
+        size_bytes=220_623_486,
     ),
     ModelArtifact(
         name="SFace face recognition",
         url=(
-            "https://huggingface.co/opencv/face_recognition_sface/resolve/main/"
-            f"{SFACE_MODEL_FILENAME}"
+            "https://huggingface.co/opencv/face_recognition_sface/resolve/"
+            f"3d7082438a6e4551e840c9b2bb60b71e8da4b524/{SFACE_MODEL_FILENAME}"
         ),
         relative_path=Path(SFACE_MODEL_FILENAME),
         # Verified against the OpenCV Zoo copy as well; both files are identical.

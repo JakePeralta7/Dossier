@@ -236,11 +236,12 @@ one (`DOSSIER_ASR_LANGUAGE` or a Hebrew show is required).
 
 Each snapshot is five files (`model.bin`, `config.json`,
 `preprocessor_config.json`, `tokenizer.json`, `vocabulary.json`) fetched from
-`https://huggingface.co/<repo>/resolve/main/<file>` and verified by size and
-sha256 by `tools/fetch_models.py`. The two `tokenizer.json`/`vocabulary.json`
-pairs are byte-identical across the snapshots. The sherpa fallback is
+`https://huggingface.co/<repo>/resolve/<pinned revision>/<file>` and verified
+by size and sha256 by `tools/fetch_models.py`. The two
+`tokenizer.json`/`vocabulary.json` pairs are byte-identical across the
+snapshots. The sherpa fallback is
 `csukuangfj/sherpa-onnx-whisper-small`'s int8 encoder/decoder plus tokens,
-pinned by size.
+pinned by size and sha256 at a pinned revision.
 
 | Setting | Default | Meaning |
 |---|---|---|

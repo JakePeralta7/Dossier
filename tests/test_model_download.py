@@ -7,6 +7,7 @@ No network and no real S3: ``_download`` is monkeypatched at the
 from __future__ import annotations
 
 import hashlib
+import re
 import urllib.error
 from pathlib import Path
 
@@ -14,6 +15,7 @@ import pytest
 
 from app.services import model_download
 from app.services.model_download import (
+    ARTIFACTS,
     ModelArtifact,
     ModelDownloadError,
     download_and_upload_models,
@@ -260,3 +262,36 @@ async def test_upload_error_taxonomy(
     assert caught.value.code == expected_code
     if store is not None:
         assert store.objects == {}
+
+
+def test_every_url_artifact_in_catalog_is_pinned() -> None:
+    """Catalog completeness: every downloaded artifact carries a full pin.
+
+    An artifact whose ``sha256``/``size_bytes`` is ``None`` passes ``_verify``
+    trivially, so its unverified bytes would upload to the bucket unchecked.
+    There are no exemptions: every URL artifact in the catalog is pinned by
+    both sha256 and size (recorded from the bytes at the pinned URL).
+    """
+    url_artifacts = [artifact for artifact in ARTIFACTS if artifact.url is not None]
+    assert url_artifacts, "catalog lost its URL artifacts"
+    for artifact in url_artifacts:
+        assert artifact.sha256 is not None and re.fullmatch(
+            r"[0-9a-f]{64}", artifact.sha256
+        ), f"{artifact.name}: URL artifact without a sha256 pin"
+        assert artifact.size_bytes is not None and artifact.size_bytes > 0, (
+            f"{artifact.name}: URL artifact without a size pin"
+        )
+
+
+def test_no_catalog_url_uses_a_mutable_branch() -> None:
+    """Download URLs stay content-addressed (commit/revision/release tag).
+
+    A ``main`` URL can silently serve different bytes after the pin has been
+    recorded; the pins above then fail closed, but a pinned URL keeps the
+    catalog reproducible instead of broken.
+    """
+    for artifact in ARTIFACTS:
+        if artifact.url is not None:
+            assert "/main/" not in artifact.url, (
+                f"{artifact.name}: mutable-branch download URL {artifact.url}"
+            )

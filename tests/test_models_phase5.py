@@ -147,9 +147,18 @@ async def test_materialize_tree_missing_snapshot_fails_closed(
 async def test_fetch_upload_round_trip_with_hash_verification(
     tmp_path: Path, store: FakeObjectStore
 ) -> None:
+    from dataclasses import replace
+
     from tools.fetch_models import ARTIFACTS, upload_artifacts
 
     yunet = next(a for a in ARTIFACTS if a.name == "YuNet face detector")
+    # The catalog YuNet artifact is sha256/size pinned, so pin the synthetic
+    # local bytes here; SFace keeps its real pin and its wrong bytes fail.
+    yunet = replace(
+        yunet,
+        sha256=hashlib.sha256(b"yunet-bytes").hexdigest(),
+        size_bytes=len(b"yunet-bytes"),
+    )
     sface = next(a for a in ARTIFACTS if a.name == "SFace face recognition")
     models_dir = tmp_path / "models"
     (models_dir / yunet.relative_path).parent.mkdir(parents=True, exist_ok=True)
