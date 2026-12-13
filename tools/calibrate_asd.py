@@ -39,6 +39,7 @@ import argparse
 import json
 import math
 import statistics
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -150,6 +151,10 @@ def build_rows(
             )
     for track_series in series.values():
         track_series.sort()
+    starts: dict[str, list[float]] = {
+        track_id: [ts for ts, _score in track_series]
+        for track_id, track_series in series.items()
+    }
 
     rows: list[dict[str, Any]] = []
     scored_turns = 0
@@ -160,9 +165,14 @@ def build_rows(
         speaker = _turn_speaker(turn, speaker_map)
         candidates: list[dict[str, Any]] = []
         for track_id, track_series in series.items():
-            in_turn = [s for ts, s in track_series if start_s <= ts <= end_s]
-            if not in_turn:
+            # Bisect the sorted series instead of scanning every point:
+            # per-turn cost is O(log n + in-turn frames), so a full
+            # episode of chunked scores stays feasible.
+            lo = bisect_left(starts[track_id], start_s)
+            hi = bisect_right(starts[track_id], end_s)
+            if hi <= lo:
                 continue
+            in_turn = [score for _ts, score in track_series[lo:hi]]
             info = meta.get(track_id, {})
             person = info.get("person")
             width = info.get("w")
@@ -236,15 +246,28 @@ def average_precision(rows: list[dict[str, Any]]) -> float | None:
 
 
 def sweep(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Precision/recall/F1 per floor on a 0.05 grid plus unique scores."""
+    """Precision/recall/F1 per floor on a bounded 0.01 grid (0.01..0.99).
 
-    floors = {round(0.05 * i, 10) for i in range(1, 20)}
-    floors.update(float(r["score"]) for r in rows)
+    Single sorted pass: rows are sorted once by descending score and
+    admitted incrementally as the descending floors pass them, so the
+    sweep is O(N log N + floors) instead of rescanning per floor.
+    """
+
+    ranked = sorted(rows, key=lambda r: -float(r["score"]))
+    total_positives = sum(1 for r in rows if r["label"] == 1)
+    tp = 0
+    fp = 0
+    index = 0
     out: list[dict[str, Any]] = []
-    for floor in sorted(floors):
-        tp = sum(1 for r in rows if r["score"] >= floor and r["label"] == 1)
-        fp = sum(1 for r in rows if r["score"] >= floor and r["label"] == 0)
-        fn = sum(1 for r in rows if r["score"] < floor and r["label"] == 1)
+    for step in range(99, 0, -1):
+        floor = round(0.01 * step, 10)
+        while index < len(ranked) and float(ranked[index]["score"]) >= floor:
+            if ranked[index]["label"] == 1:
+                tp += 1
+            else:
+                fp += 1
+            index += 1
+        fn = total_positives - tp
         precision = tp / (tp + fp) if tp + fp else 0.0
         recall = tp / (tp + fn) if tp + fn else 0.0
         f1 = (
@@ -263,7 +286,21 @@ def sweep(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "f1": f1,
             }
         )
+    out.reverse()
     return out
+
+
+# Brief band for a preliminary per-show ASD floor.
+PRELIMINARY_BAND: tuple[float, float] = (0.35, 0.55)
+
+
+def preliminary_floor(best_f1_floor: float | None) -> float | None:
+    """Clamp the unconstrained best-F1 floor into the brief band."""
+
+    if best_f1_floor is None:
+        return None
+    low, high = PRELIMINARY_BAND
+    return min(high, max(low, best_f1_floor))
 
 
 def recommend_floor(sweep_rows: list[dict[str, Any]]) -> float | None:
@@ -281,12 +318,15 @@ def recommend_floor(sweep_rows: list[dict[str, Any]]) -> float | None:
 def _stratum(rows: list[dict[str, Any]]) -> dict[str, Any]:
     sw = sweep(rows)
     best = recommend_floor(sw)
+    preliminary = preliminary_floor(best)
     best_row = next((r for r in sw if r["floor"] == best), None)
     return {
         "rows": len(rows),
         "positives": sum(r["label"] for r in rows),
         "ap": average_precision(rows),
-        "recommended_floor": best,
+        "best_f1_floor": best,
+        "preliminary_floor": preliminary,
+        "recommended_floor": preliminary,
         "best": best_row,
     }
 
@@ -296,14 +336,25 @@ def calibrate(
     turns: list[dict[str, Any]],
     tracks_meta: list[dict[str, Any]],
     speaker_map: dict[str, str] | None = None,
+    metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Full report dict for one episode's stored scores and mic truth."""
 
     entries, legacy = load_asd_entries(asd_payload)
     rows, counts = build_rows(entries, turns, tracks_meta, speaker_map or {})
     overall_sweep = sweep(rows)
-    floor = recommend_floor(overall_sweep)
-    best_row = next((r for r in overall_sweep if r["floor"] == floor), None)
+    best_f1 = recommend_floor(overall_sweep)
+    preliminary = preliminary_floor(best_f1)
+    best_row = next((r for r in overall_sweep if r["floor"] == best_f1), None)
+    rationale = (
+        f"preliminary floor {preliminary} is the unconstrained best-F1 "
+        f"floor {best_f1} clamped to the brief band "
+        f"{PRELIMINARY_BAND[0]}-{PRELIMINARY_BAND[1]}; fit on "
+        f"{counts['turns_scored']} scored turns ({counts['rows']} "
+        f"turn-track rows, {counts['positives']} positives) from a "
+        "sampled replay, so treat as preliminary and refit on "
+        "full-episode chunked scores (Task 3)."
+    )
 
     width_strata: dict[str, Any] = {}
     for name, _low, _high in WIDTH_BINS:
@@ -323,7 +374,10 @@ def calibrate(
         "counts": counts,
         "legacy_entries_excluded": legacy,
         "ap": average_precision(rows),
-        "recommended_floor": floor,
+        "best_f1_floor": best_f1,
+        "preliminary_floor": preliminary,
+        "recommended_floor": preliminary,
+        "floor_rationale": rationale,
         "best": best_row,
         "sweep": overall_sweep,
         "linkage": {
@@ -332,6 +386,7 @@ def calibrate(
             "fraction": (counts["linked_turns"] / scored) if scored else None,
         },
         "strata": {"width": width_strata, "visibility": visibility},
+        "metadata": metadata or {},
         "threshold_storage": (
             "recommendation_only_no_asd_calibration_path"
         ),
@@ -348,6 +403,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--turns", required=True, type=Path)
     parser.add_argument("--tracks", required=True, type=Path)
     parser.add_argument("--speaker-map", type=Path, default=None)
+    parser.add_argument("--metadata", type=Path, default=None)
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args(argv)
 
@@ -362,8 +418,14 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--speaker-map must contain a JSON object")
         speaker_map = {str(k): str(v) for k, v in loaded.items()}
 
+    metadata: dict[str, Any] = {}
+    if args.metadata is not None:
+        loaded_meta = _load_json(args.metadata)
+        if not isinstance(loaded_meta, dict):
+            parser.error("--metadata must contain a JSON object")
+        metadata = loaded_meta
     report = calibrate(
-        _load_json(args.asd), turns_raw, tracks_raw, speaker_map
+        _load_json(args.asd), turns_raw, tracks_raw, speaker_map, metadata
     )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(
@@ -375,7 +437,8 @@ def main(argv: list[str] | None = None) -> int:
         "ASD calibration: "
         f"turns scored {counts['turns_scored']}/{counts['turns_total']}, "
         f"rows {counts['rows']} (positives {counts['positives']}), "
-        f"AP {report['ap']}, recommended floor {report['recommended_floor']}, "
+        f"AP {report['ap']}, best-F1 floor {report['best_f1_floor']}, "
+        f"preliminary floor {report['preliminary_floor']}, "
         f"linkage {linkage['linked_turns']}/{linkage['scored_turns']} "
         f"({linkage['fraction']})"
     )

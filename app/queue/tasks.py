@@ -111,7 +111,7 @@ async def embed_voices(
             }
 
 
-@register_task("detect_asd", queue="gpu:0", timeout_s=3600, max_tries=1)
+@register_task("detect_asd", queue="gpu:0", timeout_s=6 * 3600, max_tries=1)
 async def detect_asd(ctx: dict[str, Any], episode_id: str) -> dict[str, object]:
     async with gpu_lock(ctx, "0"):
         await report_progress(ctx, 0.01, "active-speaker scoring started")

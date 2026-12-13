@@ -502,6 +502,8 @@ def test_analysis_tasks_are_registered_on_expected_queues() -> None:
         assert TASK_REGISTRY.get(kind).queue == "gpu:0"
     backfill = TASK_REGISTRY.get("backfill_asd_tracks")
     assert backfill.queue == "cpu"
+    # Full-episode ASD scoring is long-job class work (see analyze_episode).
+    assert TASK_REGISTRY.get("detect_asd").timeout_s == 6 * 3600
 
 
 async def test_detect_faces_clusters_replaces_rows_and_writes_thumbnails(
@@ -2838,6 +2840,109 @@ async def test_backfill_asd_uses_stored_start_origin(
     assert linked == 1
     assert turn.asd_score == pytest.approx(0.9)
     assert turn.face_track_id == track.id
+
+def _stub_resume_chunk_provider(
+    monkeypatch: pytest.MonkeyPatch,
+    calls: list[float],
+    failing: dict[str, float | None],
+) -> None:
+    """Chunk provider recording track starts; optionally fails at one."""
+
+    def factory(_path: Any, **_kwargs: Any) -> Any:
+        def provider(track: Any) -> Iterator[tuple[float, list[np.ndarray]]]:
+            calls.append(float(track.start_s))
+            if failing.get("at") == float(track.start_s):
+                raise RuntimeError("simulated scoring failure")
+            return [(float(track.start_s), [np.zeros((112, 112), np.uint8)])]
+
+        return provider
+
+    monkeypatch.setattr(
+        "app.services.tracks.make_track_chunk_provider", factory
+    )
+
+
+async def test_detect_asd_resume_skips_completed_tracks(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    angle = next(source for source in episode.sources if source.kind == "angle")
+    tracks = [
+        await _face_track(
+            uow, episode, start_s=float(start), end_s=float(start) + 1.0, source=angle
+        )
+        for start in (0, 1, 2)
+    ]
+    scorer = FakeAsdScorer()
+    scorer.frames = {
+        (angle.id, 0.0): [0.1],
+        (angle.id, 1.0): [0.2],
+        (angle.id, 2.0): [0.3],
+    }
+    _patch_asd_front_end(monkeypatch, scorer)
+    calls: list[float] = []
+    failing: dict[str, float | None] = {"at": 1.0}
+    _stub_resume_chunk_provider(monkeypatch, calls, failing)
+    service = TrackService(uow, datasets_dir=datasets, store=store)
+
+    with pytest.raises(RuntimeError, match="simulated scoring failure"):
+        await service.detect_asd(episode.id)
+
+    prefix = (
+        f"datasets/{_workspace_of(angle)}" if _workspace_of(angle) else "datasets"
+    )
+    partial_key = analysis_key(prefix, "asd.partial.json")
+    partial = json.loads(store.objects[partial_key])
+    assert [entry["track_id"] for entry in partial["tracks"]] == [str(tracks[0].id)]
+
+    failing["at"] = None
+    calls.clear()
+    entries = await service.detect_asd(episode.id)
+
+    # Track 1 (start 0.0) resumes from the partial; only 2 and 3 score.
+    assert calls == [1.0, 2.0]
+    assert [entry["score"] for entry in entries] == pytest.approx([0.1, 0.2, 0.3])
+    payload = _asd_payload(store, angle)
+    assert [entry["track_id"] for entry in payload["tracks"]] == [
+        str(track.id) for track in tracks
+    ]
+    assert payload["fingerprint"] == partial["fingerprint"]
+    assert partial_key not in store.objects
+
+
+async def test_detect_asd_fingerprint_change_invalidates_partial(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    angle = next(source for source in episode.sources if source.kind == "angle")
+    await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=angle)
+    await _face_track(uow, episode, start_s=1.0, end_s=2.0, source=angle)
+    scorer = FakeAsdScorer()
+    scorer.frames = {(angle.id, 0.0): [0.1], (angle.id, 1.0): [0.2]}
+    _patch_asd_front_end(monkeypatch, scorer)
+    calls: list[float] = []
+    failing: dict[str, float | None] = {"at": 1.0}
+    _stub_resume_chunk_provider(monkeypatch, calls, failing)
+    service = TrackService(uow, datasets_dir=datasets, store=store)
+
+    with pytest.raises(RuntimeError, match="simulated scoring failure"):
+        await service.detect_asd(episode.id)
+
+    # A score-affecting config change invalidates the resume cache:
+    # track 1 is scored again instead of resumed.
+    monkeypatch.setattr(settings, "asd_tracked_crops", True)
+    failing["at"] = None
+    calls.clear()
+    await service.detect_asd(episode.id)
+
+    assert calls == [0.0, 1.0]
+
 
 
 

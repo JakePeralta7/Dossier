@@ -1139,6 +1139,99 @@ class TrackService(BaseService):
 
     # ------------------------------------------------------------------ active speaker
 
+    async def _load_asd_partial(
+        self,
+        workspace_prefix: str,
+        fingerprint: str,
+        known_ids: set[UUID],
+    ) -> tuple[dict[UUID, dict[str, Any]], dict[UUID, float]]:
+        """Completed per-track entries from an interrupted detect_asd run.
+
+        Only entries stored under the same resume fingerprint count;
+        anything else (missing, malformed, stale fingerprint) yields
+        empty maps and the caller re-scores from scratch.
+        """
+
+        key = analysis_key(workspace_prefix, "asd.partial.json")
+        if await self._store.head(key) is None:
+            return {}, {}
+        try:
+            payload = json.loads(await _get_store_text(self._store, key))
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            logger.warning("ignoring malformed ASD partial file: %s", exc)
+            return {}, {}
+        if not isinstance(payload, dict) or payload.get("fingerprint") != fingerprint:
+            return {}, {}
+        scores: dict[UUID, float] = {}
+        raw_scores = payload.get("scores")
+        if isinstance(raw_scores, list):
+            for item in raw_scores:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    score_id = UUID(str(item["track_id"]))
+                    value = float(item["score"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if math.isfinite(value):
+                    scores[score_id] = value
+        done: dict[UUID, dict[str, Any]] = {}
+        raw_tracks = payload.get("tracks")
+        if not isinstance(raw_tracks, list):
+            return {}, {}
+        for entry in raw_tracks:
+            if not isinstance(entry, dict):
+                continue
+            raw_values = entry.get("frame_scores")
+            start_raw = entry.get("start_s")
+            if (
+                not isinstance(raw_values, list)
+                or isinstance(start_raw, bool)
+                or not isinstance(start_raw, (int, float))
+                or not math.isfinite(float(start_raw))
+            ):
+                continue
+            try:
+                track_id = UUID(str(entry["track_id"]))
+                source_id = UUID(str(entry["source_id"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if track_id not in known_ids or track_id in done:
+                continue
+            values: list[float] = []
+            valid = True
+            for value in raw_values:
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or not math.isfinite(float(value))
+                ):
+                    valid = False
+                    break
+                values.append(float(value))
+            if not valid:
+                continue
+            end_raw = entry.get("end_s")
+            end_s = (
+                float(end_raw)
+                if isinstance(end_raw, (int, float))
+                and not isinstance(end_raw, bool)
+                and math.isfinite(float(end_raw))
+                else float(start_raw) + len(values) / ASD_FPS
+            )
+            done[track_id] = {
+                "source_id": str(source_id),
+                "track_id": str(track_id),
+                "start_s": float(start_raw),
+                "end_s": end_s,
+                "fps": 25,
+                "frame_scores": values,
+            }
+            scores.setdefault(
+                track_id, float(np.mean(values)) if values else 0.0
+            )
+        return done, scores
+
     async def detect_asd(
         self, episode_id: UUID, progress: Progress | None = None
     ) -> list[dict[str, Any]]:
@@ -1166,6 +1259,10 @@ class TrackService(BaseService):
         episode_key = episode.id
         await self._uow.end_read_transaction()
         if not angles:
+            with suppress(Exception):
+                await self._store.delete(
+                    analysis_key(prefix, "asd.partial.json")
+                )
             await self._write_analysis(
                 "asd.json", {"scores": [], "tracks": []}, root=root, workspace_prefix=prefix
             )
@@ -1182,9 +1279,38 @@ class TrackService(BaseService):
         # scorer this call builds. The scored angles stay pinned in the
         # working-set cache while ffprobe/crops/decode read them.
         scored_angles = [source for source in angles if by_source.get(source.id)]
-        entries: list[dict[str, Any]] = []
-        frame_entries: list[dict[str, Any]] = []
         frames_by_track: dict[UUID, list[float]] = {}
+        # Incremental persistence: after each track, the completed
+        # entries are rewritten to analysis/asd.partial.json under a
+        # resume fingerprint (model + score-affecting config + track
+        # set). A timeout/cancel loses at most the track in flight;
+        # a re-run under the same fingerprint skips completed tracks.
+        # The final asd.json assembly below stays all-or-nothing.
+        ordered_ids = [
+            track.id
+            for source in angles
+            for track in by_source.get(source.id, [])
+        ]
+        fingerprint = _asd_resume_fingerprint(track_refs)
+        done, done_scores = await self._load_asd_partial(
+            prefix, fingerprint, {track.id for track in track_refs}
+        )
+
+        async def write_partial() -> None:
+            await self._write_analysis(
+                "asd.partial.json",
+                {
+                    "fingerprint": fingerprint,
+                    "tracks": [done[tid] for tid in ordered_ids if tid in done],
+                    "scores": [
+                        {"track_id": str(tid), "score": done_scores[tid]}
+                        for tid in ordered_ids
+                        if tid in done_scores
+                    ],
+                },
+                root=root,
+                workspace_prefix=prefix,
+            )
         async with pinned_source_paths(
             self._store, self._cache, scored_angles
         ) as paths:
@@ -1208,18 +1334,37 @@ class TrackService(BaseService):
                     sampling_interval_s=sampling_every_s,
                     tracked_crops=settings.asd_tracked_crops,
                 )
-            scorer = self._make_asd_scorer(providers) if providers else None
+            scorer: ActiveSpeakerDetector | None = None
+            total_tracks = max(1, len(ordered_ids))
+            completed_count = 0
 
-            for index, source in enumerate(angles):
+            for source in angles:
                 source_tracks = by_source.get(source.id, [])
-                if not source_tracks or scorer is None:
+                if not source_tracks or not providers:
                     continue
                 path = paths[source.id]
-                # Decode the angle's audio once; every track slices it.
-                samples = await decode_audio_async(
-                    path, sample_rate=DEFAULT_SAMPLE_RATE
-                )
+                # Decode the angle's audio once, lazily: an angle whose
+                # tracks all resumed needs no decode at all.
+                samples: np.ndarray | None = None
                 for track in source_tracks:
+                    if track.id in done:
+                        frames_by_track[track.id] = [
+                            float(score)
+                            for score in done[track.id]["frame_scores"]
+                        ]
+                        completed_count += 1
+                        await report(
+                            0.1 + 0.8 * completed_count / total_tracks,
+                            f"active-speaker track {completed_count}/"
+                            f"{total_tracks} (resumed)",
+                        )
+                        continue
+                    if scorer is None:
+                        scorer = self._make_asd_scorer(providers)
+                    if samples is None:
+                        samples = await decode_audio_async(
+                            path, sample_rate=DEFAULT_SAMPLE_RATE
+                        )
                     data = FaceTrackData(
                         source_id=track.source_id,
                         start_s=track.start_s,
@@ -1259,41 +1404,48 @@ class TrackService(BaseService):
                             float(score) for score in chunk_scores
                         )
                     frames_by_track[track.id] = frame_scores
-                    frame_entries.append(
-                        {
-                            "source_id": str(track.source_id),
-                            "track_id": str(track.id),
-                            "start_s": float(track.start_s),
-                            "end_s": float(track.start_s)
-                            + len(frame_scores) / ASD_FPS,
-                            "fps": 25,
-                            "frame_scores": frame_scores,
-                        }
-                    )
+                    done[track.id] = {
+                        "source_id": str(track.source_id),
+                        "track_id": str(track.id),
+                        "start_s": float(track.start_s),
+                        "end_s": float(track.start_s)
+                        + len(frame_scores) / ASD_FPS,
+                        "fps": 25,
+                        "frame_scores": frame_scores,
+                    }
                     if frame_scores:
-                        entries.append(
-                            {
-                                "track_id": str(track.id),
-                                "score": float(np.mean(frame_scores)),
-                            }
-                        )
+                        done_scores[track.id] = float(np.mean(frame_scores))
                     else:
                         logger.warning(
                             "active speaker backend returned no frame scores for "
                             "track %s",
                             track.id,
                         )
-                        entries.append({"track_id": str(track.id), "score": 0.0})
-                await report(
-                    0.1 + 0.8 * (index + 1) / len(angles),
-                    f"scored {source.key}",
-                )
+                        done_scores[track.id] = 0.0
+                    # Persist before reporting: a failure from here on
+                    # loses at most the NEXT track, never this one.
+                    await write_partial()
+                    completed_count += 1
+                    await report(
+                        0.1 + 0.8 * completed_count / total_tracks,
+                        f"active-speaker track {completed_count}/{total_tracks}",
+                    )
 
+        # All-or-nothing assembly: every scored angle track exactly
+        # once, in deterministic angle/track order, whether its scores
+        # came from this run or a resumed partial.
+        frame_entries = [done[tid] for tid in ordered_ids if tid in done]
+        entries = [
+            {"track_id": str(tid), "score": done_scores[tid]}
+            for tid in ordered_ids
+            if tid in done
+        ]
         payload: dict[str, Any]
         if frame_entries:
             payload = {
                 "source_id": str(angles[0].id),
                 "fps": 25,
+                "fingerprint": fingerprint,
                 "tracks": frame_entries,
                 "scores": entries,
             }
@@ -1306,6 +1458,8 @@ class TrackService(BaseService):
         await self._write_analysis(
             "asd.json", payload, root=root, workspace_prefix=prefix
         )
+        with suppress(Exception):
+            await self._store.delete(analysis_key(prefix, "asd.partial.json"))
         program = next(
             (source for source in angles if source.role == "program"), angles[0]
         )
@@ -2615,6 +2769,50 @@ def _asd_frame_better(
     if timestamp_s != best_timestamp_s:
         return timestamp_s < best_timestamp_s
     return track_id < best_track_id
+
+
+def _asd_resume_fingerprint(tracks: Sequence[_TrackRef]) -> str:
+    """Resume key for incremental ASD scoring (see detect_asd).
+
+    Covers score-affecting inputs only: model artifact bytes (path
+    string when unreadable), backend name, tracked-crops switch, and
+    the full track set (ids, intervals, boxes, detections). Fusion-only
+    settings (smoothing, competition, aggregation) are excluded on
+    purpose: they re-apply at fuse time and must not invalidate
+    stored frame scores.
+    """
+
+    digest = hashlib.sha256()
+    model_path = Path(settings.asd_model_path)
+    try:
+        digest.update(model_path.read_bytes())
+    except OSError:
+        digest.update(str(model_path).encode("utf-8"))
+    digest.update(settings.asd_backend.encode("utf-8"))
+    digest.update(
+        b"tracked:" + str(bool(settings.asd_tracked_crops)).encode("utf-8")
+    )
+    for track in sorted(tracks, key=lambda item: str(item.id)):
+        digest.update(str(track.id).encode("utf-8"))
+        digest.update(str(track.source_id).encode("utf-8"))
+        for value in (
+            track.start_s,
+            track.end_s,
+            track.cx,
+            track.cy,
+            track.w,
+            track.h,
+        ):
+            digest.update(repr(float(value)).encode("utf-8"))
+        if track.detections:
+            digest.update(
+                json.dumps(track.detections, sort_keys=True, default=str).encode(
+                    "utf-8"
+                )
+            )
+        else:
+            digest.update(b"none")
+    return digest.hexdigest()
 
 
 def _program_frame_scores(

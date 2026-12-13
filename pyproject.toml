@@ -45,7 +45,22 @@ dev = [
 worker = [
   "opencv-python-headless>=4.10,<5",
   "sherpa-onnx>=1.12,<2",
-  "onnxruntime>=1.20,<2",
+  # GPU build pinned to the CUDA 12 line: 1.24.4 is the newest cp314
+  # wheel whose CUDA provider loads from pip-distributed CUDA 12
+  # runtime libraries (1.32 needs system CUDA 13 + cuDNN 9, absent
+  # from python:3.14-slim). Verified in a --gpus all throwaway
+  # container: tiny MatMul and the real asd.onnx both session-bind
+  # CUDAExecutionProvider. Linux-only runtime libs (Windows hosts
+  # run the CPU provider via fallback).
+  "onnxruntime-gpu==1.24.4",
+  "nvidia-cublas-cu12; sys_platform == 'linux'",
+  "nvidia-cuda-runtime-cu12; sys_platform == 'linux'",
+  "nvidia-cudnn-cu12; sys_platform == 'linux'",
+  "nvidia-cufft-cu12; sys_platform == 'linux'",
+  "nvidia-curand-cu12; sys_platform == 'linux'",
+  "nvidia-cusolver-cu12; sys_platform == 'linux'",
+  "nvidia-cusparse-cu12; sys_platform == 'linux'",
+  "nvidia-nvjitlink-cu12; sys_platform == 'linux'",
 ]
 # Local ASR for the `transcribe` task. The worker image installs it; the API
 # and FilmCraft images do not, so `app/asr` imports it lazily. (PyAV itself is
