@@ -11,6 +11,7 @@ from sqlalchemy import delete, text
 from app.models.face_identity_match import FaceIdentityMatch
 from app.models.face_track import FaceTrack
 from app.models.person_match import PersonMatch
+from app.models.speaker_audit import EpisodeSpeakerAudit
 from app.models.speaker_turn import SpeakerTurn
 from app.repositories.base import BaseRepository
 from app.repositories.registry import register_repository
@@ -132,3 +133,26 @@ class PersonMatchRepository(BaseRepository[PersonMatch]):
             PersonMatch.cluster == cluster,
         )
         return await self._session.scalar(stmt)
+
+
+@register_repository(EpisodeSpeakerAudit)
+class EpisodeSpeakerAuditRepository(BaseRepository[EpisodeSpeakerAudit]):
+    model = EpisodeSpeakerAudit
+
+    def _order_by(self) -> Sequence[Any]:
+        return (EpisodeSpeakerAudit.person_id, EpisodeSpeakerAudit.id)
+
+    async def list_for_episode(self, episode_id: UUID) -> list[EpisodeSpeakerAudit]:
+        stmt = (
+            self._select()
+            .where(EpisodeSpeakerAudit.episode_id == episode_id)
+            .order_by(*self._order_by())
+        )
+        return list((await self._session.scalars(stmt)).all())
+
+    async def delete_for_episode(self, episode_id: UUID) -> None:
+        await self._session.execute(
+            delete(EpisodeSpeakerAudit).where(
+                EpisodeSpeakerAudit.episode_id == episode_id
+            )
+        )

@@ -59,6 +59,7 @@ from app.services.tracks import (
     _turn_asd_score,
     _voice_window_quality,
     _voice_windows,
+    _voice_windows_detailed,
     _VoiceWindow,
     _window_dbfs,
 )
@@ -3032,7 +3033,15 @@ async def test_embed_voices_writes_normalised_analysis_file(
         assert entry["dim"] == 192
         assert np.linalg.norm(entry["vector"]) == pytest.approx(1.0, abs=1e-5)
         # Back-compat centroid fields keep names/types; ``windows`` is additive.
-        assert set(entry) == {"cluster", "model", "dim", "quality", "vector", "windows"}
+        assert set(entry) == {
+            "cluster",
+            "model",
+            "dim",
+            "quality",
+            "vector",
+            "window_stats",
+            "windows",
+        }
         assert 0.0 <= entry["quality"] <= 1.0
         assert entry["windows"]
         for window in entry["windows"]:
@@ -3110,6 +3119,89 @@ def test_voice_windows_turn_flag_and_min_duration_boundary() -> None:
     # The flagged turn taints its only window; exactly-minimum survives,
     # just-below-minimum (outside the float tolerance) drops.
     assert [(w.start_s, w.overlap) for w in windows] == [(0.0, True), (10.0, False)]
+
+
+def test_voice_windows_join_gaps_snap_to_pauses_and_absorb_tails() -> None:
+    # Gaps of 0.2 s and 0.3 s join into one segment [0, 9.5]; the first
+    # cut targets 4.0 s but snaps to the 4.7 s pause boundary, so both
+    # windows are pause-bounded and nothing is truncated.
+    turns = [
+        _turn("mic:a", 0.0, 2.5),
+        _turn("mic:a", 2.7, 4.7),
+        _turn("mic:a", 5.0, 9.5),
+    ]
+    batch = _voice_windows_detailed(
+        turns, window_s=4.0, min_window_s=1.0, max_windows=24
+    )
+    assert [(w.start_s, w.end_s) for w in batch.windows] == [(0.0, 4.7), (4.7, 9.5)]
+    assert [w.pause_bounded_end for w in batch.windows] == [True, True]
+    assert batch.stats == {
+        "segments": 1,
+        "joined_turns": 2,
+        "dropped_segments": 0,
+        "candidates": 2,
+        "truncated": 0,
+        "pause_bounded_ends": 2,
+        "selected": 2,
+    }
+
+    # A snapped cut at 4.8 s would strand a 0.7 s tail; it is absorbed
+    # into the window instead of dropped as a sub-minimum cut.
+    absorb = _voice_windows(
+        [_turn("mic:a", 0.0, 4.8), _turn("mic:a", 5.0, 5.5)],
+        window_s=4.0,
+        min_window_s=1.0,
+        max_windows=24,
+    )
+    assert [(w.start_s, w.end_s) for w in absorb] == [(0.0, 5.5)]
+
+    # join_gap_s=0 disables joining: the two turns cut separately.
+    split = _voice_windows(
+        [_turn("mic:a", 0.0, 2.5), _turn("mic:a", 2.7, 4.7)],
+        window_s=4.0,
+        min_window_s=1.0,
+        max_windows=24,
+        join_gap_s=0.0,
+    )
+    assert [(w.start_s, w.end_s) for w in split] == [(0.0, 2.5), (2.7, 4.7)]
+
+
+def test_voice_windows_detailed_stats_long_turn_and_dropped_segment() -> None:
+    # One long turn: two full mid-speech cuts plus a short final window
+    # that ends at the segment pause (not truncated). A separate
+    # sub-minimum segment drops whole and is counted, not cut.
+    batch = _voice_windows_detailed(
+        [_turn("S0", 0.0, 10.0), _turn("S0", 20.0, 20.5)],
+        window_s=4.0,
+        min_window_s=1.0,
+        max_windows=24,
+    )
+    assert [(w.start_s, w.end_s) for w in batch.windows] == [
+        (0.0, 4.0),
+        (4.0, 8.0),
+        (8.0, 10.0),
+    ]
+    assert batch.stats["segments"] == 2
+    assert batch.stats["dropped_segments"] == 1
+    assert batch.stats["candidates"] == 3
+    assert batch.stats["truncated"] == 0
+    assert batch.stats["pause_bounded_ends"] == 1
+    assert batch.stats["selected"] == 3
+
+
+def test_voice_windows_join_preserves_overlap_flag() -> None:
+    # A flagged constituent turn taints the joined window it feeds;
+    # the window is kept (pooling weights it down), never dropped.
+    windows = _voice_windows(
+        [_turn("mic:a", 0.0, 2.0, overlap=True), _turn("mic:a", 2.2, 6.0)],
+        window_s=4.0,
+        min_window_s=1.0,
+        max_windows=24,
+    )
+    assert [(w.start_s, w.end_s, w.overlap) for w in windows] == [
+        (0.0, 4.0, True),
+        (4.0, 6.0, False),
+    ]
 
 
 def test_voice_window_quality_weights() -> None:

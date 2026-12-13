@@ -700,6 +700,10 @@ class Settings(BaseSettings):
     voice_window_s: float = Field(default=4.0, gt=0)
     voice_min_window_s: float = Field(default=1.0, ge=0)
     voice_max_windows: int = Field(default=24, ge=1)
+    # Same-cluster turns separated by at most this gap are joined before
+    # voice windows are cut, so a breath pause inside one utterance no
+    # longer truncates a window mid-word or drops its sub-minimum tail.
+    voice_join_gap_s: float = Field(default=0.3, ge=0)
     # Crosstalk gate, in dBFS relative to the loudest competing mic.
     # Sign convention: a window is kept only when
     # ``own_dbfs >= max_other_dbfs + voice_crosstalk_gate_db`` at the same

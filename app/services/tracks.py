@@ -1,4 +1,4 @@
-﻿"""Analysis orchestration: face tracks, diarization, voiceprints and ASD.
+"""Analysis orchestration: face tracks, diarization, voiceprints and ASD.
 
 The transport-neutral service the queue tasks call. It resolves the configured
 backends from their registries, does all media/model work off the event loop,
@@ -77,9 +77,16 @@ from app.media.vad import speech_intervals
 from app.models.episode import Episode
 from app.models.face_track import FaceTrack
 from app.models.source import Source
+from app.models.speaker_audit import EpisodeSpeakerAudit
 from app.models.speaker_turn import SpeakerTurn
 from app.repositories.episode import SourceRepository
-from app.repositories.track import FaceTrackRepository, SpeakerTurnRepository
+from app.repositories.person import PersonRepository
+from app.repositories.track import (
+    EpisodeSpeakerAuditRepository,
+    FaceTrackRepository,
+    PersonMatchRepository,
+    SpeakerTurnRepository,
+)
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService, PageResult
 from app.services.paths import (
@@ -132,6 +139,14 @@ ASD_TIME_EPSILON = 1e-6
 # Two turns from different clusters overlap when they share more than this
 # much airtime. Both turns are kept; overlap is a signal, not a dedupe rule.
 OVERLAP_MIN_S = 0.05
+# A voice-window cut may move this far to land on a VAD pause boundary
+# (a constituent turn edge inside a joined segment) instead of cutting
+# mid-word at the exact window target.
+VOICE_WINDOW_SNAP_S = 1.0
+# Speech seconds at or above which the speaker audit counts a person as
+# detected; below it a speaker is low-activity (or lost when expected
+# speech is above the floor and nothing was detected).
+AUDIT_MIN_DETECTED_SPEECH_S = 10.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -796,6 +811,65 @@ class TrackService(BaseService):
                         )
                     )
                 )
+        await self.audit_episode_speakers(episode_key)
+        return rows
+
+    # ------------------------------------------------------------------ speaker audit
+
+    async def audit_episode_speakers(
+        self, episode_id: UUID
+    ) -> list[EpisodeSpeakerAudit]:
+        # Recompute expected-vs-detected speech rows for the show roster.
+        # Expected speech is the union of a person's confirmed
+        # mic-cluster turns (mic truth; bleed-inflated on lav sources, so
+        # an upper bound, not solo speech). Detected speech is the union
+        # of materialised turn time in clusters confirmed-matched to the
+        # person. Unconfirmed matches never attribute speech.
+        episode = await self._episode(episode_id)
+        turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(
+            episode.id
+        )
+        matches = await self._uow.repo(PersonMatchRepository).list_for_episode(
+            episode.id
+        )
+        persons = await self._uow.repo(PersonRepository).list_by_show(
+            episode.show_id
+        )
+        cluster_person: dict[str, UUID] = {
+            match.cluster: match.person_id
+            for match in matches
+            if match.confirmed and match.person_id is not None
+        }
+        expected: dict[UUID, list[tuple[float, float]]] = defaultdict(list)
+        detected_map: dict[UUID, list[tuple[float, float]]] = defaultdict(list)
+        for turn in turns:
+            person_id = cluster_person.get(turn.cluster)
+            if person_id is None:
+                continue
+            interval = (float(cast(Any, turn.start_s)), float(cast(Any, turn.end_s)))
+            detected_map[person_id].append(interval)
+            if turn.cluster.startswith("mic:"):
+                expected[person_id].append(interval)
+        rows: list[EpisodeSpeakerAudit] = []
+        for person in persons:
+            expected_s = _union_speech_s(expected.get(person.id, []))
+            detected_s = _union_speech_s(detected_map.get(person.id, []))
+            detected_flag, reason = _audit_reason(expected_s, detected_s)
+            rows.append(
+                EpisodeSpeakerAudit(
+                    episode_id=episode.id,
+                    person_id=person.id,
+                    expected_speech_s=expected_s,
+                    detected_speech_s=detected_s,
+                    detected=detected_flag,
+                    reason=reason,
+                )
+            )
+        repository = self._uow.repo(EpisodeSpeakerAuditRepository)
+        async with self._uow.transaction():
+            await repository.delete_for_episode(episode.id)
+            for row in rows:
+                await repository.add(row)
         return rows
 
     # ------------------------------------------------------------------ program mix
@@ -913,8 +987,10 @@ class TrackService(BaseService):
         """Embed per-window voiceprints per cluster and pool each centroid.
 
         Each cluster's turns (in time order) are cut into
-        ``settings.voice_window_s`` windows; windows shorter than
-        ``settings.voice_min_window_s`` are dropped and at most
+        ``settings.voice_window_s`` windows cut from same-cluster turns
+        joined across pauses up to ``settings.voice_join_gap_s`` (see
+        :func:`_voice_windows_detailed`; sub-minimum tails are absorbed
+        into the previous window, not dropped) and at most
         ``settings.voice_max_windows`` windows spread evenly over the
         cluster's speech timeline are kept (see :func:`_voice_windows`).
         When ``settings.voice_crosstalk_gate_db`` is set, every mic
@@ -1038,13 +1114,15 @@ class TrackService(BaseService):
             if samples is None:
                 continue
 
-            windows = _voice_windows(
+            window_batch = _voice_windows_detailed(
                 cluster_turns,
                 window_s=settings.voice_window_s,
                 min_window_s=settings.voice_min_window_s,
                 max_windows=settings.voice_max_windows,
                 other_turns=[turn for turn in turn_data if turn.cluster != cluster],
+                join_gap_s=settings.voice_join_gap_s,
             )
+            windows = window_batch.windows
             if gate_db is not None and source.kind == "mic":
                 others = [
                     decoded_samples
@@ -1123,6 +1201,7 @@ class TrackService(BaseService):
                     "dim": dimension,
                     "quality": round(pooled.quality, 4),
                     "vector": pooled.vector.tolist(),
+                    "window_stats": window_batch.stats,
                     "windows": window_entries,
                 }
             )
@@ -2271,6 +2350,34 @@ class TrackService(BaseService):
         return cast(ActiveSpeakerDetector, scorer)
 
 
+def _audit_reason(expected_s: float, detected_s: float) -> tuple[bool, str]:
+    """(detected, reason) for one audit row's expected/detected speech."""
+    if detected_s >= AUDIT_MIN_DETECTED_SPEECH_S:
+        return True, "ok"
+    if detected_s > 0.0:
+        return False, "low_activity"
+    if expected_s >= AUDIT_MIN_DETECTED_SPEECH_S:
+        return False, "lost"
+    return False, "no_speech"
+
+
+def _union_speech_s(intervals: Sequence[tuple[float, float]]) -> float:
+    """Total length of the union of [start, end] intervals."""
+
+    total = 0.0
+    cursor_end: float | None = None
+    for start_s, end_s in sorted(intervals):
+        if end_s <= start_s:
+            continue
+        if cursor_end is None or start_s > cursor_end:
+            total += end_s - start_s
+            cursor_end = end_s
+        elif end_s > cursor_end:
+            total += end_s - cursor_end
+            cursor_end = end_s
+    return total
+
+
 def _mark_overlaps(turns: Sequence[SpeakerTurnData]) -> list[SpeakerTurnData]:
     """Flag turns that share more than ``OVERLAP_MIN_S`` with another cluster.
 
@@ -2308,6 +2415,7 @@ class _VoiceWindow:
     start_s: float
     end_s: float
     overlap: bool = False
+    pause_bounded_end: bool = False
 
     @property
     def duration_s(self) -> float:
@@ -2345,62 +2453,195 @@ def _voice_evidence_factor(surviving_speech_s: float, window_s: float) -> float:
     return min(1.0, max(0.0, float(surviving_speech_s)) / (4.0 * window_s))
 
 
-def _voice_windows(
+@dataclass(frozen=True, slots=True)
+class _JoinedSegment:
+    """Same-cluster turns joined across short pauses, for window cutting.
+
+    turns are the constituent VAD turns in time order; their start/end
+    points are the pause boundaries window cuts snap to.
+    """
+
+    start_s: float
+    end_s: float
+    turns: tuple[SpeakerTurnData, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _VoiceWindowBatch:
+    """Cut windows plus provenance counters for voiceprints.json."""
+
+    windows: list[_VoiceWindow]
+    stats: dict[str, int]
+
+
+def _join_same_cluster_turns(
+    turns: Sequence[SpeakerTurnData], join_gap_s: float
+) -> list[_JoinedSegment]:
+    """Join same-cluster turns whose gap is at most join_gap_s seconds.
+
+    Overlapping same-cluster turns (negative gap) join too. Materialised
+    speaker_turn rows are untouched: joining is a voice-window-layer
+    decision, so short backchannel turns survive as events.
+    """
+
+    if join_gap_s < 0:
+        raise ValueError("voice join gap must be non-negative")
+    segments: list[_JoinedSegment] = []
+    for turn in sorted(turns, key=lambda item: (item.start_s, item.end_s)):
+        if turn.end_s <= turn.start_s:
+            continue
+        if segments and turn.start_s - segments[-1].end_s <= join_gap_s:
+            previous = segments[-1]
+            segments[-1] = _JoinedSegment(
+                start_s=previous.start_s,
+                end_s=max(previous.end_s, float(turn.end_s)),
+                turns=previous.turns + (turn,),
+            )
+        else:
+            segments.append(
+                _JoinedSegment(
+                    start_s=float(turn.start_s),
+                    end_s=float(turn.end_s),
+                    turns=(turn,),
+                )
+            )
+    return segments
+
+
+def _segment_window_spans(
+    segment: _JoinedSegment, *, window_s: float, min_window_s: float
+) -> list[tuple[float, float, bool]]:
+    """Cut one joined segment into (start, end, pause_bounded_end) spans.
+
+    Windows target window_s from the previous cut. A cut snaps to the
+    nearest constituent turn boundary (a VAD pause) within
+    VOICE_WINDOW_SNAP_S of the target when one exists, so windows end at
+    pauses instead of mid-word. A remaining tail of at most
+    window_s + min_window_s becomes one final pause-bounded window, and
+    a shorter tail after a snapped or hard cut is absorbed into the
+    current window rather than dropped.
+    """
+
+    start_s, end_s = segment.start_s, segment.end_s
+    boundaries = sorted(
+        {
+            point
+            for turn in segment.turns
+            for point in (float(turn.start_s), float(turn.end_s))
+            if start_s < point < end_s
+        }
+    )
+    spans: list[tuple[float, float, bool]] = []
+    cursor = start_s
+    while cursor < end_s:
+        remaining = end_s - cursor
+        if remaining <= window_s + min_window_s:
+            spans.append((cursor, end_s, True))
+            break
+        target = cursor + window_s
+        snapped = min(
+            (
+                point
+                for point in boundaries
+                if point > cursor + min_window_s
+                and abs(point - target) <= VOICE_WINDOW_SNAP_S
+            ),
+            key=lambda point: (abs(point - target), point),
+            default=None,
+        )
+        window_end = snapped if snapped is not None else target
+        pause_bounded = snapped is not None
+        if 0.0 < end_s - window_end < min_window_s - 1e-9:
+            window_end = end_s
+            pause_bounded = True
+        spans.append((cursor, window_end, pause_bounded))
+        cursor = window_end
+    return spans
+
+
+def _voice_windows_detailed(
     turns: Sequence[SpeakerTurnData],
     *,
     window_s: float,
     min_window_s: float,
     max_windows: int,
     other_turns: Sequence[SpeakerTurnData] = (),
-) -> list[_VoiceWindow]:
-    """Cut, flag, filter and spread-select voice windows for one cluster.
+    join_gap_s: float = 0.3,
+) -> _VoiceWindowBatch:
+    """Join, cut, flag, filter and spread-select voice windows for one cluster.
 
     Pipeline, in order:
 
-    1. Walk ``turns`` in time order and cut successive ``window_s`` windows
-       from each turn (the last cut of a turn may be shorter).
-    2. Flag a window overlapped when its source turn is flagged or it
-       shares more than ``OVERLAP_MIN_S`` with a turn in ``other_turns``.
-    3. Drop windows shorter than ``min_window_s`` (with a 1e-9 s tolerance
-       for float boundaries at exactly the minimum).
-    4. When more than ``max_windows`` survive, select up to ``max_windows``
-       spread evenly across the cluster's *speech* timeline: each window's
-       coordinate is its start on the concatenated speech axis (turn gaps
-       excluded), targets sit at the quantiles ``k / (max_windows - 1)`` of
-       that axis, and the nearest window to each target wins (ties go to
-       the earlier window; duplicates collapse, so the result holds *up
-       to* ``max_windows`` windows, in time order).
+    1. Join same-cluster turns across gaps of at most join_gap_s into
+       segments (breath pauses inside one utterance).
+    2. Cut windows inside each segment (see _segment_window_spans);
+       segments shorter than min_window_s are dropped whole.
+    3. Flag a window overlapped when a constituent turn is flagged or it
+       shares more than OVERLAP_MIN_S with a turn in other_turns.
+       Overlapped windows are kept; pooling weights them down via
+       VOICE_OVERLAP_WEIGHT.
+    4. Spread-select at most max_windows over the speech timeline:
+       each window's coordinate is its start on the concatenated speech
+       axis (segment gaps excluded), targets sit at the quantiles
+       k / (max_windows - 1), nearest window wins (ties go to the
+       earlier window; duplicates collapse, so the result holds up to
+       max_windows windows, in time order).
+
+    stats keys: segments, joined_turns (turns absorbed into a segment
+    beyond its first), dropped_segments, candidates (pre-spread),
+    truncated (candidates shorter than window_s whose end is not a
+    pause boundary), pause_bounded_ends, selected.
     """
 
     if window_s <= 0:
         raise ValueError("voice window length must be positive")
     if max_windows < 1:
         raise ValueError("voice window cap must be at least 1")
+    segments = _join_same_cluster_turns(turns, join_gap_s)
     candidates: list[_VoiceWindow] = []
-    for turn in sorted(turns, key=lambda item: (item.start_s, item.end_s)):
-        if turn.end_s <= turn.start_s:
+    dropped_segments = 0
+    for segment in segments:
+        if segment.end_s - segment.start_s < min_window_s - 1e-9:
+            dropped_segments += 1
             continue
-        cursor = float(turn.start_s)
-        end = float(turn.end_s)
-        while cursor < end:
-            window_end = min(cursor + window_s, end)
-            overlap = bool(turn.overlap) or any(
-                other.cluster != turn.cluster
-                and min(window_end, other.end_s) - max(cursor, other.start_s)
+        for start_s, end_s, pause_bounded in _segment_window_spans(
+            segment, window_s=window_s, min_window_s=min_window_s
+        ):
+            overlap = any(
+                turn.overlap and turn.start_s < end_s and turn.end_s > start_s
+                for turn in segment.turns
+            ) or any(
+                other.cluster != segment.turns[0].cluster
+                and min(end_s, other.end_s) - max(start_s, other.start_s)
                 > OVERLAP_MIN_S
                 for other in other_turns
             )
             candidates.append(
-                _VoiceWindow(start_s=cursor, end_s=window_end, overlap=overlap)
+                _VoiceWindow(
+                    start_s=start_s,
+                    end_s=end_s,
+                    overlap=overlap,
+                    pause_bounded_end=pause_bounded,
+                )
             )
-            cursor = window_end
-    candidates = [
-        window
-        for window in candidates
-        if window.duration_s >= min_window_s - 1e-9
-    ]
+    stats: dict[str, int] = {
+        "segments": len(segments),
+        "joined_turns": sum(len(segment.turns) - 1 for segment in segments),
+        "dropped_segments": dropped_segments,
+        "candidates": len(candidates),
+        "truncated": sum(
+            1
+            for window in candidates
+            if window.duration_s < window_s - 1e-9 and not window.pause_bounded_end
+        ),
+        "pause_bounded_ends": sum(
+            1 for window in candidates if window.pause_bounded_end
+        ),
+        "selected": 0,
+    }
     if len(candidates) <= max_windows:
-        return candidates
+        stats["selected"] = len(candidates)
+        return _VoiceWindowBatch(windows=candidates, stats=stats)
     # Speech-timeline coordinates: cumulative duration of preceding windows.
     coordinates: list[float] = []
     cursor_s = 0.0
@@ -2418,9 +2659,30 @@ def _voice_windows(
         )
         if nearest not in selected:
             selected.append(nearest)
-    return [candidates[index] for index in sorted(selected)]
+    windows = [candidates[index] for index in sorted(selected)]
+    stats["selected"] = len(windows)
+    return _VoiceWindowBatch(windows=windows, stats=stats)
 
 
+def _voice_windows(
+    turns: Sequence[SpeakerTurnData],
+    *,
+    window_s: float,
+    min_window_s: float,
+    max_windows: int,
+    other_turns: Sequence[SpeakerTurnData] = (),
+    join_gap_s: float = 0.3,
+) -> list[_VoiceWindow]:
+    """Cut voice windows for one cluster; see _voice_windows_detailed."""
+
+    return _voice_windows_detailed(
+        turns,
+        window_s=window_s,
+        min_window_s=min_window_s,
+        max_windows=max_windows,
+        other_turns=other_turns,
+        join_gap_s=join_gap_s,
+    ).windows
 def _window_dbfs(
     samples: np.ndarray, start_s: float, end_s: float, *, sample_rate: int
 ) -> float:

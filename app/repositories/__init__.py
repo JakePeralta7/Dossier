@@ -22,6 +22,7 @@ from app.repositories.resource import ResourceRepository
 from app.repositories.season import SeasonRepository
 from app.repositories.show import ShowRepository
 from app.repositories.track import (
+    EpisodeSpeakerAuditRepository,
     FaceTrackRepository,
     PersonMatchRepository,
     SpeakerTurnRepository,
@@ -32,6 +33,7 @@ __all__ = [
     "REPOSITORY_REGISTRY",
     "BaseRepository",
     "EditProjectRepository",
+    "EpisodeSpeakerAuditRepository",
     "EditProjectRevisionRepository",
     "EpisodeRepository",
     "FaceTrackRepository",

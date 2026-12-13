@@ -494,6 +494,69 @@ def test_storage_columns_removed_0017() -> None:
         engine.dispose()
 
 
+def test_speaker_audit_schema_0021() -> None:
+    _config, engine, _url = _fresh_head()
+    try:
+        with engine.connect() as connection:
+            # 0021: lost-speaker audit. One row per (episode, person);
+            # rows die with their episode or person (CASCADE); speech
+            # totals are non-negative and reason is a closed set.
+            audit_columns = {
+                row[0]: (row[1], row[2], row[3])
+                for row in connection.execute(
+                    text(
+                        "SELECT column_name, data_type, is_nullable, column_default "
+                        "FROM information_schema.columns "
+                        "WHERE table_schema = 'public' AND table_name = 'episode_speaker_audit'"
+                    )
+                )
+            }
+            assert audit_columns == {
+                "id": ("uuid", "NO", "uuidv7()"),
+                "episode_id": ("uuid", "NO", None),
+                "person_id": ("uuid", "NO", None),
+                "expected_speech_s": ("double precision", "NO", None),
+                "detected_speech_s": ("double precision", "NO", None),
+                "detected": ("boolean", "NO", "false"),
+                "reason": ("text", "NO", None),
+                "created_at": ("timestamp with time zone", "NO", "now()"),
+                "updated_at": ("timestamp with time zone", "NO", "now()"),
+            }
+
+            audit_unique = connection.execute(
+                text(
+                    "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                    "WHERE conname = 'uq_episode_speaker_audit_episode_id_person_id'"
+                )
+            ).scalar_one()
+            assert "UNIQUE" in audit_unique
+            assert "episode_id" in audit_unique
+            assert "person_id" in audit_unique
+
+            for constraint in (
+                "fk_episode_speaker_audit_episode_id_episode",
+                "fk_episode_speaker_audit_person_id_person",
+            ):
+                assert connection.execute(
+                    text(
+                        "SELECT confdeltype FROM pg_constraint "
+                        "WHERE conname = :name"
+                    ),
+                    {"name": constraint},
+                ).scalar_one() == "c"
+
+            reason_check = connection.execute(
+                text(
+                    "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                    "WHERE conname = 'ck_episode_speaker_audit_reason'"
+                )
+            ).scalar_one()
+            assert "lost" in reason_check
+            assert "low_activity" in reason_check
+    finally:
+        engine.dispose()
+
+
 def test_season_schema_0018() -> None:
     _config, engine, _url = _fresh_head()
     try:
