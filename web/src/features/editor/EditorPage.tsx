@@ -1,7 +1,7 @@
-import { Alert, Breadcrumbs, Button } from "@ui";
+import { Alert, Breadcrumbs, Button, ConfirmDialog } from "@ui";
 import { ArrowLeft } from "lucide-react";
 import { type MouseEvent, useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../../api/client";
 import { isEpisodeUuid } from "../../api/format";
 import type { EpisodeDetail } from "../../api/types";
@@ -11,8 +11,11 @@ import { type EditorSessionState, useEditorSession } from "./useEditorSession";
 const INVALID_EPISODE_MESSAGE =
   "This link does not point to a valid episode. Open the editor from an episode in Dossier.";
 
+const LEAVE_TITLE = "Leave the editor?";
 const LEAVE_UNSAVED_MESSAGE =
   "Unsaved changes in the editor will be lost. Leave the editor anyway?";
+
+const REOPEN_TITLE = "Reopen the editor?";
 
 const REOPEN_UNSAVED_MESSAGE =
   "Unsaved changes in the editor will be discarded. Reopen the editor anyway?";
@@ -70,8 +73,17 @@ function reopenLabel(state: EditorSessionState, dirty: boolean): string {
  * confirmation and the popstate guard below, which declarative
  * `BrowserRouter` cannot block natively.
  */
+/** A pending unsaved-changes decision, held until the dialog is answered. */
+interface PendingConfirm {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  onConfirm: () => void;
+}
+
 export function EditorPage() {
   const { id = "" } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const episodeId = id;
   const isValidEpisodeId = isEpisodeUuid(episodeId);
   // A malformed id never reaches the API: the hook is parked on `null` (it
@@ -80,6 +92,7 @@ export function EditorPage() {
   const [episodeDetail, setEpisodeDetail] = useState<EpisodeDetail | null>(null);
   const [editJobBusy, setEditJobBusy] = useState<string | null>(null);
   const [editJobNote, setEditJobNote] = useState<string | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
   const episodeTitle = episodeDetail?.title?.trim() ? episodeDetail.title : null;
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const dirtyRef = useRef(session.dirty);
@@ -114,10 +127,15 @@ export function EditorPage() {
       }
       if (!dirtyRef.current) return;
       window.history.pushState(null, "", currentUrlRef.current);
-      if (window.confirm(LEAVE_UNSAVED_MESSAGE)) {
-        allowNextPopStateRef.current = true;
-        window.history.back();
-      }
+      setPendingConfirm({
+        title: LEAVE_TITLE,
+        message: LEAVE_UNSAVED_MESSAGE,
+        confirmLabel: "Discard changes",
+        onConfirm: () => {
+          allowNextPopStateRef.current = true;
+          window.history.back();
+        },
+      });
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -183,14 +201,26 @@ export function EditorPage() {
     if (!session.dirty) return;
     // Modified clicks open a new tab; they are not an in-app departure.
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    if (!window.confirm(LEAVE_UNSAVED_MESSAGE)) {
-      event.preventDefault();
-    }
+    event.preventDefault();
+    setPendingConfirm({
+      title: LEAVE_TITLE,
+      message: LEAVE_UNSAVED_MESSAGE,
+      confirmLabel: "Discard changes",
+      onConfirm: () => navigate(`/episodes/${episodeId}`),
+    });
   };
 
   const handleReopenClick = () => {
-    if (session.dirty && !window.confirm(REOPEN_UNSAVED_MESSAGE)) return;
-    session.reopen();
+    if (!session.dirty) {
+      session.reopen();
+      return;
+    }
+    setPendingConfirm({
+      title: REOPEN_TITLE,
+      message: REOPEN_UNSAVED_MESSAGE,
+      confirmLabel: "Discard changes and reopen",
+      onConfirm: () => session.reopen(),
+    });
   };
 
   const canQueueEditJobs =
@@ -377,6 +407,23 @@ export function EditorPage() {
           />
         ) : null}
       </main>
+
+      <ConfirmDialog
+        open={pendingConfirm !== null}
+        title={pendingConfirm?.title ?? LEAVE_TITLE}
+        description={pendingConfirm?.message}
+        confirmLabel={pendingConfirm?.confirmLabel ?? "Discard changes"}
+        cancelLabel="Keep editing"
+        onConfirm={() => {
+          const pending = pendingConfirm;
+          setPendingConfirm(null);
+          pending?.onConfirm();
+        }}
+        onCancel={() => setPendingConfirm(null)}
+        onOpenChange={(open) => {
+          if (!open) setPendingConfirm(null);
+        }}
+      />
     </div>
   );
 }
