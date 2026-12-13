@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ReactRouterUiProvider } from "@ui/adapters/react-router";
 import { HttpResponse, http } from "msw";
@@ -9,6 +9,7 @@ import {
   FACE_ID,
   FACE_TRACK_2_ID,
   makeClusterSuggestion,
+  makeEpisode,
   makeFaceCluster,
   makeFaceClusterSuggestion,
   makeFaceClusters,
@@ -921,5 +922,58 @@ describe("MappingPage face clusters", () => {
       ),
     );
     expect(api.faceMerges).toHaveLength(1);
+  });
+});
+
+describe("MappingPage stale responses", () => {
+  it("ignores episode A resolving after navigation to B, and keeps B loading", async () => {
+    const user = userEvent.setup();
+    serveReviewApi({
+      matches: [CLEARED_MATCH],
+      turns: [makeTurn({ id: "turn-a", cluster: "SPEAKER_00", start_s: 0, end_s: 10 })],
+    });
+    type EpisodeFixture = ReturnType<typeof makeEpisode>;
+    const pending = new Map<
+      string,
+      { promise: Promise<EpisodeFixture>; resolve: (episode: EpisodeFixture) => void }
+    >();
+    server.use(
+      http.get("/api/episodes/:id", async ({ params }) => {
+        let resolve: (episode: EpisodeFixture) => void = () => {};
+        const promise = new Promise<EpisodeFixture>((res) => {
+          resolve = res;
+        });
+        pending.set(String(params.id), { promise, resolve });
+        return HttpResponse.json(await promise);
+      }),
+    );
+    renderReviewPage(NEXT_EPISODE_ID);
+
+    await waitFor(() => expect(pending.has(EPISODE_ID)).toBe(true));
+    await user.click(screen.getByRole("button", { name: "Go to episode" }));
+    await waitFor(() => expect(pending.has(NEXT_EPISODE_ID)).toBe(true));
+
+    // Slow A resolves after the user is already on B: its data must not
+    // overwrite B, and its `finally` must not clear B's loading state.
+    await act(async () => {
+      pending.get(EPISODE_ID)?.resolve(makeEpisode());
+    });
+    await act(async () => {
+      for (let i = 0; i < 50; i += 1) await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      for (let i = 0; i < 50; i += 1) await Promise.resolve();
+    });
+    expect(screen.getByText("Loading case file…")).toBeVisible();
+    expect(screen.queryByText("Pilot")).not.toBeInTheDocument();
+
+    await act(async () => {
+      pending
+        .get(NEXT_EPISODE_ID)
+        ?.resolve(makeEpisode({ id: NEXT_EPISODE_ID, title: "Next episode" }));
+    });
+    await waitForCase();
+    expect(screen.getAllByText("Next episode").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Pilot")).not.toBeInTheDocument();
+    expect(screen.queryByText("Loading case file…")).not.toBeInTheDocument();
   });
 });

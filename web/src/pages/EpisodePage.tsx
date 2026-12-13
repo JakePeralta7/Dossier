@@ -38,6 +38,12 @@ const EPISODE_TONES: Record<string, BadgeVariant> = {
 export function EpisodePage() {
   const { id = "" } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  // Latest episode id, for stale-response guards in load/loadAnalysis: a
+  // continuation whose captured id no longer matches must not touch state,
+  // or navigating A→B with a slow A would let A overwrite B (and A's
+  // `finally` clear B's loading state).
+  const currentIdRef = useRef(id);
+  currentIdRef.current = id;
   const [episode, setEpisode] = useState<EpisodeDetail | null>(null);
   const [selectedId, setSelectedId] = useState("");
   const [loading, setLoading] = useState(true);
@@ -67,10 +73,13 @@ export function EpisodePage() {
 
   const load = async () => {
     if (!id) return;
+    const requestedId = id;
+    const isCurrent = () => currentIdRef.current === requestedId;
     setLoading(true);
     setError(null);
     try {
-      const detail = await api.getEpisode(id);
+      const detail = await api.getEpisode(requestedId);
+      if (!isCurrent()) return;
       setEpisode(detail);
       setDuration(detail.duration_s ?? 0);
       setSelectedId((current) => {
@@ -80,24 +89,27 @@ export function EpisodePage() {
         );
       });
     } catch (err) {
-      setError(err);
+      if (isCurrent()) setError(err);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   };
 
   const loadAnalysis = async () => {
     if (!id) return;
+    const requestedId = id;
+    const isCurrent = () => currentIdRef.current === requestedId;
     try {
       const [allTracks, allTurns] = await Promise.all([
-        api.listAllTracks(id),
-        api.listAllTurns(id),
+        api.listAllTracks(requestedId),
+        api.listAllTurns(requestedId),
       ]);
+      if (!isCurrent()) return;
       setTracks(allTracks);
       setTurns(allTurns);
       setAnalysisError(null);
     } catch (err) {
-      setAnalysisError(err);
+      if (isCurrent()) setAnalysisError(err);
     }
   };
 

@@ -7,6 +7,7 @@ import { MappingPage } from "../../pages/MappingPage";
 import { expectNoSeriousAxeViolations } from "../../test/axe";
 import {
   EPISODE_ID,
+  makeFaceCluster,
   makeIdentitySuggestions,
   makePerson,
   makeSubject,
@@ -14,6 +15,7 @@ import {
   SHOW_ID,
 } from "../../test/fixtures";
 import { CLEARED_MATCH, serveReviewApi } from "../../test/review-api";
+import { FaceClusterMergeDialog } from "./FaceClusterSheet";
 import { IdentityPanel } from "./IdentityPanel";
 import { MergeDialog } from "./MergeDialog";
 import { SplitDialog } from "./SplitDialog";
@@ -135,5 +137,83 @@ describe("axe", () => {
     const dialog = await screen.findByRole("dialog", { name: "Create person" });
     expect(dialog).toBeInTheDocument();
     await expectNoSeriousAxeViolations(dialog);
+  });
+});
+
+describe("merge dialog radio semantics", () => {
+  it("gives MergeDialog one tab stop and arrow-key selection", async () => {
+    const user = userEvent.setup();
+    render(
+      <MergeDialog
+        open
+        episodeId={EPISODE_ID}
+        subjects={[...subjects, makeSubject({ cluster: "c", code: "SUBJECT 03", turnCount: 3 })]}
+        currentCluster="a"
+        onOpenChange={() => {}}
+        onMerged={() => {}}
+      />,
+    );
+    const dialog = await screen.findByRole("dialog");
+    const radios = within(dialog).getAllByRole("radio");
+    expect(radios).toHaveLength(2);
+    // Native radio group: exactly one tab stop for the whole group.
+    expect(radios.filter((radio) => radio.tabIndex === 0)).toHaveLength(1);
+    expect(radios[0]).not.toBeChecked();
+    expect(radios[1]).not.toBeChecked();
+
+    radios[0].focus();
+    expect(document.activeElement).toBe(radios[0]);
+
+    // Tabbing away from the group skips the other radio entirely, and
+    // shift-tab returns to the group's single tab stop.
+    await user.tab();
+    expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Cancel" }));
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(radios[0]);
+
+    await user.keyboard("{ArrowDown}");
+    expect(radios[1]).toBeChecked();
+    expect(document.activeElement).toBe(radios[1]);
+
+    await user.keyboard("{ArrowUp}");
+    expect(radios[0]).toBeChecked();
+    expect(document.activeElement).toBe(radios[0]);
+
+    // Space selects the focused radio.
+    radios[1].focus();
+    await user.keyboard(" ");
+    expect(radios[1]).toBeChecked();
+    expect(within(dialog).getByRole("button", { name: /Merge into SUBJECT 03/ })).toBeEnabled();
+  });
+
+  it("gives FaceClusterMergeDialog one tab stop and arrow-key selection", async () => {
+    const user = userEvent.setup();
+    render(
+      <FaceClusterMergeDialog
+        open
+        episodeId={EPISODE_ID}
+        clusters={[
+          makeFaceCluster({ key: "fc1" }),
+          makeFaceCluster({ key: "fc2", person_name: "Moran" }),
+          makeFaceCluster({ key: "fc3" }),
+        ]}
+        currentKey="fc1"
+        onOpenChange={() => {}}
+        onMerged={() => {}}
+      />,
+    );
+    const dialog = await screen.findByRole("dialog");
+    const radios = within(dialog).getAllByRole("radio");
+    expect(radios).toHaveLength(2);
+    expect(radios.filter((radio) => radio.tabIndex === 0)).toHaveLength(1);
+
+    radios[0].focus();
+    await user.keyboard("{ArrowDown}");
+    expect(radios[1]).toBeChecked();
+    expect(document.activeElement).toBe(radios[1]);
+
+    await user.keyboard("{ArrowUp}");
+    expect(radios[0]).toBeChecked();
+    expect(document.activeElement).toBe(radios[0]);
   });
 });

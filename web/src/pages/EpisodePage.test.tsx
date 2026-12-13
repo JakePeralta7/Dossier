@@ -1,8 +1,8 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ReactRouterUiProvider } from "@ui/adapters/react-router";
 import { HttpResponse, http } from "msw";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import type { EpisodeDetail, Job, Season, SpeakerTurn } from "../api/types";
 import {
@@ -11,6 +11,7 @@ import {
   makeJob,
   makeSeason,
   makeTurn,
+  NEW_EPISODE_ID,
   SEASON_ID,
   SEASON2_ID,
   SHOW_ID,
@@ -152,6 +153,53 @@ function renderEpisodePage() {
 
 async function waitForEpisode() {
   await screen.findByRole("heading", { name: "Pilot" });
+}
+
+/** A real navigation so the page sees a new `:id` without remounting. */
+function EpisodeNavButton({ to }: { to: string }) {
+  const navigate = useNavigate();
+  return (
+    <button type="button" onClick={() => navigate(to)}>
+      Go to other episode
+    </button>
+  );
+}
+
+function renderEpisodePageWithNav(nextEpisodeId: string) {
+  return render(
+    <MemoryRouter initialEntries={[`/episodes/${EPISODE_ID}`]}>
+      <ReactRouterUiProvider>
+        <EpisodeNavButton to={`/episodes/${nextEpisodeId}`} />
+        <Routes>
+          <Route path="/episodes/:id" element={<EpisodePage />} />
+          <Route path="/shows/:id" element={<div>Show overview</div>} />
+        </Routes>
+      </ReactRouterUiProvider>
+    </MemoryRouter>,
+  );
+}
+
+interface DeferredEpisode {
+  promise: Promise<EpisodeDetail>;
+  resolve: (episode: EpisodeDetail) => void;
+}
+
+/** A manually-resolved episode-detail response, keyed by episode id. */
+function deferredEpisode(): DeferredEpisode {
+  let resolve: (episode: EpisodeDetail) => void = () => {};
+  const promise = new Promise<EpisodeDetail>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+/** Drain the MSW/fetch promise chain so a settled load has fully continued. */
+async function flushLoads(): Promise<void> {
+  await act(async () => {
+    for (let i = 0; i < 50; i += 1) await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    for (let i = 0; i < 50; i += 1) await Promise.resolve();
+  });
 }
 
 describe("EpisodePage header actions", () => {
@@ -313,6 +361,44 @@ describe("EpisodePage header actions", () => {
     // Radix aria-hides the page behind the open dialog.
     expect(screen.getByRole("heading", { name: "Pilot", hidden: true })).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Delete episode" })).toBeEnabled();
+  });
+});
+
+describe("EpisodePage stale responses", () => {
+  it("ignores episode A resolving after navigation to B, and keeps B loading", async () => {
+    const user = userEvent.setup();
+    serveEpisodeApi();
+    const pending = new Map<string, DeferredEpisode>();
+    server.use(
+      http.get("/api/episodes/:id", async ({ params }) => {
+        const deferred = deferredEpisode();
+        pending.set(String(params.id), deferred);
+        return HttpResponse.json(await deferred.promise);
+      }),
+    );
+    renderEpisodePageWithNav(NEW_EPISODE_ID);
+
+    await waitFor(() => expect(pending.has(EPISODE_ID)).toBe(true));
+    await user.click(screen.getByRole("button", { name: "Go to other episode" }));
+    await waitFor(() => expect(pending.has(NEW_EPISODE_ID)).toBe(true));
+
+    // Slow A resolves after the user is already on B: its data must not
+    // overwrite B, and its `finally` must not clear B's loading state.
+    await act(async () => {
+      pending.get(EPISODE_ID)?.resolve(makeEpisode());
+    });
+    await flushLoads();
+    expect(screen.getByText("Loading episode…")).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Pilot" })).not.toBeInTheDocument();
+
+    await act(async () => {
+      pending
+        .get(NEW_EPISODE_ID)
+        ?.resolve(makeEpisode({ id: NEW_EPISODE_ID, title: "Second episode" }));
+    });
+    expect(await screen.findByRole("heading", { name: "Second episode" })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Pilot" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Loading episode…")).not.toBeInTheDocument();
   });
 });
 

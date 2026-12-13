@@ -149,37 +149,49 @@ export function FaceClusterMergeDialog({
             There is no other face cluster in this episode to merge with.
           </p>
         ) : (
-          <div role="radiogroup" aria-label="Merge target" className="space-y-2">
-            {others.map((cluster) => {
-              const selected = cluster.key === target;
-              const label = faceClusterLabel(cluster.key);
-              return (
-                <button
-                  key={cluster.key}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  onClick={() => setTarget(cluster.key)}
-                  className={cn(
-                    "focus-ring flex w-full items-center gap-3 rounded-md border p-2 text-left transition-colors duration-fast",
-                    selected ? "border-accent-500 bg-bg-muted" : "border-border hover:bg-bg-muted",
-                  )}
-                >
-                  <MiniFace trackId={cluster.representative_track_id} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium text-fg">
-                      {label}
-                      {cluster.person_name ? ` · ${cluster.person_name}` : ""}
+          <fieldset>
+            <legend className="sr-only">Merge target</legend>
+            <div className="space-y-2">
+              {others.map((cluster) => {
+                const selected = cluster.key === target;
+                const label = faceClusterLabel(cluster.key);
+                return (
+                  <label
+                    key={cluster.key}
+                    className={cn(
+                      "flex w-full cursor-pointer items-center gap-3 rounded-md border p-2 transition-colors duration-fast has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-accent-500/40",
+                      selected
+                        ? "border-accent-500 bg-bg-muted"
+                        : "border-border hover:bg-bg-muted",
+                    )}
+                  >
+                    <input
+                      type="radio"
+                      name="face-cluster-merge-target"
+                      value={cluster.key}
+                      checked={selected}
+                      onChange={() => setTarget(cluster.key)}
+                      // One tab stop for the group: the checked radio, or
+                      // the first while nothing is chosen yet.
+                      tabIndex={cluster.key === (target || others[0]?.key) ? 0 : -1}
+                      className="h-4 w-4 shrink-0 accent-accent-500"
+                    />
+                    <MiniFace trackId={cluster.representative_track_id} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-medium text-fg">
+                        {label}
+                        {cluster.person_name ? ` · ${cluster.person_name}` : ""}
+                      </span>
+                      <span className="block truncate text-xs text-fg-muted">
+                        {cluster.person_name ?? "Unidentified"} · {cluster.track_ids.length}{" "}
+                        {cluster.track_ids.length === 1 ? "track" : "tracks"}
+                      </span>
                     </span>
-                    <span className="block truncate text-xs text-fg-muted">
-                      {cluster.person_name ?? "Unidentified"} · {cluster.track_ids.length}{" "}
-                      {cluster.track_ids.length === 1 ? "track" : "tracks"}
-                    </span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+                  </label>
+                );
+              })}
+            </div>
+          </fieldset>
         )}
         {error ? (
           <p role="alert" className="text-sm text-danger-700">

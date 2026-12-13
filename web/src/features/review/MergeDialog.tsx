@@ -106,37 +106,49 @@ export function MergeDialog({
             There is no other subject in this episode to merge into.
           </p>
         ) : (
-          <div role="radiogroup" aria-label="Merge target" className="space-y-2">
-            {others.map((subject) => {
-              const selected = subject.cluster === target;
-              return (
-                <button
-                  key={subject.cluster}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  onClick={() => setTarget(subject.cluster)}
-                  className={cn(
-                    "focus-ring flex w-full items-center gap-3 rounded-md border p-2 text-left transition-colors duration-fast",
-                    selected ? "border-accent-500 bg-bg-muted" : "border-border hover:bg-bg-muted",
-                  )}
-                >
-                  <MiniFace trackId={subject.faceTrackId} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium text-fg">
-                      {subject.personName
-                        ? `${subject.personName}${subject.confirmed ? "" : " (unconfirmed)"}`
-                        : subject.code}
+          <fieldset>
+            <legend className="sr-only">Merge target</legend>
+            <div className="space-y-2">
+              {others.map((subject) => {
+                const selected = subject.cluster === target;
+                return (
+                  <label
+                    key={subject.cluster}
+                    className={cn(
+                      "flex w-full cursor-pointer items-center gap-3 rounded-md border p-2 transition-colors duration-fast has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-accent-500/40",
+                      selected
+                        ? "border-accent-500 bg-bg-muted"
+                        : "border-border hover:bg-bg-muted",
+                    )}
+                  >
+                    <input
+                      type="radio"
+                      name="merge-target"
+                      value={subject.cluster}
+                      checked={selected}
+                      onChange={() => setTarget(subject.cluster)}
+                      // One tab stop for the group: the checked radio, or
+                      // the first while nothing is chosen yet.
+                      tabIndex={subject.cluster === (target || others[0]?.cluster) ? 0 : -1}
+                      className="h-4 w-4 shrink-0 accent-accent-500"
+                    />
+                    <MiniFace trackId={subject.faceTrackId} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-medium text-fg">
+                        {subject.personName
+                          ? `${subject.personName}${subject.confirmed ? "" : " (unconfirmed)"}`
+                          : subject.code}
+                      </span>
+                      <span className="block truncate text-xs text-fg-muted">
+                        {subject.code} · {subject.turnCount}{" "}
+                        {subject.turnCount === 1 ? "turn" : "turns"}
+                      </span>
                     </span>
-                    <span className="block truncate text-xs text-fg-muted">
-                      {subject.code} · {subject.turnCount}{" "}
-                      {subject.turnCount === 1 ? "turn" : "turns"}
-                    </span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+                  </label>
+                );
+              })}
+            </div>
+          </fieldset>
         )}
 
         {error ? (

@@ -76,6 +76,12 @@ interface LoadOptions {
 
 export function MappingPage() {
   const { id = "" } = useParams<{ id: string }>();
+  // Latest episode id, for the stale-response guard in load(): a
+  // continuation whose captured id no longer matches must not touch state,
+  // or navigating A→B with a slow A would let A overwrite B (and A's
+  // `finally` clear B's loading state).
+  const currentIdRef = useRef(id);
+  currentIdRef.current = id;
   const [episode, setEpisode] = useState<EpisodeDetail | null>(null);
   const [showName, setShowName] = useState("");
   const [subjects, setSubjects] = useState<Subject[]>([]);
@@ -141,6 +147,8 @@ export function MappingPage() {
       setLoading(false);
       return undefined;
     }
+    const requestedId = id;
+    const isCurrent = () => currentIdRef.current === requestedId;
     if (!options.quiet) setLoading(true);
     setError(null);
     // Snapshot the previous clusters' membership before any await: keys are
@@ -172,6 +180,7 @@ export function MappingPage() {
           ),
         ]);
 
+      if (!isCurrent()) return undefined;
       const nextSubjects = buildSubjects({
         episode: detail,
         matches,
@@ -250,10 +259,10 @@ export function MappingPage() {
       setSelectedCluster((current) => nextSelectedCluster(nextSubjects, current, options.after));
       return nextSubjects;
     } catch (err) {
-      setError(err);
+      if (isCurrent()) setError(err);
       return undefined;
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   };
 
