@@ -108,10 +108,7 @@ export function DashboardPage() {
 
   if (loading) {
     return (
-      <PageLayout
-        title="Dashboard"
-        breadcrumbs={<Breadcrumbs items={[{ label: "Dashboard" }]} />}
-      >
+      <PageLayout title="Dashboard" breadcrumbs={<Breadcrumbs items={[{ label: "Dashboard" }]} />}>
         <Loading label="Loading dashboard…" />
       </PageLayout>
     );
@@ -119,10 +116,7 @@ export function DashboardPage() {
 
   if (error || !data) {
     return (
-      <PageLayout
-        title="Dashboard"
-        breadcrumbs={<Breadcrumbs items={[{ label: "Dashboard" }]} />}
-      >
+      <PageLayout title="Dashboard" breadcrumbs={<Breadcrumbs items={[{ label: "Dashboard" }]} />}>
         <ErrorState error={error} onRetry={() => void load()} />
       </PageLayout>
     );

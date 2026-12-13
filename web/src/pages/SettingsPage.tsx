@@ -247,9 +247,7 @@ function SetupWizard({ status }: { status: SetupStatus }) {
       <PageLayout
         title="Setup complete"
         subtitle="Object storage is configured"
-        breadcrumbs={
-          <Breadcrumbs items={[{ label: "Settings" }, { label: "Setup complete" }]} />
-        }
+        breadcrumbs={<Breadcrumbs items={[{ label: "Settings" }, { label: "Setup complete" }]} />}
         icon={<Cog className="text-fg-muted" size={22} />}
       >
         <div className="mt-4">

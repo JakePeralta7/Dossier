@@ -38,10 +38,7 @@ function serveTranscript(payload: Transcript | null, counter?: { fetches: number
   );
 }
 
-function renderPanel(
-  onSeek: (seconds: number) => void = vi.fn(),
-  onRunTranscription?: () => void,
-) {
+function renderPanel(onSeek: (seconds: number) => void = vi.fn(), onRunTranscription?: () => void) {
   return render(
     <TranscriptPanel
       episodeId={EPISODE_ID}

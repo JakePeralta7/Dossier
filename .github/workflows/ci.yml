@@ -52,6 +52,17 @@ jobs:
         run: uv run pytest -q
         env:
           DOSSIER_TEST_DATABASE_URL: postgresql+psycopg://dossier:ci-test-only-password@127.0.0.1:5432/dossier_test
+      - name: OpenAPI freshness
+        run: uv run python tools/export_openapi.py --check
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          # Keep in step with the node image in docker/api.Dockerfile.
+          node-version: "25"
+      - name: Install codegen (locked)
+        run: npm ci
+        working-directory: web/codegen
+      - name: OpenAPI types freshness
+        run: uv run python tools/export_openapi.py --check-types
 
   frontend:
     runs-on: ubuntu-latest
@@ -84,4 +95,10 @@ jobs:
         working-directory: web
       - name: Icon check
         run: pnpm run check:icons
+        working-directory: web
+      - name: Test
+        run: pnpm run test
+        working-directory: web
+      - name: Build
+        run: pnpm run build
         working-directory: web
