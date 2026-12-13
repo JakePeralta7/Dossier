@@ -63,7 +63,6 @@ export type TrainingRunCreate = Schemas["TrainingRunCreate"];
 export type ModelKind = Model["kind"];
 export type EditSession = Schemas["EditSessionOut"];
 export type EditRevision = Schemas["EditRevisionOut"];
-export type EditProxiesPreparing = Schemas["EditProxiesPreparingOut"];
 
 export type Resource = Schemas["ResourceOut"];
 export type ResourceUpdate = Schemas["ResourceUpdate"];

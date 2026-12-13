@@ -409,14 +409,8 @@ def test_error_responses_are_documented() -> None:
         "format": "binary",
     }
 
-    # One deliberate exception: the editor session 409 is a structured
-    # "proxies are being prepared" body (job id + retry-after semantics) that
-    # the client needs to act on, not the generic envelope.
-    structured = {
-        ("/api/episodes/{episode_id}/edit/session", "post", "409"): (
-            "#/components/schemas/EditProxiesPreparingOut"
-        ),
-    }
+    # Every documented error response is the single envelope.
+    structured: dict[tuple[str, str, str], str] = {}
 
     # No route documents FastAPI's default validation shape any more. /readyz
     # keeps its setup-mode ReadyzIncompleteOut 503 contract.

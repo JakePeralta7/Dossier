@@ -8,9 +8,9 @@ export only after the service resolved the caller's name under the
 episode/revision directory.
 
 The editor session routes add one more layer: a short-lived HMAC capability
-minted by :class:`EditSessionService` names the project, the media proxies and
-the active resources of one episode with virtual names. The router never builds
-a path and never logs the token.
+minted by :class:`EditSessionService` names the project, the episode's masters
+and the active resources with virtual names. The router never builds a path and
+never logs the token.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse
 from starlette.requests import ClientDisconnect
 
 from app.api.deps import (
@@ -40,7 +40,6 @@ from app.api.responses import (
 )
 from app.api.schemas.common import Page
 from app.api.schemas.edits import (
-    EditProxiesPreparingOut,
     EditRevisionOut,
     EditSessionOut,
 )
@@ -60,9 +59,6 @@ _NO_STORE = "no-store"
 # The capability header is preferred over the query: a query string lands in
 # access logs, and the token must never be logged.
 _EDIT_TOKEN_HEADER = "x-dossier-edit-token"
-# A proxy encode can take minutes; a client that retried immediately would only
-# queue duplicate work. The job row is the source of truth for progress.
-_PROXY_RETRY_AFTER_S = 5
 # Exactly one strong entity tag for a positive revision. ASCII digits only and
 # bounded: a huge value must fail as 422, never reach int() and raise.
 _MAX_DIGITS = 18
@@ -291,56 +287,21 @@ async def download_edit_export(
 @router.post(
     "/api/episodes/{episode_id}/edit/session",
     response_model=EditSessionOut,
-    responses={
-        409: {
-            "model": EditProxiesPreparingOut,
-            "description": (
-                "The browser proxies are being prepared; retry after the job"
-            ),
-            "headers": {
-                "Retry-After": {
-                    "description": "Seconds to wait before retrying",
-                    "schema": {"type": "integer"},
-                }
-            },
-        },
-        **errors(404, 422),
-    },
+    responses=errors(404, 422),
 )
 async def create_edit_session(
     episode_id: UUID,
     sessions: EditSessionServiceDep,
-    jobs: JobServiceDep,
-    queue: JobQueueDep,
-) -> EditSessionOut | JSONResponse:
+) -> EditSessionOut:
     """Open (or replace) the editor session for one episode.
 
-    The project head must exist. When any source proxy is missing or stale the
-    route enqueues ``filmcraft_proxy`` and answers 409 with the job id and a
-    ``Retry-After``: never a half session whose media would not play. A newer
-    session invalidates the previous token.
+    The project head must exist. Every media URL serves the source master
+    object itself, so opening the editor never queues a job and never waits for
+    an encode. A newer session invalidates the previous token.
     """
 
-    prepared = await sessions.prepare(episode_id)
-    if prepared.session is None:
-        job = await jobs.create(
-            "filmcraft_proxy", episode_id=episode_id, rerun_succeeded=True
-        )
-        job = await jobs.enqueue(job, queue)
-        body = EditProxiesPreparingOut(
-            detail=(
-                f"the browser proxies for {len(prepared.missing_source_ids)} "
-                "source(s) are being prepared; retry when the proxy job finishes"
-            ),
-            job_id=job.id,
-            retry_after_s=_PROXY_RETRY_AFTER_S,
-        )
-        return JSONResponse(
-            status_code=status.HTTP_409_CONFLICT,
-            content=body.model_dump(mode="json"),
-            headers={"Retry-After": str(_PROXY_RETRY_AFTER_S)},
-        )
-    return EditSessionOut.from_session(prepared.session)
+    session = await sessions.prepare(episode_id)
+    return EditSessionOut.from_session(session)
 
 
 @router.post(
@@ -376,7 +337,7 @@ async def build_edit_project(
     response_class=FileResponse,
     responses={
         200: {
-            "description": "The proxy (or master) bytes, or the requested range",
+            "description": "The master bytes, or the requested range",
             "content": {"video/mp4": {}},
         },
         **errors(401, 404, 416, 422),
@@ -391,9 +352,9 @@ async def get_edit_media(
 ) -> Response:
     """Serve one session-allowlisted media name with byte-range support.
 
-    The proxy is preferred; the master is served in place when the proxy is
-    gone. A name outside the session, an unknown or expired token and another
-    episode's token are all the same 401/404, so file existence never leaks.
+    The bytes are always the source master; a name outside the session, an
+    unknown or expired token and another episode's token are all the same
+    401/404, so file existence never leaks.
     """
 
     served = await sessions.media(

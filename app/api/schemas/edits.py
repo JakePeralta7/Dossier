@@ -58,6 +58,8 @@ class EditMediaOut(APIModel):
     name: str
     url: str
     kind: str
+    # The master's exact byte count: what the browser downloads on open.
+    size_bytes: int | None = None
 
 
 class EditResourceOut(APIModel):
@@ -99,6 +101,7 @@ class EditSessionOut(APIModel):
                     name=entry.name,
                     url=f"{base}/media/{entry.name}",
                     kind=entry.kind,
+                    size_bytes=entry.size_bytes,
                 )
                 for entry in session.media.values()
             ],
@@ -114,23 +117,9 @@ class EditSessionOut(APIModel):
         )
 
 
-class EditProxiesPreparingOut(APIModel):
-    """The 409 body while the browser proxies are being encoded.
-
-    Deliberately structured rather than the generic error envelope: the client
-    needs the job id and how long to wait before retrying the session request.
-    """
-
-    code: Literal["ProxiesPreparing"] = "ProxiesPreparing"
-    detail: str
-    job_id: UUID
-    retry_after_s: int
-
-
 __all__ = [
     "EditMediaOut",
     "EditProjectLinkOut",
-    "EditProxiesPreparingOut",
     "EditResourceOut",
     "EditRevisionOut",
     "EditSessionOut",

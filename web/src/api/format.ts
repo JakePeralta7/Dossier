@@ -92,7 +92,6 @@ const JOB_KIND_LABELS: Readonly<Record<string, string>> = {
   filmcraft_build: "Build edit project",
   filmcraft_render: "Render edit stills",
   filmcraft_export: "Export edited video",
-  filmcraft_proxy: "Prepare editor proxies",
   transcribe: "Transcribe episode",
   export_labels: "Export labels",
   export_pensieve: "Export to Pensieve",

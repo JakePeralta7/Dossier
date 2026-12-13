@@ -8,6 +8,8 @@ export interface ImportItem {
   url: string;
   kind: string;
   source: "media" | "resource";
+  /** The master's exact size when the session states one, else null. */
+  sizeBytes: number | null;
 }
 
 export interface CollectImportsResult {
@@ -69,6 +71,10 @@ export function collectImports(session: SessionFileLists | null | undefined): Co
         url: record.url,
         kind: typeof record.kind === "string" ? record.kind : "",
         source,
+        sizeBytes:
+          typeof record.size_bytes === "number" && record.size_bytes >= 0
+            ? record.size_bytes
+            : null,
       });
     }
   }
@@ -145,4 +151,43 @@ export function scrubToken(text: unknown): string {
   // Tokens are URL-safe base64: stop at a separator so the message around the
   // token ("...?token=abc: HTTP 401") survives.
   return String(text).replace(/token=[^&\s"':]+/gi, "token=…");
+}
+
+/** A byte count in the operator's language (decimal units, one decimal). */
+export function formatBytes(bytes: number): string {
+  if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(1)} GB`;
+  if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(0)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1_000))} KB`;
+}
+
+/** Total bytes a session's media states, or null when any item leaves it out. */
+export function totalMediaBytes(media: unknown): number | null {
+  if (!Array.isArray(media) || media.length === 0) return null;
+  let total = 0;
+  for (const item of media) {
+    const record = item && typeof item === "object" ? (item as Record<string, unknown>) : null;
+    const size = record?.size_bytes;
+    if (typeof size !== "number" || !Number.isFinite(size) || size < 0) return null;
+    total += size;
+  }
+  return total;
+}
+
+/**
+ * The operator notice for an editor session's media: the editor streams the
+ * episode's full-resolution masters, so every file downloads in full when it
+ * opens and the browser releases them when the tab closes. Null for a session
+ * without media (nothing is transferred).
+ */
+export function mastersNotice(session: { media?: unknown } | null | undefined): string | null {
+  const media = session?.media;
+  if (!Array.isArray(media) || media.length === 0) return null;
+  const count = media.length;
+  const total = totalMediaBytes(media);
+  const size = total === null ? "" : ` (about ${formatBytes(total)})`;
+  return (
+    `Full-resolution masters: all ${count} file${count === 1 ? "" : "s"}${size} download ` +
+    "when the editor opens, and the browser releases them when the tab closes. " +
+    "A large episode needs plenty of free disk in the browser profile."
+  );
 }

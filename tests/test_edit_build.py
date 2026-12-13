@@ -130,7 +130,6 @@ def test_the_cli_timeout_budgets_fit_the_task_timeouts() -> None:
     render_budget_s = settings.render_still_timeout_s * settings.render_max_stills
     assert render_budget_s < TASK_REGISTRY.get("filmcraft_render").timeout_s
     assert settings.export_timeout_s < TASK_REGISTRY.get("filmcraft_export").timeout_s
-    assert settings.proxy_timeout_s < TASK_REGISTRY.get("filmcraft_proxy").timeout_s
 
 
 async def test_builder_emits_the_exact_command_sequence(tmp_path: Path) -> None:

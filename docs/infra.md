@@ -207,9 +207,6 @@ Key runtime settings:
 - `DOSSIER_EXPORT_TIMEOUT_S`, `DOSSIER_EXPORT_MAX_BYTES` — the export's inner deadline
   (default 3 h, inside the 4 h task timeout) and the size cap of a published deliverable
   (default 32 GiB)
-- `DOSSIER_PROXY_MAX_WIDTH`, `DOSSIER_PROXY_CRF`, `DOSSIER_PROXY_AUDIO_BITRATE_K`,
-  `DOSSIER_PROXY_TIMEOUT_S` - browser proxy bounds: at most 1280 px wide, x264 CRF 23,
-  128 kbit/s AAC and 30 min per PyAV encode pass
 - `DOSSIER_EDITOR_TOKEN_SECRET`, `DOSSIER_EDITOR_TOKEN_TTL_S` - the editor session
   capability: an optional HMAC secret (unset = a random process-local secret, so
   sessions end at restart) and the token lifetime (default 12 h). The token is a
@@ -428,13 +425,16 @@ it starts. `reconcile_jobs` (cpu queue) repairs rows whose arq job vanished.
 instead of returning the succeeded row, and both report counts only. See
 [storage.md](storage.md#garbage-collection).
 
-The editor session gate probes every source's proxy before minting a session.
-Probing materializes the whole proxy object, so probe facts are cached in the
-working-set cache (`proxy-probes/`) keyed by object identity (key, ETag, size,
-last-modified); generation objects are immutable, so repeat opens skip the
-download. The editor header also offers **Render stills** and **Export video**,
-which enqueue `filmcraft_render` / `filmcraft_export` for the head revision
-(track them in Jobs; exports download from the revision's export route).
+The editor session lists the episode's masters: one virtual name per *physical*
+master (the mic rows of a multi-track angle share its file, so the same 11 GB
+MOV is never listed twice), each streamed by the API through the shared ranged
+response. There is no proxy encode, no gate and no waiting state: opening the
+editor never queues a job. A session payload states each master's exact size so
+the SPA can tell the operator what the open will download. The editor header
+also offers **Render stills** and **Export video**, which enqueue
+`filmcraft_render` / `filmcraft_export` for the head revision (track them in
+Jobs; exports download from the revision's export route) and render from those
+same masters.
 
 Worker consolidation (one merged worker for the `cpu` and `gpu:0` queues) is
 not pursued: arq serves one queue per worker with FIFO order and no priority,
@@ -480,25 +480,20 @@ atomically:
   generation media first and the `<name>.json` sidecar marker last. An existing name is never
   overwritten (409, via the conditional marker PUT); the ranged download endpoint resolves
   through that marker.
-- `filmcraft_proxy` renders to local scratch and publishes the same generation+sidecar shape
-  under the episode's bucket workspace (`analysis/edit/proxies/<source_id>.mp4` logical path,
-  H.264 8-bit 4:2:0 + AAC, at most 1280 px wide, passthrough frame rate, faststart) with a
-  `.json` sidecar of both probes. A proxy only publishes when its streams, rate, duration
-  (one frame) and start time (half a frame) match the source; a valid pair is reused, a stale
-  one replaced by a new generation.
 
-All three are `max_tries=1` with timeouts of 10 min (render), 4 h (export) and 60 min (proxy);
-`job.params` keeps `revision`/`name`/`source_ids` so a retry re-runs the exact revision. A
+Both are `max_tries=1` with timeouts of 10 min (render) and 4 h (export);
+`job.params` keeps `revision`/`name` so a retry re-runs the exact revision. A
 failure or cancellation kills the CLI/ffmpeg tree and leaves no partial output.
+Both pin the revision's media from the bucket masters into the working-set cache.
 
 The browser editor opens `POST /api/episodes/{id}/edit/session` and receives a short-lived
-capability token plus virtual names for the project, the media proxies and the active show
+capability token plus virtual names for the project, the episode's masters and the active show
 resources. Sessions are process-local (no table): a restart or a newer session invalidates the
-old token. If a source proxy is missing or stale, the route enqueues `filmcraft_proxy` and
-answers 409 with the job id and `Retry-After` instead of a broken session. Media and resource
-bytes are served with `Range`/HEAD support under the same session allowlist and
-`Cache-Control: no-store`; the token travels in `X-Dossier-Edit-Token` (or the `token` query
-parameter, which the `uvicorn.access` log filter redacts) and is never logged.
+old token. There is no encode to wait for: the media names are the masters themselves, and the
+route never queues a job. Media and resource bytes are served with `Range`/HEAD support under
+the same session allowlist and `Cache-Control: no-store`; the token travels in
+`X-Dossier-Edit-Token` (or the `token` query parameter, which the `uvicorn.access` log filter
+redacts) and is never logged.
 
 ### FilmCraft editor, served by the API
 
@@ -555,11 +550,23 @@ session and a fresh editor) instead of reusing the old token. Non-project saves 
 captions, interchange) are browser downloads, not revisions. The token lives in page memory
 only, never in the URL, history, storage or DOM.
 
+**Editor media rule: masters only.** A session's media names are the episode's
+physical masters, served by the API exactly as stored (HEVC 4K included); the
+pinned FilmCraft bundle decodes them through WebCodecs when available and
+falls back to its own HEVC decoder. There is no transcode, no browser proxy and
+no `filmcraft_proxy` job anywhere in the product: nothing to prepare, nothing
+to wait for, and the page shows an upfront notice naming the total master size
+(each media item carries `size_bytes`) because every file downloads in full on
+open. The 2026-12-12 "Known defect" note that claimed the pinned release
+implements no bridge was wrong: the 0.21.1 release served here installs
+`window.filmcraft` with `importFiles`/`openProject` and posts
+`filmcraft:ready/save/dirty/failed` (verified live 2026-12-13, including an
+11,029,612,157-byte HEVC master imported at its exact size and played).
+
 The host does not use upstream `importUrl` for media or the project. That
 helper assembles the whole HTTP response via `resp.blob()` before
-registering the file, which fails on multi-hundred-MB proxies in Chrome
-(`TypeError: Failed to fetch` / `net::ERR_FAILED`), while a progressive
-`response.body` reader receives the same bytes fine. Instead the host
+registering the file, while a progressive `response.body` reader receives the
+same bytes with bounded JS heap. Instead the host
 streams each session file itself (`streamImport.ts`): it fetches the
 token-appended URL, reads the body progressively, coalesces chunks into
 8 MiB Blob parts (releasing each chunk buffer as its part wraps, so JS
@@ -572,7 +579,10 @@ reaches the editor. A `Content-Length` mismatch fails the import instead
 of registering a truncated file, and reopening or leaving mid-transfer
 aborts the fetch. Upstream's `keep_media` additionally copies imported
 media into OPFS (≤ 4 GiB), so editor sessions consume browser-profile
-disk on top of page memory.
+disk on top of page memory. **Free disk in the browser profile is the real
+constraint**: the earlier multi-hundred-MB `Failed to fetch` failures came
+from a nearly-full profile disk, not from a blob-size ceiling, so check
+free space before opening a large episode.
 
 The Dossier SPA links to the editor from an episode (show page row and
 episode page) with “Open in editor”, which navigates in-app to

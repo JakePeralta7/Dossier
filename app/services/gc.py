@@ -11,7 +11,7 @@ re-run:
   revision survives even after its row was purged.
 * :class:`ExportGcService` removes published export units (media plus its
   mandatory sidecar) older than ``exports_retention_days`` and stale temporary
-  files under the exports/revisions/proxies roots. ``0`` keeps every export.
+  files under the exports/revisions roots. ``0`` keeps every export.
 
 Both never follow a symlink, never touch anything that resolves outside their
 root, report counts only (never a host path) and prune empty directories
@@ -70,8 +70,6 @@ from app.services.paths import (
     export_marker_key,
     export_media_key,
     is_generation_id,
-    proxy_marker_key,
-    proxy_media_key,
     resolve_workspace_prefix,
 )
 from app.storage.base import MultipartUploadEntry, ObjectEntry, ObjectHead, ObjectStore
@@ -536,7 +534,7 @@ def _is_temp_name(name: str, *, allow_visible_marker: bool = False) -> bool:
 
     The ``.tmp-<uuid>`` marker counts on a hidden (leading dot) name everywhere.
     On a visible name it counts only when ``allow_visible_marker`` is set -
-    only for app-generated roots (revisions/proxies), where nobody chooses a
+    only for app-generated roots (revisions), where nobody chooses a
     name. In user-named roots (resources, exports) a visible name is a real
     blob or export the user chose, and ``safe_resource_filename`` keeps dots
     and word characters, so ``clip.tmp-<32 hex>.ttf`` is a legitimate blob.
@@ -893,16 +891,13 @@ def _is_resources_root_key(key: str) -> bool:
 
 
 _EXPORT_MARKER_RE = re.compile(r"^exports/([^/]+)/(\d+)/([^/]+)\.json$")
-_PROXY_MARKER_RE = re.compile(r"^exports/([^/]+)/proxies/([^/]+)\.json$")
 _EXPORT_MEDIA_RE = re.compile(r"^exports/([^/]+)/(\d+)/generations/([^/]+)/([^/]+)$")
-_PROXY_MEDIA_RE = re.compile(r"^exports/([^/]+)/proxies/generations/([^/]+)/([^/]+)$")
 
 
 @dataclass(frozen=True, slots=True)
 class _ExportMarker:
     entry: ObjectEntry
     media_key: str
-    is_proxy: bool
 
 
 async def _read_export_markers(
@@ -917,9 +912,7 @@ async def _read_export_markers(
 
     media: dict[str, ObjectEntry] = {}
     for entry in entries:
-        if not entry.is_prefix and (
-            _EXPORT_MEDIA_RE.match(entry.key) or _PROXY_MEDIA_RE.match(entry.key)
-        ):
+        if not entry.is_prefix and _EXPORT_MEDIA_RE.match(entry.key):
             media[entry.key] = entry
 
     markers: list[_ExportMarker] = []
@@ -928,8 +921,7 @@ async def _read_export_markers(
         if entry.is_prefix:
             continue
         export_match = _EXPORT_MARKER_RE.match(entry.key)
-        proxy_match = _PROXY_MARKER_RE.match(entry.key) if export_match is None else None
-        if export_match is None and proxy_match is None:
+        if export_match is None:
             continue
         try:
             document = json.loads(
@@ -943,15 +935,9 @@ async def _read_export_markers(
             failures += 1
             continue
         assert isinstance(generation, str)  # narrowed by is_generation_id
-        if export_match is not None:
-            episode_id, revision, name = export_match.groups()
-            media_key = export_media_key(episode_id, int(revision), name, generation)
-            markers.append(_ExportMarker(entry=entry, media_key=media_key, is_proxy=False))
-        else:
-            assert proxy_match is not None
-            episode_id, source_id = proxy_match.groups()
-            media_key = proxy_media_key(episode_id, source_id, generation)
-            markers.append(_ExportMarker(entry=entry, media_key=media_key, is_proxy=True))
+        episode_id, revision, name = export_match.groups()
+        media_key = export_media_key(episode_id, int(revision), name, generation)
+        markers.append(_ExportMarker(entry=entry, media_key=media_key))
     return markers, media, failures
 
 
@@ -976,13 +962,13 @@ async def _sweep_listed_exports(
     PUTs last), so its age alone decides.
     """
 
-    outcome.seen += sum(1 for marker in markers if not marker.is_proxy)
+    outcome.seen += len(markers)
     deleted_keys: set[str] = set()
     stopped = False
 
     if retention_cutoff is not None:
         for marker in sorted(markers, key=lambda candidate: candidate.entry.key):
-            if marker.is_proxy or not _is_aged(marker.entry, retention_cutoff):
+            if not _is_aged(marker.entry, retention_cutoff):
                 continue
             if await _listed_delete_export(store, marker.entry, outcome):
                 deleted_keys.add(marker.entry.key)
@@ -1040,15 +1026,10 @@ async def _marker_now_references(store: ObjectStore, media_key: str) -> bool:
     """
 
     export_match = _EXPORT_MEDIA_RE.match(media_key)
-    proxy_match = _PROXY_MEDIA_RE.match(media_key) if export_match is None else None
-    if export_match is not None:
-        episode_id, revision, generation, name = export_match.groups()
-        marker_key = export_marker_key(episode_id, int(revision), name)
-    elif proxy_match is not None:
-        episode_id, source_id, generation = proxy_match.groups()
-        marker_key = proxy_marker_key(episode_id, source_id)
-    else:  # pragma: no cover - media keys come from the regexes above
+    if export_match is None:  # pragma: no cover - keys come from the regex above
         return False
+    episode_id, revision, generation, name = export_match.groups()
+    marker_key = export_marker_key(episode_id, int(revision), name)
     try:
         if await store.head(marker_key) is None:
             return False
@@ -1094,7 +1075,7 @@ async def _sweep_datasets_temps(
 ) -> None:
     """Workspace edit temporaries under ``datasets/`` (listing snapshot).
 
-    Revisions/proxies roots are app-generated, so a visible ``.tmp-<hex>``
+    Revisions roots are app-generated, so a visible ``.tmp-<hex>``
     name counts there (the local sweep's rule); ``.staging/`` subtrees are
     whole-entry scratch, swept per object by age.
     """
@@ -1103,10 +1084,7 @@ async def _sweep_datasets_temps(
         if entry.is_prefix:
             continue
         in_staging = "/.staging/" in entry.key
-        in_edit_root = (
-            "/analysis/edit/revisions/" in entry.key
-            or "/analysis/edit/proxies/" in entry.key
-        )
+        in_edit_root = "/analysis/edit/revisions/" in entry.key
         if not in_staging and not in_edit_root:
             continue
         basename = entry.key.rsplit("/", 1)[-1]

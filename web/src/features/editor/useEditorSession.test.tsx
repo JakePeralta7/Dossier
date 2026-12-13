@@ -183,55 +183,43 @@ afterEach(() => {
 });
 
 describe("useEditorSession", () => {
-  it("retries a ProxiesPreparing 409 after retry_after_s, then edits", async () => {
-    vi.useFakeTimers();
+  it("names the masters cost and the file size before downloading", async () => {
     const editor = makeEditor();
-    const create = vi
-      .spyOn(api, "createEditSession")
-      .mockRejectedValueOnce(
-        new ApiError(409, "preparing", {
-          code: "ProxiesPreparing",
-          detail: "Browser proxies are being prepared.",
-          job_id: "12345678-1234-4234-8234-123456789abc",
-          retry_after_s: 5,
-        }),
-      )
-      .mockResolvedValueOnce(makeEditSession());
-    render(<Harness episodeId={EPISODE_ID} />);
-    const fakeWindow = stubIframe(editor);
-
-    await flushMicrotasks();
-    expect(latest().state).toBe("preparing");
-    expect(latest().statusText).toMatch(/Retrying in 5/);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(5000);
+    const session = makeEditSession({
+      media: [
+        {
+          name: "a.mp4",
+          url: `/api/episodes/${EPISODE_ID}/edit/media/a.mp4`,
+          kind: "video",
+          size_bytes: 11_029_612_157,
+        },
+        {
+          name: "b.wav",
+          url: `/api/episodes/${EPISODE_ID}/edit/media/b.wav`,
+          kind: "audio",
+          size_bytes: 1_200_000_000,
+        },
+      ],
     });
-    expect(create).toHaveBeenCalledTimes(2);
-    expect(latest().state).toBe("waiting");
+    await renderToEditing(session, editor);
 
-    dispatchEditorMessage({ type: "filmcraft:ready" }, fakeWindow);
-    await flushMicrotasks();
-    expect(latest().state).toBe("editing");
-    expect(editor.importFiles).toHaveBeenCalledTimes(3);
+    const warnings = latest().warnings.join("\n");
+    expect(warnings).toContain("Full-resolution masters");
+    expect(warnings).toContain("all 2 files");
+    expect(warnings).toContain("12.2 GB");
+    expect(warnings).toContain("releases them when the tab closes");
   });
 
-  it("stops with reopen guidance when preparing exceeds the wait cap", async () => {
-    const create = vi.spyOn(api, "createEditSession").mockRejectedValue(
-      new ApiError(409, "preparing", {
-        code: "ProxiesPreparing",
-        detail: "Browser proxies are being prepared.",
-        job_id: "12345678-1234-4234-8234-123456789abc",
-        retry_after_s: 601,
-      }),
+  it("fails immediately on a session error: no encode is ever waited for", async () => {
+    vi.spyOn(api, "createEditSession").mockRejectedValue(
+      new ApiError(404, "not found", { code: "NotFoundError", detail: "no project" }),
     );
     render(<Harness episodeId={EPISODE_ID} />);
     stubIframe(makeEditor());
 
     await waitFor(() => expect(latest().state).toBe("failed"));
-    expect(latest().error).toContain("still being prepared");
-    expect(latest().canReopen).toBe(true);
-    expect(create).toHaveBeenCalledTimes(1);
+    expect(latest().statusText).toBe("Could not open the editor.");
+    expect(latest().warnings.join("\n")).not.toContain("lower-resolution");
   });
 
   it("imports media then resources in order and warns on conflicts and invalid entries", async () => {

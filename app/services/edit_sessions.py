@@ -1,33 +1,31 @@
 """Editor capability sessions: one active session per episode per process.
 
 The browser editor never learns a host path. A session names the canonical
-project, one virtual media name per source and one per active show resource;
-the token from :mod:`app.edit.token` is the capability for exactly that
-episode. Sessions live in process memory (v1 has no table): a restart, an
+project, one virtual media name per *physical* master and one per active show
+resource; the token from :mod:`app.edit.token` is the capability for exactly
+that episode. Sessions live in process memory (v1 has no table): a restart, an
 expired token or a newer session invalidates them.
 
-The service is transport-free. It resolves rows and files, applies the same
-sidecar gate the proxy task uses before declaring media ready, and returns
-plain handles; the router serves them through the shared ranged file response.
+The service is transport-free. It resolves rows and files and returns plain
+handles; the router serves them through the shared ranged file response.
+
+Media is always the actual master object: the pinned FilmCraft release decodes
+HEVC 4K itself (WebCodecs when available, its own decoder otherwise), so no
+transcode, proxy encode or lower-resolution copy exists. A session never gates
+on an encode and never queues one.
 """
 
 from __future__ import annotations
 
-import json
 import mimetypes
 import re
 import secrets
-from collections.abc import Awaitable, Callable, Mapping
-from contextlib import suppress
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from functools import partial
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import BinaryIO
 from uuid import UUID
-
-import anyio
 
 from app.config import settings
 from app.core.exceptions import (
@@ -37,22 +35,13 @@ from app.core.exceptions import (
     TranslationError,
     UnauthorizedError,
 )
-from app.edit.proxy import proxy_pair_matches_store
 from app.edit.token import mint, verify
 from app.edit.translation import MediaBinding, bind_media
-from app.media.probe import AudioInfo, ProbeResult, VideoInfo, probe_async
 from app.models.episode import Episode
 from app.repositories.episode import SourceRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.edit_projects import EditProjectService
-from app.services.paths import (
-    is_generation_id,
-    proxy_marker_key,
-    proxy_media_key,
-    resolve_workspace_prefix,
-    scratch_workspace_path,
-)
 from app.services.resources import ResourceService
 from app.services.workcache import managed_source_key
 from app.storage import (
@@ -66,8 +55,6 @@ from app.storage import (
 )
 from app.storage.base import ObjectStore
 
-Probe = Callable[[Path | str], Awaitable[ProbeResult]]
-
 # Virtual names are one URL path segment of plain ASCII. The stem excludes dots
 # (so ``..`` can never appear) and the suffix is a validated extension.
 _UNSAFE = re.compile(r"[^A-Za-z0-9_-]+")
@@ -77,13 +64,10 @@ _MAX_STEM = 48
 
 @dataclass(frozen=True, slots=True)
 class SessionMedia:
-    """One source's virtual name and the files it may be served from."""
+    """One physical master's virtual name and the file it is served from."""
 
     name: str
     kind: str
-    # The H.264/AAC browser proxy; None when it vanished since the session
-    # (in object-store mode the bucket marker is re-resolved per request).
-    proxy: Path | None
     # The local master file when one resolves; None when the master lives
     # only in the bucket, served via master_key instead.
     master: Path | None
@@ -94,6 +78,8 @@ class SessionMedia:
     master_key: str | None = None
     master_store: ObjectStore | None = field(default=None, repr=False, compare=False)
     canonical_paths: tuple[str, ...] = ()
+    # The master's exact byte count: what the browser downloads on open.
+    size_bytes: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,14 +147,6 @@ class ServedFile:
     last_modified: datetime | None = None
 
 
-@dataclass(frozen=True, slots=True)
-class SessionPreparation:
-    """Either a ready session or the sources whose proxy is not usable yet."""
-
-    session: EditSession | None
-    missing_source_ids: tuple[UUID, ...] = ()
-
-
 class EditSessionStore:
     """The active session per episode for this process (v1 has no table).
 
@@ -221,7 +199,6 @@ class EditSessionService(BaseService):
         *,
         datasets_dir: Path | None = None,
         resources_dir: Path | None = None,
-        probe: Probe = probe_async,
         store: EditSessionStore | None = None,
         datasets_store: ObjectStore | None = None,
         exports_store: ObjectStore | None = None,
@@ -234,7 +211,6 @@ class EditSessionService(BaseService):
         self._resources_dir = Path(
             settings.resources_dir if resources_dir is None else resources_dir
         )
-        self._probe = probe
         self._store = SESSIONS if store is None else store
         # Per-root object stores threaded to children (the Phase 3 fix for
         # the Task 3 Minor): injected fakes reach EditProjectService and
@@ -267,14 +243,17 @@ class EditSessionService(BaseService):
 
     # ----------------------------------------------------------------- prepare
 
-    async def prepare(self, episode_id: UUID) -> SessionPreparation:
-        """Create or replace the episode's session, or name the missing proxies.
+    async def prepare(self, episode_id: UUID) -> EditSession:
+        """Create or replace the episode's session.
 
         The project head must exist: there is nothing to edit otherwise, so an
         unknown episode or an episode without a stored revision is a 404. Every
-        source must have a proxy that passes the same sidecar gate the proxy
-        task uses; when one does not, no session is created and the caller
-        enqueues ``filmcraft_proxy`` and answers 409.
+        media name serves a master object: the API never materializes one, and
+        there is no encode to wait for, so opening the editor never queues a
+        job. Each *physical* master is listed once (the mic rows of a
+        multi-track container share its stored file) and its exact size is
+        resolved here with one HEAD, so the payload states what the browser
+        will download. A master that is gone is a 404.
         """
 
         projects = EditProjectService(
@@ -293,15 +272,9 @@ class EditSessionService(BaseService):
         episode = await self._uow.repository(Episode).require(episode_id)
         show_id = episode.show_id
         sources = await self._uow.repo(SourceRepository).list_for_episode(episode_id)
-        # The scratch workspace root mirrors the bucket prefix locally; it is
-        # never the storage of record.
-        prefix = await resolve_workspace_prefix(
-            self._datasets_store, episode, sources
-        )
-        root = scratch_workspace_path(self._datasets_dir, prefix)
 
-        # Copy everything plain before releasing the read transaction: the
-        # proxy gate below probes files and must not pin a pooled connection.
+        # Copy everything plain before releasing the read transaction: the size
+        # HEADs below must not pin a pooled connection.
         source_refs: list[_SourceRef] = []
         for source in sources:
             # Bucket-backed: the master streams from the bucket (the API
@@ -329,45 +302,42 @@ class EditSessionService(BaseService):
         resources = await self._resource_files(show_id)
         await self._uow.end_read_transaction()
 
-        missing = [
-            ref.id
-            for ref in source_refs
-            if not await self._proxy_usable(episode_id, ref, root)
-        ]
-        if missing:
-            return SessionPreparation(
-                session=None, missing_source_ids=tuple(missing)
-            )
-
         minted = mint(episode_id)
         media: dict[str, SessionMedia] = {}
-        for index, ref in enumerate(source_refs):
+        # One entry per physical master: the mic rows of a multi-track angle
+        # share its stored path, and the same 11 GB file must never be listed
+        # (or downloaded) twice. The first row wins, so the angle's key names
+        # the entry; every row still binds through the shared spelling below.
+        seen: set[str] = set()
+        for ref in source_refs:
+            identity = ref.bucket_key or ref.stored_path
+            if identity in seen:
+                continue
+            seen.add(identity)
             master = ref.path
             if master is None and ref.bucket_key is None:
-                # pragma: no cover - the gate above returned 409
                 raise InvalidOperationError("the source file is not readable")
-            proxy: Path | None = None
             name = _media_name(
                 minted.nonce,
-                index + 1,
+                len(media) + 1,
                 ref.key,
                 master if master is not None else Path(ref.stored_path),
             )
             media[name] = SessionMedia(
                 name=name,
                 kind=ref.kind,
-                proxy=proxy,
                 master=master,
                 master_type=ref.master_type,
                 source_id=ref.id,
                 master_key=ref.bucket_key,
                 master_store=self._datasets_store if ref.bucket_key else None,
                 canonical_paths=ref.canonical_paths,
+                size_bytes=await self._master_size(ref, name),
             )
         named_resources: dict[str, SessionResource] = {}
-        # One running index across both namespaces: a source and a resource can
+        # One running index across both namespaces: a master and a resource can
         # never mint the same /files/ name, whatever their stems and suffixes.
-        first_resource = len(source_refs) + 1
+        first_resource = len(media) + 1
         for index, resource_file in enumerate(resources):
             (
                 resource_id,
@@ -437,7 +407,7 @@ class EditSessionService(BaseService):
             bindings=MappingProxyType(bindings),
         )
         self._store.replace(session)
-        return SessionPreparation(session=session)
+        return session
 
     # ------------------------------------------------------------------ serve
 
@@ -469,92 +439,61 @@ class EditSessionService(BaseService):
     async def media(
         self, episode_id: UUID, name: str, *, token: str | None
     ) -> ServedFile:
-        """One allowlisted media blob: the proxy when present, else the master.
+        """One allowlisted media blob: the source master itself.
 
-        In exports-store mode the proxy generation is resolved through its
-        bucket marker at authorize time, so a marker flip never replaces
-        bytes under an in-flight read; masters still come from the FS.
+        The object is resolved fresh at authorize time, so the bytes cannot be
+        swapped under an in-flight ranged read.
         """
 
         session = self.authorize(episode_id, token)
         entry = session.media.get(name)
         if entry is None:
             raise NotFoundError("edit media", name)
-        served = await self._proxy_from_store(episode_id, entry)
-        if served is not None:
-            return served
-        if entry.master_key is not None and entry.master_store is not None:
-            # Tier 2 master fallback: stream the bucket master (no cache in
-            # the API), resolved fresh at authorize time like the proxies.
-            try:
-                head = await entry.master_store.head(entry.master_key)
-            except StorageNotFoundError:
-                head = None
-            if head is None:
-                raise NotFoundError("edit media", name)
-            return ServedFile(
-                path=None,
-                media_type=entry.master_type,
-                key=entry.master_key,
-                store=entry.master_store,
-                size_bytes=head.size_bytes,
-                last_modified=head.last_modified,
-            )
+        master = await self._master_from_store(entry)
+        if master is not None:
+            return master
         raise NotFoundError("edit media", name)
 
-    async def _export_proxy_marker(
-        self, episode_id: UUID, source_id: UUID
-    ) -> dict[str, object] | None:
-        """The bucket proxy sidecar document, or None when absent/malformed."""
+    async def _master_from_store(self, entry: SessionMedia) -> ServedFile | None:
+        """The bucket master, resolved fresh; None when it is gone.
 
-        store = self._exports_store
-        try:
-            streamed = await store.get_stream(
-                proxy_marker_key(episode_id, source_id)
-            )
-        except StorageNotFoundError:
-            return None
-        try:
-            raw = await anyio.to_thread.run_sync(
-                partial(_read_limited, streamed.stream, 1024 * 1024)
-            )
-        finally:
-            with anyio.CancelScope(shield=True), suppress(Exception):
-                await anyio.to_thread.run_sync(streamed.stream.close)
-        try:
-            marker = json.loads(raw)
-        except ValueError:
-            return None
-        return marker if isinstance(marker, dict) else None
+        Tier 2: the API never materializes a master, it streams the object (the
+        shared ranged file response adds Range/HEAD support).
+        """
 
-    async def _proxy_from_store(
-        self, episode_id: UUID, entry: SessionMedia
-    ) -> ServedFile | None:
-        """The bucket proxy generation behind the marker, or None (master)."""
-
-        store = self._exports_store
-        marker = await self._export_proxy_marker(episode_id, entry.source_id)
-        if marker is None:
+        if entry.master_key is None or entry.master_store is None:
             return None
-        generation = marker.get("generation")
-        if not is_generation_id(generation):
-            return None
-        assert isinstance(generation, str)
-        key = proxy_media_key(episode_id, entry.source_id, generation)
         try:
-            head = await store.head(key)
+            head = await entry.master_store.head(entry.master_key)
         except StorageNotFoundError:
             head = None
         if head is None:
             return None
         return ServedFile(
             path=None,
-            media_type="video/mp4",
-            key=key,
-            store=store,
+            media_type=entry.master_type,
+            key=entry.master_key,
+            store=entry.master_store,
             size_bytes=head.size_bytes,
             last_modified=head.last_modified,
         )
+
+    async def _master_size(self, ref: _SourceRef, name: str) -> int | None:
+        """One bucket master's exact size (a HEAD; nothing is materialized).
+
+        The session payload states it because it is what the browser downloads
+        on open. A master that is gone is a 404 here.
+        """
+
+        if ref.bucket_key is None:
+            return None
+        try:
+            head = await self._datasets_store.head(ref.bucket_key)
+        except StorageNotFoundError:
+            head = None
+        if head is None:
+            raise NotFoundError("edit media", name)
+        return head.size_bytes
 
     async def resource(
         self, episode_id: UUID, name: str, *, token: str | None
@@ -596,45 +535,6 @@ class EditSessionService(BaseService):
             )
         return str(
             settings.storage_cache_dir.joinpath(*PurePosixPath(key).parts)
-        )
-
-    async def _proxy_usable(
-        self, episode_id: UUID, ref: _SourceRef, root: Path | None
-    ) -> bool:
-        """The Task 15 gate for one source's proxy pair, without a DB row."""
-
-        if ref.bucket_key is None:
-            return False
-        return await self._proxy_usable_bucket(episode_id, ref, root)
-
-    async def _proxy_usable_bucket(
-        self, episode_id: UUID, ref: _SourceRef, root: Path | None
-    ) -> bool:
-        """The proxy gate for a bucket-backed master (no master probe here).
-
-        The proxy bytes are freshly probed (store temp or local file) and
-        gated against the source facts the sidecar recorded at encode time;
-        the master itself is immutable and digest-verified at ingest, so
-        the recorded facts cannot drift from it without the sidecar saying
-        so. Any missing/malformed piece is simply "not usable" (409 path).
-        """
-
-        marker = await self._export_proxy_marker(episode_id, ref.id)
-        if marker is None:
-            return False
-        source_probe = _probe_from_facts(marker.get("source"))
-        if source_probe is None:
-            return False
-        return await proxy_pair_matches_store(
-            self._probe,
-            store=self._exports_store,
-            marker_key=proxy_marker_key(episode_id, ref.id),
-            media_key_for_generation=lambda generation: proxy_media_key(
-                episode_id, ref.id, generation
-            ),
-            source_probe=source_probe,
-            source_id=ref.id,
-            max_width=settings.proxy_max_width,
         )
 
     async def _resource_files(
@@ -728,80 +628,19 @@ class EditSessionService(BaseService):
 
 @dataclass(frozen=True, slots=True)
 class _SourceRef:
-    """The plain source fields a probe needs after the read transaction."""
+    """The plain source fields a session needs after the read transaction."""
 
     id: UUID
     kind: str
     key: str
     path: Path | None
     master_type: str
-    # Tier 2 additions: the stored source path, its bucket key when the
-    # managed master lives in the bucket, and every canonical spelling a
-    # stored revision may embed for it (cache path and local path).
+    # The stored source path, its bucket key when the managed master lives in
+    # the bucket, and every canonical spelling a stored revision may embed for
+    # it (cache path and local path).
     stored_path: str = ""
     bucket_key: str | None = None
     canonical_paths: tuple[str, ...] = ()
-
-
-def _read_json_file(path: Path) -> object:
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def _fact_int(value: object) -> int:
-    if isinstance(value, bool):
-        return 0
-    if isinstance(value, (int, float)):
-        return int(value)
-    return 0
-
-
-def _fact_float(value: object) -> float:
-    if isinstance(value, bool):
-        return 0.0
-    if isinstance(value, (int, float)):
-        return float(value)
-    return 0.0
-
-
-def _probe_from_facts(facts: object) -> ProbeResult | None:
-    """A probe reconstructed from a proxy sidecar's recorded source facts."""
-
-    if not isinstance(facts, Mapping):
-        return None
-    video_raw = facts.get("video")
-    audio_raw = facts.get("audio")
-    if video_raw is not None and not isinstance(video_raw, Mapping):
-        return None
-    if audio_raw is not None and not isinstance(audio_raw, Mapping):
-        return None
-    video = None
-    if isinstance(video_raw, Mapping):
-        video = VideoInfo(
-            index=0,
-            codec=str(video_raw.get("codec") or "unknown"),
-            width=_fact_int(video_raw.get("width")),
-            height=_fact_int(video_raw.get("height")),
-            fps=_fact_float(video_raw.get("fps")),
-            start_s=_fact_float(video_raw.get("start_s")),
-            pix_fmt=str(video_raw.get("pix_fmt") or ""),
-        )
-    audio = None
-    if isinstance(audio_raw, Mapping):
-        audio = AudioInfo(
-            index=1,
-            codec=str(audio_raw.get("codec") or "unknown"),
-            sample_rate=_fact_int(audio_raw.get("sample_rate")),
-            channels=_fact_int(audio_raw.get("channels")),
-            start_s=_fact_float(audio_raw.get("start_s")),
-        )
-    return ProbeResult(
-        path=Path("source"),
-        format_name=str(facts.get("format") or ""),
-        duration_s=_fact_float(facts.get("duration_s")),
-        size_bytes=0,
-        video=video,
-        audio=audio,
-    )
 
 
 def _media_name(session_id: str, number: int, key: str, master: Path) -> str:
@@ -843,20 +682,6 @@ def _content_type(path: Path) -> str:
     return mimetypes.guess_type(path.name)[0] or "application/octet-stream"
 
 
-def _read_limited(stream: BinaryIO, limit: int) -> bytes:
-    """Read at most ``limit`` bytes (worker thread); a longer object fails JSON."""
-
-    chunks: list[bytes] = []
-    remaining = limit + 1
-    while remaining > 0:
-        chunk = stream.read(min(64 * 1024, remaining))
-        if not chunk:
-            break
-        chunks.append(chunk)
-        remaining -= len(chunk)
-    return b"".join(chunks)
-
-
 def _unauthorized() -> UnauthorizedError:
     return UnauthorizedError("the edit token is missing, invalid or expired")
 
@@ -868,6 +693,5 @@ __all__ = [
     "EditSessionStore",
     "ServedFile",
     "SessionMedia",
-    "SessionPreparation",
     "SessionResource",
 ]

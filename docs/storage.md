@@ -105,9 +105,8 @@ report counts only, never a host path, and are safe to re-run:
 - `gc_exports` removes published export units (the media and its mandatory
   `.json` sidecar, both or neither) older than `DOSSIER_EXPORTS_RETENTION_DAYS`
   (default 30; `0` keeps every export) and stale temporary files (`.tmp-*`,
-  `.staging*`, `.<name>.tmp-<uuid>`) older than a day under the exports,
-  revisions and proxies roots. Canonical revisions and proxies are never
-  touched.
+  `.staging*`, `.<name>.tmp-<uuid>`) older than a day under the exports and
+  revisions roots. Canonical revisions are never touched.
 
 Both kinds are in the "rerun succeeded kinds" set: a repeated request runs the
 sweep again instead of returning the cached succeeded row.
@@ -561,13 +560,12 @@ on it.
 
 ### Object store (Phase 3): deliverables (`exports`)
 
-Rendered exports, browser proxies and the Pensieve handoff live on the
-same bucket behind the same single key, under an `exports/` prefix.
-FilmCraft still renders exports and stills to local scratch (the ffmpeg it
-spawns internally needs seekable files), and browser proxies are PyAV-encoded
-in-process on local scratch; only the publish and the reads move. An export
-download requires its `.json` sidecar marker - media without a sidecar is a
-uniform 404 (no existence leak).
+Rendered exports and the Pensieve handoff live on the same bucket behind the
+same single key, under an `exports/` prefix. FilmCraft still renders exports
+and stills to local scratch (the ffmpeg it spawns internally needs seekable
+files); only the publish and the reads move. An export download requires its
+`.json` sidecar marker - media without a sidecar is a uniform 404 (no
+existence leak).
 
 Publish protocols (each documented in its module):
 
@@ -580,12 +578,6 @@ Publish protocols (each documented in its module):
   earlier episode-lock arbiter is deleted - no transaction is taken).
   Losers delete their generation object shielded, conflict cleanly, and
   never touch the winner's marker.
-- **Proxies** use the same shape with replace semantics: generation media
-  plus a sidecar PUT last; the marker flip is the replacement, and the
-  previous generation stays readable for in-flight session readers. The
-  reuse gate reads the sidecar from the store and probes materialized
-  bytes from a worker-local temp (deleted in `finally`, never persisted);
-  gate semantics are unchanged.
 - **QC stills** (build gate and on-demand render) publish a generation
   under the workspace QC prefix: stills, `manifest.json` digests, then the
   `current` pointer (the labels pattern). The build publish stays
@@ -625,8 +617,9 @@ face-track thumbnails and export/editor-session media are Last-Modified-only**
 (no `ETag`, no 304 — `If-Range` falls back to the date). Provider ETags are
 never sent to clients on any route. Episode playback prefers
 the bucket speaker-FLAC cache object (sidecar HEAD-gated, bucket-master
-fallback), editor-session media serves bucket proxies with
-master fallback, editor-session resources stream bucket blobs (closing
+fallback), editor-session media streams the bucket master itself (the
+browser editor decodes the episode's real files; no proxy encode exists),
+editor-session resources stream bucket blobs (closing
 the Phase 2 omission - sessions bind the canonical resources-dir path
 while the bytes come from the store), and export downloads resolve
 through the marker with `no-store`. No presigned URLs anywhere; the
@@ -705,10 +698,9 @@ cache under `/data/workcache` there; `train` uses the volume only for its
 staging scratch, separately bounded) and also in `api`, which uses the volume only as
 ephemeral scratch and streams bucket objects itself — it operates no
 working-set cache: episode playback prefers the bucket speaker-FLAC object and
-falls back to the bucket master;
-editor-session master fallback streams the bucket master the same way
-(its proxy gate reconstructs source facts from the proxy sidecar
-instead of probing a master the API cannot materialize). The cache is
+falls back to the bucket master, and editor-session media streams the bucket
+master the same way (one HEAD for the size it reports, then the object through
+the shared ranged response). The cache is
 derived/ephemeral: deleting the `workcache` volume is a non-event (the
 next job re-materializes), and it is never backed up.
 
@@ -820,8 +812,7 @@ Export pairs delete
 makes the unit invisible at that instant), then the generation media; a
 crash in between leaves orphan media, reaped by the orphan sweep below.
 Generation media with no live marker was never published (marker PUTs
-last) and is swept by the temp grace; live proxies are derived data but
-still marker-referenced, so retention never deletes them. Incomplete
+last) and is swept by the temp grace. Incomplete
 multipart uploads are aborted once older than the temp grace (counted
 in the warnings); the bucket-wide resources listing filters out the
 other roots' prefixes and each `(key, upload_id)` aborts exactly once. `gc_resources` also sweeps `datasets/`

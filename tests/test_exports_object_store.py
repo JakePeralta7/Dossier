@@ -16,7 +16,6 @@ import itertools
 import json
 import logging
 import os
-import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -39,10 +38,9 @@ from app.core.exceptions import (
     NotFoundError,
     StorageError,
 )
-from app.edit import proxy as proxy_edit
 from app.edit.ticks import rate_fraction, seconds_to_ticks
 from app.main import app
-from app.media.probe import AudioInfo, MediaError, ProbeResult, VideoInfo, probe_async
+from app.media.probe import AudioInfo, MediaError, ProbeResult, VideoInfo
 from app.media.storage import UploadItem
 from app.models.episode import Episode
 from app.models.show import Show
@@ -60,8 +58,6 @@ from app.services.paths import (
     export_media_key,
     pensieve_current_key,
     pensieve_file_key,
-    proxy_marker_key,
-    proxy_media_key,
     qc_current_key,
     qc_file_key,
     qc_manifest_key,
@@ -77,7 +73,7 @@ from app.storage.base import (
 from tests.factories import EpisodeFactory, ShowFactory
 from tests.fakes import CountingStore, FakeJobQueue, FakeObjectStore
 from tests.filmcraft_fakes import FakeRunner, png_bytes
-from tests.media_fixtures import make_font, make_video
+from tests.media_fixtures import make_font
 
 WORKSPACE = "episodes/ep-one"
 PREFIX = workspace_prefix_for(WORKSPACE)
@@ -473,65 +469,6 @@ async def test_export_marker_landing_then_failure_leaves_nothing_downloadable(
         await projects.resolve_export(episode.id, revision, "movie.mp4")
 
 
-# ------------------------------------------------------------------ proxies
-
-
-@pytest.mark.skipif(
-    shutil.which("ffmpeg") is None, reason="ffmpeg is required to build the clip"
-)
-async def test_proxy_bucket_reuse_gate_and_replace_flip(
-    uow: UnitOfWork,
-    episode: Episode,
-    datasets_dir: Path,
-    exports_dir: Path,
-    store: FakeObjectStore,
-    tmp_path: Path,
-) -> None:
-    clip = make_video(
-        tmp_path / "source.mp4", audio=True, duration=2.0, size=(640, 360), fps=30
-    )
-    source = await add_source(
-        uow, episode, datasets_dir, fake=store, content=clip.read_bytes()
-    )
-    service = export_service(
-        uow, datasets_dir, exports_dir, store, probe_async
-    )
-
-    first = await service.proxy(episode.id, source_ids=[source.id])
-    assert (first.generated, first.reused) == (1, 0)
-
-    marker_key = proxy_marker_key(episode.id, source.id)
-    marker_v1 = json.loads(store.objects[marker_key])
-    media_key_v1 = proxy_media_key(episode.id, source.id, marker_v1["generation"])
-    assert store.objects[media_key_v1][4:8] == b"ftyp"
-    assert marker_v1["proxy"]["video"]["codec"] == "h264"
-    proxy_bytes_v1 = store.objects[media_key_v1]
-
-    # The bucket pair passes the same reuse gate: no re-encode.
-    second = await service.proxy(episode.id, source_ids=[source.id])
-    assert (second.generated, second.reused) == (0, 1)
-    assert json.loads(store.objects[marker_key])["generation"] == marker_v1["generation"]
-
-    # The stored generation drifts from its sidecar (a 25 fps clip where the
-    # marker records the 30 fps proxy): re-encode and flip to a new generation.
-    drifted = make_video(
-        tmp_path / "drifted.mp4", audio=True, duration=3.0, size=(640, 360), fps=25
-    ).read_bytes()
-    store.objects[media_key_v1] = drifted
-    third = await service.proxy(episode.id, source_ids=[source.id])
-    assert (third.generated, third.reused) == (1, 0)
-
-    marker_v2 = json.loads(store.objects[marker_key])
-    assert marker_v2["generation"] != marker_v1["generation"]
-    media_key_v2 = proxy_media_key(episode.id, source.id, marker_v2["generation"])
-    assert store.objects[media_key_v2] != drifted
-    assert store.objects[media_key_v2][4:8] == b"ftyp"
-    # The in-flight v1 handle still resolves its own generation bytes.
-    assert store.objects[media_key_v1] == drifted
-    streamed = await store.get_range(media_key_v1, 0, 3)
-    assert streamed.stream.read() == drifted[:4]
-    assert proxy_bytes_v1[4:8] == b"ftyp"
-
 
 # ------------------------------------------------------------------ QC stills
 
@@ -802,27 +739,7 @@ async def test_editor_session_media_and_resources_from_the_store(
     revision = await store_revision(
         uow, episode, datasets_dir, store, content=empty_project
     )
-    source = await add_source(uow, episode, datasets_dir, content=b"master-bytes", fake=store)
-    source_probe = probe_result(width=1920, height=1080)
-    proxy_probe = probe_result(width=1280, height=720)
-
-    generation = uuid4().hex
-    await _put(
-        store, proxy_media_key(episode.id, source.id, generation), b"proxy-bytes"
-    )
-    document = proxy_edit.sidecar_document(
-        source_id=source.id,
-        source=source_probe,
-        proxy=proxy_probe,
-        max_width=1280,
-        created_at="2026-12-10T12:00:00+00:00",
-    )
-    document["generation"] = generation
-    await _put(
-        store,
-        proxy_marker_key(episode.id, source.id),
-        proxy_edit.sidecar_bytes(document),
-    )
+    await add_source(uow, episode, datasets_dir, content=b"master-bytes", fake=store)
 
     font = make_font(tmp_path / "uploads" / "Headline.ttf")
     resources = ResourceService(
@@ -838,8 +755,6 @@ async def test_editor_session_media_and_resources_from_the_store(
     )
     await uow.commit()
 
-    probe = ProbeStub(proxy_probe)
-
     def override_sessions() -> Any:
         from app.services.edit_sessions import EditSessionService
 
@@ -847,7 +762,6 @@ async def test_editor_session_media_and_resources_from_the_store(
             uow,
             datasets_dir=datasets_dir,
             resources_dir=tmp_path / "resources",
-            probe=probe,
             datasets_store=store,
             exports_store=store,
             resources_store=store,
@@ -863,30 +777,32 @@ async def test_editor_session_media_and_resources_from_the_store(
     headers = {"X-Dossier-Edit-Token": token}
     assert len(payload["media"]) == 1
     assert len(payload["resources"]) == 1
+    # The session states the master's own size: what the browser downloads.
+    assert payload["media"][0]["size_bytes"] == len(b"master-bytes")
 
     media_url = payload["media"][0]["url"]
     full = await client.get(media_url, headers=headers)
     assert full.status_code == 200, full.text
-    assert full.content == b"proxy-bytes"
+    assert full.content == b"master-bytes"
     assert full.headers["cache-control"] == "no-store"
 
     partial = await client.get(media_url, headers={**headers, "Range": "bytes=0-4"})
     assert partial.status_code == 206
-    assert partial.content == b"proxy"
-    assert partial.headers["content-range"] == "bytes 0-4/11"
+    assert partial.content == b"maste"
+    assert partial.headers["content-range"] == "bytes 0-4/12"
 
     malformed = await client.get(media_url, headers={**headers, "Range": "bytes=5-3"})
     assert malformed.status_code == 200
-    assert malformed.content == b"proxy-bytes"
+    assert malformed.content == b"master-bytes"
 
-    beyond = await client.get(media_url, headers={**headers, "Range": "bytes=11-"})
+    beyond = await client.get(media_url, headers={**headers, "Range": "bytes=12-"})
     assert beyond.status_code == 416
     assert beyond.json()["code"] == "RangeNotSatisfiable"
 
     head = await client.head(media_url, headers=headers)
     assert head.status_code == 200
     assert head.content == b""
-    assert head.headers["content-length"] == "11"
+    assert head.headers["content-length"] == "12"
 
     unauthenticated = await client.get(media_url)
     assert unauthenticated.status_code == 401
@@ -912,12 +828,6 @@ async def test_editor_session_media_and_resources_from_the_store(
     assert resource_head.status_code == 200
     assert resource_head.content == b""
     assert resource_head.headers["content-length"] == str(len(font.read_bytes()))
-
-    # With the bucket marker gone the master on disk is served instead.
-    store.objects.pop(proxy_marker_key(episode.id, source.id))
-    fallback = await client.get(media_url, headers=headers)
-    assert fallback.status_code == 200
-    assert fallback.content == b"master-bytes"
     assert revision == 1
 
 

@@ -612,18 +612,13 @@ class Settings(BaseSettings):
     captions_font_size: float = Field(default=42.0, gt=0)
     captions_margin: float = Field(default=0.06, ge=0, le=0.45)
     captions_color: str = "#ffffff"
-    # Render/export/proxy bounds for the `edit` worker. One QC still is a short
-    # CLI call; an export runs for hours and is bounded by the task timeout
-    # (4 h) with this per-call budget as the inner deadline. A proxy is one
-    # ffmpeg pass per source, capped at 1280 px wide and validated afterwards.
+    # Render/export bounds for the `edit` worker. One QC still is a short CLI
+    # call; an export runs for hours and is bounded by the task timeout (4 h)
+    # with this per-call budget as the inner deadline.
     render_still_timeout_s: float = Field(default=60.0, gt=0)
     render_max_stills: int = Field(default=8, ge=1, le=32)
     export_timeout_s: float = Field(default=3 * 3600.0, gt=0)
     export_max_bytes: int = Field(default=32 * 1024**3, ge=1)
-    proxy_max_width: int = Field(default=1280, ge=2)
-    proxy_crf: int = Field(default=23, ge=0, le=51)
-    proxy_audio_bitrate_k: int = Field(default=128, ge=1)
-    proxy_timeout_s: float = Field(default=1800.0, gt=0)
     # Browser editor capability sessions. The secret is optional: unset means a
     # random process-local secret (sessions die on restart, fine for localhost
     # v1). The token is a capability, not authentication, and is never logged.

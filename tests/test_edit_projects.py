@@ -36,7 +36,6 @@ from app.services.edit_projects import EditProjectService, ProjectSource
 from app.services.paths import (
     edit_dir,
     job_dir,
-    proxy_file,
     qc_dir,
 )
 from tests.factories import EpisodeFactory, ShowFactory
@@ -157,16 +156,6 @@ def test_edit_layout_helpers(tmp_path: Path) -> None:
     assert edit_dir(root) == root / "analysis" / "edit"
     assert job_dir(root, "job-1") == root / "analysis/edit/jobs/job-1"
     assert qc_dir(root, 7) == root / "analysis/edit/qc/000007"
-    assert (
-        proxy_file(root, "src-1", ".mp4")
-        == root / "analysis/edit/proxies/src-1.mp4"
-    )
-    assert proxy_file(root, "src-1", "json") == root / "analysis/edit/proxies/src-1.json"
-
-
-def test_proxy_file_rejects_a_traversal_suffix(tmp_path: Path) -> None:
-    with pytest.raises(ValueError):
-        proxy_file(tmp_path, "src-1", "/../evil.mp4")
 
 
 # --------------------------------------------------------------- store

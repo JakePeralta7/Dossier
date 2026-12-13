@@ -77,19 +77,6 @@ def qc_dir(root: Path, revision: int) -> Path:
     return edit_dir(root) / "qc" / f"{revision:06d}"
 
 
-def proxy_file(root: Path, source_id: object, suffix: str) -> Path:
-    """``proxies/<source_id><suffix>``: a derived proxy or probe JSON.
-
-    ``suffix`` is an extension such as ``.mp4`` or ``.json``; it may not carry
-    a path separator, so a caller-supplied extension cannot escape the folder.
-    """
-
-    extension = suffix if suffix.startswith(".") else f".{suffix}"
-    if extension in {".", ".."} or "/" in extension or "\\" in extension:
-        raise ValueError(f"invalid proxy suffix: {suffix!r}")
-    return edit_dir(root) / "proxies" / f"{source_id}{extension}"
-
-
 def labels_dir(root: Path) -> Path:
     """``<episode>/labels``: the exportable, human-confirmed ground truth."""
 
@@ -258,7 +245,7 @@ def episode_toml_key(prefix: str) -> str:
 def is_generation_id(value: object) -> bool:
     """Whether ``value`` is a publish generation id (``uuid4().hex``).
 
-    Markers (export/proxy sidecars, QC and Pensieve pointers) name their
+    Markers (export sidecars, QC and Pensieve pointers) name their
     generation object; a tampered marker must never point a reader outside
     the generation prefix, so readers accept only this exact shape.
     """
@@ -273,11 +260,11 @@ def is_generation_id(value: object) -> bool:
 # ------------------------------------------------------------ deliverable keys
 #
 # The exports-root twin of the workspace vocabulary above (Phase 3): rendered
-# exports, browser proxies and the Pensieve handoff live under an ``exports/``
+# exports and the Pensieve handoff live under an ``exports/``
 # prefix on the shared bucket. Media bytes always land at a unique generation
 # key first; the sidecar/marker object at the final key is PUT last and is
 # the only authority a reader resolves through, so an in-flight reader keeps
-# reading the generation it resolved even after a proxy marker flips.
+# reading the generation it resolved even after a marker flips.
 
 EXPORTS_KEY_PREFIX = "exports"
 """Every exports-root object key starts here (the bucket is shared)."""
@@ -301,27 +288,6 @@ def export_media_key(
         "generations",
         generation,
         name,
-    )
-
-
-def proxy_marker_key(episode_id: object, source_id: object) -> str:
-    """The proxy sidecar (publish marker): ``exports/<ep>/proxies/<source>.json``."""
-
-    return object_key(
-        EXPORTS_KEY_PREFIX, str(episode_id), "proxies", f"{source_id}.json"
-    )
-
-
-def proxy_media_key(episode_id: object, source_id: object, generation: str) -> str:
-    """One proxy generation's media: ``exports/<ep>/proxies/generations/<gen>/<source>.mp4``."""
-
-    return object_key(
-        EXPORTS_KEY_PREFIX,
-        str(episode_id),
-        "proxies",
-        "generations",
-        generation,
-        f"{source_id}.mp4",
     )
 
 
@@ -456,9 +422,6 @@ __all__ = [
     "pensieve_file_key",
     "pensieve_manifest_key",
     "pensieve_slug_key",
-    "proxy_file",
-    "proxy_marker_key",
-    "proxy_media_key",
     "qc_current_key",
     "qc_dir",
     "qc_file_key",

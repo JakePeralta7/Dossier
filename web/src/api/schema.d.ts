@@ -522,10 +522,9 @@ export interface paths {
          * Create Edit Session
          * @description Open (or replace) the editor session for one episode.
          *
-         *     The project head must exist. When any source proxy is missing or stale the
-         *     route enqueues ``filmcraft_proxy`` and answers 409 with the job id and a
-         *     ``Retry-After``: never a half session whose media would not play. A newer
-         *     session invalidates the previous token.
+         *     The project head must exist. Every media URL serves the source master
+         *     object itself, so opening the editor never queues a job and never waits for
+         *     an encode. A newer session invalidates the previous token.
          */
         post: operations["create_edit_session_api_episodes__episode_id__edit_session_post"];
         delete?: never;
@@ -570,9 +569,9 @@ export interface paths {
          * Get Edit Media
          * @description Serve one session-allowlisted media name with byte-range support.
          *
-         *     The proxy is preferred; the master is served in place when the proxy is
-         *     gone. A name outside the session, an unknown or expired token and another
-         *     episode's token are all the same 401/404, so file existence never leaks.
+         *     The bytes are always the source master; a name outside the session, an
+         *     unknown or expired token and another episode's token are all the same
+         *     401/404, so file existence never leaks.
          */
         get: operations["get_edit_media_api_episodes__episode_id__edit_media__name__get"];
         put?: never;
@@ -1348,6 +1347,8 @@ export interface components {
             url: string;
             /** Kind */
             kind: string;
+            /** Size Bytes */
+            size_bytes?: number | null;
         };
         /**
          * EditProjectLinkOut
@@ -1358,30 +1359,6 @@ export interface components {
             url: string;
             /** Etag */
             etag: string;
-        };
-        /**
-         * EditProxiesPreparingOut
-         * @description The 409 body while the browser proxies are being encoded.
-         *
-         *     Deliberately structured rather than the generic error envelope: the client
-         *     needs the job id and how long to wait before retrying the session request.
-         */
-        EditProxiesPreparingOut: {
-            /**
-             * Code
-             * @default ProxiesPreparing
-             * @constant
-             */
-            code: "ProxiesPreparing";
-            /** Detail */
-            detail: string;
-            /**
-             * Job Id
-             * Format: uuid
-             */
-            job_id: string;
-            /** Retry After S */
-            retry_after_s: number;
         };
         /**
          * EditResourceOut
@@ -4197,17 +4174,6 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorOut"];
                 };
             };
-            /** @description The browser proxies are being prepared; retry after the job */
-            409: {
-                headers: {
-                    /** @description Seconds to wait before retrying */
-                    "Retry-After"?: number;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["EditProxiesPreparingOut"];
-                };
-            };
             /** @description Request validation or domain rule failed */
             422: {
                 headers: {
@@ -4273,7 +4239,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The proxy (or master) bytes, or the requested range */
+            /** @description The master bytes, or the requested range */
             200: {
                 headers: {
                     [name: string]: unknown;

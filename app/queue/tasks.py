@@ -277,34 +277,6 @@ async def filmcraft_export(
     }
 
 
-@register_task("filmcraft_proxy", queue="edit", timeout_s=60 * 60, max_tries=1)
-async def filmcraft_proxy(
-    ctx: dict[str, Any],
-    episode_id: str,
-    source_ids: list[str] | None = None,
-) -> dict[str, object]:
-    """Ensure verified browser proxies for an episode's sources."""
-
-    await report_progress(ctx, 0.01, "FilmCraft proxy started")
-    raw_job = ctx.get("job_id")
-    wanted = (
-        None if source_ids is None else [UUID(str(value)) for value in source_ids]
-    )
-    async with open_uow() as uow:
-        outcome = await EditExportService(uow).proxy(
-            UUID(str(episode_id)),
-            source_ids=wanted,
-            job_id=UUID(str(raw_job)) if raw_job else None,
-            progress=_reporter(ctx),
-        )
-    return {
-        "episode_id": str(episode_id),
-        "source_ids": [str(item.source_id) for item in outcome.items],
-        "generated": outcome.generated,
-        "reused": outcome.reused,
-    }
-
-
 @register_task("transcribe", queue="cpu", timeout_s=6 * 3600, max_tries=1)
 async def transcribe(ctx: dict[str, Any], episode_id: str) -> dict[str, object]:
     """Transcribe one episode's program audio locally (CPU only, no retries).
@@ -494,7 +466,6 @@ __all__ = [
     "export_pensieve",
     "filmcraft_build",
     "filmcraft_export",
-    "filmcraft_proxy",
     "filmcraft_render",
     "gc_exports",
     "gc_resources",

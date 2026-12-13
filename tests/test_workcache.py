@@ -24,9 +24,8 @@ from app.core.exceptions import (
     StorageError,
     StorageNotFoundError,
 )
-from app.edit.proxy import sidecar_bytes, sidecar_document
 from app.edit.ticks import rate_fraction, seconds_to_ticks
-from app.media.probe import AudioInfo, ProbeResult, VideoInfo, probe_async
+from app.media.probe import AudioInfo, ProbeResult, VideoInfo
 from app.media.storage import UploadItem
 from app.models.episode import Episode
 from app.models.show import Show
@@ -47,13 +46,12 @@ from app.services.media import MediaService
 from app.services.paths import (
     audio_cache_key,
     audio_cache_sidecar_key,
-    proxy_marker_key,
-    proxy_media_key,
     workspace_prefix_for,
 )
 from app.services.seasons import SeasonService
 from app.services.shows import ShowService
 from app.services.tracks import TrackService, _SourceRef
+from app.services.workcache import pin_sources
 from app.storage.base import StreamedObject
 from app.storage.cache import CacheRequest, WorkingSetCache
 from tests.factories import EpisodeFactory, ShowFactory
@@ -835,13 +833,15 @@ def _canonical_project(media_path: str) -> bytes:
     ).encode()
 
 
-async def test_session_prepare_bucket_master_and_stream_fallback(
+async def test_session_prepare_streams_the_bucket_master(
     uow: UnitOfWork,
     tmp_path: Path,
     bucket: CountingStore,
     cache: WorkingSetCache,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A session lists the master, states its size and streams the object."""
+
     require_ffmpeg()
     # Canonical cache spellings derive from settings in the API process.
     monkeypatch.setattr(settings, "storage_cache_dir", cache.root)
@@ -855,7 +855,7 @@ async def test_session_prepare_bucket_master_and_stream_fallback(
     stored_path = f"{WORKSPACE}/angles/cam.mp4"
     master_key = f"datasets/{stored_path}"
     await put_bytes(bucket, master_key, master_data)
-    source = await uow.repo(SourceRepository).add(
+    await uow.repo(SourceRepository).add(
         Source(
             episode_id=episode.id,
             kind="angle",
@@ -864,29 +864,19 @@ async def test_session_prepare_bucket_master_and_stream_fallback(
             sha256=sha(master_data),
         )
     )
+    # A second row for the same stored file (an embedded mic stream): the
+    # session must list the physical master once.
+    await uow.repo(SourceRepository).add(
+        Source(
+            episode_id=episode.id,
+            kind="mic",
+            key="mic1",
+            path=stored_path,
+            stream_index=1,
+            sha256="",
+        )
+    )
     await uow.commit()
-
-    # Proxy generation in the bucket with a sidecar recording real facts.
-    master_probe = await probe_async(master_file)
-    proxy_file = make_video(tmp_path / "proxy.mp4", audio=True, duration=1.0)
-    proxy_data = proxy_file.read_bytes()
-    proxy_probe = await probe_async(proxy_file)
-    generation = uuid4().hex
-    document = sidecar_document(
-        source_id=source.id,
-        source=master_probe,
-        proxy=proxy_probe,
-        max_width=settings.proxy_max_width,
-        created_at="2026-01-01T00:00:00Z",
-    )
-    await put_bytes(
-        bucket, proxy_media_key(episode.id, source.id, generation), proxy_data
-    )
-    await put_bytes(
-        bucket,
-        proxy_marker_key(episode.id, source.id),
-        sidecar_bytes({**document, "generation": generation}),
-    )
 
     canonical = str(cache.path_for(master_key))
     projects = EditProjectService(uow, store=bucket)
@@ -909,21 +899,20 @@ async def test_session_prepare_bucket_master_and_stream_fallback(
         exports_store=bucket,
         resources_store=bucket,
     )
-    preparation = await service.prepare(episode.id)
-    assert preparation.session is not None, preparation.missing_source_ids
-    session = preparation.session
+    session = await service.prepare(episode.id)
+
     (entry,) = session.media.values()
     assert entry.master is None
     assert entry.master_key == master_key
+    assert entry.size_bytes == len(master_data)
+    # Both rows share the one canonical spelling, bound to the one name.
+    (binding,) = session.bindings.values()
+    assert binding.name == entry.name
+    assert binding.canonical_path == canonical
 
     served = await service.media(episode.id, entry.name, token=session.token)
-    assert served.key == proxy_media_key(episode.id, source.id, generation)
-
-    # Without the proxy marker the master fallback streams the bucket master.
-    await bucket.delete(proxy_marker_key(episode.id, source.id))
-    fallback = await service.media(episode.id, entry.name, token=session.token)
-    assert fallback.key == master_key
-    assert fallback.size_bytes == len(master_data)
+    assert served.key == master_key
+    assert served.size_bytes == len(master_data)
 
 
 # ------------------------------------------------------------ review fixes (C1/I1-I4)
@@ -1241,32 +1230,27 @@ async def test_bulk_flac_extraction_rejects_corrupt_cache_by_sibling_sha(
     assert (await decode_audio_async(local_flac)).size > 0
 
 
-async def test_proxy_subset_verifies_via_sibling_digest(
+async def test_pin_subset_verifies_via_sibling_digest(
     uow: UnitOfWork, tmp_path: Path, bucket: CountingStore, cache: WorkingSetCache
 ) -> None:
-    """I3 residual: a subset proxy request for a stream row still verifies
-    the master SHA owned by its angle sibling."""
+    """I3 residual: pinning a stream row alone still verifies the master SHA
+    owned by its angle sibling (render/export derive the full set, but the
+    subset contract is the pin primitive's)."""
 
     require_ffmpeg()
     master_file = make_video(tmp_path / "master.mp4", audio=True, duration=1.0)
     data = master_file.read_bytes()
-    _angle, stream, cached = await _angle_stream_corrupt_setup(
+    angle, stream, cached = await _angle_stream_corrupt_setup(
         uow, bucket, cache, data
     )
 
-    service = EditExportService(
-        uow,
-        datasets_dir=tmp_path / "datasets",
-        resources_dir=tmp_path / "resources",
-        store=bucket,
-        exports_store=bucket,
-        resources_store=bucket,
-        cache=cache,
+    _paths, pinned = await pin_sources(
+        bucket, cache, [stream], digest_sources=[angle, stream]
     )
-    outcome = await service.proxy(stream.episode_id, source_ids=[stream.id])
-
-    assert outcome.generated == 1
-    assert cached.read_bytes() == data
+    try:
+        assert cached.read_bytes() == data
+    finally:
+        cache.unpin(pinned)
 
 
 async def test_build_pins_only_selected_resources(

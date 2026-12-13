@@ -1845,7 +1845,7 @@
           "edits"
         ],
         "summary": "Create Edit Session",
-        "description": "Open (or replace) the editor session for one episode.\n\nThe project head must exist. When any source proxy is missing or stale the\nroute enqueues ``filmcraft_proxy`` and answers 409 with the job id and a\n``Retry-After``: never a half session whose media would not play. A newer\nsession invalidates the previous token.",
+        "description": "Open (or replace) the editor session for one episode.\n\nThe project head must exist. Every media URL serves the source master\nobject itself, so opening the editor never queues a job and never waits for\nan encode. A newer session invalidates the previous token.",
         "operationId": "create_edit_session_api_episodes__episode_id__edit_session_post",
         "parameters": [
           {
@@ -1866,24 +1866,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/EditSessionOut"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "The browser proxies are being prepared; retry after the job",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds to wait before retrying",
-                "schema": {
-                  "type": "integer"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/EditProxiesPreparingOut"
                 }
               }
             }
@@ -1971,7 +1953,7 @@
           "edits"
         ],
         "summary": "Get Edit Media",
-        "description": "Serve one session-allowlisted media name with byte-range support.\n\nThe proxy is preferred; the master is served in place when the proxy is\ngone. A name outside the session, an unknown or expired token and another\nepisode's token are all the same 401/404, so file existence never leaks.",
+        "description": "Serve one session-allowlisted media name with byte-range support.\n\nThe bytes are always the source master; a name outside the session, an\nunknown or expired token and another episode's token are all the same\n401/404, so file existence never leaks.",
         "operationId": "get_edit_media_api_episodes__episode_id__edit_media__name__get",
         "parameters": [
           {
@@ -2013,7 +1995,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The proxy (or master) bytes, or the requested range",
+            "description": "The master bytes, or the requested range",
             "content": {
               "video/mp4": {}
             }
@@ -5522,6 +5504,17 @@
           "kind": {
             "type": "string",
             "title": "Kind"
+          },
+          "size_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size Bytes"
           }
         },
         "additionalProperties": false,
@@ -5553,38 +5546,6 @@
         ],
         "title": "EditProjectLinkOut",
         "description": "Where the canonical project lives and the validator it currently has."
-      },
-      "EditProxiesPreparingOut": {
-        "properties": {
-          "code": {
-            "type": "string",
-            "const": "ProxiesPreparing",
-            "title": "Code",
-            "default": "ProxiesPreparing"
-          },
-          "detail": {
-            "type": "string",
-            "title": "Detail"
-          },
-          "job_id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Job Id"
-          },
-          "retry_after_s": {
-            "type": "integer",
-            "title": "Retry After S"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "detail",
-          "job_id",
-          "retry_after_s"
-        ],
-        "title": "EditProxiesPreparingOut",
-        "description": "The 409 body while the browser proxies are being encoded.\n\nDeliberately structured rather than the generic error envelope: the client\nneeds the job id and how long to wait before retrying the session request."
       },
       "EditResourceOut": {
         "properties": {

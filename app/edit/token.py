@@ -12,7 +12,7 @@ rejected without ever interpreting attacker-controlled fields, and there is no
 early string comparison on a prefix.
 
 This is a capability, not authentication: the localhost binding and the narrow
-proxy routes remain the boundary. The secret and the token are never logged,
+media routes remain the boundary. The secret and the token are never logged,
 and the token carries no path or other host information.
 
 ``editor_token_secret`` is optional. When it is unset a random process-local

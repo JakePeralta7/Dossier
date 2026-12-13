@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   collectImports,
+  formatBytes,
   friendlyEditorFileName,
   isProjectSave,
+  mastersNotice,
   missingMediaCount,
   scrubToken,
   withToken,
@@ -71,6 +73,45 @@ describe("collectImports", () => {
       conflicts: [],
       invalid: 2,
     });
+  });
+
+  it("carries a stated master size and null otherwise", () => {
+    const { imports } = collectImports({
+      media: [
+        { name: "a.mov", url: "/media/a.mov", kind: "angle", size_bytes: 11_029_612_157 },
+        { name: "b.wav", url: "/media/b.wav", kind: "mic" },
+      ],
+    });
+    expect(imports.map((item) => item.sizeBytes)).toEqual([11_029_612_157, null]);
+  });
+});
+
+describe("mastersNotice", () => {
+  it("names the count, the total size and where the files live", () => {
+    const notice = mastersNotice({
+      media: [{ name: "a.mov", size_bytes: 20_000_000_000 }, { name: "b.wav", size_bytes: 1_500_000_000 }],
+    });
+    expect(notice).toContain("Full-resolution masters");
+    expect(notice).toContain("all 2 files");
+    expect(notice).toContain("(about 21.5 GB)");
+    expect(notice).toContain("releases them when the tab closes");
+    expect(notice).toContain("free disk in the browser profile");
+  });
+
+  it("omits the size when an item does not state one, and stays silent without media", () => {
+    const partial = mastersNotice({ media: [{ name: "a.mov" }, { name: "b.mov" }] });
+    expect(partial).toContain("all 2 files download");
+    expect(partial).not.toContain("about");
+    expect(mastersNotice({ media: [] })).toBeNull();
+    expect(mastersNotice(null)).toBeNull();
+  });
+});
+
+describe("formatBytes", () => {
+  it("uses decimal units in the operator's language", () => {
+    expect(formatBytes(11_029_612_157)).toBe("11.0 GB");
+    expect(formatBytes(950_000_000)).toBe("950 MB");
+    expect(formatBytes(4_000)).toBe("4 KB");
   });
 });
 

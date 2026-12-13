@@ -25,8 +25,6 @@ from app.services.paths import (
     export_marker_key,
     export_media_key,
     manifest_key,
-    proxy_marker_key,
-    proxy_media_key,
     workspace_prefix_for,
 )
 from app.storage.base import (
@@ -489,22 +487,6 @@ async def test_s3_exports_orphan_media_sweep_by_temp_age(
     assert result.deleted == 1
 
 
-async def test_s3_exports_live_proxy_is_not_a_retention_unit(
-    uow: UnitOfWork, store: FakeObjectStore
-) -> None:
-    episode_id = uuid4()
-    source_id = uuid4()
-    generation = uuid4().hex
-    marker = proxy_marker_key(episode_id, source_id)
-    media = proxy_media_key(episode_id, source_id, generation)
-    store.put(marker, json.dumps({"generation": generation}).encode(), age_days=40)
-    store.put(media, b"proxy", age_days=40)
-
-    result = await export_service(uow, store).sweep()
-
-    assert result.seen == 0
-    assert result.deleted == 0
-    assert marker in store.objects and media in store.objects
 
 
 async def test_s3_exports_marker_read_failure_deletes_nothing(

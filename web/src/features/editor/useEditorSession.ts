@@ -1,11 +1,13 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, api, isProxiesPreparingBody } from "../../api/client";
+import { api } from "../../api/client";
 import { isEpisodeUuid } from "../../api/format";
 import type { EditSession } from "../../api/types";
 import {
   collectImports,
+  formatBytes,
   friendlyEditorFileName,
   isProjectSave,
+  mastersNotice,
   missingMediaCount,
   scrubToken,
   withToken,
@@ -15,7 +17,6 @@ import { fetchAsFile } from "./streamImport";
 /** The FilmCraft build is served from the API origin at `/editor/`. */
 export const EDITOR_IFRAME_SRC = "/editor/?host=parent";
 
-const MAX_PREPARE_WAIT_MS = 10 * 60 * 1000;
 const READY_TIMEOUT_MS = 2 * 60 * 1000;
 const DOWNLOAD_REVOKE_MS = 60_000;
 
@@ -27,7 +28,6 @@ const FAILED_TEXT = "Could not open the editor.";
 
 export type EditorSessionState =
   | "opening"
-  | "preparing"
   | "waiting"
   | "importing"
   | "opening-project"
@@ -121,8 +121,6 @@ interface SessionControl {
   iframeReady: boolean;
   readySettle: { resolve: () => void; reject: (error: Error) => void } | null;
   readyTimer: ReturnType<typeof setTimeout> | null;
-  sleepTimer: ReturnType<typeof setTimeout> | null;
-  sleepResolve: (() => void) | null;
   cancelTimer: ReturnType<typeof setTimeout> | null;
   streamAbort: AbortController | null;
 }
@@ -213,7 +211,7 @@ export function useEditorSession(episodeId: string | null | undefined): UseEdito
     control.readySettle = null;
   };
 
-  /** Permanently stop a generation: wake its sleeps and fail its waits. */
+  /** Permanently stop a generation: abort its fetch and fail its waits. */
   const retire = (control: SessionControl): void => {
     control.cancelled = true;
     control.streamAbort?.abort();
@@ -223,22 +221,7 @@ export function useEditorSession(episodeId: string | null | undefined): UseEdito
     const settle = control.readySettle;
     clearReady(control);
     settle?.reject(new FlowCancelledError());
-    if (control.sleepTimer) clearTimeout(control.sleepTimer);
-    control.sleepTimer = null;
-    const wake = control.sleepResolve;
-    control.sleepResolve = null;
-    wake?.();
   };
-
-  const sleep = (control: SessionControl, ms: number): Promise<void> =>
-    new Promise((resolve) => {
-      control.sleepTimer = setTimeout(() => {
-        control.sleepTimer = null;
-        control.sleepResolve = null;
-        resolve();
-      }, ms);
-      control.sleepResolve = resolve;
-    });
 
   const waitForReady = (control: SessionControl): Promise<void> => {
     if (control.iframeReady) return Promise.resolve();
@@ -297,40 +280,14 @@ export function useEditorSession(episodeId: string | null | undefined): UseEdito
   };
 
   /**
-   * POST the session, retrying the documented ProxiesPreparing 409 for a
-   * bounded time. A proxy encode can take minutes, so the bound is generous
-   * but finite: past it the flow fails and the operator is offered Reopen
-   * instead of waiting forever.
+   * POST the session. There is no encode to wait for: the API mints a session
+   * whose media names are the episode's masters, so a failure here is final
+   * (an unknown episode, no stored project, or a master that is gone).
    */
-  const createSessionWithRetry = async (
-    control: SessionControl,
-    id: string,
-  ): Promise<EditSession> => {
-    const started = Date.now();
-    for (;;) {
-      if (!isCurrent(control)) throw new FlowCancelledError();
-      try {
-        return await api.createEditSession(id);
-      } catch (error) {
-        if (!isCurrent(control)) throw new FlowCancelledError();
-        const preparing =
-          error instanceof ApiError && error.status === 409 && isProxiesPreparingBody(error.body)
-            ? error.body
-            : null;
-        if (!preparing) throw error;
-        const waitS = Math.max(1, Number(preparing.retry_after_s) || 5);
-        if (Date.now() - started + waitS * 1000 > MAX_PREPARE_WAIT_MS) {
-          throw new Error("Lower-resolution copies are still being prepared. Reopen to try again.");
-        }
-        update(control, {
-          state: "preparing",
-          statusText: scrubToken(
-            `Preparing lower-resolution copies for the browser. Retrying in ${waitS} ${waitS === 1 ? "second" : "seconds"}.`,
-          ),
-        });
-        await sleep(control, waitS * 1000);
-      }
-    }
+  const createSession = async (control: SessionControl, id: string): Promise<EditSession> => {
+    const session = await api.createEditSession(id);
+    if (!isCurrent(control)) throw new FlowCancelledError();
+    return session;
   };
 
   const importVirtualFiles = async (
@@ -446,7 +403,7 @@ export function useEditorSession(episodeId: string | null | undefined): UseEdito
       return;
     }
     try {
-      const session = await createSessionWithRetry(control, episodeId);
+      const session = await createSession(control, episodeId);
       if (!isCurrent(control)) return;
       control.capabilityToken = session.token;
       control.baseRevision = session.base_revision;
@@ -454,6 +411,9 @@ export function useEditorSession(episodeId: string | null | undefined): UseEdito
       control.stale = false;
       control.expired = false;
 
+      // Masters are the only media: say what that costs before downloading.
+      const notice = mastersNotice(session);
+      if (notice) appendWarnings(control, [notice]);
       update(control, { state: "waiting", statusText: OPENING_TEXT });
       await waitForReady(control);
       if (!isCurrent(control)) return;
@@ -659,8 +619,6 @@ export function useEditorSession(episodeId: string | null | undefined): UseEdito
         iframeReady: false,
         readySettle: null,
         readyTimer: null,
-        sleepTimer: null,
-        sleepResolve: null,
         cancelTimer: null,
         streamAbort: null,
       };
@@ -739,7 +697,7 @@ export function useEditorSession(episodeId: string | null | undefined): UseEdito
       mountedRef.current = false;
       // Defer retiring by a tick: a StrictMode remount re-runs this effect
       // synchronously and clears the timer, reusing the same control record.
-      // A real unmount lets it fire, cancelling sleeps and failing waits.
+      // A real unmount lets it fire, aborting the transfer and failing waits.
       if (controlRef.current === active && !active.cancelled) {
         if (active.cancelTimer) clearTimeout(active.cancelTimer);
         active.cancelTimer = setTimeout(() => {

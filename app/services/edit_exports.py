@@ -1,4 +1,4 @@
-"""FilmCraft render, export and proxy use cases for one episode.
+"""FilmCraft render and export use cases for one episode.
 
 Transport-free: the ``edit`` queue tasks call these methods and the API only
 downloads what they publish. Every method resolves the episode workspace and
@@ -27,13 +27,11 @@ marker is PUT conditionally at the final key - a rejection is a conflict,
 the loser deletes its generation object shielded and never touches the
 marker, and no transaction is taken. Any other failure - a generic
 storage error or cancellation once the marker has landed - shielded-
+From a failed export the caller
 deletes the generation media and, only when the stored marker bytes are
 the ones this call attempted, the marker too, so a failed export never
-remains downloadable.
-Proxies use the same generation+marker
-shape with replace semantics: the unconditional marker PUT flips the
-generation a reader resolves, and the previous generation object is left
-behind for in-flight readers and the listing GC phase.
+remains downloadable. The previous generation object is left behind for
+in-flight readers and the listing GC phase.
 """
 
 from __future__ import annotations
@@ -55,14 +53,11 @@ import anyio
 from app.config import settings
 from app.core.exceptions import (
     ConflictError,
-    InvalidMediaError,
     InvalidOperationError,
-    NotFoundError,
     StorageAlreadyExistsError,
     StorageError,
 )
 from app.core.redact import redact_paths
-from app.edit import proxy as proxy_edit
 from app.edit.errors import FilmCraftError
 from app.edit.export import (
     ExportError,
@@ -74,11 +69,10 @@ from app.edit.export import (
     validate_export,
 )
 from app.edit.inputs import utc_now
-from app.edit.proxy import proxy_pair_matches_store
 from app.edit.qc import QcError, StillRunner
 from app.edit.render import RenderedStill, default_times, render_frames, requested_times
 from app.edit.runner import FilmCraftRunner
-from app.media.probe import MediaError, ProbeResult, probe_async
+from app.media.probe import ProbeResult, probe_async
 from app.media.storage import safe_relative_path, sha256_file_async, slugify
 from app.models.episode import Episode
 from app.models.source import Source
@@ -92,9 +86,6 @@ from app.services.paths import (
     export_marker_key,
     export_media_key,
     job_dir,
-    proxy_file,
-    proxy_marker_key,
-    proxy_media_key,
     qc_current_key,
     qc_dir,
     qc_file_key,
@@ -102,7 +93,7 @@ from app.services.paths import (
     resolve_workspace_prefix,
     scratch_workspace_path,
 )
-from app.services.workcache import pin_sources, working_set_cache
+from app.services.workcache import working_set_cache
 from app.storage import (
     datasets_store,
     put_stream_file,
@@ -154,29 +145,6 @@ class RenderOutcome:
     # Object-store mode: the published generation id (directory is the
     # logical workspace-relative name in both modes).
     generation: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class ProxyItem:
-    """One source's proxy result (no host path)."""
-
-    source_id: UUID
-    reused: bool
-
-
-@dataclass(frozen=True, slots=True)
-class ProxyOutcome:
-    """Every proxy considered in one run."""
-
-    items: tuple[ProxyItem, ...]
-
-    @property
-    def generated(self) -> int:
-        return sum(1 for item in self.items if not item.reused)
-
-    @property
-    def reused(self) -> int:
-        return sum(1 for item in self.items if item.reused)
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,8 +228,8 @@ class EditExportService(BaseService):
         self._runner = runner
         self._probe = probe
         # The datasets twin (revision reads, QC stills) forwarded to every
-        # EditProjectService child, and the deliverables twin (exports,
-        # proxies) this service publishes through (both lazy secondary roots).
+        # EditProjectService child, and the deliverables twin (exports) this
+        # service publishes through (both lazy secondary roots).
         self._store = datasets_store(settings, injected=store)
         self._exports_store_injected = exports_store
         self._exports_store_cache: ObjectStore | None = None
@@ -547,149 +515,6 @@ class EditExportService(BaseService):
                 await _delete_own_marker(store, marker_key, marker)
             raise
 
-    # ------------------------------------------------------------------ proxy
-
-    async def proxy(
-        self,
-        episode_id: UUID,
-        *,
-        source_ids: Sequence[UUID] | None = None,
-        job_id: UUID | None = None,
-        progress: Progress | None = None,
-    ) -> ProxyOutcome:
-        """Ensure a validated browser proxy for each requested source.
-
-        Existing proxies whose sidecar still matches the source and the proxy
-        are reused; a missing, stale or mismatched one is re-encoded into a
-        temporary file and swapped in only after the gate passes. A failed
-        encode or gate publishes nothing, and the first failure aborts the run.
-        """
-
-        episode = await self._uow.repository(Episode).require(episode_id)
-        sources = await self._uow.repo(SourceRepository).list_for_episode(episode_id)
-        prefix = await resolve_workspace_prefix(self._store, episode, sources)
-        root = scratch_workspace_path(self._datasets_dir, prefix)
-        wanted = _select_sources(sources, source_ids)
-        refs = [_SourceRef.of(source) for source in wanted]
-        # Full episode list for sibling digests: a subset proxy request for
-        # an embedded-stream row must still verify the file SHA-256 owned
-        # by its angle/mixed sibling row.
-        all_refs = [_SourceRef.of(source) for source in sources]
-        await self._uow.end_read_transaction()
-
-        await anyio.to_thread.run_sync(
-            partial((edit_dir(root) / "proxies").mkdir, parents=True, exist_ok=True)
-        )
-        items: list[ProxyItem] = []
-        # Rows backed by the same stored file (an angle plus its embedded
-        # mic streams) encode to identical bytes: the encoder always picks
-        # the probe's first video/audio streams and ignores stream_index.
-        # Encode once per path and copy the donor temp for the duplicates
-        # instead of re-encoding the same file per row.
-        encoded_cache: dict[str, Path] = {}
-        try:
-            for index, ref in enumerate(refs):
-                await _report(
-                    progress,
-                    0.05 + 0.9 * index / max(1, len(refs)),
-                    f"proxy {index + 1}/{len(refs)}",
-                )
-                items.append(
-                    await self._one_proxy(
-                        episode_id, ref, root, all_refs, encoded_cache=encoded_cache
-                    )
-                )
-        finally:
-            if encoded_cache:
-                await _cleanup(*encoded_cache.values())
-        await _report(progress, 1.0, "proxies ready")
-        return ProxyOutcome(items=tuple(items))
-
-    async def _one_proxy(
-        self,
-        episode_id: UUID,
-        source: _SourceRef,
-        root: Path,
-        digest_sources: Sequence[_SourceRef] | None = None,
-        *,
-        encoded_cache: dict[str, Path] | None = None,
-    ) -> ProxyItem:
-        source_paths, pinned = await pin_sources(
-            self._store,
-            self._cache,
-            [source],
-            digest_sources=digest_sources,
-        )
-        source_path = source_paths[source.id]
-        try:
-            try:
-                source_probe = await self._probe(source_path)
-            except MediaError as exc:
-                raise InvalidMediaError(
-                    f"the source {source.key!r} cannot be read as media"
-                ) from exc
-            target = proxy_file(root, source.id, ".mp4")
-            sidecar = proxy_file(root, source.id, ".json")
-
-            if await self._reusable(
-                episode_id, source_probe, target, sidecar, source.id
-            ):
-                return ProxyItem(source_id=source.id, reused=True)
-
-            temporary = proxy_file(root, source.id, f".tmp-{uuid4().hex}.mp4")
-            donor = encoded_cache.get(source.path) if encoded_cache is not None else None
-            try:
-                try:
-                    if donor is not None:
-                        # Same stored file already encoded this run: copy the
-                        # donor bytes and run the same probe/gate/publish
-                        # steps under this row's own sidecar below.
-                        await anyio.to_thread.run_sync(shutil.copyfile, donor, temporary)
-                    else:
-                        await proxy_edit.encode_proxy(
-                            source=source_path,
-                            target=temporary,
-                            probe=source_probe,
-                            max_width=settings.proxy_max_width,
-                            crf=settings.proxy_crf,
-                            audio_bitrate_k=settings.proxy_audio_bitrate_k,
-                            timeout_s=settings.proxy_timeout_s,
-                        )
-                except proxy_edit.ProxyError as exc:
-                    raise InvalidOperationError(
-                        f"the proxy could not be encoded: {exc}"
-                    ) from exc
-                try:
-                    proxy_probe = await self._probe(temporary)
-                except MediaError as exc:
-                    raise InvalidMediaError(
-                        "the generated proxy cannot be read as media"
-                    ) from exc
-                proxy_edit.check_proxy(
-                    source_probe, proxy_probe, max_width=settings.proxy_max_width
-                )
-                document = proxy_edit.sidecar_document(
-                    source_id=source.id,
-                    source=source_probe,
-                    proxy=proxy_probe,
-                    max_width=settings.proxy_max_width,
-                    created_at=utc_now(),
-                )
-                await self._publish_proxy_to_store(episode_id, source.id, temporary, document)
-                if encoded_cache is not None and donor is None:
-                    cached = proxy_file(root, source.id, ".reuse.mp4")
-                    await anyio.to_thread.run_sync(shutil.copyfile, temporary, cached)
-                    encoded_cache[source.path] = cached
-            except proxy_edit.ProxyError as exc:
-                raise InvalidOperationError(
-                    f"the proxy failed its gate: {exc}"
-                ) from exc
-            finally:
-                await _cleanup(temporary)
-            return ProxyItem(source_id=source.id, reused=False)
-        finally:
-            await self._release_pins(pinned)
-
     # ------------------------------------------------------------------ helpers
 
     async def _revision(self, episode_id: UUID, revision: int) -> _Revision:
@@ -892,49 +717,6 @@ class EditExportService(BaseService):
             with anyio.CancelScope(shield=True), suppress(Exception):
                 await anyio.to_thread.run_sync(self._cache.evict)
 
-    async def _publish_proxy_to_store(
-        self,
-        episode_id: UUID,
-        source_id: UUID,
-        temporary: Path,
-        document: dict[str, Any],
-    ) -> None:
-        """Generation media first, sidecar marker last (replace semantics)."""
-
-        store = self._exports_store
-        generation = uuid4().hex
-        await put_stream_file(
-            store, proxy_media_key(episode_id, source_id, generation), temporary
-        )
-        marker = proxy_edit.sidecar_bytes({**document, "generation": generation})
-        await store.put_stream(
-            proxy_marker_key(episode_id, source_id),
-            io.BytesIO(marker),
-            size_hint=len(marker),
-        )
-
-    async def _reusable(
-        self,
-        episode_id: UUID,
-        source_probe: ProbeResult,
-        target: Path,
-        sidecar: Path,
-        source_id: UUID,
-    ) -> bool:
-        """Whether an existing proxy and sidecar still pass the gate."""
-
-        return await proxy_pair_matches_store(
-            self._probe,
-            store=self._exports_store,
-            marker_key=proxy_marker_key(episode_id, source_id),
-            media_key_for_generation=lambda generation: proxy_media_key(
-                episode_id, source_id, generation
-            ),
-            source_probe=source_probe,
-            source_id=source_id,
-            max_width=settings.proxy_max_width,
-        )
-
 
 # ---------------------------------------------------------------------- names
 
@@ -986,22 +768,6 @@ def _require_component(name: str) -> str:
             f"the render name is longer than {_MAX_NAME_LENGTH} characters"
         )
     return relative.name
-
-
-def _select_sources(
-    sources: Sequence[Source], source_ids: Sequence[UUID] | None
-) -> list[Source]:
-    """Every source, or the requested subset in the episode's stored order."""
-
-    if source_ids is None:
-        return list(sources)
-    known = {source.id for source in sources}
-    wanted = list(dict.fromkeys(source_ids))
-    missing = [source_id for source_id in wanted if source_id not in known]
-    if missing:
-        raise NotFoundError("source", str(missing[0]))
-    selected = set(wanted)
-    return [source for source in sources if source.id in selected]
 
 
 # ---------------------------------------------------------------------- files
@@ -1302,7 +1068,5 @@ __all__ = [
     "ExportOutcome",
     "FilmCraftTaskRunner",
     "Progress",
-    "ProxyItem",
-    "ProxyOutcome",
     "RenderOutcome",
 ]
