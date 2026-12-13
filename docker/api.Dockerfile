@@ -1,6 +1,6 @@
 FROM node:25-alpine@sha256:bdf2cca6fe3dabd014ea60163eca3f0f7015fbd5c7ee1b0e9ccb4ced6eb02ef4 AS web-builder
 # The pnpm pin must match packageManager in web/package.json.
-RUN npm i -g pnpm@11.10.0
+RUN npm i -g pnpm@12.21.0
 WORKDIR /web
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile

@@ -47,7 +47,8 @@ pnpm run dev
 pnpm run build     # tsc -b && vite build
 pnpm run typecheck
 pnpm run test      # vitest run
-pnpm run lint:tokens
+pnpm run check:tokens
+pnpm run check:contrast
 pnpm run gen:api   # regenerates schema.d.ts from the exported OpenAPI
 pnpm run check:api
 ```
@@ -74,8 +75,8 @@ docker compose -f compose.yaml -f compose.dev.yaml -f compose.test.yaml up -d po
 uv run pytest -q
 ```
 
-Frontend checks (from `web/`): `pnpm run typecheck`, `pnpm run lint:tokens`,
-`pnpm run build`.
+Frontend checks (from `web/`): `pnpm run typecheck`, `pnpm run check:tokens`,
+`pnpm run check:contrast`, `pnpm run build`.
 
 ## Conventions
 

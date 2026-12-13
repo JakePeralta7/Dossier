@@ -78,23 +78,20 @@ function serveEpisodeApi({
         season_name: season?.name ?? null,
       });
     }),
-    http.patch(
-      "/api/episodes/:id/sources/:sourceId/kind",
-      async ({ params, request }) => {
-        const body = (await request.json()) as { kind: "mic" | "mixed" };
-        const sourceId = String(params.sourceId);
-        kinds.push({ sourceId, kind: body.kind });
-        const source = episode.sources.find((row) => row.id === sourceId);
-        if (!source) {
-          return HttpResponse.json(
-            { code: "NotFoundError", detail: "source missing" },
-            { status: 404 },
-          );
-        }
-        source.kind = body.kind;
-        return HttpResponse.json(source);
-      },
-    ),
+    http.patch("/api/episodes/:id/sources/:sourceId/kind", async ({ params, request }) => {
+      const body = (await request.json()) as { kind: "mic" | "mixed" };
+      const sourceId = String(params.sourceId);
+      kinds.push({ sourceId, kind: body.kind });
+      const source = episode.sources.find((row) => row.id === sourceId);
+      if (!source) {
+        return HttpResponse.json(
+          { code: "NotFoundError", detail: "source missing" },
+          { status: 404 },
+        );
+      }
+      source.kind = body.kind;
+      return HttpResponse.json(source);
+    }),
     http.get("/api/episodes/:id/tracks", () =>
       HttpResponse.json({ items: [], total: 0, limit: 500, offset: 0 }),
     ),

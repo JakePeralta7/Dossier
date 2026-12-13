@@ -271,9 +271,7 @@ export function EpisodePage() {
       await api.setSourceKind(episode.id, source.id, kind);
       await load();
     } catch (err) {
-      setSourceKindError(
-        err instanceof Error ? err.message : "Could not update the source role.",
-      );
+      setSourceKindError(err instanceof Error ? err.message : "Could not update the source role.");
     } finally {
       setSourceKindBusyId(null);
     }
@@ -535,7 +533,6 @@ export function EpisodePage() {
             />
             <FaceGallery
               tracks={tracks}
-              sources={episode.sources}
               selectedSourceId={selectedId}
               onSelect={(track) => seek((track.start_s + track.end_s) / 2)}
             />

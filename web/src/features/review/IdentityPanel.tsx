@@ -121,10 +121,9 @@ function SuggestionsBlock({
   const empty = voice.length === 0;
 
   return (
-    <div
-      role="group"
+    <fieldset
       aria-label="Suggestions"
-      className="rounded-sm border border-border bg-bg-muted p-3"
+      className="min-w-0 rounded-sm border border-border bg-bg-muted p-3"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
@@ -180,7 +179,7 @@ function SuggestionsBlock({
           ) : null}
         </>
       )}
-    </div>
+    </fieldset>
   );
 }
 

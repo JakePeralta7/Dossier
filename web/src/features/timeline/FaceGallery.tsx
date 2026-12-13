@@ -3,16 +3,15 @@ import { ImageOff, ScanFace } from "lucide-react";
 import { useState } from "react";
 import { api } from "../../api/client";
 import { faceLabel, formatTimestamp } from "../../api/format";
-import type { FaceTrack, Source } from "../../api/types";
+import type { FaceTrack } from "../../api/types";
 
 export interface FaceGalleryProps {
   tracks: FaceTrack[];
-  sources: Source[];
   selectedSourceId: string;
   onSelect: (track: FaceTrack) => void;
 }
 
-export function FaceGallery({ tracks, sources, selectedSourceId, onSelect }: FaceGalleryProps) {
+export function FaceGallery({ tracks, selectedSourceId, onSelect }: FaceGalleryProps) {
   const [failed, setFailed] = useState<Record<string, boolean>>({});
   const visible = tracks
     .filter((track) => track.source_id === selectedSourceId)

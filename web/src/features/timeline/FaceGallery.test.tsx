@@ -16,14 +16,7 @@ describe("FaceGallery", () => {
       start_s: 30,
       end_s: 40,
     });
-    render(
-      <FaceGallery
-        tracks={[track]}
-        sources={[source]}
-        selectedSourceId={source.id}
-        onSelect={onSelect}
-      />,
-    );
+    render(<FaceGallery tracks={[track]} selectedSourceId={source.id} onSelect={onSelect} />);
 
     expect(screen.getByText("Face 1")).toBeInTheDocument();
     expect(screen.getByText("0:30–0:40")).toBeInTheDocument();

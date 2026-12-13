@@ -347,8 +347,8 @@ function SetupWizard({ status }: { status: SetupStatus }) {
               below; the keys are written to the config volume with restrictive file permissions and
               are never sent back by the API. Retrieve the one-time setup token for this API boot on
               the host with <code className="text-xs">docker compose logs api</code> and look for{" "}
-              <code className="text-xs">setup_token=</code> (restarting the API mints a new one), and
-              open this page from <code className="text-xs">localhost</code> (or an SSH tunnel)
+              <code className="text-xs">setup_token=</code> (restarting the API mints a new one),
+              and open this page from <code className="text-xs">localhost</code> (or an SSH tunnel)
               while setup is pending.
             </>
           }
