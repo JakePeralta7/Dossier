@@ -170,3 +170,167 @@ describe("SettingsPage operator facts", () => {
     expect(screen.queryByText("Matching thresholds")).not.toBeInTheDocument();
   });
 });
+
+function makeIncompleteStatus(overrides: Partial<SetupStatus> = {}): SetupStatus {
+  return makeStatus({
+    setup_complete: false,
+    s3_configured: false,
+    s3_endpoint_url: null,
+    s3_bucket: null,
+    s3_region: null,
+    s3_addressing_style: null,
+    access_key_present: false,
+    secret_key_present: false,
+    models_state: "not_started",
+    models_total: 0,
+    models_done: 0,
+    ...overrides,
+  });
+}
+
+interface CapturedSetupPost {
+  tokenHeader: string | null;
+  body: Record<string, unknown> | null;
+}
+
+function serveSetup(
+  {
+    testS3,
+    complete,
+    captured,
+  }: {
+    testS3?: () => Response;
+    complete?: () => Response;
+    captured: { test?: CapturedSetupPost; complete?: CapturedSetupPost };
+  } = { captured: {} },
+) {
+  server.use(
+    http.get("/setup/status", () => HttpResponse.json(makeIncompleteStatus())),
+    http.post("/setup/test-s3", async ({ request }) => {
+      captured.test = {
+        tokenHeader: request.headers.get("x-setup-token"),
+        body: (await request.clone().json()) as Record<string, unknown>,
+      };
+      return testS3 ? testS3() : HttpResponse.json({ ok: true, error_code: null });
+    }),
+    http.post("/setup/complete", async ({ request }) => {
+      captured.complete = {
+        tokenHeader: request.headers.get("x-setup-token"),
+        body: (await request.clone().json()) as Record<string, unknown>,
+      };
+      return complete ? complete() : HttpResponse.json({ ...makeStatus(), ok: true });
+    }),
+  );
+}
+
+async function fillSetupForm(
+  user: ReturnType<typeof userEvent.setup>,
+  { token = "setup-token-value" }: { token?: string } = {},
+) {
+  await user.type(screen.getByLabelText("Endpoint URL"), "https://s3.example.test:9000");
+  await user.type(screen.getByLabelText("Bucket"), "media-bucket");
+  await user.type(screen.getByLabelText("Access key"), "test-access-key");
+  await user.type(screen.getByLabelText("Secret key"), "test-secret-key");
+  await user.type(screen.getByLabelText("Setup token"), token);
+}
+
+describe("SettingsPage first-run setup", () => {
+  it("renders the embedded setup section under the Settings heading", async () => {
+    serveSetup();
+    renderSettings();
+
+    // Await the wizard-only step heading first (the loading state renders the
+    // same "Settings" h1, so awaiting the h1 alone can race the swap).
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "S3 object storage" }),
+    ).toBeVisible();
+    // Host page supplies the only h1; the embedded shell and step are h2s.
+    expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeInTheDocument();
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    expect(screen.getByRole("heading", { level: 2, name: "First-run setup" })).toBeVisible();
+    expect(screen.getByLabelText("Setup token")).toBeVisible();
+    expect(screen.queryByText("Object storage (S3)")).not.toBeInTheDocument();
+  });
+
+  it("tests the S3 connection with the setup token in the X-Setup-Token header", async () => {
+    const user = userEvent.setup();
+    const captured: { test?: CapturedSetupPost; complete?: CapturedSetupPost } = {};
+    serveSetup({ captured });
+    renderSettings();
+    await screen.findByRole("heading", { level: 2, name: "S3 object storage" });
+    await fillSetupForm(user);
+
+    await user.click(screen.getByRole("button", { name: "Test connection" }));
+
+    expect(
+      await screen.findByText("Connection succeeded: the bucket answered a read-only check."),
+    ).toBeVisible();
+    expect(captured.test?.tokenHeader).toBe("setup-token-value");
+    expect(captured.test?.body).toMatchObject({
+      s3_endpoint_url: "https://s3.example.test:9000",
+      s3_bucket: "media-bucket",
+      s3_access_key: "test-access-key",
+    });
+  });
+
+  it("surfaces a rejected setup token in the error summary, inline, and with focus", async () => {
+    const user = userEvent.setup();
+    const captured: { test?: CapturedSetupPost; complete?: CapturedSetupPost } = {};
+    serveSetup({
+      captured,
+      testS3: () =>
+        HttpResponse.json({ code: "HTTPError", detail: "invalid setup token" }, { status: 403 }),
+    });
+    renderSettings();
+    await screen.findByRole("heading", { level: 2, name: "S3 object storage" });
+    await fillSetupForm(user, { token: "wrong-token" });
+
+    await user.click(screen.getByRole("button", { name: "Test connection" }));
+
+    const message =
+      "That setup token isn't valid. Re-read it on the host from /config/setup.token and try again.";
+    expect(captured.test?.tokenHeader).toBe("wrong-token");
+    expect(await screen.findByText("Please fix the following problem")).toBeVisible();
+    // Summary item and the inline field error both carry the message.
+    expect(screen.getAllByText(message)).toHaveLength(2);
+    expect(document.title).toBe("Error: First-run setup");
+    // Focus moved to the summary on the empty-to-non-empty transition.
+    const summary = screen.getByText("Please fix the following problem").closest("div");
+    expect(document.activeElement).toBe(summary);
+    expect(screen.getByLabelText("Setup token")).toHaveAttribute("aria-invalid", "true");
+
+    // The summary link focuses the token field.
+    await user.click(screen.getByRole("link", { name: message }));
+    expect(document.activeElement).toBe(screen.getByLabelText("Setup token"));
+  });
+
+  it("completes setup against the token-gated endpoint and shows the completion panel", async () => {
+    const user = userEvent.setup();
+    const captured: { test?: CapturedSetupPost; complete?: CapturedSetupPost } = {};
+    serveSetup({ captured });
+    renderSettings();
+    await screen.findByRole("heading", { level: 2, name: "S3 object storage" });
+    await fillSetupForm(user);
+
+    await user.click(screen.getByRole("button", { name: "Complete setup" }));
+
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Object storage is configured" }),
+    ).toBeVisible();
+    expect(captured.complete?.tokenHeader).toBe("setup-token-value");
+    expect(captured.complete?.body).toMatchObject({
+      s3_endpoint_url: "https://s3.example.test:9000",
+      s3_bucket: "media-bucket",
+    });
+    // Masked summary: configured facts shown, credential values never rendered.
+    expect(screen.getByText("https://s3.example.test:9000")).toBeVisible();
+    expect(screen.getAllByText("••••••••")).toHaveLength(2);
+    expect(screen.queryByText("test-access-key")).not.toBeInTheDocument();
+    expect(screen.queryByText("test-secret-key")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open Dossier" })).toBeVisible();
+    // Focus moved to the completion heading.
+    expect(document.activeElement).toBe(
+      screen.getByRole("heading", { level: 2, name: "Object storage is configured" }),
+    );
+  });
+});
