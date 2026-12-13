@@ -223,7 +223,17 @@ def _enqueue(
             payload["episode_id"] = episode_id
         response = client.post("/api/jobs", json=payload)
     response.raise_for_status()
-    return dict(response.json())
+    row = dict(response.json())
+    # The row's own ``created_at`` cannot time a measurement: a rerun resets
+    # the row in place, so it keeps the original creation time and makes the
+    # wait look negative (or hours long). The harness stamps the request.
+    row["requested_at"] = datetime.now(UTC).isoformat()
+    if row.get("status") != "queued":
+        raise SystemExit(
+            f"the {kind} job came back {row.get('status')!r} instead of queued; "
+            "its row was reused, so this arm would measure stale timings"
+        )
+    return row
 
 
 def _enqueue_workload(
@@ -287,11 +297,18 @@ def _summarise(
     started_at: datetime,
     timed_out: bool,
 ) -> dict[str, Any]:
-    jobs = sorted(rows.values(), key=lambda job: job.get("created_at") or "")
+    jobs = sorted(rows.values(), key=lambda job: job.get("requested_at") or "")
+
+    def wait_from_request(job: dict[str, Any]) -> float | None:
+        """Queue wait measured from the harness request, never the row clock."""
+
+        waited = _duration(job.get("requested_at"), job.get("started_at"))
+        return None if waited is None else max(0.0, waited)
+
     short_waits = [
         wait for job in jobs
         if job["requested_kind"] in SHORT_KINDS
-        and (wait := _duration(job.get("created_at"), job.get("started_at"))) is not None
+        and (wait := wait_from_request(job)) is not None
     ]
     heavy_runs = [
         run for job in jobs
@@ -299,8 +316,10 @@ def _summarise(
         and (run := _duration(job.get("started_at"), job.get("finished_at"))) is not None
     ]
     finished = [job["finished_at"] for job in jobs if job.get("finished_at")]
-    created = [job["created_at"] for job in jobs if job.get("created_at")]
-    makespan = _duration(min(created), max(finished)) if created and finished else None
+    requested = [job["requested_at"] for job in jobs if job.get("requested_at")]
+    makespan = (
+        _duration(min(requested), max(finished)) if requested and finished else None
+    )
     return {
         "arm": arm,
         "rep": rep,
@@ -331,8 +350,9 @@ def _summarise(
                 "id": job["id"],
                 "kind": job["requested_kind"],
                 "status": job.get("status"),
-                "queue_wait_s": _duration(job.get("created_at"), job.get("started_at")),
+                "queue_wait_s": wait_from_request(job),
                 "run_s": _duration(job.get("started_at"), job.get("finished_at")),
+                "requested_at": job.get("requested_at"),
                 "created_at": job.get("created_at"),
                 "started_at": job.get("started_at"),
                 "finished_at": job.get("finished_at"),
@@ -385,7 +405,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--no-asr", action="store_false", dest="asr",
-        help="skip the transcribe job (e.g. its succeeded row would be reused)",
+        help="skip the transcribe job (it is the slowest part of an arm)",
     )
     parser.add_argument("--gap-s", type=float, default=0.5)
     parser.add_argument("--poll-s", type=float, default=2.0)
