@@ -147,6 +147,9 @@ VOICE_WINDOW_SNAP_S = 1.0
 # detected; below it a speaker is low-activity (or lost when expected
 # speech is above the floor and nothing was detected).
 AUDIT_MIN_DETECTED_SPEECH_S = 10.0
+# Bump when speech_intervals semantics change: part of the mic-truth
+# cache fingerprint, so stale intervals can never be read back.
+MIC_TRUTH_CACHE_VERSION = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -816,7 +819,15 @@ class TrackService(BaseService):
                         )
                     )
                 )
-        await self.audit_episode_speakers(episode_key, mic_truth=mic_truth)
+        try:
+            await self.audit_episode_speakers(episode_key, mic_truth=mic_truth)
+        except Exception:
+            # Turns are already committed above; an audit failure (e.g. a
+            # mic that no longer decodes) must not fail the diarization
+            # job. The next confirmation/diarize trigger recomputes.
+            logger.exception(
+                "speaker audit failed after diarization of episode %s", episode_key
+            )
         return rows
 
     # ------------------------------------------------------------------ speaker audit
@@ -887,6 +898,11 @@ class TrackService(BaseService):
         if mic_truth is None:
             await self._uow.end_read_transaction()
             mic_truth = await self._mic_truth_intervals(episode, sources)
+        else:
+            # Intervals computed by the caller (diarize) this run: cache
+            # them for confirmation-time audits. Best-effort only — the
+            # intervals are already truthful, caching must not fail here.
+            await self._store_mic_truth_cache(episode, sources, mic_truth)
         rows: list[EpisodeSpeakerAudit] = []
         for person_id in person_ids:
             expected_intervals = [
@@ -914,62 +930,223 @@ class TrackService(BaseService):
                 await repository.add(row)
         return rows
 
+    def _mic_truth_cache_key(self, prefix: str, source_id: UUID) -> str:
+        return analysis_key(prefix, f"audio/{source_id}.mictruth.json")
+
+    async def _mic_identity(
+        self,
+        prefix: str,
+        source: _SourceRef,
+        digest_sources: Sequence[_SourceRef],
+    ) -> str | None:
+        """Content identity for one mic source, for cache keying.
+
+        Prefers the extracted-FLAC bucket pair (sidecar SHA-256 plus the
+        object HEAD etag/size, so any re-PUT changes the identity);
+        falls back to the master file row digest (the same digest the
+        pinned-source machinery verifies) plus its object HEAD. Returns
+        None when no trustworthy identity exists: callers then compute
+        intervals uncached rather than risk serving stale ones.
+        """
+
+        sidecar = await self._flac_sidecar_if_bucket_valid(prefix, source.id)
+        if sidecar is not None and sidecar.get("sha256"):
+            head = await self._store.head(audio_cache_key(prefix, source.id))
+            etag = head.etag if head is not None else None
+            size = head.size_bytes if head is not None else sidecar.get("size_bytes")
+            return f"flac:{sidecar['sha256']}:{etag}:{size}"
+        digests: dict[str, str] = {}
+        for ref in digest_sources:
+            digest = str(getattr(ref, "sha256", "") or "")
+            if digest and ref.path not in digests:
+                digests[ref.path] = digest
+        master_digest = digests.get(source.path)
+        if master_digest:
+            return f"master:{master_digest}:{source.path}"
+        return None
+
+    async def _read_mic_truth_cache(
+        self, prefix: str, source_id: UUID, fingerprint: str
+    ) -> list[tuple[float, float]] | None:
+        """Cached intervals when the fingerprint matches exactly, else None.
+
+        A missing or corrupt cache object is a miss, never an error:
+        the caller recomputes from audio.
+        """
+
+        try:
+            handle = await self._store.get_stream(
+                self._mic_truth_cache_key(prefix, source_id)
+            )
+            payload = json.loads(handle.stream.read())
+        except Exception:
+            return None
+        if not isinstance(payload, dict) or payload.get("fingerprint") != fingerprint:
+            return None
+        raw = payload.get("intervals")
+        if not isinstance(raw, list):
+            return None
+        intervals: list[tuple[float, float]] = []
+        for item in raw:
+            if not isinstance(item, list) or len(item) != 2:
+                return None
+            intervals.append((float(item[0]), float(item[1])))
+        return intervals
+
+    async def _write_mic_truth_cache(
+        self,
+        prefix: str,
+        source_id: UUID,
+        fingerprint: str,
+        intervals: Sequence[tuple[float, float]],
+    ) -> None:
+        body = (
+            json.dumps(
+                {
+                    "fingerprint": fingerprint,
+                    "intervals": [[s, e] for s, e in intervals],
+                },
+                sort_keys=True,
+            )
+            + "\n"
+        ).encode("utf-8")
+        await self._store.put_stream(
+            self._mic_truth_cache_key(prefix, source_id),
+            io.BytesIO(body),
+            size_hint=len(body),
+        )
+
+    async def _store_mic_truth_cache(
+        self,
+        episode: Episode,
+        sources: Sequence[Source],
+        mic_truth: dict[str, list[tuple[float, float]]],
+    ) -> None:
+        """Best-effort caching of caller-computed mic intervals."""
+
+        try:
+            _root, prefix = await self._workspace_ref(episode, sources)
+            vad_fingerprint = await anyio.to_thread.run_sync(_vad_fingerprint)
+            source_refs = [_SourceRef.of(source) for source in sources]
+            for source in source_refs:
+                if source.kind != "mic" or source.key not in mic_truth:
+                    continue
+                identity = await self._mic_identity(prefix, source, source_refs)
+                if identity is None:
+                    continue
+                await self._write_mic_truth_cache(
+                    prefix,
+                    source.id,
+                    _mic_truth_fingerprint(identity, vad_fingerprint),
+                    mic_truth[source.key],
+                )
+        except Exception:
+            logger.warning(
+                "speaker audit: cannot cache mic truth for episode %s",
+                episode.id,
+                exc_info=True,
+            )
+
+    async def _compute_mic_intervals(
+        self,
+        root: Path,
+        prefix: str,
+        source: _SourceRef,
+        source_refs: Sequence[_SourceRef],
+    ) -> list[tuple[float, float]]:
+        """Decode one mic source and run the shared VAD helper over it."""
+
+        try:
+            async with pinned_source_path(
+                self._store,
+                self._cache,
+                [source],
+                source.id,
+                digest_sources=source_refs,
+            ) as master:
+                path, stream_index = await self._audio_input(
+                    root, source, workspace_prefix=prefix, master_path=master
+                )
+                samples = await anyio.to_thread.run_sync(
+                    partial(decode_audio, stream_index=stream_index), path
+                )
+            return [
+                (float(start_s), float(end_s))
+                for start_s, end_s in speech_intervals(samples)
+            ]
+        except Exception as exc:
+            raise InvalidOperationError(
+                f"speaker audit: mic truth failed for mic {source.key}: {exc}"
+            ) from exc
+
     async def _mic_truth_intervals(
         self, episode: Episode, sources: Sequence[Source]
     ) -> dict[str, list[tuple[float, float]]]:
         """Per-mic VAD intervals keyed by mic source key (audit mic truth).
 
         Reuses the per-mic diarization path (audio caches, pinned source,
-        decode, speech_intervals). A mic that fails to decode contributes
-        no intervals and logs a warning; the audit then understates
-        expected speech for its owner rather than failing the
-        confirmation that triggered it. Episodes without mic sources
-        return {} without touching the workspace.
+        decode, speech_intervals). Intervals are cached in the bucket per
+        mic source, keyed by a fingerprint of source content identity
+        plus the full VAD configuration, so a warm audit is arithmetic
+        only and a stale entry is impossible by construction. Any mic
+        failure raises: callers must never write audit rows from partial
+        truth (a failed mic reads as expected=0 and would disguise a
+        genuinely lost speaker as no_speech).
         """
 
         source_refs = [_SourceRef.of(source) for source in sources]
         mics = [ref for ref in source_refs if ref.kind == "mic"]
         if not mics:
             return {}
-        try:
-            root, prefix = await self._workspace_ref(episode, sources)
-            await self._ensure_audio_caches(
-                root, mics, workspace_prefix=prefix, digest_sources=source_refs
-            )
-        except Exception:
-            logger.warning(
-                "speaker audit: cannot prepare mic audio caches", exc_info=True
-            )
-            return {}
+        root, prefix = await self._workspace_ref(episode, sources)
+        vad_fingerprint = await anyio.to_thread.run_sync(_vad_fingerprint)
         truth: dict[str, list[tuple[float, float]]] = {}
+        pending: list[tuple[_SourceRef, str | None]] = []
         for source in mics:
-            try:
-                async with pinned_source_path(
-                    self._store,
-                    self._cache,
-                    [source],
+            identity = await self._mic_identity(prefix, source, source_refs)
+            cached = None
+            if identity is not None:
+                cached = await self._read_mic_truth_cache(
+                    prefix,
                     source.id,
-                    digest_sources=source_refs,
-                ) as master:
-                    path, stream_index = await self._audio_input(
-                        root, source, workspace_prefix=prefix, master_path=master
-                    )
-                    samples = await anyio.to_thread.run_sync(
-                        partial(decode_audio, stream_index=stream_index), path
-                    )
-                truth[source.key] = [
-                    (float(start_s), float(end_s))
-                    for start_s, end_s in speech_intervals(samples)
-                ]
-            except Exception:
-                logger.warning(
-                    "speaker audit: cannot compute mic truth for %s",
-                    source.key,
-                    exc_info=True,
+                    _mic_truth_fingerprint(identity, vad_fingerprint),
                 )
-                continue
+            if cached is not None:
+                truth[source.key] = cached
+            else:
+                pending.append((source, identity))
+        if pending:
+            await self._ensure_audio_caches(
+                root,
+                [source for source, _identity in pending],
+                workspace_prefix=prefix,
+                digest_sources=source_refs,
+            )
+            for source, identity in pending:
+                intervals = await self._compute_mic_intervals(
+                    root, prefix, source, source_refs
+                )
+                truth[source.key] = intervals
+                store_identity = identity
+                if store_identity is None:
+                    store_identity = await self._mic_identity(
+                        prefix, source, source_refs
+                    )
+                if store_identity is not None:
+                    try:
+                        await self._write_mic_truth_cache(
+                            prefix,
+                            source.id,
+                            _mic_truth_fingerprint(store_identity, vad_fingerprint),
+                            intervals,
+                        )
+                    except Exception:
+                        logger.warning(
+                            "speaker audit: cannot cache mic truth for %s",
+                            source.key,
+                            exc_info=True,
+                        )
         return truth
-
     async def list_speaker_audit(
         self, episode_id: UUID, *, limit: int = 100, offset: int = 0
     ) -> PageResult[dict[str, Any]]:
@@ -2467,6 +2644,36 @@ class TrackService(BaseService):
             device=settings.asd_device,
         )
         return cast(ActiveSpeakerDetector, scorer)
+
+
+def _vad_fingerprint() -> dict[str, Any]:
+    """Everything settings-side that can change speech_intervals output."""
+
+    model_path = settings.vad_model_path
+    model_sha256: str | None = None
+    if model_path is not None:
+        try:
+            if model_path.is_file() and model_path.stat().st_size <= 64 * 1024 * 1024:
+                model_sha256 = hashlib.sha256(model_path.read_bytes()).hexdigest()
+        except OSError:
+            model_sha256 = None
+    return {
+        "version": MIC_TRUTH_CACHE_VERSION,
+        "backend": settings.vad_backend,
+        "model_path": str(model_path) if model_path is not None else None,
+        "model_sha256": model_sha256,
+        "fixed_db": settings.vad_energy_fixed_db,
+        "margin_db": settings.vad_energy_margin_db,
+    }
+
+
+def _mic_truth_fingerprint(identity: str, vad_fingerprint: dict[str, Any]) -> str:
+    """Cache key for one mic source: content identity plus VAD config."""
+
+    payload = json.dumps(
+        {"identity": identity, "vad": vad_fingerprint}, sort_keys=True
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
 
 
 def _audit_reason(expected_s: float, detected_s: float) -> tuple[bool, str]:

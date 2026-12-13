@@ -3237,6 +3237,128 @@ async def test_speaker_audit_marks_lost_when_mic_speech_has_no_turns(
     assert row.reason == "lost"
 
 
+async def test_speaker_audit_reuses_cached_mic_truth(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=2)
+    service = TrackService(uow, datasets_dir=datasets, store=store)
+    # Diarize computes mic VAD and caches the intervals for later audits.
+    await service.diarize(episode.id)
+
+    from app.media.audio import decode_audio as real_decode
+
+    calls = 0
+
+    def counting_decode(path: object, **kwargs: object) -> object:
+        nonlocal calls
+        calls += 1
+        return real_decode(path, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("app.services.tracks.decode_audio", counting_decode)
+    await service.audit_episode_speakers(episode.id)
+    assert calls == 0
+
+    # A VAD configuration change busts the fingerprint: recompute runs.
+    monkeypatch.setattr(
+        settings, "vad_energy_margin_db", settings.vad_energy_margin_db + 1.0
+    )
+    await service.audit_episode_speakers(episode.id)
+    assert calls > 0
+
+
+async def test_speaker_audit_aborts_on_partial_mic_failure(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=2)
+    person = await PersonService(uow).create(episode.show_id, "Partial Person")
+    await PersonService(uow).add_mic(person.id, "mic0")
+    service = TrackService(uow, datasets_dir=datasets, store=store)
+    await service.diarize(episode.id)
+
+    repository = uow.repo(EpisodeSpeakerAuditRepository)
+    before = await repository.list_for_episode(episode.id)
+    assert len(before) == 1
+    snapshot = [
+        (
+            row.person_id,
+            row.expected_speech_s,
+            row.detected_speech_s,
+            row.detected,
+            row.reason,
+            row.updated_at,
+        )
+        for row in before
+    ]
+
+    # Force a cache miss, then fail only mic1's decode: the audit must
+    # raise and leave the previously stored rows byte-identical.
+    monkeypatch.setattr(
+        settings, "vad_energy_margin_db", settings.vad_energy_margin_db + 1.0
+    )
+    mic1 = next(source for source in episode.sources if source.key == "mic1")
+
+    from app.media.audio import decode_audio as real_decode
+
+    def failing_decode(path: object, **kwargs: object) -> object:
+        # Match mic1 by whichever shape the decode takes: cached FLAC
+        # path carries the source id, bundle wav is named by mic key,
+        # master stream carries the stream index.
+        if (
+            str(mic1.id) in str(path)
+            or Path(str(path)).stem == mic1.key
+            or (
+                mic1.stream_index is not None
+                and kwargs.get("stream_index") == mic1.stream_index
+            )
+        ):
+            raise RuntimeError("boom")
+        return real_decode(path, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("app.services.tracks.decode_audio", failing_decode)
+    with pytest.raises(InvalidOperationError):
+        await service.audit_episode_speakers(episode.id)
+
+    after = await repository.list_for_episode(episode.id)
+    assert [
+        (
+            row.person_id,
+            row.expected_speech_s,
+            row.detected_speech_s,
+            row.detected,
+            row.reason,
+            row.updated_at,
+        )
+        for row in after
+    ] == snapshot
+
+
+async def test_speaker_audit_writes_no_rows_when_all_mics_fail(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=2)
+    service = TrackService(uow, datasets_dir=datasets, store=store)
+
+    def always_fail(path: object, **kwargs: object) -> object:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("app.services.tracks.decode_audio", always_fail)
+    with pytest.raises(InvalidOperationError):
+        await service.audit_episode_speakers(episode.id)
+    assert (
+        await uow.repo(EpisodeSpeakerAuditRepository).list_for_episode(episode.id)
+        == []
+    )
+
+
 async def test_match_confirmation_recomputes_speaker_audit(
     uow: UnitOfWork,
     tmp_path: Path,
