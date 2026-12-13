@@ -1,8 +1,8 @@
-import { Badge } from "@ui";
+import { Badge, Button } from "@ui";
 import { ScanFace } from "lucide-react";
 import { useState } from "react";
 import { api } from "../../api/client";
-import type { FaceCluster } from "../../api/types";
+import type { FaceCluster, SeedProposal } from "../../api/types";
 import { faceClusterLabel, faceClusterStatus } from "./review";
 
 export interface FaceClusterQueueProps {
@@ -11,6 +11,10 @@ export interface FaceClusterQueueProps {
   onSelect: (key: string) => void;
   /** The face-cluster read failed; the subject queue still works. */
   unavailable?: boolean;
+  seedProposals?: SeedProposal[] | null;
+  autoAssigning?: boolean;
+  onAutoAssign?: () => void;
+  onEnrolSeed?: (personId: string, clusterKey: string) => void;
 }
 
 function RepThumb({ trackId, label }: { trackId: string; label: string }) {
@@ -46,6 +50,10 @@ export function FaceClusterQueue({
   selectedKey,
   onSelect,
   unavailable = false,
+  seedProposals = null,
+  autoAssigning = false,
+  onAutoAssign,
+  onEnrolSeed,
 }: FaceClusterQueueProps) {
   return (
     <div className="space-y-2">
@@ -94,6 +102,51 @@ export function FaceClusterQueue({
           })}
         </div>
       )}
-    </div>
+      {onAutoAssign ? (
+        <div>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={onAutoAssign}
+            loading={autoAssigning}
+            disabled={autoAssigning}
+          >
+            Auto-assign faces
+          </Button>
+          <p className="case-meta mt-1">
+            Fits the bar on confirmed clusters, then assigns at the fitted
+            thresholds; the rest stay in the queue below with their scores in
+            the sheet.
+          </p>
+        </div>
+      ) : null}
+      {seedProposals && onEnrolSeed ? (
+        <div className="space-y-1">
+          <h4 className="text-xs font-medium text-fg">Seed proposals</h4>
+          {seedProposals.map((proposal) => {
+            const top = proposal.candidates[0];
+            if (!top) return null;
+            return (
+              <div
+                key={proposal.person_id}
+                className="flex items-center justify-between gap-2"
+              >
+                <span className="case-meta">
+                  {proposal.person_name}: {faceClusterLabel(top.cluster_key)}
+                  {top.mic_lift != null ? ` · mic lift ${top.mic_lift.toFixed(3)}` : ""}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  disabled={autoAssigning}
+                  onClick={() => onEnrolSeed(proposal.person_id, top.cluster_key)}
+                >
+                  Enrol
+                </Button>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}    </div>
   );
 }

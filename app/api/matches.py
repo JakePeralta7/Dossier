@@ -9,7 +9,14 @@ from fastapi import APIRouter
 from app.api.deps import IdentityServiceDep, MatchServiceDep
 from app.api.schemas.errors import errors
 from app.api.schemas.matches import (
+    AutoAssignFitOut,
+    AutoAssignResultOut,
+    AutoAssignRunOut,
+    DerivedSeatOut,
+    DeriveSeatsOut,
     FaceClusterAssign,
+    FaceClusterEnrol,
+    FaceClusterEnrolOut,
     FaceClusterMerge,
     FaceClusterOut,
     FaceClustersOut,
@@ -24,6 +31,9 @@ from app.api.schemas.matches import (
     MatchSplit,
     MatchSplitOut,
     MatchUpsert,
+    SeedCandidateOut,
+    SeedProposalOut,
+    SeedProposalsOut,
 )
 from app.services.matches import FaceClusterOverview, FaceClustersOverview
 
@@ -53,6 +63,11 @@ def _face_cluster_out(row: FaceClusterOverview) -> FaceClusterOut:
         mixed=row.mixed,
         embedding_ready=row.embedding_ready,
         source_keys=list(row.source_keys),
+        assignment_method=row.assignment_method,
+        auto_score=row.auto_score,
+        auto_margin=row.auto_margin,
+        mic_lift=row.mic_lift,
+        asd_votes=row.asd_votes,
     )
 
 
@@ -232,5 +247,154 @@ async def upsert_match(
     )
     return MatchOut.model_validate(match)
 
+
+@router.get(
+    "/api/episodes/{episode_id}/face-clusters/seed-proposals",
+    response_model=SeedProposalsOut,
+    responses=errors(404, 422),
+)
+async def seed_proposals(
+    episode_id: UUID, service: MatchServiceDep
+) -> SeedProposalsOut:
+    """Ranked exemplar (seed) clusters per person, by mic-timing lift."""
+
+    proposals = await service.seed_proposals(episode_id)
+    return SeedProposalsOut(
+        episode_id=episode_id,
+        proposals=[
+            SeedProposalOut(
+                person_id=item.person_id,
+                person_name=item.person_name,
+                mic_cluster=item.mic_cluster,
+                candidates=[
+                    SeedCandidateOut(
+                        cluster_key=c.cluster_key,
+                        mic_lift=c.mic_lift,
+                        samples=c.samples,
+                        assigned_person_id=c.assigned_person_id,
+                        assigned_person_name=c.assigned_person_name,
+                    )
+                    for c in item.candidates
+                ],
+            )
+            for item in proposals
+        ],
+    )
+
+
+@router.post(
+    "/api/episodes/{episode_id}/face-clusters/{cluster_key}/enrol",
+    response_model=FaceClusterEnrolOut,
+    responses=errors(404, 409, 422),
+)
+async def enrol_face_exemplar(
+    episode_id: UUID,
+    cluster_key: str,
+    payload: FaceClusterEnrol,
+    service: MatchServiceDep,
+) -> FaceClusterEnrolOut:
+    """Enrol a cluster as the person's face exemplar; idempotent."""
+
+    result = await service.enrol_face_exemplar(
+        episode_id, cluster_key, person_id=payload.person_id
+    )
+    return FaceClusterEnrolOut(
+        cluster=_face_cluster_out(result.cluster),
+        faceprint_id=result.faceprint_id,
+        faceprint_created=result.faceprint_created,
+        deduped=result.deduped,
+    )
+
+
+@router.post(
+    "/api/episodes/{episode_id}/face-clusters/auto-assign/fit",
+    response_model=AutoAssignFitOut,
+    responses=errors(404, 409, 422),
+)
+async def fit_auto_assign(
+    episode_id: UUID, service: MatchServiceDep
+) -> AutoAssignFitOut:
+    """Fit floor+margin on labelled clusters; store on the face model."""
+
+    fit = await service.fit_auto_assign_thresholds(episode_id)
+    return AutoAssignFitOut(
+        episode_id=episode_id,
+        face_floor=fit.floor,
+        face_margin=fit.margin,
+        model_id=fit.model_id,
+        genuine_n=fit.genuine_n,
+        impostor_n=fit.impostor_n,
+        genuine_min=fit.genuine_min,
+        impostor_max=fit.impostor_max,
+        genuine_margin_min=fit.genuine_margin_min,
+    )
+
+
+@router.post(
+    "/api/episodes/{episode_id}/face-clusters/auto-assign",
+    response_model=AutoAssignRunOut,
+    responses=errors(404, 409, 422),
+)
+async def auto_assign_faces(
+    episode_id: UUID, service: MatchServiceDep
+) -> AutoAssignRunOut:
+    """Assign unassigned clusters at the fitted bar; the rest stay queued."""
+
+    run = await service.auto_assign_faces(episode_id)
+    return AutoAssignRunOut(
+        episode_id=episode_id,
+        enabled=run.enabled,
+        floor=run.floor,
+        margin=run.margin,
+        threshold_source=run.threshold_source,
+        results=[
+            AutoAssignResultOut(
+                cluster_key=row.cluster_key,
+                route=row.route,
+                person_id=row.person_id,
+                person_name=row.person_name,
+                score=row.score,
+                margin=row.margin,
+                runner_up_person_id=row.runner_up_person_id,
+                runner_up_person_name=row.runner_up_person_name,
+                runner_up_score=row.runner_up_score,
+                mic_lift=row.mic_lift,
+                asd_votes=row.asd_votes,
+                asd_available=row.asd_available,
+                effective_floor=row.effective_floor,
+                reason=row.reason,
+            )
+            for row in run.results
+        ],
+    )
+
+
+@router.post(
+    "/api/episodes/{episode_id}/seats/derive",
+    response_model=DeriveSeatsOut,
+    responses=errors(404, 409, 422),
+)
+async def derive_seats(
+    episode_id: UUID, service: MatchServiceDep
+) -> DeriveSeatsOut:
+    """Derive seat rows per (person, camera) from confirmed clusters."""
+
+    seats = await service.derive_seats(episode_id)
+    return DeriveSeatsOut(
+        episode_id=episode_id,
+        seats=[
+            DerivedSeatOut(
+                person_id=seat.person_id,
+                person_name=seat.person_name,
+                camera_key=seat.camera_key,
+                cx=seat.cx,
+                cy=seat.cy,
+                confidence=seat.confidence,
+                samples=seat.samples,
+                created=seat.created,
+            )
+            for seat in seats
+        ],
+    )
 
 __all__ = ["router"]

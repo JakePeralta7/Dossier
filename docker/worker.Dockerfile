@@ -29,6 +29,25 @@ ENV HOME=/tmp UV_CACHE_DIR=/tmp/uv-cache \
     XDG_STATE_HOME=/tmp/.local/state
 CMD ["uv", "run", "arq", "app.queue.settings.WorkerSettings"]
 
+# Dev GPU worker: the dev extras plus the worker-gpu CUDA runtime
+# libraries. The dev overlay's worker-gpu service targets this stage so
+# local ASD runs keep the CUDA provider the prod gpu stage ships; the
+# plain dev target (cpu worker) is unchanged and carries no CUDA libs.
+FROM base AS dev-gpu
+RUN uv sync --frozen --extra dev --extra worker --extra asr --extra worker-gpu
+COPY app ./app
+RUN groupadd --gid 10001 dossier \
+    && useradd --uid 10001 --gid dossier --create-home --shell /usr/sbin/nologin dossier \
+    && mkdir -p /data/uploads /data/datasets /data/models /data/runs /data/exports /data/resources /config \
+    && chown -R dossier:dossier /app /data /config
+USER dossier
+ENV HOME=/tmp UV_CACHE_DIR=/tmp/uv-cache \
+    XDG_CACHE_HOME=/tmp/.cache \
+    XDG_CONFIG_HOME=/tmp/.config \
+    XDG_DATA_HOME=/tmp/.local/share \
+    XDG_STATE_HOME=/tmp/.local/state
+CMD ["uv", "run", "arq", "app.queue.settings.WorkerSettings"]
+
 FROM base AS runtime
 RUN uv sync --frozen --no-dev --extra worker --extra asr
 COPY app ./app

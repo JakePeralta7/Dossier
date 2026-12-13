@@ -16,6 +16,8 @@ from app.api.schemas.people import (
     PersonDetailOut,
     PersonOut,
     PersonUpdate,
+    SeatOut,
+    SeatUpsert,
     VoiceprintOut,
 )
 
@@ -106,6 +108,33 @@ async def delete_person(person_id: UUID, service: PersonServiceDep) -> Response:
     await service.delete(person_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
+
+@router.put(
+    "/api/people/{person_id}/seats/{camera_key}",
+    response_model=SeatOut,
+    responses=errors(404, 422),
+)
+async def set_person_seat(
+    person_id: UUID,
+    camera_key: str,
+    payload: SeatUpsert,
+    service: PersonServiceDep,
+) -> SeatOut:
+    """Create or adjust one person's seat centre on one camera."""
+
+    seat = await service.set_seat(
+        person_id,
+        camera_key,
+        payload.cx,
+        payload.cy,
+        payload.confidence,
+    )
+    return SeatOut(
+        camera_key=seat.camera_key,
+        cx=float(seat.cx),
+        cy=float(seat.cy),
+        confidence=float(seat.confidence),
+    )
 
 @router.post(
     "/api/people/{person_id}/enroll",

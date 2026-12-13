@@ -345,6 +345,7 @@ export interface FaceClusterSheetProps {
   error: string | null;
   onStampAssignment: (personId: string) => void;
   onWithdrawAssignment: () => void;
+  onEnrolExemplar: (personId: string) => void;
   onExcludeTrack: (trackId: string, excluded: boolean) => void;
   /** One-click suggestion merge, executed under the page save slot. */
   onMergeSuggestion: (intoKey: string) => Promise<void>;
@@ -372,6 +373,7 @@ export function FaceClusterSheet({
   error,
   onStampAssignment,
   onWithdrawAssignment,
+  onEnrolExemplar,
   onExcludeTrack,
   onMergeSuggestion,
   onGroupingChanged,
@@ -501,7 +503,20 @@ export function FaceClusterSheet({
                   ? `Recorded: ${cluster.person_name ?? "Unknown person"} (${cluster.confirmed ? "confirmed" : "unconfirmed"})`
                   : "No person assigned yet."}
               </p>
-              <div className="flex flex-wrap gap-2">
+              {cluster.assignment_method === "auto" && cluster.auto_score != null ? (
+                <p className="text-xs text-fg-muted">
+                  Auto-assigned · score {cluster.auto_score.toFixed(3)}
+                  {cluster.auto_margin != null
+                    ? ` · margin ${cluster.auto_margin.toFixed(3)}`
+                    : ""}
+                  {cluster.mic_lift != null
+                    ? ` · mic lift ${cluster.mic_lift.toFixed(3)}`
+                    : ""}
+                  {` · ASD votes ${cluster.asd_votes ?? 0}`}
+                </p>
+              ) : cluster.assignment_method === "enrol" ? (
+                <p className="text-xs text-fg-muted">Enrolled as exemplar (seed).</p>
+              ) : null}              <div className="flex flex-wrap gap-2">
                 <Button
                   onClick={() => onStampAssignment(personId.trim())}
                   disabled={!canStamp}
@@ -509,7 +524,13 @@ export function FaceClusterSheet({
                 >
                   Stamp assignment
                 </Button>
-                {cluster.person_id ? (
+                <Button
+                  variant="secondary"
+                  onClick={() => onEnrolExemplar(personId.trim())}
+                  disabled={!personId.trim() || saving}
+                >
+                  Enrol exemplar
+                </Button>                {cluster.person_id ? (
                   <Button
                     variant="secondary"
                     size="sm"

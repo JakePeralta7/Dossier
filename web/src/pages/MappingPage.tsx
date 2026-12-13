@@ -23,6 +23,7 @@ import type {
   IdentitySuggestions,
   MatchOverview,
   Person,
+  SeedProposal,
   Voiceprint,
 } from "../api/types";
 import { CaseHeader } from "../features/review/CaseHeader";
@@ -104,6 +105,7 @@ export function MappingPage() {
   const [faceOverview, setFaceOverview] = useState<FaceClusters | null>(null);
   const [faceUnavailable, setFaceUnavailable] = useState(false);
   const [selectedFaceKey, setSelectedFaceKey] = useState<string | null>(null);
+  const [seedProposals, setSeedProposals] = useState<SeedProposal[] | null>(null);
   const [savingFace, setSavingFace] = useState(false);
   const [faceError, setFaceError] = useState<{
     key: string;
@@ -159,7 +161,16 @@ export function MappingPage() {
     );
     try {
       const detail = await api.getEpisode(id);
-      const [show, matches, peoplePage, trackPage, turns, suggestionResult, faceResult] =
+      const [
+        show,
+        matches,
+        peoplePage,
+        trackPage,
+        turns,
+        suggestionResult,
+        faceResult,
+        proposalResult,
+      ] =
         await Promise.all([
           api.getShow(detail.show_id),
           api.listMatches(id),
@@ -175,6 +186,10 @@ export function MappingPage() {
           // Face clusters are advisory in the same way: a failed read leaves
           // the subject review usable, with the face rail marked unavailable.
           api.listFaceClusters(id).then(
+            (value) => ({ ok: true as const, value }),
+            () => ({ ok: false as const }),
+          ),
+          api.getSeedProposals(id).then(
             (value) => ({ ok: true as const, value }),
             () => ({ ok: false as const }),
           ),
@@ -230,6 +245,7 @@ export function MappingPage() {
         setFaceOverview(null);
         setFaceUnavailable(true);
       }
+      setSeedProposals(proposalResult.ok ? proposalResult.value.proposals : null);
       setSelectedFaceKey((current) =>
         resolveFaceSelection({
           explicitKey: options.faceKeyAfter,
@@ -596,6 +612,90 @@ export function MappingPage() {
     }
   };
 
+  const enrolFaceExemplar = async (personId: string) => {
+    if (!selectedFace || savingFace || savingCluster) return;
+    const key = selectedFace.key;
+    const label = faceClusterLabel(key);
+    const personName =
+      people.find((person) => person.id === personId)?.name ?? "the selected person";
+    setSavingFace(true);
+    setFaceError(null);
+    try {
+      const result = await api.enrolFaceExemplar(id, key, personId);
+      await load({
+        preserveDrafts: true,
+        quiet: true,
+        faceKeyAfter: result.cluster.key,
+      });
+      announce(
+        result.faceprint_created
+          ? "Enrolled " + label + " as exemplar for " + personName + "."
+          : "Enrolled " + label + " as exemplar for " + personName + " (existing faceprint kept).",
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Could not enrol the exemplar.";
+      setFaceError({ key, message });
+      announce("Exemplar enrolment failed for " + label + ": " + message);
+    } finally {
+      setSavingFace(false);
+    }
+  };
+
+  const enrolSeedProposal = async (personId: string, clusterKey: string) => {
+    if (savingFace || savingCluster) return;
+    const label = faceClusterLabel(clusterKey);
+    const personName =
+      people.find((person) => person.id === personId)?.name ?? "the selected person";
+    setSavingFace(true);
+    setFaceError(null);
+    try {
+      const result = await api.enrolFaceExemplar(id, clusterKey, personId);
+      await load({
+        preserveDrafts: true,
+        quiet: true,
+        faceKeyAfter: result.cluster.key,
+      });
+      announce("Enrolled " + label + " as exemplar for " + personName + ".");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Could not enrol the exemplar.";
+      setFaceError({ key: clusterKey, message });
+      announce("Exemplar enrolment failed for " + label + ": " + message);
+    } finally {
+      setSavingFace(false);
+    }
+  };
+
+  const runFaceAutoAssign = async () => {
+    if (savingFace || savingCluster) return;
+    setSavingFace(true);
+    setFaceError(null);
+    try {
+      await api.fitFaceAutoAssign(id);
+      const run = await api.runFaceAutoAssign(id);
+      await load({
+        preserveDrafts: true,
+        quiet: true,
+        faceKeyAfter: selectedFaceKey,
+      });
+      const assigned = run.results.filter((row) => row.route === "auto_assigned").length;
+      const suggested = run.results.filter((row) => row.route === "suggest_only").length;
+      const queued = run.results.filter((row) => row.route === "queued").length;
+      announce(
+        "Auto-assign: " +
+          assigned +
+          " assigned, " +
+          suggested +
+          " suggested only, " +
+          queued +
+          " left in review.",
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Auto-assign failed.";
+      announce("Auto-assign failed: " + message);
+    } finally {
+      setSavingFace(false);
+    }
+  };
   const excludeFaceTrack = async (trackId: string, excluded: boolean) => {
     if (savingFace || savingCluster) return;
     const current = selectedFace;
@@ -746,6 +846,12 @@ export function MappingPage() {
                     selectedKey={selectedFaceKey}
                     onSelect={selectFaceCluster}
                     unavailable={faceUnavailable}
+                    seedProposals={seedProposals}
+                    autoAssigning={savingAny}
+                    onAutoAssign={() => void runFaceAutoAssign()}
+                    onEnrolSeed={(personId, clusterKey) =>
+                      void enrolSeedProposal(personId, clusterKey)
+                    }
                   />
                 </div>
                 <div className="min-w-0 lg:col-span-3">
@@ -765,6 +871,7 @@ export function MappingPage() {
                       error={selectedFaceError}
                       onStampAssignment={(personId) => void stampFaceAssignment(personId)}
                       onWithdrawAssignment={() => void withdrawFaceAssignment()}
+                      onEnrolExemplar={(personId) => void enrolFaceExemplar(personId)}
                       onExcludeTrack={(trackId, excluded) =>
                         void excludeFaceTrack(trackId, excluded)
                       }

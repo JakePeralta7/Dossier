@@ -19,13 +19,81 @@ import { KeyRound, ScanFace, UserPlus, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api } from "../api/client";
-import type { Person, PersonDetail, ShowDetail } from "../api/types";
+import type { Person, PersonDetail, Seat, ShowDetail } from "../api/types";
 
 function hasConsent(person: Person): boolean {
   const consent = person.consent as Record<string, unknown>;
   return consent.granted === true || consent.status === "granted";
 }
 
+function SeatEditor({
+  seat,
+  onSave,
+}: {
+  seat: Seat;
+  onSave: (cx: number, cy: number) => Promise<void>;
+}) {
+  const [cx, setCx] = useState(String(seat.cx));
+  const [cy, setCy] = useState(String(seat.cy));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    setCx(String(seat.cx));
+    setCy(String(seat.cy));
+  }, [seat.cx, seat.cy]);
+  const save = async () => {
+    const nextCx = Number(cx);
+    const nextCy = Number(cy);
+    if (
+      !Number.isFinite(nextCx) ||
+      !Number.isFinite(nextCy) ||
+      nextCx < 0 ||
+      nextCx > 1 ||
+      nextCy < 0 ||
+      nextCy > 1
+    ) {
+      setError("Centre must be a number between 0 and 1.");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await onSave(nextCx, nextCy);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save the seat.");
+    } finally {
+      setSaving(false);
+    }
+  };
+  const inputClass =
+    "w-16 rounded-sm border border-border bg-bg-surface px-1 py-0.5 text-xs text-fg";
+  return (
+    <span className="flex flex-wrap items-center gap-1">
+      <input
+        aria-label={"Seat centre x for " + seat.camera_key}
+        className={inputClass}
+        inputMode="decimal"
+        value={cx}
+        onChange={(event) => setCx(event.target.value)}
+      />
+      <input
+        aria-label={"Seat centre y for " + seat.camera_key}
+        className={inputClass}
+        inputMode="decimal"
+        value={cy}
+        onChange={(event) => setCy(event.target.value)}
+      />
+      <Button variant="ghost" size="xs" disabled={saving} onClick={() => void save()}>
+        Save seat
+      </Button>
+      {error ? (
+        <span role="alert" className="text-danger-700">
+          {error}
+        </span>
+      ) : null}
+    </span>
+  );
+}
 export function PeoplePage() {
   const { id = "" } = useParams<{ id: string }>();
   const [show, setShow] = useState<ShowDetail | null>(null);
@@ -198,6 +266,12 @@ export function PeoplePage() {
     }
   };
 
+  const saveSeat = async (cameraKey: string, cx: number, cy: number, confidence: number) => {
+    if (!selected) return;
+    await api.setPersonSeat(selected.id, cameraKey, { cx, cy, confidence });
+    setSelected(await api.getPerson(selected.id));
+  };
+
   return (
     <PageLayout
       title="People"
@@ -361,12 +435,15 @@ export function PeoplePage() {
                     <div className="border-t border-border pt-3">
                       <ul className="space-y-1">
                         {selected.seats.slice(0, 6).map((seat) => (
-                          <li
-                            key={seat.camera_key}
-                            className="flex items-center justify-between gap-3 text-xs"
-                          >
-                            <span className="text-fg-muted">{seat.camera_key}</span>
-                            <span className="text-fg">{seat.confidence.toFixed(2)}</span>
+                          <li key={seat.camera_key} className="text-xs">
+                            <span className="flex items-center justify-between gap-3">
+                              <span className="text-fg-muted">{seat.camera_key}</span>
+                              <span className="text-fg">{seat.confidence.toFixed(2)}</span>
+                            </span>
+                            <SeatEditor
+                              seat={seat}
+                              onSave={(cx, cy) => saveSeat(seat.camera_key, cx, cy, seat.confidence)}
+                            />
                           </li>
                         ))}
                       </ul>

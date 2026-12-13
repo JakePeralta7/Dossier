@@ -42,6 +42,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgl1 \
 COPY --from=ghcr.io/astral-sh/uv:0.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af /uv /usr/local/bin/uv
 WORKDIR /app
 COPY pyproject.toml uv.lock alembic.ini README.md ./
+# Local onnxruntime shim (path source in the lock) must be present before
+# any uv sync below builds it (same as docker/worker.Dockerfile).
+COPY third_party ./third_party
 
 FROM base AS dev
 RUN uv sync --frozen --extra dev

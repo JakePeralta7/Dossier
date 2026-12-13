@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import logging
 import math
+import statistics
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 from uuid import UUID, uuid4
@@ -59,10 +61,25 @@ from app.services.face_clusters import (
     compute_face_clusters,
     pair_scores,
 )
+from app.services.face_scoring import (
+    ASD_CORROBORATION_FLOOR,
+    asd_vote_counts,
+    centroid,
+    corroboration_boosts,
+    cosine,
+    decide,
+    fit_floor_margin,
+    mic_lift,
+    rank_persons,
+)
 from app.services.identity import face_provenance_accepted
 from app.services.labels import LabelExportResult, LabelService, Progress
 from app.services.paths import resolve_workspace_prefix
-from app.services.thresholds import resolve_face_thresholds
+from app.services.thresholds import (
+    record_auto_assign_calibration,
+    resolve_auto_assign_thresholds,
+    resolve_face_thresholds,
+)
 from app.services.voiceprints import (
     load_voiceprint_entries_from_store,
 )
@@ -122,6 +139,11 @@ class FaceClusterOverview:
     mixed: bool
     embedding_ready: bool
     source_keys: tuple[str, ...]
+    assignment_method: str | None = None
+    auto_score: float | None = None
+    auto_margin: float | None = None
+    mic_lift: float | None = None
+    asd_votes: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +167,112 @@ class FaceClustersOverview:
     excluded_track_ids: tuple[UUID, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class FaceAutoInfo:
+    """Assignment provenance from the latest face event for a cluster.
+
+    ``method`` is ``"auto"`` (auto-assign) or ``"enrol"`` (exemplar
+    enrolment); manual stamps clear the entry, so a shown value always
+    describes the assignment currently on the tracks.
+    """
+
+    person_id: UUID | None
+    method: str
+    score: float | None = None
+    margin: float | None = None
+    mic_lift: float | None = None
+    asd_votes: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class EnrollExemplarResult:
+    """Outcome of enrolling one cluster as a person's face exemplar."""
+
+    cluster: FaceClusterOverview
+    faceprint_id: UUID | None
+    faceprint_created: bool
+    deduped: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SeedCandidate:
+    """One ranked seed-cluster proposal for a person, by mic lift."""
+
+    cluster_key: str
+    mic_lift: float | None
+    samples: int
+    assigned_person_id: UUID | None = None
+    assigned_person_name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SeedProposal:
+    """Ranked exemplar candidates for one roster person (top three)."""
+
+    person_id: UUID
+    person_name: str
+    mic_cluster: str | None
+    candidates: tuple[SeedCandidate, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class AutoAssignResultRow:
+    """One cluster's auto-assign outcome: assigned, queued or suggest-only."""
+
+    cluster_key: str
+    route: str
+    person_id: UUID | None = None
+    person_name: str | None = None
+    score: float | None = None
+    margin: float | None = None
+    runner_up_person_id: UUID | None = None
+    runner_up_person_name: str | None = None
+    runner_up_score: float | None = None
+    mic_lift: float | None = None
+    asd_votes: int | None = None
+    asd_available: bool = False
+    effective_floor: float | None = None
+    reason: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class AutoAssignRun:
+    """A whole-episode auto-assign pass with its resolved gate."""
+
+    enabled: bool
+    floor: float
+    margin: float
+    threshold_source: str
+    results: tuple[AutoAssignResultRow, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class AutoAssignFit:
+    """Fitted thresholds plus the labelled evidence they came from."""
+
+    floor: float
+    margin: float
+    model_id: UUID
+    genuine_n: int
+    impostor_n: int
+    genuine_min: float | None
+    impostor_max: float | None
+    genuine_margin_min: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class DerivedSeat:
+    """One seat row derived from assigned clusters' detection centres."""
+
+    person_id: UUID
+    person_name: str
+    camera_key: str
+    cx: float
+    cy: float
+    confidence: float
+    samples: int
+    created: bool
+
 @dataclass(slots=True)
 class _FaceGrouping:
     """Loaded rows plus the current grouping, for reads and writes alike."""
@@ -156,6 +284,7 @@ class _FaceGrouping:
     conflicts: tuple[tuple[UUID, UUID], ...]
     excluded_track_ids: tuple[UUID, ...]
     suggestions: tuple[FaceClusterSuggestion, ...]
+    auto_info: dict[str, FaceAutoInfo]
 
 
 class MatchService(BaseService):
@@ -805,6 +934,642 @@ class MatchService(BaseService):
                 f"face cluster {key!r} was updated concurrently; retry the operation"
             ) from exc
 
+    async def enrol_face_exemplar(
+        self, episode_id: UUID, cluster_key: str, *, person_id: UUID
+    ) -> EnrollExemplarResult:
+        """Enrol one cluster as a person's face exemplar (seed).
+
+        The operator asserts this cluster is the person: every member track
+        is confirmed to them and a faceprint is synced from the cluster's
+        representative track through the same pooled embedding
+        ``embed_faces`` produced and the same dedupe rule a manual confirm
+        uses (one sample per person/model/episode; a stored sample at
+        cosine >= 0.90 is the same face). Re-enrolling the same
+        cluster/person therefore creates no duplicate faceprint. A cluster
+        without a provenance-accepted embedding cannot enrol: run
+        ``embed_faces`` first. Auto-assigned clusters are never enrolled by
+        this path, so a seed can never trivially re-match itself.
+        """
+
+        key = cluster_key.strip()
+        if not key:
+            raise InvalidOperationError("face cluster key must not be empty")
+        if not settings.face_embed_backend:
+            raise InvalidOperationError(
+                "face identity is not enabled; set DOSSIER_FACE_EMBED_BACKEND "
+                "and DOSSIER_FACE_EMBED_MODEL_PATH to enrol an exemplar"
+            )
+        assignments = self._uow.repo(FaceIdentityMatchRepository)
+        faceprints = self._uow.repo(FaceprintRepository)
+        try:
+            async with self._uow.transaction():
+                episode = await self._lock_episode(episode_id)
+                grouping = await self._face_grouping(episode)
+                group = self._group_by_key(grouping, key)
+                person = await self._uow.repository(Person).require(person_id)
+                if person.show_id != episode.show_id:
+                    raise InvalidOperationError(
+                        "the person belongs to a different show"
+                    )
+                representative = grouping.track_rows[self._representative(group).id]
+                if representative.embedding is None or not face_provenance_accepted(
+                    representative.embedding_model,
+                    settings.face_embed_backend,
+                    getattr(representative, "embedding_dim", None),
+                ):
+                    raise InvalidOperationError(
+                        f"face cluster {key!r} has no usable face embedding; "
+                        "run embed_faces first"
+                    )
+                before = {
+                    str(track.id): _face_assignment_snapshot(
+                        grouping.assignments.get(track.id)
+                    )
+                    for track in group
+                }
+                model_name = str(settings.face_embed_backend or "arcface")
+                existing_ids = {
+                    row.id
+                    for row in await faceprints.list_for_scope(
+                        person.id, model_name, episode_id
+                    )
+                }
+                print_row = await self._sync_faceprint(
+                    person_id=person.id, episode_id=episode_id, track=representative
+                )
+                if print_row is None:
+                    raise InvalidOperationError(
+                        f"face cluster {key!r} has no usable face embedding; "
+                        "run embed_faces first"
+                    )
+                created = print_row.id not in existing_ids
+                for track in group:
+                    row = grouping.assignments.get(track.id)
+                    if row is None:
+                        row = await assignments.add(
+                            FaceIdentityMatch(
+                                episode_id=episode_id, face_track_id=track.id
+                            )
+                        )
+                        grouping.assignments[track.id] = row
+                    row.person_id = person.id
+                    row.confirmed = True
+                await self._uow.session.flush()
+                await self._record_event(
+                    episode_id=episode_id,
+                    cluster=key,
+                    action="face_confirm",
+                    person_id=person.id,
+                    face_track_id=representative.id,
+                    payload={
+                        "before": before,
+                        "after": {"person_id": str(person.id), "confirmed": True},
+                        "enrol_exemplar": True,
+                        "faceprint_id": str(print_row.id),
+                        "faceprint_created": created,
+                        "deduped": not created,
+                    },
+                )
+                refreshed = await self._face_grouping(episode)
+                return EnrollExemplarResult(
+                    cluster=self._cluster_overview(
+                        refreshed, self._group_by_key(refreshed, key)
+                    ),
+                    faceprint_id=print_row.id,
+                    faceprint_created=created,
+                    deduped=not created,
+                )
+        except DBAPIError as exc:
+            if not _is_retryable(exc):
+                raise
+            raise ConflictError(
+                f"face cluster {key!r} was updated concurrently; retry the operation"
+            ) from exc
+
+    async def _mic_cluster_by_person(
+        self, episode_id: UUID
+    ) -> dict[UUID, str]:
+        matches = await self._uow.repo(PersonMatchRepository).list_for_episode(
+            episode_id
+        )
+        by_person: dict[UUID, str] = {}
+        for match in matches:
+            if (
+                match.confirmed
+                and match.person_id is not None
+                and match.cluster.startswith("mic:")
+            ):
+                by_person.setdefault(match.person_id, match.cluster)
+        return by_person
+
+    async def seed_proposals(self, episode_id: UUID) -> list[SeedProposal]:
+        """Rank seed clusters per person by per-camera mic-timing lift.
+
+        The proposal is advisory: it ranks clusters by how often their
+        per-frame detections fall inside the person's confirmed mic turns,
+        normalised against every track on the same camera. On lav-bleed
+        episodes every mic is hot most of the time and lifts sit near
+        zero, so the ranking carries little information; the operator
+        still confirms (or picks another cluster) via enrolment.
+        """
+
+        episode = await self.require_episode(episode_id)
+        grouping = await self._face_grouping(episode)
+        turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(
+            episode_id
+        )
+        mic_by_person = await self._mic_cluster_by_person(episode_id)
+        people = await self._uow.repo(PersonRepository).list_by_show(episode.show_id)
+        all_tracks = [track for _key, group in grouping.groups for track in group]
+        baseline = _samples_by_camera(all_tracks)
+        intervals_by_mic: dict[str, list[tuple[float, float]]] = defaultdict(list)
+        for turn in turns:
+            intervals_by_mic[turn.cluster].append(
+                (float(cast(Any, turn.start_s)), float(cast(Any, turn.end_s)))
+            )
+        overviews = {
+            key: self._cluster_overview(grouping, group)
+            for key, group in grouping.groups
+        }
+        proposals: list[SeedProposal] = []
+        for person in people:
+            mic_cluster = mic_by_person.get(person.id)
+            candidates: list[SeedCandidate] = []
+            if mic_cluster is not None:
+                intervals = intervals_by_mic.get(mic_cluster, [])
+                for key, group in grouping.groups:
+                    samples = _samples_by_camera(group)
+                    lift = mic_lift(samples, baseline, intervals)
+                    total = sum(len(values) for values in samples.values())
+                    overview = overviews[key]
+                    candidates.append(
+                        SeedCandidate(
+                            cluster_key=key,
+                            mic_lift=round(lift, 4) if lift is not None else None,
+                            samples=total,
+                            assigned_person_id=overview.person_id,
+                            assigned_person_name=overview.person_name,
+                        )
+                    )
+                candidates.sort(
+                    key=lambda c: (
+                        -(c.mic_lift if c.mic_lift is not None else -1.0),
+                        -c.samples,
+                        c.cluster_key,
+                    )
+                )
+                candidates = candidates[:3]
+            proposals.append(
+                SeedProposal(
+                    person_id=person.id,
+                    person_name=str(person.name),
+                    mic_cluster=mic_cluster,
+                    candidates=tuple(candidates),
+                )
+            )
+        proposals.sort(key=lambda p: (p.person_name, str(p.person_id)))
+        return proposals
+    async def _enrolled_centroids(
+        self, show_id: UUID
+    ) -> dict[UUID, tuple[str, tuple[float, ...] | None]]:
+        """Per-person faceprint centroids for the configured embed model."""
+        backend = settings.face_embed_backend
+        if not backend:
+            return {}
+        rows = await self._uow.repo(FaceprintRepository).list_for_show(
+            show_id, backend
+        )
+        by_person: dict[UUID, tuple[str, list[list[float]]]] = {}
+        for person_id, person_name, embedding in rows:
+            _name, samples = by_person.setdefault(
+                person_id, (str(person_name), [])
+            )
+            samples.append(embedding)
+        return {
+            person_id: (name, centroid(samples))
+            for person_id, (name, samples) in by_person.items()
+        }
+
+    async def fit_auto_assign_thresholds(self, episode_id: UUID) -> AutoAssignFit:
+        """Fit floor+margin on labelled clusters and store them on the model.
+
+        Genuine examples are out-of-sample scores only: a confirmed
+        cluster against its person's faceprints excluding any print synced
+        from that cluster's representative track (cosine >= 0.999 to the
+        representative embedding), plus centroid cosines between distinct
+        confirmed clusters of the same person. Impostor examples are every
+        confirmed cluster scored against every other enrolled person. The
+        bar itself is the midpoint rule in
+        :func:`app.services.face_scoring.fit_floor_margin`. Fitted values
+        are recorded under ``face_floor``/``face_margin`` in the face
+        model's ``metrics["thresholds"]`` (see
+        :func:`app.services.thresholds.record_auto_assign_calibration`);
+        the ``match_floor`` keys the clustering bars read are untouched.
+        """
+
+        episode = await self.require_episode(episode_id)
+        grouping = await self._face_grouping(episode)
+        persons = await self._enrolled_centroids(episode.show_id)
+        overviews = [self._cluster_overview(grouping, group) for _k, group in grouping.groups]
+        group_by_key = dict(grouping.groups)
+        confirmed = [
+            ov for ov in overviews if ov.confirmed and ov.person_id is not None
+        ]
+        genuine: list[float] = []
+        genuine_margins: list[float] = []
+        impostors: list[float] = []
+        impostor_max_by_key: dict[str, float] = {}
+        centroid_by_key: dict[str, tuple[float, ...]] = {}
+        prints = self._uow.repo(FaceprintRepository)
+        for overview in confirmed:
+            assert overview.person_id is not None
+            group = group_by_key[overview.key]
+            if any(track.embedding is None for track in group):
+                continue
+            centre = centroid([track.embedding for track in group])
+            if centre is None:
+                continue
+            centroid_by_key[overview.key] = centre
+            worst_impostor = -1.0
+            for person_id, (_name, person_centre) in persons.items():
+                if person_id == overview.person_id or person_centre is None:
+                    continue
+                score = cosine(centre, person_centre)
+                if score is None:
+                    continue
+                impostors.append(score)
+                worst_impostor = max(worst_impostor, score)
+            impostor_max_by_key[overview.key] = worst_impostor
+            representative = self._representative(group)
+            rep_embedding = representative.embedding
+            remaining: list[list[float]] = []
+            for row in await prints.list_for_person(overview.person_id):
+                sim = cosine(row.embedding, rep_embedding)
+                if sim is not None and sim >= 0.999:
+                    continue
+                remaining.append(list(row.embedding))
+            if remaining:
+                own_centre = centroid(remaining)
+                own = cosine(centre, own_centre)
+                if own is not None:
+                    genuine.append(own)
+                    genuine_margins.append(own - worst_impostor)
+        by_person: dict[UUID, list[str]] = defaultdict(list)
+        for overview in confirmed:
+            if overview.key in centroid_by_key and overview.person_id is not None:
+                by_person[overview.person_id].append(overview.key)
+        for keys in by_person.values():
+            for index, left in enumerate(keys):
+                for right in keys[index + 1 :]:
+                    pair = cosine(centroid_by_key[left], centroid_by_key[right])
+                    if pair is None:
+                        continue
+                    genuine.append(pair)
+                    genuine_margins.append(pair - impostor_max_by_key.get(left, -1.0))
+                    genuine_margins.append(pair - impostor_max_by_key.get(right, -1.0))
+        try:
+            floor, margin = fit_floor_margin(genuine, impostors, genuine_margins)
+        except ValueError as exc:
+            raise InvalidOperationError(str(exc)) from exc
+        calibration: dict[str, Any] = {
+            "method": "midpoint fit on leave-one-cluster-out genuine vs impostor centroid cosines",
+            "episode_id": str(episode_id),
+            "genuine_n": len(genuine),
+            "impostor_n": len(impostors),
+            "genuine_min": round(min(genuine), 4) if genuine else None,
+            "impostor_max": round(max(impostors), 4) if impostors else None,
+            "genuine_margin_min": round(min(genuine_margins), 4)
+            if genuine_margins
+            else None,
+            "note": "same-episode labelled fit; precision unmeasured until an independent golden check",
+        }
+        async with self._uow.transaction():
+            model = await record_auto_assign_calibration(
+                self._uow, floor=floor, margin=margin, enabled=True,
+                calibration=calibration,
+            )
+        return AutoAssignFit(
+            floor=floor,
+            margin=margin,
+            model_id=model.id,
+            genuine_n=len(genuine),
+            impostor_n=len(impostors),
+            genuine_min=min(genuine) if genuine else None,
+            impostor_max=max(impostors) if impostors else None,
+            genuine_margin_min=min(genuine_margins) if genuine_margins else None,
+        )
+
+    async def auto_assign_faces(self, episode_id: UUID) -> AutoAssignRun:
+        """Score every unassigned cluster and assign at the fitted bar.
+
+        The embedding centroid score and margin gate the decision (see
+        :mod:`app.services.face_scoring`); mic lift and ASD votes only
+        lower the effective floor within the boost cap. Passing clusters
+        get confirmed ``face_identity_match`` rows and a ``face_confirm``
+        audit event carrying the full provenance payload (score, margin,
+        runner-up, boosts, corroboration). No faceprint is synced from an
+        auto-assignment: enrolment stays an operator act, so a wrong auto
+        match cannot pollute a centroid. With the per-model kill switch
+        off, nothing is written and every passing cluster reports
+        ``suggest_only``. Revocation is the ordinary manual withdraw in
+        the same review UI.
+        """
+
+        assignments = self._uow.repo(FaceIdentityMatchRepository)
+        try:
+            async with self._uow.transaction():
+                episode = await self._lock_episode(episode_id)
+                grouping = await self._face_grouping(episode)
+                gate = await resolve_auto_assign_thresholds(self._uow, None)
+                persons = await self._enrolled_centroids(episode.show_id)
+                turns = await self._uow.repo(
+                    SpeakerTurnRepository
+                ).list_for_episode(episode_id)
+                mic_by_person = await self._mic_cluster_by_person(episode_id)
+                turn_tuples = [
+                    (
+                        turn.cluster,
+                        turn.face_track_id,
+                        float(cast(Any, turn.asd_score))
+                        if turn.asd_score is not None
+                        else None,
+                    )
+                    for turn in turns
+                ]
+                intervals_by_mic: dict[str, list[tuple[float, float]]] = defaultdict(
+                    list
+                )
+                for turn in turns:
+                    intervals_by_mic[turn.cluster].append(
+                        (float(cast(Any, turn.start_s)), float(cast(Any, turn.end_s)))
+                    )
+                all_tracks = [
+                    track for _key, group in grouping.groups for track in group
+                ]
+                baseline = _samples_by_camera(all_tracks)
+                results: list[AutoAssignResultRow] = []
+                for key, group in grouping.groups:
+                    overview = self._cluster_overview(grouping, group)
+                    if overview.mixed:
+                        results.append(
+                            AutoAssignResultRow(
+                                cluster_key=key,
+                                route="skipped_mixed",
+                                reason="cluster tracks point at different people",
+                            )
+                        )
+                        continue
+                    if overview.person_id is not None:
+                        results.append(
+                            AutoAssignResultRow(
+                                cluster_key=key,
+                                route="skipped_assigned",
+                                person_id=overview.person_id,
+                                person_name=overview.person_name,
+                                reason="cluster already assigned",
+                            )
+                        )
+                        continue
+                    if not persons:
+                        results.append(
+                            AutoAssignResultRow(
+                                cluster_key=key,
+                                route="unscored",
+                                reason="no enrolled faceprints for this show",
+                            )
+                        )
+                        continue
+                    if any(track.embedding is None for track in group):
+                        results.append(
+                            AutoAssignResultRow(
+                                cluster_key=key,
+                                route="unscored",
+                                reason="cluster embedding not ready; run embed_faces",
+                            )
+                        )
+                        continue
+                    centre = centroid([track.embedding for track in group])
+                    ranked = rank_persons(centre, persons)
+                    if centre is None or not ranked:
+                        results.append(
+                            AutoAssignResultRow(
+                                cluster_key=key,
+                                route="unscored",
+                                reason="cluster embedding not ready; run embed_faces",
+                            )
+                        )
+                        continue
+                    best = ranked[0]
+                    runner = ranked[1] if len(ranked) > 1 else None
+                    margin = 1.0 if runner is None else best.score - runner.score
+                    mic_cluster = mic_by_person.get(best.person_id)
+                    lift: float | None = None
+                    if mic_cluster is not None:
+                        lift = mic_lift(
+                            _samples_by_camera(group),
+                            baseline,
+                            intervals_by_mic.get(mic_cluster, []),
+                        )
+                    votes, _linked, asd_available = asd_vote_counts(
+                        turn_tuples, {track.id for track in group}, mic_cluster
+                    )
+                    mic_boost, asd_boost, total_boost = corroboration_boosts(
+                        lift, votes
+                    )
+                    effective_floor = gate.floor - total_boost
+                    base = AutoAssignResultRow(
+                        cluster_key=key,
+                        route="queued",
+                        person_id=best.person_id,
+                        person_name=best.person_name,
+                        score=round(best.score, 4),
+                        margin=round(margin, 4),
+                        runner_up_person_id=runner.person_id if runner else None,
+                        runner_up_person_name=runner.person_name if runner else None,
+                        runner_up_score=round(runner.score, 4) if runner else None,
+                        mic_lift=round(lift, 4) if lift is not None else None,
+                        asd_votes=votes,
+                        asd_available=asd_available,
+                        effective_floor=round(effective_floor, 4),
+                    )
+                    if not decide(best.score, margin, gate.floor, gate.margin, total_boost):
+                        if best.score < effective_floor:
+                            reason = (
+                                f"score {best.score:.3f} below effective floor "
+                                f"{effective_floor:.3f} (fitted floor {gate.floor:.3f})"
+                            )
+                        else:
+                            reason = (
+                                f"margin {margin:.3f} below bar {gate.margin:.3f}"
+                            )
+                        results.append(replace(base, reason=reason))
+                        continue
+                    if not gate.enabled:
+                        results.append(
+                            replace(
+                                base,
+                                route="suggest_only",
+                                reason="auto-assign disabled on the face model; "
+                                "suggestion only",
+                            )
+                        )
+                        continue
+                    before = {
+                        str(track.id): _face_assignment_snapshot(
+                            grouping.assignments.get(track.id)
+                        )
+                        for track in group
+                    }
+                    for track in group:
+                        row = grouping.assignments.get(track.id)
+                        if row is None:
+                            row = await assignments.add(
+                                FaceIdentityMatch(
+                                    episode_id=episode_id, face_track_id=track.id
+                                )
+                            )
+                            grouping.assignments[track.id] = row
+                        row.person_id = best.person_id
+                        row.confirmed = True
+                    await self._uow.session.flush()
+                    await self._record_event(
+                        episode_id=episode_id,
+                        cluster=key,
+                        action="face_confirm",
+                        person_id=best.person_id,
+                        face_track_id=self._representative(group).id,
+                        payload={
+                            "before": before,
+                            "after": {
+                                "person_id": str(best.person_id),
+                                "confirmed": True,
+                            },
+                            "provenance": "auto",
+                            "score": round(best.score, 4),
+                            "margin": round(margin, 4),
+                            "runner_up_person_id": str(runner.person_id)
+                            if runner
+                            else None,
+                            "runner_up_person_name": runner.person_name
+                            if runner
+                            else None,
+                            "runner_up_score": round(runner.score, 4) if runner else None,
+                            "face_floor": gate.floor,
+                            "face_margin": gate.margin,
+                            "effective_floor": round(effective_floor, 4),
+                            "mic_lift": round(lift, 4) if lift is not None else None,
+                            "mic_boost": round(mic_boost, 4),
+                            "asd_votes": votes,
+                            "asd_available": asd_available,
+                            "asd_boost": round(asd_boost, 4),
+                            "asd_floor": ASD_CORROBORATION_FLOOR,
+                            "threshold_source": gate.source,
+                        },
+                    )
+                    results.append(
+                        replace(
+                            base,
+                            route="auto_assigned",
+                            reason="score and margin clear the fitted bar",
+                        )
+                    )
+                return AutoAssignRun(
+                    enabled=gate.enabled,
+                    floor=gate.floor,
+                    margin=gate.margin,
+                    threshold_source=gate.source,
+                    results=tuple(results),
+                )
+        except DBAPIError as exc:
+            if not _is_retryable(exc):
+                raise
+            raise ConflictError(
+                "face clusters were updated concurrently; retry the operation"
+            ) from exc
+
+    async def derive_seats(self, episode_id: UUID) -> tuple[DerivedSeat, ...]:
+        """Write one seat per (person, camera) from confirmed clusters.
+
+        Centres are medians over pooled per-detection face-box centres of
+        the person's confirmed clusters on that camera (falling back to
+        the representative track centre when a track carries no
+        detections), so a sparse stray track cannot drag a seat. Confidence
+        is the fraction of pooled detections within 0.15 (normalised) of
+        the median, scaled by coverage ``min(1, n/50)``. Existing rows are
+        updated in place; derivation is idempotent and is the write path
+        that replaces the unreachable manual seat creation.
+        """
+
+        seats_repo = self._uow.repo(SeatRepository)
+        try:
+            async with self._uow.transaction():
+                episode = await self._lock_episode(episode_id)
+                grouping = await self._face_grouping(episode)
+                samples: dict[tuple[UUID, str], list[tuple[float, float]]] = (
+                    defaultdict(list)
+                )
+                for _key, group in grouping.groups:
+                    overview = self._cluster_overview(grouping, group)
+                    if not overview.confirmed or overview.person_id is None:
+                        continue
+                    for track in group:
+                        row = grouping.track_rows[track.id]
+                        points = _detection_points(row)
+                        samples[(overview.person_id, track.source_key)].extend(points)
+                derived: list[DerivedSeat] = []
+                for (person_id, camera_key), points in sorted(
+                    samples.items(), key=lambda item: (str(item[0][0]), item[0][1])
+                ):
+                    if not points:
+                        continue
+                    cx = statistics.median(p[0] for p in points)
+                    cy = statistics.median(p[1] for p in points)
+                    within = sum(
+                        1
+                        for px, py in points
+                        if math.hypot(px - cx, py - cy) <= 0.15
+                    ) / len(points)
+                    confidence = round(
+                        min(1.0, max(0.0, within * min(1.0, len(points) / 50.0))), 4
+                    )
+                    seat = await seats_repo.get(person_id, camera_key)
+                    created = seat is None
+                    if created:
+                        seat = await seats_repo.add(
+                            Seat(
+                                person_id=person_id,
+                                camera_key=camera_key,
+                                cx=float(cx),
+                                cy=float(cy),
+                                confidence=float(confidence),
+                            )
+                        )
+                    else:
+                        assert seat is not None
+                        seat.cx = float(cx)
+                        seat.cy = float(cy)
+                        seat.confidence = float(confidence)
+                    derived.append(
+                        DerivedSeat(
+                            person_id=person_id,
+                            person_name=grouping.people_names.get(person_id, ""),
+                            camera_key=camera_key,
+                            cx=float(cx),
+                            cy=float(cy),
+                            confidence=float(confidence),
+                            samples=len(points),
+                            created=created,
+                        )
+                    )
+                await self._uow.session.flush()
+                derived.sort(key=lambda s: (s.person_name, s.camera_key))
+                return tuple(derived)
+        except DBAPIError as exc:
+            if not _is_retryable(exc):
+                raise
+            raise ConflictError(
+                "face clusters were updated concurrently; retry the operation"
+            ) from exc
     async def merge_face_clusters(
         self, episode_id: UUID, from_key: str, into_key: str
     ) -> FaceClusterOverview:
@@ -1003,6 +1768,8 @@ class MatchService(BaseService):
                 for track in group
             )
         )
+        info = grouping.auto_info.get(key)
+        shown = info if info is not None and info.person_id == person_id else None
         return FaceClusterOverview(
             key=key,
             track_ids=tuple(track.id for track in group),
@@ -1020,6 +1787,11 @@ class MatchService(BaseService):
             ),
             embedding_ready=all(track.embedding is not None for track in group),
             source_keys=tuple(sorted({track.source_key for track in group})),
+            assignment_method=shown.method if shown else None,
+            auto_score=shown.score if shown else None,
+            auto_margin=shown.margin if shown else None,
+            mic_lift=shown.mic_lift if shown else None,
+            asd_votes=shown.asd_votes if shown else None,
         )
 
     def _face_overview(self, grouping: _FaceGrouping) -> FaceClustersOverview:
@@ -1113,6 +1885,35 @@ class MatchService(BaseService):
         suggestions = self._face_suggestions(
             groups, seats, turns, people_names, t_min=t_min
         )
+        events = await self._uow.repo(MatchEventRepository).list_for_episode(episode.id)
+        auto_info: dict[str, FaceAutoInfo] = {}
+        for event in events:
+            if event.action in ("face_merge", "face_split"):
+                # Keys are positional: a regrouping renumbers clusters, so
+                # provenance recorded under the old keys must not attach.
+                auto_info.pop(event.cluster, None)
+                if event.from_cluster:
+                    auto_info.pop(event.from_cluster, None)
+                continue
+            if event.action not in ("face_confirm", "face_assign"):
+                continue
+            payload = event.payload or {}
+            if payload.get("provenance") == "auto":
+                auto_info[event.cluster] = FaceAutoInfo(
+                    person_id=event.person_id,
+                    method="auto",
+                    score=_float_or_none(payload.get("score")),
+                    margin=_float_or_none(payload.get("margin")),
+                    mic_lift=_float_or_none(payload.get("mic_lift")),
+                    asd_votes=_int_or_none(payload.get("asd_votes")),
+                )
+            elif payload.get("enrol_exemplar"):
+                auto_info[event.cluster] = FaceAutoInfo(
+                    person_id=event.person_id, method="enrol"
+                )
+            else:
+                # A manual stamp/withdraw supersedes any earlier provenance.
+                auto_info.pop(event.cluster, None)
         return _FaceGrouping(
             groups=groups,
             track_rows={track.id: track for track in tracks},
@@ -1123,6 +1924,7 @@ class MatchService(BaseService):
                 track.id for track in tracks if track.excluded
             ),
             suggestions=suggestions,
+            auto_info=auto_info,
         )
 
     def _face_suggestions(
@@ -1554,6 +2356,44 @@ def _normalised_vector(raw: Any, cluster: str) -> list[float]:
         )
     return [value / norm for value in vector]
 
+
+
+def _float_or_none(raw: Any) -> float | None:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    value = float(raw)
+    return value if math.isfinite(value) else None
+
+
+def _int_or_none(raw: Any) -> int | None:
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return None
+    return int(raw)
+
+
+def _samples_by_camera(
+    tracks: Sequence[FaceClusterTrack],
+) -> dict[str, list[float]]:
+    """Detection timestamps of tracks grouped by camera source key."""
+    by_camera: dict[str, list[float]] = defaultdict(list)
+    for track in tracks:
+        by_camera[track.source_key].extend(sorted(track.timestamps))
+    return by_camera
+
+
+def _detection_points(row: FaceTrack) -> list[tuple[float, float]]:
+    """Per-detection box centres of a track, else its representative centre."""
+    points: list[tuple[float, float]] = []
+    for detection in row.detections or []:
+        if not isinstance(detection, dict):
+            continue
+        cx = _float_or_none(detection.get("cx"))
+        cy = _float_or_none(detection.get("cy"))
+        if cx is not None and cy is not None:
+            points.append((cx, cy))
+    if points:
+        return points
+    return [(float(cast(Any, row.cx)), float(cast(Any, row.cy)))]
 
 def _quality(raw: Any) -> float:
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):

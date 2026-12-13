@@ -105,7 +105,7 @@ class PersonService(BaseService):
             raise ConflictError(f"person {name!r} already exists on this show") from exc
         return person
 
-    async def add_seat(
+    async def set_seat(
         self,
         person_id: UUID,
         camera_key: str,
@@ -113,25 +113,40 @@ class PersonService(BaseService):
         cy: float,
         confidence: float = 0.0,
     ) -> Seat:
+        """Upsert a person's seat centre on one camera (manual adjustment).
+
+        Replaces the former add-only ``add_seat``, which no route, task or
+        UI ever reached: seat derivation writes through the same upsert
+        semantics (``MatchService.derive_seats``), and this method is the
+        operator-adjustment path on top of derived rows.
+        """
+
+        camera = camera_key.strip()
+        if not camera:
+            raise InvalidOperationError("seat camera_key must not be empty")
         if not 0.0 <= confidence <= 1.0:
             raise InvalidOperationError("seat confidence must be between 0 and 1")
+        if not (0.0 <= cx <= 1.0 and 0.0 <= cy <= 1.0):
+            raise InvalidOperationError("seat centre must be within the frame")
         await self._uow.repository(Person).require(person_id)
         seats = self._uow.repo(SeatRepository)
-        try:
-            async with self._uow.transaction():
+        async with self._uow.transaction():
+            seat = await seats.get(person_id, camera)
+            if seat is None:
                 seat = await seats.add(
                     Seat(
                         person_id=person_id,
-                        camera_key=camera_key,
-                        cx=cx,
-                        cy=cy,
-                        confidence=confidence,
+                        camera_key=camera,
+                        cx=float(cx),
+                        cy=float(cy),
+                        confidence=float(confidence),
                     )
                 )
-        except IntegrityError as exc:
-            raise ConflictError(
-                f"seat {camera_key!r} already exists for this person"
-            ) from exc
+            else:
+                seat.cx = float(cx)
+                seat.cy = float(cy)
+                seat.confidence = float(confidence)
+                await self._uow.session.flush()
         return seat
 
     async def add_mic(

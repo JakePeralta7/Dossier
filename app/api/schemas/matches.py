@@ -89,6 +89,11 @@ class FaceClusterOut(APIModel):
     mixed: bool
     embedding_ready: bool
     source_keys: list[str]
+    assignment_method: str | None = None
+    auto_score: float | None = None
+    auto_margin: float | None = None
+    mic_lift: float | None = None
+    asd_votes: int | None = None
 
 
 class FaceClusterSuggestionOut(APIModel):
@@ -183,7 +188,115 @@ class IdentitySuggestionsOut(APIModel):
     skipped: list[str]
 
 
+
+
+class FaceClusterEnrol(APIModel):
+    """Enrol one face cluster as ``person_id``'s exemplar (seed)."""
+
+    person_id: UUID
+
+
+class FaceClusterEnrolOut(APIModel):
+    """Enrolment outcome: the refreshed cluster plus the faceprint verdict."""
+
+    cluster: FaceClusterOut
+    faceprint_id: UUID | None = None
+    faceprint_created: bool
+    deduped: bool
+
+
+class SeedCandidateOut(APIModel):
+    """One ranked seed-cluster proposal for a person, by mic lift."""
+
+    cluster_key: str
+    mic_lift: float | None = None
+    samples: int
+    assigned_person_id: UUID | None = None
+    assigned_person_name: str | None = None
+
+
+class SeedProposalOut(APIModel):
+    """Seed proposals for one roster person (top clusters by mic lift)."""
+
+    person_id: UUID
+    person_name: str
+    mic_cluster: str | None = None
+    candidates: list[SeedCandidateOut]
+
+
+class SeedProposalsOut(APIModel):
+    episode_id: UUID
+    proposals: list[SeedProposalOut]
+
+
+class AutoAssignResultOut(APIModel):
+    """One cluster's auto-assign outcome with its scores."""
+
+    cluster_key: str
+    route: str
+    person_id: UUID | None = None
+    person_name: str | None = None
+    score: float | None = None
+    margin: float | None = None
+    runner_up_person_id: UUID | None = None
+    runner_up_person_name: str | None = None
+    runner_up_score: float | None = None
+    mic_lift: float | None = None
+    asd_votes: int | None = None
+    asd_available: bool = False
+    effective_floor: float | None = None
+    reason: str = ""
+
+
+class AutoAssignRunOut(APIModel):
+    episode_id: UUID
+    enabled: bool
+    floor: float
+    margin: float
+    threshold_source: str
+    results: list[AutoAssignResultOut]
+
+
+class AutoAssignFitOut(APIModel):
+    """Fitted thresholds and the labelled evidence behind them."""
+
+    episode_id: UUID
+    face_floor: float
+    face_margin: float
+    model_id: UUID
+    genuine_n: int
+    impostor_n: int
+    genuine_min: float | None = None
+    impostor_max: float | None = None
+    genuine_margin_min: float | None = None
+
+
+class DerivedSeatOut(APIModel):
+    person_id: UUID
+    person_name: str
+    camera_key: str
+    cx: float
+    cy: float
+    confidence: float
+    samples: int
+    created: bool
+
+
+class DeriveSeatsOut(APIModel):
+    episode_id: UUID
+    seats: list[DerivedSeatOut]
+
 __all__ = [
+    "AutoAssignFitOut",
+    "AutoAssignResultOut",
+    "AutoAssignRunOut",
+    "DerivedSeatOut",
+    "DeriveSeatsOut",
+    "FaceClusterEnrol",
+    "FaceClusterEnrolOut",
+    "SeedCandidateOut",
+    "SeedProposalOut",
+    "SeedProposalsOut",
     "ClusterSuggestionOut",
     "EnrollRequest",
     "FaceClusterAssign",

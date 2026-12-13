@@ -12,10 +12,15 @@ resolver: a calibrated face model wins, then the face-specific settings
 
 from __future__ import annotations
 
+import math
+from dataclasses import dataclass
+from typing import Any
 from uuid import UUID
 
 from app.config import settings
 from app.core.exceptions import InvalidOperationError
+from app.core.ids import new_uuid7
+from app.embed.face import FACE_EMBED_OUTPUT_DIMENSIONS
 from app.models.model import Model
 from app.repositories.model import ModelRepository
 from app.repositories.unit_of_work import UnitOfWork
@@ -128,4 +133,117 @@ def _measured_thresholds(model: Model | None) -> tuple[float, float] | None:
     return float(floor), float(margin)
 
 
-__all__ = ["resolve_face_thresholds", "resolve_match_thresholds"]
+
+@dataclass(frozen=True, slots=True)
+class AutoAssignThresholds:
+    """Face auto-assign gate resolved from the face model's metrics.
+
+    ``floor``/``margin`` are cosine similarities for the cluster-centroid
+    score and its runner-up margin. They live under the ``face_floor`` /
+    ``face_margin`` keys of ``metrics["thresholds"]`` (the brief's names),
+    deliberately separate from ``match_floor`` / ``match_margin``: writing
+    the auto-assign bar into the match keys would also move the face
+    clustering bars that read them, which is a different distribution.
+    Without fitted keys the resolver falls back to the face match
+    thresholds, and without a calibrated model to the settings, exactly
+    like :func:`resolve_face_thresholds`. ``enabled`` is the per-model
+    kill switch: ``metrics["thresholds"]["auto_assign_enabled"]`` set to
+    JSON false disables assignment (suggest-only); anything else,
+    including absence, leaves it enabled.
+    """
+
+    floor: float
+    margin: float
+    enabled: bool
+    source: str
+
+
+def _threshold_number(raw: object) -> float | None:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    value = float(raw)
+    return value if math.isfinite(value) else None
+
+
+async def resolve_auto_assign_thresholds(
+    uow: UnitOfWork, face_model_id: UUID | None
+) -> AutoAssignThresholds:
+    model = await _model_for_kind(uow, "face", face_model_id)
+    raw = model.metrics.get("thresholds") if model is not None else None
+    enabled = True
+    floor: float | None = None
+    margin: float | None = None
+    source = ""
+    if isinstance(raw, dict):
+        flag = raw.get("auto_assign_enabled")
+        enabled = flag if isinstance(flag, bool) else True
+        face_floor = _threshold_number(raw.get("face_floor"))
+        face_margin = _threshold_number(raw.get("face_margin"))
+        if face_floor is not None and face_margin is not None:
+            assert model is not None
+            floor, margin = face_floor, face_margin
+            source = f"{_model_source(model)} face_floor/face_margin"
+    if floor is None or margin is None:
+        fb_floor, fb_margin, fb_source = await resolve_face_thresholds(uow, face_model_id)
+        floor, margin, source = fb_floor, fb_margin, fb_source
+    return AutoAssignThresholds(floor=floor, margin=margin, enabled=enabled, source=source)
+
+
+async def record_auto_assign_calibration(
+    uow: UnitOfWork,
+    *,
+    floor: float,
+    margin: float,
+    enabled: bool,
+    calibration: dict[str, Any],
+) -> Model:
+    """Store fitted auto-assign thresholds on the newest face model.
+
+    Creates the face model row when none exists (the faceprints created by
+    confirming clusters predate any model registration): kind ``face``,
+    named for the configured embed backend, version ``auto-calibration``.
+    Existing threshold keys (for example a calibrated ``match_floor``) are
+    preserved; only ``face_floor`` / ``face_margin`` /
+    ``auto_assign_enabled`` / ``calibration`` are written. The caller owns
+    the transaction.
+    """
+    models = uow.repo(ModelRepository)
+    candidates = await models.list_by_kind("face")
+    thresholds_extra: dict[str, Any] = {
+        "face_floor": float(floor),
+        "face_margin": float(margin),
+        "auto_assign_enabled": bool(enabled),
+        "calibration": dict(calibration),
+    }
+    if candidates:
+        model = candidates[0]
+        current = model.metrics.get("thresholds")
+        merged: dict[str, Any] = dict(current) if isinstance(current, dict) else {}
+        merged.update(thresholds_extra)
+        model.metrics = {**dict(model.metrics), "thresholds": merged}
+        await uow.session.flush()
+        return model
+    backend = settings.face_embed_backend or "sface"
+    path = settings.face_embed_model_path
+    model = await models.add(
+        Model(
+            id=new_uuid7(),
+            kind="face",
+            name=backend,
+            version="auto-calibration",
+            path=str(path) if path is not None else "",
+            dim=FACE_EMBED_OUTPUT_DIMENSIONS.get(backend),
+            normalized=True,
+            metrics={"thresholds": thresholds_extra},
+        )
+    )
+    return model
+
+
+__all__ = [
+    "AutoAssignThresholds",
+    "record_auto_assign_calibration",
+    "resolve_auto_assign_thresholds",
+    "resolve_face_thresholds",
+    "resolve_match_thresholds",
+]

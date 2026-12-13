@@ -33,6 +33,14 @@ class SeatOut(APIModel):
     confidence: float
 
 
+class SeatUpsert(APIModel):
+    """Create or adjust one person's seat centre on one camera."""
+
+    cx: float = Field(ge=0.0, le=1.0)
+    cy: float = Field(ge=0.0, le=1.0)
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+
+
 class MicOut(APIModel):
     track_title: str
     gain_db: float | None = None

@@ -20,7 +20,7 @@ services:
     build:
       context: .
       dockerfile: docker/worker.Dockerfile
-      target: dev
+      target: dev-gpu
 
   train:
     build:

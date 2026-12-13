@@ -5,7 +5,11 @@ import type {
   EditSession,
   Episode,
   EpisodeDetail,
+  AutoAssignFit,
+  AutoAssignRun,
+  DeriveSeatsOut,
   FaceCluster,
+  FaceClusterEnrolOut,
   FaceClusters,
   FaceTrack,
   Health,
@@ -21,6 +25,8 @@ import type {
   PersonMatch,
   Ready,
   Resource,
+  SeatOut,
+  SeedProposals,
   S3AddressingStyle,
   S3ConnectionTest,
   Season,
@@ -323,6 +329,38 @@ export const api = {
       { excluded },
     ),
 
+  enrolFaceExemplar: (episodeId: string, clusterKey: string, personId: string) =>
+    jsonRequest<FaceClusterEnrolOut>(
+      `/api/episodes/${episodeId}/face-clusters/${encodeURIComponent(clusterKey)}/enrol`,
+      "POST",
+      { person_id: personId },
+    ),
+  getSeedProposals: (episodeId: string) =>
+    request<SeedProposals>(`/api/episodes/${episodeId}/face-clusters/seed-proposals`),
+  fitFaceAutoAssign: (episodeId: string) =>
+    jsonRequest<AutoAssignFit>(
+      `/api/episodes/${episodeId}/face-clusters/auto-assign/fit`,
+      "POST",
+      {},
+    ),
+  runFaceAutoAssign: (episodeId: string) =>
+    jsonRequest<AutoAssignRun>(
+      `/api/episodes/${episodeId}/face-clusters/auto-assign`,
+      "POST",
+      {},
+    ),
+  deriveSeats: (episodeId: string) =>
+    jsonRequest<DeriveSeatsOut>(`/api/episodes/${episodeId}/seats/derive`, "POST", {}),
+  setPersonSeat: (
+    personId: string,
+    cameraKey: string,
+    input: { cx: number; cy: number; confidence: number },
+  ) =>
+    jsonRequest<SeatOut>(
+      `/api/people/${personId}/seats/${encodeURIComponent(cameraKey)}`,
+      "PUT",
+      input,
+    ),
   getTranscript: (episodeId: string) =>
     request<Transcript>(`/api/episodes/${episodeId}/transcript`),
   captionsUrl: (episodeId: string) => `/api/episodes/${episodeId}/captions.srt`,

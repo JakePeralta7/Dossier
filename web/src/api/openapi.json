@@ -3943,6 +3943,79 @@
         }
       }
     },
+    "/api/people/{person_id}/seats/{camera_key}": {
+      "put": {
+        "tags": [
+          "people"
+        ],
+        "summary": "Set Person Seat",
+        "description": "Create or adjust one person's seat centre on one camera.",
+        "operationId": "set_person_seat_api_people__person_id__seats__camera_key__put",
+        "parameters": [
+          {
+            "name": "person_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Person Id"
+            }
+          },
+          {
+            "name": "camera_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Camera Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeatUpsert"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeatOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/people/{person_id}/enroll": {
       "post": {
         "tags": [
@@ -4689,6 +4762,335 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MatchOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/episodes/{episode_id}/face-clusters/seed-proposals": {
+      "get": {
+        "tags": [
+          "matches"
+        ],
+        "summary": "Seed Proposals",
+        "description": "Ranked exemplar (seed) clusters per person, by mic-timing lift.",
+        "operationId": "seed_proposals_api_episodes__episode_id__face_clusters_seed_proposals_get",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeedProposalsOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/episodes/{episode_id}/face-clusters/{cluster_key}/enrol": {
+      "post": {
+        "tags": [
+          "matches"
+        ],
+        "summary": "Enrol Face Exemplar",
+        "description": "Enrol a cluster as the person's face exemplar; idempotent.",
+        "operationId": "enrol_face_exemplar_api_episodes__episode_id__face_clusters__cluster_key__enrol_post",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          },
+          {
+            "name": "cluster_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Cluster Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FaceClusterEnrol"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FaceClusterEnrolOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/episodes/{episode_id}/face-clusters/auto-assign/fit": {
+      "post": {
+        "tags": [
+          "matches"
+        ],
+        "summary": "Fit Auto Assign",
+        "description": "Fit floor+margin on labelled clusters; store on the face model.",
+        "operationId": "fit_auto_assign_api_episodes__episode_id__face_clusters_auto_assign_fit_post",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoAssignFitOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/episodes/{episode_id}/face-clusters/auto-assign": {
+      "post": {
+        "tags": [
+          "matches"
+        ],
+        "summary": "Auto Assign Faces",
+        "description": "Assign unassigned clusters at the fitted bar; the rest stay queued.",
+        "operationId": "auto_assign_faces_api_episodes__episode_id__face_clusters_auto_assign_post",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoAssignRunOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/episodes/{episode_id}/seats/derive": {
+      "post": {
+        "tags": [
+          "matches"
+        ],
+        "summary": "Derive Seats",
+        "description": "Derive seat rows per (person, camera) from confirmed clusters.",
+        "operationId": "derive_seats_api_episodes__episode_id__seats_derive_post",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeriveSeatsOut"
                 }
               }
             }
@@ -5647,6 +6049,266 @@
   },
   "components": {
     "schemas": {
+      "AutoAssignFitOut": {
+        "properties": {
+          "episode_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Episode Id"
+          },
+          "face_floor": {
+            "type": "number",
+            "title": "Face Floor"
+          },
+          "face_margin": {
+            "type": "number",
+            "title": "Face Margin"
+          },
+          "model_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Model Id"
+          },
+          "genuine_n": {
+            "type": "integer",
+            "title": "Genuine N"
+          },
+          "impostor_n": {
+            "type": "integer",
+            "title": "Impostor N"
+          },
+          "genuine_min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Genuine Min"
+          },
+          "impostor_max": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Impostor Max"
+          },
+          "genuine_margin_min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Genuine Margin Min"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "episode_id",
+          "face_floor",
+          "face_margin",
+          "model_id",
+          "genuine_n",
+          "impostor_n"
+        ],
+        "title": "AutoAssignFitOut",
+        "description": "Fitted thresholds and the labelled evidence behind them."
+      },
+      "AutoAssignResultOut": {
+        "properties": {
+          "cluster_key": {
+            "type": "string",
+            "title": "Cluster Key"
+          },
+          "route": {
+            "type": "string",
+            "title": "Route"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Person Id"
+          },
+          "person_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Person Name"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "margin": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Margin"
+          },
+          "runner_up_person_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runner Up Person Id"
+          },
+          "runner_up_person_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runner Up Person Name"
+          },
+          "runner_up_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runner Up Score"
+          },
+          "mic_lift": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mic Lift"
+          },
+          "asd_votes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asd Votes"
+          },
+          "asd_available": {
+            "type": "boolean",
+            "title": "Asd Available",
+            "default": false
+          },
+          "effective_floor": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective Floor"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cluster_key",
+          "route"
+        ],
+        "title": "AutoAssignResultOut",
+        "description": "One cluster's auto-assign outcome with its scores."
+      },
+      "AutoAssignRunOut": {
+        "properties": {
+          "episode_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Episode Id"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "floor": {
+            "type": "number",
+            "title": "Floor"
+          },
+          "margin": {
+            "type": "number",
+            "title": "Margin"
+          },
+          "threshold_source": {
+            "type": "string",
+            "title": "Threshold Source"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/AutoAssignResultOut"
+            },
+            "type": "array",
+            "title": "Results"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "episode_id",
+          "enabled",
+          "floor",
+          "margin",
+          "threshold_source",
+          "results"
+        ],
+        "title": "AutoAssignRunOut"
+      },
       "Body_create_resource_api_shows__show_id__resources_post": {
         "properties": {
           "kind": {
@@ -5783,6 +6445,79 @@
           "face_suggestions"
         ],
         "title": "ClusterSuggestionOut"
+      },
+      "DeriveSeatsOut": {
+        "properties": {
+          "episode_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Episode Id"
+          },
+          "seats": {
+            "items": {
+              "$ref": "#/components/schemas/DerivedSeatOut"
+            },
+            "type": "array",
+            "title": "Seats"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "episode_id",
+          "seats"
+        ],
+        "title": "DeriveSeatsOut"
+      },
+      "DerivedSeatOut": {
+        "properties": {
+          "person_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Person Id"
+          },
+          "person_name": {
+            "type": "string",
+            "title": "Person Name"
+          },
+          "camera_key": {
+            "type": "string",
+            "title": "Camera Key"
+          },
+          "cx": {
+            "type": "number",
+            "title": "Cx"
+          },
+          "cy": {
+            "type": "number",
+            "title": "Cy"
+          },
+          "confidence": {
+            "type": "number",
+            "title": "Confidence"
+          },
+          "samples": {
+            "type": "integer",
+            "title": "Samples"
+          },
+          "created": {
+            "type": "boolean",
+            "title": "Created"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "person_id",
+          "person_name",
+          "camera_key",
+          "cx",
+          "cy",
+          "confidence",
+          "samples",
+          "created"
+        ],
+        "title": "DerivedSeatOut"
       },
       "EditBundleOut": {
         "properties": {
@@ -6352,6 +7087,58 @@
         "title": "FaceClusterAssign",
         "description": "Attach a whole face cluster to ``person_id`` (or clear it with null)."
       },
+      "FaceClusterEnrol": {
+        "properties": {
+          "person_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Person Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "person_id"
+        ],
+        "title": "FaceClusterEnrol",
+        "description": "Enrol one face cluster as ``person_id``'s exemplar (seed)."
+      },
+      "FaceClusterEnrolOut": {
+        "properties": {
+          "cluster": {
+            "$ref": "#/components/schemas/FaceClusterOut"
+          },
+          "faceprint_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Faceprint Id"
+          },
+          "faceprint_created": {
+            "type": "boolean",
+            "title": "Faceprint Created"
+          },
+          "deduped": {
+            "type": "boolean",
+            "title": "Deduped"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cluster",
+          "faceprint_created",
+          "deduped"
+        ],
+        "title": "FaceClusterEnrolOut",
+        "description": "Enrolment outcome: the refreshed cluster plus the faceprint verdict."
+      },
       "FaceClusterMerge": {
         "properties": {
           "from_key": {
@@ -6436,6 +7223,61 @@
             },
             "type": "array",
             "title": "Source Keys"
+          },
+          "assignment_method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assignment Method"
+          },
+          "auto_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Score"
+          },
+          "auto_margin": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Margin"
+          },
+          "mic_lift": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mic Lift"
+          },
+          "asd_votes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asd Votes"
           }
         },
         "additionalProperties": false,
@@ -8460,6 +9302,154 @@
           "confidence"
         ],
         "title": "SeatOut"
+      },
+      "SeatUpsert": {
+        "properties": {
+          "cx": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Cx"
+          },
+          "cy": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Cy"
+          },
+          "confidence": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Confidence",
+            "default": 0.0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cx",
+          "cy"
+        ],
+        "title": "SeatUpsert",
+        "description": "Create or adjust one person's seat centre on one camera."
+      },
+      "SeedCandidateOut": {
+        "properties": {
+          "cluster_key": {
+            "type": "string",
+            "title": "Cluster Key"
+          },
+          "mic_lift": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mic Lift"
+          },
+          "samples": {
+            "type": "integer",
+            "title": "Samples"
+          },
+          "assigned_person_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assigned Person Id"
+          },
+          "assigned_person_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assigned Person Name"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cluster_key",
+          "samples"
+        ],
+        "title": "SeedCandidateOut",
+        "description": "One ranked seed-cluster proposal for a person, by mic lift."
+      },
+      "SeedProposalOut": {
+        "properties": {
+          "person_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Person Id"
+          },
+          "person_name": {
+            "type": "string",
+            "title": "Person Name"
+          },
+          "mic_cluster": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mic Cluster"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/SeedCandidateOut"
+            },
+            "type": "array",
+            "title": "Candidates"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "person_id",
+          "person_name",
+          "candidates"
+        ],
+        "title": "SeedProposalOut",
+        "description": "Seed proposals for one roster person (top clusters by mic lift)."
+      },
+      "SeedProposalsOut": {
+        "properties": {
+          "episode_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Episode Id"
+          },
+          "proposals": {
+            "items": {
+              "$ref": "#/components/schemas/SeedProposalOut"
+            },
+            "type": "array",
+            "title": "Proposals"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "episode_id",
+          "proposals"
+        ],
+        "title": "SeedProposalsOut"
       },
       "SetupCompleteOut": {
         "properties": {

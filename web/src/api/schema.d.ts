@@ -889,6 +889,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/people/{person_id}/seats/{camera_key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Person Seat
+         * @description Create or adjust one person's seat centre on one camera.
+         */
+        put: operations["set_person_seat_api_people__person_id__seats__camera_key__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/people/{person_id}/enroll": {
         parameters: {
             query?: never;
@@ -1098,6 +1118,106 @@ export interface paths {
         put?: never;
         /** Upsert Match */
         post: operations["upsert_match_api_episodes__episode_id__match_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/face-clusters/seed-proposals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Seed Proposals
+         * @description Ranked exemplar (seed) clusters per person, by mic-timing lift.
+         */
+        get: operations["seed_proposals_api_episodes__episode_id__face_clusters_seed_proposals_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/face-clusters/{cluster_key}/enrol": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Enrol Face Exemplar
+         * @description Enrol a cluster as the person's face exemplar; idempotent.
+         */
+        post: operations["enrol_face_exemplar_api_episodes__episode_id__face_clusters__cluster_key__enrol_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/face-clusters/auto-assign/fit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Fit Auto Assign
+         * @description Fit floor+margin on labelled clusters; store on the face model.
+         */
+        post: operations["fit_auto_assign_api_episodes__episode_id__face_clusters_auto_assign_fit_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/face-clusters/auto-assign": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Auto Assign Faces
+         * @description Assign unassigned clusters at the fitted bar; the rest stay queued.
+         */
+        post: operations["auto_assign_faces_api_episodes__episode_id__face_clusters_auto_assign_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/seats/derive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Derive Seats
+         * @description Derive seat rows per (person, camera) from confirmed clusters.
+         */
+        post: operations["derive_seats_api_episodes__episode_id__seats_derive_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1346,6 +1466,94 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AutoAssignFitOut
+         * @description Fitted thresholds and the labelled evidence behind them.
+         */
+        AutoAssignFitOut: {
+            /**
+             * Episode Id
+             * Format: uuid
+             */
+            episode_id: string;
+            /** Face Floor */
+            face_floor: number;
+            /** Face Margin */
+            face_margin: number;
+            /**
+             * Model Id
+             * Format: uuid
+             */
+            model_id: string;
+            /** Genuine N */
+            genuine_n: number;
+            /** Impostor N */
+            impostor_n: number;
+            /** Genuine Min */
+            genuine_min?: number | null;
+            /** Impostor Max */
+            impostor_max?: number | null;
+            /** Genuine Margin Min */
+            genuine_margin_min?: number | null;
+        };
+        /**
+         * AutoAssignResultOut
+         * @description One cluster's auto-assign outcome with its scores.
+         */
+        AutoAssignResultOut: {
+            /** Cluster Key */
+            cluster_key: string;
+            /** Route */
+            route: string;
+            /** Person Id */
+            person_id?: string | null;
+            /** Person Name */
+            person_name?: string | null;
+            /** Score */
+            score?: number | null;
+            /** Margin */
+            margin?: number | null;
+            /** Runner Up Person Id */
+            runner_up_person_id?: string | null;
+            /** Runner Up Person Name */
+            runner_up_person_name?: string | null;
+            /** Runner Up Score */
+            runner_up_score?: number | null;
+            /** Mic Lift */
+            mic_lift?: number | null;
+            /** Asd Votes */
+            asd_votes?: number | null;
+            /**
+             * Asd Available
+             * @default false
+             */
+            asd_available: boolean;
+            /** Effective Floor */
+            effective_floor?: number | null;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+        };
+        /** AutoAssignRunOut */
+        AutoAssignRunOut: {
+            /**
+             * Episode Id
+             * Format: uuid
+             */
+            episode_id: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Floor */
+            floor: number;
+            /** Margin */
+            margin: number;
+            /** Threshold Source */
+            threshold_source: string;
+            /** Results */
+            results: components["schemas"]["AutoAssignResultOut"][];
+        };
         /** Body_create_resource_api_shows__show_id__resources_post */
         Body_create_resource_api_shows__show_id__resources_post: {
             /** Kind */
@@ -1397,6 +1605,38 @@ export interface components {
             voice_candidates: components["schemas"]["IdentityCandidateOut"][];
             /** Face Suggestions */
             face_suggestions: components["schemas"]["FaceSuggestionOut"][];
+        };
+        /** DeriveSeatsOut */
+        DeriveSeatsOut: {
+            /**
+             * Episode Id
+             * Format: uuid
+             */
+            episode_id: string;
+            /** Seats */
+            seats: components["schemas"]["DerivedSeatOut"][];
+        };
+        /** DerivedSeatOut */
+        DerivedSeatOut: {
+            /**
+             * Person Id
+             * Format: uuid
+             */
+            person_id: string;
+            /** Person Name */
+            person_name: string;
+            /** Camera Key */
+            camera_key: string;
+            /** Cx */
+            cx: number;
+            /** Cy */
+            cy: number;
+            /** Confidence */
+            confidence: number;
+            /** Samples */
+            samples: number;
+            /** Created */
+            created: boolean;
         };
         /**
          * EditBundleOut
@@ -1664,6 +1904,30 @@ export interface components {
             confirmed: boolean;
         };
         /**
+         * FaceClusterEnrol
+         * @description Enrol one face cluster as ``person_id``'s exemplar (seed).
+         */
+        FaceClusterEnrol: {
+            /**
+             * Person Id
+             * Format: uuid
+             */
+            person_id: string;
+        };
+        /**
+         * FaceClusterEnrolOut
+         * @description Enrolment outcome: the refreshed cluster plus the faceprint verdict.
+         */
+        FaceClusterEnrolOut: {
+            cluster: components["schemas"]["FaceClusterOut"];
+            /** Faceprint Id */
+            faceprint_id?: string | null;
+            /** Faceprint Created */
+            faceprint_created: boolean;
+            /** Deduped */
+            deduped: boolean;
+        };
+        /**
          * FaceClusterMerge
          * @description Must-link two face clusters by their current keys.
          */
@@ -1699,6 +1963,16 @@ export interface components {
             embedding_ready: boolean;
             /** Source Keys */
             source_keys: string[];
+            /** Assignment Method */
+            assignment_method?: string | null;
+            /** Auto Score */
+            auto_score?: number | null;
+            /** Auto Margin */
+            auto_margin?: number | null;
+            /** Mic Lift */
+            mic_lift?: number | null;
+            /** Asd Votes */
+            asd_votes?: number | null;
         };
         /**
          * FaceClusterSplit
@@ -2529,6 +2803,64 @@ export interface components {
             cy: number;
             /** Confidence */
             confidence: number;
+        };
+        /**
+         * SeatUpsert
+         * @description Create or adjust one person's seat centre on one camera.
+         */
+        SeatUpsert: {
+            /** Cx */
+            cx: number;
+            /** Cy */
+            cy: number;
+            /**
+             * Confidence
+             * @default 0
+             */
+            confidence: number;
+        };
+        /**
+         * SeedCandidateOut
+         * @description One ranked seed-cluster proposal for a person, by mic lift.
+         */
+        SeedCandidateOut: {
+            /** Cluster Key */
+            cluster_key: string;
+            /** Mic Lift */
+            mic_lift?: number | null;
+            /** Samples */
+            samples: number;
+            /** Assigned Person Id */
+            assigned_person_id?: string | null;
+            /** Assigned Person Name */
+            assigned_person_name?: string | null;
+        };
+        /**
+         * SeedProposalOut
+         * @description Seed proposals for one roster person (top clusters by mic lift).
+         */
+        SeedProposalOut: {
+            /**
+             * Person Id
+             * Format: uuid
+             */
+            person_id: string;
+            /** Person Name */
+            person_name: string;
+            /** Mic Cluster */
+            mic_cluster?: string | null;
+            /** Candidates */
+            candidates: components["schemas"]["SeedCandidateOut"][];
+        };
+        /** SeedProposalsOut */
+        SeedProposalsOut: {
+            /**
+             * Episode Id
+             * Format: uuid
+             */
+            episode_id: string;
+            /** Proposals */
+            proposals: components["schemas"]["SeedProposalOut"][];
         };
         /** SetupCompleteOut */
         SetupCompleteOut: {
@@ -5650,6 +5982,51 @@ export interface operations {
             };
         };
     };
+    set_person_seat_api_people__person_id__seats__camera_key__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                person_id: string;
+                camera_key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeatUpsert"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeatOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
     enroll_voiceprint_api_people__person_id__enroll_post: {
         parameters: {
             query?: never;
@@ -6166,6 +6543,247 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MatchOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    seed_proposals_api_episodes__episode_id__face_clusters_seed_proposals_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeedProposalsOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    enrol_face_exemplar_api_episodes__episode_id__face_clusters__cluster_key__enrol_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+                cluster_key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FaceClusterEnrol"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FaceClusterEnrolOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    fit_auto_assign_api_episodes__episode_id__face_clusters_auto_assign_fit_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoAssignFitOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    auto_assign_faces_api_episodes__episode_id__face_clusters_auto_assign_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoAssignRunOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    derive_seats_api_episodes__episode_id__seats_derive_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeriveSeatsOut"];
                 };
             };
             /** @description Resource not found */
