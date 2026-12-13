@@ -64,19 +64,22 @@ _MAX_STEM = 48
 
 @dataclass(frozen=True, slots=True)
 class SessionMedia:
-    """One physical master's virtual name and the file it is served from."""
+    """One physical master's virtual name and the bucket object it streams.
+
+    A master always comes from the object store: the API never materializes
+    one, so a session entry without a stored object cannot exist. ``master_key``
+    and ``master_store`` are therefore required, and the literal string
+    ``"None"`` can never become a media name.
+    """
 
     name: str
     kind: str
-    # The local master file when one resolves; None when the master lives
-    # only in the bucket, served via master_key instead.
-    master: Path | None
     master_type: str
     source_id: UUID
     # Bucket master handle (managed masters in s3 mode), resolved fresh at
     # serve time; canonical_paths spellings bind both build eras.
-    master_key: str | None = None
-    master_store: ObjectStore | None = field(default=None, repr=False, compare=False)
+    master_key: str
+    master_store: ObjectStore = field(repr=False, compare=False)
     canonical_paths: tuple[str, ...] = ()
     # The master's exact byte count: what the browser downloads on open.
     size_bytes: int | None = None
@@ -292,7 +295,6 @@ class EditSessionService(BaseService):
                     id=source.id,
                     kind=source.kind,
                     key=source.key,
-                    path=None,
                     master_type=_content_type(Path(source.path)),
                     stored_path=source.path,
                     bucket_key=bucket_key,
@@ -314,23 +316,26 @@ class EditSessionService(BaseService):
             if identity in seen:
                 continue
             seen.add(identity)
-            master = ref.path
-            if master is None and ref.bucket_key is None:
-                raise InvalidOperationError("the source file is not readable")
+            # Masters come from the bucket object and nowhere else: the API
+            # never materializes one, so a source without a managed object
+            # cannot be served and is refused here (never named "None").
+            if ref.bucket_key is None:
+                raise InvalidOperationError(
+                    "the source master is not in the object store"
+                )
             name = _media_name(
                 minted.nonce,
                 len(media) + 1,
                 ref.key,
-                master if master is not None else Path(ref.stored_path),
+                Path(ref.stored_path),
             )
             media[name] = SessionMedia(
                 name=name,
                 kind=ref.kind,
-                master=master,
                 master_type=ref.master_type,
                 source_id=ref.id,
                 master_key=ref.bucket_key,
-                master_store=self._datasets_store if ref.bucket_key else None,
+                master_store=self._datasets_store,
                 canonical_paths=ref.canonical_paths,
                 size_bytes=await self._master_size(ref, name),
             )
@@ -381,9 +386,7 @@ class EditSessionService(BaseService):
             *(
                 (spelling, (name, media_entry.kind))
                 for name, media_entry in media.items()
-                for spelling in (
-                    media_entry.canonical_paths or (str(media_entry.master),)
-                )
+                for spelling in media_entry.canonical_paths
             ),
             *(
                 (spelling, (name, resource_entry.kind))
@@ -461,8 +464,6 @@ class EditSessionService(BaseService):
         shared ranged file response adds Range/HEAD support).
         """
 
-        if entry.master_key is None or entry.master_store is None:
-            return None
         try:
             head = await entry.master_store.head(entry.master_key)
         except StorageNotFoundError:
@@ -633,7 +634,6 @@ class _SourceRef:
     id: UUID
     kind: str
     key: str
-    path: Path | None
     master_type: str
     # The stored source path, its bucket key when the managed master lives in
     # the bucket, and every canonical spelling a stored revision may embed for

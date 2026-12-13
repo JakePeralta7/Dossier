@@ -161,7 +161,7 @@ x-app-env: &app-env
   DOSSIER_FILMCRAFT_CLI_PATH: "${DOSSIER_FILMCRAFT_CLI_PATH:-/usr/local/bin/filmcraft-cli}"
   DOSSIER_FILMCRAFT_EXPECTED_VERSION: "${DOSSIER_FILMCRAFT_EXPECTED_VERSION:-0.21.1}"
 
-  # FilmCraft edit bounds, captions style and render/export/proxy limits
+  # FilmCraft edit bounds, captions style and render/export limits
   # (defaults mirror app/config.py; the CLI's own data dir is the image's
   # unprefixed FILMCRAFT_DATA_DIR, not an app setting).
   DOSSIER_EDIT_MAX_PROJECT_BYTES: "${DOSSIER_EDIT_MAX_PROJECT_BYTES:-67108864}"

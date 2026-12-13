@@ -203,7 +203,6 @@ async def test_filmcraft_media_task_params_are_persisted(
     )
     await patched_uow.commit()
     episode_id = episode.id
-    UUID("01a251e0-0000-7000-8000-000000000021")
 
     render = await service.create(
         "filmcraft_render",

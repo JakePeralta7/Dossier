@@ -173,6 +173,14 @@ beforeEach(() => {
   // The streamed import drives fetch for every media/resource/project
   // file; save tests replace this with their own PUT stub after editing.
   stubMediaFetch();
+  // The session also asks for the desktop bundle's size; tests that care
+  // override this, the rest just see the stated size.
+  vi.spyOn(api, "getEditBundle").mockResolvedValue({
+    url: `/api/episodes/${EPISODE_ID}/edit/bundle/download`,
+    archive_name: "pilot-r3-desktop.zip",
+    size_bytes: 30_000_000_000,
+    files: 3,
+  });
 });
 
 afterEach(() => {
@@ -300,6 +308,42 @@ describe("useEditorSession", () => {
     expect(latest().error).not.toContain("super-secret");
   });
 
+  it("states the desktop bundle's size for the live session", async () => {
+    const editor = makeEditor();
+    await renderToEditing(makeEditSession(), editor);
+
+    await waitFor(() => expect(latest().bundle).toEqual({ sizeBytes: 30_000_000_000, files: 3 }));
+    expect(api.getEditBundle).toHaveBeenCalledWith(EPISODE_ID, "test-token");
+  });
+
+  it("starts the bundle download through a transient token-bearing link", async () => {
+    const editor = makeEditor();
+    await renderToEditing(makeEditSession(), editor);
+    await waitFor(() => expect(latest().bundle).not.toBeNull());
+
+    let clickedHref: string | null = null;
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      clickedHref = this.getAttribute("href");
+    });
+
+    latest().downloadBundle();
+
+    expect(clickedHref).toBe(`/api/episodes/${EPISODE_ID}/edit/bundle/download?token=test-token`);
+    expect(document.querySelector("a[download]")).toBeNull();
+    click.mockRestore();
+  });
+
+  it("leaves the bundle action off when the size lookup fails", async () => {
+    vi.spyOn(api, "getEditBundle").mockRejectedValue(new Error("not now"));
+    const editor = makeEditor();
+    await renderToEditing(makeEditSession(), editor);
+
+    expect(latest().bundle).toBeNull();
+    expect(() => latest().downloadBundle()).not.toThrow();
+  });
+
   it("retries a transient import failure once", async () => {
     const importFiles = vi
       .fn(async (files: File[]) => ({
@@ -336,6 +380,59 @@ describe("useEditorSession", () => {
     const urls = fetchedUrls(fetchMock);
     expect(urls.filter((url) => url.includes("/edit/media/a.mp4"))).toHaveLength(2);
     expect(urls).toHaveLength(5);
+  });
+
+  it("names each file's size in the importing status", async () => {
+    const editor = makeEditor();
+    let releaseSecondChunk: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseSecondChunk = resolve;
+    });
+    stubMediaFetch(async (url) => {
+      if (!url.includes("/edit/media/a.mp4")) return streamedResponse(`bytes:${url}`);
+      let step = 0;
+      const reader = {
+        read: async () => {
+          step += 1;
+          if (step === 1) return { done: false, value: textBytes("ab") };
+          if (step === 2) {
+            await gate;
+            return { done: false, value: textBytes("cd") };
+          }
+          return { done: true, value: undefined };
+        },
+        cancel: async () => {
+          releaseSecondChunk();
+          step = 99;
+        },
+        releaseLock: () => {},
+      };
+      return {
+        ok: true,
+        status: 200,
+        headers: {
+          get: (name: string) => (name.toLowerCase() === "content-length" ? "4" : null),
+        },
+        body: { getReader: () => reader },
+        json: async () => ({}),
+      } as unknown as Response;
+    });
+    const session = makeEditSession();
+    session.media = [
+      { ...session.media[0], size_bytes: 11_029_612_157 },
+      ...session.media.slice(1),
+    ];
+    vi.spyOn(api, "createEditSession").mockResolvedValue(session);
+    render(<Harness episodeId={EPISODE_ID} />);
+    const fakeWindow = stubIframe(editor);
+    await waitFor(() => expect(latest().state).toBe("waiting"));
+    dispatchEditorMessage({ type: "filmcraft:ready" }, fakeWindow);
+
+    await waitFor(() => expect(latest().state).toBe("importing"));
+    expect(latest().statusText).toContain("Loading file 1 of 3: a.mp4 (11.0 GB)");
+
+    releaseSecondChunk();
+    await waitFor(() => expect(latest().state).toBe("editing"));
   });
 
   it("shows MB progress in the importing status while a file streams", async () => {

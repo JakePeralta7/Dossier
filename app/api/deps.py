@@ -16,6 +16,7 @@ from app.config import Settings, settings
 from app.db.session import SessionFactory
 from app.queue.client import JobQueue
 from app.repositories.unit_of_work import UnitOfWork
+from app.services.edit_bundles import EditBundleService
 from app.services.edit_projects import EditProjectService
 from app.services.edit_sessions import EditSessionService
 from app.services.edit_translation import EditTranslationService
@@ -78,6 +79,10 @@ def get_edit_session_service(uow: UoWDep) -> EditSessionService:
 
 def get_edit_translation_service(uow: UoWDep) -> EditTranslationService:
     return EditTranslationService(uow)
+
+
+def get_edit_bundle_service(uow: UoWDep) -> EditBundleService:
+    return EditBundleService(uow)
 
 
 def get_person_service(uow: UoWDep) -> PersonService:
@@ -154,4 +159,7 @@ EditSessionServiceDep = Annotated[
 ]
 EditTranslationServiceDep = Annotated[
     EditTranslationService, Depends(get_edit_translation_service)
+]
+EditBundleServiceDep = Annotated[
+    EditBundleService, Depends(get_edit_bundle_service)
 ]

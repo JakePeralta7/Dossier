@@ -5,14 +5,13 @@ downloads what they publish. Every method resolves the episode workspace and
 the exact stored revision, releases the read transaction, then lets a long CLI
 or encode run happen off the event loop while the revision stays untouched.
 
-Outputs are staged beside their target, validated (PNG header, media probe,
-sidecar gate) and published with ``os.replace``; a failure or cancellation
-removes the staging and publishes nothing. Errors are domain errors carrying
-file names and counts only, never a host path.
+Outputs are staged on local scratch and validated before publishing (PNG
+header, media probe, sidecar gate); a failure or cancellation removes the
+staging and publishes nothing, and errors carry file names and counts only,
+never a host path.
 
-Object-store mode (Phase 3) keeps the render
-and encode on local scratch - FilmCraft and decoding need seekable files -
-then publishes marker-last:
+Object-store mode keeps the render and encode on local scratch - FilmCraft and
+decoding need seekable files - then publishes marker-last:
 
 * media bytes are PUT to a unique generation key
   (``exports/<episode>/<revision>/generations/<gen>/<name>``);
@@ -25,13 +24,10 @@ Export no-overwrite arbitration is the backend's conditional PUT
 ``docs/storage.md``): the media is staged to its generation key, then the
 marker is PUT conditionally at the final key - a rejection is a conflict,
 the loser deletes its generation object shielded and never touches the
-marker, and no transaction is taken. Any other failure - a generic
-storage error or cancellation once the marker has landed - shielded-
-From a failed export the caller
-deletes the generation media and, only when the stored marker bytes are
-the ones this call attempted, the marker too, so a failed export never
-remains downloadable. The previous generation object is left behind for
-in-flight readers and the listing GC phase.
+marker, and no transaction is taken. Any other failure, including
+cancellation once the marker has landed, deletes the generation media
+shielded and, only when the stored marker bytes are the ones this call
+attempted, the marker too, so a failed export never remains downloadable.
 """
 
 from __future__ import annotations

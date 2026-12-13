@@ -5,6 +5,7 @@ import { Link, useParams } from "react-router-dom";
 import { api } from "../../api/client";
 import { isEpisodeUuid } from "../../api/format";
 import type { EpisodeDetail } from "../../api/types";
+import { formatBytes } from "./hostLogic";
 import { type EditorSessionState, useEditorSession } from "./useEditorSession";
 
 const INVALID_EPISODE_MESSAGE =
@@ -29,6 +30,19 @@ const READY_STATES: ReadonlySet<EditorSessionState> = new Set([
   "saved",
   "stale",
   "expired",
+]);
+
+/**
+ * States whose session base still matches the head, so the desktop bundle can
+ * be built. After a save (or a rejected one) the head moved on and the route
+ * answers 409, so the action is withdrawn instead of offering a broken link.
+ */
+const BUNDLE_STATES: ReadonlySet<EditorSessionState> = new Set([
+  "opening",
+  "waiting",
+  "importing",
+  "opening-project",
+  "editing",
 ]);
 
 function reopenLabel(state: EditorSessionState, dirty: boolean): string {
@@ -204,6 +218,18 @@ export function EditorPage() {
     }
   };
 
+  // The bundle is offered as soon as the session states its size: the download
+  // reads the head project and the stored masters, not the running editor.
+  const bundle = isValidEpisodeId && BUNDLE_STATES.has(session.state) ? session.bundle : null;
+  const bundleLabel = bundle
+    ? `Download for desktop editing (${formatBytes(bundle.sizeBytes)})`
+    : "";
+  const bundleHint = bundle
+    ? `The head project plus ${bundle.files === 1 ? "1 file" : `${bundle.files} files`} ` +
+      `(${formatBytes(bundle.sizeBytes)}) for the official FilmCraft desktop app. ` +
+      "Re-upload the .fcproj to save a new revision; renders stay on the server."
+    : "";
+
   const canReopen = isValidEpisodeId && session.canReopen;
   const renderReopenButton = () =>
     canReopen ? (
@@ -274,6 +300,19 @@ export function EditorPage() {
           {statusText}
         </p>
         {canReopen ? <span className="shrink-0">{renderReopenButton()}</span> : null}
+        {bundle ? (
+          <span className="shrink-0">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              title={bundleHint}
+              onClick={session.downloadBundle}
+            >
+              {bundleLabel}
+            </Button>
+          </span>
+        ) : null}
         {canQueueEditJobs ? (
           <span className="flex shrink-0 items-center gap-2">
             <Button

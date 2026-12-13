@@ -11,7 +11,7 @@ Parity notes from diffing the fixture corpus against the old JSON output:
   data is ignored, exactly as the JSON reader ignored ``side_data_list``, so a
   rotated phone clip still reports its stored frame size.
 * Full-range 8-bit YUV reports the ``yuvj`` pixel formats (``yuvj420p`` and
-  friends) when the colour range is ``pc`` — the proxy gate keys on that.
+  friends) when the colour range is ``pc``.
 * Frame rate prefers the average rate and falls back to the base
   (``r_frame_rate``) rate, rounded to three decimals as before.
 * PyAV's floating-point MP3 decoder is named ``mp3float`` where the old JSON
@@ -96,11 +96,10 @@ class VideoInfo:
     fps: float
     language: str | None = None
     disposition: frozenset[str] = frozenset()
-    # The stream's first presentation instant, in seconds. A re-encoded proxy
-    # must keep it within half a frame of its source or browser playback drifts.
+    # The stream's first presentation instant, in seconds.
     start_s: float = 0.0
-    # Pixel layout (``yuv420p`` for a browser-safe H.264 proxy, ``yuvj420p``
-    # for a full-range source); empty when the container does not report one.
+    # Pixel layout (``yuv420p``, ``yuvj420p`` for a full-range source); empty
+    # when the container does not report one.
     pix_fmt: str = ""
 
 

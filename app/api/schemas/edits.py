@@ -15,6 +15,7 @@ from app.api.schemas.common import APIModel
 from app.models.edit_project import EditProjectRevision
 
 if TYPE_CHECKING:
+    from app.services.edit_bundles import BundlePlan
     from app.services.edit_sessions import EditSession
 
 RevisionSource = Literal["worker", "web"]
@@ -117,7 +118,32 @@ class EditSessionOut(APIModel):
         )
 
 
+class EditBundleOut(APIModel):
+    """A desktop bundle download: where it is and what it will transfer.
+
+    ``url`` carries no token; the client appends the capability when it starts
+    the download. ``size_bytes`` is the exact sum of the archive's entries (the
+    head project plus every bundled master and resource), so the operator sees
+    the cost before a byte moves.
+    """
+
+    url: str
+    archive_name: str
+    size_bytes: int
+    files: int
+
+    @classmethod
+    def from_plan(cls, episode_id: UUID, plan: BundlePlan) -> EditBundleOut:
+        return cls(
+            url=f"/api/episodes/{episode_id}/edit/bundle/download",
+            archive_name=plan.archive_name,
+            size_bytes=plan.size_bytes,
+            files=len(plan.entries),
+        )
+
+
 __all__ = [
+    "EditBundleOut",
     "EditMediaOut",
     "EditProjectLinkOut",
     "EditResourceOut",

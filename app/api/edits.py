@@ -10,7 +10,9 @@ episode/revision directory.
 The editor session routes add one more layer: a short-lived HMAC capability
 minted by :class:`EditSessionService` names the project, the episode's masters
 and the active resources with virtual names. The router never builds a path and
-never logs the token.
+never logs the token. The desktop bundle reuses that capability and streams the
+head project with every file it opens through a streaming zip writer, so a
+~30 GiB download is never staged on the server.
 """
 
 from __future__ import annotations
@@ -21,10 +23,11 @@ from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from starlette.requests import ClientDisconnect
 
 from app.api.deps import (
+    EditBundleServiceDep,
     EditProjectServiceDep,
     EditSessionServiceDep,
     EditTranslationServiceDep,
@@ -40,6 +43,7 @@ from app.api.responses import (
 )
 from app.api.schemas.common import Page
 from app.api.schemas.edits import (
+    EditBundleOut,
     EditRevisionOut,
     EditSessionOut,
 )
@@ -48,6 +52,8 @@ from app.api.schemas.jobs import JobOut
 from app.config import settings
 from app.core.exceptions import PayloadTooLargeError, UnauthorizedError
 from app.edit.token import MAX_TOKEN_CHARS
+from app.services.edit_bundle_zip import zip_archive
+from app.services.edit_bundles import BundlePlan
 from app.services.edit_projects import PROJECT_SCHEMA_VERSION
 from app.services.edit_sessions import ServedFile
 
@@ -55,6 +61,9 @@ router = APIRouter(tags=["edits"])
 
 # The project is opaque bytes to the transport; the editor knows the format.
 _PROJECT_MEDIA_TYPE = "application/octet-stream"
+# A bundle is one zip archive; nothing is compressed twice, so the type is the
+# archive's own and never a video type.
+_BUNDLE_MEDIA_TYPE = "application/zip"
 _NO_STORE = "no-store"
 # The capability header is preferred over the query: a query string lands in
 # access logs, and the token must never be logged.
@@ -337,8 +346,16 @@ async def build_edit_project(
     response_class=FileResponse,
     responses={
         200: {
-            "description": "The master bytes, or the requested range",
-            "content": {"video/mp4": {}},
+            "description": (
+                "The master bytes in the master's own content type "
+                "(video/mp4, video/quicktime, audio/wav or another container), "
+                "or the requested range"
+            ),
+            "content": {
+                "video/mp4": {},
+                "video/quicktime": {},
+                "application/octet-stream": {},
+            },
         },
         **errors(401, 404, 416, 422),
     },
@@ -427,6 +444,115 @@ async def head_edit_resource(
         episode_id, name, token=_edit_token(request, token)
     )
     return await _serve_session_file(request, served, header_only=True)
+
+
+# ------------------------------------------------------------ desktop bundle
+
+
+@router.get(
+    "/api/episodes/{episode_id}/edit/bundle",
+    response_model=EditBundleOut,
+    responses=errors(401, 404, 409, 413, 422),
+)
+async def get_edit_bundle(
+    episode_id: UUID,
+    request: Request,
+    bundles: EditBundleServiceDep,
+    token: Annotated[str | None, Query(max_length=MAX_TOKEN_CHARS)] = None,
+) -> EditBundleOut:
+    """The desktop bundle's size before a byte of it moves.
+
+    The bundle is the head project plus every master and resource it opens,
+    laid out for the official desktop build. Its size is stated up front
+    because a large episode is tens of gigabytes. A session whose base moved is
+    a 409, exactly like the browser project route, so a bundle never mixes an
+    old project with a newer head.
+    """
+
+    plan = await bundles.plan(episode_id, token=_edit_token(request, token))
+    return EditBundleOut.from_plan(episode_id, plan)
+
+
+@router.get(
+    "/api/episodes/{episode_id}/edit/bundle/download",
+    response_class=StreamingResponse,
+    responses={
+        200: {
+            "description": (
+                "The desktop editing bundle, streamed: the head project at the "
+                "archive root and every master/resource it opens under files/, "
+                "with zip64 entries and no server-side staging"
+            ),
+            "content": {_BUNDLE_MEDIA_TYPE: {}},
+        },
+        **errors(401, 404, 409, 413, 422),
+    },
+)
+async def download_edit_bundle(
+    episode_id: UUID,
+    request: Request,
+    bundles: EditBundleServiceDep,
+    token: Annotated[str | None, Query(max_length=MAX_TOKEN_CHARS)] = None,
+) -> Response:
+    """Stream the desktop editing bundle as a zip archive.
+
+    Nothing is staged: the archive is produced as it is sent, one bounded
+    chunk at a time from the stored masters. The plan is resolved (and every
+    file HEADed) before the first byte, so an unknown session, a stale base
+    and a missing master are the usual JSON envelope instead of a truncated
+    archive. A client that disconnects closes its store streams.
+
+    A ``HEAD`` answers the size headers without building anything, and the
+    archive is named after the episode and revision, never after the token.
+    """
+
+    plan = await bundles.plan(episode_id, token=_edit_token(request, token))
+    return StreamingResponse(
+        zip_archive(plan.project_name, plan.project_bytes, plan.entries),
+        media_type=_BUNDLE_MEDIA_TYPE,
+        headers=_bundle_headers(plan),
+    )
+
+
+@router.head(
+    "/api/episodes/{episode_id}/edit/bundle/download",
+    response_class=Response,
+    responses=errors(401, 404, 409, 413, 422),
+)
+async def head_edit_bundle(
+    episode_id: UUID,
+    request: Request,
+    bundles: EditBundleServiceDep,
+    token: Annotated[str | None, Query(max_length=MAX_TOKEN_CHARS)] = None,
+) -> Response:
+    """The download headers (including the bundle size) without building it.
+
+    The plan still resolves the session and HEADs every file, so the size is
+    the one the archive will have; no zip byte is produced.
+    """
+
+    plan = await bundles.plan(episode_id, token=_edit_token(request, token))
+    response = Response(
+        status_code=200,
+        headers=_bundle_headers(plan),
+        media_type=_BUNDLE_MEDIA_TYPE,
+    )
+    # A HEAD sends no body, so its Content-Length must not describe a zero-byte
+    # archive: the payload size rides X-Dossier-Bundle-Bytes instead.
+    del response.headers["content-length"]
+    return response
+
+
+def _bundle_headers(plan: BundlePlan) -> dict[str, str]:
+    """The attachment and size headers shared by the bundle GET and HEAD."""
+
+    return {
+        "Content-Disposition": _attachment(plan.archive_name),
+        "Cache-Control": _NO_STORE,
+        # The archive's payload size (every entry's bytes); the zip headers add
+        # a few hundred bytes, and a HEAD can report it cheaply.
+        "X-Dossier-Bundle-Bytes": str(plan.size_bytes),
+    }
 
 
 async def _serve_session_file(

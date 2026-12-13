@@ -26,6 +26,8 @@ function makeSession(overrides: Partial<UseEditorSessionResult> = {}): UseEditor
     missingMediaCount: 0,
     savedRevision: null,
     canReopen: false,
+    bundle: null,
+    downloadBundle: vi.fn(),
     reopen: vi.fn(),
     iframeKey: 0,
     iframeRef: { current: null },
@@ -580,21 +582,66 @@ describe("EditorPage invalid episode id", () => {
   });
 });
 
+describe("EditorPage desktop bundle action", () => {
+  it("shows the bundle size and downloads it from a live session", async () => {
+    const user = userEvent.setup();
+    const downloadBundle = vi.fn();
+    renderEditorPage({
+      session: makeSession({
+        state: "editing",
+        bundle: { sizeBytes: 30_000_000_000, files: 3 },
+        downloadBundle,
+      }),
+    });
+
+    const button = await screen.findByRole("button", {
+      name: /download for desktop editing \(30\.0 gb\)/i,
+    });
+    expect(button).toBeVisible();
+    expect(button).toHaveAttribute(
+      "title",
+      expect.stringContaining("head project plus 3 files (30.0 GB)"),
+    );
+
+    await user.click(button);
+    expect(downloadBundle).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers no bundle before the session states its size", async () => {
+    const { unmount } = renderEditorPage({ session: makeSession({ state: "opening" }) });
+
+    expect(
+      screen.queryByRole("button", { name: /download for desktop editing/i }),
+    ).not.toBeInTheDocument();
+    unmount();
+  });
+
+  it("withdraws the bundle once a save moved the head on", async () => {
+    renderEditorPage({
+      session: makeSession({
+        state: "saved",
+        bundle: { sizeBytes: 30_000_000_000, files: 3 },
+      }),
+    });
+
+    await screen.findByRole("link", { name: /back to pilot/i });
+    expect(
+      screen.queryByRole("button", { name: /download for desktop editing/i }),
+    ).not.toBeInTheDocument();
+  });
+});
+
 describe("EditorPage render and export actions", () => {
   it("queues stills and export jobs for the head revision while editing", async () => {
     const user = userEvent.setup();
     const listRevisions = vi
       .spyOn(api, "listEditRevisions")
       .mockResolvedValue({ items: [{ revision: 7 }], total: 1, limit: 5, offset: 0 } as never);
-    const enqueue = vi
-      .spyOn(api, "enqueueJob")
-      .mockResolvedValue({ id: "job-1" } as never);
+    const enqueue = vi.spyOn(api, "enqueueJob").mockResolvedValue({ id: "job-1" } as never);
     renderEditorPage({ session: makeSession({ state: "editing" }) });
 
     await user.click(await screen.findByRole("button", { name: "Render stills" }));
-    await waitFor(() =>
-      expect(screen.getByText(/Rendering stills queued/)).toBeVisible(),
-    );
+    await waitFor(() => expect(screen.getByText(/Rendering stills queued/)).toBeVisible());
     expect(listRevisions).toHaveBeenCalledWith(EPISODE_ID, 1);
     expect(enqueue).toHaveBeenCalledWith("filmcraft_render", EPISODE_ID, { revision: 7 });
 
@@ -614,8 +661,6 @@ describe("EditorPage render and export actions", () => {
     renderEditorPage({ session: makeSession({ state: "editing" }) });
 
     await user.click(await screen.findByRole("button", { name: "Render stills" }));
-    expect(
-      await screen.findByText(/Save the project in the editor first/),
-    ).toBeVisible();
+    expect(await screen.findByText(/Save the project in the editor first/)).toBeVisible();
   });
 });

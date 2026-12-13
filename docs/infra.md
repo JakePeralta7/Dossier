@@ -434,7 +434,8 @@ the SPA can tell the operator what the open will download. The editor header
 also offers **Render stills** and **Export video**, which enqueue
 `filmcraft_render` / `filmcraft_export` for the head revision (track them in
 Jobs; exports download from the revision's export route) and render from those
-same masters.
+same masters, plus **Download for desktop editing**, which states the bundle's
+size and downloads it for the official desktop app (below).
 
 Worker consolidation (one merged worker for the `cpu` and `gpu:0` queues) is
 not pursued: arq serves one queue per worker with FIFO order and no priority,
@@ -546,9 +547,14 @@ host's fetch URL) and opens it from the resulting file, and writes each
 `filmcraft:save` project payload back with `PUT`, `If-Match: "rev-<base>"` and
 `X-Dossier-Edit-Token`. A stale base is a 409 and writes nothing; after a successful save the
 session is stale by design, so the page says so and offers Reopen (a reload that starts a fresh
-session and a fresh editor) instead of reusing the old token. Non-project saves (exports,
+session and a fresh editor) instead of reusing the old token. The header's **Download for desktop
+editing** button states the bundle size first (the session route reports it) and
+starts the archive download with the capability in that request's query string,
+exactly like the host's media fetches. Non-project saves (exports,
 captions, interchange) are browser downloads, not revisions. The token lives in page memory
-only, never in the URL, history, storage or DOM.
+only, never in the page URL, history or storage; the only URLs that carry it are the host's own
+media and project fetches and the bundle download request, none of which the browser history
+keeps and all of which the access-log redaction covers.
 
 **Editor media rule: masters only.** A session's media names are the episode's
 physical masters, served by the API exactly as stored (HEVC 4K included); the
@@ -562,6 +568,28 @@ implements no bridge was wrong: the 0.21.1 release served here installs
 `window.filmcraft` with `importFiles`/`openProject` and posts
 `filmcraft:ready/save/dirty/failed` (verified live 2026-12-13, including an
 11,029,612,157-byte HEVC master imported at its exact size and played).
+
+**Desktop editing bundle.** `GET /api/episodes/{id}/edit/bundle` states the size
+of a one-click bundle (the head `.fcproj` plus every master and show resource it
+opens) and `/api/episodes/{id}/edit/bundle/download` streams it as a zip for the
+official FilmCraft desktop app. The archive is built on the fly from the stored
+objects: nothing is staged on disk or held in memory, entries are stored rather
+than re-compressed, and an entry that can reach the format's 4 GiB limit is
+declared zip64 up front (an unseekable stream cannot patch its local header
+afterwards). The project sits at the archive root and each file under
+`files/<name>` with its session virtual name; the project embeds those names
+**relative** (`files/<name>`), because a desktop build opens a stored relative
+path from the project file's own folder, while a leading slash would name an
+absolute host path. The bundle carries the episode's physical masters plus the
+active show resources, and leaves out a master the project never opens, so a
+~30 GiB episode does not ship an unused 11 GB angle. The route uses the same
+session capability as the media routes (header, or the `token` query the access
+log redacts; never a file name), a `HEAD` answers the size headers without
+building the archive, and the download is named
+`<episode-slug>-r<revision>-desktop.zip`. Editing the extracted project and
+uploading only the `.fcproj` through the existing save route lands a new
+revision; render/export stay server-side on the masters. **Windows desktop is
+the tested target; macOS is untested.**
 
 The host does not use upstream `importUrl` for media or the project. That
 helper assembles the whole HTTP response via `resp.blob()` before

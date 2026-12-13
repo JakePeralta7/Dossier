@@ -610,6 +610,68 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/episodes/{episode_id}/edit/bundle": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Edit Bundle
+         * @description The desktop bundle's size before a byte of it moves.
+         *
+         *     The bundle is the head project plus every master and resource it opens,
+         *     laid out for the official desktop build. Its size is stated up front
+         *     because a large episode is tens of gigabytes. A session whose base moved is
+         *     a 409, exactly like the browser project route, so a bundle never mixes an
+         *     old project with a newer head.
+         */
+        get: operations["get_edit_bundle_api_episodes__episode_id__edit_bundle_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/edit/bundle/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Edit Bundle
+         * @description Stream the desktop editing bundle as a zip archive.
+         *
+         *     Nothing is staged: the archive is produced as it is sent, one bounded
+         *     chunk at a time from the stored masters. The plan is resolved (and every
+         *     file HEADed) before the first byte, so an unknown session, a stale base
+         *     and a missing master are the usual JSON envelope instead of a truncated
+         *     archive. A client that disconnects closes its store streams.
+         *
+         *     A ``HEAD`` answers the size headers without building anything, and the
+         *     archive is named after the episode and revision, never after the token.
+         */
+        get: operations["download_edit_bundle_api_episodes__episode_id__edit_bundle_download_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /**
+         * Head Edit Bundle
+         * @description The download headers (including the bundle size) without building it.
+         *
+         *     The plan still resolves the session and HEADs every file, so the size is
+         *     the one the archive will have; no zip byte is produced.
+         */
+        head: operations["head_edit_bundle_api_episodes__episode_id__edit_bundle_download_head"];
+        patch?: never;
+        trace?: never;
+    };
     "/api/shows/{show_id}/resources": {
         parameters: {
             query?: never;
@@ -1335,6 +1397,25 @@ export interface components {
             voice_candidates: components["schemas"]["IdentityCandidateOut"][];
             /** Face Suggestions */
             face_suggestions: components["schemas"]["FaceSuggestionOut"][];
+        };
+        /**
+         * EditBundleOut
+         * @description A desktop bundle download: where it is and what it will transfer.
+         *
+         *     ``url`` carries no token; the client appends the capability when it starts
+         *     the download. ``size_bytes`` is the exact sum of the archive's entries (the
+         *     head project plus every bundled master and resource), so the operator sees
+         *     the cost before a byte moves.
+         */
+        EditBundleOut: {
+            /** Url */
+            url: string;
+            /** Archive Name */
+            archive_name: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Files */
+            files: number;
         };
         /**
          * EditMediaOut
@@ -4239,13 +4320,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The master bytes, or the requested range */
+            /** @description The master bytes in the master's own content type (video/mp4, video/quicktime, audio/wav or another container), or the requested range */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "video/mp4": unknown;
+                    "video/quicktime": unknown;
+                    "application/octet-stream": unknown;
                 };
             };
             /** @description Missing or invalid capability token */
@@ -4429,6 +4512,211 @@ export interface operations {
             };
             /** @description Resource not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    get_edit_bundle_api_episodes__episode_id__edit_bundle_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EditBundleOut"];
+                };
+            };
+            /** @description Missing or invalid capability token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Uploaded payload exceeds a size cap */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    download_edit_bundle_api_episodes__episode_id__edit_bundle_download_get: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The desktop editing bundle, streamed: the head project at the archive root and every master/resource it opens under files/, with zip64 entries and no server-side staging */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": unknown;
+                };
+            };
+            /** @description Missing or invalid capability token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Uploaded payload exceeds a size cap */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    head_edit_bundle_api_episodes__episode_id__edit_bundle_download_head: {
+        parameters: {
+            query?: {
+                token?: string | null;
+            };
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing or invalid capability token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Uploaded payload exceeds a size cap */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };

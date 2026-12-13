@@ -1,7 +1,7 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../api/client";
 import { isEpisodeUuid } from "../../api/format";
-import type { EditSession } from "../../api/types";
+import type { EditBundle, EditSession } from "../../api/types";
 import {
   collectImports,
   formatBytes,
@@ -37,6 +37,14 @@ export type EditorSessionState =
   | "expired"
   | "failed";
 
+/** What a desktop bundle download will transfer, stated before it starts. */
+export interface DesktopBundle {
+  /** The archive's exact payload size: the project plus every bundled file. */
+  sizeBytes: number;
+  /** How many files the archive carries beside the project. */
+  files: number;
+}
+
 /** The resolved shape of one `filmcraft.importFiles` call. */
 export interface FilmCraftImportResult {
   paths?: string[];
@@ -66,6 +74,13 @@ export interface UseEditorSessionResult {
   savedRevision: number | null;
   /** True in `saved`/`stale`/`expired`/`failed`, when Reopen should be offered. */
   canReopen: boolean;
+  /** The desktop editing bundle's size, once the session states it. */
+  bundle: DesktopBundle | null;
+  /**
+   * Start the desktop bundle download. The session token and the URL stay in
+   * page memory; the click hands the browser a complete, token-bearing URL.
+   */
+  downloadBundle: () => void;
   /** Start over: bump the generation, remount the iframe, open a fresh session. */
   reopen: () => void;
   /**
@@ -87,6 +102,7 @@ interface Snapshot {
   dirty: boolean;
   missingMediaCount: number;
   savedRevision: number | null;
+  bundle: DesktopBundle | null;
 }
 
 function freshSnapshot(): Snapshot {
@@ -98,6 +114,7 @@ function freshSnapshot(): Snapshot {
     dirty: false,
     missingMediaCount: 0,
     savedRevision: null,
+    bundle: null,
   };
 }
 
@@ -114,6 +131,7 @@ interface SessionControl {
   capabilityToken: string | null;
   baseRevision: number;
   projectUrl: string | null;
+  bundleUrl: string | null;
   stale: boolean;
   expired: boolean;
   saving: boolean;
@@ -308,7 +326,10 @@ export function useEditorSession(episodeId: string | null | undefined): UseEdito
       if (!isCurrent(control)) return;
       const item = imports[index];
       const friendlyName = friendlyEditorFileName(item.name);
-      const baseStatus = `Loading file ${index + 1} of ${imports.length}: ${friendlyName}…`;
+      // The session states each file's exact size; say what this download
+      // costs before it starts ("Loading file 2 of 3: cam0.mov (11.0 GB)…").
+      const sizeHint = item.sizeBytes === null ? "" : ` (${formatBytes(item.sizeBytes)})`;
+      const baseStatus = `Loading file ${index + 1} of ${imports.length}: ${friendlyName}${sizeHint}…`;
       update(control, {
         state: "importing",
         statusText: scrubToken(baseStatus),
@@ -390,6 +411,52 @@ export function useEditorSession(episodeId: string | null | undefined): UseEdito
     }
   };
 
+  /**
+   * Learn the desktop bundle's size for the live session. The download is a
+   * convenience: a failed lookup leaves the action hidden instead of failing
+   * the editor, and a response without the expected fields is ignored.
+   */
+  const loadBundle = async (control: SessionControl, id: string, token: string): Promise<void> => {
+    let info: EditBundle;
+    try {
+      info = await api.getEditBundle(id, token);
+    } catch {
+      return;
+    }
+    if (!isCurrent(control)) return;
+    if (
+      typeof info?.url !== "string" ||
+      typeof info.size_bytes !== "number" ||
+      typeof info.files !== "number"
+    ) {
+      return;
+    }
+    control.bundleUrl = info.url;
+    update(control, {
+      bundle: { sizeBytes: info.size_bytes, files: info.files },
+    });
+  };
+
+  /**
+   * Start the bundle download through a transient anchor. A browser
+   * navigation cannot send a header, so the capability rides the URL's query
+   * parameter - the same shape the host's media fetches use, and the API's
+   * access log redacts it. The anchor never stays in the document.
+   */
+  const downloadBundle = useCallback(() => {
+    const control = controlRef.current;
+    if (!control || control.cancelled || !control.bundleUrl || !control.capabilityToken) {
+      return;
+    }
+    const anchor = document.createElement("a");
+    anchor.href = withToken(control.bundleUrl, control.capabilityToken);
+    anchor.download = "";
+    anchor.rel = "noopener";
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+  }, []);
+
   const runFlow = async (control: SessionControl): Promise<void> => {
     dirtyRef.current = false;
     update(control, freshSnapshot());
@@ -410,6 +477,7 @@ export function useEditorSession(episodeId: string | null | undefined): UseEdito
       control.projectUrl = session.project.url;
       control.stale = false;
       control.expired = false;
+      void loadBundle(control, episodeId, session.token);
 
       // Masters are the only media: say what that costs before downloading.
       const notice = mastersNotice(session);
@@ -616,6 +684,7 @@ export function useEditorSession(episodeId: string | null | undefined): UseEdito
         expired: false,
         saving: false,
         saveChain: Promise.resolve(),
+        bundleUrl: null,
         iframeReady: false,
         readySettle: null,
         readyTimer: null,
@@ -720,6 +789,8 @@ export function useEditorSession(episodeId: string | null | undefined): UseEdito
     missingMediaCount: snapshot.missingMediaCount,
     savedRevision: snapshot.savedRevision,
     canReopen: state === "saved" || state === "stale" || state === "expired" || state === "failed",
+    bundle: snapshot.bundle,
+    downloadBundle,
     reopen,
     iframeKey,
     iframeRef,

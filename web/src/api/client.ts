@@ -1,5 +1,6 @@
 import { ApiError, errorMessage } from "./errors";
 import type {
+  EditBundle,
   EditRevision,
   EditSession,
   Episode,
@@ -247,13 +248,18 @@ export const api = {
   createEditSession: (episodeId: string) =>
     request<EditSession>(`/api/episodes/${episodeId}/edit/session`, { method: "POST" }),
   listEditRevisions: (episodeId: string, limit = 5) =>
-    request<Page<EditRevision>>(
-      `/api/episodes/${episodeId}/edit/revisions?limit=${limit}`,
-    ),
+    request<Page<EditRevision>>(`/api/episodes/${episodeId}/edit/revisions?limit=${limit}`),
   // Queues a fresh FilmCraft project build (a new revision on success); this
   // is how the first edit revision is bootstrapped from the UI.
   buildEditProject: (episodeId: string) =>
     request<Job>(`/api/episodes/${episodeId}/edit/build`, { method: "POST" }),
+
+  // The desktop bundle's size before it is downloaded. The capability travels
+  // in the header (never the URL): a query string lands in access logs.
+  getEditBundle: (episodeId: string, token: string) =>
+    request<EditBundle>(`/api/episodes/${episodeId}/edit/bundle`, {
+      headers: { "X-Dossier-Edit-Token": token },
+    }),
 
   mediaUrl: (episodeId: string, sourceId: string) => `/api/episodes/${episodeId}/media/${sourceId}`,
 

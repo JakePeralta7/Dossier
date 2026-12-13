@@ -626,6 +626,17 @@ through the marker with `no-store`. No presigned URLs anywhere; the
 editor token never reaches a bucket URL. The exports GC sweep is
 listing-based since Phase 5 (below).
 
+The desktop editing bundle (`/api/episodes/{id}/edit/bundle/download`) streams
+the same bucket masters and the head project straight to the client through a
+streaming zip writer: no file is staged or copied, the archive is produced chunk
+by chunk as it is sent, and the size the JSON route reports is the sum of the
+entries HEADed at request time. The project embeds `files/<name>` paths
+**relative** to itself and the archive carries those names under `files/`, so
+the desktop build resolves them from the extracted project's folder.
+**Operator note:** proxy objects written before the masters-only flip (under
+`exports/<episode>/proxies/`) are no longer written, read or swept by the export
+GC; delete that prefix by hand if the bucket space matters.
+
 ### Object store (Phase 4): managed masters + working-set cache
 
 **Managed** episode media also

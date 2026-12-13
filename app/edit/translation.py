@@ -35,6 +35,14 @@ PROJECT_SCHEMA_VERSION = 19
 FILES_PREFIX = "/files/"
 """The virtual media prefix the host page maps to the session media route."""
 
+BUNDLE_FILES_PREFIX = "files/"
+"""The bundle folder a downloaded desktop project resolves its media from.
+
+A desktop build takes a stored *relative* path from the project file's own
+folder, so the bundle's project embeds ``files/<name>`` (no leading slash) and
+the archive carries the same names under ``files/`` beside it.
+"""
+
 KNOWN_TOP_LEVEL = frozenset({"format", "schema_version", "generator", "project", "view"})
 """The v19 top-level keys; anything else is rejected in both directions."""
 
@@ -186,6 +194,30 @@ def forward_project(
         document["view"] = _clear_paths(view, by_path, host_roots)
     _reject_host_paths(document, host_roots)
     return _dump(document)
+
+
+def desktop_project(
+    canonical: bytes,
+    bindings: Mapping[str, MediaBinding],
+    *,
+    host_roots: Sequence[str] = (),
+) -> bytes:
+    """The head project as a desktop build opens it from a bundle folder.
+
+    It is the browser translation with every virtual name made relative:
+    ``/files/<name>`` becomes ``files/<name>``. A desktop build opens a stored
+    relative path from the project file's own folder (an absolute one names a
+    host path), so a project saved beside its ``files/`` folder opens directly
+    after the archive is extracted. Everything else - the names, the cleared
+    host paths, the removed ``saved_media_paths`` fallback - is the browser's.
+    """
+
+    document = _loads(
+        forward_project(canonical, bindings, host_roots=host_roots), canonical=False
+    )
+    rerooted = _reroot_files(document)
+    assert isinstance(rerooted, dict)
+    return _dump(rerooted)
 
 
 # --------------------------------------------------------------------- reverse
@@ -434,6 +466,18 @@ def _copy(value: Any) -> Any:
 # --------------------------------------------------------------------- paths
 
 
+def _reroot_files(value: Any) -> Any:
+    """Rewrite every virtual media name to its bundle-relative spelling."""
+
+    if isinstance(value, dict):
+        return {key: _reroot_files(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_reroot_files(item) for item in value]
+    if isinstance(value, str) and value.startswith(FILES_PREFIX):
+        return BUNDLE_FILES_PREFIX + value[len(FILES_PREFIX) :]
+    return value
+
+
 def _is_absolute_path(value: str) -> bool:
     """Whether a *path-typed* string is absolute: drive, UNC, ``file:`` or ``/``."""
 
@@ -632,12 +676,14 @@ def _untranslatable(message: str) -> TranslationError:
 
 
 __all__ = [
+    "BUNDLE_FILES_PREFIX",
     "FILES_PREFIX",
     "KNOWN_TOP_LEVEL",
     "PROJECT_FORMAT",
     "PROJECT_SCHEMA_VERSION",
     "MediaBinding",
     "bind_media",
+    "desktop_project",
     "forward_project",
     "reverse_project",
 ]

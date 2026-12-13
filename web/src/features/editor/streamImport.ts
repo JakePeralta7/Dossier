@@ -2,7 +2,7 @@
 //
 // Upstream's `importUrl` assembles the whole HTTP response with
 // `resp.blob()` before registering the file, which fails on
-// multi-hundred-MB proxies in Chrome. The host instead reads
+// multi-hundred-MB files in Chrome. The host instead reads
 // `response.body` progressively here, coalesces chunks into 8 MiB Blob
 // parts (so JS buffers are released as each part wraps, whatever the file
 // size), builds a `File` in the iframe realm, and hands it to upstream's

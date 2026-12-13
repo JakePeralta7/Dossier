@@ -1995,9 +1995,11 @@
         ],
         "responses": {
           "200": {
-            "description": "The master bytes, or the requested range",
+            "description": "The master bytes in the master's own content type (video/mp4, video/quicktime, audio/wav or another container), or the requested range",
             "content": {
-              "video/mp4": {}
+              "video/mp4": {},
+              "video/quicktime": {},
+              "application/octet-stream": {}
             }
           },
           "401": {
@@ -2280,6 +2282,296 @@
           },
           "404": {
             "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/episodes/{episode_id}/edit/bundle": {
+      "get": {
+        "tags": [
+          "edits"
+        ],
+        "summary": "Get Edit Bundle",
+        "description": "The desktop bundle's size before a byte of it moves.\n\nThe bundle is the head project plus every master and resource it opens,\nlaid out for the official desktop build. Its size is stated up front\nbecause a large episode is tens of gigabytes. A session whose base moved is\na 409, exactly like the browser project route, so a bundle never mixes an\nold project with a newer head.",
+        "operationId": "get_edit_bundle_api_episodes__episode_id__edit_bundle_get",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EditBundleOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid capability token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Uploaded payload exceeds a size cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/episodes/{episode_id}/edit/bundle/download": {
+      "get": {
+        "tags": [
+          "edits"
+        ],
+        "summary": "Download Edit Bundle",
+        "description": "Stream the desktop editing bundle as a zip archive.\n\nNothing is staged: the archive is produced as it is sent, one bounded\nchunk at a time from the stored masters. The plan is resolved (and every\nfile HEADed) before the first byte, so an unknown session, a stale base\nand a missing master are the usual JSON envelope instead of a truncated\narchive. A client that disconnects closes its store streams.\n\nA ``HEAD`` answers the size headers without building anything, and the\narchive is named after the episode and revision, never after the token.",
+        "operationId": "download_edit_bundle_api_episodes__episode_id__edit_bundle_download_get",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The desktop editing bundle, streamed: the head project at the archive root and every master/resource it opens under files/, with zip64 entries and no server-side staging",
+            "content": {
+              "application/zip": {}
+            }
+          },
+          "401": {
+            "description": "Missing or invalid capability token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Uploaded payload exceeds a size cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "tags": [
+          "edits"
+        ],
+        "summary": "Head Edit Bundle",
+        "description": "The download headers (including the bundle size) without building it.\n\nThe plan still resolves the session and HEADs every file, so the size is\nthe one the archive will have; no zip byte is produced.",
+        "operationId": "head_edit_bundle_api_episodes__episode_id__edit_bundle_download_head",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Missing or invalid capability token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Uploaded payload exceeds a size cap",
             "content": {
               "application/json": {
                 "schema": {
@@ -5490,6 +5782,36 @@
           "face_suggestions"
         ],
         "title": "ClusterSuggestionOut"
+      },
+      "EditBundleOut": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "archive_name": {
+            "type": "string",
+            "title": "Archive Name"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "title": "Size Bytes"
+          },
+          "files": {
+            "type": "integer",
+            "title": "Files"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "url",
+          "archive_name",
+          "size_bytes",
+          "files"
+        ],
+        "title": "EditBundleOut",
+        "description": "A desktop bundle download: where it is and what it will transfer.\n\n``url`` carries no token; the client appends the capability when it starts\nthe download. ``size_bytes`` is the exact sum of the archive's entries (the\nhead project plus every bundled master and resource), so the operator sees\nthe cost before a byte moves."
       },
       "EditMediaOut": {
         "properties": {

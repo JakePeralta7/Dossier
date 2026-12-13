@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import json
+import zipfile
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -14,6 +16,7 @@ import pytest
 from httpx import AsyncClient, Response
 
 from app.api.deps import (
+    get_edit_bundle_service,
     get_edit_project_service,
     get_edit_session_service,
     get_edit_translation_service,
@@ -30,6 +33,7 @@ from app.models.show_resource import ShowResource
 from app.models.source import Source
 from app.repositories.unit_of_work import UnitOfWork
 from app.services import edit_sessions as edit_sessions_module
+from app.services.edit_bundles import EditBundleService
 from app.services.edit_projects import EditProjectService
 from app.services.edit_sessions import SESSIONS, EditSessionService
 from app.services.edit_translation import EditTranslationService
@@ -41,17 +45,11 @@ from tests.media_fixtures import make_font
 WORKSPACE = "episodes/session-api"
 
 
-
-
-
-
 @pytest.fixture(autouse=True)
 def clean_sessions() -> AsyncIterator[None]:
     SESSIONS.clear()
     yield
     SESSIONS.clear()
-
-
 
 
 @pytest.fixture
@@ -96,6 +94,12 @@ def api_overrides(
         get_edit_session_service: override_sessions,
         get_edit_project_service: lambda: EditProjectService(
             uow, store=fake_store, exports_store=fake_store
+        ),
+        get_edit_bundle_service: lambda: EditBundleService(
+            uow,
+            datasets_dir=datasets_dir,
+            resources_dir=resources_dir,
+            object_store=fake_store,
         ),
         get_edit_translation_service: lambda: EditTranslationService(
             uow,
@@ -176,8 +180,6 @@ async def add_source(
     return row
 
 
-
-
 def session_url(episode_id: object) -> str:
     return f"/api/episodes/{episode_id}/edit/session"
 
@@ -247,10 +249,6 @@ async def test_build_for_missing_episode_is_404(client: AsyncClient) -> None:
         404,
         "NotFoundError",
     )
-
-
-
-
 
 
 async def test_session_payload_names_media_and_resources(
@@ -462,8 +460,6 @@ async def test_media_serves_the_master_with_range_and_head(
     assert head.headers["content-length"] == str(len(b"master-bytes"))
     assert head.headers["accept-ranges"] == "bytes"
     assert head.headers["cache-control"] == "no-store"
-
-
 
 
 @pytest.mark.parametrize("headers", [{}, {"X-Dossier-Edit-Token": "tampered"}])
@@ -1282,3 +1278,253 @@ async def test_media_names_follow_the_master_file(
     assert served.headers["content-type"] == "video/quicktime"
 
 
+# ------------------------------------------------------------ desktop bundle
+
+
+@pytest.fixture
+async def bundle_ready(
+    client: AsyncClient,
+    uow: UnitOfWork,
+    episode: Episode,
+    datasets_dir: Path,
+    resources_dir: Path,
+    fake_store: FakeObjectStore,
+    tmp_path: Path,
+) -> tuple[dict[str, Any], Episode, bytes, bytes]:
+    """A session whose head project opens one master and one show resource."""
+
+    source = await add_source(uow, datasets_dir, episode, fake=fake_store)
+    master = (datasets_dir / "media" / f"{source.key}.mp4").resolve()
+    font = make_font(tmp_path / "uploads" / "Headline.ttf")
+    created = await upload_font(client, episode.show_id, font)
+    resource_row = await uow.repository(ShowResource).require(UUID(created["id"]))
+    resource_path = resolve_under(resources_dir, resource_row.storage_path)
+    await store_project_bytes(
+        client,
+        episode.id,
+        canonical_browser_project(
+            [master, resource_path], workspace=datasets_dir / WORKSPACE
+        ),
+    )
+    session = await create_session(client, episode.id)
+    return session, episode, b"master-bytes", font.read_bytes()
+
+
+def bundle_url(episode_id: object) -> str:
+    return f"/api/episodes/{episode_id}/edit/bundle"
+
+
+def bundle_download_url(episode_id: object) -> str:
+    return f"/api/episodes/{episode_id}/edit/bundle/download"
+
+
+async def test_a_desktop_bundle_states_its_size_then_serves_the_archive(
+    client: AsyncClient,
+    bundle_ready: tuple[dict[str, Any], Episode, bytes, bytes],
+) -> None:
+    session, episode, _, _ = bundle_ready
+    headers = token_headers(session["token"])
+
+    info = await client.get(bundle_url(episode.id), headers=headers)
+
+    assert info.status_code == 200, info.text
+    bundle = info.json()
+    assert bundle["url"] == bundle_download_url(episode.id)
+    assert bundle["files"] == 2
+    assert bundle["archive_name"].endswith("-r1-desktop.zip")
+    # The size hint, the archive name and the URL never carry the capability.
+    assert_not_spelled(info.text, session["token"])
+
+    download = await client.get(bundle["url"], headers=headers)
+
+    assert download.status_code == 200, download.text
+    assert download.headers["content-type"] == "application/zip"
+    disposition = download.headers["content-disposition"]
+    assert disposition.startswith("attachment;")
+    assert bundle["archive_name"] in disposition
+    assert download.headers["cache-control"] == "no-store"
+    archive = zipfile.ZipFile(io.BytesIO(download.content))
+    assert archive.testzip() is None
+    # What the operator was told is exactly what the archive holds.
+    assert bundle["size_bytes"] == sum(
+        member.file_size for member in archive.infolist()
+    )
+
+
+async def test_the_bundle_layout_matches_the_session_files(
+    client: AsyncClient,
+    bundle_ready: tuple[dict[str, Any], Episode, bytes, bytes],
+    datasets_dir: Path,
+    resources_dir: Path,
+) -> None:
+    session, episode, master_bytes, font_bytes = bundle_ready
+    media_name = session["media"][0]["name"]
+    resource_name = session["resources"][0]["name"]
+
+    response = await client.get(
+        bundle_download_url(episode.id), headers=token_headers(session["token"])
+    )
+
+    assert response.status_code == 200, response.text
+    archive = zipfile.ZipFile(io.BytesIO(response.content))
+    names = archive.namelist()
+    project_name = names[0]
+    assert project_name.endswith("-r1.fcproj")
+    assert names == [
+        project_name,
+        f"files/{media_name}",
+        f"files/{resource_name}",
+    ]
+    assert archive.read(f"files/{media_name}") == master_bytes
+    assert archive.read(f"files/{resource_name}") == font_bytes
+
+    project = json.loads(archive.read(project_name))
+    # A desktop build opens a stored relative path from the project's folder,
+    # so the project names files/<name> beside itself, never a host path.
+    for index, name in ((1, media_name), (2, resource_name)):
+        media = project["project"]["items"][str(index)]["kind"]["Media"]["media"]
+        assert media["File"]["path"] == f"files/{name}"
+    assert "saved_media_paths" not in project["project"]
+    text = archive.read(project_name).decode("utf-8")
+    for hidden in (str(datasets_dir), str(resources_dir), session["token"]):
+        assert_not_spelled(text, hidden)
+
+
+async def test_the_bundle_leaves_out_a_master_the_project_never_opens(
+    client: AsyncClient,
+    uow: UnitOfWork,
+    episode: Episode,
+    datasets_dir: Path,
+    fake_store: FakeObjectStore,
+) -> None:
+    source = await add_source(uow, datasets_dir, episode, fake=fake_store)
+    master = (datasets_dir / "media" / f"{source.key}.mp4").resolve()
+    await store_project_bytes(
+        client,
+        episode.id,
+        canonical_browser_project([master], workspace=datasets_dir / WORKSPACE),
+    )
+    await add_source(
+        uow,
+        datasets_dir,
+        episode,
+        key="unused",
+        suffix=".mov",
+        content=b"unused-master",
+        fake=fake_store,
+    )
+    session = await create_session(client, episode.id)
+    assert len(session["media"]) == 2
+
+    info = await client.get(
+        bundle_url(episode.id), headers=token_headers(session["token"])
+    )
+    assert info.status_code == 200, info.text
+    assert info.json()["files"] == 1
+
+    response = await client.get(
+        bundle_download_url(episode.id),
+        headers=token_headers(session["token"]),
+    )
+    archive = zipfile.ZipFile(io.BytesIO(response.content))
+    assert archive.namelist() == [
+        archive.namelist()[0],
+        f"files/{session['media'][0]['name']}",
+    ]
+
+
+async def test_a_missing_master_is_the_error_envelope_before_streaming(
+    client: AsyncClient,
+    bundle_ready: tuple[dict[str, Any], Episode, bytes, bytes],
+    fake_store: FakeObjectStore,
+) -> None:
+    session, episode, _, _ = bundle_ready
+    fake_store.objects.pop("datasets/media/cam0.mp4")
+    headers = token_headers(session["token"])
+
+    download = await client.get(bundle_download_url(episode.id), headers=headers)
+
+    assert_error(download, 404, "NotFoundError")
+    info = await client.get(bundle_url(episode.id), headers=headers)
+    assert_error(info, 404, "NotFoundError")
+
+
+@pytest.mark.parametrize("headers", [{}, {"X-Dossier-Edit-Token": "tampered"}])
+async def test_the_bundle_requires_a_valid_session_token(
+    client: AsyncClient,
+    bundle_ready: tuple[dict[str, Any], Episode, bytes, bytes],
+    headers: dict[str, str],
+) -> None:
+    _, episode, _, _ = bundle_ready
+
+    for url in (bundle_url(episode.id), bundle_download_url(episode.id)):
+        assert_error(await client.get(url, headers=headers), 401, "UnauthorizedError")
+
+
+async def test_the_bundle_token_is_bound_to_its_episode(
+    client: AsyncClient,
+    uow: UnitOfWork,
+    bundle_ready: tuple[dict[str, Any], Episode, bytes, bytes],
+) -> None:
+    session, episode, _, _ = bundle_ready
+    other = await uow.repository(Episode).add(
+        EpisodeFactory.build(show_id=episode.show_id, workspace="episodes/other")
+    )
+    await uow.commit()
+
+    response = await client.get(
+        bundle_download_url(other.id),
+        headers=token_headers(session["token"]),
+    )
+
+    assert_error(response, 401, "UnauthorizedError")
+
+
+async def test_the_bundle_accepts_the_query_token(
+    client: AsyncClient,
+    bundle_ready: tuple[dict[str, Any], Episode, bytes, bytes],
+) -> None:
+    session, episode, _, _ = bundle_ready
+
+    response = await client.get(
+        bundle_download_url(episode.id), params={"token": session["token"]}
+    )
+
+    assert response.status_code == 200
+    assert zipfile.ZipFile(io.BytesIO(response.content)).testzip() is None
+
+
+async def test_a_moved_head_refuses_the_bundle(
+    client: AsyncClient,
+    bundle_ready: tuple[dict[str, Any], Episode, bytes, bytes],
+) -> None:
+    session, episode, _, _ = bundle_ready
+    advanced = await client.put(
+        f"/api/episodes/{episode.id}/edit/project",
+        content=project_bytes(project={"items": {}, "name": "new head"}),
+        headers={"If-Match": '"rev-1"'},
+    )
+    assert advanced.status_code == 200, advanced.text
+    headers = token_headers(session["token"])
+
+    for url in (bundle_url(episode.id), bundle_download_url(episode.id)):
+        assert_error(await client.get(url, headers=headers), 409, "ConflictError")
+
+
+async def test_a_bundle_head_reports_the_size_without_building_the_archive(
+    client: AsyncClient,
+    bundle_ready: tuple[dict[str, Any], Episode, bytes, bytes],
+) -> None:
+    session, episode, _, _ = bundle_ready
+    headers = token_headers(session["token"])
+    info = await client.get(bundle_url(episode.id), headers=headers)
+    assert info.status_code == 200, info.text
+
+    head = await client.head(bundle_download_url(episode.id), headers=headers)
+
+    assert head.status_code == 200
+    assert head.content == b""
+    assert head.headers["x-dossier-bundle-bytes"] == str(info.json()["size_bytes"])
+    assert head.headers["content-type"] == "application/zip"
+    # No body is sent, so no Content-Length describes one.
+    assert "content-length" not in head.headers
