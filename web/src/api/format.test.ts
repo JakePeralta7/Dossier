@@ -6,6 +6,7 @@ import {
   formatDuration,
   formatTimestamp,
   isEpisodeUuid,
+  isSynthesizedMix,
   jobKindLabel,
   jobStatusLabel,
   sourceDetail,
@@ -131,6 +132,24 @@ describe("sourceKindLabel", () => {
 
   it("falls back to a generic label for unknown kinds", () => {
     expect(sourceKindLabel("webcam")).toBe("Source");
+  });
+});
+
+describe("isSynthesizedMix", () => {
+  it("recognises only the derived program-mix key and path", () => {
+    expect(
+      isSynthesizedMix(
+        makeSource({
+          kind: "mixed",
+          key: "program-mix",
+          path: "shows/x/analysis/audio/program-mix.wav",
+        }),
+      ),
+    ).toBe(true);
+    expect(isSynthesizedMix(makeSource({ kind: "mixed", key: "program" }))).toBe(false);
+    expect(
+      isSynthesizedMix(makeSource({ kind: "mic", key: "program-mix", path: "angles/a.mov" })),
+    ).toBe(false);
   });
 });
 

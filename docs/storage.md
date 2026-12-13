@@ -971,6 +971,16 @@ registered as a `mixed` source the first time transcription or the rough cut
 needs it. ASR and the cut then read the same audio, so captions describe the
 export.
 
+The classifier's verdict can be overridden per source by the operator:
+`PATCH /api/episodes/{episode_id}/sources/{source_id}/kind` with
+`{"kind": "mic" | "mixed"}` (also a role selector in the episode Sources
+panel). Angles cannot be reclassified and the synthesized mix is derived, so
+it is deleted rather than flipped when a microphone is promoted to program
+mix. At most one real mix may exist at a time, the change is refused while
+episode jobs are active, and it never leaves an episode without an audio
+source. Existing turns keep their clusters; re-running analysis or
+transcription applies the new layout.
+
 When no microphone candidates remain, the episode takes the single-source
 diarization path with the program audio. It analyses only the program angle's
 tracks when several angles carry the same audio, so a three-camera recording

@@ -231,6 +231,60 @@ describe("useEditorSession", () => {
     expect(latest().error).toContain("token=…");
   });
 
+  it("surfaces the editor's import rejection detail, token-scrubbed", async () => {
+    const editor = makeEditor({
+      importUrl: vi.fn(async () => {
+        throw new Error("engine refused: bad moov token=super-secret");
+      }) as unknown as FilmCraftEditorApi["importUrl"],
+    });
+    vi.spyOn(api, "createEditSession").mockResolvedValue(makeEditSession());
+    render(<Harness episodeId={EPISODE_ID} />);
+    const fakeWindow = stubIframe(editor);
+
+    await waitFor(() => expect(latest().state).toBe("waiting"));
+    dispatchEditorMessage({ type: "filmcraft:ready" }, fakeWindow);
+
+    await waitFor(() => expect(latest().state).toBe("failed"));
+    expect(latest().error).toContain("engine refused: bad moov");
+    expect(latest().error).not.toContain("super-secret");
+  });
+
+  it("retries a transient import failure once", async () => {
+    const importUrl = vi
+      .fn(async (_url: string, name: string) => ({
+        paths: [`/files/${name}`],
+        errors: [] as string[],
+      }))
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const editor = makeEditor({
+      importUrl: importUrl as unknown as FilmCraftEditorApi["importUrl"],
+    });
+    await renderToEditing(makeEditSession(), editor);
+
+    expect(latest().state).toBe("editing");
+    // First file: one failed attempt + one retry; remaining files once each.
+    expect(importUrl).toHaveBeenCalledTimes(4);
+  });
+
+  it("surfaces the editor's import errors, token-scrubbed", async () => {
+    const editor = makeEditor({
+      importUrl: vi.fn(async (_url: string, name: string) => ({
+        paths: [`/files/${name}`],
+        errors: ["engine said no: unsupported stream token=super-secret"],
+      })) as unknown as FilmCraftEditorApi["importUrl"],
+    });
+    vi.spyOn(api, "createEditSession").mockResolvedValue(makeEditSession());
+    render(<Harness episodeId={EPISODE_ID} />);
+    const fakeWindow = stubIframe(editor);
+
+    await waitFor(() => expect(latest().state).toBe("waiting"));
+    dispatchEditorMessage({ type: "filmcraft:ready" }, fakeWindow);
+
+    await waitFor(() => expect(latest().state).toBe("failed"));
+    expect(latest().error).toContain("engine said no: unsupported stream");
+    expect(latest().error).not.toContain("super-secret");
+  });
+
   it("saves a project under If-Match and lands in saved with the revision copy", async () => {
     const editor = makeEditor();
     const { fakeWindow } = await renderToEditing(makeEditSession(), editor);

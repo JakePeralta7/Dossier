@@ -1047,6 +1047,80 @@
         }
       }
     },
+    "/api/episodes/{episode_id}/sources/{source_id}/kind": {
+      "patch": {
+        "tags": [
+          "episodes"
+        ],
+        "summary": "Set Source Kind",
+        "description": "Override the ingest mic/program-mix classification for one source.",
+        "operationId": "set_source_kind_api_episodes__episode_id__sources__source_id__kind_patch",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          },
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Source Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SourceKindUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/episodes/{episode_id}/ingest": {
       "post": {
         "tags": [
@@ -8537,6 +8611,25 @@
           "updated_at"
         ],
         "title": "ShowOut"
+      },
+      "SourceKindUpdate": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "mic",
+              "mixed"
+            ],
+            "title": "Kind"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "SourceKindUpdate",
+        "description": "Operator override of the ingest classifier's mic/program-mix verdict."
       },
       "SourceOut": {
         "properties": {

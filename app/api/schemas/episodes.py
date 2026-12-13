@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
 from pydantic import Field
@@ -37,6 +37,12 @@ class EpisodeSeasonUpdate(APIModel):
     # The field must be present: null unassigns the episode ("Needs season"),
     # a UUID assigns it. A missing key is a 422, never a silent unassign.
     season_id: UUID | None
+
+
+class SourceKindUpdate(APIModel):
+    """Operator override of the ingest classifier's mic/program-mix verdict."""
+
+    kind: Literal["mic", "mixed"]
 
 
 class SourceOut(APIModel):

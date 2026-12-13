@@ -318,6 +318,26 @@ export interface paths {
         patch: operations["move_episode_to_season_api_episodes__episode_id__season_patch"];
         trace?: never;
     };
+    "/api/episodes/{episode_id}/sources/{source_id}/kind": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Set Source Kind
+         * @description Override the ingest mic/program-mix classification for one source.
+         */
+        patch: operations["set_source_kind_api_episodes__episode_id__sources__source_id__kind_patch"];
+        trace?: never;
+    };
     "/api/episodes/{episode_id}/ingest": {
         parameters: {
             query?: never;
@@ -2686,6 +2706,17 @@ export interface components {
              */
             updated_at: string;
         };
+        /**
+         * SourceKindUpdate
+         * @description Operator override of the ingest classifier's mic/program-mix verdict.
+         */
+        SourceKindUpdate: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "mic" | "mixed";
+        };
         /** SourceOut */
         SourceOut: {
             /**
@@ -3589,6 +3620,51 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EpisodeDetailOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    set_source_kind_api_episodes__episode_id__sources__source_id__kind_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SourceKindUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceOut"];
                 };
             };
             /** @description Resource not found */

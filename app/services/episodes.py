@@ -12,7 +12,7 @@ from app.core.exceptions import ConflictError, InvalidOperationError, NotFoundEr
 from app.media.storage import UploadItem
 from app.models.episode import Episode
 from app.models.show import Show
-from app.repositories.episode import EpisodeRepository
+from app.repositories.episode import EpisodeRepository, SourceRepository
 from app.repositories.job import JobRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService, PageResult
@@ -28,6 +28,14 @@ if TYPE_CHECKING:
     from app.storage.base import ObjectStore
 
 _VALID_STATUSES = {status.value for status in EpisodeStatus}
+
+
+def _is_synthesized_mix(source: Source) -> bool:
+    """The derived normalized-sum mix, as opposed to a recorded program stream."""
+
+    return source.key == "program-mix" and source.path.endswith(
+        "analysis/audio/program-mix.wav"
+    )
 
 
 class EpisodeService(BaseService):
@@ -89,6 +97,90 @@ class EpisodeService(BaseService):
             current.season_id = season_id
             await self._uow.session.flush()
         return await self.detail(episode_id)
+
+    async def set_source_kind(self, episode_id: UUID, source_id: UUID, kind: str) -> Source:
+        """Flip one audio source between microphone and program mix.
+
+        Ingest classifies streams by content; when that verdict is wrong for a
+        recording, the operator overrides it here. Angles are never
+        reclassified and the synthesized program mix is derived (it is
+        deleted, never flipped). At most one real mix may exist: marking a
+        second stream as the mix while a real one is present is refused, but
+        a synthesized mix is simply replaced. Refused while episode jobs are
+        active and whenever the change would leave the episode with no audio
+        source. Existing turns are not rewritten; re-running analysis or
+        transcription applies the new layout.
+        """
+
+        episode = await self._uow.repository(Episode).require(episode_id)
+        sources = list(
+            await self._uow.repo(SourceRepository).list_for_episode(episode.id)
+        )
+        source = next((row for row in sources if row.id == source_id), None)
+        if source is None:
+            raise NotFoundError("source", source_id)
+        if kind not in ("mic", "mixed"):
+            raise InvalidOperationError(f"unknown source kind {kind!r}")
+        if source.kind == kind:
+            return source
+        if source.kind not in ("mic", "mixed"):
+            raise InvalidOperationError(
+                f"a {source.kind!r} source cannot be reclassified as {kind!r}"
+            )
+        if _is_synthesized_mix(source):
+            raise InvalidOperationError(
+                "the synthesized program mix is derived from the microphones "
+                "and cannot be reclassified; reclassify a microphone as the "
+                "program mix to replace it"
+            )
+        active = await self._uow.repo(JobRepository).active_for_episode(episode.id)
+        if active:
+            kinds = ", ".join(sorted({job.kind for job in active}))
+            raise InvalidOperationError(
+                f"episode {episode.id} has queued or running jobs ({kinds}); "
+                "wait for them to finish before reclassifying its sources"
+            )
+        others = [row for row in sources if row.id != source.id]
+        if kind == "mixed":
+            real_mix = next(
+                (
+                    row
+                    for row in others
+                    if row.kind == "mixed" and not _is_synthesized_mix(row)
+                ),
+                None,
+            )
+            if real_mix is not None:
+                raise InvalidOperationError(
+                    f"source {real_mix.key!r} is already the program mix; "
+                    "reclassify it as a microphone first"
+                )
+        elif not [row for row in others if row.kind in ("mic", "mixed")]:
+            raise InvalidOperationError(
+                "the episode would have no audio source left; another source "
+                "must stay a microphone or the program mix"
+            )
+
+        async with self._uow.transaction():
+            current = await self._uow.repository(Episode).require(episode.id)
+            fresh = list(
+                await self._uow.repo(SourceRepository).list_for_episode(current.id)
+            )
+            target = next((row for row in fresh if row.id == source_id), None)
+            if target is None:  # pragma: no cover - deleted between read and write
+                raise NotFoundError("source", source_id)
+            if kind == "mixed":
+                for row in fresh:
+                    if (
+                        row.id != target.id
+                        and row.kind == "mixed"
+                        and _is_synthesized_mix(row)
+                    ):
+                        await self._uow.session.delete(row)
+            target.kind = kind
+            await self._uow.session.flush()
+            await self._uow.session.refresh(target)
+        return target
 
     async def ingest(self, episode_id: UUID, *, rebuild: bool = False) -> Episode:
         return await IngestService(self._uow, store=self._store).ingest(

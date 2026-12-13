@@ -330,15 +330,33 @@ export function useEditorSession(episodeId: string | null | undefined): UseEdito
           withToken(item.url, control.capabilityToken ?? ""),
           item.name,
         );
-      } catch {
-        throw new Error(`Importing ${friendlyName} failed.`);
+      } catch (firstError) {
+        // Multi-hundred-megabyte imports can abort transiently in the
+        // renderer (a fetch that dies mid-transfer); one retry absorbs
+        // those without hiding a deterministic failure.
+        try {
+          result = await editor.importUrl(
+            withToken(item.url, control.capabilityToken ?? ""),
+            item.name,
+          );
+        } catch {
+          throw new Error(
+            `Importing ${friendlyName} failed: ${scrubToken(messageOf(firstError))}`,
+          );
+        }
       }
       if (result && Array.isArray(result.errors) && result.errors.length > 0) {
-        throw new Error(`Importing ${friendlyName} failed.`);
+        throw new Error(
+          `Importing ${friendlyName} failed: ${scrubToken(result.errors.join("; "))}`,
+        );
       }
       const expected = `/files/${item.name}`;
       if (result && Array.isArray(result.paths) && !result.paths.includes(expected)) {
-        throw new Error(`Importing ${friendlyName} failed.`);
+        throw new Error(
+          `Importing ${friendlyName} failed: the editor registered ${scrubToken(
+            result.paths.join(", ") || "nothing",
+          )} instead of ${expected}.`,
+        );
       }
     }
   };

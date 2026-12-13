@@ -20,7 +20,13 @@ import { Clapperboard, Download, Film, Hammer, Scissors, Trash2 } from "lucide-r
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/client";
-import { formatDuration, isVideoSource, sourceDetail, sourceKindLabel } from "../api/format";
+import {
+  formatDuration,
+  isSynthesizedMix,
+  isVideoSource,
+  sourceDetail,
+  sourceKindLabel,
+} from "../api/format";
 import type { EpisodeDetail, FaceTrack, Season, Source, SpeakerTurn } from "../api/types";
 import { AnalysisPanel } from "../features/timeline/AnalysisPanel";
 import { FaceGallery } from "../features/timeline/FaceGallery";
@@ -70,6 +76,8 @@ export function EpisodePage() {
   const [seasons, setSeasons] = useState<Season[]>([]);
   const [movingSeason, setMovingSeason] = useState(false);
   const [seasonError, setSeasonError] = useState<string | null>(null);
+  const [sourceKindBusyId, setSourceKindBusyId] = useState<string | null>(null);
+  const [sourceKindError, setSourceKindError] = useState<string | null>(null);
 
   const load = async () => {
     if (!id) return;
@@ -252,6 +260,22 @@ export function EpisodePage() {
       setSeasonError(err instanceof Error ? err.message : "Could not update the season.");
     } finally {
       setMovingSeason(false);
+    }
+  };
+
+  const reclassifySource = async (source: Source, kind: "mic" | "mixed") => {
+    if (!episode) return;
+    setSourceKindBusyId(source.id);
+    setSourceKindError(null);
+    try {
+      await api.setSourceKind(episode.id, source.id, kind);
+      await load();
+    } catch (err) {
+      setSourceKindError(
+        err instanceof Error ? err.message : "Could not update the source role.",
+      );
+    } finally {
+      setSourceKindBusyId(null);
     }
   };
 
@@ -468,10 +492,17 @@ export function EpisodePage() {
                         source={source}
                         selected={source.id === selectedId}
                         onSelect={() => setSelectedId(source.id)}
+                        onReclassify={(kind) => void reclassifySource(source, kind)}
+                        busy={sourceKindBusyId === source.id}
                       />
                     ))}
                   </div>
                 )}
+                {sourceKindError ? (
+                  <p role="alert" className="mt-2 text-sm text-danger-700">
+                    {sourceKindError}
+                  </p>
+                ) : null}
               </CardBody>
             </Card>
           </div>
@@ -567,27 +598,46 @@ interface SourceButtonProps {
   source: Source;
   selected: boolean;
   onSelect: () => void;
+  onReclassify: (kind: "mic" | "mixed") => void;
+  busy: boolean;
 }
 
-function SourceButton({ source, selected, onSelect }: SourceButtonProps) {
+function SourceButton({ source, selected, onSelect, onReclassify, busy }: SourceButtonProps) {
+  const canReclassify =
+    (source.kind === "mic" || source.kind === "mixed") && !isSynthesizedMix(source);
   return (
-    <button
-      type="button"
-      onClick={onSelect}
+    <div
       className={cn(
-        "w-full rounded-lg border px-3 py-2 text-left transition-colors",
+        "rounded-lg border px-3 py-2 transition-colors",
         selected ? "border-accent-500 bg-accent-500/10" : "border-border hover:border-accent-500",
       )}
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="truncate text-sm font-medium text-fg">{source.key}</span>
-        <StatusBadge
-          status={source.kind}
-          label={sourceKindLabel(source.kind)}
-          toneMap={{ angle: "info", mic: "neutral", mixed: "warning" }}
-        />
-      </div>
-      <p className="mt-0.5 text-xs text-fg-muted">{sourceDetail(source)}</p>
-    </button>
+      <button type="button" onClick={onSelect} className="w-full text-left">
+        <span className="flex items-center justify-between gap-2">
+          <span className="truncate text-sm font-medium text-fg">{source.key}</span>
+          <StatusBadge
+            status={source.kind}
+            label={sourceKindLabel(source.kind)}
+            toneMap={{ angle: "info", mic: "neutral", mixed: "warning" }}
+          />
+        </span>
+        <span className="mt-0.5 block text-xs text-fg-muted">{sourceDetail(source)}</span>
+      </button>
+      {canReclassify ? (
+        <label className="mt-1.5 flex items-center gap-2 text-xs text-fg-muted">
+          Audio role
+          <Select
+            aria-label={`Audio role for ${source.key}`}
+            value={source.kind}
+            disabled={busy}
+            onChange={(event) => onReclassify(event.target.value as "mic" | "mixed")}
+          >
+            <option value="mic">Microphone</option>
+            <option value="mixed">Program mix</option>
+          </Select>
+          {busy ? <span>Updating…</span> : null}
+        </label>
+      ) : null}
+    </div>
   );
 }

@@ -579,3 +579,43 @@ describe("EditorPage invalid episode id", () => {
     await waitFor(() => expect(document.title).toBe("Editor"));
   });
 });
+
+describe("EditorPage render and export actions", () => {
+  it("queues stills and export jobs for the head revision while editing", async () => {
+    const user = userEvent.setup();
+    const listRevisions = vi
+      .spyOn(api, "listEditRevisions")
+      .mockResolvedValue({ items: [{ revision: 7 }], total: 1, limit: 5, offset: 0 } as never);
+    const enqueue = vi
+      .spyOn(api, "enqueueJob")
+      .mockResolvedValue({ id: "job-1" } as never);
+    renderEditorPage({ session: makeSession({ state: "editing" }) });
+
+    await user.click(await screen.findByRole("button", { name: "Render stills" }));
+    await waitFor(() =>
+      expect(screen.getByText(/Rendering stills queued/)).toBeVisible(),
+    );
+    expect(listRevisions).toHaveBeenCalledWith(EPISODE_ID, 1);
+    expect(enqueue).toHaveBeenCalledWith("filmcraft_render", EPISODE_ID, { revision: 7 });
+
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    await waitFor(() => expect(screen.getByText(/Export queued/)).toBeVisible());
+    expect(enqueue).toHaveBeenLastCalledWith("filmcraft_export", EPISODE_ID, { revision: 7 });
+  });
+
+  it("explains when no revision exists yet", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, "listEditRevisions").mockResolvedValue({
+      items: [],
+      total: 0,
+      limit: 5,
+      offset: 0,
+    } as never);
+    renderEditorPage({ session: makeSession({ state: "editing" }) });
+
+    await user.click(await screen.findByRole("button", { name: "Render stills" }));
+    expect(
+      await screen.findByText(/Save the project in the editor first/),
+    ).toBeVisible();
+  });
+});

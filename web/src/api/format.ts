@@ -131,6 +131,13 @@ export function sourceKindLabel(kind: string): string {
   return SOURCE_KIND_LABELS[kind] ?? "Source";
 }
 
+/** The derived normalized-sum mix: owned by the microphones, never flipped. */
+export function isSynthesizedMix(source: Source): boolean {
+  return (
+    source.key === "program-mix" && source.path.endsWith("analysis/audio/program-mix.wav")
+  );
+}
+
 export function sourceDetail(source: Source): string {
   const audioDetail = () => {
     const channels = source.channels ?? 1;

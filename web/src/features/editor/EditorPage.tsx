@@ -64,6 +64,8 @@ export function EditorPage() {
   // POSTs nothing for a missing id) and the label fetch below is skipped.
   const session = useEditorSession(isValidEpisodeId ? episodeId : null);
   const [episodeDetail, setEpisodeDetail] = useState<EpisodeDetail | null>(null);
+  const [editJobBusy, setEditJobBusy] = useState<string | null>(null);
+  const [editJobNote, setEditJobNote] = useState<string | null>(null);
   const episodeTitle = episodeDetail?.title?.trim() ? episodeDetail.title : null;
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const dirtyRef = useRef(session.dirty);
@@ -177,6 +179,31 @@ export function EditorPage() {
     session.reopen();
   };
 
+  const canQueueEditJobs =
+    isValidEpisodeId && (session.state === "editing" || session.state === "saved");
+
+  const queueEditJob = async (kind: "filmcraft_render" | "filmcraft_export") => {
+    setEditJobBusy(kind);
+    setEditJobNote(null);
+    try {
+      const page = await api.listEditRevisions(episodeId, 1);
+      const revision = page.items[0]?.revision;
+      if (!revision) {
+        throw new Error("Save the project in the editor first, then queue this job.");
+      }
+      await api.enqueueJob(kind, episodeId, { revision });
+      setEditJobNote(
+        kind === "filmcraft_render"
+          ? "Rendering stills queued — track it in Jobs."
+          : "Export queued — track it in Jobs.",
+      );
+    } catch (err) {
+      setEditJobNote(err instanceof Error ? err.message : "Could not queue the job.");
+    } finally {
+      setEditJobBusy(null);
+    }
+  };
+
   const canReopen = isValidEpisodeId && session.canReopen;
   const renderReopenButton = () =>
     canReopen ? (
@@ -247,6 +274,33 @@ export function EditorPage() {
           {statusText}
         </p>
         {canReopen ? <span className="shrink-0">{renderReopenButton()}</span> : null}
+        {canQueueEditJobs ? (
+          <span className="flex shrink-0 items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={editJobBusy !== null}
+              onClick={() => void queueEditJob("filmcraft_render")}
+            >
+              Render stills
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={editJobBusy !== null}
+              onClick={() => void queueEditJob("filmcraft_export")}
+            >
+              Export video
+            </Button>
+          </span>
+        ) : null}
+        {editJobNote ? (
+          <span role="status" className="shrink-0 truncate text-sm text-fg-muted">
+            {editJobNote}
+          </span>
+        ) : null}
       </header>
       <div className="border-b border-border bg-bg-surface px-page-x py-1.5">
         <Breadcrumbs items={breadcrumbItems} />

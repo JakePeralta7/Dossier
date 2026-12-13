@@ -1,6 +1,7 @@
 import { ApiError, errorMessage } from "./errors";
 import type {
   EditProxiesPreparing,
+  EditRevision,
   EditSession,
   Episode,
   EpisodeDetail,
@@ -26,6 +27,7 @@ import type {
   SetupStatus,
   Show,
   ShowDetail,
+  Source,
   SpeakerTurn,
   TrainingRun,
   TrainingRunCreate,
@@ -175,14 +177,16 @@ function setupRequest<T>(path: string, token: string, body: unknown): Promise<T>
   });
 }
 
-/** Job kinds that the episode timeline can enqueue from the UI. */
+/** Job kinds the episode timelines can enqueue from the UI. */
 export type AnalysisJobKind =
   | "analyze_episode"
   | "detect_faces"
   | "diarize_episode"
   | "embed_voices"
   | "detect_asd"
-  | "transcribe";
+  | "transcribe"
+  | "filmcraft_render"
+  | "filmcraft_export";
 
 export const api = {
   health: () => request<Health>("/health"),
@@ -228,6 +232,11 @@ export const api = {
     jsonRequest<EpisodeDetail>(`/api/episodes/${episodeId}/season`, "PATCH", {
       season_id: seasonId,
     }),
+  // Operator override of the ingest mic/program-mix classification.
+  setSourceKind: (episodeId: string, sourceId: string, kind: "mic" | "mixed") =>
+    jsonRequest<Source>(`/api/episodes/${episodeId}/sources/${sourceId}/kind`, "PATCH", {
+      kind,
+    }),
   uploadEpisode: (showId: string, input: UploadEpisodeInput) => {
     const form = new FormData();
     form.set("season_id", input.seasonId);
@@ -255,6 +264,10 @@ export const api = {
   // `isProxiesPreparingBody` callers that retry on `retry_after_s`.
   createEditSession: (episodeId: string) =>
     request<EditSession>(`/api/episodes/${episodeId}/edit/session`, { method: "POST" }),
+  listEditRevisions: (episodeId: string, limit = 5) =>
+    request<Page<EditRevision>>(
+      `/api/episodes/${episodeId}/edit/revisions?limit=${limit}`,
+    ),
   // Queues a fresh FilmCraft project build (a new revision on success); this
   // is how the first edit revision is bootstrapped from the UI.
   buildEditProject: (episodeId: string) =>

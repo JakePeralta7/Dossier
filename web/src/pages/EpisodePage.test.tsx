@@ -10,6 +10,7 @@ import {
   makeEpisode,
   makeJob,
   makeSeason,
+  makeSource,
   makeTurn,
   NEW_EPISODE_ID,
   SEASON_ID,
@@ -27,6 +28,11 @@ interface MoveCall {
 interface ExportCall {
   episodeId: string;
   body: unknown;
+}
+
+interface KindCall {
+  sourceId: string;
+  kind: string;
 }
 
 function serveEpisodeApi({
@@ -51,6 +57,7 @@ function serveEpisodeApi({
   const deletes: string[] = [];
   const moves: MoveCall[] = [];
   const builds: string[] = [];
+  const kinds: KindCall[] = [];
 
   server.use(
     http.get("/api/episodes/:id", () => HttpResponse.json(episode)),
@@ -71,6 +78,23 @@ function serveEpisodeApi({
         season_name: season?.name ?? null,
       });
     }),
+    http.patch(
+      "/api/episodes/:id/sources/:sourceId/kind",
+      async ({ params, request }) => {
+        const body = (await request.json()) as { kind: "mic" | "mixed" };
+        const sourceId = String(params.sourceId);
+        kinds.push({ sourceId, kind: body.kind });
+        const source = episode.sources.find((row) => row.id === sourceId);
+        if (!source) {
+          return HttpResponse.json(
+            { code: "NotFoundError", detail: "source missing" },
+            { status: 404 },
+          );
+        }
+        source.kind = body.kind;
+        return HttpResponse.json(source);
+      },
+    ),
     http.get("/api/episodes/:id/tracks", () =>
       HttpResponse.json({ items: [], total: 0, limit: 500, offset: 0 }),
     ),
@@ -135,7 +159,7 @@ function serveEpisodeApi({
     }),
   );
 
-  return { exports, deletes, moves, builds };
+  return { exports, deletes, moves, builds, kinds };
 }
 
 function renderEpisodePage() {
@@ -478,5 +502,36 @@ describe("EpisodePage season breadcrumb and assignment", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("move exploded");
     expect(state.moves).toEqual([{ episodeId: EPISODE_ID, body: { season_id: SEASON_ID } }]);
     expect(select).toHaveValue("");
+  });
+});
+
+describe("EpisodePage source roles", () => {
+  it("reclassifies a microphone as the program mix from the Sources panel", async () => {
+    const user = userEvent.setup();
+    const state = serveEpisodeApi({
+      episode: makeEpisode({
+        sources: [
+          makeSource({ id: "src-cam", kind: "angle", key: "cam", width: 1920, height: 1080 }),
+          makeSource({ id: "src-mic", kind: "mic", key: "host" }),
+          makeSource({
+            id: "src-synth",
+            kind: "mixed",
+            key: "program-mix",
+            path: "shows/x/analysis/audio/program-mix.wav",
+          }),
+        ],
+      }),
+    });
+    renderEpisodePage();
+    await waitForEpisode();
+
+    const select = await screen.findByLabelText("Audio role for host");
+    expect(screen.queryByLabelText("Audio role for cam")).toBeNull();
+    expect(screen.queryByLabelText("Audio role for program-mix")).toBeNull();
+
+    await user.selectOptions(select, "mixed");
+
+    await waitFor(() => expect(state.kinds).toEqual([{ sourceId: "src-mic", kind: "mixed" }]));
+    await waitFor(() => expect(select).toHaveValue("mixed"));
   });
 });

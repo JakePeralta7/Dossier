@@ -27,6 +27,8 @@ from app.api.schemas.episodes import (
     EpisodeIngest,
     EpisodeOut,
     EpisodeSeasonUpdate,
+    SourceKindUpdate,
+    SourceOut,
 )
 from app.api.schemas.errors import errors
 from app.api.schemas.jobs import JobOut
@@ -143,6 +145,23 @@ async def move_episode_to_season(
 
     episode = await service.move_to_season(episode_id, payload.season_id)
     return EpisodeDetailOut.from_row(episode)
+
+
+@router.patch(
+    "/api/episodes/{episode_id}/sources/{source_id}/kind",
+    response_model=SourceOut,
+    responses=errors(404, 422),
+)
+async def set_source_kind(
+    episode_id: UUID,
+    source_id: UUID,
+    payload: SourceKindUpdate,
+    service: EpisodeServiceDep,
+) -> SourceOut:
+    """Override the ingest mic/program-mix classification for one source."""
+
+    source = await service.set_source_kind(episode_id, source_id, payload.kind)
+    return SourceOut.model_validate(source)
 
 
 @router.delete(
