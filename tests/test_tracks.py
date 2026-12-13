@@ -2943,6 +2943,67 @@ async def test_detect_asd_fingerprint_change_invalidates_partial(
 
     assert calls == [0.0, 1.0]
 
+def test_asd_resume_fingerprint_covers_device_and_sampling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services.tracks import (
+        ASD_SCORER_CODE_VERSION,
+        _asd_resume_fingerprint,
+    )
+
+    assert ASD_SCORER_CODE_VERSION
+    track = _track_ref(start_s=0.0, end_s=1.0)
+    base_fp = _asd_resume_fingerprint([track], duration_s=100.0)
+
+    monkeypatch.setattr(settings, "asd_device", "cuda:1")
+    assert _asd_resume_fingerprint([track], duration_s=100.0) != base_fp
+
+    monkeypatch.setattr(settings, "asd_tracked_crops", True)
+    tracked_fp = _asd_resume_fingerprint([track], duration_s=100.0)
+    monkeypatch.setattr(settings, "face_sample_every_s", 9.0)
+    assert _asd_resume_fingerprint([track], duration_s=100.0) != tracked_fp
+
+
+async def test_detect_asd_partial_crosscheck_drops_mismatched_entries(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    angle = next(source for source in episode.sources if source.kind == "angle")
+    await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=angle)
+    await _face_track(uow, episode, start_s=1.0, end_s=2.0, source=angle)
+    scorer = FakeAsdScorer()
+    scorer.frames = {(angle.id, 0.0): [0.1], (angle.id, 1.0): [0.2]}
+    _patch_asd_front_end(monkeypatch, scorer)
+    calls: list[float] = []
+    failing: dict[str, float | None] = {"at": 1.0}
+    _stub_resume_chunk_provider(monkeypatch, calls, failing)
+    service = TrackService(uow, datasets_dir=datasets, store=store)
+
+    with pytest.raises(RuntimeError, match="simulated scoring failure"):
+        await service.detect_asd(episode.id)
+
+    # Corrupt the partial entry's source: cross-check must drop it, so
+    # track 1 is re-scored instead of resumed with foreign frames.
+    prefix = (
+        f"datasets/{_workspace_of(angle)}" if _workspace_of(angle) else "datasets"
+    )
+    partial_key = analysis_key(prefix, "asd.partial.json")
+    partial = json.loads(store.objects[partial_key])
+    partial["tracks"][0]["source_id"] = str(new_uuid7())
+    store.objects[partial_key] = json.dumps(partial).encode("utf-8")
+
+    failing["at"] = None
+    calls.clear()
+    payload_entries = await service.detect_asd(episode.id)
+
+    assert calls == [0.0, 1.0]
+    assert [entry["score"] for entry in payload_entries] == pytest.approx(
+        [0.1, 0.2]
+    )
+
 
 
 

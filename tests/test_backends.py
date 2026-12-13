@@ -400,6 +400,61 @@ def test_light_asd_device_provider_selection() -> None:
     assert _torch_device("3") == "cuda:3"
 
 
+def test_light_asd_cuda_requested_but_absent_fails_loudly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+    import types
+
+    from app.detect.asd import LightAsdScorer
+
+    class FakeSession:
+        def __init__(self, providers: list[str]) -> None:
+            self._providers = providers
+
+        def get_providers(self) -> list[str]:
+            return list(self._providers)
+
+    def fake_module(available: list[str], bind_cuda: bool) -> types.ModuleType:
+        module = types.ModuleType("onnxruntime")
+        module.get_available_providers = lambda: list(available)  # type: ignore[attr-defined]
+
+        def make_session(_path: str, providers: Any = None) -> FakeSession:
+            if bind_cuda:
+                return FakeSession(["CUDAExecutionProvider", "CPUExecutionProvider"])
+            return FakeSession(["CPUExecutionProvider"])
+
+        module.InferenceSession = make_session  # type: ignore[attr-defined]
+        return module
+
+    model = tmp_path / "asd.onnx"
+    model.write_bytes(b"fake")
+
+    # CUDA requested but absent from this build: hard failure, no session.
+    monkeypatch.setitem(
+        sys.modules, "onnxruntime", fake_module(["CPUExecutionProvider"], False)
+    )
+    with pytest.raises(RuntimeError, match="CUDA execution provider is unavailable"):
+        LightAsdScorer(model, device="cuda")
+    # The cpu/default configuration on the same build still constructs.
+    assert LightAsdScorer(model, device="cpu")._session is not None
+    # Provider listed but CUDA libs missing (binds CPU only): also loud.
+    monkeypatch.setitem(
+        sys.modules,
+        "onnxruntime",
+        fake_module(["CUDAExecutionProvider", "CPUExecutionProvider"], False),
+    )
+    with pytest.raises(RuntimeError, match="did not bind"):
+        LightAsdScorer(model, device="cuda:0")
+    # Provider present and binding: constructs.
+    monkeypatch.setitem(
+        sys.modules,
+        "onnxruntime",
+        fake_module(["CUDAExecutionProvider", "CPUExecutionProvider"], True),
+    )
+    assert LightAsdScorer(model, device="cuda")._session is not None
+
+
 def _asd_track(*, start_s: float = 0.0, end_s: float = 1.0) -> FaceTrackData:
     return FaceTrackData(
         source_id=uuid4(),

@@ -14,7 +14,6 @@ checkpoint (see ``docs/models.md``).
 
 from __future__ import annotations
 
-import logging
 import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -37,8 +36,6 @@ _AUDIO_PER_VIDEO = int(MFCC_RATE / VIDEO_FPS)  # 4 MFCC frames per video frame
 # tensor for direct long-sequence callers (the track service already
 # streams 30 s chunks, so this is a safety net there).
 _MAX_CROPS_PER_RUN = 750
-
-logger = logging.getLogger("dossier.asd")
 
 CropProvider = Callable[[FaceTrackData], Sequence[np.ndarray]]
 
@@ -212,20 +209,34 @@ class LightAsdScorer:
                 ) from exc
             available = onnxruntime.get_available_providers()
             providers = _onnx_providers(device, available)
-            if (
-                device
-                and device.strip().lower() not in {"", "cpu"}
-                and "CUDAExecutionProvider" not in available
-            ):
-                logger.warning(
-                    "Light-ASD device %r requested but the CUDA execution "
-                    "provider is unavailable %s; falling back to CPU",
-                    device,
-                    available,
+            cuda_requested = bool(
+                device and device.strip().lower() not in {"", "cpu"}
+            )
+            if cuda_requested and "CUDAExecutionProvider" not in available:
+                # Loud failure, not silent CPU fallback: a cuda request
+                # reaching a CPU-only build is a deployment error the
+                # operator must see at startup/session creation. The
+                # cpu/default configuration never reaches this branch.
+                raise RuntimeError(
+                    f"Light-ASD device {device!r} requested but the CUDA "
+                    f"execution provider is unavailable in this "
+                    f"onnxruntime build (available: {available}); use "
+                    "the worker-gpu image (onnxruntime-gpu) or set "
+                    "asd_device=cpu"
                 )
             self._session = onnxruntime.InferenceSession(
                 str(self.model_path), providers=providers
             )
+            if cuda_requested and (
+                "CUDAExecutionProvider" not in self._session.get_providers()
+            ):
+                raise RuntimeError(
+                    f"Light-ASD device {device!r} requested but the "
+                    f"CUDA execution provider did not bind (session "
+                    f"providers: {self._session.get_providers()}); check "
+                    "the CUDA runtime libraries in this image or set "
+                    "asd_device=cpu"
+                )
         elif suffix in {".pt", ".pth", ".torchscript"}:
             try:
                 import torch

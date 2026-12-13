@@ -1143,13 +1143,17 @@ class TrackService(BaseService):
         self,
         workspace_prefix: str,
         fingerprint: str,
-        known_ids: set[UUID],
+        tracks: Sequence[_TrackRef],
     ) -> tuple[dict[UUID, dict[str, Any]], dict[UUID, float]]:
         """Completed per-track entries from an interrupted detect_asd run.
 
         Only entries stored under the same resume fingerprint count;
         anything else (missing, malformed, stale fingerprint) yields
-        empty maps and the caller re-scores from scratch.
+        empty maps and the caller re-scores from scratch. Each entry
+        is also cross-checked against its DB track (source match,
+        origin inside the track interval, finite scores); mismatches
+        are dropped so a stale or edited partial can never inject
+        foreign frames into the final assembly.
         """
 
         key = analysis_key(workspace_prefix, "asd.partial.json")
@@ -1175,6 +1179,7 @@ class TrackService(BaseService):
                     continue
                 if math.isfinite(value):
                     scores[score_id] = value
+        by_id = {track.id: track for track in tracks}
         done: dict[UUID, dict[str, Any]] = {}
         raw_tracks = payload.get("tracks")
         if not isinstance(raw_tracks, list):
@@ -1196,7 +1201,22 @@ class TrackService(BaseService):
                 source_id = UUID(str(entry["source_id"]))
             except (KeyError, TypeError, ValueError):
                 continue
-            if track_id not in known_ids or track_id in done:
+            track_ref = by_id.get(track_id)
+            if track_ref is None or track_id in done:
+                continue
+            if (
+                source_id != track_ref.source_id
+                or not (
+                    track_ref.start_s - ASD_TIME_EPSILON
+                    <= float(start_raw)
+                    <= track_ref.end_s + ASD_TIME_EPSILON
+                )
+            ):
+                logger.warning(
+                    "dropping ASD partial entry for track %s: does not "
+                    "match the DB track (source/interval)",
+                    track_id,
+                )
                 continue
             values: list[float] = []
             valid = True
@@ -1291,9 +1311,11 @@ class TrackService(BaseService):
             for source in angles
             for track in by_source.get(source.id, [])
         ]
-        fingerprint = _asd_resume_fingerprint(track_refs)
+        fingerprint = _asd_resume_fingerprint(
+            track_refs, duration_s=episode.duration_s
+        )
         done, done_scores = await self._load_asd_partial(
-            prefix, fingerprint, {track.id for track in track_refs}
+            prefix, fingerprint, track_refs
         )
 
         async def write_partial() -> None:
@@ -2771,27 +2793,56 @@ def _asd_frame_better(
     return track_id < best_track_id
 
 
-def _asd_resume_fingerprint(tracks: Sequence[_TrackRef]) -> str:
+# Bump when scoring logic changes (chunking, crops, MFCC, scorer
+# wiring): cached partial entries from older score logic must not
+# be resumed under a new scorer.
+ASD_SCORER_CODE_VERSION = "asd-code-v2"
+
+
+def _asd_resume_fingerprint(
+    tracks: Sequence[_TrackRef], *, duration_s: float | None = None
+) -> str:
     """Resume key for incremental ASD scoring (see detect_asd).
 
-    Covers score-affecting inputs only: model artifact bytes (path
-    string when unreadable), backend name, tracked-crops switch, and
-    the full track set (ids, intervals, boxes, detections). Fusion-only
-    settings (smoothing, competition, aggregation) are excluded on
-    purpose: they re-apply at fuse time and must not invalidate
-    stored frame scores.
+    Covers score-affecting inputs only: scorer code version, model
+    artifact bytes (size+mtime when unreadable, so a replaced weights
+    file at the same path invalidates), backend name, configured
+    device, tracked-crops switch plus the face-sampling inputs when
+    tracked crops are on, and the full track set (ids, intervals,
+    boxes, detections). Fusion-only settings (smoothing,
+    competition, aggregation) are excluded on purpose: they
+    re-apply at fuse time and must not invalidate stored scores.
     """
 
     digest = hashlib.sha256()
+    digest.update(ASD_SCORER_CODE_VERSION.encode("utf-8"))
     model_path = Path(settings.asd_model_path)
     try:
         digest.update(model_path.read_bytes())
     except OSError:
-        digest.update(str(model_path).encode("utf-8"))
+        try:
+            stat = model_path.stat()
+            identity = f"{model_path}:{stat.st_size}:{stat.st_mtime_ns}"
+        except OSError:
+            identity = str(model_path)
+        digest.update(identity.encode("utf-8"))
     digest.update(settings.asd_backend.encode("utf-8"))
+    digest.update(
+        b"device:" + str(settings.asd_device).encode("utf-8")
+    )
     digest.update(
         b"tracked:" + str(bool(settings.asd_tracked_crops)).encode("utf-8")
     )
+    if settings.asd_tracked_crops:
+        # _face_sampling inputs steer the crop gap cap; changing them
+        # changes tracked crops, hence scores.
+        for value in (
+            settings.face_sample_every_s,
+            settings.face_max_frames,
+            settings.face_max_coverage_frames,
+            duration_s or 0.0,
+        ):
+            digest.update(repr(float(value)).encode("utf-8"))
     for track in sorted(tracks, key=lambda item: str(item.id)):
         digest.update(str(track.id).encode("utf-8"))
         digest.update(str(track.source_id).encode("utf-8"))

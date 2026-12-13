@@ -8,6 +8,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgl1 \
 COPY --from=ghcr.io/astral-sh/uv:0.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af /uv /usr/local/bin/uv
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
+# Local onnxruntime shim (path source in the lock) must be present
+# before any uv sync below builds it.
+COPY third_party ./third_party
 
 FROM base AS dev
 RUN uv sync --frozen --extra dev --extra worker --extra asr
@@ -38,5 +41,21 @@ RUN groupadd --gid 10001 dossier \
 USER dossier
 # The runtime container is read-only apart from /tmp: uv must not sync (the
 # image is built from the lock) and its cache belongs on the tmpfs.
+ENV UV_NO_SYNC=1 UV_CACHE_DIR=/tmp/uv-cache
+CMD ["uv", "run", "arq", "app.queue.settings.WorkerSettings"]
+
+# GPU runtime: same worker+asr extras as runtime, plus the worker-gpu
+# extra (CUDA 12 runtime libraries). The onnxruntime distribution is
+# identical in both images (shim -> onnxruntime-gpu); only this stage
+# carries the multi-GB CUDA libs the provider dlopens. The cpu
+# runtime image therefore falls back to CPU sessions everywhere.
+FROM base AS gpu
+RUN uv sync --frozen --no-dev --extra worker --extra asr --extra worker-gpu
+COPY app ./app
+RUN groupadd --gid 10001 dossier \
+    && useradd --uid 10001 --gid dossier --create-home --shell /usr/sbin/nologin dossier \
+    && mkdir -p /data/uploads /data/datasets /data/models /data/runs /data/exports /data/resources /config \
+    && chown -R dossier:dossier /app /data /config
+USER dossier
 ENV UV_NO_SYNC=1 UV_CACHE_DIR=/tmp/uv-cache
 CMD ["uv", "run", "arq", "app.queue.settings.WorkerSettings"]

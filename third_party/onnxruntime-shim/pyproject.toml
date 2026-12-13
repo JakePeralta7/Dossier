@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=84"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "onnxruntime"
+version = "1.24.4"
+description = "Empty shim: resolves to onnxruntime-gpu for the worker-gpu environment (see pyproject [tool.uv.sources])."
+requires-python = ">=3.14"
+dependencies = ["onnxruntime-gpu==1.24.4"]
+
+[tool.setuptools]
+packages = []

@@ -345,7 +345,7 @@ services:
     build:
       context: .
       dockerfile: docker/worker.Dockerfile
-      target: runtime
+      target: gpu
     command: ["uv", "run", "arq", "app.queue.settings.WorkerSettings"]
     environment:
       <<: *app-env

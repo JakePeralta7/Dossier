@@ -45,14 +45,15 @@ dev = [
 worker = [
   "opencv-python-headless>=4.10,<5",
   "sherpa-onnx>=1.12,<2",
-  # GPU build pinned to the CUDA 12 line: 1.24.4 is the newest cp314
-  # wheel whose CUDA provider loads from pip-distributed CUDA 12
-  # runtime libraries (1.32 needs system CUDA 13 + cuDNN 9, absent
-  # from python:3.14-slim). Verified in a --gpus all throwaway
-  # container: tiny MatMul and the real asd.onnx both session-bind
-  # CUDAExecutionProvider. Linux-only runtime libs (Windows hosts
-  # run the CPU provider via fallback).
-  "onnxruntime-gpu==1.24.4",
+  "onnxruntime>=1.20,<2",
+]
+# GPU worker extra (worker-gpu image only): the CUDA 12 runtime
+# libraries the onnxruntime-gpu provider dlopens. The onnxruntime
+# distribution itself is resolved globally through the shim source
+# under [tool.uv.sources] below (see there for the determinism
+# argument); this extra only adds the multi-GB runtime libraries,
+# so cpu-only images carry the GPU wheel but never these.
+worker-gpu = [
   "nvidia-cublas-cu12; sys_platform == 'linux'",
   "nvidia-cuda-runtime-cu12; sys_platform == 'linux'",
   "nvidia-cudnn-cu12; sys_platform == 'linux'",
@@ -69,6 +70,26 @@ worker = [
 asr = [
   "faster-whisper>=1.1,<2",
 ]
+
+[[tool.uv.index]]
+name = "pypi"
+url = "https://pypi.org/simple"
+default = true
+
+[tool.uv.sources]
+# Every `onnxruntime` requirement (direct worker dep and transitive
+# via faster-whisper) resolves to the local shim package, whose only
+# job is pulling onnxruntime-gpu==1.24.4. The shim ships no module
+# files, so the GPU distribution is deterministically the single
+# provider of the `onnxruntime` package in every environment -
+# no dual-distribution install race. Alternatives tested and
+# rejected: override-dependencies with a different dist name is
+# ignored by uv resolution (plain entry survives), and marker-
+# scoped sources never match transitive requirements.
+# Supported platforms are Windows/Linux x86_64 (the GPU wheel has
+# no darwin/aarch64 builds; those syncs would fail to find a wheel
+# instead of silently degrading).
+onnxruntime = [{ path = "third_party/onnxruntime-shim" }]
 
 [tool.setuptools.packages.find]
 include = ["app*"]
