@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { makeSource, makeTrack, makeTurn } from "../../test/fixtures";
@@ -82,5 +82,32 @@ describe("Timeline accessibility", () => {
     );
     expect(screen.getByText("No duration yet")).toBeInTheDocument();
     expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+  });
+
+  it("shows the delayed loading state instead of the empty state while fetching", () => {
+    vi.useFakeTimers();
+    try {
+      render(
+        <Timeline
+          duration={0}
+          currentTime={0}
+          tracks={[]}
+          turns={[]}
+          sources={[]}
+          selectedSourceId=""
+          onSeek={() => {}}
+          loading
+        />,
+      );
+      // Before the delay elapses: no spinner flash, and crucially no
+      // misleading empty state while the data is still in flight.
+      expect(screen.queryByText("No duration yet")).not.toBeInTheDocument();
+      expect(screen.queryByText("Loading timeline…")).not.toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(250));
+      expect(screen.getByText("Loading timeline…")).toBeInTheDocument();
+      expect(screen.queryByText("No duration yet")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

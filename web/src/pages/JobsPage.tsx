@@ -184,7 +184,7 @@ export function JobsPage() {
                             aria-expanded={isExpanded}
                             aria-controls={isExpanded ? detailId : undefined}
                             aria-label={`${jobKindLabel(job.kind)}, created ${formatDateTime(job.created_at) ?? "—"}`}
-                            className="flex cursor-pointer items-center gap-2 text-start focus:outline-none focus:ring-1 focus:ring-accent-500/40"
+                            className="focus-ring flex cursor-pointer items-center gap-2 rounded-sm text-start"
                             onClick={() => toggleJob(job)}
                           >
                             {isExpanded ? (

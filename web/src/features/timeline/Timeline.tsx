@@ -1,6 +1,7 @@
-import { Card, CardBody, CardHeader, cn, EmptyState } from "@ui";
+import { Card, CardBody, CardHeader, cn, EmptyState, Loading } from "@ui";
 import { faceLabel, formatTimestamp, speakerLabel } from "../../api/format";
 import type { FaceTrack, Source, SpeakerTurn } from "../../api/types";
+import { useDelayedLoading } from "../../components/useDelayedLoading";
 
 export interface TimelineProps {
   duration: number;
@@ -10,6 +11,8 @@ export interface TimelineProps {
   sources: Source[];
   selectedSourceId: string;
   onSeek: (seconds: number) => void;
+  /** Tracks/turns are still fetching: delayed spinner, never the empty state. */
+  loading?: boolean;
 }
 
 const TRACK_TONES = [
@@ -34,7 +37,9 @@ export function Timeline({
   sources,
   selectedSourceId,
   onSeek,
+  loading = false,
 }: TimelineProps) {
+  const showSpinner = useDelayedLoading(loading);
   const selected = sources.find((source) => source.id === selectedSourceId) ?? null;
   const lanes = groupByCluster(tracks.filter((track) => track.source_id === selectedSourceId));
   const turnLanes = groupByCluster(turns);
@@ -55,95 +60,101 @@ export function Timeline({
         }
       />
       <CardBody>
-        {safeDuration <= 0 ? (
-          <EmptyState
-            title="No duration yet"
-            description="Load a source or finish ingest to render the timeline."
-          />
-        ) : (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between text-xs text-fg-subtle">
-              <span>0:00</span>
-              <span>{formatTimestamp(safeDuration)}</span>
-            </div>
+        <div aria-busy={loading || undefined}>
+          {showSpinner ? (
+            <Loading label="Loading timeline…" />
+          ) : safeDuration <= 0 ? (
+            loading ? null : (
+              <EmptyState
+                title="No duration yet"
+                description="Load a source or finish ingest to render the timeline."
+              />
+            )
+          ) : (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between text-xs text-fg-subtle">
+                <span>0:00</span>
+                <span>{formatTimestamp(safeDuration)}</span>
+              </div>
 
-            <div className="relative space-y-2 rounded-lg border border-border bg-bg-inset p-3">
+              <div className="relative space-y-2 rounded-lg border border-border bg-bg-inset p-3">
+                <div
+                  aria-hidden
+                  className="pointer-events-none absolute inset-y-0 w-px bg-accent-500"
+                  style={{ left: `${percent(currentTime, safeDuration)}%` }}
+                />
+
+                <LaneLabel label="Speaker turns" count={turns.length} />
+                {turnLanes.length === 0
+                  ? null
+                  : turnLanes.map((lane, index) => (
+                      <div key={lane.cluster} className="relative h-7">
+                        <span className="absolute -top-4 left-0 truncate text-caption uppercase tracking-wide text-fg-subtle">
+                          {speakerLabel(lane.cluster)}
+                        </span>
+                        {lane.items.map((turn) => (
+                          <button
+                            key={turn.id}
+                            type="button"
+                            title={`${speakerLabel(lane.cluster)} · ${formatTimestamp(turn.start_s)}–${formatTimestamp(turn.end_s)}`}
+                            aria-label={`Speaker turn (${speakerLabel(lane.cluster)}) from ${formatTimestamp(turn.start_s)} to ${formatTimestamp(turn.end_s)}`}
+                            onClick={() => onSeek((turn.start_s + turn.end_s) / 2)}
+                            className={cn(
+                              "focus-ring absolute top-0 h-6 min-w-6 rounded-sm border text-caption text-fg transition-opacity hover:opacity-80",
+                              TURN_TONES[index % TURN_TONES.length],
+                            )}
+                            style={blockStyle(turn.start_s, turn.end_s, safeDuration)}
+                          />
+                        ))}
+                      </div>
+                    ))}
+
+                <LaneLabel
+                  label="Face tracks"
+                  count={lanes.reduce((sum, lane) => sum + lane.items.length, 0)}
+                />
+                {lanes.length === 0
+                  ? null
+                  : lanes.map((lane, index) => (
+                      <div key={lane.cluster} className="relative h-7">
+                        <span className="absolute -top-4 left-0 truncate text-caption uppercase tracking-wide text-fg-subtle">
+                          {faceLabel(lane.cluster)}
+                        </span>
+                        {lane.items.map((track) => (
+                          <button
+                            key={track.id}
+                            type="button"
+                            title={`${faceLabel(lane.cluster)} · ${formatTimestamp(track.start_s)}–${formatTimestamp(track.end_s)} · ${Math.round(track.quality * 100)}%`}
+                            aria-label={`${faceLabel(lane.cluster)} track from ${formatTimestamp(track.start_s)} to ${formatTimestamp(track.end_s)}`}
+                            onClick={() => onSeek((track.start_s + track.end_s) / 2)}
+                            className={cn(
+                              "focus-ring absolute top-0 h-6 min-w-6 rounded-sm border text-caption text-fg transition-opacity hover:opacity-80",
+                              TRACK_TONES[index % TRACK_TONES.length],
+                            )}
+                            style={blockStyle(track.start_s, track.end_s, safeDuration)}
+                          />
+                        ))}
+                      </div>
+                    ))}
+              </div>
+
               <div
-                aria-hidden
-                className="pointer-events-none absolute inset-y-0 w-px bg-accent-500"
-                style={{ left: `${percent(currentTime, safeDuration)}%` }}
-              />
-
-              <LaneLabel label="Speaker turns" count={turns.length} />
-              {turnLanes.length === 0
-                ? null
-                : turnLanes.map((lane, index) => (
-                    <div key={lane.cluster} className="relative h-7">
-                      <span className="absolute -top-4 left-0 truncate text-[10px] uppercase tracking-wide text-fg-subtle">
-                        {speakerLabel(lane.cluster)}
-                      </span>
-                      {lane.items.map((turn) => (
-                        <button
-                          key={turn.id}
-                          type="button"
-                          title={`${speakerLabel(lane.cluster)} · ${formatTimestamp(turn.start_s)}–${formatTimestamp(turn.end_s)}`}
-                          aria-label={`Speaker turn (${speakerLabel(lane.cluster)}) from ${formatTimestamp(turn.start_s)} to ${formatTimestamp(turn.end_s)}`}
-                          onClick={() => onSeek((turn.start_s + turn.end_s) / 2)}
-                          className={cn(
-                            "focus-ring absolute top-0 h-6 min-w-6 rounded-sm border text-[10px] text-fg transition-opacity hover:opacity-80",
-                            TURN_TONES[index % TURN_TONES.length],
-                          )}
-                          style={blockStyle(turn.start_s, turn.end_s, safeDuration)}
-                        />
-                      ))}
-                    </div>
-                  ))}
-
-              <LaneLabel
-                label="Face tracks"
-                count={lanes.reduce((sum, lane) => sum + lane.items.length, 0)}
-              />
-              {lanes.length === 0
-                ? null
-                : lanes.map((lane, index) => (
-                    <div key={lane.cluster} className="relative h-7">
-                      <span className="absolute -top-4 left-0 truncate text-[10px] uppercase tracking-wide text-fg-subtle">
-                        {faceLabel(lane.cluster)}
-                      </span>
-                      {lane.items.map((track) => (
-                        <button
-                          key={track.id}
-                          type="button"
-                          title={`${faceLabel(lane.cluster)} · ${formatTimestamp(track.start_s)}–${formatTimestamp(track.end_s)} · ${Math.round(track.quality * 100)}%`}
-                          aria-label={`${faceLabel(lane.cluster)} track from ${formatTimestamp(track.start_s)} to ${formatTimestamp(track.end_s)}`}
-                          onClick={() => onSeek((track.start_s + track.end_s) / 2)}
-                          className={cn(
-                            "focus-ring absolute top-0 h-6 min-w-6 rounded-sm border text-[10px] text-fg transition-opacity hover:opacity-80",
-                            TRACK_TONES[index % TRACK_TONES.length],
-                          )}
-                          style={blockStyle(track.start_s, track.end_s, safeDuration)}
-                        />
-                      ))}
-                    </div>
-                  ))}
+                role="progressbar"
+                aria-label="Playback position"
+                aria-valuemin={0}
+                aria-valuemax={Math.round(safeDuration)}
+                aria-valuenow={Math.round(safeTime)}
+                aria-valuetext={`${formatTimestamp(safeTime)} of ${formatTimestamp(safeDuration)}`}
+                className="relative h-1.5 overflow-hidden rounded-full bg-bg-muted"
+              >
+                <div
+                  className="h-full rounded-full bg-accent-500"
+                  style={{ width: `${percent(safeTime, safeDuration)}%` }}
+                />
+              </div>
             </div>
-
-            <div
-              role="progressbar"
-              aria-label="Playback position"
-              aria-valuemin={0}
-              aria-valuemax={Math.round(safeDuration)}
-              aria-valuenow={Math.round(safeTime)}
-              aria-valuetext={`${formatTimestamp(safeTime)} of ${formatTimestamp(safeDuration)}`}
-              className="relative h-1.5 overflow-hidden rounded-full bg-bg-muted"
-            >
-              <div
-                className="h-full rounded-full bg-accent-500"
-                style={{ width: `${percent(safeTime, safeDuration)}%` }}
-              />
-            </div>
-          </div>
-        )}
+          )}
+        </div>
       </CardBody>
     </Card>
   );

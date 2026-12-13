@@ -1,8 +1,9 @@
-import { Badge, Switch } from "@ui";
+import { Badge, Spinner, Switch } from "@ui";
 import { User } from "lucide-react";
 import { type KeyboardEvent, useId, useRef, useState } from "react";
 import { api } from "../../api/client";
 import { formatDuration } from "../../api/format";
+import { useDelayedLoading } from "../../components/useDelayedLoading";
 import { draftStatusFor, subjectMicLabel } from "./review";
 import { persistShortcuts, readShortcutsEnabled } from "./shortcuts";
 import type { Subject } from "./types";
@@ -11,6 +12,8 @@ export interface SubjectQueueProps {
   subjects: Subject[];
   selectedCluster: string | null;
   onSelect: (cluster: string) => void;
+  /** Subjects are still fetching: delayed spinner instead of an empty rail. */
+  loading?: boolean;
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -83,7 +86,13 @@ function FaceThumb({ trackId, label }: { trackId: string; label: string }) {
  * A single responsive rail serves both the desktop column and the mobile
  * horizontal strip, so the shortcut is never bound twice.
  */
-export function SubjectQueue({ subjects, selectedCluster, onSelect }: SubjectQueueProps) {
+export function SubjectQueue({
+  subjects,
+  selectedCluster,
+  onSelect,
+  loading = false,
+}: SubjectQueueProps) {
+  const showSpinner = useDelayedLoading(loading);
   const itemRefs = useRef(new Map<string, HTMLButtonElement>());
   const queueRef = useRef<HTMLDivElement>(null);
   const [enabled, setEnabled] = useState(readShortcutsEnabled);
@@ -134,7 +143,7 @@ export function SubjectQueue({ subjects, selectedCluster, onSelect }: SubjectQue
   };
 
   return (
-    <div className="space-y-2">
+    <div aria-busy={loading || undefined} className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p id={hintId} className="case-meta">
           {enabled
@@ -155,70 +164,84 @@ export function SubjectQueue({ subjects, selectedCluster, onSelect }: SubjectQue
         </span>
       </div>
 
-      <div
-        ref={queueRef}
-        role="listbox"
-        aria-label="Subject queue"
-        aria-activedescendant={selectedIndex >= 0 ? optionId(selectedIndex) : undefined}
-        tabIndex={0}
-        onKeyDown={handleKeyDown}
-        className="focus-ring flex gap-2 overflow-x-auto rounded-sm pb-2 lg:flex-col lg:overflow-x-visible lg:pb-0"
-      >
-        {subjects.map((subject, index) => {
-          const selected = subject.cluster === selectedCluster;
-          const status = statusFor(subject);
-          const micLabel = subjectMicLabel(subject);
-          return (
-            <button
-              key={subject.cluster}
-              id={optionId(index)}
-              ref={(node) => {
-                if (node) itemRefs.current.set(subject.cluster, node);
-                else itemRefs.current.delete(subject.cluster);
-              }}
-              type="button"
-              role="option"
-              aria-selected={selected}
-              tabIndex={enabled ? -1 : 0}
-              onClick={() => onSelect(subject.cluster)}
-              className="case-queue-item flex min-w-60 shrink-0 items-center gap-3 p-2 text-left lg:w-full lg:min-w-0"
-            >
-              <span className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-sm border border-border bg-bg-muted">
-                {subject.faceTrackId ? (
-                  <FaceThumb
-                    key={subject.faceTrackId}
-                    trackId={subject.faceTrackId}
-                    label={subject.code}
-                  />
-                ) : (
-                  <span className="case-silhouette flex h-full w-full items-center justify-center">
-                    <User size={22} aria-hidden="true" />
-                  </span>
-                )}
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="case-meta block">{subject.code}</span>
-                <span className="block truncate text-sm font-medium text-fg">
-                  {micLabel ?? subject.personName ?? (
-                    <>
-                      <span className="sr-only">Unidentified</span>
-                      <span className="case-redaction" aria-hidden="true" />
-                    </>
+      {loading ? (
+        showSpinner ? (
+          <p
+            role="status"
+            aria-busy="true"
+            className="flex items-center gap-2 text-sm text-fg-muted"
+          >
+            <Spinner /> Loading subjects…
+          </p>
+        ) : null
+      ) : (
+        <div
+          ref={queueRef}
+          role="listbox"
+          aria-label="Subject queue"
+          aria-activedescendant={selectedIndex >= 0 ? optionId(selectedIndex) : undefined}
+          tabIndex={0}
+          onKeyDown={handleKeyDown}
+          className="focus-ring flex gap-2 overflow-x-auto rounded-sm pb-2 lg:flex-col lg:overflow-x-visible lg:pb-0"
+        >
+          {subjects.map((subject, index) => {
+            const selected = subject.cluster === selectedCluster;
+            const status = statusFor(subject);
+            const micLabel = subjectMicLabel(subject);
+            return (
+              <button
+                key={subject.cluster}
+                id={optionId(index)}
+                ref={(node) => {
+                  if (node) itemRefs.current.set(subject.cluster, node);
+                  else itemRefs.current.delete(subject.cluster);
+                }}
+                type="button"
+                role="option"
+                aria-selected={selected}
+                tabIndex={enabled ? -1 : 0}
+                onClick={() => onSelect(subject.cluster)}
+                className="case-queue-item focus-ring flex min-w-60 shrink-0 items-center gap-3 p-2 text-left lg:w-full lg:min-w-0"
+              >
+                <span className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-sm border border-border bg-bg-muted">
+                  {subject.faceTrackId ? (
+                    <FaceThumb
+                      key={subject.faceTrackId}
+                      trackId={subject.faceTrackId}
+                      label={subject.code}
+                    />
+                  ) : (
+                    <span className="case-silhouette flex h-full w-full items-center justify-center">
+                      <User size={22} aria-hidden="true" />
+                    </span>
                   )}
                 </span>
-                {micLabel && subject.personName ? (
-                  <span className="block truncate text-xs text-fg-muted">{subject.personName}</span>
-                ) : null}
-                <span className="mt-1 flex flex-wrap items-center gap-2">
-                  {micLabel ? <Badge variant="info">Dedicated mic</Badge> : null}
-                  <Badge variant={status.variant}>{status.label}</Badge>
-                  <span className="case-meta">{formatDuration(subject.durationS)}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="case-meta block">{subject.code}</span>
+                  <span className="block truncate text-sm font-medium text-fg">
+                    {micLabel ?? subject.personName ?? (
+                      <>
+                        <span className="sr-only">Unidentified</span>
+                        <span className="case-redaction" aria-hidden="true" />
+                      </>
+                    )}
+                  </span>
+                  {micLabel && subject.personName ? (
+                    <span className="block truncate text-xs text-fg-muted">
+                      {subject.personName}
+                    </span>
+                  ) : null}
+                  <span className="mt-1 flex flex-wrap items-center gap-2">
+                    {micLabel ? <Badge variant="info">Dedicated mic</Badge> : null}
+                    <Badge variant={status.variant}>{status.label}</Badge>
+                    <span className="case-meta">{formatDuration(subject.durationS)}</span>
+                  </span>
                 </span>
-              </span>
-            </button>
-          );
-        })}
-      </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

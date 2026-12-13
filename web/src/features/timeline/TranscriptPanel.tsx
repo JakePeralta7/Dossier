@@ -4,6 +4,7 @@ import { useState } from "react";
 import { ApiError, api } from "../../api/client";
 import { formatTimestamp, speakerLabel } from "../../api/format";
 import type { Transcript } from "../../api/types";
+import { useDelayedLoading } from "../../components/useDelayedLoading";
 
 export interface TranscriptPanelProps {
   episodeId: string;
@@ -34,6 +35,7 @@ export function TranscriptPanel({ episodeId, onSeek, onRunTranscription }: Trans
   // is an empty state, not a failure (and the backend detail would leak a
   // Python UUID repr if shown verbatim).
   const [missing, setMissing] = useState(false);
+  const showSpinner = useDelayedLoading(loading);
 
   const load = async () => {
     setLoading(true);
@@ -69,13 +71,14 @@ export function TranscriptPanel({ episodeId, onSeek, onRunTranscription }: Trans
         title="Transcript"
         description="Stored transcript. Click a segment to seek."
         actions={
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="sm"
             aria-expanded={open}
             aria-controls={open ? "episode-transcript-body" : undefined}
             aria-label={open ? "Hide transcript" : "Show transcript"}
             onClick={toggle}
-            className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-sm text-fg transition-colors hover:bg-bg-inset focus:outline-none focus:ring-1 focus:ring-accent-500/40"
           >
             {open ? (
               <ChevronDown size={14} className="text-fg-subtle" />
@@ -83,12 +86,12 @@ export function TranscriptPanel({ episodeId, onSeek, onRunTranscription }: Trans
               <ChevronRight size={14} className="text-fg-subtle" />
             )}
             <span>{open ? "Hide" : "Show"}</span>
-          </button>
+          </Button>
         }
       />
       {open ? (
         <CardBody>
-          <div id="episode-transcript-body" className="space-y-3">
+          <div id="episode-transcript-body" aria-busy={loading || undefined} className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               {transcript ? (
                 <p className="text-sm text-fg-muted">
@@ -105,7 +108,9 @@ export function TranscriptPanel({ episodeId, onSeek, onRunTranscription }: Trans
               ) : null}
             </div>
             {loading ? (
-              <Loading label="Loading transcript…" />
+              showSpinner ? (
+                <Loading label="Loading transcript…" />
+              ) : null
             ) : missing ? (
               <EmptyState
                 title="No transcript yet"
@@ -140,7 +145,7 @@ export function TranscriptPanel({ episodeId, onSeek, onRunTranscription }: Trans
                         aria-label={`Seek to ${formatTimestamp(segment.start_s)} to ${formatTimestamp(segment.end_s)}${segment.speaker ? `, ${speakerLabel(segment.speaker)}` : ""}: ${segment.text}`}
                         className={cn(
                           "flex w-full items-baseline gap-3 px-3 py-2 text-left transition-colors",
-                          "hover:bg-bg-muted focus:outline-none focus:ring-1 focus:ring-accent-500/40",
+                          "focus-ring hover:bg-bg-muted",
                         )}
                       >
                         <span className="shrink-0 text-xs tabular-nums text-fg-subtle">
