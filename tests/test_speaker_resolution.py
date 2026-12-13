@@ -150,8 +150,27 @@ def test_segment_attribution_majority_tie_and_coverage() -> None:
         ResolvedTurnRef("mic:ben", 0.0, 4.0, ben, "Ben", 0.99, "mic"),
     ]
     tied = segment_attribution(0.0, 4.0, tied_turns)
-    assert tied.tie is True
+    # Identical summed and single-turn coverage: earliest start (equal
+    # here), then name -- attributed, but confidence halved by the tie.
+    assert tied.tie is True and tied.person_id == ada
     assert tied.confidence is not None and tied.confidence < 0.5
+    # Earliest turn start breaks a saturated tie before name does.
+    earlier_ben = [
+        ResolvedTurnRef("mic:ada", 0.0, 4.0, ada, "Ada", 0.99, "mic"),
+        ResolvedTurnRef("mic:ben", -5.0, 4.0, ben, "Ben", 0.99, "mic"),
+    ]
+    earliest = segment_attribution(0.0, 4.0, earlier_ben)
+    assert earliest.person_id == ben and earliest.tie is True
+    # Summed tie broken by the longest single covering turn (Ben's one
+    # 4 s turn beats Ada's two 2 s fragments), confidence still halved.
+    fragmented = [
+        ResolvedTurnRef("mic:ada", 0.0, 2.0, ada, "Ada", 0.99, "mic"),
+        ResolvedTurnRef("mic:ada", 2.0, 4.0, ada, "Ada", 0.99, "mic"),
+        ResolvedTurnRef("mic:ben", 0.0, 4.0, ben, "Ben", 0.99, "mic"),
+    ]
+    secondary = segment_attribution(0.0, 4.0, fragmented)
+    assert secondary.person_id == ben and secondary.tie is True
+    assert secondary.confidence is not None and secondary.confidence < 0.5
     # Below the 50% coverage gate: no person, label falls back, not blank.
     stray = segment_attribution(
         10.0,

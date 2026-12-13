@@ -451,13 +451,16 @@ def segment_attribution(
     when that total covers at least SEGMENT_COVERAGE (50%) of the segment
     -- the same gate TranscribeService.speaker_for applies to clusters,
     so a stray overlap in a pause never attributes speech. Ties in total
-    overlap are broken by person name for determinism, and the segment
-    confidence is *lowered* by the ambiguity factor
+    overlap are common under concurrent mic bleed (every lav's turns
+    cover the whole segment, so totals saturate at the segment duration)
+    and are broken by evidence, never by name alone: longest single
+    covering turn first (the producer's own criterion), then earliest
+    turn start; person name is only the deterministic last resort. A
+    tied segment's confidence is *lowered* by the ambiguity factor
     ``winner / (winner + runner_up)`` (exactly 0.5 on a tie, 1.0 with no
     runner-up), so concurrent bleed turns cannot produce near-certain
     labels. Confidence otherwise is the overlap-weighted mean of the
     winning turns' resolution confidences.
-
     The speaker label is the person name when attributed; otherwise the
     stored producer label, else the cluster with the longest overlap,
     else UNKNOWN_SPEAKER -- never blank once resolution has run.
@@ -467,6 +470,8 @@ def segment_attribution(
     end_s = float(end_s)
     duration = end_s - start_s
     per_person: dict[tuple[UUID, str], float] = {}
+    per_person_single: dict[tuple[UUID, str], float] = {}
+    per_person_earliest: dict[tuple[UUID, str], float] = {}
     weighted_conf: dict[tuple[UUID, str], float] = {}
     per_kind: dict[tuple[UUID, str], dict[str, float]] = {}
     best_cluster: tuple[float, float, str] | None = None
@@ -481,6 +486,10 @@ def segment_attribution(
             continue
         key = (turn.person_id, turn.person_name)
         per_person[key] = per_person.get(key, 0.0) + overlap
+        per_person_single[key] = max(per_person_single.get(key, 0.0), overlap)
+        per_person_earliest[key] = min(
+            per_person_earliest.get(key, float("inf")), float(turn.start_s)
+        )
         weighted_conf[key] = weighted_conf.get(key, 0.0) + overlap * _clip01(
             float(turn.confidence or 0.0)
         )
@@ -490,7 +499,16 @@ def segment_attribution(
     fallback = stored_speaker or (best_cluster[2] if best_cluster else None) or UNKNOWN_SPEAKER
     if not per_person:
         return SegmentAttribution(None, None, None, None, fallback, False)
-    ranked = sorted(per_person.items(), key=lambda item: (-item[1], item[0][1], str(item[0][0])))
+    ranked = sorted(
+        per_person.items(),
+        key=lambda item: (
+            -item[1],
+            -per_person_single[item[0]],
+            per_person_earliest[item[0]],
+            item[0][1],
+            str(item[0][0]),
+        ),
+    )
     (winner_id, winner_name), winner_overlap = ranked[0]
     runner_overlap = ranked[1][1] if len(ranked) > 1 else 0.0
     tie = runner_overlap > 0 and abs(winner_overlap - runner_overlap) <= 1e-9
