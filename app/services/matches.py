@@ -1197,9 +1197,24 @@ class MatchService(BaseService):
         persons = await self._enrolled_centroids(episode.show_id)
         overviews = [self._cluster_overview(grouping, group) for _k, group in grouping.groups]
         group_by_key = dict(grouping.groups)
-        confirmed = [
-            ov for ov in overviews if ov.confirmed and ov.person_id is not None
-        ]
+        def _operator_confirmed(ov: FaceClusterOverview) -> bool:
+            # Auto-assigned clusters are not labels: counting them would
+            # let the fit reinforce its own previous decisions.
+            if not ov.confirmed or ov.person_id is None:
+                return False
+            info = grouping.auto_info.get(ov.key)
+            return not (
+                info is not None
+                and info.method == "auto"
+                and info.person_id == ov.person_id
+            )
+
+        confirmed = [ov for ov in overviews if _operator_confirmed(ov)]
+        auto_excluded_n = sum(
+            1
+            for ov in overviews
+            if ov.confirmed and ov.person_id is not None and not _operator_confirmed(ov)
+        )
         genuine_raw_n = 0
         # Distinct genuine relationships, keyed by unordered cluster-pair
         # identity. The print (leave-one-out) path and the cross-centroid
@@ -1255,26 +1270,37 @@ class MatchService(BaseService):
                     continue
                 remaining.append(row)
             if remaining:
-                own_centre = centroid([list(r.embedding) for r in remaining])
-                own = cosine(centre, own_centre)
-                if own is not None:
-                    sources: set[str] = set()
-                    for row in remaining:
-                        for other_key in person_clusters[overview.person_id]:
-                            other_rep = self._representative(
-                                group_by_key[other_key]
-                            ).embedding
-                            other_sim = cosine(row.embedding, other_rep)
-                            if other_sim is not None and other_sim >= 0.999:
-                                sources.add(other_key)
-                    if sources:
-                        pair_key = tuple(sorted({overview.key} | sources))
-                    else:
+                # Score each remaining print against its own source cluster
+                # (the confirmed cluster whose representative it derives
+                # from), so every genuine key stays a two-cluster pair.
+                # Prints from no cluster here (other episodes) form one
+                # external bucket keyed by their ids.
+                by_source: dict[str, list[Faceprint]] = {}
+                for row in remaining:
+                    source_key: str | None = None
+                    for other_key in person_clusters[overview.person_id]:
+                        other_rep = self._representative(
+                            group_by_key[other_key]
+                        ).embedding
+                        other_sim = cosine(row.embedding, other_rep)
+                        if other_sim is not None and other_sim >= 0.999:
+                            source_key = other_key
+                            break
+                    by_source.setdefault(source_key or "external", []).append(row)
+                for source_key, source_rows in sorted(by_source.items()):
+                    own_centre = centroid([list(r.embedding) for r in source_rows])
+                    own = cosine(centre, own_centre)
+                    if own is None:
+                        continue
+                    pair_key: tuple[str, ...]
+                    if source_key == "external":
                         pair_key = (
                             overview.key,
                             "prints:"
-                            + ",".join(sorted(str(r.id) for r in remaining)),
+                            + ",".join(sorted(str(r.id) for r in source_rows)),
                         )
+                    else:
+                        pair_key = tuple(sorted((overview.key, source_key)))
                     record_pair(pair_key, own, own - worst_impostor, prefer=False)
         for keys in person_clusters.values():
             for index, left in enumerate(keys):
@@ -1320,6 +1346,8 @@ class MatchService(BaseService):
             "fit_recall": round(recall, 4),
             "separable": separable,
             "preliminary": True,
+            "operator_labelled_only": True,
+            "auto_clusters_excluded_n": auto_excluded_n,
             "caveat": "preliminary same-episode fit; precision unmeasured "
             "until an independent golden check",
         }
@@ -1578,21 +1606,11 @@ class MatchService(BaseService):
                 "face clusters were updated concurrently; retry the operation"
             ) from exc
 
-    async def _apply_derived_seats(
-        self, episode: Episode, grouping: _FaceGrouping
-    ) -> tuple[tuple[DerivedSeat, ...], tuple[DerivedSeatRemoved, ...]]:
-        """Reconcile derived seats with confirmed assignments (lock held).
+    def _desired_seats_from_grouping(
+        self, grouping: _FaceGrouping
+    ) -> dict[tuple[UUID, str], tuple[float, float, float, int]]:
+        """Desired derived seats from one episode grouping's confirmed clusters."""
 
-        Desired seats are recomputed from the grouping's confirmed
-        clusters. Derived rows that are no longer desired are deleted
-        (revocation/reassignment cascade), desired derived rows are
-        upserted, and manual rows are never touched: an operator
-        adjustment survives both re-derivation and cascade, and wins
-        over a derived seat for the same (person, camera). Callers own
-        the transaction and episode lock.
-        """
-
-        seats_repo = self._uow.repo(SeatRepository)
         samples: dict[tuple[UUID, str], list[tuple[float, float]]] = defaultdict(list)
         for _key, group in grouping.groups:
             overview = self._cluster_overview(grouping, group)
@@ -1616,6 +1634,37 @@ class MatchService(BaseService):
                 min(1.0, max(0.0, within * min(1.0, len(points) / 50.0))), 4
             )
             desired[key] = (float(cx), float(cy), float(confidence), len(points))
+        return desired
+    async def _apply_derived_seats(
+        self, episode: Episode, grouping: _FaceGrouping
+    ) -> tuple[tuple[DerivedSeat, ...], tuple[DerivedSeatRemoved, ...]]:
+        """Reconcile derived seats with confirmed assignments (lock held).
+
+        Desired seats are the UNION over every episode of the show:
+        the seat PK is (person, camera) with no episode dimension, so a
+        seat must survive while ANY episode's current confirmed
+        assignment still derives it (a per-episode desired set would
+        delete other episodes' live seats on every cascade here). Cost
+        is one grouping per episode of the show per cascade, bounded by
+        show size. Derived rows desired by no episode are deleted
+        (revocation/reassignment cascade), desired derived rows are
+        upserted, and manual rows are never touched: an operator
+        adjustment survives both re-derivation and cascade, and wins
+        over a derived seat for the same (person, camera). Callers own
+        the transaction and episode lock.
+        """
+
+        seats_repo = self._uow.repo(SeatRepository)
+        desired = self._desired_seats_from_grouping(grouping)
+        episodes = await self._uow.repo(EpisodeRepository).list_for_show(
+            episode.show_id
+        )
+        for other in episodes:
+            if other.id == episode.id:
+                continue
+            other_grouping = await self._face_grouping(other)
+            for key, value in self._desired_seats_from_grouping(other_grouping).items():
+                desired.setdefault(key, value)
         existing = {
             (seat.person_id, seat.camera_key): seat
             for seat in await seats_repo.list_for_show(episode.show_id)

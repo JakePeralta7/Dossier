@@ -552,6 +552,80 @@ async def test_manual_seat_survives_rederivation_and_revoke(
     await service.assign_face_cluster(episode.id, a_wide_key, person_id=None)
     seat = await repo.get(person_a.id, "wide")
     assert seat is not None and seat.cx == pytest.approx(0.11)
+async def test_seat_cascade_is_show_wide_across_episodes(uow: UnitOfWork) -> None:
+    show, episode_a, _sources, person_a, _person_b, tracks = await _world(uow)
+    service = await _enrol_ab(uow, episode_a.id, tracks, person_a.id, _person_b.id)
+    season_b, _count = await SeasonService(uow).create(show.id, "Season 2")
+    episode_b = await EpisodeService(uow).create(
+        show.id, "B Episode", season_id=season_b.id
+    )
+    source_b = await uow.repo(SourceRepository).add(
+        Source(
+            episode_id=episode_b.id, kind="angle", key="close-b", path="close-b/file"
+        )
+    )
+    track_b = _track_row(
+        episode_b.id,
+        source_b.id,
+        "close-b:c1",
+        _emb((0, 1.0), (1, 0.02)),
+        operator="op-b1",
+        centres=[(0.6, 0.5), (0.6, 0.5)],
+    )
+    async with uow.transaction():
+        uow.session.add(track_b)
+        await uow.session.flush()
+    repo = uow.repo(SeatRepository)
+    key_b = await _key_for(service, episode_b.id, track_b.id)
+    await service.assign_face_cluster(
+        episode_b.id, key_b, person_id=person_a.id, confirmed=True
+    )
+    seat_b = await repo.get(person_a.id, "close-b")
+    assert seat_b is not None and seat_b.origin == "derived"
+    # A cascade in episode A must not delete episode B's derived seat.
+    a_key = await _key_for(service, episode_a.id, tracks["a_wide"].id)
+    await service.assign_face_cluster(episode_a.id, a_key, person_id=None)
+    assert await repo.get(person_a.id, "close-b") is not None
+    assert await repo.get(person_a.id, "wide") is None
+    # Revoking the last assignment deriving the seat (in episode B) deletes it.
+    await service.assign_face_cluster(episode_b.id, key_b, person_id=None)
+    assert await repo.get(person_a.id, "close-b") is None
+    # A manual seat in the touched set survives the same revoke path.
+    await service.assign_face_cluster(
+        episode_b.id, key_b, person_id=person_a.id, confirmed=True
+    )
+    assert await repo.get(person_a.id, "close-b") is not None
+    await PersonService(uow).set_seat(person_a.id, "close-b", 0.11, 0.22, 0.5)
+    await service.assign_face_cluster(episode_b.id, key_b, person_id=None)
+    manual = await repo.get(person_a.id, "close-b")
+    assert manual is not None and manual.origin == "manual"
+    assert manual.cx == pytest.approx(0.11)
+
+
+async def test_fit_excludes_auto_assigned_clusters_from_labels(
+    uow: UnitOfWork,
+) -> None:
+    _show, episode, _sources, person_a, person_b, tracks = await _world(uow)
+    service = await _enrol_ab(uow, episode.id, tracks, person_a.id, person_b.id)
+    a_close_key = await _key_for(service, episode.id, tracks["a_close"].id)
+    await service.assign_face_cluster(
+        episode.id, a_close_key, person_id=person_a.id, confirmed=True
+    )
+    first = await service.fit_auto_assign_thresholds(episode.id)
+    assert first.genuine_distinct_n == 1
+    assert first.impostor_n == 3
+    run = await service.auto_assign_faces(episode.id)
+    assert any(row.route == "auto_assigned" for row in run.results)
+    second = await service.fit_auto_assign_thresholds(episode.id)
+    # The auto-assigned cluster must not become fit evidence for itself.
+    assert second.genuine_distinct_n == 1
+    assert second.impostor_n == 3
+    assert second.floor == pytest.approx(first.floor)
+    assert second.enabled is True
+    models = await uow.repo(ModelRepository).list_by_kind("face")
+    calibration = models[0].metrics["thresholds"]["calibration"]
+    assert calibration["auto_clusters_excluded_n"] == 1
+    assert calibration["operator_labelled_only"] is True
 
 async def test_api_enrol_fit_auto_assign_seats(
     client: AsyncClient, uow: UnitOfWork
