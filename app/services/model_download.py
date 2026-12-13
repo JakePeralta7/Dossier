@@ -83,6 +83,9 @@ class ModelArtifact:
     size_bytes: int | None = None
     # For tar archives, copy the member whose path ends with this suffix.
     archive_member_suffix: str | None = None
+    # Pins on the downloaded archive bytes, enforced before extraction.
+    archive_sha256: str | None = None
+    archive_size_bytes: int | None = None
     # Printed by --check when a manual artifact is absent.
     manual_hint: str | None = None
 
@@ -228,12 +231,15 @@ ARTIFACTS: tuple[ModelArtifact, ...] = (
             "sherpa-onnx-pyannote-segmentation-3-0.tar.bz2"
         ),
         relative_path=Path(DIARIZATION_SEGMENTATION_FILENAME),
-        # Pin covers the extracted model.onnx member (what `_verify` checks);
-        # the downloaded tar.bz2 is 6_958_444 bytes, sha256
-        # 24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488.
+        # `sha256`/`size_bytes` pin the extracted model.onnx member (what
+        # `_verify` checks); `archive_*` pin the downloaded tar.bz2 itself
+        # and are enforced before extraction, so a repacked tarball fails
+        # even when its member would verify.
         sha256="220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079",
         size_bytes=5_992_913,
         archive_member_suffix="/model.onnx",
+        archive_sha256="24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488",
+        archive_size_bytes=6_958_444,
     ),
     ModelArtifact(
         name="ERes2Net speaker embeddings",
@@ -318,6 +324,31 @@ def _verify(artifact: ModelArtifact, path: Path) -> None:
         )
     if artifact.sha256 is not None and _sha256(path) != artifact.sha256:
         raise RuntimeError(f"{artifact.name}: sha256 does not match the pinned value")
+
+
+def _verify_archive(artifact: ModelArtifact, path: Path) -> None:
+    """Pin-check the downloaded archive bytes before extraction.
+
+    Raises :class:`ModelDownloadError` (``verify_failed``) on mismatch, so
+    both the setup-wizard path (``_ensure_local`` passes it through) and
+    `fetch` fail closed before any member reaches its destination: a
+    repacked tarball whose member happens to match the member pin still
+    fails here.
+    """
+    if (
+        artifact.archive_size_bytes is not None
+        and path.stat().st_size != artifact.archive_size_bytes
+    ):
+        raise ModelDownloadError(
+            "verify_failed",
+            f"{artifact.name}: archive expected {artifact.archive_size_bytes} bytes, "
+            f"got {path.stat().st_size}",
+        )
+    if artifact.archive_sha256 is not None and _sha256(path) != artifact.archive_sha256:
+        raise ModelDownloadError(
+            "verify_failed",
+            f"{artifact.name}: archive sha256 does not match the pinned value",
+        )
 
 
 def _download(url: str, destination: Path, *, timeout_s: float) -> Path:
@@ -436,7 +467,11 @@ async def upload_artifacts(
 def _download_to_destination(
     artifact: ModelArtifact, destination: Path, *, timeout_s: float
 ) -> None:
-    """Download ``artifact`` into ``destination`` (no pin verification)."""
+    """Download ``artifact`` into ``destination``.
+
+    Archive artifacts are verified against their archive pin before
+    extraction; the destination (member) pin is the caller's `_verify`.
+    """
 
     if artifact.url is None:  # caller checked; defensive for direct reuse
         raise RuntimeError(
@@ -445,6 +480,7 @@ def _download_to_destination(
     with tempfile.TemporaryDirectory(prefix="dossier-model-") as tmp:
         partial = _download(artifact.url, Path(tmp) / destination.name, timeout_s=timeout_s)
         if artifact.archive_member_suffix is not None:
+            _verify_archive(artifact, partial)
             _extract_member(partial, destination, artifact.archive_member_suffix)
         else:
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -680,6 +716,7 @@ __all__ = [
     "_sha256",
     "_upload_one",
     "_verify",
+    "_verify_archive",
     "download_and_upload_models",
     "fetch",
     "missing_artifacts",

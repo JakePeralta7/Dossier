@@ -7,7 +7,9 @@ No network and no real S3: ``_download`` is monkeypatched at the
 from __future__ import annotations
 
 import hashlib
+import io
 import re
+import tarfile
 import urllib.error
 from pathlib import Path
 
@@ -270,7 +272,10 @@ def test_every_url_artifact_in_catalog_is_pinned() -> None:
     An artifact whose ``sha256``/``size_bytes`` is ``None`` passes ``_verify``
     trivially, so its unverified bytes would upload to the bucket unchecked.
     There are no exemptions: every URL artifact in the catalog is pinned by
-    both sha256 and size (recorded from the bytes at the pinned URL).
+    both sha256 and size (recorded from the bytes at the pinned URL), and
+    every archive artifact additionally carries enforced archive pins
+    (``archive_sha256``/``archive_size_bytes`` on the downloaded tarball,
+    checked before extraction).
     """
     url_artifacts = [artifact for artifact in ARTIFACTS if artifact.url is not None]
     assert url_artifacts, "catalog lost its URL artifacts"
@@ -281,6 +286,90 @@ def test_every_url_artifact_in_catalog_is_pinned() -> None:
         assert artifact.size_bytes is not None and artifact.size_bytes > 0, (
             f"{artifact.name}: URL artifact without a size pin"
         )
+        if artifact.archive_member_suffix is not None:
+            assert artifact.archive_sha256 is not None and re.fullmatch(
+                r"[0-9a-f]{64}", artifact.archive_sha256
+            ), f"{artifact.name}: archive artifact without an archive sha256 pin"
+            assert (
+                artifact.archive_size_bytes is not None and artifact.archive_size_bytes > 0
+            ), f"{artifact.name}: archive artifact without an archive size pin"
+
+
+def _tar_bz2(members: dict[str, bytes]) -> bytes:
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w:bz2") as bundle:
+        for name, data in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            bundle.addfile(info, io.BytesIO(data))
+    return raw.getvalue()
+
+
+def _archive_artifact(member_data: bytes, archive_data: bytes) -> ModelArtifact:
+    return ModelArtifact(
+        name="Fake archive",
+        url="https://example.test/fake.tar.bz2",
+        relative_path=Path("pkg/model.onnx"),
+        sha256=hashlib.sha256(member_data).hexdigest(),
+        size_bytes=len(member_data),
+        archive_member_suffix="/model.onnx",
+        archive_sha256=hashlib.sha256(archive_data).hexdigest(),
+        archive_size_bytes=len(archive_data),
+    )
+
+
+async def test_tampered_archive_with_valid_member_fails_before_extraction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A repacked tarball whose member matches the member pin still fails.
+
+    The tampered archive carries the exact pinned member (so extraction and
+    member verification would pass) plus an extra file; the archive pin must
+    reject it before extraction, leaving no destination file and no upload.
+    """
+    store = FakeObjectStore()
+    member = b"valid-member-bytes"
+    good_archive = _tar_bz2({"pkg/model.onnx": member})
+    tampered_archive = _tar_bz2({"pkg/model.onnx": member, "pkg/extra.txt": b"extra"})
+    artifact = _archive_artifact(member, good_archive)
+    models_dir = tmp_path / "models"
+
+    def fake_download(url: str, destination: Path, *, timeout_s: float) -> Path:
+        destination.write_bytes(tampered_archive)
+        return destination
+
+    monkeypatch.setattr(model_download, "_download", fake_download)
+
+    with pytest.raises(ModelDownloadError) as caught:
+        await download_and_upload_models(store, models_dir, artifacts=(artifact,))
+
+    assert caught.value.code == "verify_failed"
+    assert not (models_dir / "pkg" / "model.onnx").exists()
+    assert store.objects == {}
+
+
+async def test_archive_pin_accepts_the_pinned_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Positive control: the pinned archive extracts, verifies, and uploads."""
+    store = FakeObjectStore()
+    member = b"valid-member-bytes"
+    good_archive = _tar_bz2({"pkg/model.onnx": member})
+    artifact = _archive_artifact(member, good_archive)
+    models_dir = tmp_path / "models"
+
+    def fake_download(url: str, destination: Path, *, timeout_s: float) -> Path:
+        destination.write_bytes(good_archive)
+        return destination
+
+    monkeypatch.setattr(model_download, "_download", fake_download)
+
+    result = await download_and_upload_models(store, models_dir, artifacts=(artifact,))
+
+    assert result.downloaded == 1
+    assert result.uploaded == 1
+    assert (models_dir / "pkg" / "model.onnx").read_bytes() == member
+    assert store.objects["models/pkg/model.onnx"] == member
 
 
 def test_no_catalog_url_uses_a_mutable_branch() -> None:
