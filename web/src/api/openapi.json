@@ -7686,7 +7686,8 @@
           },
           "overlapped_s": {
             "type": "number",
-            "title": "Overlapped S"
+            "title": "Overlapped S",
+            "description": "Seconds at least two attributed people are active at once, computed on raw speaking unions (gap-joined segments never contribute seconds); activity stretches under 0.3 s are excluded. Mic bleed inflates this upper bound."
           },
           "overlapped_pct_runtime": {
             "type": "number",
@@ -9570,11 +9571,13 @@
           },
           "overlap_s": {
             "type": "number",
-            "title": "Overlap S"
+            "title": "Overlap S",
+            "description": "Intersection seconds of the two people's raw speaking unions; intersection intervals under 0.3 s excluded. Symmetric across directions; bleed-inflated upper bound."
           },
           "events": {
             "type": "integer",
-            "title": "Events"
+            "title": "Events",
+            "description": "Directional talk-over onset events on gap-joined utterance segments (intersections at or above 0.3 s); the later starter is the talker-over."
           }
         },
         "additionalProperties": false,
@@ -9835,7 +9838,8 @@
           },
           "speaking_share_pct": {
             "type": "number",
-            "title": "Speaking Share Pct"
+            "title": "Speaking Share Pct",
+            "description": "Share of total attributed speaking seconds (the sum of per-person speaking unions). Unions overlap under mic bleed, so this is a share of attributed speaking, not of runtime; compare words/min."
           },
           "turn_count": {
             "type": "integer",
@@ -9887,11 +9891,13 @@
           },
           "interruption_attempts": {
             "type": "integer",
-            "title": "Interruption Attempts"
+            "title": "Interruption Attempts",
+            "description": "Segment onsets while another person's segment was active, counted per victim pair (one onset vs four active bleed segments counts four attempts): bleed-inflated upper bound, not a conversation count."
           },
           "successful_interruption_rate": {
             "type": "number",
-            "title": "Successful Interruption Rate"
+            "title": "Successful Interruption Rate",
+            "description": "Successful interruptions divided by attempts. A success requires at least 0.3 s of actual overlap, the interrupted speaker stopping within 1.0 s, and the interrupter continuing at least 1.0 s past that stop. Bleed-inflated upper bound; compare words/min and response latency."
           },
           "backchannels": {
             "type": "integer",
@@ -10255,7 +10261,8 @@
           },
           "overlapped_s": {
             "type": "number",
-            "title": "Overlapped S"
+            "title": "Overlapped S",
+            "description": "Seconds at least two attributed people are active at once, computed on raw speaking unions (gap-joined segments never contribute seconds); activity stretches under 0.3 s are excluded. Mic bleed inflates this upper bound."
           },
           "overlapped_pct_runtime": {
             "type": "number",

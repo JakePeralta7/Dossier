@@ -207,9 +207,9 @@ S7E10 (5,591.686 s, 8,399 resolved mic turns, 1,444 transcript segments).
 | Constant | Value | Rationale | S7E10 pilot magnitude |
 | --- | --- | --- | --- |
 | SEGMENT_JOIN_GAP_S | 0.3 s | Same-speaker fragments separated by at most 300 ms are one utterance for event counting (the Task 4 voice-window join precedent). Speaking seconds still use the raw resolved-turn union, so joins never invent speaking time. | 8,399 raw turns become 5,326 gap-joined segments. |
-| MIN_OVERLAP_EVENT_S | 0.3 s | Turn-transition overlaps up to roughly 200 ms are normal floor transfer, not talk-over; shorter intersections are micro-overlaps and do not count as events. | 16,177 directional talk-over events across ordered pairs (bleed-inflated, see below). |
-| INTERRUPT_GRACE_S | 1.0 s | An interruption counts only when the interrupted speaker stops within 1.0 s of the onset. | 16,383 onset attempts, 318 successful (1.9%). |
-| INTERRUPT_MIN_CONTINUE_S | 1.0 s | The interrupter must continue at least 1.0 s past the interrupted speaker's end to count as taking the floor. | Included in the 318 above. |
+| MIN_OVERLAP_EVENT_S | 0.3 s | Turn-transition overlaps up to roughly 200 ms are normal floor transfer, not talk-over; shorter intersections are micro-overlaps. This one floor governs three things: overlap seconds (headline and pairwise intersections under 0.3 s contribute no seconds), pairwise talk-over events, and the minimum actual overlap a successful interruption must show. | 16,177 directional talk-over events across ordered pairs (bleed-inflated, see below). |
+| INTERRUPT_GRACE_S | 1.0 s | An interruption counts as successful only when the actual overlap lasts at least MIN_OVERLAP_EVENT_S (0.3 s), the interrupted speaker stops within 1.0 s of the onset, and the interrupter continues at least INTERRUPT_MIN_CONTINUE_S past that stop. Attempts are per (onset, victim) pair and stay an upper bound. | 16,383 attempts (per victim pair), 303 successful (1.85%). |
+| INTERRUPT_MIN_CONTINUE_S | 1.0 s | The interrupter must continue at least 1.0 s past the interrupted speaker's end to count as taking the floor. | Included in the 303 above. |
 | BACKCHANNEL_MAX_S | 1.0 s | Backchannels are the brief short-turn class under 1 s that overlap another person's ongoing turn without taking the floor. | 908 candidate backchannels. |
 | ASD_FPS (existing) | 25 fps | Chunked ASD entries place frame i at start_s + i / 25 (the app/services/tracks.py timeline). | Legacy file: 0 chunked entries, so scored share is honestly 0%. |
 
@@ -218,23 +218,38 @@ S7E10 (5,591.686 s, 8,399 resolved mic turns, 1,444 transcript segments).
 - Speaking seconds per person: the union (not the sum) of that person's
   resolved turns (speaker_turn.resolved_person_id). Speaking share is
   that person's seconds divided by the total attributed speaking seconds
-  across all people, recomputed from totals in every rollup (never an average
-  of percentages). Turn count, mean/median turn duration and longest
-  monologue use the raw resolved turns of the person.
+  across all people - the sum of the per-person unions, which double-counts
+  time where unions overlap (under mic bleed, almost everywhere) and is
+  therefore not a share of runtime. Shares are recomputed from totals in
+  every rollup (never an average of percentages); compare words/min for the
+  discriminating floor-time distribution. Turn count, mean/median turn
+  duration and longest monologue use the raw resolved turns of the person.
 - Words per person: whitespace tokens (text.split()) over transcript
   segments attributed to the person by the Task 5 segment rule. Words/min
   divides by that person's attributed segment seconds, so the numerator and
   denominator come from the same segments.
-- Overlap: on gap-joined segments, overlapped_s is the time at least
-  two attributed people are active at once. The pairwise matrix reports, per
-  ordered pair, the intersection seconds of the two people's segments and
-  directional onset events at or above MIN_OVERLAP_EVENT_S (the later
-  starter is the talker-over; simultaneous starts count for both directions).
+- Overlap seconds: overlapped_s is the time at least two attributed
+  people's raw speaking unions are active at once, counting only
+  activity stretches of at least MIN_OVERLAP_EVENT_S. The pairwise matrix
+  reports, per ordered pair, the intersection seconds of the two people's
+  raw unions (intersection intervals under MIN_OVERLAP_EVENT_S excluded,
+  symmetric across directions). Gap-joined segments contribute no overlap
+  seconds - joining would fill same-speaker gaps and manufacture overlap
+  across them. Directional talk-over events are the exception: they are
+  onset counts on gap-joined segments at or above MIN_OVERLAP_EVENT_S
+  (the later starter is the talker-over; simultaneous starts count for
+  both directions).
 - Interruptions: per ordered pair, an attempt is a segment onset by person
-  B while person A's segment is active. It succeeds when A stops within
-  INTERRUPT_GRACE_S of B's onset and B continues at least
+  B while person A's segment is active, counted per (onset, victim) pair -
+  one onset against four active bleed segments counts four attempts, so
+  attempts and the derived rate are bleed-inflated upper bounds, not
+  conversation counts. A success requires all of: at least
+  MIN_OVERLAP_EVENT_S (0.3 s) of actual overlap between B's onset and A's
+  active stretch (A does not stop within 0.3 s of the onset), A stopping
+  within INTERRUPT_GRACE_S of B's onset, and B continuing at least
   INTERRUPT_MIN_CONTINUE_S past A's end. Per-person counts are as the
   interrupter (B); the rate is successful / attempted, pooled in rollups.
+  Compare words/min and response latency, not the attempt rate.
 - Backchannels: a gap-joined segment shorter than BACKCHANNEL_MAX_S
   that lies inside another person's ongoing segment (the other person is
   active at its start and still active at its end), counted once per segment.
@@ -268,8 +283,10 @@ S7E10 (5,591.686 s, 8,399 resolved mic turns, 1,444 transcript segments).
 
 Per-mic VAD on lav microphones hears the room: on S7E10 each person's resolved
 union is 4,673-4,877 s (84-87% of runtime), at least two people are active for
-4,920 s on raw unions (88% of runtime; 5,066.8 s / 90.6% on the gap-joined
-segments the API uses), and every person's screen union is
+4,920.5 s on raw unions before the 0.3 s stretch filter (the API reports the
+filtered 4,913.8 s / 87.9% of runtime; gap-joined segments would read a
+manufactured 5,066.8 s / 90.6% and are no longer used for seconds), and every
+person's screen union is
 5,576.3 s (99.7% of runtime, since all five sit in frame on the wide angle).
 Segment attribution confidence averages about 0.2 for the same reason. The
 >= 6 dB dominance signal from Task 4 (some mic dominates by at least 6 dB in

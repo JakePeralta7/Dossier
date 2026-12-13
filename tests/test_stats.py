@@ -72,7 +72,7 @@ def test_pairwise_overlap_seconds_events_and_minimum() -> None:
         ben: [(12.0, 22.0), (30.0, 30.2)],
     }
     segments[ada].append((29.9, 31.0))
-    pairs = pairwise_overlap(segments)
+    pairs = pairwise_overlap(segments, segments)
     # Ben joins Ada at 12 for 3 s: counted event, Ben over Ada.
     assert pairs[(ben, ada)] == (3.0, 1)
     # Intersection seconds are symmetric; Ada formed no onset event.
@@ -113,6 +113,50 @@ def test_backchannels_need_ongoing_other_speaker() -> None:
     # Ada@40 sits inside Ben's ongoing turn -> backchannel. Ada@60 is not:
     # Ben's segment ends at 60.2, before Ada's ends at 60.5.
     assert backchannel_counts(segments)[ada] == 1
+
+
+def test_overlap_seconds_come_from_raw_unions_not_gap_joined() -> None:
+    ada, ben = _pid(), _pid()
+    # Ada has a 0.2 s silence gap; Ben is continuous across it. Joining
+    # Ada at 0.3 s would manufacture 0.2 s of overlap across the gap.
+    unions = {ada: [(0.0, 10.0), (10.2, 20.0)], ben: [(0.0, 20.0)]}
+    segments = {
+        ada: join_segments(unions[ada], 0.3),
+        ben: [(0.0, 20.0)],
+    }
+    assert segments[ada] == [(0.0, 20.0)]
+    pairs = pairwise_overlap(unions, segments)
+    assert pairs[(ada, ben)][0] == pytest.approx(19.8)
+    assert pairs[(ben, ada)][0] == pytest.approx(19.8)
+    assert overlapped_seconds(unions) == pytest.approx(19.8)
+
+
+def test_sub_minimum_intersections_contribute_no_seconds() -> None:
+    ada, ben = _pid(), _pid()
+    brief = {ada: [(0.0, 10.0)], ben: [(5.0, 5.2)]}
+    pairs = pairwise_overlap(brief, brief)
+    assert pairs[(ada, ben)] == (0.0, 0)
+    assert pairs[(ben, ada)] == (0.0, 0)
+    assert overlapped_seconds(brief) == 0.0
+    # Exactly 0.3 s counts, in pairwise seconds and in the headline alike.
+    boundary = {ada: [(0.0, 10.0)], ben: [(0.0, 0.3)]}
+    pairs = pairwise_overlap(boundary, boundary)
+    assert pairs[(ben, ada)][0] == pytest.approx(0.3)
+    assert pairs[(ben, ada)][1] == 1
+    assert overlapped_seconds(boundary) == pytest.approx(0.3)
+
+
+def test_interruptions_require_point_three_seconds_of_overlap() -> None:
+    ada, ben = _pid(), _pid()
+    segments = {
+        ada: [(0.0, 0.3), (10.0, 10.29)],
+        ben: [(0.0, 2.0), (10.0, 12.0)],
+    }
+    # Ben@0 overlaps Ada for exactly 0.30 s, Ada stops within grace and
+    # Ben continues past the stop: success at the boundary.
+    # Ben@10 overlaps Ada for 0.29 s only: attempt, no success.
+    counts = interruption_counts(segments)
+    assert counts[ben] == (2, 1)
 
 
 def test_response_latencies_floor_changes_only() -> None:

@@ -91,6 +91,13 @@ describe("EpisodeStatsPanel", () => {
     // Ordered pair rows dedupe into a single talk-over line.
     expect(screen.getByText(/Ada × Ben: 2:00 overlapped · 3 talk-over events/)).toBeInTheDocument();
     expect(screen.getByText(/Coverage: 100\.0% of segments attributed/)).toBeInTheDocument();
+    // Inline upper-bound labels at the point of display, not only in the footnote.
+    expect(screen.getByText(/share of attributed speaking \(unions overlap\)/)).toBeInTheDocument();
+    expect(
+      screen.getAllByText(/Per victim pair · bleed-inflated upper bound/).length,
+    ).toBeGreaterThan(0);
+    expect(screen.getByText("Overlapped · raw unions")).toBeInTheDocument();
+    expect(screen.getByText(/Seconds on raw unions/)).toBeInTheDocument();
     expect(screen.getByText(/Median response/)).toBeInTheDocument();
     expect(getEpisodeStats).toHaveBeenCalledWith("ep-1");
   });
@@ -178,6 +185,7 @@ describe("ShowStatsPanel", () => {
     expect(await screen.findByText("Show statistics")).toBeInTheDocument();
     expect(screen.getAllByText(/2 speaking · 1 visible/).length).toBeGreaterThan(0);
     expect(screen.getByText(/2, 3 \(mean 2\.5\)/)).toBeInTheDocument();
+    expect(screen.getAllByText("Overlapped · raw unions").length).toBeGreaterThan(0);
     expect(await screen.findByText("Season 1 statistics")).toBeInTheDocument();
     expect(getSeasonStats).toHaveBeenCalledWith("show-1", "season-1");
   });

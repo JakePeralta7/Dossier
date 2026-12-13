@@ -8,10 +8,13 @@ documented in docs/review.md ("Statistics definitions"); the short form:
 
 - Speaking seconds per person: union of resolved turns. Turn stats use
   the raw resolved turns.
-- Conversation events (overlap, interruptions, backchannels) use
-  gap-joined utterance segments (SEGMENT_JOIN_GAP_S) because raw mic VAD
-  fragments would manufacture events from fragment boundaries. Speaking
-  seconds never use joined segments (joins carry no extra seconds).
+- Overlap seconds (headline and pairwise) use the raw speaking unions;
+  stretches/intersections under MIN_OVERLAP_EVENT_S never contribute
+  seconds. Gap-joined utterance segments (SEGMENT_JOIN_GAP_S) are used
+  only for event onsets (pairwise directional events, interruptions,
+  backchannels), where joining fragments is semantically needed.
+  Speaking seconds never use joined segments (joins carry no extra
+  seconds).
 - Response latency uses the attributed transcript segment floor, the
   only sequential floor in the materialised data.
 - Screen seconds: union of confirmed-assigned, non-excluded face tracks.
@@ -272,42 +275,61 @@ def intersection_seconds(left: list[Interval], right: list[Interval]) -> float:
     )
 
 
-def overlapped_seconds(segments_by_person: dict[UUID, list[Interval]]) -> float:
-    """Seconds where at least two people's segments are active at once."""
+def overlapped_seconds(unions_by_person: dict[UUID, list[Interval]]) -> float:
+    """Seconds at least two people's raw speaking unions overlap.
+
+    Raw unions only: gap-joined segments would fill same-speaker gaps
+    (<= SEGMENT_JOIN_GAP_S) and manufacture overlap seconds across a
+    gap where nobody was speaking. A stretch of >=2-way activity
+    counts only when it lasts at least MIN_OVERLAP_EVENT_S, matching
+    the pairwise-seconds rule below, so sub-0.3 s brushes never enter
+    the headline either.
+    """
 
     events: list[tuple[float, int]] = []
-    for segments in segments_by_person.values():
-        for start, end in segments:
+    for union in unions_by_person.values():
+        for start, end in union:
             events.append((start, 1))
             events.append((end, -1))
     if not events:
         return 0.0
     events.sort()
-    total = 0.0
+    stretches: list[Interval] = []
     active = 0
     previous: float | None = None
     index = 0
     while index < len(events):
         moment = events[index][0]
         if previous is not None and moment > previous and active >= 2:
-            total += moment - previous
+            if stretches and stretches[-1][1] == previous:
+                stretches[-1] = (stretches[-1][0], moment)
+            else:
+                stretches.append((previous, moment))
         # Apply every event at this moment (ends sort before starts).
         while index < len(events) and events[index][0] == moment:
             active += events[index][1]
             index += 1
         previous = moment
-    return total
+    return sum(
+        end - start
+        for start, end in stretches
+        if end - start >= MIN_OVERLAP_EVENT_S
+    )
 
 
 def pairwise_overlap(
+    unions_by_person: dict[UUID, list[Interval]],
     segments_by_person: dict[UUID, list[Interval]],
 ) -> dict[tuple[UUID, UUID], tuple[float, int]]:
     """Ordered-pair (seconds, directional onset events) per pair.
 
-    Seconds are the intersection seconds of the counted events
-    (intersections at or above MIN_OVERLAP_EVENT_S) and are symmetric.
-    An event counts for (A over B) when an A segment starts at the
-    intersection start (A joined, or both started together).
+    Seconds come from the raw speaking unions: intersection intervals
+    of the two unions (at or above MIN_OVERLAP_EVENT_S) summed, and
+    symmetric across directions. Gap-joined segments never contribute
+    seconds. Events come from the gap-joined segments: an onset event
+    counts for (A over B) when an A segment starts at a counted
+    joined-segment intersection start (A joined, or both started
+    together).
     """
 
     result: dict[tuple[UUID, UUID], tuple[float, int]] = {}
@@ -316,6 +338,15 @@ def pairwise_overlap(
         first_starts = {start for start, _end in segments_by_person[first]}
         for second in ids[pos + 1 :]:
             second_starts = {start for start, _end in segments_by_person[second]}
+            raw_counted = [
+                (s, e)
+                for s, e in intersection_intervals(
+                    unions_by_person.get(first, []),
+                    unions_by_person.get(second, []),
+                )
+                if e - s >= MIN_OVERLAP_EVENT_S
+            ]
+            seconds = sum(e - s for s, e in raw_counted)
             counted = [
                 (s, e)
                 for s, e in intersection_intervals(
@@ -323,7 +354,6 @@ def pairwise_overlap(
                 )
                 if e - s >= MIN_OVERLAP_EVENT_S
             ]
-            seconds = sum(e - s for s, e in counted)
             first_events = sum(1 for s, _e in counted if s in first_starts)
             second_events = sum(1 for s, _e in counted if s in second_starts)
             result[(first, second)] = (seconds, first_events)
@@ -349,9 +379,13 @@ def interruption_counts(
     """Per interrupter (B): (attempts, successful) onset counts.
 
     An attempt is a B segment onset while A's segment is active (per
-    (B segment, A person) pair). It succeeds when A stops within
-    INTERRUPT_GRACE_S of the onset and B continues at least
-    INTERRUPT_MIN_CONTINUE_S past A's end.
+    (B segment, A person) pair; one onset against four active bleed
+    segments counts four attempts, so attempts are an upper bound,
+    not a conversation count). It succeeds only when all of: the
+    actual overlap between B's onset and A's active stretch lasts at
+    least MIN_OVERLAP_EVENT_S (A does not stop within 0.3 s of the
+    onset), A stops within INTERRUPT_GRACE_S of the onset, and B
+    continues at least INTERRUPT_MIN_CONTINUE_S past A's end.
     """
 
     starts = {
@@ -374,7 +408,8 @@ def interruption_counts(
                 attempts += 1
                 a_end = covering[1]
                 if (
-                    a_end - b_start <= INTERRUPT_GRACE_S
+                    a_end - b_start >= MIN_OVERLAP_EVENT_S
+                    and a_end - b_start <= INTERRUPT_GRACE_S
                     and b_end - a_end >= INTERRUPT_MIN_CONTINUE_S
                 ):
                     successes += 1
@@ -782,7 +817,7 @@ class StatsService(BaseService):
             )
 
         # Conversation events on gap-joined segments.
-        pair_data = pairwise_overlap(segments_by_person)
+        pair_data = pairwise_overlap(speaking_unions, segments_by_person)
         interruptions = interruption_counts(segments_by_person)
         backchannels = backchannel_counts(segments_by_person)
         for pid, row in persons.items():
@@ -902,7 +937,7 @@ class StatsService(BaseService):
             cast_size=sum(1 for row in persons.values() if row.speaking_s > 0),
             total_speaking_s=total_speaking,
             speech_s=speech_s,
-            overlapped_s=overlapped_seconds(segments_by_person),
+            overlapped_s=overlapped_seconds(speaking_unions),
             silence_s=silence_s,
             longest_pause_s=longest_pause(speech_union),
             pairwise=pair_data,

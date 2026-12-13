@@ -8,6 +8,41 @@ from pydantic import Field
 
 from app.api.schemas.common import APIModel
 
+OVERLAPPED_S_DESCRIPTION = (
+    "Seconds at least two attributed people are active at once, computed "
+    "on raw speaking unions (gap-joined segments never contribute "
+    "seconds); activity stretches under 0.3 s are excluded. Mic bleed "
+    "inflates this upper bound."
+)
+OVERLAP_PAIR_S_DESCRIPTION = (
+    "Intersection seconds of the two people's raw speaking unions; "
+    "intersection intervals under 0.3 s excluded. Symmetric across "
+    "directions; bleed-inflated upper bound."
+)
+OVERLAP_EVENTS_DESCRIPTION = (
+    "Directional talk-over onset events on gap-joined utterance "
+    "segments (intersections at or above 0.3 s); the later starter is "
+    "the talker-over."
+)
+SPEAKING_SHARE_DESCRIPTION = (
+    "Share of total attributed speaking seconds (the sum of per-person "
+    "speaking unions). Unions overlap under mic bleed, so this is a "
+    "share of attributed speaking, not of runtime; compare words/min."
+)
+INTERRUPTION_ATTEMPTS_DESCRIPTION = (
+    "Segment onsets while another person's segment was active, counted "
+    "per victim pair (one onset vs four active bleed segments counts "
+    "four attempts): bleed-inflated upper bound, not a conversation "
+    "count."
+)
+INTERRUPTION_RATE_DESCRIPTION = (
+    "Successful interruptions divided by attempts. A success requires "
+    "at least 0.3 s of actual overlap, the interrupted speaker stopping "
+    "within 1.0 s, and the interrupter continuing at least 1.0 s past "
+    "that stop. Bleed-inflated upper bound; compare words/min and "
+    "response latency."
+)
+
 
 class SpeakerAuditStatsOut(APIModel):
     expected_speech_s: float
@@ -20,7 +55,7 @@ class PersonStatsOut(APIModel):
     person_id: UUID
     person_name: str
     speaking_s: float
-    speaking_share_pct: float
+    speaking_share_pct: float = Field(description=SPEAKING_SHARE_DESCRIPTION)
     turn_count: int
     mean_turn_s: float
     median_turn_s: float
@@ -33,8 +68,10 @@ class PersonStatsOut(APIModel):
     speaking_visible_s: float
     speaking_visible_share_pct: float
     interruptions: int
-    interruption_attempts: int
-    successful_interruption_rate: float
+    interruption_attempts: int = Field(description=INTERRUPTION_ATTEMPTS_DESCRIPTION)
+    successful_interruption_rate: float = Field(
+        description=INTERRUPTION_RATE_DESCRIPTION
+    )
     backchannels: int
     appearances_speaking: int
     appearances_visible: int
@@ -51,8 +88,8 @@ class PairOverlapOut(APIModel):
     person_name: str
     other_person_id: UUID
     other_person_name: str
-    overlap_s: float
-    events: int
+    overlap_s: float = Field(description=OVERLAP_PAIR_S_DESCRIPTION)
+    events: int = Field(description=OVERLAP_EVENTS_DESCRIPTION)
 
 
 class CoverageStatsOut(APIModel):
@@ -85,7 +122,7 @@ class EpisodeStatsOut(APIModel):
     cast_size: int
     total_speaking_s: float
     speech_s: float
-    overlapped_s: float
+    overlapped_s: float = Field(description=OVERLAPPED_S_DESCRIPTION)
     overlapped_pct_runtime: float
     silence_s: float
     silence_ratio: float
@@ -107,7 +144,7 @@ class RollupStatsOut(APIModel):
     cast_size_mean: float
     total_speaking_s: float
     speech_s: float
-    overlapped_s: float
+    overlapped_s: float = Field(description=OVERLAPPED_S_DESCRIPTION)
     overlapped_pct_runtime: float
     silence_s: float
     silence_ratio: float

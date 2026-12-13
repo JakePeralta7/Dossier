@@ -45,6 +45,7 @@ function PersonStatsTable({
   persons: PersonStats[];
   showAppearances?: boolean;
 }) {
+  const maxWords = Math.max(1, ...persons.map((person) => person.words));
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-sm">
@@ -55,6 +56,9 @@ function PersonStatsTable({
             </th>
             <th className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-fg-muted">
               Speaking
+              <span className="block font-normal normal-case tracking-normal">
+                share of attributed speaking (unions overlap) — compare Words/min
+              </span>
             </th>
             <th className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-fg-muted">
               Turns
@@ -99,7 +103,6 @@ function PersonStatsTable({
               </td>
               <td className="border-t border-border px-3 py-2 text-fg">
                 {fmtSeconds(person.speaking_s)} · {fmtPct(person.speaking_share_pct)}
-                <ShareBar pct={person.speaking_share_pct} />
               </td>
               <td className="border-t border-border px-3 py-2 text-fg">
                 {person.turn_count}
@@ -115,6 +118,7 @@ function PersonStatsTable({
                 <span className="block text-xs text-fg-muted">
                   {Math.round(person.words_per_minute)}/min
                 </span>
+                <ShareBar pct={(person.words / maxWords) * 100} />
               </td>
               <td className="border-t border-border px-3 py-2 text-fg">
                 {fmtSeconds(person.screen_s)} · {fmtPct(person.screen_pct_runtime)}
@@ -128,6 +132,9 @@ function PersonStatsTable({
                 <span className="block text-xs text-fg-muted">
                   of {person.interruption_attempts} attempts ·{" "}
                   {fmtPct(person.successful_interruption_rate * 100)}
+                </span>
+                <span className="block text-xs text-fg-muted">
+                  Per victim pair · bleed-inflated upper bound — compare Words/min
                 </span>
               </td>
               <td className="border-t border-border px-3 py-2 text-fg">{person.backchannels}</td>
@@ -265,7 +272,7 @@ export function EpisodeStatsPanel({ episodeId }: { episodeId: string }) {
                     value: `${fmtSeconds(stats.silence_s)} · ${fmtPct(stats.silence_ratio * 100)}`,
                   },
                   {
-                    label: "Overlapped",
+                    label: "Overlapped · raw unions",
                     value: `${fmtSeconds(stats.overlapped_s)} · ${fmtPct(stats.overlapped_pct_runtime)}`,
                   },
                   {
@@ -286,6 +293,10 @@ export function EpisodeStatsPanel({ episodeId }: { episodeId: string }) {
                   <PersonStatsTable persons={stats.persons} />
                   <div>
                     <h3 className="text-sm font-semibold text-fg">Talk-over pairs</h3>
+                    <p className="text-xs text-fg-muted">
+                      Seconds on raw unions · events on gap-joined segments · bleed-inflated upper
+                      bound
+                    </p>
                     {pairs.length === 0 ? (
                       <p className="mt-1 text-sm text-fg-muted">No counted overlap events.</p>
                     ) : (
@@ -347,7 +358,7 @@ function RollupSection({
                   value: `${fmtSeconds(stats.silence_s)} · ${fmtPct(stats.silence_ratio * 100)}`,
                 },
                 {
-                  label: "Overlapped",
+                  label: "Overlapped · raw unions",
                   value: `${fmtSeconds(stats.overlapped_s)} · ${fmtPct(stats.overlapped_pct_runtime)}`,
                 },
                 { label: "Median response", value: latencyText(stats) },

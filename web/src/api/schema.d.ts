@@ -2105,7 +2105,10 @@ export interface components {
             total_speaking_s: number;
             /** Speech S */
             speech_s: number;
-            /** Overlapped S */
+            /**
+             * Overlapped S
+             * @description Seconds at least two attributed people are active at once, computed on raw speaking unions (gap-joined segments never contribute seconds); activity stretches under 0.3 s are excluded. Mic bleed inflates this upper bound.
+             */
             overlapped_s: number;
             /** Overlapped Pct Runtime */
             overlapped_pct_runtime: number;
@@ -2840,9 +2843,15 @@ export interface components {
             other_person_id: string;
             /** Other Person Name */
             other_person_name: string;
-            /** Overlap S */
+            /**
+             * Overlap S
+             * @description Intersection seconds of the two people's raw speaking unions; intersection intervals under 0.3 s excluded. Symmetric across directions; bleed-inflated upper bound.
+             */
             overlap_s: number;
-            /** Events */
+            /**
+             * Events
+             * @description Directional talk-over onset events on gap-joined utterance segments (intersections at or above 0.3 s); the later starter is the talker-over.
+             */
             events: number;
         };
         /**
@@ -2968,7 +2977,10 @@ export interface components {
             person_name: string;
             /** Speaking S */
             speaking_s: number;
-            /** Speaking Share Pct */
+            /**
+             * Speaking Share Pct
+             * @description Share of total attributed speaking seconds (the sum of per-person speaking unions). Unions overlap under mic bleed, so this is a share of attributed speaking, not of runtime; compare words/min.
+             */
             speaking_share_pct: number;
             /** Turn Count */
             turn_count: number;
@@ -2994,9 +3006,15 @@ export interface components {
             speaking_visible_share_pct: number;
             /** Interruptions */
             interruptions: number;
-            /** Interruption Attempts */
+            /**
+             * Interruption Attempts
+             * @description Segment onsets while another person's segment was active, counted per victim pair (one onset vs four active bleed segments counts four attempts): bleed-inflated upper bound, not a conversation count.
+             */
             interruption_attempts: number;
-            /** Successful Interruption Rate */
+            /**
+             * Successful Interruption Rate
+             * @description Successful interruptions divided by attempts. A success requires at least 0.3 s of actual overlap, the interrupted speaker stopping within 1.0 s, and the interrupter continuing at least 1.0 s past that stop. Bleed-inflated upper bound; compare words/min and response latency.
+             */
             successful_interruption_rate: number;
             /** Backchannels */
             backchannels: number;
@@ -3149,7 +3167,10 @@ export interface components {
             total_speaking_s: number;
             /** Speech S */
             speech_s: number;
-            /** Overlapped S */
+            /**
+             * Overlapped S
+             * @description Seconds at least two attributed people are active at once, computed on raw speaking unions (gap-joined segments never contribute seconds); activity stretches under 0.3 s are excluded. Mic bleed inflates this upper bound.
+             */
             overlapped_s: number;
             /** Overlapped Pct Runtime */
             overlapped_pct_runtime: number;
