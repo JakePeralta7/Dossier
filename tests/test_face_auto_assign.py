@@ -34,6 +34,7 @@ from app.services.face_scoring import (
     decide,
     fit_floor_margin,
     mic_lift,
+    precision_recall_at_gate,
 )
 from app.services.matches import MatchService
 from app.services.people import PersonService
@@ -195,6 +196,19 @@ def test_fit_floor_margin_midpoint_and_empty() -> None:
         fit_floor_margin([], [0.1], [0.1])
 
 
+def test_precision_recall_at_gate_counts() -> None:
+    precision, recall, separable = precision_recall_at_gate(
+        [0.9, 0.8], [0.4, 0.3], [0.5, 0.85], 0.65, 0.15
+    )
+    assert precision == pytest.approx(2 / 3)
+    assert recall == pytest.approx(1.0)
+    assert separable is False
+    precision, recall, separable = precision_recall_at_gate(
+        [0.9], [0.4], [0.5], 0.65, 0.15
+    )
+    assert (precision, recall, separable) == (1.0, 1.0, True)
+
+
 def test_asd_vote_counts_use_preliminary_floor() -> None:
     track_id = new_uuid7()
     turns = [
@@ -266,6 +280,11 @@ async def test_fit_stores_face_keys_without_touching_match_keys(
     )
     fit = await service.fit_auto_assign_thresholds(episode.id)
     assert fit.genuine_n >= 1
+    assert fit.genuine_distinct_n == 1
+    assert fit.fit_precision == pytest.approx(1.0)
+    assert fit.fit_recall == pytest.approx(1.0)
+    assert fit.separable is True
+    assert fit.enabled is True
     assert fit.impostor_n >= 2
     assert fit.genuine_min is not None and fit.impostor_max is not None
     assert fit.impostor_max < fit.floor < fit.genuine_min
@@ -339,7 +358,13 @@ async def test_auto_assign_kill_switch_is_suggest_only(uow: UnitOfWork) -> None:
                 name="sface",
                 version="kill-switch-test",
                 path="",
-                metrics={"thresholds": {"auto_assign_enabled": False}},
+                metrics={
+                    "thresholds": {
+                        "face_floor": 0.65,
+                        "face_margin": 0.06,
+                        "auto_assign_enabled": False,
+                    }
+                },
             )
         )
     resolved = await resolve_auto_assign_thresholds(uow, None)
@@ -360,14 +385,16 @@ async def test_derive_seats_median_and_builder_reads(uow: UnitOfWork) -> None:
         episode.id, a_close_key, person_id=person_a.id, confirmed=True
     )
     derived = await service.derive_seats(episode.id)
-    by_camera = {s.camera_key: s for s in derived if s.person_id == person_a.id}
+    assert derived.removed == ()
+    by_camera = {s.camera_key: s for s in derived.seats if s.person_id == person_a.id}
     assert set(by_camera) == {"wide", "close"}
     assert by_camera["wide"].cx == pytest.approx(0.30)
     assert by_camera["wide"].cy == pytest.approx(0.40)
     assert by_camera["wide"].samples == 3
     assert by_camera["close"].cx == pytest.approx(0.70)
     again = await service.derive_seats(episode.id)
-    assert all(not s.created for s in again)
+    assert all(not s.created for s in again.seats)
+
 
     # What the rough-cut builder reads (EditBuildService seat_map construction).
     seats = await uow.repo(SeatRepository).list_for_show(show.id)
@@ -398,6 +425,133 @@ async def test_person_set_seat_upserts(uow: UnitOfWork) -> None:
     with pytest.raises(InvalidOperationError, match="confidence"):
         await service.set_seat(person_a.id, "wide", 0.5, 0.5, 1.5)
 
+
+async def test_auto_assign_refuses_when_unfitted(uow: UnitOfWork) -> None:
+    _show, episode, _sources, person_a, person_b, tracks = await _world(uow)
+    service = await _enrol_ab(uow, episode.id, tracks, person_a.id, person_b.id)
+    with pytest.raises(InvalidOperationError, match="not fitted"):
+        await resolve_auto_assign_thresholds(uow, None)
+    with pytest.raises(InvalidOperationError, match="not fitted"):
+        await service.auto_assign_faces(episode.id)
+
+
+async def test_fit_preserves_disabled_kill_switch(uow: UnitOfWork) -> None:
+    _show, episode, _sources, person_a, person_b, tracks = await _world(uow)
+    service = await _enrol_ab(uow, episode.id, tracks, person_a.id, person_b.id)
+    a_close_key = await _key_for(service, episode.id, tracks["a_close"].id)
+    await service.assign_face_cluster(
+        episode.id, a_close_key, person_id=person_a.id, confirmed=True
+    )
+    first = await service.fit_auto_assign_thresholds(episode.id)
+    assert first.enabled is True
+    models = await uow.repo(ModelRepository).list_by_kind("face")
+    assert len(models) == 1
+    async with uow.transaction():
+        model = models[0]
+        model.metrics = {
+            **model.metrics,
+            "thresholds": {
+                **model.metrics["thresholds"],
+                "auto_assign_enabled": False,
+            },
+        }
+        await uow.session.flush()
+    refit = await service.fit_auto_assign_thresholds(episode.id)
+    assert refit.enabled is False
+    assert (await resolve_auto_assign_thresholds(uow, None)).enabled is False
+
+
+async def test_fit_overlap_disables_and_reports_precision(uow: UnitOfWork) -> None:
+    import math
+
+    def vec(angle: float) -> tuple[float, ...]:
+        return _emb((0, math.cos(angle)), (1, math.sin(angle)))
+
+    _show, episode, sources, person_a, person_b, _tracks = await _world(uow)
+    extra = {
+        "a1": _track_row(
+            episode.id, sources["wide"].id, "wide:x1", vec(0.0), operator="op-x1"
+        ),
+        "a2": _track_row(
+            episode.id, sources["close"].id, "close:x2", vec(0.9), operator="op-x2"
+        ),
+        "b1": _track_row(
+            episode.id, sources["wide"].id, "wide:x3", vec(0.7), operator="op-x3"
+        ),
+    }
+    async with uow.transaction():
+        for track in extra.values():
+            uow.session.add(track)
+        await uow.session.flush()
+    service = MatchService(uow, store=FakeObjectStore())
+    await service.enrol_face_exemplar(
+        episode.id,
+        await _key_for(service, episode.id, extra["a1"].id),
+        person_id=person_a.id,
+    )
+    await service.enrol_face_exemplar(
+        episode.id,
+        await _key_for(service, episode.id, extra["b1"].id),
+        person_id=person_b.id,
+    )
+    await service.assign_face_cluster(
+        episode.id,
+        await _key_for(service, episode.id, extra["a2"].id),
+        person_id=person_a.id,
+        confirmed=True,
+    )
+    fit = await service.fit_auto_assign_thresholds(episode.id)
+    assert fit.genuine_distinct_n == 1
+    assert fit.separable is False
+    assert fit.fit_precision < 1.0
+    assert fit.enabled is False
+    models = await uow.repo(ModelRepository).list_by_kind("face")
+    assert models[0].metrics["thresholds"]["auto_assign_enabled"] is False
+    assert models[0].metrics["thresholds"]["calibration"]["preliminary"] is True
+    run = await service.auto_assign_faces(episode.id)
+    assert run.enabled is False
+    assert all(row.route != "auto_assigned" for row in run.results)
+
+
+async def test_revoke_cascades_derived_seat_removal(uow: UnitOfWork) -> None:
+    _show, episode, _sources, person_a, person_b, tracks = await _world(uow)
+    service = await _enrol_ab(uow, episode.id, tracks, person_a.id, person_b.id)
+    a_close_key = await _key_for(service, episode.id, tracks["a_close"].id)
+    await service.assign_face_cluster(
+        episode.id, a_close_key, person_id=person_a.id, confirmed=True
+    )
+    result = await service.derive_seats(episode.id)
+    assert {s.camera_key for s in result.seats if s.person_id == person_a.id} == {
+        "wide",
+        "close",
+    }
+    repo = uow.repo(SeatRepository)
+    wide_seat = await repo.get(person_a.id, "wide")
+    assert wide_seat is not None and wide_seat.origin == "derived"
+    a_wide_key = await _key_for(service, episode.id, tracks["a_wide"].id)
+    await service.assign_face_cluster(episode.id, a_wide_key, person_id=None)
+    assert await repo.get(person_a.id, "wide") is None
+    assert await repo.get(person_a.id, "close") is not None
+
+
+async def test_manual_seat_survives_rederivation_and_revoke(
+    uow: UnitOfWork,
+) -> None:
+    _show, episode, _sources, person_a, person_b, tracks = await _world(uow)
+    service = await _enrol_ab(uow, episode.id, tracks, person_a.id, person_b.id)
+    await service.derive_seats(episode.id)
+    people = PersonService(uow)
+    await people.set_seat(person_a.id, "wide", 0.11, 0.22, 0.5)
+    result = await service.derive_seats(episode.id)
+    assert all(s.camera_key != "wide" for s in result.seats if s.person_id == person_a.id)
+    repo = uow.repo(SeatRepository)
+    seat = await repo.get(person_a.id, "wide")
+    assert seat is not None and seat.cx == pytest.approx(0.11)
+    assert seat.origin == "manual"
+    a_wide_key = await _key_for(service, episode.id, tracks["a_wide"].id)
+    await service.assign_face_cluster(episode.id, a_wide_key, person_id=None)
+    seat = await repo.get(person_a.id, "wide")
+    assert seat is not None and seat.cx == pytest.approx(0.11)
 
 async def test_api_enrol_fit_auto_assign_seats(
     client: AsyncClient, uow: UnitOfWork
@@ -449,6 +603,10 @@ async def test_api_enrol_fit_auto_assign_seats(
     )
     assert fit.status_code == 200, fit.text
     assert fit.json()["genuine_n"] >= 1
+    assert fit.json()["genuine_distinct_n"] >= 1
+    assert fit.json()["preliminary"] is True
+    assert fit.json()["enabled"] is True
+    assert "golden" in fit.json()["caveat"]
 
     run = await client.post(
         f"/api/episodes/{episode.id}/face-clusters/auto-assign", json={}

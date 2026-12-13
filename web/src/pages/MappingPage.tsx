@@ -670,7 +670,18 @@ export function MappingPage() {
     setSavingFace(true);
     setFaceError(null);
     try {
-      await api.fitFaceAutoAssign(id);
+      const fit = await api.fitFaceAutoAssign(id);
+      if (!fit.enabled) {
+        await load({
+          preserveDrafts: true,
+          quiet: true,
+          faceKeyAfter: selectedFaceKey,
+        });
+        announce(
+          "Auto-assign is disabled on the face model; fit updated, nothing assigned.",
+        );
+        return;
+      }
       const run = await api.runFaceAutoAssign(id);
       await load({
         preserveDrafts: true,

@@ -1469,6 +1469,12 @@ export interface components {
         /**
          * AutoAssignFitOut
          * @description Fitted thresholds and the labelled evidence behind them.
+         *
+         *     ``genuine_n`` is the raw candidate count; ``genuine_distinct_n`` is
+         *     the number of distinct genuine cluster-pair relationships actually
+         *     fitted on. ``fit_precision``/``fit_recall`` describe the fit set
+         *     only (pair-level, same-episode): they are preliminary numbers, not
+         *     a measured precision — see ``caveat``.
          */
         AutoAssignFitOut: {
             /**
@@ -1487,6 +1493,11 @@ export interface components {
             model_id: string;
             /** Genuine N */
             genuine_n: number;
+            /**
+             * Genuine Distinct N
+             * @default 0
+             */
+            genuine_distinct_n: number;
             /** Impostor N */
             impostor_n: number;
             /** Genuine Min */
@@ -1495,6 +1506,36 @@ export interface components {
             impostor_max?: number | null;
             /** Genuine Margin Min */
             genuine_margin_min?: number | null;
+            /**
+             * Fit Precision
+             * @default 0
+             */
+            fit_precision: number;
+            /**
+             * Fit Recall
+             * @default 0
+             */
+            fit_recall: number;
+            /**
+             * Separable
+             * @default false
+             */
+            separable: boolean;
+            /**
+             * Preliminary
+             * @default true
+             */
+            preliminary: boolean;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Caveat
+             * @default preliminary same-episode fit; precision unmeasured until an independent golden check
+             */
+            caveat: string;
         };
         /**
          * AutoAssignResultOut
@@ -1615,6 +1656,11 @@ export interface components {
             episode_id: string;
             /** Seats */
             seats: components["schemas"]["DerivedSeatOut"][];
+            /**
+             * Removed
+             * @default []
+             */
+            removed: components["schemas"]["DerivedSeatRemovedOut"][];
         };
         /** DerivedSeatOut */
         DerivedSeatOut: {
@@ -1637,6 +1683,18 @@ export interface components {
             samples: number;
             /** Created */
             created: boolean;
+        };
+        /** DerivedSeatRemovedOut */
+        DerivedSeatRemovedOut: {
+            /**
+             * Person Id
+             * Format: uuid
+             */
+            person_id: string;
+            /** Person Name */
+            person_name: string;
+            /** Camera Key */
+            camera_key: string;
         };
         /**
          * EditBundleOut

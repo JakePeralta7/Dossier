@@ -75,6 +75,8 @@ export interface ReviewApiState {
   faceMerges: Array<{ from_key: string; into_key: string }>;
   faceSplits: Array<{ cluster_key: string; track_ids: string[] }>;
   faceExcludes: Array<{ track_id: string; excluded: boolean }>;
+  faceFits: number;
+  faceAutoAssignRuns: number;
 }
 
 function decodeParam(value: string | readonly string[] | undefined): string {
@@ -103,6 +105,7 @@ export function serveReviewApi({
   sources = [makeSource({ id: "source-mic", kind: "mic", key: "host" })],
   faceClusters,
   faceMergeDelayMs = 0,
+  faceAutoAssignEnabled = true,
 }: {
   matches: MatchOverview[];
   turns?: SpeakerTurn[];
@@ -114,6 +117,7 @@ export function serveReviewApi({
   faceClusters?: FaceClusters;
   /** Keeps a face-merge write in flight so tests can act during it. */
   faceMergeDelayMs?: number;
+  faceAutoAssignEnabled?: boolean;
 }): ReviewApiState {
   const state: ReviewApiState = {
     matches: [...matches],
@@ -124,6 +128,8 @@ export function serveReviewApi({
     faceMerges: [],
     faceSplits: [],
     faceExcludes: [],
+    faceFits: 0,
+    faceAutoAssignRuns: 0,
   };
   let liveTurns = [...turns];
   const liveTracks = [...tracks];
@@ -304,7 +310,36 @@ export function serveReviewApi({
         source_keys: [...created.source_keys],
       });
     }),
-    http.post("/api/episodes/:id/face-clusters/:clusterKey/assign", async ({ params, request }) => {
+    http.post("/api/episodes/:id/face-clusters/auto-assign/fit", () => {
+      state.faceFits += 1;
+      return HttpResponse.json({
+        episode_id: EPISODE_ID,
+        face_floor: 0.63,
+        face_margin: 0.14,
+        model_id: "11111111-1111-4111-8111-111111111111",
+        genuine_n: 3,
+        genuine_distinct_n: 1,
+        impostor_n: 2,
+        fit_precision: 1,
+        fit_recall: 1,
+        separable: true,
+        preliminary: true,
+        enabled: faceAutoAssignEnabled,
+        caveat:
+          "preliminary same-episode fit; precision unmeasured until an independent golden check",
+      });
+    }),
+    http.post("/api/episodes/:id/face-clusters/auto-assign", () => {
+      state.faceAutoAssignRuns += 1;
+      return HttpResponse.json({
+        episode_id: EPISODE_ID,
+        enabled: faceAutoAssignEnabled,
+        floor: 0.63,
+        margin: 0.14,
+        threshold_source: "test",
+        results: [],
+      });
+    }),    http.post("/api/episodes/:id/face-clusters/:clusterKey/assign", async ({ params, request }) => {
       const key = decodeParam(params.clusterKey);
       const body = (await request.json()) as { person_id?: string | null; confirmed: boolean };
       const personId = body.person_id ?? null;

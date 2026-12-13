@@ -13,6 +13,7 @@ from app.api.schemas.matches import (
     AutoAssignResultOut,
     AutoAssignRunOut,
     DerivedSeatOut,
+    DerivedSeatRemovedOut,
     DeriveSeatsOut,
     FaceClusterAssign,
     FaceClusterEnrol,
@@ -323,10 +324,20 @@ async def fit_auto_assign(
         face_margin=fit.margin,
         model_id=fit.model_id,
         genuine_n=fit.genuine_n,
+        genuine_distinct_n=fit.genuine_distinct_n,
         impostor_n=fit.impostor_n,
         genuine_min=fit.genuine_min,
         impostor_max=fit.impostor_max,
         genuine_margin_min=fit.genuine_margin_min,
+        fit_precision=fit.fit_precision,
+        fit_recall=fit.fit_recall,
+        separable=fit.separable,
+        preliminary=True,
+        enabled=fit.enabled,
+        caveat=(
+            "preliminary same-episode fit; precision unmeasured until an "
+            "independent golden check"
+        ),
     )
 
 
@@ -379,7 +390,7 @@ async def derive_seats(
 ) -> DeriveSeatsOut:
     """Derive seat rows per (person, camera) from confirmed clusters."""
 
-    seats = await service.derive_seats(episode_id)
+    result = await service.derive_seats(episode_id)
     return DeriveSeatsOut(
         episode_id=episode_id,
         seats=[
@@ -393,7 +404,15 @@ async def derive_seats(
                 samples=seat.samples,
                 created=seat.created,
             )
-            for seat in seats
+            for seat in result.seats
+        ],
+        removed=[
+            DerivedSeatRemovedOut(
+                person_id=seat.person_id,
+                person_name=seat.person_name,
+                camera_key=seat.camera_key,
+            )
+            for seat in result.removed
         ],
     )
 

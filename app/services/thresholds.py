@@ -144,12 +144,12 @@ class AutoAssignThresholds:
     deliberately separate from ``match_floor`` / ``match_margin``: writing
     the auto-assign bar into the match keys would also move the face
     clustering bars that read them, which is a different distribution.
-    Without fitted keys the resolver falls back to the face match
-    thresholds, and without a calibrated model to the settings, exactly
-    like :func:`resolve_face_thresholds`. ``enabled`` is the per-model
-    kill switch: ``metrics["thresholds"]["auto_assign_enabled"]`` set to
-    JSON false disables assignment (suggest-only); anything else,
-    including absence, leaves it enabled.
+    Without fitted keys this resolver REFUSES: auto-assign may only run
+    at a bar somebody fitted, never at the settings fallback the
+    advisory suggestions use. ``enabled`` is the per-model kill switch:
+    ``metrics["thresholds"]["auto_assign_enabled"]`` set to JSON false
+    disables assignment (suggest-only); anything else, including
+    absence on a fitted row, leaves it enabled.
     """
 
     floor: float
@@ -184,8 +184,10 @@ async def resolve_auto_assign_thresholds(
             floor, margin = face_floor, face_margin
             source = f"{_model_source(model)} face_floor/face_margin"
     if floor is None or margin is None:
-        fb_floor, fb_margin, fb_source = await resolve_face_thresholds(uow, face_model_id)
-        floor, margin, source = fb_floor, fb_margin, fb_source
+        raise InvalidOperationError(
+            "face auto-assign is not fitted: no face_floor/face_margin on "
+            "record; run the auto-assign fit first"
+        )
     return AutoAssignThresholds(floor=floor, margin=margin, enabled=enabled, source=source)
 
 
@@ -194,8 +196,8 @@ async def record_auto_assign_calibration(
     *,
     floor: float,
     margin: float,
-    enabled: bool,
-    calibration: dict[str, Any],
+    enabled: bool | None = None,
+    calibration: dict[str, Any] | None = None,
 ) -> Model:
     """Store fitted auto-assign thresholds on the newest face model.
 
@@ -204,16 +206,27 @@ async def record_auto_assign_calibration(
     named for the configured embed backend, version ``auto-calibration``.
     Existing threshold keys (for example a calibrated ``match_floor``) are
     preserved; only ``face_floor`` / ``face_margin`` /
-    ``auto_assign_enabled`` / ``calibration`` are written. The caller owns
+    ``auto_assign_enabled`` / ``calibration`` are written. ``enabled=None``
+    preserves an existing kill-switch flag (defaulting true only when the
+    row/flag is newly created), so a refit can never silently re-enable
+    what an operator disabled; callers pass an explicit bool only to
+    disable (non-separable fit) or enable deliberately. The caller owns
     the transaction.
     """
     models = uow.repo(ModelRepository)
     candidates = await models.list_by_kind("face")
+    if enabled is None:
+        existing_flag: object = None
+        if candidates:
+            current_raw = candidates[0].metrics.get("thresholds")
+            if isinstance(current_raw, dict):
+                existing_flag = current_raw.get("auto_assign_enabled")
+        enabled = existing_flag if isinstance(existing_flag, bool) else True
     thresholds_extra: dict[str, Any] = {
         "face_floor": float(floor),
         "face_margin": float(margin),
         "auto_assign_enabled": bool(enabled),
-        "calibration": dict(calibration),
+        "calibration": dict(calibration or {}),
     }
     if candidates:
         model = candidates[0]

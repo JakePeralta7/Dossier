@@ -661,6 +661,27 @@ describe("MappingPage face clusters", () => {
     );
   });
 
+
+  it("does not run auto-assign when the fit reports it disabled", async () => {
+    const user = userEvent.setup();
+    const api = serveReviewApi({
+      matches: [makeMatch({ cluster: "SPEAKER_00", turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: "turn-a", cluster: "SPEAKER_00", start_s: 0, end_s: 10 })],
+      faceAutoAssignEnabled: false,
+    });
+    renderReviewPage();
+    await waitForCase();
+
+    await user.click(screen.getByRole("button", { name: "Auto-assign faces" }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("status", { name: "Review updates" })).toHaveTextContent(
+        "Auto-assign is disabled on the face model",
+      ),
+    );
+    expect(api.faceFits).toBe(1);
+    expect(api.faceAutoAssignRuns).toBe(0);
+  });
   it("merges with another cluster via the merge dialog", async () => {
     const user = userEvent.setup();
     const api = serveReviewApi({

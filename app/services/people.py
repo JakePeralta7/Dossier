@@ -140,12 +140,14 @@ class PersonService(BaseService):
                         cx=float(cx),
                         cy=float(cy),
                         confidence=float(confidence),
+                        origin="manual",
                     )
                 )
             else:
                 seat.cx = float(cx)
                 seat.cy = float(cy)
                 seat.confidence = float(confidence)
+                seat.origin = "manual"
                 await self._uow.session.flush()
         return seat
 

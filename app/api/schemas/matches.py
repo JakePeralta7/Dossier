@@ -258,17 +258,34 @@ class AutoAssignRunOut(APIModel):
 
 
 class AutoAssignFitOut(APIModel):
-    """Fitted thresholds and the labelled evidence behind them."""
+    """Fitted thresholds and the labelled evidence behind them.
+
+    ``genuine_n`` is the raw candidate count; ``genuine_distinct_n`` is
+    the number of distinct genuine cluster-pair relationships actually
+    fitted on. ``fit_precision``/``fit_recall`` describe the fit set
+    only (pair-level, same-episode): they are preliminary numbers, not
+    a measured precision — see ``caveat``.
+    """
 
     episode_id: UUID
     face_floor: float
     face_margin: float
     model_id: UUID
     genuine_n: int
+    genuine_distinct_n: int = 0
     impostor_n: int
     genuine_min: float | None = None
     impostor_max: float | None = None
     genuine_margin_min: float | None = None
+    fit_precision: float = 0.0
+    fit_recall: float = 0.0
+    separable: bool = False
+    preliminary: bool = True
+    enabled: bool = True
+    caveat: str = (
+        "preliminary same-episode fit; precision unmeasured until an "
+        "independent golden check"
+    )
 
 
 class DerivedSeatOut(APIModel):
@@ -282,15 +299,23 @@ class DerivedSeatOut(APIModel):
     created: bool
 
 
+class DerivedSeatRemovedOut(APIModel):
+    person_id: UUID
+    person_name: str
+    camera_key: str
+
+
 class DeriveSeatsOut(APIModel):
     episode_id: UUID
     seats: list[DerivedSeatOut]
+    removed: list[DerivedSeatRemovedOut] = []
 
 __all__ = [
     "AutoAssignFitOut",
     "AutoAssignResultOut",
     "AutoAssignRunOut",
     "DerivedSeatOut",
+    "DerivedSeatRemovedOut",
     "DeriveSeatsOut",
     "FaceClusterEnrol",
     "FaceClusterEnrolOut",

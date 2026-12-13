@@ -230,6 +230,31 @@ def fit_floor_margin(
     return floor, margin_bar
 
 
+def precision_recall_at_gate(
+    genuine_scores: Sequence[float],
+    genuine_margins: Sequence[float],
+    impostor_scores: Sequence[float],
+    floor: float,
+    margin_bar: float,
+) -> tuple[float, float, bool]:
+    """Fit-set precision/recall of the (floor, margin) gate, pair-level.
+
+    A genuine example fires when its score and margin both clear the bar;
+    an impostor pair fires when its score clears the floor (impostor
+    examples carry no margin of their own, so this is pair-level
+    precision, not a cluster-decision precision). ``separable`` is True
+    only when every genuine example fires and no impostor does. These
+    numbers describe the fit set only; they are not a generalisation
+    estimate and must be labelled preliminary wherever they are shown.
+    """
+    pairs = list(zip(genuine_scores, genuine_margins, strict=True))
+    tp = sum(1 for score, margin in pairs if score >= floor and margin >= margin_bar)
+    fp = sum(1 for score in impostor_scores if score >= floor)
+    precision = tp / (tp + fp) if tp + fp else 0.0
+    recall = tp / len(pairs) if pairs else 0.0
+    separable = bool(pairs) and fp == 0 and tp == len(pairs)
+    return precision, recall, separable
+
 __all__ = [
     "ASD_CORROBORATION_FLOOR",
     "ASD_MAX_BOOST",
@@ -245,6 +270,7 @@ __all__ = [
     "fit_floor_margin",
     "merge_intervals",
     "mic_lift",
+    "precision_recall_at_gate",
     "presence_rate",
     "rank_persons",
 ]

@@ -70,6 +70,7 @@ from app.services.face_scoring import (
     decide,
     fit_floor_margin,
     mic_lift,
+    precision_recall_at_gate,
     rank_persons,
 )
 from app.services.identity import face_provenance_accepted
@@ -258,6 +259,11 @@ class AutoAssignFit:
     genuine_min: float | None
     impostor_max: float | None
     genuine_margin_min: float | None
+    genuine_distinct_n: int = 0
+    fit_precision: float = 0.0
+    fit_recall: float = 0.0
+    separable: bool = False
+    enabled: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -272,6 +278,23 @@ class DerivedSeat:
     confidence: float
     samples: int
     created: bool
+
+
+@dataclass(frozen=True, slots=True)
+class DerivedSeatRemoved:
+    """A derived seat deleted because its source assignments changed."""
+
+    person_id: UUID
+    person_name: str
+    camera_key: str
+
+
+@dataclass(frozen=True, slots=True)
+class DeriveSeatsResult:
+    """Derived seats written plus derived seats removed by reconciliation."""
+
+    seats: tuple[DerivedSeat, ...]
+    removed: tuple[DerivedSeatRemoved, ...]
 
 @dataclass(slots=True)
 class _FaceGrouping:
@@ -924,6 +947,7 @@ class MatchService(BaseService):
                     },
                 )
                 refreshed = await self._face_grouping(episode)
+                await self._apply_derived_seats(episode, refreshed)
                 return self._cluster_overview(
                     refreshed, self._group_by_key(refreshed, key)
                 )
@@ -1031,6 +1055,7 @@ class MatchService(BaseService):
                     },
                 )
                 refreshed = await self._face_grouping(episode)
+                await self._apply_derived_seats(episode, refreshed)
                 return EnrollExemplarResult(
                     cluster=self._cluster_overview(
                         refreshed, self._group_by_key(refreshed, key)
@@ -1175,12 +1200,33 @@ class MatchService(BaseService):
         confirmed = [
             ov for ov in overviews if ov.confirmed and ov.person_id is not None
         ]
-        genuine: list[float] = []
-        genuine_margins: list[float] = []
+        genuine_raw_n = 0
+        # Distinct genuine relationships, keyed by unordered cluster-pair
+        # identity. The print (leave-one-out) path and the cross-centroid
+        # path score the SAME relationship for a pair of clusters, so they
+        # are deduplicated here: raw candidate count is reported alongside
+        # the distinct count, and the cross-centroid score represents the
+        # pair when both paths fire.
+        genuine_by_pair: dict[tuple[str, ...], float] = {}
+        margin_by_pair: dict[tuple[str, ...], float] = {}
+
+        def record_pair(
+            pair_key: tuple[str, ...], score: float, margin: float, *, prefer: bool
+        ) -> None:
+            nonlocal genuine_raw_n
+            genuine_raw_n += 1
+            if prefer or pair_key not in genuine_by_pair:
+                genuine_by_pair[pair_key] = score
+                margin_by_pair[pair_key] = margin
+
         impostors: list[float] = []
         impostor_max_by_key: dict[str, float] = {}
         centroid_by_key: dict[str, tuple[float, ...]] = {}
         prints = self._uow.repo(FaceprintRepository)
+        person_clusters: dict[UUID, list[str]] = defaultdict(list)
+        for overview in confirmed:
+            assert overview.person_id is not None
+            person_clusters[overview.person_id].append(overview.key)
         for overview in confirmed:
             assert overview.person_id is not None
             group = group_by_key[overview.key]
@@ -1202,63 +1248,106 @@ class MatchService(BaseService):
             impostor_max_by_key[overview.key] = worst_impostor
             representative = self._representative(group)
             rep_embedding = representative.embedding
-            remaining: list[list[float]] = []
+            remaining = []
             for row in await prints.list_for_person(overview.person_id):
                 sim = cosine(row.embedding, rep_embedding)
                 if sim is not None and sim >= 0.999:
                     continue
-                remaining.append(list(row.embedding))
+                remaining.append(row)
             if remaining:
-                own_centre = centroid(remaining)
+                own_centre = centroid([list(r.embedding) for r in remaining])
                 own = cosine(centre, own_centre)
                 if own is not None:
-                    genuine.append(own)
-                    genuine_margins.append(own - worst_impostor)
-        by_person: dict[UUID, list[str]] = defaultdict(list)
-        for overview in confirmed:
-            if overview.key in centroid_by_key and overview.person_id is not None:
-                by_person[overview.person_id].append(overview.key)
-        for keys in by_person.values():
+                    sources: set[str] = set()
+                    for row in remaining:
+                        for other_key in person_clusters[overview.person_id]:
+                            other_rep = self._representative(
+                                group_by_key[other_key]
+                            ).embedding
+                            other_sim = cosine(row.embedding, other_rep)
+                            if other_sim is not None and other_sim >= 0.999:
+                                sources.add(other_key)
+                    if sources:
+                        pair_key = tuple(sorted({overview.key} | sources))
+                    else:
+                        pair_key = (
+                            overview.key,
+                            "prints:"
+                            + ",".join(sorted(str(r.id) for r in remaining)),
+                        )
+                    record_pair(pair_key, own, own - worst_impostor, prefer=False)
+        for keys in person_clusters.values():
             for index, left in enumerate(keys):
                 for right in keys[index + 1 :]:
+                    if left not in centroid_by_key or right not in centroid_by_key:
+                        continue
                     pair = cosine(centroid_by_key[left], centroid_by_key[right])
                     if pair is None:
                         continue
-                    genuine.append(pair)
-                    genuine_margins.append(pair - impostor_max_by_key.get(left, -1.0))
-                    genuine_margins.append(pair - impostor_max_by_key.get(right, -1.0))
+                    pair_margin = pair - max(
+                        impostor_max_by_key.get(left, -1.0),
+                        impostor_max_by_key.get(right, -1.0),
+                    )
+                    record_pair(
+                        tuple(sorted((left, right))), pair, pair_margin, prefer=True
+                    )
+        genuine_keys = sorted(genuine_by_pair)
+        genuine = [genuine_by_pair[key] for key in genuine_keys]
+        genuine_margins = [margin_by_pair[key] for key in genuine_keys]
         try:
             floor, margin = fit_floor_margin(genuine, impostors, genuine_margins)
         except ValueError as exc:
             raise InvalidOperationError(str(exc)) from exc
+        precision, recall, separable = precision_recall_at_gate(
+            genuine, genuine_margins, impostors, floor, margin
+        )
+        # An overlapping fit must never enable auto-assign: inseparable
+        # fits store enabled=False explicitly. Separable fits preserve
+        # any existing kill-switch flag (None = preserve, see recorder).
+        enabled_arg: bool | None = None if separable else False
         calibration: dict[str, Any] = {
-            "method": "midpoint fit on leave-one-cluster-out genuine vs impostor centroid cosines",
+            "method": "midpoint fit on distinct genuine cluster pairs vs impostor centroid cosines",
             "episode_id": str(episode_id),
-            "genuine_n": len(genuine),
+            "genuine_n": genuine_raw_n,
+            "genuine_distinct_n": len(genuine),
             "impostor_n": len(impostors),
             "genuine_min": round(min(genuine), 4) if genuine else None,
             "impostor_max": round(max(impostors), 4) if impostors else None,
             "genuine_margin_min": round(min(genuine_margins), 4)
             if genuine_margins
             else None,
-            "note": "same-episode labelled fit; precision unmeasured until an independent golden check",
+            "fit_precision": round(precision, 4),
+            "fit_recall": round(recall, 4),
+            "separable": separable,
+            "preliminary": True,
+            "caveat": "preliminary same-episode fit; precision unmeasured "
+            "until an independent golden check",
         }
         async with self._uow.transaction():
             model = await record_auto_assign_calibration(
-                self._uow, floor=floor, margin=margin, enabled=True,
+                self._uow,
+                floor=floor,
+                margin=margin,
+                enabled=enabled_arg,
                 calibration=calibration,
             )
+        stored = model.metrics.get("thresholds")
+        stored_enabled = stored.get("auto_assign_enabled") if isinstance(stored, dict) else None
         return AutoAssignFit(
             floor=floor,
             margin=margin,
             model_id=model.id,
-            genuine_n=len(genuine),
+            genuine_n=genuine_raw_n,
+            genuine_distinct_n=len(genuine),
             impostor_n=len(impostors),
             genuine_min=min(genuine) if genuine else None,
             impostor_max=max(impostors) if impostors else None,
             genuine_margin_min=min(genuine_margins) if genuine_margins else None,
+            fit_precision=precision,
+            fit_recall=recall,
+            separable=separable,
+            enabled=stored_enabled if isinstance(stored_enabled, bool) else False,
         )
-
     async def auto_assign_faces(self, episode_id: UUID) -> AutoAssignRun:
         """Score every unassigned cluster and assign at the fitted bar.
 
@@ -1473,6 +1562,8 @@ class MatchService(BaseService):
                             reason="score and margin clear the fitted bar",
                         )
                     )
+                refreshed = await self._face_grouping(episode)
+                await self._apply_derived_seats(episode, refreshed)
                 return AutoAssignRun(
                     enabled=gate.enabled,
                     floor=gate.floor,
@@ -1487,83 +1578,129 @@ class MatchService(BaseService):
                 "face clusters were updated concurrently; retry the operation"
             ) from exc
 
-    async def derive_seats(self, episode_id: UUID) -> tuple[DerivedSeat, ...]:
-        """Write one seat per (person, camera) from confirmed clusters.
+    async def _apply_derived_seats(
+        self, episode: Episode, grouping: _FaceGrouping
+    ) -> tuple[tuple[DerivedSeat, ...], tuple[DerivedSeatRemoved, ...]]:
+        """Reconcile derived seats with confirmed assignments (lock held).
+
+        Desired seats are recomputed from the grouping's confirmed
+        clusters. Derived rows that are no longer desired are deleted
+        (revocation/reassignment cascade), desired derived rows are
+        upserted, and manual rows are never touched: an operator
+        adjustment survives both re-derivation and cascade, and wins
+        over a derived seat for the same (person, camera). Callers own
+        the transaction and episode lock.
+        """
+
+        seats_repo = self._uow.repo(SeatRepository)
+        samples: dict[tuple[UUID, str], list[tuple[float, float]]] = defaultdict(list)
+        for _key, group in grouping.groups:
+            overview = self._cluster_overview(grouping, group)
+            if not overview.confirmed or overview.person_id is None:
+                continue
+            for track in group:
+                row = grouping.track_rows[track.id]
+                samples[(overview.person_id, track.source_key)].extend(
+                    _detection_points(row)
+                )
+        desired: dict[tuple[UUID, str], tuple[float, float, float, int]] = {}
+        for key, points in samples.items():
+            if not points:
+                continue
+            cx = statistics.median(p[0] for p in points)
+            cy = statistics.median(p[1] for p in points)
+            within = sum(
+                1 for px, py in points if math.hypot(px - cx, py - cy) <= 0.15
+            ) / len(points)
+            confidence = round(
+                min(1.0, max(0.0, within * min(1.0, len(points) / 50.0))), 4
+            )
+            desired[key] = (float(cx), float(cy), float(confidence), len(points))
+        existing = {
+            (seat.person_id, seat.camera_key): seat
+            for seat in await seats_repo.list_for_show(episode.show_id)
+        }
+        written: list[DerivedSeat] = []
+        removed: list[DerivedSeatRemoved] = []
+        for (person_id, camera_key), seat in sorted(
+            existing.items(), key=lambda item: (str(item[0][0]), item[0][1])
+        ):
+            if seat.origin == "manual":
+                continue
+            if (person_id, camera_key) not in desired:
+                await seats_repo.delete(seat)
+                removed.append(
+                    DerivedSeatRemoved(
+                        person_id=person_id,
+                        person_name=grouping.people_names.get(person_id, ""),
+                        camera_key=camera_key,
+                    )
+                )
+        for (person_id, camera_key), (cx, cy, confidence, count) in sorted(
+            desired.items(), key=lambda item: (str(item[0][0]), item[0][1])
+        ):
+            current = existing.get((person_id, camera_key))
+            if current is not None and current.origin == "manual":
+                continue
+            if current is None:
+                await seats_repo.add(
+                    Seat(
+                        person_id=person_id,
+                        camera_key=camera_key,
+                        cx=cx,
+                        cy=cy,
+                        confidence=confidence,
+                        origin="derived",
+                    )
+                )
+                created = True
+            else:
+                assert current is not None
+                current.cx = cx
+                current.cy = cy
+                current.confidence = confidence
+                created = False
+            written.append(
+                DerivedSeat(
+                    person_id=person_id,
+                    person_name=grouping.people_names.get(person_id, ""),
+                    camera_key=camera_key,
+                    cx=cx,
+                    cy=cy,
+                    confidence=confidence,
+                    samples=count,
+                    created=created,
+                )
+            )
+        await self._uow.session.flush()
+        written.sort(key=lambda s: (s.person_name, s.camera_key))
+        removed.sort(key=lambda s: (s.person_name, s.camera_key))
+        return tuple(written), tuple(removed)
+
+    async def derive_seats(self, episode_id: UUID) -> DeriveSeatsResult:
+        """Reconcile one seat per (person, camera) from confirmed clusters.
 
         Centres are medians over pooled per-detection face-box centres of
         the person's confirmed clusters on that camera (falling back to
         the representative track centre when a track carries no
         detections), so a sparse stray track cannot drag a seat. Confidence
         is the fraction of pooled detections within 0.15 (normalised) of
-        the median, scaled by coverage ``min(1, n/50)``. Existing rows are
-        updated in place; derivation is idempotent and is the write path
-        that replaces the unreachable manual seat creation.
+        the median, scaled by coverage ``min(1, n/50)``. Derived seats
+        whose source assignments changed or disappeared are deleted;
+        manual seats are never deleted or overwritten. Derivation is
+        idempotent and is the write path that replaces the unreachable
+        manual seat creation. The same reconciliation runs inside the
+        assignment write paths (stamp/withdraw/enrol/auto-assign/
+        exclude), so a revoked assignment's derived seat does not linger
+        for the rough-cut builder to read.
         """
 
-        seats_repo = self._uow.repo(SeatRepository)
         try:
             async with self._uow.transaction():
                 episode = await self._lock_episode(episode_id)
                 grouping = await self._face_grouping(episode)
-                samples: dict[tuple[UUID, str], list[tuple[float, float]]] = (
-                    defaultdict(list)
-                )
-                for _key, group in grouping.groups:
-                    overview = self._cluster_overview(grouping, group)
-                    if not overview.confirmed or overview.person_id is None:
-                        continue
-                    for track in group:
-                        row = grouping.track_rows[track.id]
-                        points = _detection_points(row)
-                        samples[(overview.person_id, track.source_key)].extend(points)
-                derived: list[DerivedSeat] = []
-                for (person_id, camera_key), points in sorted(
-                    samples.items(), key=lambda item: (str(item[0][0]), item[0][1])
-                ):
-                    if not points:
-                        continue
-                    cx = statistics.median(p[0] for p in points)
-                    cy = statistics.median(p[1] for p in points)
-                    within = sum(
-                        1
-                        for px, py in points
-                        if math.hypot(px - cx, py - cy) <= 0.15
-                    ) / len(points)
-                    confidence = round(
-                        min(1.0, max(0.0, within * min(1.0, len(points) / 50.0))), 4
-                    )
-                    seat = await seats_repo.get(person_id, camera_key)
-                    created = seat is None
-                    if created:
-                        seat = await seats_repo.add(
-                            Seat(
-                                person_id=person_id,
-                                camera_key=camera_key,
-                                cx=float(cx),
-                                cy=float(cy),
-                                confidence=float(confidence),
-                            )
-                        )
-                    else:
-                        assert seat is not None
-                        seat.cx = float(cx)
-                        seat.cy = float(cy)
-                        seat.confidence = float(confidence)
-                    derived.append(
-                        DerivedSeat(
-                            person_id=person_id,
-                            person_name=grouping.people_names.get(person_id, ""),
-                            camera_key=camera_key,
-                            cx=float(cx),
-                            cy=float(cy),
-                            confidence=float(confidence),
-                            samples=len(points),
-                            created=created,
-                        )
-                    )
-                await self._uow.session.flush()
-                derived.sort(key=lambda s: (s.person_name, s.camera_key))
-                return tuple(derived)
+                seats, removed = await self._apply_derived_seats(episode, grouping)
+                return DeriveSeatsResult(seats=seats, removed=removed)
         except DBAPIError as exc:
             if not _is_retryable(exc):
                 raise
@@ -1714,6 +1851,7 @@ class MatchService(BaseService):
                     payload={},
                 )
                 grouping = await self._face_grouping(episode)
+                await self._apply_derived_seats(episode, grouping)
                 return self._face_overview(grouping)
         except DBAPIError as exc:
             if not _is_retryable(exc):

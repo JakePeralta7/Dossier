@@ -6073,6 +6073,11 @@
             "type": "integer",
             "title": "Genuine N"
           },
+          "genuine_distinct_n": {
+            "type": "integer",
+            "title": "Genuine Distinct N",
+            "default": 0
+          },
           "impostor_n": {
             "type": "integer",
             "title": "Impostor N"
@@ -6109,6 +6114,36 @@
               }
             ],
             "title": "Genuine Margin Min"
+          },
+          "fit_precision": {
+            "type": "number",
+            "title": "Fit Precision",
+            "default": 0.0
+          },
+          "fit_recall": {
+            "type": "number",
+            "title": "Fit Recall",
+            "default": 0.0
+          },
+          "separable": {
+            "type": "boolean",
+            "title": "Separable",
+            "default": false
+          },
+          "preliminary": {
+            "type": "boolean",
+            "title": "Preliminary",
+            "default": true
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": true
+          },
+          "caveat": {
+            "type": "string",
+            "title": "Caveat",
+            "default": "preliminary same-episode fit; precision unmeasured until an independent golden check"
           }
         },
         "additionalProperties": false,
@@ -6122,7 +6157,7 @@
           "impostor_n"
         ],
         "title": "AutoAssignFitOut",
-        "description": "Fitted thresholds and the labelled evidence behind them."
+        "description": "Fitted thresholds and the labelled evidence behind them.\n\n``genuine_n`` is the raw candidate count; ``genuine_distinct_n`` is\nthe number of distinct genuine cluster-pair relationships actually\nfitted on. ``fit_precision``/``fit_recall`` describe the fit set\nonly (pair-level, same-episode): they are preliminary numbers, not\na measured precision — see ``caveat``."
       },
       "AutoAssignResultOut": {
         "properties": {
@@ -6459,6 +6494,14 @@
             },
             "type": "array",
             "title": "Seats"
+          },
+          "removed": {
+            "items": {
+              "$ref": "#/components/schemas/DerivedSeatRemovedOut"
+            },
+            "type": "array",
+            "title": "Removed",
+            "default": []
           }
         },
         "additionalProperties": false,
@@ -6518,6 +6561,31 @@
           "created"
         ],
         "title": "DerivedSeatOut"
+      },
+      "DerivedSeatRemovedOut": {
+        "properties": {
+          "person_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Person Id"
+          },
+          "person_name": {
+            "type": "string",
+            "title": "Person Name"
+          },
+          "camera_key": {
+            "type": "string",
+            "title": "Camera Key"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "person_id",
+          "person_name",
+          "camera_key"
+        ],
+        "title": "DerivedSeatRemovedOut"
       },
       "EditBundleOut": {
         "properties": {
