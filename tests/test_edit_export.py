@@ -55,8 +55,10 @@ from app.services.paths import (
     edit_dir,
     export_marker_key,
     proxy_marker_key,
+    proxy_media_key,
     workspace_prefix_for,
 )
+from app.storage.base import ObjectHead
 from tests.factories import EpisodeFactory, ShowFactory
 from tests.fakes import FakeObjectStore
 from tests.filmcraft_fakes import FakeRunner
@@ -651,6 +653,176 @@ def test_sidecar_matches_reuses_only_an_identical_pair() -> None:
         proxy=proxy,
         max_width=1280,
     )
+
+
+def test_probe_cache_round_trips_a_probe_result() -> None:
+    result = probe_result(width=1280, height=720, fps=30.0, duration_s=3.0, extra_videos=1)
+    result = replace(
+        result,
+        video=replace(
+            result.video,  # type: ignore[arg-type]
+            language="und",
+            disposition=frozenset({"default", "forced"}),
+        ),
+        audio=replace(result.audio, title="main", language="heb"),  # type: ignore[arg-type]
+        warnings=("header note",),
+    )
+
+    restored = proxy_module._probe_from_json(proxy_module._probe_to_json(result))  # noqa: SLF001
+
+    assert restored == result
+
+
+class _CountingProbe:
+    def __init__(self, result: ProbeResult) -> None:
+        self.result = result
+        self.calls = 0
+
+    async def __call__(self, _path: Path) -> ProbeResult:
+        self.calls += 1
+        return self.result
+
+
+def _seed_store_proxy(
+    store: FakeObjectStore,
+    *,
+    episode_id: Any,
+    source_id: Any,
+    source: ProbeResult,
+    proxy: ProbeResult,
+) -> tuple[str, str]:
+    generation = "gen-cache-1"
+    document = proxy_module.sidecar_document(
+        source_id=source_id,
+        source=source,
+        proxy=proxy,
+        max_width=1280,
+        created_at="2026-01-01T00:00:00+00:00",
+    )
+    marker_key = proxy_marker_key(episode_id, source_id)
+    media_key = proxy_media_key(episode_id, source_id, generation)
+    store.objects[marker_key] = proxy_module.sidecar_bytes(
+        {**document, "generation": generation}
+    )
+    store.objects[media_key] = b"proxy-bytes"
+    return marker_key, media_key
+
+
+async def test_store_gate_caches_the_probe_by_object_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A repeat gate must not re-download a generation it already probed."""
+
+    monkeypatch.setattr(settings, "storage_cache_dir", tmp_path)
+    store = FakeObjectStore()
+    episode_id, source_id = uuid4(), uuid4()
+    source = probe_result(width=1920, height=1080, fps=30.0, duration_s=3.0)
+    proxy = probe_result(width=1280, height=720, fps=30.0, duration_s=3.0)
+    marker_key, _media_key = _seed_store_proxy(
+        store, episode_id=episode_id, source_id=source_id, source=source, proxy=proxy
+    )
+    counting = _CountingProbe(proxy)
+
+    async def gate() -> bool:
+        return await proxy_module.proxy_pair_matches_store(
+            counting,  # type: ignore[arg-type]
+            store=store,
+            marker_key=marker_key,
+            media_key_for_generation=lambda generation: proxy_media_key(
+                episode_id, source_id, generation
+            ),
+            source_probe=source,
+            source_id=source_id,
+            max_width=1280,
+        )
+
+    assert await gate()
+    assert await gate()
+    assert counting.calls == 1
+    assert len(list((tmp_path / "proxy-probes").glob("*.json"))) == 1
+
+
+async def test_store_gate_reprobes_when_identity_changes_or_cache_corrupts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "storage_cache_dir", tmp_path)
+    store = FakeObjectStore()
+    episode_id, source_id = uuid4(), uuid4()
+    source = probe_result(width=1920, height=1080, fps=30.0, duration_s=3.0)
+    proxy = probe_result(width=1280, height=720, fps=30.0, duration_s=3.0)
+    marker_key, media_key = _seed_store_proxy(
+        store, episode_id=episode_id, source_id=source_id, source=source, proxy=proxy
+    )
+    counting = _CountingProbe(proxy)
+
+    async def gate() -> bool:
+        return await proxy_module.proxy_pair_matches_store(
+            counting,  # type: ignore[arg-type]
+            store=store,
+            marker_key=marker_key,
+            media_key_for_generation=lambda generation: proxy_media_key(
+                episode_id, source_id, generation
+            ),
+            source_probe=source,
+            source_id=source_id,
+            max_width=1280,
+        )
+
+    assert await gate()
+    assert counting.calls == 1
+
+    # A replaced object (size moved) is a new identity: probe it again.
+    store.objects[media_key] = b"proxy-bytes-grown"
+    assert await gate()
+    assert counting.calls == 2
+
+    # A corrupt cache entry is a miss, not a failure: reprobe and rewrite.
+    for cached in (tmp_path / "proxy-probes").glob("*.json"):
+        cached.write_text("not json", encoding="utf-8")
+    assert await gate()
+    assert counting.calls == 3
+    assert await gate()
+    assert counting.calls == 3
+
+
+async def test_store_gate_skips_the_cache_without_a_strong_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No ETag and no mtime means no cache: every gate probes afresh."""
+
+    monkeypatch.setattr(settings, "storage_cache_dir", tmp_path)
+    store = FakeObjectStore()
+    episode_id, source_id = uuid4(), uuid4()
+    source = probe_result(width=1920, height=1080, fps=30.0, duration_s=3.0)
+    proxy = probe_result(width=1280, height=720, fps=30.0, duration_s=3.0)
+    marker_key, media_key = _seed_store_proxy(
+        store, episode_id=episode_id, source_id=source_id, source=source, proxy=proxy
+    )
+    store.head_override[media_key] = ObjectHead(
+        key=media_key,
+        size_bytes=len(store.objects[media_key]),
+        last_modified=None,
+        etag=None,
+    )
+    counting = _CountingProbe(proxy)
+
+    async def gate() -> bool:
+        return await proxy_module.proxy_pair_matches_store(
+            counting,  # type: ignore[arg-type]
+            store=store,
+            marker_key=marker_key,
+            media_key_for_generation=lambda generation: proxy_media_key(
+                episode_id, source_id, generation
+            ),
+            source_probe=source,
+            source_id=source_id,
+            max_width=1280,
+        )
+
+    assert await gate()
+    assert await gate()
+    assert counting.calls == 2
+    assert not (tmp_path / "proxy-probes").exists()
 
 
 # ------------------------------------------------------------------ export service

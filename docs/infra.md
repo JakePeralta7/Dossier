@@ -428,6 +428,22 @@ it starts. `reconcile_jobs` (cpu queue) repairs rows whose arq job vanished.
 instead of returning the succeeded row, and both report counts only. See
 [storage.md](storage.md#garbage-collection).
 
+The editor session gate probes every source's proxy before minting a session.
+Probing materializes the whole proxy object, so probe facts are cached in the
+working-set cache (`proxy-probes/`) keyed by object identity (key, ETag, size,
+last-modified); generation objects are immutable, so repeat opens skip the
+download. The editor header also offers **Render stills** and **Export video**,
+which enqueue `filmcraft_render` / `filmcraft_export` for the head revision
+(track them in Jobs; exports download from the revision's export route).
+
+Worker consolidation (one merged worker for the `cpu` and `gpu:0` queues) is
+not pursued: arq serves one queue per worker with FIFO order and no priority,
+so a merged worker risks head-of-line blocking behind long GPU-lane jobs and
+coupled `max_jobs`/heartbeat behaviour. The measured experiment produced no
+valid merged-arm evidence (its first repetitions were voided by a harness
+timing bug, since fixed), so the CPU/GPU split stays. `DOSSIER_ROUTE_BY_DEVICE`
+remains an experiment-only routing flag, default off.
+
 Workers run the registry/schema checks on startup in dev, freeze the registries and dispose the
 engine on shutdown. On a Windows host, psycopg's async driver rejects the default Proactor event
 loop, so a manual worker run must use a Selector loop (Compose workers run Linux and are

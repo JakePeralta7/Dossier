@@ -20,6 +20,7 @@ path.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -32,15 +33,23 @@ from fractions import Fraction
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
+from uuid import uuid4
 
 import anyio
 import numpy as np
 
+from app.config import settings
 from app.core.exceptions import StorageError
-from app.media.probe import MediaError, ProbeResult, VideoInfo
+from app.media.probe import (
+    AudioInfo,
+    MediaError,
+    ProbeResult,
+    ProgramInfo,
+    VideoInfo,
+)
 
 if TYPE_CHECKING:
-    from app.storage.base import ObjectStore
+    from app.storage.base import ObjectHead, ObjectStore
 
 SIDECAR_VERSION = 1
 # Probed rates are rounded to three decimals.
@@ -810,6 +819,253 @@ async def proxy_pair_matches(
     )
 
 
+# The store gate materializes the whole proxy object to probe it, which
+# costs a multi-hundred-megabyte download per check, and an editor session
+# re-checks every source on every open. Probe facts are therefore cached on
+# disk keyed by the object's identity (key, ETag, size, last-modified):
+# generation objects are immutable, so a hit is exactly the bytes probed
+# before. The cache only engages when the working-set root already exists
+# (the mounted cache volume) and the store reports a strong identity; every
+# miss or failure falls back to the download-and-probe path unchanged.
+_PROXY_PROBE_CACHE_DIR = "proxy-probes"
+
+
+def _probe_cache_path(media_key: str, head: ObjectHead) -> Path | None:
+    if head.etag is None and head.last_modified is None:
+        return None
+    root = settings.storage_cache_dir
+    if not root.is_dir():
+        return None
+    material = "\0".join(
+        [
+            media_key,
+            head.etag or "",
+            str(head.size_bytes),
+            head.last_modified.isoformat() if head.last_modified is not None else "",
+        ]
+    )
+    digest = hashlib.sha256(material.encode("utf-8")).hexdigest()
+    return root / _PROXY_PROBE_CACHE_DIR / f"{digest}.json"
+
+
+def _video_probe_json(video: VideoInfo | None) -> dict[str, Any] | None:
+    if video is None:
+        return None
+    return {
+        "index": video.index,
+        "codec": video.codec,
+        "width": video.width,
+        "height": video.height,
+        "fps": video.fps,
+        "language": video.language,
+        "disposition": sorted(video.disposition),
+        "start_s": video.start_s,
+        "pix_fmt": video.pix_fmt,
+    }
+
+
+def _audio_probe_json(audio: AudioInfo | None) -> dict[str, Any] | None:
+    if audio is None:
+        return None
+    return {
+        "index": audio.index,
+        "codec": audio.codec,
+        "sample_rate": audio.sample_rate,
+        "channels": audio.channels,
+        "title": audio.title,
+        "language": audio.language,
+        "disposition": sorted(audio.disposition),
+        "start_s": audio.start_s,
+    }
+
+
+def _probe_to_json(result: ProbeResult) -> dict[str, Any]:
+    return {
+        "path": str(result.path),
+        "format_name": result.format_name,
+        "duration_s": result.duration_s,
+        "size_bytes": result.size_bytes,
+        "video": _video_probe_json(result.video),
+        "audio": _audio_probe_json(result.audio),
+        "extra_video_streams": [
+            _video_probe_json(video) for video in result.extra_video_streams
+        ],
+        "extra_audio_streams": [
+            _audio_probe_json(audio) for audio in result.extra_audio_streams
+        ],
+        "warnings": list(result.warnings),
+        "programs": [
+            {
+                "program_id": program.program_id,
+                "video_stream_indices": list(program.video_stream_indices),
+                "audio_stream_indices": list(program.audio_stream_indices),
+            }
+            for program in result.programs
+        ],
+    }
+
+
+def _optional_str(value: object) -> str | None:
+    return None if value is None else str(value)
+
+
+def _video_from_json(data: object) -> VideoInfo | None:
+    if data is None:
+        return None
+    if not isinstance(data, Mapping):
+        raise ValueError("video facts must be an object")
+    return VideoInfo(
+        index=int(data["index"]),
+        codec=str(data["codec"]),
+        width=int(data["width"]),
+        height=int(data["height"]),
+        fps=float(data["fps"]),
+        language=_optional_str(data.get("language")),
+        disposition=frozenset(
+            str(value) for value in data.get("disposition", [])
+        ),
+        start_s=float(data.get("start_s", 0.0)),
+        pix_fmt=str(data.get("pix_fmt", "")),
+    )
+
+
+def _audio_from_json(data: object) -> AudioInfo | None:
+    if data is None:
+        return None
+    if not isinstance(data, Mapping):
+        raise ValueError("audio facts must be an object")
+    return AudioInfo(
+        index=int(data["index"]),
+        codec=str(data["codec"]),
+        sample_rate=int(data["sample_rate"]),
+        channels=int(data["channels"]),
+        title=_optional_str(data.get("title")),
+        language=_optional_str(data.get("language")),
+        disposition=frozenset(
+            str(value) for value in data.get("disposition", [])
+        ),
+        start_s=float(data.get("start_s", 0.0)),
+    )
+
+
+def _probe_from_json(data: object) -> ProbeResult:
+    if not isinstance(data, Mapping):
+        raise ValueError("probe cache entry must be an object")
+    extra_videos: list[VideoInfo] = []
+    for entry in data.get("extra_video_streams", []):
+        video = _video_from_json(entry)
+        if video is not None:
+            extra_videos.append(video)
+    extra_audios: list[AudioInfo] = []
+    for entry in data.get("extra_audio_streams", []):
+        audio = _audio_from_json(entry)
+        if audio is not None:
+            extra_audios.append(audio)
+    programs: list[ProgramInfo] = []
+    for entry in data.get("programs", []):
+        if not isinstance(entry, Mapping):
+            raise ValueError("program facts must be an object")
+        programs.append(
+            ProgramInfo(
+                program_id=entry.get("program_id"),
+                video_stream_indices=tuple(
+                    int(value)
+                    for value in entry.get("video_stream_indices", [])
+                ),
+                audio_stream_indices=tuple(
+                    int(value)
+                    for value in entry.get("audio_stream_indices", [])
+                ),
+            )
+        )
+    return ProbeResult(
+        path=Path(str(data.get("path", ""))),
+        format_name=str(data["format_name"]),
+        duration_s=float(data["duration_s"]),
+        size_bytes=int(data["size_bytes"]),
+        video=_video_from_json(data.get("video")),
+        audio=_audio_from_json(data.get("audio")),
+        extra_audio_streams=tuple(extra_audios),
+        extra_video_streams=tuple(extra_videos),
+        warnings=tuple(
+            str(value) for value in data.get("warnings", [])
+        ),
+        programs=tuple(programs),
+    )
+
+
+def _read_probe_cache(path: Path) -> ProbeResult | None:
+    try:
+        return _probe_from_json(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _write_probe_cache(path: Path, result: ProbeResult) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f"{path.name}.{uuid4().hex}.tmp")
+    try:
+        temporary.write_text(
+            json.dumps(_probe_to_json(result), sort_keys=True), encoding="utf-8"
+        )
+        os.replace(temporary, path)
+    except BaseException:
+        with suppress(OSError):
+            temporary.unlink(missing_ok=True)
+        raise
+
+
+async def _probe_store_media(
+    probe: ProbeCallable, store: ObjectStore, media_key: str
+) -> ProbeResult | None:
+    """Download one store object to a temporary, probe it, delete it."""
+
+    try:
+        streamed = await store.get_stream(media_key)
+    except StorageError:
+        return None
+    temporary = _proxy_temp_path()
+    try:
+        await anyio.to_thread.run_sync(partial(_copy_stream, streamed.stream, temporary))
+    except Exception:  # noqa: BLE001 - a failed materialization is not reusable
+        with anyio.CancelScope(shield=True), suppress(Exception):
+            await anyio.to_thread.run_sync(partial(Path.unlink, temporary, missing_ok=True))
+        return None
+    finally:
+        with anyio.CancelScope(shield=True), suppress(Exception):
+            await anyio.to_thread.run_sync(partial(_close_quietly, streamed.stream))
+    try:
+        return await probe(temporary)
+    except MediaError:
+        return None
+    finally:
+        with anyio.CancelScope(shield=True), suppress(Exception):
+            await anyio.to_thread.run_sync(partial(Path.unlink, temporary, missing_ok=True))
+
+
+async def _probe_store_media_cached(
+    probe: ProbeCallable, store: ObjectStore, media_key: str
+) -> ProbeResult | None:
+    """Probe one store object, serving the on-disk cache when identity matches."""
+
+    try:
+        head = await store.head(media_key)
+    except StorageError:
+        return None
+    if head is None:
+        return None
+    cache_path = _probe_cache_path(media_key, head)
+    if cache_path is not None:
+        cached = await anyio.to_thread.run_sync(partial(_read_probe_cache, cache_path))
+        if cached is not None:
+            return cached
+    result = await _probe_store_media(probe, store, media_key)
+    if result is not None and cache_path is not None:
+        with suppress(OSError):
+            await anyio.to_thread.run_sync(partial(_write_probe_cache, cache_path, result))
+    return result
+
+
 async def proxy_pair_matches_store(
     probe: ProbeCallable,
     *,
@@ -825,8 +1081,10 @@ async def proxy_pair_matches_store(
     The sidecar marker is read from the store and names the generation
     object; probing needs a seekable file, so the media bytes are
     materialized to a worker-local temporary, probed, and deleted in a
-    shielded ``finally`` - never persisted. Any missing, malformed or
-    drifted piece is simply "not reusable", exactly like the local gate.
+    shielded ``finally`` - never persisted. Probe facts are cached on disk
+    by object identity (see :func:`_probe_store_media_cached`), so repeat
+    gates do not re-download unchanged generations. Any missing, malformed
+    or drifted piece is simply "not reusable", exactly like the local gate.
     """
 
     try:
@@ -839,28 +1097,10 @@ async def proxy_pair_matches_store(
     generation = document.get("generation")
     if not _safe_generation_segment(generation):
         return False
-    try:
-        media_key = media_key_for_generation(str(generation))
-        streamed = await store.get_stream(media_key)
-    except StorageError:
+    media_key = media_key_for_generation(str(generation))
+    proxy_probe = await _probe_store_media_cached(probe, store, media_key)
+    if proxy_probe is None:
         return False
-    temporary = _proxy_temp_path()
-    try:
-        await anyio.to_thread.run_sync(partial(_copy_stream, streamed.stream, temporary))
-    except Exception:  # noqa: BLE001 - a failed materialization is not reusable
-        with anyio.CancelScope(shield=True), suppress(Exception):
-            await anyio.to_thread.run_sync(partial(Path.unlink, temporary, missing_ok=True))
-        return False
-    finally:
-        with anyio.CancelScope(shield=True), suppress(Exception):
-            await anyio.to_thread.run_sync(partial(_close_quietly, streamed.stream))
-    try:
-        proxy_probe = await probe(temporary)
-    except MediaError:
-        return False
-    finally:
-        with anyio.CancelScope(shield=True), suppress(Exception):
-            await anyio.to_thread.run_sync(partial(Path.unlink, temporary, missing_ok=True))
     return sidecar_matches(
         document,
         source_id=source_id,
