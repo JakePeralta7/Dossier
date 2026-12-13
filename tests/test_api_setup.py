@@ -25,6 +25,7 @@ from httpx import ASGITransport, AsyncClient
 from starlette.websockets import WebSocketDisconnect
 
 from app.api import health as health_module
+from app.api.setup import reset_setup_token_attempts
 from app.config import Settings, settings
 from app.main import app
 from app.services import setup as setup_service
@@ -101,6 +102,15 @@ def stub_model_download(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(setup_service, "_run_model_download", _download_ok)
     yield
     setup_service.reset_model_download_state()
+
+
+@pytest.fixture(autouse=True)
+def reset_token_attempt_budget():
+    """Reset the process-state setup-token attempt budget per test."""
+
+    reset_setup_token_attempts()
+    yield
+    reset_setup_token_attempts()
 
 
 @pytest.fixture
@@ -315,6 +325,123 @@ async def test_token_required_and_wrong_token_forbidden(
     for response in (missing, wrong, complete_missing):
         assert response.status_code == 403, response.text
     _assert_secret_free(missing.text, wrong.text, complete_missing.text)
+
+
+async def _post_test_s3_wrong_token(client: AsyncClient, count: int) -> None:
+    for _ in range(count):
+        response = await client.post(
+            "/setup/test-s3",
+            json=PAYLOAD,
+            headers={"X-Setup-Token": "wrong-token-guess"},
+        )
+        assert response.status_code == 403, response.text
+
+
+async def test_setup_token_budget_deletes_token_after_ten_failures(
+    client: AsyncClient,
+    config_dir: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    token = _token(config_dir)
+    token_path = config_dir / "setup.token"
+
+    # Alembic's fileConfig disables loggers created at collection time
+    # (see tests/test_logging.py); re-enable this one for the capture.
+    setup_logger = logging.getLogger("dossier.setup")
+    was_disabled = setup_logger.disabled
+    setup_logger.disabled = False
+    try:
+        with caplog.at_level(logging.WARNING, logger="dossier.setup"):
+            await _post_test_s3_wrong_token(client, 10)
+    finally:
+        setup_logger.disabled = was_disabled
+
+    # Budget exhausted: token file deleted, failures audit-logged by
+    # count only - neither the stored token nor the guess is logged.
+    assert not token_path.exists()
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings
+    assert token not in caplog.text
+    assert "wrong-token-guess" not in caplog.text
+    _assert_secret_free(caplog.text)
+
+    # Fail closed: even the (now invalidated) correct token is rejected.
+    response = await client.post(
+        "/setup/test-s3",
+        json=PAYLOAD,
+        headers={"X-Setup-Token": token},
+    )
+    assert response.status_code == 403, response.text
+    _assert_secret_free(response.text)
+
+
+async def test_correct_setup_token_works_after_failures_under_budget(
+    client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_probe(monkeypatch, None)
+    token = _token(config_dir)
+
+    await _post_test_s3_wrong_token(client, 9)
+    assert (config_dir / "setup.token").is_file()
+
+    response = await client.post(
+        "/setup/test-s3",
+        json=PAYLOAD,
+        headers={"X-Setup-Token": token},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["ok"] is True
+    _assert_secret_free(response.text)
+
+
+async def test_setup_token_failure_counter_resets_on_success(
+    client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_probe(monkeypatch, None)
+    token = _token(config_dir)
+
+    await _post_test_s3_wrong_token(client, 9)
+    ok = await client.post(
+        "/setup/test-s3",
+        json=PAYLOAD,
+        headers={"X-Setup-Token": token},
+    )
+    assert ok.status_code == 200, ok.text
+
+    # Without the success reset these would cross the cumulative budget
+    # and delete the token; the correct token must still work.
+    await _post_test_s3_wrong_token(client, 9)
+    assert (config_dir / "setup.token").is_file()
+    again = await client.post(
+        "/setup/test-s3",
+        json=PAYLOAD,
+        headers={"X-Setup-Token": token},
+    )
+    assert again.status_code == 200, again.text
+    _assert_secret_free(ok.text, again.text)
+
+
+async def test_setup_token_failure_counter_resets_on_token_change(
+    client: AsyncClient, config_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_probe(monkeypatch, None)
+    _token(config_dir)
+
+    await _post_test_s3_wrong_token(client, 9)
+
+    # Operator-side rotation of the token file restarts the budget.
+    (config_dir / "setup.token").write_text("rotated-token-value\n", encoding="utf-8")
+    await _post_test_s3_wrong_token(client, 9)
+    assert (config_dir / "setup.token").is_file()
+
+    response = await client.post(
+        "/setup/test-s3",
+        json=PAYLOAD,
+        headers={"X-Setup-Token": "rotated-token-value"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["ok"] is True
+    _assert_secret_free(response.text)
 
 
 async def test_non_loopback_host_on_setup_post_forbidden(

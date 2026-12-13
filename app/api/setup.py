@@ -8,10 +8,21 @@ middleware in :mod:`app.api.middleware`. Re-setup and secret rotation
 have no endpoint by design; they are host-side operations.
 
 Request bodies (which carry secrets) are never logged here.
+
+Setup-token attempt budget: consecutive ``_require_token`` failures are
+counted in process state; 10 failures invalidate the token (file deleted -
+``ensure_setup_token`` re-mints while setup is incomplete, so the operator
+recovers by re-reading the token file host-side). The counter resets on a
+successful verification, on process restart, and whenever the token file's
+value changes (its SHA-256 digest keys the counter; neither the token nor
+a presented candidate is ever logged).
 """
 
 from __future__ import annotations
 
+import hashlib
+import logging
+import threading
 from typing import Annotated
 
 import anyio
@@ -33,7 +44,30 @@ from app.services import setup as setup_service
 from app.services.model_download import ModelDownloadError
 from app.services.setup import SetupProblem
 
+logger = logging.getLogger("dossier.setup")
+
 router = APIRouter(tags=["setup"])
+
+# Failed-attempt budget for the setup token (process state; Dossier runs a
+# single API process). At the budget the token file is deleted, which
+# invalidates it irreversibly - subsequent attempts fail closed and the
+# next ``ensure_setup_token`` (while incomplete) mints a fresh one.
+SETUP_TOKEN_MAX_FAILED_ATTEMPTS = 10
+
+_TOKEN_ATTEMPT_LOCK = threading.Lock()
+_token_failed_attempts = 0
+# SHA-256 digest of the stored token the failures are counted against;
+# a change means the file was regenerated/rotated and the count restarts.
+_token_attempt_fingerprint: str | None = None
+
+
+def reset_setup_token_attempts() -> None:
+    """Reset the failed-attempt budget (test isolation / fresh process)."""
+
+    global _token_failed_attempts, _token_attempt_fingerprint
+    with _TOKEN_ATTEMPT_LOCK:
+        _token_failed_attempts = 0
+        _token_attempt_fingerprint = None
 
 
 def _complete_live() -> bool:
@@ -65,6 +99,8 @@ def _require_loopback(request: Request) -> None:
 
 
 def _require_token(request: Request, provided: str | None) -> None:
+    global _token_failed_attempts, _token_attempt_fingerprint
+
     if _complete_live():
         raise HTTPException(status_code=404, detail="Not Found")
     # Generate on first boot when incomplete and absent (the operator
@@ -73,8 +109,38 @@ def _require_token(request: Request, provided: str | None) -> None:
     candidate = provided if provided is not None else request.headers.get(
         "x-setup-token"
     )
-    if not setup_service.setup_token_matches(settings.config_dir, candidate):
-        raise HTTPException(status_code=403, detail="invalid setup token")
+    # Digest only - the stored value itself is never kept or logged here.
+    stored = setup_service.read_setup_token(settings.config_dir)
+    fingerprint = (
+        hashlib.sha256(stored.encode("utf-8")).hexdigest() if stored else None
+    )
+    with _TOKEN_ATTEMPT_LOCK:
+        if fingerprint != _token_attempt_fingerprint:
+            # Token file changed (regenerated/rotated/deleted): restart.
+            _token_failed_attempts = 0
+            _token_attempt_fingerprint = fingerprint
+        if setup_service.setup_token_matches(settings.config_dir, candidate):
+            _token_failed_attempts = 0
+            return
+        _token_failed_attempts += 1
+        attempts = _token_failed_attempts
+        if attempts >= SETUP_TOKEN_MAX_FAILED_ATTEMPTS:
+            setup_service.delete_setup_token(settings.config_dir)
+            _token_failed_attempts = 0
+            _token_attempt_fingerprint = None
+            logger.warning(
+                "setup token invalidated after %d consecutive failed "
+                "attempts; a new token is minted while setup is "
+                "incomplete (restart or re-read the token file)",
+                SETUP_TOKEN_MAX_FAILED_ATTEMPTS,
+            )
+        else:
+            logger.warning(
+                "setup token attempt failed (%d/%d consecutive failures)",
+                attempts,
+                SETUP_TOKEN_MAX_FAILED_ATTEMPTS,
+            )
+    raise HTTPException(status_code=403, detail="invalid setup token")
 
 
 async def _status_payload() -> dict:
