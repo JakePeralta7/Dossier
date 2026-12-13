@@ -1,5 +1,7 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# Force LF line endings on checkout and commit for every text file, on
+# every platform; CI and containers are LF-only, and a CRLF checkout makes
+# local formatters (e.g. biome in web/) fail where CI is green.
+* text eol=lf
 # Shell entrypoints run inside Linux containers; a CRLF checkout breaks them.
 *.sh text eol=lf
 # Vendored Light-ASD weights are binary; never apply line-ending conversion.
