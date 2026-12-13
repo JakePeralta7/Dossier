@@ -2,52 +2,59 @@
 # Dependabot rewrites the tag and the digest together when an image updates;
 # review the changelog before merging (see docs/infra.md).
 version: 2
+groups:
+  python:
+    patterns: ["*"]
+  python-training:
+    patterns: ["*"]
+  npm:
+    patterns: ["*"]
+  docker:
+    patterns: ["*"]
+  docker-compose:
+    patterns: ["*"]
+  github-actions:
+    patterns: ["*"]
+  submodules:
+    patterns: ["*"]
 updates:
   - package-ecosystem: uv
     directory: /
-    group:
-      name: python
+    groups: ["python"]
     schedule:
       interval: weekly
   - package-ecosystem: pip
     directory: /training
-    group:
-      name: python-training
+    groups: ["python-training"]
     schedule:
       interval: weekly
   - package-ecosystem: npm
     directory: /web
-    group:
-      name: npm
+    groups: ["npm"]
     schedule:
       interval: weekly
   - package-ecosystem: npm
     directory: /web/codegen
-    group:
-      name: npm
+    groups: ["npm"]
     schedule:
       interval: weekly
   - package-ecosystem: docker
     directory: /docker
-    group:
-      name: docker
+    groups: ["docker"]
     schedule:
       interval: weekly
   - package-ecosystem: docker-compose
     directory: /
-    group:
-      name: docker-compose
+    groups: ["docker-compose"]
     schedule:
       interval: weekly
   - package-ecosystem: github-actions
     directory: /
-    group:
-      name: github-actions
+    groups: ["github-actions"]
     schedule:
       interval: weekly
   - package-ecosystem: gitsubmodule
     directory: /
-    group:
-      name: submodules
+    groups: ["submodules"]
     schedule:
       interval: weekly
