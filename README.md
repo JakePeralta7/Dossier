@@ -90,7 +90,7 @@ uv run mypy app
 uv run lint-imports
 uv run python tools/export_openapi.py --check
 uv run python tools/export_openapi.py --check-types   # needs a global openapi-typescript
-cd web && pnpm run typecheck && pnpm run build && pnpm run lint:tokens
+cd web && pnpm run typecheck && pnpm run build && pnpm run check:tokens && pnpm run check:contrast
 ```
 
 Tests always run against Postgres. From a host checkout, publish the database
