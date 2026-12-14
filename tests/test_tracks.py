@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import math
+import subprocess
 import wave
 from collections.abc import AsyncIterator, Iterator, Sequence
 from pathlib import Path
@@ -1919,6 +1920,305 @@ def test_track_crop_chunks_match_track_crops_and_cap(tmp_path: Path) -> None:
     assert len(track_crops(path, track, source_fps=30.0, max_frames=7)) == 7
 
 
+# Golden hashes captured from the per-track provider (_iter_track_crop_chunks)
+# BEFORE the single-pass cluster refactor, on a 30 fps testsrc2 clip
+# (320x240, 4 s, libx264/yuv420p), chunk_frames=10, source_fps=30. Each
+# entry is the sha256(crop.tobytes())[:16] sequence for one track in
+# target order. The cluster provider must reproduce these bit-for-bit;
+# the per-track provider is asserted against them too, so drift in
+# either path (shared helpers included) fails loudly.
+_GOLDEN_CLUSTER_HASHES = [
+    # track 0: start=0.0 end=2.0 cx=0.55 cy=0.45
+    [
+        "8736fa1be8e1ccdb", "dbef590ae4d405ca", "bd57ecb34849a54d", "c3c1c6710d87ac83", "e1bcffb138353a00",
+        "36e35f3de4d560df", "be99bde7e96edad1", "d4a4179e9113259f", "58e53e18bb92a90c", "7da6cb20e53675b3",
+        "ea712a5311df58c5", "273191b3524951f9", "a569308baab4c709", "848f2e5e3397dd76", "19536c59693eb4f1",
+        "9ddf701e3a88a127", "9e486255ecc50e37", "ea86700bd6dd1e06", "abb9c36c9436cb75", "e055b3948c36cc98",
+        "e7f09b977f8e862a", "cd7a032dff8d9b8b", "a222c5f31f3d4416", "730a8be8e3c064c3", "1766e62b2c28d538",
+        "532bb318bcc979b8", "c67f0c1ec98dc16e", "9427633d3e3182c0", "283a123cdd10fb52", "508c38934bdb2ab8",
+        "009ba7d7f310de23", "62c679e93aed4387", "02f9ab3a2bd9052e", "ad23dc905a921d6a", "cea2719e201519a5",
+        "ca513dbd6212250f", "0b562bee6c5602a9", "e59f0201c705bbb6", "01e96587febe8d2f", "d737f23bc1dea406",
+        "785adf251be4ee4b", "d27e7f95a42f5718", "9a36f7fe4ceb0db3", "6b348b2473da3208", "fd7d3864d2466e61",
+        "8e603d68d5695d9e", "caafb096f06b6a7c", "847e4de0a112aea3", "e11b96ffc082f771", "e2afbedb57063bc3",
+    ],
+    # track 1: start=0.53 end=2.53 cx=0.5 cy=0.4
+    [
+        "58922521e3d30bc9", "7e0d5968f1a10cc7", "f1e68cafa8e48878", "839ba3532eb98434", "d7fb548b85b1f676",
+        "148befb94b8a56ae", "051f70486a8a83fa", "a2e19e9c16d00fc7", "be960aba3029a7ef", "80b988c7b7b48d88",
+        "3350c29330a527e4", "930e3a2077b23082", "fe508dc91e97466c", "9f1a6bf3e33cfda3", "6425ad22bcb47e43",
+        "ec545799669ec64e", "3e310641e205b61b", "3f47af31e6f3975d", "4be4a562573c1532", "ffaee449b0fff34a",
+        "9ae8c9a0e49e921a", "77fa2a6e8896b8db", "0b0ba190d60a7df5", "e2ba0adc682809ae", "1e885e950fa81f5f",
+        "cf91d83a3acbb1c1", "60e705952e6ff56d", "2383b73bd52fe96a", "e7ed7017cf77ee88", "baa531a6dfd2e988",
+        "6d1753f62d38d357", "99ec608c8b8c4d78", "5af51ecdfc3fae9b", "e0f096133abb7194", "ad66f95d507b3f30",
+        "fdcd10d93890cf82", "1d3b8f9bd6a784f2", "894b9126363d592d", "48a9f26d46a654f6", "b96dbf3c1c24cfa7",
+        "cda5fb6a22a9c9b5", "c21f42cf0c8dd448", "ae271a1b5e8d8197", "dc03580796cf9a21", "2dde7f2d76bac2bc",
+        "06c29a3842a364a1", "46308488f67f61f3", "628b619a666cb256", "6e21223d59c96b2c", "2d5c2ddf86cd2929",
+    ],
+    # track 2: start=1.71 end=3.71 cx=0.6 cy=0.5
+    [
+        "67caca8b19b3e989", "a740289635f05ec2", "1c08a90b3dae0614", "fdeb20aa18c3e771", "7363bff655acb464",
+        "d5b2426a70009153", "feca0cbf9c383cf3", "e81de4dba8c21dde", "e6da1c45a9962383", "67b843459ae3967b",
+        "2fee2043797c8b5e", "1a82e6e05e4b528c", "01b765654f9bb43b", "4e0eaf152833e31d", "30381024136e06a7",
+        "c42aa7aee88c6561", "48c097d8ad100fa0", "08503a58eec7d8c4", "e97cdd1bda049aa6", "394d2c19dad33231",
+        "ff1d10189b62520e", "3d46223a33611dc1", "54e9db497eba6f3b", "27a9c4b3838bede6", "8741da871b55a234",
+        "1331fdb9101f77ab", "28d5929aea2e5604", "edfeb022919b360c", "a89aaff982205b6e", "5951e8487cfb4688",
+        "28638ddb029c6ea7", "deeb8f607cd2faaa", "9d088c5a67991d5f", "8afbd367287ea237", "33dcc239e333be2c",
+        "cc53c4280c444968", "24619247f3578760", "7439e284436b8d93", "5718833cadc0d7f3", "1cb17837cf093bf6",
+        "bb3ef5f55caeb572", "df73e5bb52aab3ce", "ac3df3816e10c219", "2bcecf0848be551f", "09a463d5c529adb9",
+        "db1d522c182db85e", "3c6434ba9beaa91c", "abf07111cc493540", "a9cf11af3de74706", "f1a891c5c161a427",
+    ],
+]
+
+
+def _crop_hash(crop: np.ndarray) -> str:
+    return hashlib.sha256(np.ascontiguousarray(crop).tobytes()).hexdigest()[:16]
+
+
+def _make_testsrc2_video(path: Path, *, fps: int, duration: float) -> Path:
+    """A clip whose every frame differs (testsrc centre regions are static)."""
+
+    require_ffmpeg()
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"testsrc2=size=320x240:rate={fps}:duration={duration}",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return path
+
+
+def _install_capture_counter(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """Count VideoCapture opens/reads (decode work) via a delegating wrapper."""
+
+    import cv2
+
+    counts = {"opens": 0, "reads": 0}
+    real_capture = cv2.VideoCapture
+
+    class CountingCapture:
+        def __init__(self, path: object) -> None:
+            counts["opens"] += 1
+            self._capture = real_capture(path)  # type: ignore[arg-type]
+
+        def read(self) -> Any:
+            counts["reads"] += 1
+            return self._capture.read()
+
+        def get(self, *args: Any) -> Any:
+            return self._capture.get(*args)
+
+        def set(self, *args: Any) -> Any:
+            return self._capture.set(*args)
+
+        def isOpened(self) -> bool:
+            return self._capture.isOpened()
+
+        def release(self) -> None:
+            self._capture.release()
+
+    monkeypatch.setattr(cv2, "VideoCapture", CountingCapture)
+    return counts
+
+
+def test_cluster_overlapping_tracks_groups_disjoint_and_chain() -> None:
+    from app.media.crops import cluster_overlapping_tracks
+
+    a = _asd_track_data(start_s=0.0, end_s=2.0)
+    b = _asd_track_data(start_s=1.0, end_s=3.0)
+    # Overlaps b only: the chain a-b-c merges into one cluster.
+    c = _asd_track_data(start_s=2.5, end_s=4.0)
+    # Touches c at the endpoint: no overlap, its own cluster.
+    d = _asd_track_data(start_s=4.0, end_s=5.0)
+    e = _asd_track_data(start_s=10.0, end_s=11.0)
+
+    assert cluster_overlapping_tracks([c, a, e, d, b]) == [[a, b, c], [d], [e]]
+    assert cluster_overlapping_tracks([]) == []
+
+
+def test_cluster_provider_matches_golden_hashes_and_reduces_decodes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    require_ffmpeg()
+    from app.media.crops import _iter_track_crop_chunks, make_track_cluster_provider
+
+    path = _make_testsrc2_video(tmp_path / "golden.mp4", fps=30, duration=4.0)
+
+    def track(start_s: float, end_s: float, cx: float, cy: float) -> FaceTrackData:
+        return FaceTrackData(
+            source_id=new_uuid7(),
+            start_s=start_s,
+            end_s=end_s,
+            cx=cx,
+            cy=cy,
+            w=0.25,
+            h=0.3,
+        )
+
+    tracks = [
+        track(0.0, 2.0, 0.55, 0.45),
+        track(0.53, 2.53, 0.5, 0.4),
+        track(1.71, 3.71, 0.6, 0.5),
+    ]
+    counts = _install_capture_counter(monkeypatch)
+
+    # The golden fixture itself: the current per-track provider must
+    # still produce exactly the pinned hashes.
+    for entry, item in zip(_GOLDEN_CLUSTER_HASHES, tracks, strict=True):
+        chunks = list(
+            _iter_track_crop_chunks(
+                path, item, fps=25.0, chunk_frames=10, source_fps=30.0
+            )
+        )
+        assert [len(chunk) for _start, chunk in chunks] == [10] * 5
+        assert [round(start, 6) for start, _chunk in chunks] == [
+            round(item.start_s + 0.4 * index, 6) for index in range(5)
+        ]
+        assert [_crop_hash(crop) for _s, chunk in chunks for crop in chunk] == entry
+    old_counts = dict(counts)
+
+    counts["opens"] = 0
+    counts["reads"] = 0
+    provider = make_track_cluster_provider(path, source_fps=30.0, chunk_frames=10)
+    events = list(provider(tracks))
+
+    for entry, item in zip(_GOLDEN_CLUSTER_HASHES, tracks, strict=True):
+        mine = [event for event in events if event.track is item]
+        assert mine[-1].crops is None
+        assert sum(event.crops is None for event in mine) == 1
+        chunks = [
+            (event.start_s, event.crops)
+            for event in mine
+            if event.crops is not None
+        ]
+        assert [len(chunk) for _start, chunk in chunks] == [10] * 5
+        assert [round(start, 6) for start, _chunk in chunks] == [
+            round(item.start_s + 0.4 * index, 6) for index in range(5)
+        ]
+        assert [_crop_hash(crop) for _s, chunk in chunks for crop in chunk] == entry
+
+    # Measured on this fixture: the old provider opens one capture per
+    # track and re-decodes overlapping spans; the cluster provider
+    # opens one capture and reads each frame of the span once.
+    assert old_counts == {"opens": 3, "reads": 181}
+    assert counts == {"opens": 1, "reads": 112}
+
+
+@pytest.mark.parametrize("source_fps", [30, 15])
+@pytest.mark.parametrize("tracked", [False, True])
+def test_cluster_provider_matches_per_track_provider_resampled_and_tracked(
+    tmp_path: Path, source_fps: int, tracked: bool
+) -> None:
+    require_ffmpeg()
+    from app.media.crops import _iter_track_crop_chunks, make_track_cluster_provider
+
+    path = _make_testsrc2_video(
+        tmp_path / f"parity{source_fps}.mp4", fps=source_fps, duration=6.0
+    )
+    detections = [
+        {
+            "ts": 0.4,
+            "cx": 0.45,
+            "cy": 0.4,
+            "w": 0.2,
+            "h": 0.2,
+            "landmarks": [
+                [0.4, 0.35],
+                [0.55, 0.35],
+                [0.47, 0.5],
+                [0.42, 0.6],
+                [0.53, 0.6],
+            ],
+        },
+        {"ts": 1.9, "cx": 0.55, "cy": 0.5, "w": 0.22, "h": 0.22, "landmarks": None},
+        {
+            "ts": 3.3,
+            "cx": 0.5,
+            "cy": 0.42,
+            "w": 0.2,
+            "h": 0.2,
+            "landmarks": [
+                [0.42, 0.37],
+                [0.57, 0.37],
+                [0.49, 0.52],
+                [0.44, 0.62],
+                [0.55, 0.62],
+            ],
+        },
+    ]
+
+    def track(start_s: float, end_s: float, cx: float, cy: float) -> FaceTrackData:
+        return FaceTrackData(
+            source_id=new_uuid7(),
+            start_s=start_s,
+            end_s=end_s,
+            cx=cx,
+            cy=cy,
+            w=0.25,
+            h=0.3,
+            detections=detections if tracked else None,
+        )
+
+    # Deliberately misaligned starts: seek landing vs sequential decode
+    # is where a single-pass provider could drift by one frame.
+    tracks = [
+        track(0.37, 2.11, 0.5, 0.45),
+        track(1.13, 3.71, 0.55, 0.5),
+        track(2.71, 5.03, 0.45, 0.4),
+    ]
+    old: list[tuple[list[tuple[float, int]], list[str]]] = []
+    for item in tracks:
+        chunks = list(
+            _iter_track_crop_chunks(
+                path,
+                item,
+                fps=25.0,
+                chunk_frames=7,
+                source_fps=float(source_fps),
+                tracked_crops=tracked,
+                max_detection_gap_s=0.5,
+            )
+        )
+        old.append(
+            (
+                [(round(start, 6), len(chunk)) for start, chunk in chunks],
+                [_crop_hash(crop) for _s, chunk in chunks for crop in chunk],
+            )
+        )
+
+    provider = make_track_cluster_provider(
+        path,
+        source_fps=float(source_fps),
+        chunk_frames=7,
+        tracked_crops=tracked,
+        sampling_interval_s=0.5,
+    )
+    events = list(provider(tracks))
+    for (old_info, old_hashes), item in zip(old, tracks, strict=True):
+        mine = [event for event in events if event.track is item]
+        assert mine[-1].crops is None
+        assert sum(event.crops is None for event in mine) == 1
+        chunks = [
+            (event.start_s, event.crops)
+            for event in mine
+            if event.crops is not None
+        ]
+        assert [(round(s, 6), len(ch)) for s, ch in chunks] == old_info
+        assert [_crop_hash(crop) for _s, chunk in chunks for crop in chunk] == old_hashes
+
+
 def test_crop_provider_probes_the_source_fps_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2493,14 +2793,22 @@ async def test_detect_asd_fuses_max_in_turn_frame_into_speaker_turn(
     monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
 
     def fake_chunk_provider_factory(_path: Any, **_kwargs: Any) -> Any:
-        def provider(track: Any) -> Iterator[tuple[float, list[np.ndarray]]]:
-            count = max(1, round((track.end_s - track.start_s) * 25))
-            return [(float(track.start_s), [np.zeros((112, 112), np.uint8)] * count)]
+        from app.media.crops import ClusterChunk
+
+        def provider(tracks: Any) -> Iterator[ClusterChunk]:
+            for track in tracks:
+                count = max(1, round((track.end_s - track.start_s) * 25))
+                yield ClusterChunk(
+                    track,
+                    float(track.start_s),
+                    [np.zeros((112, 112), np.uint8)] * count,
+                )
+                yield ClusterChunk(track, float(track.start_s), None)
 
         return provider
 
     monkeypatch.setattr(
-        "app.services.tracks.make_track_chunk_provider",
+        "app.services.tracks.make_track_cluster_provider",
         fake_chunk_provider_factory,
     )
     frames = [0.05] * 76
@@ -3095,20 +3403,24 @@ def _stub_resume_chunk_provider(
     calls: list[float],
     failing: dict[str, float | None],
 ) -> None:
-    """Chunk provider recording track starts; optionally fails at one."""
+    """Cluster provider recording track starts; optionally fails at one."""
 
     def factory(_path: Any, **_kwargs: Any) -> Any:
-        def provider(track: Any) -> Iterator[tuple[float, list[np.ndarray]]]:
-            calls.append(float(track.start_s))
-            if failing.get("at") == float(track.start_s):
-                raise RuntimeError("simulated scoring failure")
-            return [(float(track.start_s), [np.zeros((112, 112), np.uint8)])]
+        from app.media.crops import ClusterChunk
+
+        def provider(tracks: Any) -> Iterator[ClusterChunk]:
+            for track in tracks:
+                calls.append(float(track.start_s))
+                if failing.get("at") == float(track.start_s):
+                    raise RuntimeError("simulated scoring failure")
+                yield ClusterChunk(
+                    track, float(track.start_s), [np.zeros((112, 112), np.uint8)]
+                )
+                yield ClusterChunk(track, float(track.start_s), None)
 
         return provider
 
-    monkeypatch.setattr(
-        "app.services.tracks.make_track_chunk_provider", factory
-    )
+    monkeypatch.setattr("app.services.tracks.make_track_cluster_provider", factory)
 
 
 async def test_detect_asd_resume_skips_completed_tracks(
@@ -3153,6 +3465,58 @@ async def test_detect_asd_resume_skips_completed_tracks(
 
     # Track 1 (start 0.0) resumes from the partial; only 2 and 3 score.
     assert calls == [1.0, 2.0]
+    assert [entry["score"] for entry in entries] == pytest.approx([0.1, 0.2, 0.3])
+    payload = _asd_payload(store, angle)
+    assert [entry["track_id"] for entry in payload["tracks"]] == [
+        str(track.id) for track in tracks
+    ]
+    assert payload["fingerprint"] == partial["fingerprint"]
+    assert partial_key not in store.objects
+
+
+async def test_detect_asd_resume_with_overlapping_cluster_tracks(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resume inside a cluster: the finished track is not re-decoded."""
+    require_ffmpeg()
+    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    angle = next(source for source in episode.sources if source.kind == "angle")
+    tracks = [
+        await _face_track(uow, episode, start_s=0.0, end_s=2.0, source=angle),
+        await _face_track(uow, episode, start_s=0.5, end_s=2.5, source=angle),
+        await _face_track(uow, episode, start_s=1.0, end_s=3.0, source=angle),
+    ]
+    scorer = FakeAsdScorer()
+    scorer.frames = {
+        (angle.id, 0.0): [0.1],
+        (angle.id, 0.5): [0.2],
+        (angle.id, 1.0): [0.3],
+    }
+    _patch_asd_front_end(monkeypatch, scorer)
+    calls: list[float] = []
+    failing: dict[str, float | None] = {"at": 0.5}
+    _stub_resume_chunk_provider(monkeypatch, calls, failing)
+    service = TrackService(uow, datasets_dir=datasets, store=store)
+
+    with pytest.raises(RuntimeError, match="simulated scoring failure"):
+        await service.detect_asd(episode.id)
+
+    prefix = (
+        f"datasets/{_workspace_of(angle)}" if _workspace_of(angle) else "datasets"
+    )
+    partial_key = analysis_key(prefix, "asd.partial.json")
+    partial = json.loads(store.objects[partial_key])
+    assert [entry["track_id"] for entry in partial["tracks"]] == [str(tracks[0].id)]
+
+    failing["at"] = None
+    calls.clear()
+    entries = await service.detect_asd(episode.id)
+
+    # Only the two unfinished overlapping tracks are handed to the
+    # cluster provider; the resumed track keeps its stored scores.
+    assert calls == [0.5, 1.0]
     assert [entry["score"] for entry in entries] == pytest.approx([0.1, 0.2, 0.3])
     payload = _asd_payload(store, angle)
     assert [entry["track_id"] for entry in payload["tracks"]] == [

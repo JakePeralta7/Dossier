@@ -64,11 +64,12 @@ from app.media.audio import (
 )
 from app.media.crops import (
     FACE_SIZE,
+    ClusterChunk,
     _crop,
     _read_frame,
     align_face,
     laplacian_variance,
-    make_track_chunk_provider,
+    make_track_cluster_provider,
 )
 from app.media.frames import sample_frames_async
 from app.media.probe import probe_async
@@ -1852,7 +1853,7 @@ class TrackService(BaseService):
         ) as paths:
             providers: dict[
                 UUID,
-                Callable[[FaceTrackData], Iterable[tuple[float, Sequence[np.ndarray]]]],
+                Callable[[Sequence[FaceTrackData]], Iterable[ClusterChunk]],
             ] = {}
             # Tracked crops are opt-in (``asd_tracked_crops``, default off):
             # when enabled a stored detection may be used only within the
@@ -1863,7 +1864,7 @@ class TrackService(BaseService):
                 path = paths[source.id]
                 info = await probe_async(path)
                 source_fps = info.video.fps if info.video is not None else 0.0
-                providers[source.id] = make_track_chunk_provider(
+                providers[source.id] = make_track_cluster_provider(
                     path,
                     fps=ASD_FPS,
                     source_fps=source_fps,
@@ -1879,9 +1880,11 @@ class TrackService(BaseService):
                 if not source_tracks or not providers:
                     continue
                 path = paths[source.id]
-                # Decode the angle's audio once, lazily: an angle whose
-                # tracks all resumed needs no decode at all.
-                samples: np.ndarray | None = None
+                # Resumed tracks keep their stored scores; pending tracks
+                # are decoded below in overlap-connected clusters with
+                # one capture per cluster (see the cluster chunk provider
+                # in app/media/crops.py).
+                pending: list[tuple[_TrackRef, FaceTrackData]] = []
                 for track in source_tracks:
                     if track.id in done:
                         frames_by_track[track.id] = [
@@ -1895,57 +1898,47 @@ class TrackService(BaseService):
                             f"{total_tracks} (resumed)",
                         )
                         continue
-                    if scorer is None:
-                        scorer = self._make_asd_scorer(providers)
-                    if samples is None:
-                        samples = await decode_audio_async(
-                            path, sample_rate=DEFAULT_SAMPLE_RATE
+                    pending.append(
+                        (
+                            track,
+                            FaceTrackData(
+                                source_id=track.source_id,
+                                start_s=track.start_s,
+                                end_s=track.end_s,
+                                cx=track.cx,
+                                cy=track.cy,
+                                w=track.w,
+                                h=track.h,
+                                quality=track.quality,
+                                detections=track.detections,
+                            ),
                         )
-                    data = FaceTrackData(
-                        source_id=track.source_id,
-                        start_s=track.start_s,
-                        end_s=track.end_s,
-                        cx=track.cx,
-                        cy=track.cy,
-                        w=track.w,
-                        h=track.h,
-                        quality=track.quality,
-                        detections=track.detections,
                     )
-                    # Stream the track in chunks (30 s at 25 fps): score
-                    # each chunk as its crops arrive and keep only the
-                    # scores, so a full-length track never materialises
-                    # as one crop/feature array. Chunk starts sit on the
-                    # track grid, so concatenated frame i belongs at
-                    # track.start_s + i / ASD_FPS.
-                    chunk_provider = providers[track.source_id]
-                    frame_scores: list[float] = []
-                    for chunk_start, chunk_crops in chunk_provider(data):
-                        chunk_data = FaceTrackData(
-                            source_id=track.source_id,
-                            start_s=float(chunk_start),
-                            end_s=float(chunk_start)
-                            + len(chunk_crops) / ASD_FPS,
-                            cx=track.cx,
-                            cy=track.cy,
-                            w=track.w,
-                            h=track.h,
-                            quality=track.quality,
-                            detections=track.detections,
-                        )
-                        chunk_scores = await scorer.frame_scores(
-                            chunk_data, path, crops=chunk_crops, samples=samples
-                        )
-                        frame_scores.extend(
-                            float(score) for score in chunk_scores
-                        )
+                if not pending:
+                    continue
+                if scorer is None:
+                    scorer = self._make_asd_scorer(providers)
+                # Decode the angle's audio once for its pending tracks: an
+                # angle whose tracks all resumed needs no decode at all.
+                samples = await decode_audio_async(
+                    path, sample_rate=DEFAULT_SAMPLE_RATE
+                )
+                pending_scores: dict[UUID, list[float]] = {
+                    track.id: [] for track, _data in pending
+                }
+                by_identity: dict[int, _TrackRef] = {
+                    id(data): track for track, data in pending
+                }
+                finished_ids: set[UUID] = set()
+
+                async def finish_track(track: _TrackRef, frame_scores: list[float]) -> None:
+                    nonlocal completed_count
                     frames_by_track[track.id] = frame_scores
                     done[track.id] = {
                         "source_id": str(track.source_id),
                         "track_id": str(track.id),
                         "start_s": float(track.start_s),
-                        "end_s": float(track.start_s)
-                        + len(frame_scores) / ASD_FPS,
+                        "end_s": float(track.start_s) + len(frame_scores) / ASD_FPS,
                         "fps": 25,
                         "frame_scores": frame_scores,
                     }
@@ -1959,13 +1952,85 @@ class TrackService(BaseService):
                         )
                         done_scores[track.id] = 0.0
                     # Persist before reporting: a failure from here on
-                    # loses at most the NEXT track, never this one.
+                    # loses at most the remaining in-flight tracks, never
+                    # this one.
                     await write_partial()
                     completed_count += 1
                     await report(
                         0.1 + 0.8 * completed_count / total_tracks,
                         f"active-speaker track {completed_count}/{total_tracks}",
                     )
+
+                def resolve_track(
+                    data: FaceTrackData,
+                    *,
+                    _by_identity: dict[int, _TrackRef] = by_identity,
+                    _pending: list[tuple[_TrackRef, FaceTrackData]] = pending,
+                    _finished_ids: set[UUID] = finished_ids,
+                ) -> _TrackRef | None:
+                    ref = _by_identity.get(id(data))
+                    if ref is not None:
+                        return ref
+                    # Fallback for providers that rebuild track objects:
+                    # match on the full geometry of a pending track.
+                    for candidate, candidate_data in _pending:
+                        if candidate.id in _finished_ids:
+                            continue
+                        if (
+                            candidate_data.source_id == data.source_id
+                            and candidate_data.start_s == data.start_s
+                            and candidate_data.end_s == data.end_s
+                            and candidate_data.cx == data.cx
+                            and candidate_data.cy == data.cy
+                            and candidate_data.w == data.w
+                            and candidate_data.h == data.h
+                        ):
+                            return candidate
+                    return None
+
+                # Stream the angle's pending tracks cluster by cluster
+                # (30 s chunks at 25 fps): score each chunk as its crops
+                # arrive and keep only the scores, so a full-length track
+                # never materialises as one crop/feature array. Chunk
+                # starts sit on the track grid, so concatenated frame i
+                # belongs at track.start_s + i / ASD_FPS.
+                for event in providers[source.id]([data for _track, data in pending]):
+                    ref = resolve_track(event.track)
+                    if ref is None:
+                        logger.warning(
+                            "ignoring ASD chunk for unknown track (source %s, "
+                            "start %s)",
+                            event.track.source_id,
+                            event.track.start_s,
+                        )
+                        continue
+                    if event.crops is None:
+                        if ref.id not in finished_ids:
+                            finished_ids.add(ref.id)
+                            await finish_track(ref, pending_scores[ref.id])
+                        continue
+                    chunk_data = FaceTrackData(
+                        source_id=ref.source_id,
+                        start_s=float(event.start_s),
+                        end_s=float(event.start_s) + len(event.crops) / ASD_FPS,
+                        cx=ref.cx,
+                        cy=ref.cy,
+                        w=ref.w,
+                        h=ref.h,
+                        quality=ref.quality,
+                        detections=ref.detections,
+                    )
+                    chunk_scores = await scorer.frame_scores(
+                        chunk_data, path, crops=event.crops, samples=samples
+                    )
+                    pending_scores[ref.id].extend(
+                        float(score) for score in chunk_scores
+                    )
+                # The cluster provider finishes every pending track; this
+                # only guards a provider that ends early.
+                for track, _data in pending:
+                    if track.id not in finished_ids and track.id not in done:
+                        await finish_track(track, pending_scores[track.id])
 
         # All-or-nothing assembly: every scored angle track exactly
         # once, in deterministic angle/track order, whether its scores
@@ -3356,7 +3421,7 @@ class TrackService(BaseService):
         self,
         providers: dict[
             UUID,
-            Callable[[FaceTrackData], Iterable[tuple[float, Sequence[np.ndarray]]]],
+            Callable[[Sequence[FaceTrackData]], Iterable[ClusterChunk]],
         ],
     ) -> ActiveSpeakerDetector:
         # detect_asd streams chunk crops through frame_scores(crops=...)
