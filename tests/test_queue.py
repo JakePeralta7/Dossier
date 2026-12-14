@@ -74,8 +74,10 @@ def test_filmcraft_build_uses_the_edit_queue() -> None:
     assert TASK_REGISTRY.get("filmcraft_build").queue == "edit"
 
 
-def test_transcribe_uses_the_cpu_queue() -> None:
-    assert TASK_REGISTRY.get("transcribe").queue == "cpu"
+def test_transcribe_spec_uses_the_gpu_queue() -> None:
+    # The spec queue carries the GPU intent; JobService.queue_for demotes to
+    # cpu unless an explicit CUDA device is configured (routing tests below).
+    assert TASK_REGISTRY.get("transcribe").queue == "gpu:0"
 
 
 def _routing_settings(monkeypatch: pytest.MonkeyPatch, **overrides: object) -> None:
@@ -94,6 +96,34 @@ def test_queue_for_uses_the_spec_queue_by_default(
     assert JobService.queue_for("diarize_episode") == "gpu:0"
     assert JobService.queue_for("transcribe") == "cpu"
     assert JobService.queue_for("filmcraft_build") == "edit"
+
+
+@pytest.mark.parametrize("device", ["cuda", "cuda:0", "CUDA"])
+def test_queue_for_transcribe_routes_explicit_cuda_to_gpu(
+    monkeypatch: pytest.MonkeyPatch, device: str
+) -> None:
+    # Transcribe routing is not gated on the route_by_device experiment.
+    _routing_settings(monkeypatch, route_by_device=False, asr_device=device)
+    assert JobService.queue_for("transcribe") == "gpu:0"
+
+
+@pytest.mark.parametrize("device", ["cpu", "auto", ""])
+def test_queue_for_transcribe_keeps_non_cuda_devices_on_cpu(
+    monkeypatch: pytest.MonkeyPatch, device: str
+) -> None:
+    _routing_settings(monkeypatch, route_by_device=False, asr_device=device)
+    assert JobService.queue_for("transcribe") == "cpu"
+
+
+def test_queue_for_transcribe_keeps_sherpa_on_cpu(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Sherpa's CUDA provider is unverified; it stays on the cpu queue even
+    # with a CUDA device configured.
+    _routing_settings(
+        monkeypatch, route_by_device=False, asr_backend="sherpa", asr_device="cuda"
+    )
+    assert JobService.queue_for("transcribe") == "cpu"
 
 
 def test_device_routing_ignores_the_queue_list(
@@ -182,6 +212,73 @@ async def test_transcribe_task_forwards_the_episode_and_reports_counts(
     assert result["srt_cues"] == 2
     assert result["language"] == "he"
     assert "/" not in str(result.values())
+
+
+async def test_transcribe_task_takes_gpu_lock_only_on_the_cuda_gpu_worker(
+    monkeypatch: pytest.MonkeyPatch, patched_uow: UnitOfWork
+) -> None:
+    from app.queue import tasks as task_module
+    from app.services.transcribe import TranscribeOutcome
+
+    episode_id = UUID("01a251e0-0000-7000-8000-000000000032")
+
+    class FakeService:
+        def __init__(self, uow: UnitOfWork) -> None:
+            pass
+
+        async def transcribe(self, episode, *, progress=None):  # noqa: ANN001, ANN201
+            return TranscribeOutcome(
+                language="he",
+                segment_count=1,
+                srt_cue_count=1,
+                backend="faster-whisper",
+                duration_s=1.0,
+            )
+
+    locked: list[str] = []
+
+    @asynccontextmanager
+    async def fake_gpu_lock(ctx, device="0", **kwargs):  # noqa: ANN001, ANN201
+        locked.append(device)
+        yield None
+
+    monkeypatch.setattr(task_module, "TranscribeService", FakeService)
+    monkeypatch.setattr(task_module, "gpu_lock", fake_gpu_lock)
+
+    # GPU worker + explicit CUDA device: the lock serializes against other
+    # GPU work on the same device.
+    monkeypatch.setattr(
+        task_module,
+        "settings",
+        Settings(
+            _env_file=None,
+            queue_name="gpu:0",
+            asr_device="cuda",
+            asr_backend="faster-whisper",
+        ),
+    )
+    await task_module.transcribe({"job_id": "job-1"}, episode_id=str(episode_id))
+    assert locked == ["0"]
+
+    # CPU worker (even with a CUDA device configured): no lock. The job runs
+    # the backend's CPU fallback without blocking the GPU lane.
+    locked.clear()
+    monkeypatch.setattr(
+        task_module,
+        "settings",
+        Settings(_env_file=None, queue_name="cpu", asr_device="cuda"),
+    )
+    await task_module.transcribe({"job_id": "job-2"}, episode_id=str(episode_id))
+    assert locked == []
+
+    # GPU worker but cpu device: no lock either.
+    monkeypatch.setattr(
+        task_module,
+        "settings",
+        Settings(_env_file=None, queue_name="gpu:0", asr_device="cpu"),
+    )
+    await task_module.transcribe({"job_id": "job-3"}, episode_id=str(episode_id))
+    assert locked == []
 
 
 @pytest.mark.parametrize(

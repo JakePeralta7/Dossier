@@ -173,7 +173,8 @@ x-app-env: &app-env
   DOSSIER_EXPORT_TIMEOUT_S: "${DOSSIER_EXPORT_TIMEOUT_S:-10800.0}"
   DOSSIER_EXPORT_MAX_BYTES: "${DOSSIER_EXPORT_MAX_BYTES:-34359738368}"
 
-  # Local speech recognition (`transcribe` on the cpu queue). The worker image
+  # Local speech recognition (``DOSSIER_ASR_DEVICE=cuda`` routes transcribe
+  # to the gpu:0 queue; the default cpu device keeps it on the cpu queue). The worker image
   # carries the `asr` extra; the API and FilmCraft images do not. An empty
   # DOSSIER_ASR_LANGUAGE means auto-detect (a Hebrew show always uses `he`).
   DOSSIER_ASR_BACKEND: "${DOSSIER_ASR_BACKEND:-faster-whisper}"

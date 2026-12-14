@@ -13,6 +13,8 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import UUID
 
+from app.asr.base import cuda_requested
+from app.config import settings
 from app.queue.client import JobQueue
 from app.queue.locks import gpu_lock
 from app.queue.registry import register_task
@@ -281,16 +283,38 @@ async def filmcraft_export(
     }
 
 
-@register_task("transcribe", queue="cpu", timeout_s=6 * 3600, max_tries=1)
+@register_task("transcribe", queue="gpu:0", timeout_s=6 * 3600, max_tries=1)
 async def transcribe(ctx: dict[str, Any], episode_id: str) -> dict[str, object]:
-    """Transcribe one episode's program audio locally (CPU only, no retries).
+    """Transcribe one episode's program audio locally (no retries).
 
-    Model loading is expensive, so a failed run is re-driven by the operator
+    ``JobService.queue_for`` routes this kind to ``gpu:0`` only when the
+    faster-whisper backend is configured with an explicit CUDA device;
+    otherwise it runs on the cpu queue. The GPU lock is taken exactly in
+    the first case (this process is the gpu:0 worker and CUDA was
+    requested), so a CPU fallback run never blocks the GPU lane. Model
+    loading is expensive, so a failed run is re-driven by the operator
     instead of arq retrying it. The result carries counts only: no paths and
     no transcript text ever reach the job row.
     """
 
     await report_progress(ctx, 0.01, "transcription started")
+    if _transcribe_uses_gpu():
+        async with gpu_lock(ctx, "0"):
+            return await _run_transcribe(ctx, episode_id)
+    return await _run_transcribe(ctx, episode_id)
+
+
+def _transcribe_uses_gpu() -> bool:
+    """Whether this process will run ASR on CUDA (and must hold the GPU lock)."""
+
+    return (
+        settings.queue_name == "gpu:0"
+        and str(settings.asr_backend) == "faster-whisper"
+        and cuda_requested(str(settings.asr_device))
+    )
+
+
+async def _run_transcribe(ctx: dict[str, Any], episode_id: str) -> dict[str, object]:
     async with open_uow() as uow:
         outcome = await TranscribeService(uow).transcribe(
             UUID(str(episode_id)), progress=_reporter(ctx)

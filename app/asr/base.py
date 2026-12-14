@@ -25,6 +25,12 @@ from app.core.registry import Registry, UnknownRegistration
 TRANSCRIBERS: Registry[str, type] = Registry("transcribers")
 
 
+def cuda_requested(device: str) -> bool:
+    """Whether a device string explicitly asks for CUDA (``cuda``, ``cuda:0``...)."""
+
+    return device.strip().lower().startswith("cuda")
+
+
 @dataclass(frozen=True, slots=True)
 class TranscriptSegment:
     """One recognised stretch of speech. ``start_s``/``end_s`` are seconds in the audio."""
@@ -124,5 +130,6 @@ __all__ = [
     "TranscriptSegment",
     "Transcriber",
     "create_transcriber",
+    "cuda_requested",
     "failure",
 ]

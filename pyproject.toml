@@ -149,6 +149,7 @@ module = [
   "torch.*",
   "onnx",
   "faster_whisper",
+  "ctranslate2",
   "av",
   "yaml",
   "speakerlab.*",

@@ -19,6 +19,7 @@ from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
 
+from app.asr.base import cuda_requested
 from app.config import settings
 from app.core.exceptions import ConflictError, InvalidOperationError
 from app.models.job import Job
@@ -747,13 +748,27 @@ class JobService(BaseService):
         knob selects a non-CPU device; otherwise it stays on ``cpu``. A
         GPU-queue kind without a device knob (its backends are CPU ONNX)
         falls back to ``cpu`` as well. On a CPU-only deployment every device
-        is ``cpu``, so everything routes to ``cpu``.
+        is ``cpu``, so everything routes to ``cpu``. ``transcribe`` is the
+        one exception: it is always device-routed (below), independent of
+        the experiment flag.
         """
 
         _ensure_tasks()
         spec = TASK_REGISTRY.try_get(kind)
         if spec is None:
             return settings.queue_name
+        if kind == "transcribe":
+            # An explicit CUDA device on the faster-whisper backend goes to
+            # the GPU worker; everything else stays on the cpu queue. A
+            # CPU-only deployment keeps asr_device=cpu (the default), so its
+            # transcribe jobs never wait on a gpu:0 consumer that does not
+            # exist. Sherpa stays on cpu: its CUDA provider is unverified
+            # and it already batch-decodes there.
+            if str(settings.asr_backend) == "faster-whisper" and cuda_requested(
+                str(settings.asr_device)
+            ):
+                return "gpu:0"
+            return "cpu"
         if not settings.route_by_device:
             return spec.queue
         device_field = _DEVICE_KINDS.get(kind)

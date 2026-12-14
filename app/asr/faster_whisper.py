@@ -11,6 +11,7 @@ service runs :meth:`FasterWhisperTranscriber.transcribe` on a worker thread.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from app.asr.base import (
@@ -19,6 +20,7 @@ from app.asr.base import (
     AsrBackendError,
     Transcript,
     TranscriptSegment,
+    cuda_requested,
     failure,
 )
 from app.core.registry import register
@@ -33,6 +35,36 @@ SNAPSHOT_FILES = (
 )
 _BEAM_SIZE = 5
 
+logger = logging.getLogger("dossier.asr")
+
+
+def _cuda_device_count() -> int:
+    """CUDA devices visible to CTranslate2 in this process (0 when none or unprobeable)."""
+
+    try:
+        import ctranslate2
+
+        return max(0, int(ctranslate2.get_cuda_device_count() or 0))
+    except Exception:  # noqa: BLE001 - any probe failure means no CUDA is visible
+        return 0
+
+
+def resolve_asr_device(requested: str, cuda_count: int) -> tuple[str, str]:
+    """Map a requested ASR device to the (device, compute_type) to load.
+
+    An explicit CUDA device (``cuda``, ``cuda:0``...) selects float16 when a
+    CUDA device is visible, else cpu/int8. ``auto`` picks CUDA when visible
+    and cpu/int8 otherwise. Anything else (``cpu``...) passes through with
+    int8, the portable CPU quantisation.
+    """
+
+    device = (requested or "cpu").strip().lower() or "cpu"
+    if cuda_requested(device):
+        return (device, "float16") if cuda_count > 0 else ("cpu", "int8")
+    if device == "auto":
+        return ("cuda", "float16") if cuda_count > 0 else ("cpu", "int8")
+    return device, "int8"
+
 
 @register(TRANSCRIBERS, "faster-whisper")
 class FasterWhisperTranscriber:
@@ -44,13 +76,34 @@ class FasterWhisperTranscriber:
         self.model_path = Path(artifacts.whisper)
         # The snapshot's directory name labels the model; it is not a path.
         self.model = self.model_path.name
-        self.device = device or "cpu"
-        # int8 is the portable CPU quantisation; float16 needs a CUDA device.
-        # Only an explicit CUDA device qualifies: "auto" on a CPU-only worker
-        # would otherwise select float16 and fail at load.
-        self.compute_type = (
-            "float16" if self.device.startswith("cuda") else "int8"
+        self.requested_device = device or "cpu"
+        # Probe CUDA visibility only when the caller asked for it (explicit
+        # cuda* or auto); a cpu request never pays for the probe. When CUDA
+        # was requested but none is visible in this worker, fall back to
+        # cpu/int8 loudly instead of failing the load: a misrouted job still
+        # transcribes, and the log line names the reason.
+        probe = cuda_requested(self.requested_device) or (
+            self.requested_device.strip().lower() == "auto"
         )
+        cuda_count = _cuda_device_count() if probe else 0
+        self.device, self.compute_type = resolve_asr_device(
+            self.requested_device, cuda_count
+        )
+        if probe and self.device == "cpu":
+            logger.warning(
+                "ASR device fallback: requested device %r but no CUDA device "
+                "is visible to CTranslate2 (cuda_device_count=%d) in this "
+                "worker; falling back to cpu/int8",
+                self.requested_device,
+                cuda_count,
+            )
+        else:
+            logger.info(
+                "ASR model %s using device=%s compute_type=%s",
+                self.model,
+                self.device,
+                self.compute_type,
+            )
 
         missing = [
             name for name in SNAPSHOT_FILES if not (self.model_path / name).is_file()
@@ -119,4 +172,4 @@ class FasterWhisperTranscriber:
         )
 
 
-__all__ = ["SNAPSHOT_FILES", "FasterWhisperTranscriber"]
+__all__ = ["SNAPSHOT_FILES", "FasterWhisperTranscriber", "resolve_asr_device"]

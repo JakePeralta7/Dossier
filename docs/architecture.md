@@ -266,7 +266,8 @@ training-run API and train-profile worker; M6 vendorizes Light-ASD and exports a
 ASD artifact; M7 vendorizes the 3D-Speaker ERes2Net recipe, exports a feature-input ONNX model and
 calibrates `match_floor`/`match_margin`. M8 writes the Pensieve seed, thresholds and weights.
 
-Local ASR is post-M8 too: the `transcribe` task (cpu queue) resolves the episode's program
+Local ASR is post-M8 too: the `transcribe` task (gpu queue when
+`DOSSIER_ASR_DEVICE` requests CUDA on faster-whisper, else cpu queue) resolves the episode's program
 angle and audio source through the same selection helpers as the rough-cut build, extracts a
 mono 16 kHz WAV, transcribes it with a local model, labels segments from diarization turns by
 overlap and atomically publishes the transcript and the SRT the build's caption import reads.

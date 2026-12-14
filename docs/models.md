@@ -221,7 +221,8 @@ producer did not report it (legacy rows or human edits), not "no overlap".
 
 ## Speech recognition
 
-The `transcribe` task (cpu queue) turns an episode's program audio into
+The `transcribe` task (gpu queue when `DOSSIER_ASR_DEVICE` requests CUDA
+on faster-whisper, else cpu queue) turns an episode's program audio into
 `analysis/transcript.json` and `analysis/captions.srt`; the `filmcraft_build`
 finish pass imports that SRT when it exists. `faster-whisper` is the default
 backend and loads a CTranslate2 snapshot from disk with `local_files_only=True`,

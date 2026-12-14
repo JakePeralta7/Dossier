@@ -788,7 +788,11 @@ class Settings(BaseSettings):
     # lets faster-whisper detect it per episode; a Hebrew show always uses
     # ``he``. An explicit value wins for every other show language.
     asr_language: AsrLanguage | None = None
-    # ``cpu`` runs the int8 model; ``cuda`` or ``auto`` allows float16 on a GPU.
+    # ``cpu`` runs the int8 model on the cpu queue. An explicit ``cuda``
+    # device routes ``transcribe`` to the gpu:0 queue and runs float16
+    # there, falling back loudly to cpu/int8 when no CUDA device is visible
+    # to the worker. ``auto`` stays on the cpu queue but still picks CUDA
+    # when one is visible.
     asr_device: str = "cpu"
     # Caption cues hold at most this many characters and stay on screen for at
     # least ``characters / asr_cps`` seconds.

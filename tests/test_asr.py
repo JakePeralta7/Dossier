@@ -469,22 +469,30 @@ def test_faster_whisper_maps_segments_and_detected_language(
 
 
 @pytest.mark.parametrize(
-    ("device", "compute_type"),
+    ("device", "cuda_count", "compute_type"),
     [
-        ("cpu", "int8"),
+        ("cpu", 0, "int8"),
+        ("cpu", 1, "int8"),
         # "auto" may land on a CPU-only worker: never pick float16 blindly.
-        ("auto", "int8"),
-        ("cuda", "float16"),
-        ("cuda:1", "float16"),
+        ("auto", 0, "int8"),
+        ("auto", 1, "float16"),
+        ("cuda", 1, "float16"),
+        ("cuda:1", 1, "float16"),
+        # Explicit CUDA with no visible device falls back to cpu/int8.
+        ("cuda", 0, "int8"),
     ],
 )
 def test_faster_whisper_compute_type_follows_the_device(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     device: str,
+    cuda_count: int,
     compute_type: str,
 ) -> None:
     install_faster_whisper(monkeypatch)
+    monkeypatch.setattr(
+        "app.asr.faster_whisper._cuda_device_count", lambda: cuda_count
+    )
 
     transcriber = FasterWhisperTranscriber(
         _artifacts(tmp_path, whisper=_snapshot(tmp_path / "snap")), device=device
