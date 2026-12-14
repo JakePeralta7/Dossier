@@ -88,6 +88,8 @@ const JOB_KIND_LABELS: Readonly<Record<string, string>> = {
   embed_voices: "Embed voices",
   embed_faces: "Embed faces",
   detect_asd: "Detect active speaker",
+  detect_asd_program: "Detect active speaker (program)",
+  detect_asd_others: "Detect active speaker (others)",
   backfill_asd_tracks: "Relink face tracks",
   filmcraft_build: "Build edit project",
   filmcraft_render: "Render edit stills",

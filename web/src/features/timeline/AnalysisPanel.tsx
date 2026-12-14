@@ -2,9 +2,10 @@ import { Button, Card, CardBody, CardHeader, cn, Loading } from "@ui";
 import { Activity, FileText, Mic, ScanFace, Sparkles, Volume2 } from "lucide-react";
 import { useState } from "react";
 import type { AnalysisJobKind } from "../../api/client";
-import { formatDateTime, jobStatusLabel } from "../../api/format";
+import { formatDateTime, jobKindLabel, jobStatusLabel } from "../../api/format";
 import type { Job } from "../../api/types";
 import { useDelayedLoading } from "../../components/useDelayedLoading";
+import { chainStageRows, chainStagesOf, isResumableChainRoot, latestChainRoot } from "./useEpisodeJobs";
 
 const KINDS: {
   kind: AnalysisJobKind;
@@ -87,6 +88,10 @@ export function AnalysisPanel({
     (job) => job.kind === "analyze_episode" && job.status === "succeeded",
   );
   const analyzeTime = analyzeJob ? formatJobTime(analyzeJob) : null;
+  // Analysis chain: the latest chain root is the pipeline row; its stage
+  // rows render as the detail list under the analyze card.
+  const chainRoot = latestChainRoot(jobs);
+  const chainRows = chainRoot ? chainStageRows(jobs, chainRoot) : [];
 
   const run = async (kind: AnalysisJobKind) => {
     setBusy(kind);
@@ -142,7 +147,9 @@ export function AnalysisPanel({
                       disabled={running || busy !== null}
                       onClick={() => void run(entry.kind)}
                     >
-                      Run
+                      {entry.kind === "analyze_episode" && isResumableChainRoot(chainRoot)
+                        ? "Resume"
+                        : "Run"}
                     </Button>
                   </div>
                   {showDone ? (
@@ -177,6 +184,22 @@ export function AnalysisPanel({
                   ) : loading ? null : (
                     <p className="mt-3 text-caption text-fg-subtle">No results yet.</p>
                   )}
+                  {entry.kind === "analyze_episode" && chainRoot ? (
+                    <ul aria-label="Analysis stages" className="mt-3 space-y-1">
+                      {chainStagesOf(chainRoot).map((kind) => {
+                        const row = chainRows.find((item) => item.kind === kind);
+                        return (
+                          <li
+                            key={kind}
+                            className="flex items-center justify-between text-caption text-fg-muted"
+                          >
+                            <span>{jobKindLabel(kind)}</span>
+                            <span>{row ? jobStatusLabel(row.status) : "Pending"}</span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : null}
                 </div>
               );
             })}

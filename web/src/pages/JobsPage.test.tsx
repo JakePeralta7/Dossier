@@ -333,3 +333,27 @@ describe("JobsPage cancel action", () => {
     expect(screen.queryByText(/Started:/)).not.toBeInTheDocument();
   });
 });
+
+describe("JobsPage analysis chain labels", () => {
+  it("labels the split ASD stage kinds", async () => {
+    serveJobsApi([
+      makeJob({
+        id: "job-program",
+        kind: "detect_asd_program",
+        status: "running",
+        progress: 0.5,
+        episode_id: EPISODE_ID,
+      }),
+      makeJob({
+        id: "job-others",
+        kind: "detect_asd_others",
+        status: "succeeded",
+        progress: 1,
+        episode_id: EPISODE_ID,
+      }),
+    ]);
+    renderJobsPage();
+    expect(await screen.findByText("Detect active speaker (program)")).toBeInTheDocument();
+    expect(screen.getByText("Detect active speaker (others)")).toBeInTheDocument();
+  });
+});

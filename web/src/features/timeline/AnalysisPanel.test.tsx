@@ -1,4 +1,5 @@
 import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { AnalysisJobKind } from "../../api/client";
 import { makeJob } from "../../test/fixtures";
@@ -26,6 +27,21 @@ function cardFor(label: string): HTMLElement {
     node = node.parentElement;
   }
   throw new Error(`no card found for step ${label}`);
+}
+
+// The analyze card may offer Resume instead of Run (failed chain root), so
+// its locator accepts either button name.
+function analyzeCard(): HTMLElement {
+  let node: HTMLElement | null = screen.getByText("Analyze episode", { exact: true });
+  while (node) {
+    const runs = within(node).queryAllByRole("button", { name: /^(Run|Resume)$/ }).length;
+    const parentRuns = node.parentElement
+      ? within(node.parentElement).queryAllByRole("button", { name: /^(Run|Resume)$/ }).length
+      : 0;
+    if (runs === 1 && parentRuns > runs) return node;
+    node = node.parentElement;
+  }
+  throw new Error("no analyze card found");
 }
 
 function renderPanel(props: Partial<AnalysisPanelProps> = {}) {
@@ -130,5 +146,100 @@ describe("AnalysisPanel step states", () => {
     const step = card(label);
     expect(within(step).getByText("Done")).toBeInTheDocument();
     expect(within(step).queryByText(/Ran via Analyze/)).not.toBeInTheDocument();
+  });
+});
+
+const CHAIN_STAGES = [
+  "detect_faces",
+  "embed_faces",
+  "diarize_episode",
+  "embed_voices",
+  "detect_asd_program",
+  "detect_asd_others",
+];
+
+function chainJobs(rootStatus: "failed" | "succeeded") {
+  const root = makeJob({
+    id: "root-1",
+    kind: "analyze_episode",
+    status: rootStatus,
+    progress: 0.62,
+    message:
+      rootStatus === "failed"
+        ? "stage 3/6 diarize_episode failed: boom; resume by re-POSTing analyze_episode"
+        : "",
+    params: { include_asd: true, chain_stages: CHAIN_STAGES },
+  });
+  const stage = (kind: string, status: "succeeded" | "failed" | "running") =>
+    makeJob({
+      id: "root-1-" + kind,
+      kind,
+      status,
+      progress: status === "succeeded" ? 1 : 0.4,
+      episode_id: root.episode_id,
+      params: { chain_job_id: "root-1" },
+    });
+  return {
+    root,
+    jobs: [
+      root,
+      stage("diarize_episode", rootStatus === "failed" ? "failed" : "succeeded"),
+      stage("embed_faces", "succeeded"),
+      stage("detect_faces", "succeeded"),
+    ],
+  };
+}
+
+describe("AnalysisPanel analysis chain", () => {
+  it("offers Resume (not Run) for a failed chain root and lists stage rows as detail", async () => {
+    const user = userEvent.setup();
+    const onEnqueue = vi.fn(async () => undefined);
+    const { jobs } = chainJobs("failed");
+    renderPanel({ jobs, onEnqueue });
+    const card = analyzeCard();
+
+    const resume = within(card).getByRole("button", { name: "Resume" });
+    expect(within(card).queryByRole("button", { name: "Run" })).not.toBeInTheDocument();
+
+    // Stage detail: stored order, row status where a row exists, Pending
+    // for stages whose rows are not created yet.
+    const detail = within(card).getByRole("list", { name: "Analysis stages" });
+    expect(within(detail).getByText("Detect faces")).toBeInTheDocument();
+    expect(within(detail).getByText("Diarize episode")).toBeInTheDocument();
+    expect(within(detail).getByText("Failed")).toBeInTheDocument();
+    expect(within(detail).getByText("Detect active speaker (program)")).toBeInTheDocument();
+    expect(within(detail).getAllByText("Pending")).toHaveLength(3);
+
+    await user.click(resume);
+    expect(onEnqueue).toHaveBeenCalledWith("analyze_episode");
+  });
+
+  it("offers Run for a succeeded chain root (rerun starts a new chain)", () => {
+    const { jobs } = chainJobs("succeeded");
+    renderPanel({ jobs });
+    const card = analyzeCard();
+    expect(within(card).getByRole("button", { name: "Run" })).toBeInTheDocument();
+    expect(within(card).queryByRole("button", { name: "Resume" })).not.toBeInTheDocument();
+    expect(
+      within(card).getByRole("list", { name: "Analysis stages" }),
+    ).toBeInTheDocument();
+  });
+
+  it("never treats a legacy failed analyze row as a resumable chain", () => {
+    renderPanel({
+      jobs: [
+        makeJob({
+          kind: "analyze_episode",
+          status: "failed",
+          progress: 0.2,
+          message: "boom",
+          params: {},
+        }),
+      ],
+    });
+    const card = analyzeCard();
+    expect(within(card).getByRole("button", { name: "Run" })).toBeInTheDocument();
+    expect(within(card).queryByRole("button", { name: "Resume" })).not.toBeInTheDocument();
+    expect(within(card).queryByRole("list", { name: "Analysis stages" })).not.toBeInTheDocument();
   });
 });
