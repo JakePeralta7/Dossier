@@ -63,6 +63,49 @@ def test_probe_rejects_unreadable_input(tmp_path: Path) -> None:
         probe(bad)
 
 
+def _install_failing_av(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    import sys
+    from types import SimpleNamespace
+
+    opened: list[str] = []
+
+    def _open(target: object, **_kwargs: object) -> None:
+        opened.append(str(target))
+        raise RuntimeError(f"moov atom not found while opening {target}")
+
+    monkeypatch.setitem(sys.modules, "av", SimpleNamespace(open=_open))
+    return opened
+
+
+def test_probe_url_error_never_leaks_signature(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opened = _install_failing_av(monkeypatch)
+    url = "https://s3.example.test/bucket/master.mov?X-Amz-Signature=SIGNATURESECRET"
+
+    with pytest.raises(MediaError) as caught:
+        probe(url)
+
+    message = str(caught.value)
+    assert opened == [url]
+    assert "master.mov" in message
+    assert "SIGNATURESECRET" not in message
+    assert "X-Amz-Signature" not in message
+
+
+async def test_probe_async_passes_url_verbatim(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.media.probe import probe_async
+
+    opened = _install_failing_av(monkeypatch)
+    url = "https://s3.example.test/bucket/master.mov?X-Amz-Signature=SIGNATURESECRET"
+
+    with pytest.raises(MediaError) as caught:
+        await probe_async(url)
+
+    assert opened == [url]
+    assert "SIGNATURESECRET" not in str(caught.value)
+
+
 def _ffmpeg(argv: list[str]) -> None:
     subprocess.run(argv, check=True, capture_output=True)
 

@@ -17,6 +17,7 @@ from collections.abc import Mapping
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import numpy as np
 
@@ -52,14 +53,33 @@ def crop_geometry(
     return crop_w, crop_h, x, y
 
 
-def _failure_reason(exc: BaseException, path: Path) -> str:
+def _is_url(value: object) -> bool:
+    """True for http(s) URL strings (presigned object-store URLs)."""
+
+    return isinstance(value, str) and value.lower().startswith(
+        ("http://", "https://")
+    )
+
+
+def _failure_reason(exc: BaseException, source: Path | str) -> str:
     """The exception's short reason, without the host path it may carry."""
 
     strerror = getattr(exc, "strerror", None)
     if isinstance(strerror, str) and strerror.strip():
         return strerror.strip()
     message = str(exc).strip()
-    for candidate in {str(path), path.as_posix()}:
+    candidates: set[str] = set()
+    if isinstance(source, Path):
+        candidates = {str(source), source.as_posix()}
+    elif isinstance(source, str) and source:
+        # A URL source: strip the full URL (and its query) so a presigned
+        # URL's signature is unrecoverable from the reason.
+        candidates = {source}
+        parts = urlsplit(source)
+        if parts.query:
+            candidates.add("?" + parts.query)
+            candidates.add(parts._replace(query="", fragment="").geturl())
+    for candidate in sorted(candidates, key=len, reverse=True):
         message = message.replace(candidate, "")
     message = re.sub(r"\s+", " ", message).strip(" :'\"")
     return message or "invalid media data"
@@ -135,7 +155,7 @@ def _scan_for_frame(
 
 
 def grab_frame(
-    source: Path,
+    source: Path | str,
     timestamp_s: float,
     *,
     timeout_s: float | None = None,
@@ -149,7 +169,8 @@ def grab_frame(
 
     import av
 
-    source = Path(source)
+    if not (isinstance(source, str) and _is_url(source)):
+        source = Path(source)
     deadline = None if timeout_s is None else time.monotonic() + timeout_s
     _check_deadline(deadline)
     try:
@@ -263,9 +284,11 @@ def write_thumbnail(
 
     import av
 
-    source = Path(video)
+    source: Path | str = (
+        video if isinstance(video, str) and _is_url(video) else Path(video)
+    )
     target = Path(output)
-    if not source.is_file():
+    if isinstance(source, Path) and not source.is_file():
         raise ThumbnailError(f"source file is missing: {source.name}")
     crop_w, crop_h, x, y = crop_geometry(
         width, height, cx=cx, cy=cy, w=w, h=h

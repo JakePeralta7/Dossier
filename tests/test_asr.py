@@ -218,6 +218,30 @@ def test_redact_paths_removes_host_paths_but_keeps_urls_and_fractions() -> None:
     )
 
 
+def test_redact_paths_scrubs_signed_urls_whole_but_keeps_plain_urls() -> None:
+    from app.core.redact import REDACTED_URL, redact_paths
+
+    signed = (
+        "https://s3.example.test/bucket/ep1/master.mov"
+        "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKID%2F20261214"
+        "&X-Amz-Signature=deadbeef"
+    )
+    text = f"failed opening {signed}; see https://example.com/a/b?x=1 and 1/2 km/h"
+
+    result = redact_paths(text)
+
+    assert result == (
+        f"failed opening {REDACTED_URL}; "
+        "see https://example.com/a/b?x=1 and 1/2 km/h"
+    )
+    assert "deadbeef" not in result
+    # Param-name matching is case-insensitive (legacy Signature= signing too).
+    assert redact_paths("u https://h.test/k?signature=abc v") == f"u {REDACTED_URL} v"
+    assert redact_paths("u https://h.test/k?AWSAccessKeyId=AKID v") == (
+        f"u {REDACTED_URL} v"
+    )
+
+
 def test_build_cues_treats_the_hebrew_sof_pasuq_as_a_sentence_end() -> None:
     cues = build_cues(
         [TranscriptSegment(0.0, 6.0, "ראשון׃ שני שלישי")], max_chars=12, cps=100

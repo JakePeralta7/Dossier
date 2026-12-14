@@ -64,7 +64,13 @@ _CAPABILITIES = StorageCapabilities(
     server_side_copy=True,
     range_get=True,
     listing=True,
+    presigned_get=True,
 )
+
+# Presigned-URL lifetimes: S3 caps a SigV4 presign at 7 days; below 60 s a
+# URL can expire between minting and the consumer opening it.
+_PRESIGNED_MIN_EXPIRES_S = 60
+_PRESIGNED_MAX_EXPIRES_S = 604800
 
 _NOT_FOUND_CODES = frozenset({"NoSuchKey", "NotFound", "404", "NoSuchUpload"})
 _ALREADY_EXISTS_CODES = frozenset({"PreconditionFailed"})
@@ -337,6 +343,21 @@ class S3ObjectStore:
         )
         self._validate_range_response(response, start, end)
         return self._streamed(response)
+
+    async def presigned_get_url(self, key: str, *, expires_s: int) -> str:
+        validate_object_key(key)
+        clamped = max(
+            _PRESIGNED_MIN_EXPIRES_S, min(_PRESIGNED_MAX_EXPIRES_S, int(expires_s))
+        )
+        url = await self._call(
+            self._client.generate_presigned_url,
+            "get_object",
+            Params={"Bucket": self._bucket, "Key": key},
+            ExpiresIn=clamped,
+        )
+        if not isinstance(url, str) or not url:
+            raise StorageError("object storage operation failed")
+        return url
 
     def _validate_range_response(
         self, response: Any, start: int, end: int | None

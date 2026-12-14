@@ -1000,6 +1000,12 @@ class Settings(BaseSettings):
     # one maximal episode plus LRU residency headroom - is the default.
     storage_cache_dir: Path = Path("/data/workcache")
     storage_cache_max_bytes: int = Field(default=32 * 1024**3, ge=1)
+    # TTL for presigned GET URLs minted per use by direct-from-S3 reads.
+    # The URL is a bearer credential: mint it at the point of use, never
+    # persist or log it, and let it expire promptly after the read. The
+    # bounds mirror the S3 SigV4 presign limits (60 s floor so a URL cannot
+    # expire between minting and opening; 7 days ceiling).
+    storage_presigned_url_ttl_s: int = Field(default=3600, ge=60, le=604800)
     # External provider-agnostic S3 endpoint for an ``s3`` backend. The key
     # pair arrives as file secrets (the postgres-password precedent): values
     # are read from the files, never from environment values, never logged.

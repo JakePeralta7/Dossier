@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import anyio
@@ -32,6 +33,22 @@ from app.media.probe import MediaError
 DEFAULT_SAMPLE_EVERY_S = 2.0
 DEFAULT_MAX_FRAMES = 40
 _FALLBACK_FPS = 25.0
+
+
+def _is_url(value: object) -> bool:
+    """True for http(s) URL strings (presigned object-store URLs)."""
+
+    return isinstance(value, str) and value.lower().startswith(
+        ("http://", "https://")
+    )
+
+
+def _display_name(source: Path | str) -> str:
+    """The only part of a source that may appear in errors (query stripped)."""
+
+    if isinstance(source, str) and _is_url(source):
+        return urlsplit(source).path.rsplit("/", 1)[-1] or "media"
+    return Path(source).name
 
 
 def iter_frames(
@@ -54,9 +71,15 @@ def iter_frames(
     if max_frames < 1:
         raise ValueError("max_frames must be at least 1")
 
-    media_path = Path(path).expanduser()
-    if not media_path.is_file():
-        raise MediaError(f"media file is missing: {media_path}")
+    if isinstance(path, str) and _is_url(path):
+        source_text = path
+        display_name = _display_name(path)
+    else:
+        media_path = Path(path).expanduser()
+        if not media_path.is_file():
+            raise MediaError(f"media file is missing: {media_path}")
+        source_text = str(media_path)
+        display_name = media_path.name
 
     try:
         import cv2
@@ -66,10 +89,10 @@ def iter_frames(
             "(`uv sync --extra worker`)"
         ) from exc
 
-    capture = cv2.VideoCapture(str(media_path))
+    capture = cv2.VideoCapture(source_text)
     try:
         if not capture.isOpened():
-            raise MediaError(f"OpenCV could not open {media_path.name}")
+            raise MediaError(f"OpenCV could not open {display_name}")
 
         fps = float(capture.get(cv2.CAP_PROP_FPS) or 0.0)
         if fps <= 0:

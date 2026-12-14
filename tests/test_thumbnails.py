@@ -164,6 +164,55 @@ def test_write_thumbnail_rejects_a_frame_smaller_than_reported(tmp_path: Path) -
         )
 
 
+def _install_failing_av(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    import sys
+    from types import SimpleNamespace
+
+    opened: list[str] = []
+
+    def _open(target: object, **_kwargs: object) -> None:
+        opened.append(str(target))
+        raise RuntimeError(f"cannot open {target}")
+
+    monkeypatch.setitem(sys.modules, "av", SimpleNamespace(open=_open))
+    return opened
+
+
+def test_grab_frame_opens_url_verbatim_and_redacts_on_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opened = _install_failing_av(monkeypatch)
+    url = "https://s3.example.test/bucket/clip.mp4?X-Amz-Signature=SIGNATURESECRET"
+
+    with pytest.raises(ThumbnailError) as caught:
+        grab_frame(url, 0.0)
+
+    message = str(caught.value)
+    assert opened == [url]
+    assert "SIGNATURESECRET" not in message
+    assert "X-Amz-Signature" not in message
+
+
+def test_write_thumbnail_accepts_url_without_missing_source_check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    opened = _install_failing_av(monkeypatch)
+    url = "https://s3.example.test/bucket/clip.mp4?X-Amz-Signature=SIGNATURESECRET"
+
+    with pytest.raises(ThumbnailError) as caught:
+        write_thumbnail(
+            url, tmp_path / "x.jpg", timestamp_s=0.0, width=100, height=100,
+            cx=0.5, cy=0.5, w=0.5, h=0.5,
+        )
+
+    message = str(caught.value)
+    assert opened == [url]
+    assert "source file is missing" not in message
+    assert "SIGNATURESECRET" not in message
+    assert "X-Amz-Signature" not in message
+    assert "x.jpg" in message
+
+
 def test_grab_frame_timeout_is_a_thumbnail_timeout(tmp_path: Path) -> None:
     clip = _clip(tmp_path)
 

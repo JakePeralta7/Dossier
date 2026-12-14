@@ -154,6 +154,88 @@ async def test_frames_async(tmp_path: Path) -> None:
     assert frames[0].timestamp_s == 0.0
 
 
+def test_frames_pass_url_verbatim_to_video_capture(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    seen: list[str] = []
+
+    class FakeCapture:
+        def __init__(self, target: str) -> None:
+            seen.append(target)
+            self.position = 0
+
+        def isOpened(self) -> bool:
+            return True
+
+        def get(self, _prop: int) -> float:
+            return 10.0
+
+        def set(self, _prop: int, value: float) -> bool:
+            self.position = int(value)
+            return True
+
+        def read(self) -> tuple[bool, np.ndarray]:
+            return True, np.full((12, 16, 3), self.position, dtype=np.uint8)
+
+        def release(self) -> None:
+            pass
+
+    monkeypatch.setitem(
+        sys.modules,
+        "cv2",
+        SimpleNamespace(CAP_PROP_FPS=1, CAP_PROP_POS_FRAMES=2, VideoCapture=FakeCapture),
+    )
+    url = "https://s3.example.test/bucket/clip.mp4?X-Amz-Signature=signedsecret"
+
+    frames = sample_frames(url, sample_every_s=2.0, max_frames=2)
+
+    assert seen == [url]
+    assert len(frames) == 2
+
+
+def test_frames_url_open_failure_uses_basename_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    class FakeCapture:
+        def __init__(self, _target: str) -> None:
+            pass
+
+        def isOpened(self) -> bool:
+            return False
+
+        def get(self, _prop: int) -> float:
+            return 0.0
+
+        def set(self, _prop: int, _value: float) -> bool:
+            return True
+
+        def read(self) -> tuple[bool, None]:
+            return False, None
+
+        def release(self) -> None:
+            pass
+
+    monkeypatch.setitem(
+        sys.modules,
+        "cv2",
+        SimpleNamespace(CAP_PROP_FPS=1, CAP_PROP_POS_FRAMES=2, VideoCapture=FakeCapture),
+    )
+    url = "https://s3.example.test/bucket/clip.mp4?X-Amz-Signature=signedsecret"
+
+    with pytest.raises(MediaError) as caught:
+        sample_frames(url)
+
+    message = str(caught.value)
+    assert "clip.mp4" in message
+    assert "signedsecret" not in message
+    assert "X-Amz-Signature" not in message
+    assert "s3.example.test" not in message
+
+
 def test_frames_reject_bad_options_and_missing_file(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         sample_frames(tmp_path / "missing.mp4", sample_every_s=0.0)

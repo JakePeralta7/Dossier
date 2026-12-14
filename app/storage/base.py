@@ -47,6 +47,7 @@ class StorageCapabilities:
     server_side_copy: bool = False
     range_get: bool = False
     listing: bool = False
+    presigned_get: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,6 +192,17 @@ class ObjectStore(Protocol):
         self, key: str, start: int, end: int | None = None
     ) -> StreamedObject:
         """Bytes ``start..end`` (inclusive, clamped to the object)."""
+        ...
+
+    async def presigned_get_url(self, key: str, *, expires_s: int) -> str:
+        """Mint a bearer GET URL for ``key`` valid for ``expires_s`` seconds.
+
+        The URL is a credential: mint it per use and never persist or log
+        it (or anything derived from it). Backends that cannot mint one
+        keep ``capabilities.presigned_get`` false and raise
+        :class:`~app.core.exceptions.StorageUnsupportedError` here;
+        callers then fall back to a pinned local copy.
+        """
         ...
 
     async def put_stream(

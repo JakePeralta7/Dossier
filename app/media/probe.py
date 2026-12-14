@@ -35,6 +35,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 import anyio
 
@@ -126,7 +127,9 @@ class ProgramInfo:
 
 @dataclass(frozen=True, slots=True)
 class ProbeResult:
-    path: Path
+    # Local inputs keep their Path; URL inputs carry the URL string in
+    # memory only (a presigned bearer URL - results are never persisted).
+    path: Path | str
     format_name: str
     duration_s: float
     size_bytes: int
@@ -158,69 +161,94 @@ class ProbeResult:
         return self.audio is not None
 
 
-def probe(path: Path | str, *, timeout_s: float = _DEFAULT_TIMEOUT_S) -> ProbeResult:
-    """Read container and stream facts for one file.
+def _is_url(value: object) -> bool:
+    """True for http(s) URL strings (presigned object-store URLs)."""
 
+    return isinstance(value, str) and value.lower().startswith(
+        ("http://", "https://")
+    )
+
+
+def _display_name(source: Path | str) -> str:
+    """The only part of a source that may appear in errors or thread names.
+
+    For a URL that is the basename of the URL path (query stripped), so a
+    presigned URL's signature is unrecoverable from any raised message.
+    """
+
+    if isinstance(source, str) and _is_url(source):
+        return urlsplit(source).path.rsplit("/", 1)[-1] or "media"
+    return Path(source).name
+
+
+def probe(path: Path | str, *, timeout_s: float = _DEFAULT_TIMEOUT_S) -> ProbeResult:
+    """Read container and stream facts for one file or http(s) URL.
+
+    URL inputs (presigned object-store URLs) skip the local-file gate and
+    are handed to libavformat verbatim; only the query-stripped basename
+    ever appears in errors - the full URL is unrecoverable from them.
     Raises :class:`MediaError` for a missing file, a container libavformat
     cannot open, a probe that exceeds ``timeout_s``, or a media file with no
     streams at all.
     """
 
-    media_path = Path(path).expanduser()
-    if not media_path.is_file():
-        raise MediaError(f"media file is missing: {media_path}")
+    is_url = isinstance(path, str) and _is_url(path)
+    source: Path | str = path if is_url else Path(path).expanduser()
+    if not is_url and isinstance(source, Path) and not source.is_file():
+        raise MediaError(f"media file is missing: {source}")
+    display_name = _display_name(source)
     if timeout_s is not None and timeout_s <= 0:
-        raise MediaError(f"timed out reading {media_path.name}")
+        raise MediaError(f"timed out reading {display_name}")
 
     outcome: dict[str, Any] = {}
 
     def _run() -> None:
         try:
-            outcome["result"] = _probe_with_pyav(media_path, timeout_s)
+            outcome["result"] = _probe_with_pyav(source, timeout_s)
         except BaseException as exc:  # noqa: BLE001 - re-raised on the caller thread
             outcome["error"] = exc
 
     worker = threading.Thread(
         target=_run,
         daemon=True,
-        name=f"dossier-probe-{media_path.name}"[:64],
+        name=f"dossier-probe-{display_name}"[:64],
     )
     worker.start()
     worker.join(timeout_s)
     if worker.is_alive():
-        raise MediaError(f"timed out reading {media_path.name}")
+        raise MediaError(f"timed out reading {display_name}")
     error = outcome.get("error")
     if isinstance(error, BaseException):
         raise error
     result = outcome.get("result")
     if not isinstance(result, ProbeResult):
-        raise MediaError(f"could not read {media_path.name}: invalid media data")
+        raise MediaError(f"could not read {display_name}: invalid media data")
     return result
 
 
-def _probe_with_pyav(path: Path, timeout_s: float) -> ProbeResult:
+def _probe_with_pyav(source: Path | str, timeout_s: float) -> ProbeResult:
     try:
-        container = _open_container(path, timeout_s)
+        container = _open_container(source, timeout_s)
     except MediaError:
         raise
     except Exception as exc:
         raise MediaError(
-            f"could not read {path.name}: {_error_reason(exc, path)}"
+            f"could not read {_display_name(source)}: {_error_reason(exc, source)}"
         ) from exc
     try:
-        return _describe(path, container)
+        return _describe(source, container)
     except MediaError:
         raise
     except Exception as exc:
         raise MediaError(
-            f"could not read {path.name}: {_error_reason(exc, path)}"
+            f"could not read {_display_name(source)}: {_error_reason(exc, source)}"
         ) from exc
     finally:
         with suppress(Exception):
             container.close()
 
 
-def _open_container(path: Path, timeout_s: float) -> Any:
+def _open_container(source: Path | str, timeout_s: float) -> Any:
     """Open with PyAV; fall back to a plain open on builds without the kwargs."""
 
     # Imported here, not at module scope: importing ``app.media.probe`` for its
@@ -230,13 +258,14 @@ def _open_container(path: Path, timeout_s: float) -> Any:
 
     try:
         if timeout_s is None:
-            return av.open(str(path), metadata_errors="ignore")
-        return av.open(str(path), metadata_errors="ignore", timeout=timeout_s)
+            return av.open(str(source), metadata_errors="ignore")
+        return av.open(str(source), metadata_errors="ignore", timeout=timeout_s)
     except TypeError:
-        return av.open(str(path))
+        return av.open(str(source))
 
 
-def _describe(path: Path, container: Any) -> ProbeResult:
+def _describe(source: Path | str, container: Any) -> ProbeResult:
+    display_name = _display_name(source)
     raw_streams = _safe_attr(container, "streams") or []
     try:
         streams = list(raw_streams)
@@ -269,7 +298,7 @@ def _describe(path: Path, container: Any) -> ProbeResult:
 
     video = videos[0] if videos else None
     if video is None and not audio:
-        raise MediaError(f"{path.name} has no audio or video streams")
+        raise MediaError(f"{display_name} has no audio or video streams")
 
     duration_us = _safe_attr(container, "duration")
     duration = 0.0
@@ -280,9 +309,9 @@ def _describe(path: Path, container: Any) -> ProbeResult:
     duration = round(duration, 3)
 
     size = _int_value(_safe_attr(container, "size"))
-    if not size:
+    if not size and isinstance(source, Path):
         with suppress(OSError):
-            size = path.stat().st_size
+            size = source.stat().st_size
     warnings: list[str] = []
     if video is None:
         warnings.append("no video stream; audio-only input")
@@ -294,11 +323,13 @@ def _describe(path: Path, container: Any) -> ProbeResult:
         warnings.append("duration unavailable from the container")
 
     programs: tuple[ProgramInfo, ...] = ()
-    if "mpegts" in format_name.split(","):
-        programs = _mpegts_programs(path, streams_by_id)
+    # The PAT/PMT scan reads local bytes directly; a URL source is probed
+    # over HTTP by libavformat, which exposes no programs to PyAV either way.
+    if "mpegts" in format_name.split(",") and isinstance(source, Path):
+        programs = _mpegts_programs(source, streams_by_id)
 
     return ProbeResult(
-        path=path,
+        path=source,
         format_name=format_name,
         duration_s=duration,
         size_bytes=size,
@@ -482,14 +513,25 @@ def _float_value(value: Any) -> float:
         return 0.0
 
 
-def _error_reason(exc: BaseException, path: Path) -> str:
+def _error_reason(exc: BaseException, source: Path | str) -> str:
     """The exception's short reason, without the host path it may carry."""
 
     strerror = getattr(exc, "strerror", None)
     if isinstance(strerror, str) and strerror.strip():
         return strerror.strip()
     message = str(exc).strip()
-    for candidate in {str(path), path.as_posix()}:
+    candidates: set[str] = set()
+    if isinstance(source, Path):
+        candidates = {str(source), source.as_posix()}
+    elif isinstance(source, str) and source:
+        # A URL source: strip the full URL (and its query) so a presigned
+        # URL's signature is unrecoverable from the reason.
+        candidates = {source}
+        parts = urlsplit(source)
+        if parts.query:
+            candidates.add("?" + parts.query)
+            candidates.add(parts._replace(query="", fragment="").geturl())
+    for candidate in sorted(candidates, key=len, reverse=True):
         message = message.replace(candidate, "")
     message = re.sub(r"\s+", " ", message).strip(" :'\"")
     return message or "invalid media data"
@@ -681,7 +723,7 @@ async def probe_async(path: Path | str) -> ProbeResult:
     keeps every caller off the event loop without adding a thread pool.
     """
 
-    return await anyio.to_thread.run_sync(probe, Path(path))
+    return await anyio.to_thread.run_sync(probe, path)
 
 
 __all__ = [

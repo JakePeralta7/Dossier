@@ -21,6 +21,7 @@ from app.core.exceptions import (
     StorageError,
     StorageNotFoundError,
     StorageRangeNotSatisfiableError,
+    StorageUnsupportedError,
 )
 from app.storage.base import (
     MultipartUploadEntry,
@@ -122,6 +123,11 @@ class FakeObjectStore:
             size_bytes=len(body),
             content_range=f"bytes {start}-{clamped}/{len(data)}",
             total_size=len(data),
+        )
+
+    async def presigned_get_url(self, key: str, *, expires_s: int) -> str:
+        raise StorageUnsupportedError(
+            "object storage operation is not supported by this backend"
         )
 
     async def put_stream(

@@ -81,6 +81,7 @@ class StubS3Client:
         self.range_end_override: int | None = None
         self.range_total_override: str | None = None
         self.block_part: int | None = None
+        self.presigned_calls: list[tuple[str, dict[str, Any], int | None]] = []
         self.part_entered = threading.Event()
         self.part_release = threading.Event()
         self._upload_counter = 0
@@ -136,6 +137,21 @@ class StubS3Client:
             "ContentLength": len(body),
             "ContentRange": f"bytes {header_start}-{header_end}/{header_total}",
         }
+
+    def generate_presigned_url(
+        self,
+        method: str,
+        Params: dict[str, Any] | None = None,
+        ExpiresIn: int | None = None,
+        **_: Any,
+    ) -> str:
+        self.calls.append("generate_presigned_url")
+        params = Params or {}
+        self.presigned_calls.append((method, dict(params), ExpiresIn))
+        self._maybe_error("generate_presigned_url")
+        bucket = params.get("Bucket", "")
+        key = params.get("Key", "")
+        return f"https://s3.example.test/{bucket}/{key}?X-Amz-Signature=signed"
 
     def head_object(self, *, Bucket: str, Key: str, **_: Any) -> dict[str, Any]:
         self.calls.append("head_object")
@@ -266,6 +282,56 @@ def test_default_store_supports_conditional_put() -> None:
     # parts ~85 MB/s on the same bench.
     assert default.part_size == 64 * 1024 * 1024
     assert default.upload_concurrency == 4
+    assert default.capabilities.presigned_get is True
+
+
+@pytest.mark.parametrize(
+    ("requested", "expected"),
+    [(1, 60), (3600, 3600), (10_000_000, 604800)],
+)
+async def test_presigned_get_url_records_params_and_clamps_ttl(
+    store: S3ObjectStore, stub: StubS3Client, requested: int, expected: int
+) -> None:
+    url = await store.presigned_get_url("ep1/master.mov", expires_s=requested)
+
+    assert url.startswith("https://s3.example.test/bucket/ep1/master.mov?")
+    assert stub.presigned_calls == [
+        ("get_object", {"Bucket": "bucket", "Key": "ep1/master.mov"}, expected)
+    ]
+
+
+async def test_presigned_get_url_provider_error_never_leaks_secret(
+    store: S3ObjectStore, stub: StubS3Client
+) -> None:
+    stub.errors["generate_presigned_url"] = StubClientError(
+        "AccessDenied", 403, f"denied while signing with {_SECRET} for a signed url"
+    )
+
+    with pytest.raises(StorageError) as caught:
+        await store.presigned_get_url("ep1/master.mov", expires_s=3600)
+
+    assert str(caught.value) == "object storage operation failed"
+    assert _SECRET not in str(caught.value)
+    assert caught.value.__cause__ is None
+
+
+async def test_presigned_get_url_rejects_invalid_key(store: S3ObjectStore) -> None:
+    with pytest.raises(StorageError):
+        await store.presigned_get_url("../escape.mov", expires_s=3600)
+
+
+async def test_fake_store_is_presign_incapable_and_raises_unsupported() -> None:
+    from tests.fakes import FakeObjectStore
+
+    fake = FakeObjectStore()
+    assert fake.capabilities.presigned_get is False
+    with pytest.raises(StorageUnsupportedError):
+        await fake.presigned_get_url("ep1/master.mov", expires_s=3600)
+
+
+def test_presigned_url_ttl_setting_default(tmp_path: Path) -> None:
+    parsed = Settings(_env_file=None, config_dir=tmp_path)
+    assert parsed.storage_presigned_url_ttl_s == 3600
 
 
 async def test_small_put_is_single_and_hashes_while_streaming(
