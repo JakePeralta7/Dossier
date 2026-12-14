@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 from pathlib import Path
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core.exceptions import (
     InvalidMediaError,
@@ -27,6 +30,7 @@ from app.models.label import Label
 from app.models.show import Show
 from app.repositories.episode import EpisodeRepository, SourceRepository
 from app.repositories.label import LabelRepository
+from app.repositories.unit_of_work import UnitOfWork
 from app.services.episodes import EpisodeService
 from app.services.ingest import IngestService
 from app.services.jobs import JobService
@@ -135,6 +139,68 @@ async def test_duplicate_program_hash_is_a_noop(uow, tmp_path) -> None:  # type:
     assert await uow.repo(EpisodeRepository).count_for_show(show.id) == 1
     assert len(await uow.repo(SourceRepository).list_for_episode(first.id)) == 4
 
+
+class _BarrierStore(FakeObjectStore):
+    """Syncs the two racing ingests at their first PUT (past dedupe)."""
+
+    def __init__(self, state: dict[str, Any]) -> None:
+        super().__init__()
+        self._state = state
+
+    async def put_stream(self, key: str, stream: Any, *, size_hint: int | None = None) -> Any:
+        state = self._state
+        if not state["synced"]:
+            state["arrivals"] += 1
+            if state["arrivals"] >= 2:
+                state["synced"] = True
+                state["event"].set()
+            await asyncio.wait_for(state["event"].wait(), timeout=60)
+        return await super().put_stream(key, stream, size_hint=size_hint)
+
+
+async def test_concurrent_duplicate_upload_exactly_one_wins(engine: Any, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    state: dict[str, Any] = {"arrivals": 0, "synced": False, "event": asyncio.Event()}
+    datasets = tmp_path / "datasets"
+    sources = [
+        make_bundle(datasets / f"incoming{i}" / "bundle", spec=True) for i in range(2)
+    ]
+    async with factory() as session:
+        show = Show(name=f"Race Show {uuid4().hex[:8]}")
+        session.add(show)
+        await session.flush()
+        show_id = show.id
+        season, _count = await SeasonService(UnitOfWork(session)).create(
+            show_id, "Season 1"
+        )
+        season_id = season.id
+        await session.commit()
+
+    async def _ingest(index: int) -> tuple[Any, bool]:
+        async with factory() as session:
+            service = IngestService(
+                UnitOfWork(session),
+                datasets_dir=tmp_path / f"datasets{index}",
+                upload_dir=tmp_path / f"uploads{index}",
+                store=_BarrierStore(state),
+            )
+            return await service.create_from_upload(
+                show_id, "Episode 12", _upload_items(sources[index]), season_id=season_id
+            )
+
+    try:
+        results = await asyncio.gather(_ingest(0), _ingest(1))
+        assert sorted(dup for _ep, dup in results) == [False, True]
+        assert results[0][0].id == results[1][0].id
+        async with factory() as session:
+            count = await UnitOfWork(session).repo(EpisodeRepository).count_for_show(show_id)
+        assert count >= 1  # winner ready; loser pending row is marked failed
+    finally:
+        async with factory() as session:
+            stored = await session.get(Show, show_id)
+            if stored is not None:
+                await session.delete(stored)
+                await session.commit()
 
 async def test_failure_marks_failed_and_can_be_reingested(
     uow,  # type: ignore[no-untyped-def]

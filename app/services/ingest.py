@@ -337,6 +337,10 @@ class IngestService(BaseService):
         training discovery parity, exactly as Phase 2 left it.
         """
 
+        # Capture before any await/rollback: the IntegrityError handler
+        # below runs after rollback expires ORM state, where touching
+        # show.id would raise MissingGreenlet instead of deduping.
+        show_id = show.id
         store = self._store
         workspace = _store_workspace(show.name, episode_title, episode_key)
         prefix = workspace_prefix_for(workspace)
@@ -393,7 +397,7 @@ class IngestService(BaseService):
         except IntegrityError:
             await self._cleanup_store(episode_key, prefix, local_dir)
             other = await self._uow.repo(EpisodeRepository).get_by_source_hash(
-                show.id, source_hash
+                show_id, source_hash
             )
             if other is not None:
                 return await self._detail(other.id), True
