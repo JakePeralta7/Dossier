@@ -46,6 +46,7 @@ def _cuda_device_count() -> int:
 
         return max(0, int(ctranslate2.get_cuda_device_count() or 0))
     except Exception:  # noqa: BLE001 - any probe failure means no CUDA is visible
+        logger.warning("CUDA device probe failed; treating CUDA as unavailable", exc_info=True)
         return 0
 
 

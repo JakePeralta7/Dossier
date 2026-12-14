@@ -484,8 +484,9 @@ class MatchService(BaseService):
                 person_ids
             )
         }
-        # A voiceprint is show-scoped evidence: any episode of the person
-        # counts, not only the episode being reviewed.
+        # Voiceprint presence is show-scoped evidence: any episode of the
+        # person counts, not only the episode being reviewed. This reads
+        # presence only; no voiceprint scores are consulted here.
         voiceprint_person_ids = {
             voiceprint.person_id
             for voiceprint in await self._uow.repo(

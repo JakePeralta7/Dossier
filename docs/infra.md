@@ -9,7 +9,7 @@ Compose is the only runtime. Dev and prod are both built images; the API serves 
 | `migrate` | `docker/api.Dockerfile`, `runtime` | one-shot `alembic upgrade head` + `app.checks --schema-only`, exits 0 |
 | `api` | `docker/api.Dockerfile`, `runtime` | FastAPI + SPA + FilmCraft editor on `:8000` |
 | `worker` | `docker/worker.Dockerfile`, `runtime` | CPU jobs: probe, faces, ingest, export, transcribe |
-| `worker-gpu` | `docker/worker.Dockerfile`, `runtime` | diarization, ASD, embeddings |
+| `worker-gpu` | `docker/worker.Dockerfile`, `gpu` | diarization, ASD, embeddings |
 | `filmcraft` | `docker/filmcraft.Dockerfile`, `runtime` | FilmCraft CLI jobs on the `edit` queue |
 | `train` | `docker/train.Dockerfile`, `runtime` | profile-gated fine-tuning |
 | `postgres` | `pgvector/pgvector:1.0.0-pg19` | source of truth + vector search |

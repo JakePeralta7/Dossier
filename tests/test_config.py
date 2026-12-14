@@ -194,6 +194,10 @@ def test_asd_fusion_settings_defaults_and_validation() -> None:
         Settings(_env_file=None, asd_smoothing_frames=0)
 
 
+def test_upload_and_cache_size_defaults_are_64_gib() -> None:
+    defaults = Settings(_env_file=None)
+    assert defaults.upload_max_bytes == 64 * 1024**3
+    assert defaults.storage_cache_max_bytes == 64 * 1024**3
 def test_voice_asnorm_and_qmf_settings_default_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -669,9 +669,9 @@ class Settings(BaseSettings):
     # as-is), asd_competition divides each contested
     # timestamp's scores by that timestamp's max across the program angle's
     # tracks, and ``asd_aggregation`` reduces a track's in-turn frames to
-    # its turn score. The defaults reproduce the historical fusion exactly
-    # (no smoothing, no competition, max frame); no golden labels exist yet
-    # to validate anything else.
+    # its turn score. The defaults are centred 5-frame smoothing, no
+    # competition, max frame; no golden labels exist yet to validate
+    # anything else.
     asd_aggregation: Literal["max", "mean", "top_quartile", "median"] = "max"
     asd_smoothing_frames: int = Field(default=5, ge=1)
     asd_competition: bool = False
