@@ -8,6 +8,8 @@ import {
   EPISODE_ID,
   FACE_ID,
   FACE_TRACK_2_ID,
+  makeCarryoverPreview,
+  makeCarryoverPreviewRow,
   makeClusterSuggestion,
   makeEpisode,
   makeFaceCluster,
@@ -661,7 +663,6 @@ describe("MappingPage face clusters", () => {
     );
   });
 
-
   it("does not run auto-assign when the fit reports it disabled", async () => {
     const user = userEvent.setup();
     const api = serveReviewApi({
@@ -996,5 +997,78 @@ describe("MappingPage stale responses", () => {
     expect(screen.getAllByText("Next episode").length).toBeGreaterThan(0);
     expect(screen.queryByText("Pilot")).not.toBeInTheDocument();
     expect(screen.queryByText("Loading case file…")).not.toBeInTheDocument();
+  });
+});
+
+describe("MappingPage mic carry-over", () => {
+  it("gates confirm on attestation and posts only the selected pairs", async () => {
+    const user = userEvent.setup();
+    const api = serveReviewApi({
+      matches: [makeMatch({ cluster: "mic:host", mic_key: "host", turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: "turn-mic", cluster: "mic:host", start_s: 0, end_s: 10 })],
+      carryoverPreview: makeCarryoverPreview({
+        rows: [
+          makeCarryoverPreviewRow(),
+          makeCarryoverPreviewRow({
+            cluster: "mic:guest",
+            mic_key: "guest",
+            stream_index: 2,
+            proposed_person_id: DANA_ID,
+            proposed_person_name: "Dana",
+            template_person_id: DANA_ID,
+            template_person_name: "Dana",
+            title_person_id: PERSON_ID,
+            title_person_name: "Moran",
+            tier: "conflict",
+            reason: "Template names Dana but the mic title names Moran.",
+            precheckable: false,
+          }),
+        ],
+      }),
+    });
+    renderReviewPage();
+    await waitForCase();
+
+    expect(await screen.findByText(/Carry over mic mapping from Episode 10/)).toBeInTheDocument();
+    expect(screen.getByText("Template and title agree")).toBeInTheDocument();
+    expect(screen.getByText("Conflict")).toBeInTheDocument();
+    expect(api.writes).toBe(0);
+    expect(api.carryoverWrites).toEqual([]);
+
+    const confirm = screen.getByRole("button", { name: "Confirm selected mappings" });
+    expect(confirm).toBeDisabled();
+
+    await user.click(
+      screen.getByRole("checkbox", { name: /Same cast and mic seating as Episode 10/ }),
+    );
+    expect(confirm).toBeEnabled();
+    await user.click(confirm);
+
+    await waitFor(() => expect(api.carryoverWrites).toHaveLength(1));
+    expect(api.carryoverWrites[0]).toEqual({
+      attested: true,
+      selections: [{ cluster: "mic:host", person_id: PERSON_ID }],
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("status", { name: "Review updates" })).toHaveTextContent(
+        "Carried over 1 mic mapping from Episode 10.",
+      ),
+    );
+  });
+
+  it("shows no panel when the preview abstains with no template", async () => {
+    serveReviewApi({
+      matches: [makeMatch({ cluster: "SPEAKER_00", turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: "turn-a", cluster: "SPEAKER_00", start_s: 0, end_s: 10 })],
+      carryoverPreview: makeCarryoverPreview({
+        template_episode_id: null,
+        template_episode_title: null,
+        rows: [],
+      }),
+    });
+    renderReviewPage();
+    await waitForCase();
+
+    expect(screen.queryByText(/Carry over mic mapping/)).not.toBeInTheDocument();
   });
 });

@@ -77,6 +77,70 @@ class MatchSplitOut(APIModel):
     moved: int
 
 
+
+class CarryoverPreviewRowOut(APIModel):
+    """One unconfirmed dedicated-mic cluster and its carry-over proposal.
+
+    ``tier`` is one of ``agree`` (the only pre-checkable row),
+    ``template_only``, ``title_only``, ``slot_only``, ``conflict`` or
+    ``none``; ``reason`` explains the tier in operator words. Template and
+    title proposals are named separately so a conflict shows both.
+    """
+
+    cluster: str
+    mic_key: str
+    stream_index: int | None = None
+    container: str | None = None
+    proposed_person_id: UUID | None = None
+    proposed_person_name: str | None = None
+    template_person_id: UUID | None = None
+    template_person_name: str | None = None
+    title_person_id: UUID | None = None
+    title_person_name: str | None = None
+    tier: str
+    reason: str
+    precheckable: bool
+    turn_count: int
+    duration_s: float
+    template_episode_id: UUID
+
+
+class CarryoverPreviewOut(APIModel):
+    """Carry-over preview for an episode; abstains with no template episode."""
+
+    episode_id: UUID
+    template_episode_id: UUID | None = None
+    template_episode_title: str | None = None
+    rows: list[CarryoverPreviewRowOut] = []
+
+
+class CarryoverSelectionIn(APIModel):
+    """One operator-selected mic cluster-to-person pair to confirm."""
+
+    cluster: str = Field(min_length=1, max_length=200)
+    person_id: UUID
+
+
+class CarryoverConfirmIn(APIModel):
+    """Confirm selected carry-over pairs; ``attested`` is always required.
+
+    Attesting means the operator confirms the cast and mic seating are the
+    same as in the template episode. The batch is one-to-one (each person
+    at most once) and writes nothing when any part is refused.
+    """
+
+    attested: bool
+    selections: list[CarryoverSelectionIn] = Field(min_length=1)
+
+
+class CarryoverConfirmOut(APIModel):
+    """The match rows one attested carry-over batch confirmed."""
+
+    episode_id: UUID
+    template_episode_id: UUID
+    matches: list[MatchOut] = []
+
+
 class FaceClusterOut(APIModel):
     """One cross-camera face identity cluster and its person assignment."""
 
@@ -314,6 +378,11 @@ __all__ = [
     "AutoAssignFitOut",
     "AutoAssignResultOut",
     "AutoAssignRunOut",
+    "CarryoverConfirmIn",
+    "CarryoverConfirmOut",
+    "CarryoverPreviewOut",
+    "CarryoverPreviewRowOut",
+    "CarryoverSelectionIn",
     "DerivedSeatOut",
     "DerivedSeatRemovedOut",
     "DeriveSeatsOut",

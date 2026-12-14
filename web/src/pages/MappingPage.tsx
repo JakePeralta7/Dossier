@@ -12,10 +12,11 @@ import {
 import { Mic, ScanFace } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
-import { api } from "../api/client";
+import { api, type CarryoverSelectionInput } from "../api/client";
 import { operatorMessage } from "../api/errors";
 import { jobStatusLabel } from "../api/format";
 import type {
+  CarryoverPreview,
   EpisodeDetail,
   FaceCluster,
   FaceClusters,
@@ -26,10 +27,9 @@ import type {
   SeedProposal,
   Voiceprint,
 } from "../api/types";
+import { CarryoverPanel } from "../features/review/CarryoverPanel";
 import { CaseHeader } from "../features/review/CaseHeader";
 import { FaceClusterQueue } from "../features/review/FaceClusterQueue";
-import { SpeakerAuditSection } from "../features/review/SpeakerAudit";
-import { UnattributedTurnsSection } from "../features/review/UnattributedTurns";
 import { FaceClusterSheet } from "../features/review/FaceClusterSheet";
 import { MergeDialog } from "../features/review/MergeDialog";
 import {
@@ -45,10 +45,12 @@ import {
   resolveFaceSelection,
   subjectMicLabel,
 } from "../features/review/review";
+import { SpeakerAuditSection } from "../features/review/SpeakerAudit";
 import { SplitDialog } from "../features/review/SplitDialog";
 import { SubjectQueue } from "../features/review/SubjectQueue";
 import { SubjectSheet } from "../features/review/SubjectSheet";
 import type { ReviewDraft, Subject } from "../features/review/types";
+import { UnattributedTurnsSection } from "../features/review/UnattributedTurns";
 import { useEpisodeJobs } from "../features/timeline/useEpisodeJobs";
 import "../features/review/case-file.css";
 
@@ -109,6 +111,11 @@ export function MappingPage() {
   const [selectedFaceKey, setSelectedFaceKey] = useState<string | null>(null);
   const [seedProposals, setSeedProposals] = useState<SeedProposal[] | null>(null);
   const [savingFace, setSavingFace] = useState(false);
+  // Advisory carry-over preview: a failed read leaves the case file usable
+  // and simply shows no panel, exactly like suggestions and face clusters.
+  const [carryoverPreview, setCarryoverPreview] = useState<CarryoverPreview | null>(null);
+  const [carryoverError, setCarryoverError] = useState<string | null>(null);
+  const [savingCarryover, setSavingCarryover] = useState(false);
   const [faceError, setFaceError] = useState<{
     key: string;
     message: string;
@@ -175,30 +182,34 @@ export function MappingPage() {
         suggestionResult,
         faceResult,
         proposalResult,
-      ] =
-        await Promise.all([
-          api.getShow(detail.show_id),
-          api.listMatches(id),
-          api.listPeople(detail.show_id),
-          api.listTracks(id),
-          api.listAllTurns(id),
-          // Suggestions are advisory: a failed read must not blank the case
-          // file or block stamping, so it settles into its own state.
-          api.getIdentitySuggestions(id).then(
-            (value) => ({ ok: true as const, value }),
-            () => ({ ok: false as const }),
-          ),
-          // Face clusters are advisory in the same way: a failed read leaves
-          // the subject review usable, with the face rail marked unavailable.
-          api.listFaceClusters(id).then(
-            (value) => ({ ok: true as const, value }),
-            () => ({ ok: false as const }),
-          ),
-          api.getSeedProposals(id).then(
-            (value) => ({ ok: true as const, value }),
-            () => ({ ok: false as const }),
-          ),
-        ]);
+        carryoverResult,
+      ] = await Promise.all([
+        api.getShow(detail.show_id),
+        api.listMatches(id),
+        api.listPeople(detail.show_id),
+        api.listTracks(id),
+        api.listAllTurns(id),
+        // Suggestions are advisory: a failed read must not blank the case
+        // file or block stamping, so it settles into its own state.
+        api.getIdentitySuggestions(id).then(
+          (value) => ({ ok: true as const, value }),
+          () => ({ ok: false as const }),
+        ),
+        // Face clusters are advisory in the same way: a failed read leaves
+        // the subject review usable, with the face rail marked unavailable.
+        api.listFaceClusters(id).then(
+          (value) => ({ ok: true as const, value }),
+          () => ({ ok: false as const }),
+        ),
+        api.getSeedProposals(id).then(
+          (value) => ({ ok: true as const, value }),
+          () => ({ ok: false as const }),
+        ),
+        api.getCarryoverPreview(id).then(
+          (value) => ({ ok: true as const, value }),
+          () => ({ ok: false as const }),
+        ),
+      ]);
 
       if (!isCurrent()) return undefined;
       const nextSubjects = buildSubjects({
@@ -251,6 +262,7 @@ export function MappingPage() {
         setFaceUnavailable(true);
       }
       setSeedProposals(proposalResult.ok ? proposalResult.value.proposals : null);
+      setCarryoverPreview(carryoverResult.ok ? carryoverResult.value : null);
       setSelectedFaceKey((current) =>
         resolveFaceSelection({
           explicitKey: options.faceKeyAfter,
@@ -294,6 +306,8 @@ export function MappingPage() {
     micPrefillsRef.current = new Map();
     setSelectedFaceKey(null);
     setFaceError(null);
+    setCarryoverPreview(null);
+    setCarryoverError(null);
     void load();
   }, [id]);
 
@@ -417,7 +431,7 @@ export function MappingPage() {
     : false;
   // One save slot: while any stamp/withdraw is in flight the sheet stays busy
   // even after the user switches subjects, so a second save cannot start.
-  const savingAny = savingCluster !== null || savingFace;
+  const savingAny = savingCluster !== null || savingFace || savingCarryover;
   const selectedError =
     stampError && stampError.cluster === selectedCluster ? stampError.message : null;
   const selectedFaceReady = selected
@@ -503,6 +517,33 @@ export function MappingPage() {
       announce(`Withdraw failed for ${name}: ${message}`);
     } finally {
       setSavingCluster(null);
+    }
+  };
+
+  const confirmCarryover = async (selections: CarryoverSelectionInput[]) => {
+    if (savingCarryover || savingCluster || savingFace || selections.length === 0) return;
+    setSavingCarryover(true);
+    setCarryoverError(null);
+    try {
+      const result = await api.confirmCarryover(id, { attested: true, selections });
+      const templateName = carryoverPreview?.template_episode_title ?? "the previous episode";
+      await load({ preserveDrafts: true, quiet: true });
+      announce(
+        "Carried over " +
+          result.matches.length +
+          " mic mapping" +
+          (result.matches.length === 1 ? "" : "s") +
+          " from " +
+          templateName +
+          ".",
+      );
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Could not confirm the carried-over mappings.";
+      setCarryoverError(message);
+      announce("Carry-over failed: " + message);
+    } finally {
+      setSavingCarryover(false);
     }
   };
 
@@ -683,9 +724,7 @@ export function MappingPage() {
           quiet: true,
           faceKeyAfter: selectedFaceKey,
         });
-        announce(
-          "Auto-assign is disabled on the face model; fit updated, nothing assigned.",
-        );
+        announce("Auto-assign is disabled on the face model; fit updated, nothing assigned.");
         return;
       }
       const run = await api.runFaceAutoAssign(id);
@@ -849,6 +888,18 @@ export function MappingPage() {
                 onExport={() => void runExport()}
               />
 
+              {carryoverPreview && carryoverPreview.rows.length > 0 ? (
+                <div className="mt-4">
+                  <CarryoverPanel
+                    preview={carryoverPreview}
+                    people={people}
+                    saving={savingAny}
+                    error={carryoverError}
+                    onConfirm={(selections) => void confirmCarryover(selections)}
+                  />
+                </div>
+              ) : null}
+
               <div className="mt-4 grid gap-4 lg:grid-cols-4">
                 <div className="min-w-0 space-y-4 lg:col-span-1">
                   {subjects.length > 0 ? (
@@ -871,7 +922,10 @@ export function MappingPage() {
                     }
                   />
                   <SpeakerAuditSection episodeId={episode.id} refreshKey={attributionRefreshKey} />
-                  <UnattributedTurnsSection episodeId={episode.id} refreshKey={attributionRefreshKey} />
+                  <UnattributedTurnsSection
+                    episodeId={episode.id}
+                    refreshKey={attributionRefreshKey}
+                  />
                 </div>
                 <div className="min-w-0 lg:col-span-3">
                   {selectedFace ? (

@@ -1001,6 +1001,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/episodes/{episode_id}/matches/carryover-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Carryover Preview
+         * @description Preview mic carry-over from the latest prior episode; never writes.
+         */
+        get: operations["carryover_preview_api_episodes__episode_id__matches_carryover_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/episodes/{episode_id}/face-clusters": {
         parameters: {
             query?: never;
@@ -1169,6 +1189,26 @@ export interface paths {
         put?: never;
         /** Upsert Match */
         post: operations["upsert_match_api_episodes__episode_id__match_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/episodes/{episode_id}/matches/carryover-confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Carryover Confirm
+         * @description Confirm selected mic pairs atomically; attestation is required.
+         */
+        post: operations["carryover_confirm_api_episodes__episode_id__matches_carryover_confirm_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1754,6 +1794,120 @@ export interface components {
             title: string;
             /** Paths */
             paths?: string | null;
+        };
+        /**
+         * CarryoverConfirmIn
+         * @description Confirm selected carry-over pairs; ``attested`` is always required.
+         *
+         *     Attesting means the operator confirms the cast and mic seating are the
+         *     same as in the template episode. The batch is one-to-one (each person
+         *     at most once) and writes nothing when any part is refused.
+         */
+        CarryoverConfirmIn: {
+            /** Attested */
+            attested: boolean;
+            /** Selections */
+            selections: components["schemas"]["CarryoverSelectionIn"][];
+        };
+        /**
+         * CarryoverConfirmOut
+         * @description The match rows one attested carry-over batch confirmed.
+         */
+        CarryoverConfirmOut: {
+            /**
+             * Episode Id
+             * Format: uuid
+             */
+            episode_id: string;
+            /**
+             * Template Episode Id
+             * Format: uuid
+             */
+            template_episode_id: string;
+            /**
+             * Matches
+             * @default []
+             */
+            matches: components["schemas"]["MatchOut"][];
+        };
+        /**
+         * CarryoverPreviewOut
+         * @description Carry-over preview for an episode; abstains with no template episode.
+         */
+        CarryoverPreviewOut: {
+            /**
+             * Episode Id
+             * Format: uuid
+             */
+            episode_id: string;
+            /** Template Episode Id */
+            template_episode_id?: string | null;
+            /** Template Episode Title */
+            template_episode_title?: string | null;
+            /**
+             * Rows
+             * @default []
+             */
+            rows: components["schemas"]["CarryoverPreviewRowOut"][];
+        };
+        /**
+         * CarryoverPreviewRowOut
+         * @description One unconfirmed dedicated-mic cluster and its carry-over proposal.
+         *
+         *     ``tier`` is one of ``agree`` (the only pre-checkable row),
+         *     ``template_only``, ``title_only``, ``slot_only``, ``conflict`` or
+         *     ``none``; ``reason`` explains the tier in operator words. Template and
+         *     title proposals are named separately so a conflict shows both.
+         */
+        CarryoverPreviewRowOut: {
+            /** Cluster */
+            cluster: string;
+            /** Mic Key */
+            mic_key: string;
+            /** Stream Index */
+            stream_index?: number | null;
+            /** Container */
+            container?: string | null;
+            /** Proposed Person Id */
+            proposed_person_id?: string | null;
+            /** Proposed Person Name */
+            proposed_person_name?: string | null;
+            /** Template Person Id */
+            template_person_id?: string | null;
+            /** Template Person Name */
+            template_person_name?: string | null;
+            /** Title Person Id */
+            title_person_id?: string | null;
+            /** Title Person Name */
+            title_person_name?: string | null;
+            /** Tier */
+            tier: string;
+            /** Reason */
+            reason: string;
+            /** Precheckable */
+            precheckable: boolean;
+            /** Turn Count */
+            turn_count: number;
+            /** Duration S */
+            duration_s: number;
+            /**
+             * Template Episode Id
+             * Format: uuid
+             */
+            template_episode_id: string;
+        };
+        /**
+         * CarryoverSelectionIn
+         * @description One operator-selected mic cluster-to-person pair to confirm.
+         */
+        CarryoverSelectionIn: {
+            /** Cluster */
+            cluster: string;
+            /**
+             * Person Id
+             * Format: uuid
+             */
+            person_id: string;
         };
         /** ClusterSuggestionOut */
         ClusterSuggestionOut: {
@@ -6811,6 +6965,46 @@ export interface operations {
             };
         };
     };
+    carryover_preview_api_episodes__episode_id__matches_carryover_preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CarryoverPreviewOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
     list_face_clusters_api_episodes__episode_id__face_clusters_get: {
         parameters: {
             query?: never;
@@ -7234,6 +7428,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MatchOut"];
+                };
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Conflicting state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+            /** @description Request validation or domain rule failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorOut"];
+                };
+            };
+        };
+    };
+    carryover_confirm_api_episodes__episode_id__matches_carryover_confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                episode_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CarryoverConfirmIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CarryoverConfirmOut"];
                 };
             };
             /** @description Resource not found */

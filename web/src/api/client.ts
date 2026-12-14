@@ -2,6 +2,8 @@ import { ApiError, errorMessage } from "./errors";
 import type {
   AutoAssignFit,
   AutoAssignRun,
+  CarryoverConfirm,
+  CarryoverPreview,
   DeriveSeatsOut,
   EditBundle,
   EditRevision,
@@ -109,6 +111,16 @@ export interface MatchUpsertInput {
   person_id?: string | null;
   face_track_id?: string | null;
   confirmed: boolean;
+}
+
+export interface CarryoverSelectionInput {
+  cluster: string;
+  person_id: string;
+}
+
+export interface CarryoverConfirmInput {
+  attested: boolean;
+  selections: CarryoverSelectionInput[];
 }
 
 export interface FaceClusterAssignInput {
@@ -433,6 +445,14 @@ export const api = {
   },
   upsertMatch: (episodeId: string, input: MatchUpsertInput) =>
     jsonRequest<PersonMatch>(`/api/episodes/${episodeId}/match`, "POST", input),
+  getCarryoverPreview: (episodeId: string) =>
+    request<CarryoverPreview>(`/api/episodes/${episodeId}/matches/carryover-preview`),
+  confirmCarryover: (episodeId: string, input: CarryoverConfirmInput) =>
+    jsonRequest<CarryoverConfirm>(
+      `/api/episodes/${episodeId}/matches/carryover-confirm`,
+      "POST",
+      input,
+    ),
   enrollVoice: (personId: string, episodeId: string, cluster: string) =>
     jsonRequest<Voiceprint>(`/api/people/${personId}/enroll`, "POST", {
       episode_id: episodeId,

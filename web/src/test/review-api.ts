@@ -1,5 +1,6 @@
 import { HttpResponse, http } from "msw";
 import type {
+  CarryoverPreview,
   FaceCluster,
   FaceClusters,
   FaceTrack,
@@ -12,6 +13,7 @@ import type {
 import {
   EPISODE_ID,
   FACE_ID,
+  makeCarryoverPreview,
   makeEpisode,
   makeFaceCluster,
   makeFaceClusters,
@@ -59,6 +61,12 @@ export interface SplitWrite {
   new_cluster?: string;
 }
 
+/** The last carry-over confirm body a test wrote through the confirm endpoint. */
+export interface CarryoverWrite {
+  attested: boolean;
+  selections: Array<{ cluster: string; person_id: string }>;
+}
+
 /** The last face-cluster assignment a test wrote through the assign endpoint. */
 export interface FaceAssignWrite {
   key: string;
@@ -77,6 +85,7 @@ export interface ReviewApiState {
   faceExcludes: Array<{ track_id: string; excluded: boolean }>;
   faceFits: number;
   faceAutoAssignRuns: number;
+  carryoverWrites: CarryoverWrite[];
 }
 
 function decodeParam(value: string | readonly string[] | undefined): string {
@@ -106,6 +115,7 @@ export function serveReviewApi({
   faceClusters,
   faceMergeDelayMs = 0,
   faceAutoAssignEnabled = true,
+  carryoverPreview = makeCarryoverPreview({ rows: [] }),
 }: {
   matches: MatchOverview[];
   turns?: SpeakerTurn[];
@@ -115,6 +125,7 @@ export function serveReviewApi({
   tracks?: FaceTrack[];
   sources?: Source[];
   faceClusters?: FaceClusters;
+  carryoverPreview?: CarryoverPreview;
   /** Keeps a face-merge write in flight so tests can act during it. */
   faceMergeDelayMs?: number;
   faceAutoAssignEnabled?: boolean;
@@ -130,6 +141,11 @@ export function serveReviewApi({
     faceExcludes: [],
     faceFits: 0,
     faceAutoAssignRuns: 0,
+    carryoverWrites: [],
+  };
+  let liveCarryoverPreview: CarryoverPreview = {
+    ...carryoverPreview,
+    rows: [...carryoverPreview.rows],
   };
   let liveTurns = [...turns];
   const liveTracks = [...tracks];
@@ -224,6 +240,56 @@ export function serveReviewApi({
     http.get("/api/shows/:id", () => HttpResponse.json(makeShow())),
     http.get("/api/episodes/:id/matches", () => HttpResponse.json(state.matches)),
     http.get("/api/episodes/:id/matches/suggestions", () => HttpResponse.json(suggestions)),
+    http.get("/api/episodes/:id/matches/carryover-preview", () =>
+      HttpResponse.json(liveCarryoverPreview),
+    ),
+    http.post("/api/episodes/:id/matches/carryover-confirm", async ({ request }) => {
+      const body = (await request.json()) as {
+        attested: boolean;
+        selections: Array<{ cluster: string; person_id: string }>;
+      };
+      state.carryoverWrites.push({ attested: body.attested, selections: body.selections });
+      const templateEpisodeId = liveCarryoverPreview.template_episode_id ?? "template-episode";
+      const confirmedClusters = new Set(body.selections.map((item) => item.cluster));
+      const matches = body.selections.map((item) => {
+        const existing = state.matches.find((match) => match.cluster === item.cluster);
+        return {
+          id: existing?.match_id ?? "match-1",
+          episode_id: EPISODE_ID,
+          cluster: item.cluster,
+          person_id: item.person_id,
+          face_track_id: existing?.face_track_id ?? null,
+          score: 1,
+          margin: 1,
+          method: "carryover:" + templateEpisodeId,
+          confirmed: true,
+        };
+      });
+      state.matches = state.matches.map((match) =>
+        confirmedClusters.has(match.cluster)
+          ? {
+              ...match,
+              person_id:
+                body.selections.find((item) => item.cluster === match.cluster)?.person_id ??
+                match.person_id,
+              person_name: personNameFor(
+                body.selections.find((item) => item.cluster === match.cluster)?.person_id ?? null,
+              ),
+              confirmed: true,
+              method: "carryover:" + templateEpisodeId,
+            }
+          : match,
+      );
+      liveCarryoverPreview = {
+        ...liveCarryoverPreview,
+        rows: liveCarryoverPreview.rows.filter((row) => !confirmedClusters.has(row.cluster)),
+      };
+      return HttpResponse.json({
+        episode_id: EPISODE_ID,
+        template_episode_id: templateEpisodeId,
+        matches,
+      });
+    }),
     http.get("/api/people", () =>
       HttpResponse.json({
         items: people,
@@ -339,7 +405,8 @@ export function serveReviewApi({
         threshold_source: "test",
         results: [],
       });
-    }),    http.post("/api/episodes/:id/face-clusters/:clusterKey/assign", async ({ params, request }) => {
+    }),
+    http.post("/api/episodes/:id/face-clusters/:clusterKey/assign", async ({ params, request }) => {
       const key = decodeParam(params.clusterKey);
       const body = (await request.json()) as { person_id?: string | null; confirmed: boolean };
       const personId = body.person_id ?? null;
@@ -400,7 +467,7 @@ export function serveReviewApi({
       return HttpResponse.json(faceOverview());
     }),
     http.get("/api/episodes/:id/unattributed-turns", () =>
-      HttpResponse.json({ items: [], total: 0, limit: 500, offset: 0 })
+      HttpResponse.json({ items: [], total: 0, limit: 500, offset: 0 }),
     ),
     http.get("/api/episodes/:id/turns", () =>
       HttpResponse.json({

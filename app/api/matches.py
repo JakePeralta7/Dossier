@@ -12,6 +12,9 @@ from app.api.schemas.matches import (
     AutoAssignFitOut,
     AutoAssignResultOut,
     AutoAssignRunOut,
+    CarryoverConfirmIn,
+    CarryoverConfirmOut,
+    CarryoverPreviewOut,
     DerivedSeatOut,
     DerivedSeatRemovedOut,
     DeriveSeatsOut,
@@ -36,7 +39,11 @@ from app.api.schemas.matches import (
     SeedProposalOut,
     SeedProposalsOut,
 )
-from app.services.matches import FaceClusterOverview, FaceClustersOverview
+from app.services.matches import (
+    CarryoverSelection,
+    FaceClusterOverview,
+    FaceClustersOverview,
+)
 
 router = APIRouter(tags=["matches"])
 
@@ -51,6 +58,20 @@ async def list_matches(
 ) -> list[MatchOverviewOut]:
     rows = await service.overview(episode_id)
     return [MatchOverviewOut.model_validate(row) for row in rows]
+
+
+
+@router.get(
+    "/api/episodes/{episode_id}/matches/carryover-preview",
+    response_model=CarryoverPreviewOut,
+    responses=errors(404, 422),
+)
+async def carryover_preview(
+    episode_id: UUID, service: MatchServiceDep
+) -> CarryoverPreviewOut:
+    """Preview mic carry-over from the latest prior episode; never writes."""
+
+    return CarryoverPreviewOut.model_validate(await service.preview_carryover(episode_id))
 
 
 def _face_cluster_out(row: FaceClusterOverview) -> FaceClusterOut:
@@ -247,6 +268,32 @@ async def upsert_match(
         confirmed=payload.confirmed,
     )
     return MatchOut.model_validate(match)
+
+
+
+@router.post(
+    "/api/episodes/{episode_id}/matches/carryover-confirm",
+    response_model=CarryoverConfirmOut,
+    responses=errors(404, 409, 422),
+)
+async def carryover_confirm(
+    episode_id: UUID, payload: CarryoverConfirmIn, service: MatchServiceDep
+) -> CarryoverConfirmOut:
+    """Confirm selected mic pairs atomically; attestation is required."""
+
+    result = await service.confirm_carryover(
+        episode_id,
+        [
+            CarryoverSelection(cluster=item.cluster, person_id=item.person_id)
+            for item in payload.selections
+        ],
+        attested=payload.attested,
+    )
+    return CarryoverConfirmOut(
+        episode_id=episode_id,
+        template_episode_id=result.template_episode_id,
+        matches=[MatchOut.model_validate(match) for match in result.matches],
+    )
 
 
 @router.get(

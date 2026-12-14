@@ -1,4 +1,6 @@
 import type {
+  CarryoverPreview,
+  CarryoverPreviewRow,
   ClusterSuggestion,
   EditSession,
   EpisodeDetail,
@@ -273,6 +275,42 @@ export function makeMatch(overrides: Partial<MatchOverview> = {}): MatchOverview
     voiceprint: false,
     face: false,
     mic_key: null,
+    ...overrides,
+  };
+}
+
+export const TEMPLATE_EPISODE_ID = "12121212-1212-4121-8121-121212121212";
+
+export function makeCarryoverPreviewRow(
+  overrides: Partial<CarryoverPreviewRow> = {},
+): CarryoverPreviewRow {
+  return {
+    cluster: "mic:host",
+    mic_key: "host",
+    stream_index: 1,
+    container: "ep11_all.mov",
+    proposed_person_id: PERSON_ID,
+    proposed_person_name: "Moran",
+    template_person_id: PERSON_ID,
+    template_person_name: "Moran",
+    title_person_id: PERSON_ID,
+    title_person_name: "Moran",
+    tier: "agree",
+    reason: "Template episode and mic title agree on this semantic mic key.",
+    precheckable: true,
+    turn_count: 12,
+    duration_s: 600,
+    template_episode_id: TEMPLATE_EPISODE_ID,
+    ...overrides,
+  };
+}
+
+export function makeCarryoverPreview(overrides: Partial<CarryoverPreview> = {}): CarryoverPreview {
+  return {
+    episode_id: EPISODE_ID,
+    template_episode_id: TEMPLATE_EPISODE_ID,
+    template_episode_title: "Episode 10",
+    rows: [makeCarryoverPreviewRow()],
     ...overrides,
   };
 }

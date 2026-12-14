@@ -4316,6 +4316,60 @@
         }
       }
     },
+    "/api/episodes/{episode_id}/matches/carryover-preview": {
+      "get": {
+        "tags": [
+          "matches"
+        ],
+        "summary": "Carryover Preview",
+        "description": "Preview mic carry-over from the latest prior episode; never writes.",
+        "operationId": "carryover_preview_api_episodes__episode_id__matches_carryover_preview_get",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CarryoverPreviewOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/episodes/{episode_id}/face-clusters": {
       "get": {
         "tags": [
@@ -4931,6 +4985,80 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MatchOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Request validation or domain rule failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/episodes/{episode_id}/matches/carryover-confirm": {
+      "post": {
+        "tags": [
+          "matches"
+        ],
+        "summary": "Carryover Confirm",
+        "description": "Confirm selected mic pairs atomically; attestation is required.",
+        "operationId": "carryover_confirm_api_episodes__episode_id__matches_carryover_confirm_post",
+        "parameters": [
+          {
+            "name": "episode_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Episode Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CarryoverConfirmIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CarryoverConfirmOut"
                 }
               }
             }
@@ -6892,6 +7020,272 @@
           "season_id"
         ],
         "title": "Body_upload_episode_api_shows__show_id__episodes_upload_post"
+      },
+      "CarryoverConfirmIn": {
+        "properties": {
+          "attested": {
+            "type": "boolean",
+            "title": "Attested"
+          },
+          "selections": {
+            "items": {
+              "$ref": "#/components/schemas/CarryoverSelectionIn"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Selections"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "attested",
+          "selections"
+        ],
+        "title": "CarryoverConfirmIn",
+        "description": "Confirm selected carry-over pairs; ``attested`` is always required.\n\nAttesting means the operator confirms the cast and mic seating are the\nsame as in the template episode. The batch is one-to-one (each person\nat most once) and writes nothing when any part is refused."
+      },
+      "CarryoverConfirmOut": {
+        "properties": {
+          "episode_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Episode Id"
+          },
+          "template_episode_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Template Episode Id"
+          },
+          "matches": {
+            "items": {
+              "$ref": "#/components/schemas/MatchOut"
+            },
+            "type": "array",
+            "title": "Matches",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "episode_id",
+          "template_episode_id"
+        ],
+        "title": "CarryoverConfirmOut",
+        "description": "The match rows one attested carry-over batch confirmed."
+      },
+      "CarryoverPreviewOut": {
+        "properties": {
+          "episode_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Episode Id"
+          },
+          "template_episode_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template Episode Id"
+          },
+          "template_episode_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template Episode Title"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/CarryoverPreviewRowOut"
+            },
+            "type": "array",
+            "title": "Rows",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "episode_id"
+        ],
+        "title": "CarryoverPreviewOut",
+        "description": "Carry-over preview for an episode; abstains with no template episode."
+      },
+      "CarryoverPreviewRowOut": {
+        "properties": {
+          "cluster": {
+            "type": "string",
+            "title": "Cluster"
+          },
+          "mic_key": {
+            "type": "string",
+            "title": "Mic Key"
+          },
+          "stream_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stream Index"
+          },
+          "container": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Container"
+          },
+          "proposed_person_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposed Person Id"
+          },
+          "proposed_person_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposed Person Name"
+          },
+          "template_person_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template Person Id"
+          },
+          "template_person_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template Person Name"
+          },
+          "title_person_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Person Id"
+          },
+          "title_person_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Person Name"
+          },
+          "tier": {
+            "type": "string",
+            "title": "Tier"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "precheckable": {
+            "type": "boolean",
+            "title": "Precheckable"
+          },
+          "turn_count": {
+            "type": "integer",
+            "title": "Turn Count"
+          },
+          "duration_s": {
+            "type": "number",
+            "title": "Duration S"
+          },
+          "template_episode_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Template Episode Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cluster",
+          "mic_key",
+          "tier",
+          "reason",
+          "precheckable",
+          "turn_count",
+          "duration_s",
+          "template_episode_id"
+        ],
+        "title": "CarryoverPreviewRowOut",
+        "description": "One unconfirmed dedicated-mic cluster and its carry-over proposal.\n\n``tier`` is one of ``agree`` (the only pre-checkable row),\n``template_only``, ``title_only``, ``slot_only``, ``conflict`` or\n``none``; ``reason`` explains the tier in operator words. Template and\ntitle proposals are named separately so a conflict shows both."
+      },
+      "CarryoverSelectionIn": {
+        "properties": {
+          "cluster": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Cluster"
+          },
+          "person_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Person Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cluster",
+          "person_id"
+        ],
+        "title": "CarryoverSelectionIn",
+        "description": "One operator-selected mic cluster-to-person pair to confirm."
       },
       "ClusterSuggestionOut": {
         "properties": {
