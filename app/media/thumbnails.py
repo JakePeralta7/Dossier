@@ -169,7 +169,10 @@ def grab_frame(
 
     import av
 
-    if not (isinstance(source, str) and _is_url(source)):
+    # URL sources: never chain provider errors - they can echo the full
+    # presigned URL, and a traceback would log the bearer credential.
+    is_url = isinstance(source, str) and _is_url(source)
+    if not is_url:
         source = Path(source)
     deadline = None if timeout_s is None else time.monotonic() + timeout_s
     _check_deadline(deadline)
@@ -186,11 +189,11 @@ def grab_frame(
         except Exception as exc:
             raise ThumbnailError(
                 f"could not decode a frame: {_failure_reason(exc, source)}"
-            ) from exc
+            ) from (None if is_url else exc)
     except Exception as exc:
         raise ThumbnailError(
             f"could not decode a frame: {_failure_reason(exc, source)}"
-        ) from exc
+        ) from (None if is_url else exc)
     try:
         stream = _select_video_stream(container)
         if stream is None:
@@ -229,7 +232,7 @@ def grab_frame(
     except Exception as exc:
         raise ThumbnailError(
             f"could not decode a frame: {_failure_reason(exc, source)}"
-        ) from exc
+        ) from (None if is_url else exc)
     finally:
         with suppress(Exception):
             container.close()
@@ -284,9 +287,8 @@ def write_thumbnail(
 
     import av
 
-    source: Path | str = (
-        video if isinstance(video, str) and _is_url(video) else Path(video)
-    )
+    is_url = isinstance(video, str) and _is_url(video)
+    source: Path | str = video if is_url else Path(video)
     target = Path(output)
     if isinstance(source, Path) and not source.is_file():
         raise ThumbnailError(f"source file is missing: {source.name}")
@@ -312,11 +314,13 @@ def write_thumbnail(
         prefix = "could not decode a frame: "
         if reason.startswith(prefix):
             reason = reason[len(prefix) :]
-        raise ThumbnailError(f"could not write {target.name}: {reason}") from exc
+        raise ThumbnailError(
+            f"could not write {target.name}: {reason}"
+        ) from (None if is_url else exc)
     except Exception as exc:
         raise ThumbnailError(
             f"could not write {target.name}: {_failure_reason(exc, source)}"
-        ) from exc
+        ) from (None if is_url else exc)
     return target
 
 

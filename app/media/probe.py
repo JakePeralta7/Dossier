@@ -227,6 +227,9 @@ def probe(path: Path | str, *, timeout_s: float = _DEFAULT_TIMEOUT_S) -> ProbeRe
 
 
 def _probe_with_pyav(source: Path | str, timeout_s: float) -> ProbeResult:
+    # URL sources: never chain provider errors - they can echo the full
+    # presigned URL, and a traceback would log the bearer credential.
+    is_url = isinstance(source, str) and _is_url(source)
     try:
         container = _open_container(source, timeout_s)
     except MediaError:
@@ -234,7 +237,7 @@ def _probe_with_pyav(source: Path | str, timeout_s: float) -> ProbeResult:
     except Exception as exc:
         raise MediaError(
             f"could not read {_display_name(source)}: {_error_reason(exc, source)}"
-        ) from exc
+        ) from (None if is_url else exc)
     try:
         return _describe(source, container)
     except MediaError:
@@ -242,7 +245,7 @@ def _probe_with_pyav(source: Path | str, timeout_s: float) -> ProbeResult:
     except Exception as exc:
         raise MediaError(
             f"could not read {_display_name(source)}: {_error_reason(exc, source)}"
-        ) from exc
+        ) from (None if is_url else exc)
     finally:
         with suppress(Exception):
             container.close()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import time
+import traceback
 from pathlib import Path
 
 import av
@@ -91,6 +92,10 @@ def test_probe_url_error_never_leaks_signature(
     assert "master.mov" in message
     assert "SIGNATURESECRET" not in message
     assert "X-Amz-Signature" not in message
+    assert caught.value.__cause__ is None
+    formatted = "".join(traceback.format_exception(caught.value))
+    assert "SIGNATURESECRET" not in formatted
+    assert "X-Amz-Signature" not in formatted
 
 
 async def test_probe_async_passes_url_verbatim(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -104,7 +109,57 @@ async def test_probe_async_passes_url_verbatim(monkeypatch: pytest.MonkeyPatch) 
 
     assert opened == [url]
     assert "SIGNATURESECRET" not in str(caught.value)
+    assert caught.value.__cause__ is None
+    formatted = "".join(traceback.format_exception(caught.value))
+    assert "SIGNATURESECRET" not in formatted
+    assert "X-Amz-Signature" not in formatted
 
+
+
+def test_probe_url_describe_error_never_leaks_signature_or_cause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    from types import SimpleNamespace
+
+    url = "https://s3.example.test/bucket/master.mov?X-Amz-Signature=SIGNATURESECRET"
+
+    class EvilIndex:
+        def __int__(self) -> int:
+            raise RuntimeError(f"index exploded for {url}")
+
+    class EvilStream:
+        index = EvilIndex()
+        type = "video"
+        id = 1
+
+    class FakeContainer:
+        format = None
+        duration = 1_000_000
+        size = 0
+        streams = [EvilStream()]
+
+        def close(self) -> None:
+            pass
+
+    opened: list[str] = []
+
+    def _open(target: object, **_kwargs: object) -> FakeContainer:
+        opened.append(str(target))
+        return FakeContainer()
+
+    monkeypatch.setitem(sys.modules, "av", SimpleNamespace(open=_open))
+
+    with pytest.raises(MediaError) as caught:
+        probe(url)
+
+    assert opened == [url]
+    assert "master.mov" in str(caught.value)
+    assert "SIGNATURESECRET" not in str(caught.value)
+    assert caught.value.__cause__ is None
+    formatted = "".join(traceback.format_exception(caught.value))
+    assert "SIGNATURESECRET" not in formatted
+    assert "X-Amz-Signature" not in formatted
 
 def _ffmpeg(argv: list[str]) -> None:
     subprocess.run(argv, check=True, capture_output=True)

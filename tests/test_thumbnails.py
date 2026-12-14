@@ -6,6 +6,7 @@ media-fixture pattern); the thumbnail code under test never shells out.
 
 from __future__ import annotations
 
+import traceback
 from pathlib import Path
 
 import numpy as np
@@ -191,6 +192,10 @@ def test_grab_frame_opens_url_verbatim_and_redacts_on_failure(
     assert opened == [url]
     assert "SIGNATURESECRET" not in message
     assert "X-Amz-Signature" not in message
+    assert caught.value.__cause__ is None
+    formatted = "".join(traceback.format_exception(caught.value))
+    assert "SIGNATURESECRET" not in formatted
+    assert "X-Amz-Signature" not in formatted
 
 
 def test_write_thumbnail_accepts_url_without_missing_source_check(
@@ -211,6 +216,116 @@ def test_write_thumbnail_accepts_url_without_missing_source_check(
     assert "SIGNATURESECRET" not in message
     assert "X-Amz-Signature" not in message
     assert "x.jpg" in message
+    assert caught.value.__cause__ is None
+    formatted = "".join(traceback.format_exception(caught.value))
+    assert "SIGNATURESECRET" not in formatted
+    assert "X-Amz-Signature" not in formatted
+
+
+def test_grab_frame_url_typeerror_fallback_never_chains_cause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    from types import SimpleNamespace
+
+    url = "https://s3.example.test/bucket/clip.mp4?X-Amz-Signature=SIGNATURESECRET"
+    opened: list[str] = []
+
+    def _open(target: object, **kwargs: object) -> None:
+        opened.append(str(target))
+        if kwargs:
+            raise TypeError(f"unexpected kwargs for {target}")
+        raise RuntimeError(f"cannot open {target}")
+
+    monkeypatch.setitem(sys.modules, "av", SimpleNamespace(open=_open))
+
+    with pytest.raises(ThumbnailError) as caught:
+        grab_frame(url, 0.0)
+
+    assert opened == [url, url]
+    assert "SIGNATURESECRET" not in str(caught.value)
+    assert caught.value.__cause__ is None
+    formatted = "".join(traceback.format_exception(caught.value))
+    assert "SIGNATURESECRET" not in formatted
+    assert "X-Amz-Signature" not in formatted
+
+
+def test_grab_frame_url_stream_failure_never_chains_cause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    from types import SimpleNamespace
+
+    url = "https://s3.example.test/bucket/clip.mp4?X-Amz-Signature=SIGNATURESECRET"
+
+    class BadContainer:
+        @property
+        def streams(self) -> None:
+            raise RuntimeError(f"streams exploded for {url}")
+
+        def close(self) -> None:
+            pass
+
+    def _open(target: object, **_kwargs: object) -> BadContainer:
+        return BadContainer()
+
+    monkeypatch.setitem(sys.modules, "av", SimpleNamespace(open=_open))
+
+    with pytest.raises(ThumbnailError) as caught:
+        grab_frame(url, 0.0)
+
+    assert "SIGNATURESECRET" not in str(caught.value)
+    assert caught.value.__cause__ is None
+    formatted = "".join(traceback.format_exception(caught.value))
+    assert "SIGNATURESECRET" not in formatted
+    assert "X-Amz-Signature" not in formatted
+
+
+def test_write_thumbnail_url_decode_failure_never_chains_cause(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import sys
+    from types import SimpleNamespace
+
+    url = "https://s3.example.test/bucket/clip.mp4?X-Amz-Signature=SIGNATURESECRET"
+
+    class BadFrame:
+        def to_ndarray(self, format: str | None = None) -> None:
+            raise RuntimeError(f"decode exploded for {url}")
+
+    class Packet:
+        def decode(self) -> list[BadFrame]:
+            return [BadFrame()]
+
+    class Stream:
+        type = "video"
+
+    class Container:
+        streams = [Stream()]
+
+        def demux(self, _stream: object):
+            return iter([Packet()])
+
+        def close(self) -> None:
+            pass
+
+    def _open(target: object, **_kwargs: object) -> Container:
+        return Container()
+
+    monkeypatch.setitem(sys.modules, "av", SimpleNamespace(open=_open))
+
+    with pytest.raises(ThumbnailError) as caught:
+        write_thumbnail(
+            url, tmp_path / "x.jpg", timestamp_s=0.0, width=100, height=100,
+            cx=0.5, cy=0.5, w=0.5, h=0.5,
+        )
+
+    assert "SIGNATURESECRET" not in str(caught.value)
+    assert "X-Amz-Signature" not in str(caught.value)
+    assert caught.value.__cause__ is None
+    formatted = "".join(traceback.format_exception(caught.value))
+    assert "SIGNATURESECRET" not in formatted
+    assert "X-Amz-Signature" not in formatted
 
 
 def test_grab_frame_timeout_is_a_thumbnail_timeout(tmp_path: Path) -> None:
