@@ -497,3 +497,46 @@ async def test_post_analyze_returns_root(
     assert second.status_code == 202
     assert second.json()["id"] == body["id"]
     assert len(pool.calls) == 1
+
+async def test_repost_analyze_pumps_stalled_chain(
+    client: AsyncClient,
+    queue: FakeJobQueue,
+    uow: UnitOfWork,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fix round 1 (#2) at the API seam: re-POST returns the same root and
+    enqueues the missing next stage after a simulated missed epilogue."""
+
+    from app.config import settings
+    from app.repositories.job import JobRepository
+
+    monkeypatch.setattr(settings, "face_embed_backend", None)
+    episode = await _chain_episode_row(uow)
+
+    first = await client.post(
+        "/api/jobs",
+        json={"kind": "analyze_episode", "episode_id": str(episode.id)},
+    )
+    assert first.status_code == 202
+    root_id = UUID(first.json()["id"])
+    assert "manual repair" in first.json()["message"]
+
+    # Stage one succeeded but its advance epilogue never ran.
+    rows = await uow.repo(JobRepository).by_chain(root_id)
+    assert [r.kind for r in rows] == ["detect_faces"]
+    service = JobService(uow)
+    assert await service.mark_running(rows[0].id)
+    assert await service.mark_succeeded(rows[0].id)
+    queue.enqueued.clear()
+
+    second = await client.post(
+        "/api/jobs",
+        json={"kind": "analyze_episode", "episode_id": str(episode.id)},
+    )
+
+    assert second.status_code == 202
+    assert second.json()["id"] == str(root_id)
+    assert [e["kind"] for e in queue.enqueued] == ["diarize_episode"]
+    detail = await client.get(f"/api/jobs/{root_id}")
+    assert detail.json()["progress"] == 0.25
+    assert "manual repair" in detail.json()["message"]

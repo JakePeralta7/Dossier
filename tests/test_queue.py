@@ -2422,3 +2422,133 @@ async def test_chain_detect_asd_others_failure_is_fatal(
 
     assert root.status == "failed"
     assert "stage detect_asd_others failed: merge exploded" in root.message
+
+async def test_repost_pumps_stalled_chain_and_root_carries_hint(
+    patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fix round 1 (#2): re-POST on an active root pumps a missed epilogue.
+
+    Simulates a worker that died after the stage row succeeded but before
+    advance ran: root running, last stage succeeded, no next row. A second
+    create returns the same root and enqueues the missing stage, instead of
+    dedupe-returning a stalled chain. Live root messages carry the manual
+    repair hint (no periodic reconcile schedule exists).
+    """
+
+    monkeypatch.setattr(settings, "face_embed_backend", None)
+    episode_id = await _chain_episode(patched_uow)
+    service = JobService(patched_uow)
+    root = await service.create_analysis_chain(FakeJobQueue(), episode_id)
+    assert "re-POST /analyze" in root.message
+    assert "manual repair" in root.message
+    stage = await _succeed_stage(
+        service, patched_uow, await _stage_by_kind(patched_uow, root.id, "detect_faces")
+    )
+    _ = stage  # no advance_chain call: the missed epilogue
+
+    queue = FakeJobQueue()
+    again = await service.create_analysis_chain(queue, episode_id)
+
+    assert again.id == root.id
+    diarize = await _stage_by_kind(patched_uow, root.id, "diarize_episode")
+    assert diarize.status == "queued"
+    assert [e["kind"] for e in queue.enqueued] == ["diarize_episode"]
+    await patched_uow.session.refresh(again)
+    assert again.status == "running"
+    assert again.progress == pytest.approx(0.25)
+    assert "manual repair" in again.message
+
+
+async def test_create_analysis_chain_concurrent_creators_converge(
+    engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fix round 1 (#1): two racing creators get ONE root (episode-row lock).
+
+    Creator A is paused inside its creation transaction (episode row locked,
+    root + stage-1 not yet committed); creator B must block on the lock, then
+    re-read and return A's root. Two real connections (Task 2 race pattern);
+    committed fixture rows are deleted afterwards.
+    """
+
+    from sqlalchemy import delete
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from app.core.ids import new_uuid7
+    from app.models.job import Job as JobRow
+    from app.models.source import Source
+    from app.repositories.job import JobRepository
+
+    monkeypatch.setattr(settings, "face_embed_backend", None)
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    original_stage_row = JobService._stage_row_for
+
+    async def pausing_stage_row(self: JobService, root: Job, kind: str) -> Job:
+        entered.set()
+        await release.wait()
+        return await original_stage_row(self, root, kind)
+
+    monkeypatch.setattr(JobService, "_stage_row_for", pausing_stage_row)
+    queue_a, queue_b = FakeJobQueue(), FakeJobQueue()
+    episode_id: UUID | None = None
+    show_id: UUID | None = None
+    try:
+        async with maker() as setup:
+            show = Show(name=f"Chain race {new_uuid7().hex[:8]}")
+            setup.add(show)
+            await setup.flush()
+            episode = Episode(show_id=show.id, title="Chain race")
+            setup.add(episode)
+            await setup.flush()
+            setup.add(
+                Source(
+                    episode_id=episode.id, kind="angle", key="cam0", path="cam0.mp4"
+                )
+            )
+            await setup.commit()
+            show_id, episode_id = show.id, episode.id
+
+        async def create(queue: FakeJobQueue) -> Job:
+            async with maker() as session:
+                return await JobService(UnitOfWork(session)).create_analysis_chain(
+                    queue, episode_id  # type: ignore[arg-type]
+                )
+
+        task_a = asyncio.create_task(create(queue_a))
+        await asyncio.wait_for(entered.wait(), timeout=10)
+        task_b = asyncio.create_task(create(queue_b))
+        done, _pending = await asyncio.wait({task_b}, timeout=0.5)
+        assert not done, "creator B must block on the episode lock while A creates"
+        release.set()
+        root_a, root_b = await asyncio.gather(task_a, task_b)
+
+        assert root_a.id == root_b.id
+        async with maker() as verify:
+            jobs = UnitOfWork(verify).repo(JobRepository)
+            rows = await jobs.by_chain(root_a.id)
+            assert [r.kind for r in rows] == ["detect_faces"]
+            roots = [
+                j
+                for j in await jobs.active_for_episode(episode_id)  # type: ignore[arg-type]
+                if j.kind == "analyze_episode"
+            ]
+            assert len(roots) == 1
+            stage_id = rows[0].id
+        enqueued = queue_a.enqueued + queue_b.enqueued
+        assert enqueued
+        assert {e["kind"] for e in enqueued} == {"detect_faces"}
+        assert {e["job_id"] for e in enqueued} == {stage_id}
+    finally:
+        release.set()
+        if episode_id is not None:
+            async with maker() as cleanup:
+                await cleanup.execute(
+                    delete(JobRow).where(JobRow.episode_id == episode_id)
+                )
+                await cleanup.execute(
+                    delete(Source).where(Source.episode_id == episode_id)
+                )
+                await cleanup.execute(delete(Episode).where(Episode.id == episode_id))
+                await cleanup.execute(delete(Show).where(Show.id == show_id))
+                await cleanup.commit()

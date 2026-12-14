@@ -307,6 +307,27 @@ def _validate_task_params(
     return clean
 
 
+_CHAIN_REPAIR_HINT = (
+    "if this chain stalls, re-POST /analyze or run reconcile_jobs "
+    "(manual repair)"
+)
+
+
+def _with_repair_hint(message: str) -> str:
+    """Append the manual-repair hint to a live root message, once.
+
+    Repair latency is operator-bound: there is no periodic reconcile
+    schedule, so a stalled chain is repaired by the next manual
+    reconcile_jobs sweep or immediately by re-POSTing analyze (which
+    pumps the chain). Live root messages carry that hint so the stall is
+    distinguishable from a long-running stage.
+    """
+
+    if _CHAIN_REPAIR_HINT in message:
+        return message
+    return f"{message}; {_CHAIN_REPAIR_HINT}" if message else _CHAIN_REPAIR_HINT
+
+
 def is_chain_root(job: Job) -> bool:
     """Whether a row is a durable analysis-chain root (never arq-enqueued).
 
@@ -570,30 +591,41 @@ class JobService(BaseService):
         A second call while a root is queued/running returns that root (no
         duplicate chain); after a terminal root a new root is created. The
         root's ``input_hash`` is empty (exempt from the dedupe index): a root
-        is a chain instance, not an idempotent task input.
+        is a chain instance, not an idempotent task input, so dedupe is
+        serialized here instead: the episode row is locked ``FOR UPDATE``
+        across the active-root check, the root insert and the stage-one row
+        creation, so concurrent creators (double-click, retry, shim + POST)
+        converge on a single root - the loser re-reads after the winner
+        commits and returns the winner's root. Stage-one enqueue happens
+        after commit (arq is not transactional) and is dedupe-safe via
+        _ensure_chain_started. Reuse also pumps a stalled chain (see
+        _ensure_chain_started), which is what makes re-POSTing analyze a
+        working repair action.
         """
 
         jobs = self._uow.repo(JobRepository)
-        episode = await self._uow.repo(EpisodeRepository).require(episode_id)
-        sources = await self._uow.repo(SourceRepository).list_for_episode(episode.id)
-        has_angles = any(source.kind == "angle" for source in sources)
-        resolved_asd = settings.include_asd if include_asd is None else include_asd
-        face_identity = has_angles and await self._face_identity_available()
-        stages = self._resolve_chain_stages(
-            has_angles=has_angles,
-            face_identity=face_identity,
-            asd_enabled=resolved_asd,
-        )
-        for candidate in await jobs.active_for_episode(episode.id):
-            if is_chain_root(candidate):
-                await self._ensure_chain_started(candidate, queue)
-                return candidate
-        params: dict[str, Any] = {
-            "include_asd": resolved_asd,
-            "chain_stages": stages,
-        }
-        try:
-            async with self._uow.transaction():
+        async with self._uow.transaction():
+            episode = await self._uow.repo(EpisodeRepository).lock(episode_id)
+            sources = await self._uow.repo(SourceRepository).list_for_episode(
+                episode.id
+            )
+            has_angles = any(source.kind == "angle" for source in sources)
+            resolved_asd = settings.include_asd if include_asd is None else include_asd
+            face_identity = has_angles and await self._face_identity_available()
+            stages = self._resolve_chain_stages(
+                has_angles=has_angles,
+                face_identity=face_identity,
+                asd_enabled=resolved_asd,
+            )
+            root = next(
+                (
+                    candidate
+                    for candidate in await jobs.active_for_episode(episode.id)
+                    if is_chain_root(candidate)
+                ),
+                None,
+            )
+            if root is None:
                 root = await jobs.add(
                     Job(
                         episode_id=episode.id,
@@ -602,20 +634,27 @@ class JobService(BaseService):
                         progress=0.0,
                         message="",
                         input_hash="",
-                        params=params,
+                        params={
+                            "include_asd": resolved_asd,
+                            "chain_stages": stages,
+                        },
                     )
                 )
-        except IntegrityError:
-            for candidate in await jobs.active_for_episode(episode.id):
-                if is_chain_root(candidate):
-                    return candidate
-            raise
-        await self.mark_running(root.id)
+                await self.mark_running(root.id)
+                async with self._uow.transaction():
+                    await jobs.transition(
+                        root.id,
+                        from_statuses=("running",),
+                        message=_with_repair_hint(""),
+                    )
+                if stages:
+                    await self._stage_row_for(root, stages[0])
         fresh = await jobs.require(root.id)
         await self._uow.session.refresh(fresh)
         await self._ensure_chain_started(fresh, queue)
-        return fresh
-
+        pumped = await jobs.require(root.id)
+        await self._uow.session.refresh(pumped)
+        return pumped
     async def enqueue_analysis_chain(
         self,
         queue: JobQueue,
@@ -660,10 +699,26 @@ class JobService(BaseService):
         )
 
     async def _ensure_chain_started(self, root: Job, queue: JobQueue) -> None:
-        """Create/enqueue the first stage when chain creation was interrupted."""
+        """Start or pump a chain so a create/re-POST always makes progress.
 
-        rows = await self._uow.repo(JobRepository).by_chain(root.id)
-        if rows:
+        No stage rows yet (creation interrupted) -> create and enqueue stage
+        one. A live stage exists -> enqueue only an unstamped queued row
+        (worker died mid-advance). No live stage row but the root is still
+        active (a missed epilogue stall) -> run the repair pump for this
+        root: it advances from the last finished stage, completes the root,
+        or fails it on a fatal stage failure. The arq enqueue itself is
+        outside any transaction and idempotent by row id.
+        """
+
+        jobs = self._uow.repo(JobRepository)
+        rows = await jobs.by_chain(root.id)
+        if not rows:
+            stages = _chain_stages(root)
+            if stages:
+                first = await self._stage_row_for(root, stages[0])
+                await self._enqueue_stage_row(queue, first)
+            return
+        if any(row.status in ACTIVE_STATUSES for row in rows):
             pending = next(
                 (
                     row
@@ -675,11 +730,8 @@ class JobService(BaseService):
             if pending is not None:
                 await self._enqueue_stage_row(queue, pending)
             return
-        stages = _chain_stages(root)
-        if stages:
-            first = await self._stage_row_for(root, stages[0])
-            await self._enqueue_stage_row(queue, first)
-
+        counts = {"chain_pumped": 0, "chain_failed": 0, "chain_cancelled": 0}
+        await self._pump_chain_root(root, queue, counts)
     async def _stage_row_for(self, root: Job, kind: str) -> Job:
         """Create (idempotently, by input_hash) one stage row for a chain."""
 
@@ -772,13 +824,15 @@ class JobService(BaseService):
         if existing_next is not None and existing_next.status != "queued":
             return current
         if failed:
-            message = self._with_best_effort_suffix(
-                current.message, finished.kind, detail
+            message = _with_repair_hint(
+                self._with_best_effort_suffix(current.message, finished.kind, detail)
             )
         elif existing_next is not None:
-            message = current.message or f"{finished.kind} complete"
+            message = _with_repair_hint(
+                current.message or f"{finished.kind} complete"
+            )
         else:
-            message = f"{finished.kind} complete; next: {next_kind}"
+            message = _with_repair_hint(f"{finished.kind} complete; next: {next_kind}")
         progress = max(float(current.progress or 0.0), segment_end)
         async with self._uow.transaction():
             changed = await jobs.transition(
