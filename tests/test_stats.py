@@ -585,3 +585,72 @@ async def test_stats_not_found_errors(
         assert wrong_scope.status_code == 404
     finally:
         app.dependency_overrides.pop(get_stats_service, None)
+
+class _CountingAsdStore(FakeObjectStore):
+    """Counts HEAD/GET calls against the asd.json object only."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asd_gets = 0
+        self.asd_heads = 0
+
+    async def head(self, key: str) -> Any:
+        if key.endswith("asd.json"):
+            self.asd_heads += 1
+        return await super().head(key)
+
+    async def get_stream(self, key: str) -> Any:
+        if key.endswith("asd.json"):
+            self.asd_gets += 1
+        return await super().get_stream(key)
+
+
+async def test_asd_coverage_cached_by_head_etag(client: AsyncClient, uow: UnitOfWork) -> None:
+    import app.services.stats as stats_module
+    from app.storage.base import ObjectHead
+
+    stats_module._ASD_COVERAGE_CACHE.clear()
+    store = _CountingAsdStore()
+    world = await _world(uow, store)
+    episode = world["episode"]
+    _override_stats(uow, store)
+    try:
+        resp = await client.get(f"/api/episodes/{episode.id}/stats")
+        assert resp.status_code == 200, resp.text
+        first = resp.json()["coverage"]
+        assert first["asd_available"] is True
+        assert store.asd_gets == 1
+        assert store.asd_heads == 1
+
+        resp = await client.get(f"/api/episodes/{episode.id}/stats")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["coverage"]["asd_chunked_entries"] == first["asd_chunked_entries"]
+        assert store.asd_gets == 1  # served from the HEAD-keyed cache
+        assert store.asd_heads == 2  # HEAD still validates every call
+
+        # ETag change invalidates: a fresh GET reflects the new object.
+        prefix = workspace_prefix_for(episode.workspace or "")
+        asd_key = analysis_key(prefix, "asd.json")
+        store.objects[asd_key] = json.dumps({"tracks": []}).encode()
+        store.head_override[asd_key] = ObjectHead(
+            key=asd_key, size_bytes=len(store.objects[asd_key]), etag='"v2"'
+        )
+        resp = await client.get(f"/api/episodes/{episode.id}/stats")
+        assert resp.status_code == 200, resp.text
+        assert store.asd_gets == 2
+        assert resp.json()["coverage"]["asd_chunked_entries"] == 0
+
+        # Missing object: unavailable and never cached (re-HEADs each call).
+        store.head_override.pop(asd_key)
+        del store.objects[asd_key]
+        heads_before = store.asd_heads
+        resp = await client.get(f"/api/episodes/{episode.id}/stats")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["coverage"]["asd_available"] is False
+        resp = await client.get(f"/api/episodes/{episode.id}/stats")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["coverage"]["asd_available"] is False
+        assert store.asd_heads == heads_before + 2
+    finally:
+        app.dependency_overrides.pop(get_stats_service, None)
+        stats_module._ASD_COVERAGE_CACHE.clear()

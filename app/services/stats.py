@@ -59,6 +59,14 @@ from app.storage.base import ObjectStore
 
 logger = logging.getLogger("dossier.stats")
 
+# HEAD-keyed ASD coverage cache: (object key, etag-or-size:mtime token)
+# -> parsed (available, chunked, legacy, intervals). Cleared wholesale
+# at the bound; failures are never cached so a retry re-HEADs.
+_ASD_COVERAGE_CACHE: dict[
+    tuple[str, str], tuple[bool, int, int, tuple[tuple[float, float], ...]]
+] = {}
+_ASD_COVERAGE_CACHE_MAX = 128
+
 # Same-speaker fragments separated by at most this gap are one utterance
 # for event counting (the Task 4 voice-window join precedent). Speaking
 # seconds still use the raw resolved-turn union.
@@ -979,9 +987,17 @@ class StatsService(BaseService):
                 episode.id
             )
             prefix = await resolve_workspace_prefix(self._store, episode, sources)
-            raw = await _get_store_bytes(
-                self._store, analysis_key(prefix, "asd.json")
-            )
+            key = analysis_key(prefix, "asd.json")
+            head = await self._store.head(key)
+            if head is None:
+                logger.warning("stats: asd.json unavailable for episode %s", episode.id)
+                return False, 0, 0, []
+            token = head.etag or f"{head.size_bytes}:{head.last_modified}"
+            cached = _ASD_COVERAGE_CACHE.get((key, token))
+            if cached is not None:
+                available, chunked_c, legacy_c, cached_intervals = cached
+                return available, chunked_c, legacy_c, list(cached_intervals)
+            raw = await _get_store_bytes(self._store, key)
             payload = json.loads(raw.decode("utf-8"))
         except Exception:
             logger.warning("stats: asd.json unavailable for episode %s", episode.id)
@@ -1010,7 +1026,10 @@ class StatsService(BaseService):
             if count:
                 start = float(start_raw)
                 intervals.append((start, start + count / ASD_FPS))
-        return True, chunked, legacy, intervals
+        if len(_ASD_COVERAGE_CACHE) >= _ASD_COVERAGE_CACHE_MAX:
+            _ASD_COVERAGE_CACHE.clear()
+        _ASD_COVERAGE_CACHE[(key, token)] = (True, chunked, legacy, tuple(intervals))
+        return True, chunked, legacy, list(intervals)
 
 
 @dataclass(frozen=True, slots=True)
