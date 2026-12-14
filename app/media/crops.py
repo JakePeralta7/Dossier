@@ -734,6 +734,12 @@ def _cluster_finish_events(state: _ClusterTrackState) -> Iterator[ClusterChunk]:
     """Flush a finished track's partial chunk, then its finish marker."""
 
     state.finished = True
+    # Retention bound: the finished track's per-frame target times and
+    # tracked detections are never read again (every caller skips
+    # finished states), so drop them and keep memory bounded by the
+    # still-active tracks in this cluster pass.
+    state.targets = []
+    state.tracked = []
     if state.buffer:
         yield ClusterChunk(state.track, state.buffer_start, list(state.buffer))
         state.buffer = []
