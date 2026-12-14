@@ -146,10 +146,11 @@ class AutoAssignThresholds:
     clustering bars that read them, which is a different distribution.
     Without fitted keys this resolver REFUSES: auto-assign may only run
     at a bar somebody fitted, never at the settings fallback the
-    advisory suggestions use. ``enabled`` is the per-model kill switch:
-    ``metrics["thresholds"]["auto_assign_enabled"]`` set to JSON false
-    disables assignment (suggest-only); anything else, including
-    absence on a fitted row, leaves it enabled.
+    advisory suggestions use. ``enabled`` is a per-model opt-in:
+    assignment runs only when ``metrics["thresholds"]
+    ["auto_assign_enabled"]`` is explicitly JSON true; absence (or any
+    non-boolean value) is suggest-only. Golden-set precision measured
+    below the bar for unsupervised flips, so the default stays off.
     """
 
     floor: float
@@ -170,13 +171,13 @@ async def resolve_auto_assign_thresholds(
 ) -> AutoAssignThresholds:
     model = await _model_for_kind(uow, "face", face_model_id)
     raw = model.metrics.get("thresholds") if model is not None else None
-    enabled = True
+    enabled = False
     floor: float | None = None
     margin: float | None = None
     source = ""
     if isinstance(raw, dict):
         flag = raw.get("auto_assign_enabled")
-        enabled = flag if isinstance(flag, bool) else True
+        enabled = flag if isinstance(flag, bool) else False
         face_floor = _threshold_number(raw.get("face_floor"))
         face_margin = _threshold_number(raw.get("face_margin"))
         if face_floor is not None and face_margin is not None:
@@ -207,11 +208,11 @@ async def record_auto_assign_calibration(
     Existing threshold keys (for example a calibrated ``match_floor``) are
     preserved; only ``face_floor`` / ``face_margin`` /
     ``auto_assign_enabled`` / ``calibration`` are written. ``enabled=None``
-    preserves an existing kill-switch flag (defaulting true only when the
-    row/flag is newly created), so a refit can never silently re-enable
-    what an operator disabled; callers pass an explicit bool only to
-    disable (non-separable fit) or enable deliberately. The caller owns
-    the transaction.
+    preserves an existing flag (defaulting false when the row/flag is
+    newly created: auto-assign is opt-in only), so a refit can never
+    silently re-enable what an operator disabled; callers pass an
+    explicit bool only to disable (non-separable fit) or enable
+    deliberately. The caller owns the transaction.
     """
     models = uow.repo(ModelRepository)
     candidates = await models.list_by_kind("face")
@@ -221,7 +222,7 @@ async def record_auto_assign_calibration(
             current_raw = candidates[0].metrics.get("thresholds")
             if isinstance(current_raw, dict):
                 existing_flag = current_raw.get("auto_assign_enabled")
-        enabled = existing_flag if isinstance(existing_flag, bool) else True
+        enabled = existing_flag if isinstance(existing_flag, bool) else False
     thresholds_extra: dict[str, Any] = {
         "face_floor": float(floor),
         "face_margin": float(margin),

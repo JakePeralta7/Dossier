@@ -636,6 +636,84 @@ def test_turn_speaker_evidence_schema_0022() -> None:
             assert "manual" in kind_check and "unattributed" in kind_check
     finally:
         engine.dispose()
+def test_face_auto_assign_suggest_only_0023() -> None:
+    """0023 flips fitted face rows to suggest-only; downgrade restores true."""
+    _ensure_database(MIGRATIONS_DB)
+    url = _migration_url()
+    config = alembic_config(url)
+    command.downgrade(config, "base")
+    command.upgrade(config, "0022")
+    engine = create_engine(url, poolclass=NullPool)
+    try:
+        with engine.begin() as connection:
+            fitted_id = connection.execute(
+                text(
+                    "INSERT INTO model (kind, name, version, path, metrics) VALUES "
+                    "('face', 'sface', 'fitted', '', "
+                    "'{\"thresholds\": {\"face_floor\": 0.65, \"face_margin\": 0.06}}'::jsonb) "
+                    "RETURNING id"
+                )
+            ).scalar_one()
+            connection.execute(
+                text(
+                    "INSERT INTO model (kind, name, version, path, metrics) VALUES "
+                    "('face', 'sface', 'unfitted', '', "
+                    "'{\"thresholds\": {\"match_floor\": 0.65}}'::jsonb)"
+                )
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO model (kind, name, version, path, metrics) VALUES "
+                    "('voice', 'eres2net', 'v1', '', "
+                    "'{\"thresholds\": {\"face_floor\": 0.65}}'::jsonb)"
+                )
+            )
+    finally:
+        engine.dispose()
+    command.upgrade(config, "0023")
+    engine = create_engine(url, poolclass=NullPool)
+    try:
+        with engine.connect() as connection:
+            flag = connection.execute(
+                text(
+                    "SELECT metrics->'thresholds'->>'auto_assign_enabled' "
+                    "FROM model WHERE version = 'fitted'"
+                )
+            ).scalar_one()
+            assert flag == "false"
+            untouched = connection.execute(
+                text(
+                    "SELECT metrics->'thresholds'->>'auto_assign_enabled' "
+                    "FROM model WHERE version = 'unfitted'"
+                )
+            ).scalar_one()
+            assert untouched is None
+            voice_flag = connection.execute(
+                text(
+                    "SELECT metrics->'thresholds'->>'auto_assign_enabled' "
+                    "FROM model WHERE kind = 'voice'"
+                )
+            ).scalar_one()
+            assert voice_flag is None
+    finally:
+        engine.dispose()
+    command.downgrade(config, "0022")
+    engine = create_engine(url, poolclass=NullPool)
+    try:
+        with engine.connect() as connection:
+            flag = connection.execute(
+                text(
+                    "SELECT metrics->'thresholds'->>'auto_assign_enabled' "
+                    "FROM model WHERE version = 'fitted'"
+                )
+            ).scalar_one()
+            assert flag == "true"
+    finally:
+        engine.dispose()
+    command.upgrade(config, "head")
+    command.check(config)
+
+
 def test_season_schema_0018() -> None:
     _config, engine, _url = _fresh_head()
     try:

@@ -61,6 +61,22 @@ def _emb(*pairs: tuple[int, float]) -> tuple[float, ...]:
     return tuple(vector)
 
 
+async def _enable_auto_assign(uow: UnitOfWork) -> None:
+    """Explicitly opt in: absence of the flag is now suggest-only."""
+    models = await uow.repo(ModelRepository).list_by_kind("face")
+    assert models
+    async with uow.transaction():
+        model = models[0]
+        model.metrics = {
+            **model.metrics,
+            "thresholds": {
+                **model.metrics["thresholds"],
+                "auto_assign_enabled": True,
+            },
+        }
+        await uow.session.flush()
+
+
 def _track_row(
     episode_id: UUID,
     source_id: UUID,
@@ -284,10 +300,14 @@ async def test_fit_stores_face_keys_without_touching_match_keys(
     assert fit.fit_precision == pytest.approx(1.0)
     assert fit.fit_recall == pytest.approx(1.0)
     assert fit.separable is True
-    assert fit.enabled is True
+    # Opt-in only: a fresh separable fit stores disabled until explicitly enabled.
+    assert fit.enabled is False
     assert fit.impostor_n >= 2
     assert fit.genuine_min is not None and fit.impostor_max is not None
     assert fit.impostor_max < fit.floor < fit.genuine_min
+    # Absent flag resolves disabled (suggest-only by default).
+    assert (await resolve_auto_assign_thresholds(uow, None)).enabled is False
+    await _enable_auto_assign(uow)
     resolved = await resolve_auto_assign_thresholds(uow, None)
     assert resolved.floor == pytest.approx(fit.floor)
     assert resolved.margin == pytest.approx(fit.margin)
@@ -310,6 +330,7 @@ async def test_auto_assign_at_bar_queues_rest_and_revokes(uow: UnitOfWork) -> No
         episode.id, a_close_key, person_id=person_a.id, confirmed=True
     )
     await service.fit_auto_assign_thresholds(episode.id)
+    await _enable_auto_assign(uow)
     u_key = await _key_for(service, episode.id, tracks["u_close"].id)
     queued_key = await _key_for(service, episode.id, tracks["u_wide"].id)
 
@@ -370,6 +391,33 @@ async def test_auto_assign_kill_switch_is_suggest_only(uow: UnitOfWork) -> None:
     resolved = await resolve_auto_assign_thresholds(uow, None)
     assert resolved.enabled is False
     run = await service.auto_assign_faces(episode.id)
+    u_key = await _key_for(service, episode.id, tracks["u_close"].id)
+    row = next(r for r in run.results if r.cluster_key == u_key)
+    assert row.route == "suggest_only"
+    rows = await uow.repo(FaceIdentityMatchRepository).list_for_episode(episode.id)
+    assert all(r.face_track_id != tracks["u_close"].id for r in rows)
+
+
+async def test_absent_flag_resolves_disabled_and_suggests_only(uow: UnitOfWork) -> None:
+    _show, episode, _sources, person_a, person_b, tracks = await _world(uow)
+    service = await _enrol_ab(uow, episode.id, tracks, person_a.id, person_b.id)
+    async with uow.transaction():
+        await uow.repo(ModelRepository).add(
+            Model(
+                id=new_uuid7(),
+                kind="face",
+                name="sface",
+                version="absent-flag-test",
+                path="",
+                metrics={
+                    "thresholds": {"face_floor": 0.65, "face_margin": 0.06}
+                },
+            )
+        )
+    resolved = await resolve_auto_assign_thresholds(uow, None)
+    assert resolved.enabled is False
+    run = await service.auto_assign_faces(episode.id)
+    assert run.enabled is False
     u_key = await _key_for(service, episode.id, tracks["u_close"].id)
     row = next(r for r in run.results if r.cluster_key == u_key)
     assert row.route == "suggest_only"
@@ -443,7 +491,7 @@ async def test_fit_preserves_disabled_kill_switch(uow: UnitOfWork) -> None:
         episode.id, a_close_key, person_id=person_a.id, confirmed=True
     )
     first = await service.fit_auto_assign_thresholds(episode.id)
-    assert first.enabled is True
+    assert first.enabled is False
     models = await uow.repo(ModelRepository).list_by_kind("face")
     assert len(models) == 1
     async with uow.transaction():
@@ -614,6 +662,7 @@ async def test_fit_excludes_auto_assigned_clusters_from_labels(
     first = await service.fit_auto_assign_thresholds(episode.id)
     assert first.genuine_distinct_n == 1
     assert first.impostor_n == 3
+    await _enable_auto_assign(uow)
     run = await service.auto_assign_faces(episode.id)
     assert any(row.route == "auto_assigned" for row in run.results)
     second = await service.fit_auto_assign_thresholds(episode.id)
@@ -746,8 +795,9 @@ async def test_api_enrol_fit_auto_assign_seats(
     assert fit.json()["genuine_n"] >= 1
     assert fit.json()["genuine_distinct_n"] >= 1
     assert fit.json()["preliminary"] is True
-    assert fit.json()["enabled"] is True
+    assert fit.json()["enabled"] is False
     assert "golden" in fit.json()["caveat"]
+    await _enable_auto_assign(uow)
 
     run = await client.post(
         f"/api/episodes/{episode.id}/face-clusters/auto-assign", json={}
