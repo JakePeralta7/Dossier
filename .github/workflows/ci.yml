@@ -15,6 +15,7 @@ concurrency:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     services:
       postgres:
         # Same image as compose.yaml; the test suite runs Alembic against
@@ -40,6 +41,8 @@ jobs:
         with:
           python-version: "3.14"
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+      - name: Lockfile is current
+        run: uv lock --check
       - name: Install (locked)
         run: uv sync --frozen --extra dev
       - name: Lint
@@ -66,6 +69,7 @@ jobs:
 
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -105,3 +109,21 @@ jobs:
       - name: Build
         run: pnpm run build
         working-directory: web
+
+  dependency-audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+      - name: Audit locked dependencies
+        # pip-audit is exact-pinned: the audit tool itself must not drift.
+        run: |
+          uv export --frozen --no-dev --no-emit-project --format requirements-txt --hashes --output-file requirements.lock
+          uvx pip-audit==2.10.1 --require-hashes --disable-pip --strict --progress-spinner off -r requirements.lock
