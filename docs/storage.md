@@ -31,8 +31,9 @@ the quickest fix when the Docker WSL disk is filling C:.
 
 Browser uploads are staged under `upload_dir` before ingest. One request is
 bounded by `DOSSIER_UPLOAD_MAX_FILES` (default 100) and
-`DOSSIER_UPLOAD_MAX_BYTES` (default 32 GiB, sized from measured bundle files:
-the largest single measured bundle file is ~11.6 GB). Relative names are validated
+`DOSSIER_UPLOAD_MAX_BYTES` (default 64 GiB: the quota bounds total multipart
+request bytes, and one request carries a whole episode bundle - measured
+~34.8 GB for 3 angles + 5 mic files). Relative names are validated
 against the rules Windows and SMB enforce — reserved device names (`CON`,
 `PRN`, `NUL`, `COM1`…, even with an extension), trailing dots or spaces,
 control characters, `<>"|?*`, and components over 255 characters — and are

@@ -979,12 +979,12 @@ class Settings(BaseSettings):
         default_factory=lambda: Path(tempfile.gettempdir()) / "dossier-uploads"
     )
     # One multipart ingest is bounded on both axes; staging enforces them
-    # before anything reaches the dataset volume. The byte cap is sized from
-    # measured episode bundles (3 angles ~11.6 GB each + 5 mic files): the
-    # largest single bundle file measured ~11.6 GB, so 32 GiB leaves ample
-    # headroom above any one measured file.
+    # before anything reaches the dataset volume. The byte cap bounds the
+    # total multipart request bytes: the browser sends a whole episode
+    # bundle (3 angles ~11.6 GB each + 5 mic files, ~34.8 GB measured) as
+    # one request, so 64 GiB covers one measured bundle with headroom.
     upload_max_files: int = Field(default=100, ge=1)
-    upload_max_bytes: int = Field(default=32 * 1024**3, ge=1)
+    upload_max_bytes: int = Field(default=64 * 1024**3, ge=1)
     models_dir: Path = Path("/data/models")
     exports_dir: Path = Path("/data/exports")
     # The show-scoped resource catalog (fonts, end cards, brand, SFX). This is

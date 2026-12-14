@@ -136,7 +136,7 @@ x-app-env: &app-env
   DOSSIER_LOCK_HEARTBEAT_S: "${DOSSIER_LOCK_HEARTBEAT_S:-100}"
   DOSSIER_WORKER_MAX_JOBS: "${DOSSIER_WORKER_MAX_JOBS:-4}"
   DOSSIER_UPLOAD_MAX_FILES: "${DOSSIER_UPLOAD_MAX_FILES:-100}"
-  DOSSIER_UPLOAD_MAX_BYTES: "${DOSSIER_UPLOAD_MAX_BYTES:-34359738368}"
+  DOSSIER_UPLOAD_MAX_BYTES: "${DOSSIER_UPLOAD_MAX_BYTES:-68719476736}"
 
   # Browser editor capability sessions. An unset/empty secret falls back to a
   # process-local random secret in the app (sessions then die on restart).
