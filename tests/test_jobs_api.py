@@ -540,3 +540,61 @@ async def test_repost_analyze_pumps_stalled_chain(
     detail = await client.get(f"/api/jobs/{root_id}")
     assert detail.json()["progress"] == 0.25
     assert "manual repair" in detail.json()["message"]
+
+
+async def test_repost_analyze_resumes_failed_chain(
+    client: AsyncClient,
+    queue: FakeJobQueue,
+    uow: UnitOfWork,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R4 at the API seam: re-POSTing analyze_episode on a FAILED root
+    resumes that same root (202, running) and re-enqueues ONLY the failed
+    stage row under its existing id - no new root is created."""
+
+    from app.config import settings
+    from app.repositories.job import JobRepository
+
+    monkeypatch.setattr(settings, "face_embed_backend", None)
+    episode = await _chain_episode_row(uow)
+
+    first = await client.post(
+        "/api/jobs",
+        json={"kind": "analyze_episode", "episode_id": str(episode.id)},
+    )
+    assert first.status_code == 202
+    root_id = UUID(first.json()["id"])
+    rows = await uow.repo(JobRepository).by_chain(root_id)
+    assert [r.kind for r in rows] == ["detect_faces"]
+    stage = rows[0]
+    service = JobService(uow)
+    assert await service.mark_running(stage.id)
+    assert await service.mark_failed(stage.id, "RuntimeError: boom")
+    failed_root = await service.advance_chain(
+        queue,
+        root=await service.detail(root_id),
+        finished=stage,
+        failed=True,
+        error="RuntimeError: boom",
+    )
+    assert failed_root.status == "failed"
+    detail = await client.get(f"/api/jobs/{root_id}")
+    assert detail.json()["status"] == "failed"
+    assert "stage 1/" in detail.json()["message"]
+    assert "resume by re-POSTing analyze_episode" in detail.json()["message"]
+    queue.enqueued.clear()
+
+    second = await client.post(
+        "/api/jobs",
+        json={"kind": "analyze_episode", "episode_id": str(episode.id)},
+    )
+
+    assert second.status_code == 202
+    body = second.json()
+    assert body["id"] == str(root_id)
+    assert body["status"] == "running"
+    assert "detect_faces resumed" in body["message"]
+    assert [e["kind"] for e in queue.enqueued] == ["detect_faces"]
+    assert queue.enqueued[0]["job_id"] == stage.id
+    stage_detail = await client.get(f"/api/jobs/{stage.id}")
+    assert stage_detail.json()["status"] == "queued"

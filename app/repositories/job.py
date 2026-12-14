@@ -65,6 +65,27 @@ class JobRepository(BaseRepository[Job]):
         )
         return (await self._session.scalars(stmt)).first()
 
+    async def latest_chain_root(self, episode_id: UUID) -> Job | None:
+        """Newest analysis-chain root for one episode, or None.
+
+        Chain roots are the analyze_episode rows whose params carry the
+        chain contract (jsonb_exists on chain_stages), so a legacy
+        pre-chain analyze_episode row never qualifies. Used by the R4
+        resume rule: only the latest root decides resume-vs-new-chain.
+        """
+
+        stmt = (
+            self._select()
+            .where(
+                Job.episode_id == episode_id,
+                Job.kind == "analyze_episode",
+                func.jsonb_exists(Job.params, "chain_stages"),
+            )
+            .order_by(Job.created_at.desc(), Job.id.desc())
+            .limit(1)
+        )
+        return (await self._session.scalars(stmt)).first()
+
     async def by_chain(self, chain_job_id: UUID) -> list[Job]:
         """Stage rows of one analysis chain, oldest first.
 

@@ -42,7 +42,8 @@ async def enqueue_job(
         # The root is a durable row only (never arq-enqueued); the service
         # special-case validates params and creates the chain + stage one.
         # While a root is active this returns it unchanged (no duplicate
-        # chain); after success a new root is created.
+        # chain); after success a new root is created; a failed root is
+        # resumed in place from its failed stage (same root id).
         root = await service.enqueue_analysis_chain(
             queue, episode_id=payload.episode_id, params=payload.params
         )

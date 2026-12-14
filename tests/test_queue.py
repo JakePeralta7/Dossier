@@ -1919,15 +1919,24 @@ async def test_chain_advance_walks_stages_in_order_progress_monotonic(
     stages = list(root.params["chain_stages"])
     progresses: list[float] = []
 
-    for kind in stages:
+    for position, kind in enumerate(stages):
         stage = await _stage_by_kind(patched_uow, root.id, kind)
         await _succeed_stage(service, patched_uow, stage)
         root = await service.advance_chain(queue, root=root, finished=stage)
         await patched_uow.session.refresh(root)
         progresses.append(root.progress)
+        if position + 1 < len(stages):
+            # Live root messages name the CURRENT (next) stage plus the
+            # manual-repair hint.
+            nxt = stages[position + 1]
+            label = f"stage {position + 2}/{len(stages)} {nxt}"
+            assert label in root.message
+            assert "manual repair" in root.message
 
     assert progresses == sorted(progresses)
-    assert progresses[-2] == pytest.approx(0.97)
+    assert progresses[-2] == pytest.approx(0.9633)
+    assert "analysis complete" in root.message
+    assert "manual repair" not in root.message
     assert root.status == "succeeded"
     assert root.progress == pytest.approx(1.0)
     assert root.finished_at is not None
@@ -1978,8 +1987,10 @@ async def test_chain_fatal_failure_fails_root_and_stops(
     )
 
     assert root.status == "failed"
-    assert "stage diarize_episode failed: boom" in root.message
-    assert "resume by re-running analysis" in root.message
+    stages = root.params["chain_stages"]
+    label = stages.index("diarize_episode") + 1
+    assert f"stage {label}/{len(stages)} diarize_episode failed: boom" in root.message
+    assert "resume by re-POSTing analyze_episode" in root.message
     from app.repositories.job import JobRepository
 
     rows = await patched_uow.repo(JobRepository).by_chain(root.id)
@@ -2113,7 +2124,8 @@ async def test_pump_fails_root_on_fatal_stage_failure(
 
     await patched_uow.session.refresh(root)
     assert root.status == "failed"
-    assert "stage detect_faces failed" in root.message
+    stages = root.params["chain_stages"]
+    assert f"stage 1/{len(stages)} detect_faces failed" in root.message
     from app.repositories.job import JobRepository
 
     rows = await patched_uow.repo(JobRepository).by_chain(root.id)
@@ -2305,7 +2317,7 @@ async def test_diarize_task_in_chain_failure_fails_root(
     assert diarize.status == "failed"
     await patched_uow.session.refresh(root)
     assert root.status == "failed"
-    assert "stage diarize_episode failed: RuntimeError: diarizer exploded" in root.message
+    assert "diarize_episode failed: RuntimeError: diarizer exploded" in root.message
     from app.repositories.job import JobRepository
 
     rows = await patched_uow.repo(JobRepository).by_chain(root.id)
@@ -2421,7 +2433,9 @@ async def test_chain_detect_asd_others_failure_is_fatal(
     )
 
     assert root.status == "failed"
-    assert "stage detect_asd_others failed: merge exploded" in root.message
+    stages = root.params["chain_stages"]
+    label = stages.index("detect_asd_others") + 1
+    assert f"stage {label}/{len(stages)} detect_asd_others failed: merge exploded" in root.message
 
 async def test_repost_pumps_stalled_chain_and_root_carries_hint(
     patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
@@ -2457,6 +2471,290 @@ async def test_repost_pumps_stalled_chain_and_root_carries_hint(
     assert again.status == "running"
     assert again.progress == pytest.approx(0.25)
     assert "manual repair" in again.message
+
+
+async def _fail_stage(service: JobService, stage: Job, message: str) -> Job:
+    assert await service.mark_running(stage.id)
+    assert await service.mark_failed(stage.id, message)
+    return stage
+
+
+async def _walk_chain(
+    service: JobService, uow: UnitOfWork, queue: FakeJobQueue, root: Job
+) -> Job:
+    for kind in list(root.params["chain_stages"]):
+        stage = await _stage_by_kind(uow, root.id, kind)
+        await _succeed_stage(service, uow, stage)
+        root = await service.advance_chain(queue, root=root, finished=stage)
+    return root
+
+
+async def test_resume_failed_chain_reenqueues_only_failed_stage_same_row(
+    patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R4 resume: same root id back to running, ONLY the failed fatal stage
+    row is reset (same id, error cleared) and re-enqueued; earlier stage
+    rows keep id/status and aggregate progress never regresses."""
+    monkeypatch.setattr(settings, "face_embed_backend", None)
+    monkeypatch.setattr(settings, "include_asd", True)
+    episode_id = await _chain_episode(patched_uow)
+    service = JobService(patched_uow)
+    queue = FakeJobQueue()
+    root = await service.create_analysis_chain(queue, episode_id)
+    detect = await _succeed_stage(
+        service, patched_uow, await _stage_by_kind(patched_uow, root.id, "detect_faces")
+    )
+    root = await service.advance_chain(queue, root=root, finished=detect)
+    diarize = await _stage_by_kind(patched_uow, root.id, "diarize_episode")
+    await _fail_stage(service, diarize, "RuntimeError: boom")
+    root = await service.advance_chain(
+        queue, root=root, finished=diarize, failed=True, error="RuntimeError: boom"
+    )
+    assert root.status == "failed"
+    assert root.progress == pytest.approx(0.25)
+    detect_snapshot = (detect.id, detect.status, detect.progress, detect.finished_at)
+    diarize_id = diarize.id
+    queue.enqueued.clear()
+
+    resumed = await service.resume_analysis_chain(queue, root.id)
+
+    assert resumed.id == root.id
+    assert resumed.status == "running"
+    assert resumed.progress == pytest.approx(0.25)
+    assert resumed.finished_at is None
+    stages = resumed.params["chain_stages"]
+    label = stages.index("diarize_episode") + 1
+    assert f"stage {label}/{len(stages)} diarize_episode resumed" in resumed.message
+    assert "manual repair" in resumed.message
+    diarize_after = await _stage_by_kind(patched_uow, root.id, "diarize_episode")
+    assert diarize_after.id == diarize_id
+    assert diarize_after.status == "queued"
+    assert diarize_after.message == ""
+    assert diarize_after.started_at is None
+    assert diarize_after.finished_at is None
+    assert diarize_after.enqueued_at is not None
+    assert [e["kind"] for e in queue.enqueued] == ["diarize_episode"]
+    assert queue.enqueued[0]["job_id"] == diarize_id
+    detect_after = await _stage_by_kind(patched_uow, root.id, "detect_faces")
+    assert (
+        detect_after.id,
+        detect_after.status,
+        detect_after.progress,
+        detect_after.finished_at,
+    ) == detect_snapshot
+    from app.repositories.job import JobRepository
+
+    rows = await patched_uow.repo(JobRepository).by_chain(root.id)
+    assert [r.kind for r in rows] == ["detect_faces", "diarize_episode"]
+    # The chain continues from the resumed stage; progress stays monotonic.
+    await _succeed_stage(service, patched_uow, diarize_after)
+    root = await service.advance_chain(queue, root=resumed, finished=diarize_after)
+    assert root.progress == pytest.approx(0.62)
+    assert queue.enqueued[-1]["kind"] == "embed_voices"
+
+
+async def test_create_chain_resumes_failed_root_in_place(
+    patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R4 single entry: re-POST (create_analysis_chain) on a failed root
+    resumes THAT root - no new root, no re-run of completed stages."""
+    from app.repositories.job import JobRepository
+
+    monkeypatch.setattr(settings, "face_embed_backend", None)
+    monkeypatch.setattr(settings, "include_asd", True)
+    episode_id = await _chain_episode(patched_uow)
+    service = JobService(patched_uow)
+    queue = FakeJobQueue()
+    root = await service.create_analysis_chain(queue, episode_id)
+    detect = await _succeed_stage(
+        service, patched_uow, await _stage_by_kind(patched_uow, root.id, "detect_faces")
+    )
+    root = await service.advance_chain(queue, root=root, finished=detect)
+    diarize = await _stage_by_kind(patched_uow, root.id, "diarize_episode")
+    await _fail_stage(service, diarize, "RuntimeError: boom")
+    root = await service.advance_chain(
+        queue, root=root, finished=diarize, failed=True, error="RuntimeError: boom"
+    )
+    assert root.status == "failed"
+    diarize_id = diarize.id
+
+    again_queue = FakeJobQueue()
+    again = await service.create_analysis_chain(again_queue, episode_id)
+
+    assert again.id == root.id
+    assert again.status == "running"
+    assert again.progress == pytest.approx(0.25)
+    assert [e["kind"] for e in again_queue.enqueued] == ["diarize_episode"]
+    assert again_queue.enqueued[0]["job_id"] == diarize_id
+    roots = await patched_uow.repo(JobRepository).filtered(
+        episode_id=episode_id, kind="analyze_episode"
+    )
+    assert len(roots) == 1
+    detect_after = await _stage_by_kind(patched_uow, root.id, "detect_faces")
+    assert detect_after.id == detect.id
+    assert detect_after.status == "succeeded"
+
+
+async def test_create_chain_after_success_creates_new_root(
+    patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Succeeded root + rerun keeps today's behavior: a NEW chain root."""
+    from app.repositories.job import JobRepository
+
+    monkeypatch.setattr(settings, "face_embed_backend", None)
+    monkeypatch.setattr(settings, "include_asd", False)
+    episode_id = await _chain_episode(patched_uow)
+    service = JobService(patched_uow)
+    queue = FakeJobQueue()
+    root = await service.create_analysis_chain(queue, episode_id)
+    root = await _walk_chain(service, patched_uow, queue, root)
+    assert root.status == "succeeded"
+
+    again_queue = FakeJobQueue()
+    again = await service.create_analysis_chain(again_queue, episode_id)
+
+    assert again.id != root.id
+    assert again.status == "running"
+    assert again.params["chain_stages"] == root.params["chain_stages"]
+    assert [e["kind"] for e in again_queue.enqueued] == ["detect_faces"]
+    await patched_uow.session.refresh(root)
+    assert root.status == "succeeded"
+    assert root.progress == pytest.approx(1.0)
+    rows = await patched_uow.repo(JobRepository).by_chain(root.id)
+    assert [r.kind for r in rows] == root.params["chain_stages"]
+
+
+async def test_resume_succeeded_root_refused(
+    patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "face_embed_backend", None)
+    monkeypatch.setattr(settings, "include_asd", False)
+    episode_id = await _chain_episode(patched_uow)
+    service = JobService(patched_uow)
+    queue = FakeJobQueue()
+    root = await service.create_analysis_chain(queue, episode_id)
+    root = await _walk_chain(service, patched_uow, queue, root)
+    assert root.status == "succeeded"
+
+    resume_queue = FakeJobQueue()
+    with pytest.raises(ConflictError):
+        await service.resume_analysis_chain(resume_queue, root.id)
+
+    assert resume_queue.enqueued == []
+    await patched_uow.session.refresh(root)
+    assert root.status == "succeeded"
+
+
+async def test_resume_cancelled_root_refused(
+    patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancelled root is terminal under a resume attempt: refused, and
+    neither root nor child row moves."""
+    monkeypatch.setattr(settings, "face_embed_backend", None)
+    episode_id = await _chain_episode(patched_uow)
+    service = JobService(patched_uow)
+    queue = FakeJobQueue()
+    root = await service.create_analysis_chain(queue, episode_id)
+    child = await _stage_by_kind(patched_uow, root.id, "detect_faces")
+    await service.cancel(root.id, queue)
+    enqueued_before = list(queue.enqueued)
+
+    with pytest.raises(ConflictError):
+        await service.resume_analysis_chain(queue, root.id)
+
+    await patched_uow.session.refresh(root)
+    await patched_uow.session.refresh(child)
+    assert root.status == "cancelled"
+    assert child.status == "cancelled"
+    assert queue.enqueued == enqueued_before
+
+
+async def test_resume_active_root_refused(
+    patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "face_embed_backend", None)
+    episode_id = await _chain_episode(patched_uow)
+    service = JobService(patched_uow)
+    root = await service.create_analysis_chain(FakeJobQueue(), episode_id)
+
+    with pytest.raises(ConflictError):
+        await service.resume_analysis_chain(FakeJobQueue(), root.id)
+
+    await patched_uow.session.refresh(root)
+    assert root.status == "running"
+
+
+async def test_resume_failed_at_detect_asd_others_resumes_others_only(
+    patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failure at the fatal ASD tail resumes ONLY detect_asd_others; the
+    published program stage row stays succeeded and untouched."""
+    monkeypatch.setattr(settings, "face_embed_backend", None)
+    monkeypatch.setattr(settings, "include_asd", True)
+    episode_id = await _chain_episode(patched_uow)
+    service = JobService(patched_uow)
+    queue = FakeJobQueue()
+    root = await service.create_analysis_chain(queue, episode_id)
+    for kind in ("detect_faces", "diarize_episode", "embed_voices", "detect_asd_program"):
+        stage = await _succeed_stage(
+            service, patched_uow, await _stage_by_kind(patched_uow, root.id, kind)
+        )
+        root = await service.advance_chain(queue, root=root, finished=stage)
+    program = await _stage_by_kind(patched_uow, root.id, "detect_asd_program")
+    program_snapshot = (program.id, program.status, program.finished_at)
+    others = await _stage_by_kind(patched_uow, root.id, "detect_asd_others")
+    await _fail_stage(service, others, "RuntimeError: merge exploded")
+    root = await service.advance_chain(
+        queue, root=root, finished=others, failed=True, error="merge exploded"
+    )
+    assert root.status == "failed"
+    others_id = others.id
+    queue.enqueued.clear()
+
+    resumed = await service.resume_analysis_chain(queue, root.id)
+
+    assert resumed.id == root.id
+    assert resumed.status == "running"
+    stages = resumed.params["chain_stages"]
+    label = stages.index("detect_asd_others") + 1
+    assert f"stage {label}/{len(stages)} detect_asd_others resumed" in resumed.message
+    assert [e["kind"] for e in queue.enqueued] == ["detect_asd_others"]
+    assert queue.enqueued[0]["job_id"] == others_id
+    program_after = await _stage_by_kind(patched_uow, root.id, "detect_asd_program")
+    assert (
+        program_after.id,
+        program_after.status,
+        program_after.finished_at,
+    ) == program_snapshot
+
+
+async def test_resume_failed_first_stage(
+    patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Failure at stage 1 resumes stage 1 only, at zero progress."""
+    monkeypatch.setattr(settings, "face_embed_backend", None)
+    episode_id = await _chain_episode(patched_uow)
+    service = JobService(patched_uow)
+    queue = FakeJobQueue()
+    root = await service.create_analysis_chain(queue, episode_id)
+    stage = await _stage_by_kind(patched_uow, root.id, "detect_faces")
+    await _fail_stage(service, stage, "RuntimeError: boom")
+    root = await service.advance_chain(
+        queue, root=root, finished=stage, failed=True, error="RuntimeError: boom"
+    )
+    assert root.status == "failed"
+    assert root.progress == pytest.approx(0.0)
+    queue.enqueued.clear()
+
+    resumed = await service.resume_analysis_chain(queue, root.id)
+
+    assert resumed.id == root.id
+    assert resumed.status == "running"
+    assert resumed.progress == pytest.approx(0.0)
+    stages = resumed.params["chain_stages"]
+    assert f"stage 1/{len(stages)} detect_faces resumed" in resumed.message
+    assert [e["kind"] for e in queue.enqueued] == ["detect_faces"]
+    assert queue.enqueued[0]["job_id"] == stage.id
 
 
 async def test_create_analysis_chain_concurrent_creators_converge(

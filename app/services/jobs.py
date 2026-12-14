@@ -12,8 +12,9 @@ import hashlib
 import inspect
 import json
 import logging
+import re
 import types
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Union, get_args, get_origin, get_type_hints
@@ -88,9 +89,13 @@ _UNCONDITIONAL_DEVICE_KINDS = frozenset(
 # enqueued to arq. Each stage row carries params.chain_job_id = root id, and
 # stage-success hooks (JobService.advance_chain) create + enqueue the next
 # stage. Segment ends rebase the old analyze() widths (detect 0.00-0.25,
-# face embed 0.25-0.40, diarize 0.40-0.62, voices 0.62-0.95, ASD 0.95-0.99
-# split program 0.95-0.97 / others 0.97-0.99); root progress only moves at
-# stage boundaries and never regresses.
+# face embed 0.25-0.40, diarize 0.40-0.62, voices 0.62-0.95, ASD 0.95-0.99);
+# root progress only moves at stage boundaries and never regresses. The ASD
+# segment is split program/others 1/3 : 2/3 (program ends 0.9633): the
+# program pass scores one angle while the others tail scores the remaining
+# angles, matching the R2 timeout hypothesis (2 h vs 4 h). The 4% ASD
+# total is retained from today's widths as a placeholder - it understates
+# the ASD share of wall time and Task 5 recalibrates from measurements.
 #
 # Best-effort is frozen to {embed_faces, detect_asd_program}: in-chain, their
 # failure is recorded as a suffix on the root message and the chain continues
@@ -103,7 +108,7 @@ ANALYSIS_STAGES: tuple[tuple[str, bool, float], ...] = (
     ("embed_faces", True, 0.40),
     ("diarize_episode", False, 0.62),
     ("embed_voices", False, 0.95),
-    ("detect_asd_program", True, 0.97),
+    ("detect_asd_program", True, 0.9633),
     ("detect_asd_others", False, 0.99),
 )
 _ANALYSIS_STAGE_MAP: dict[str, tuple[bool, float]] = {
@@ -326,6 +331,65 @@ def _with_repair_hint(message: str) -> str:
     if _CHAIN_REPAIR_HINT in message:
         return message
     return f"{message}; {_CHAIN_REPAIR_HINT}" if message else _CHAIN_REPAIR_HINT
+
+
+_BEST_EFFORT_SUFFIX_RE = re.compile(
+    r"\b(?:"
+    + "|".join(
+        re.escape(kind) for kind, best_effort, _end in ANALYSIS_STAGES if best_effort
+    )
+    + r") failed: .*? \(continuing\)",
+    re.DOTALL,
+)
+
+
+def _stage_label(stages: Sequence[str], kind: str) -> str:
+    """Operator-visible stage name: ``stage <n>/<total> <kind>``."""
+
+    if kind in stages:
+        return f"stage {stages.index(kind) + 1}/{len(stages)} {kind}"
+    return f"stage {kind}"
+
+
+def _best_effort_suffixes(message: str) -> list[str]:
+    """Best-effort failure suffixes already recorded on a root message.
+
+    Extracted so every later root message (advance, fatal failure, resume,
+    completion) keeps them: the suffix is the operator's record that a
+    stage failed but the chain continued past it.
+    """
+
+    seen: list[str] = []
+    for match in _BEST_EFFORT_SUFFIX_RE.finditer(message or ""):
+        suffix = match.group(0)
+        if suffix not in seen:
+            seen.append(suffix)
+    return seen
+
+
+def _chain_message(
+    stages: Sequence[str],
+    kind: str,
+    *,
+    suffixes: Sequence[str] = (),
+    hint: bool = False,
+    tail: str | None = None,
+) -> str:
+    """Compose a live root message naming the current stage.
+
+    ``stage <n>/<total> <kind>[ <tail>][; <suffix>...][; <repair hint>]`` -
+    the stage naming is the resume hint (an operator re-POSTing analyze
+    resumes at the named failed stage), the suffixes preserve best-effort
+    failures, and the hint marks live messages as manual-repair-bound.
+    Terminal succeeded messages pass ``hint=False`` so a completed root
+    never keeps stale stall wording.
+    """
+
+    label = _stage_label(stages, kind)
+    parts = [f"{label} {tail}" if tail else label, *suffixes]
+    if hint:
+        parts.append(_CHAIN_REPAIR_HINT)
+    return "; ".join(parts)
 
 
 def is_chain_root(job: Job) -> bool:
@@ -589,7 +653,11 @@ class JobService(BaseService):
         held ``running`` for the whole chain and its params are the chain
         contract: resolved ``include_asd`` plus the ordered ``chain_stages``.
         A second call while a root is queued/running returns that root (no
-        duplicate chain); after a terminal root a new root is created. The
+        duplicate chain); after a succeeded/cancelled root a new root is
+        created; a FAILED latest root is resumed in place (R4: same root id,
+        only its failed fatal stage row re-enqueued - see
+        resume_analysis_chain). This keeps re-POSTing analyze the single
+        public entry point for both starting and resuming a chain. The
         root's ``input_hash`` is empty (exempt from the dedupe index): a root
         is a chain instance, not an idempotent task input, so dedupe is
         serialized here instead: the episode row is locked ``FOR UPDATE``
@@ -626,6 +694,16 @@ class JobService(BaseService):
                 None,
             )
             if root is None:
+                # R4 resume rule (under the episode lock, so racing creators
+                # converge): only the LATEST chain root decides - failed
+                # resumes in place, succeeded/cancelled starts a new chain.
+                latest = await jobs.latest_chain_root(episode.id)
+                if latest is not None and latest.status == "failed":
+                    rows = await jobs.by_chain(latest.id)
+                    resumed = await self._resume_failed_stage(latest, rows)
+                    if resumed is not None:
+                        root = resumed[0]
+            if root is None:
                 root = await jobs.add(
                     Job(
                         episode_id=episode.id,
@@ -645,7 +723,11 @@ class JobService(BaseService):
                     await jobs.transition(
                         root.id,
                         from_statuses=("running",),
-                        message=_with_repair_hint(""),
+                        message=(
+                            _chain_message(stages, stages[0], hint=True)
+                            if stages
+                            else _with_repair_hint("")
+                        ),
                     )
                 if stages:
                     await self._stage_row_for(root, stages[0])
@@ -697,6 +779,127 @@ class JobService(BaseService):
         return await self.create_analysis_chain(
             queue, resolved, include_asd=clean.get("include_asd")
         )
+
+    async def resume_analysis_chain(self, queue: JobQueue, root_id: UUID) -> Job:
+        """Resume a failed chain root in place from its failed fatal stage.
+
+        Valid ONLY when the root is a chain root in ``failed`` status (it
+        failed at a fatal stage); a succeeded, cancelled or active root is
+        refused with :class:`ConflictError` and left untouched - a cancelled
+        root stays terminal. The public entry point remains re-POSTing
+        analyze_episode (``create_analysis_chain`` applies the same rule
+        under the episode lock); this method is the explicit service-level
+        resume for callers that already hold a root id. On success the SAME
+        root row returns to ``running`` (progress preserved, never zeroed)
+        and ONLY the failed stage row is reset to ``queued`` under its
+        existing id and re-enqueued; earlier stage rows are untouched.
+        """
+
+        jobs = self._uow.repo(JobRepository)
+        root = await jobs.require(root_id)
+        await self._uow.session.refresh(root)
+        if not is_chain_root(root):
+            raise ConflictError(f"job {root_id} is not an analysis chain root")
+        episode_id = root.episode_id
+        if episode_id is None:  # pragma: no cover - chain roots carry an episode
+            raise ConflictError(f"chain root {root_id} has no episode to lock")
+        async with self._uow.transaction():
+            await self._uow.repo(EpisodeRepository).lock(episode_id)
+            current = await jobs.require(root_id)
+            await self._uow.session.refresh(current)
+            if current.status != "failed":
+                raise ConflictError(
+                    f"chain root {root_id} is {current.status}; only a failed "
+                    "chain root can be resumed"
+                )
+            rows = await jobs.by_chain(current.id)
+            resumed = await self._resume_failed_stage(current, rows)
+            if resumed is None:
+                raise ConflictError(
+                    f"chain root {root_id} has no failed stage to resume from"
+                )
+            root, stage_row = resumed
+        await self._enqueue_stage_row(queue, stage_row)
+        fresh = await jobs.require(root.id)
+        await self._uow.session.refresh(fresh)
+        return fresh
+
+    @staticmethod
+    def _resume_target(root: Job, rows: Sequence[Job]) -> tuple[int, str] | None:
+        """First failed/cancelled fatal stage of a failed root, or None.
+
+        Walks the root's stored stage list: succeeded rows and failed
+        best-effort rows (recorded, chain continued past them) are skipped;
+        the first failed fatal - or cancelled - stage is the resume point.
+        A missing row or a still-live row means the root's failure shape is
+        inconsistent with a resumable fatal stage, so resume is refused.
+        """
+
+        stages = _chain_stages(root)
+        by_kind: dict[str, Job] = {}
+        for existing in rows:
+            by_kind.setdefault(existing.kind, existing)
+        for index, kind in enumerate(stages):
+            row = by_kind.get(kind)
+            if row is None:
+                return None
+            if row.status == "succeeded":
+                continue
+            best_effort, _segment_end = _ANALYSIS_STAGE_MAP[kind]
+            if row.status == "failed" and best_effort:
+                continue
+            if row.status in ("failed", "cancelled"):
+                return index, kind
+            return None
+        return None
+
+    async def _resume_failed_stage(
+        self, root: Job, rows: Sequence[Job]
+    ) -> tuple[Job, Job] | None:
+        """Reset root + failed stage for resume; caller holds the episode lock.
+
+        Returns ``(root, stage_row)`` or None when the root has no resumable
+        failed stage / a CAS lost. The stage reset goes through the normal
+        ``create`` reuse path: the failed (or cancelled) stage row matches
+        its input_hash (same episode/kind/chain_job_id params), so ``_reuse``
+        CAS-resets THAT row to ``queued`` in place - same id, error message,
+        progress and started/enqueued/finished stamps cleared - while every
+        earlier stage row keeps its id and status. The root CAS then moves
+        failed -> running WITHOUT touching progress, so aggregate progress
+        never regresses across a resume (the failed stage's segment start
+        is the floor). The arq enqueue stays with the caller, after commit.
+        """
+
+        target = self._resume_target(root, rows)
+        if target is None:
+            return None
+        _index, kind = target
+        jobs = self._uow.repo(JobRepository)
+        stage_row = await self._stage_row_for(root, kind)
+        if stage_row.status != "queued":
+            return None
+        stages = _chain_stages(root)
+        message = _chain_message(
+            stages,
+            kind,
+            suffixes=_best_effort_suffixes(root.message),
+            hint=True,
+            tail="resumed",
+        )[:_MAX_MESSAGE]
+        async with self._uow.transaction():
+            changed = await jobs.transition(
+                root.id,
+                from_statuses=("failed",),
+                status="running",
+                finished_at=None,
+                message=message,
+            )
+        if not changed:
+            return None
+        fresh = await jobs.require(root.id)
+        await self._uow.session.refresh(fresh)
+        await self._uow.session.refresh(stage_row)
+        return fresh, stage_row
 
     async def _ensure_chain_started(self, root: Job, queue: JobQueue) -> None:
         """Start or pump a chain so a create/re-POST always makes progress.
@@ -751,13 +954,6 @@ class JobService(BaseService):
             return fresh
         return await self.enqueue(fresh, queue)
 
-    @staticmethod
-    def _with_best_effort_suffix(message: str, kind: str, detail: str) -> str:
-        suffix = f"{kind} failed: {detail} (continuing)"
-        if message and f"{kind} failed:" in message:
-            return message
-        return f"{message}; {suffix}" if message else suffix
-
     async def advance_chain(
         self,
         queue: JobQueue,
@@ -798,15 +994,18 @@ class JobService(BaseService):
         by_kind: dict[str, Job] = {}
         for row in rows:
             by_kind.setdefault(row.kind, row)
+        suffixes = _best_effort_suffixes(current.message)
+        if failed:
+            suffix = f"{finished.kind} failed: {detail} (continuing)"
+            if suffix not in suffixes:
+                suffixes.append(suffix)
         if index + 1 >= len(stages):
-            if failed:
-                message = self._with_best_effort_suffix(
-                    current.message, finished.kind, detail
-                )
-            elif "failed:" in current.message:
-                message = current.message
-            else:
-                message = "analysis complete"
+            message = _chain_message(
+                stages,
+                finished.kind,
+                suffixes=suffixes,
+                tail="complete; analysis complete",
+            )[:_MAX_MESSAGE]
             async with self._uow.transaction():
                 await jobs.transition(
                     current.id,
@@ -823,16 +1022,9 @@ class JobService(BaseService):
         existing_next = by_kind.get(next_kind)
         if existing_next is not None and existing_next.status != "queued":
             return current
-        if failed:
-            message = _with_repair_hint(
-                self._with_best_effort_suffix(current.message, finished.kind, detail)
-            )
-        elif existing_next is not None:
-            message = _with_repair_hint(
-                current.message or f"{finished.kind} complete"
-            )
-        else:
-            message = _with_repair_hint(f"{finished.kind} complete; next: {next_kind}")
+        message = _chain_message(
+            stages, next_kind, suffixes=suffixes, hint=True
+        )
         progress = max(float(current.progress or 0.0), segment_end)
         async with self._uow.transaction():
             changed = await jobs.transition(
@@ -865,9 +1057,13 @@ class JobService(BaseService):
         await self._uow.session.refresh(current)
         if current.status in TERMINAL_STATUSES:
             return current
-        message = (
-            f"stage {stage} failed: {error}; resume by re-running analysis"
-        )[:_MAX_MESSAGE]
+        stages = _chain_stages(current)
+        parts = [
+            f"{_stage_label(stages, stage)} failed: {error}",
+            *_best_effort_suffixes(current.message),
+            "resume by re-POSTing analyze_episode",
+        ]
+        message = "; ".join(parts)[:_MAX_MESSAGE]
         async with self._uow.transaction():
             await jobs.transition(
                 current.id,
@@ -988,7 +1184,12 @@ class JobService(BaseService):
                 from_statuses=ACTIVE_STATUSES,
                 status="succeeded",
                 progress=1.0,
-                message=current.message or "analysis complete",
+                message=_chain_message(
+                    stages,
+                    stages[-1],
+                    suffixes=_best_effort_suffixes(current.message),
+                    tail="complete; analysis complete",
+                )[:_MAX_MESSAGE],
                 finished_at=_now(),
             )
         if changed:
