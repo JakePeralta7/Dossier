@@ -303,10 +303,9 @@ async def _enqueue_analysis(
                 status_code=503, detail="the job queue is not available"
             )
         return None
-    job = await jobs.create(
-        "analyze_episode", episode_id=episode.id, rerun_succeeded=True
-    )
-    return await jobs.enqueue(job, JobQueue(pool))
+    # The root row is durable-only; create_analysis_chain enqueues stage
+    # one and returns the root, so the 202 body is the root as before.
+    return await jobs.create_analysis_chain(JobQueue(pool), episode.id)
 
 
 def _relative_paths(paths: str | None, files: list[UploadFile]) -> list[str]:

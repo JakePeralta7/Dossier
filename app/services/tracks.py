@@ -389,114 +389,6 @@ class TrackService(BaseService):
 
     # ------------------------------------------------------------------ pipeline
 
-    async def analyze(
-        self,
-        episode_id: UUID,
-        *,
-        include_asd: bool | None = None,
-        progress: Progress | None = None,
-    ) -> dict[str, Any]:
-        """Run the review-ready pipeline: faces, face identity, turns, voices, ASD.
-
-        Face identity and active-speaker scoring are best-effort: when a
-        backend is configured and its artifact exists it runs, and any failure
-        is recorded in ``face_embed_error``/``asd_error`` instead of aborting
-        the rest of the analysis. A failed ASD pass also clears the turns'
-        stored scores so an old result is never shown as current. Explicit
-        :meth:`embed_faces` and :meth:`detect_asd` calls stay fail-fast.
-
-        ``include_asd`` resolves to ``settings.include_asd`` when omitted.
-        """
-
-        report = progress or _noop_progress
-        asd_enabled = settings.include_asd if include_asd is None else include_asd
-        episode = await self._episode(episode_id)
-        episode_key = episode.id
-        sources = await self._sources(episode_key)
-        has_angles = any(source.kind == "angle" for source in sources)
-
-        tracks: list[FaceTrack] = []
-        if has_angles:
-            tracks = await self.detect_faces(
-                episode_key, progress=_segment(report, 0.0, 0.25)
-            )
-        else:
-            await report(0.25, "no angles to detect faces")
-
-        face_embed_count = 0
-        face_embed_error: str | None = None
-        if tracks and await self._face_identity_available():
-            try:
-                embedded = await self.embed_faces(
-                    episode_key, progress=_segment(report, 0.25, 0.40)
-                )
-            except Exception as exc:  # noqa: BLE001 - analysis continues without identity
-                # Backend load errors embed the model path; the recorded
-                # error and the log line carry the redacted form only. The
-                # known artifact path is passed so a path containing spaces
-                # is removed whole, not just up to the first space.
-                face_embed_error = (
-                    f"{type(exc).__name__}: "
-                    f"{redact_paths(str(exc), settings.face_embed_model_path)}"
-                )
-                logger.warning(
-                    "face embedding failed; continuing without face identity: %s",
-                    face_embed_error,
-                )
-            else:
-                face_embed_count = len(embedded)
-
-        turns = await self.diarize(
-            episode_key, progress=_segment(report, 0.40, 0.62)
-        )
-        voices = await self.embed_voices(
-            episode_key, progress=_segment(report, 0.62, 0.95)
-        )
-        # Publish mic/voiceprint attribution before the ASD tail, mirroring
-        # the standalone embed_voices task. Resolution is recompute-from-
-        # evidence (idempotent, and the mic/voiceprint tiers need no ASD
-        # artifact), so this is safe mid-pipeline: voiceprint-tier rows are
-        # visible even if ASD then fails or runs long. The final refresh
-        # below still re-resolves once ASD scores exist.
-        await self.refresh_speaker_resolution(episode_key)
-        asd_count = 0
-        asd_error: str | None = None
-        if asd_enabled and has_angles and turns:
-            try:
-                scored = await self.detect_asd(
-                    episode_key, progress=_segment(report, 0.95, 0.99)
-                )
-            except Exception as exc:  # noqa: BLE001 - analysis continues without ASD
-                detail = redact_paths(str(exc), settings.asd_model_path)
-                asd_error = f"{type(exc).__name__}: {detail}"
-                logger.warning(
-                    "active-speaker scoring failed; continuing without ASD: %s",
-                    asd_error,
-                )
-                await self._record_asd_failure(
-                    episode_key,
-                    episode=episode,
-                    sources=sources,
-                    error_type=type(exc).__name__,
-                    message=detail,
-                )
-            else:
-                asd_count = len(scored)
-        # Diarize resolved mid-pipeline, before embed_voices and ASD:
-        # re-resolve now that voices and ASD scores exist, or fresh
-        # episodes would keep pre-embedding/pre-ASD attribution forever.
-        await self.refresh_speaker_resolution(episode_key)
-        return {
-            "episode_id": str(episode_key),
-            "track_count": len(tracks),
-            "face_embed_count": face_embed_count,
-            "face_embed_error": face_embed_error,
-            "turn_count": len(turns),
-            "voice_count": len(voices),
-            "asd_count": asd_count,
-            "asd_error": asd_error,
-        }
-
     async def _record_asd_failure(
         self,
         episode_id: UUID,
@@ -2060,9 +1952,10 @@ class TrackService(BaseService):
         clears: fusion reads the program angle only, so the turns
         already carry the final values. A failed program run records
         the error payload and clears stale turn scores via
-        ``_record_asd_failure`` before re-raising; the caller of an all
-        run (analyze) keeps that duty, and an others failure leaves
-        turns and the published scores untouched. The publish
+        ``_record_asd_failure`` before re-raising; an all
+        run keeps the historical caller-recorded duty (its standalone task
+        does not record), and an others failure leaves turns and the
+        published scores untouched. The publish
         read-modify-write runs under the episode row lock
         (``EpisodeRepository.lock``), the transcribe-publication
         precedent, so a concurrent standalone run cannot lose a merge
@@ -5466,13 +5359,6 @@ def _write_text(target: Path, body: str) -> Path:
     temporary.write_text(body, encoding="utf-8", newline="\n")
     temporary.replace(target)
     return target
-
-
-def _segment(progress: Progress, start: float, end: float) -> Progress:
-    async def report(value: float, message: str = "") -> None:
-        await progress(start + (end - start) * float(value), message)
-
-    return report
 
 
 async def _noop_progress(_value: float, _message: str) -> None:

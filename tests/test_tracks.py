@@ -1255,96 +1255,28 @@ async def _analyze_episode(uow: UnitOfWork) -> Any:
     return episode
 
 
-def _patch_analysis_pipeline(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    tracks: list[Any],
-    embed: list[UUID] | Exception | None = None,
-    turns: list[Any] | None = None,
-    asd: list[dict[str, Any]] | Exception | None = None,
-) -> dict[str, list[Any]]:
-    """Stub every analyze stage and record which ones ran."""
-
-    calls: dict[str, list[Any]] = {
-        "detect": [],
-        "embed": [],
-        "diarize": [],
-        "voices": [],
-        "asd": [],
-    }
-
-    async def fake_detect(
-        _self: TrackService, episode_id: UUID, progress: Any = None
-    ) -> list[Any]:
-        calls["detect"].append(episode_id)
-        if progress is not None:
-            await progress(0.05, "detect")
-            await progress(0.99, "detect")
-        return tracks
-
-    async def fake_embed(
-        _self: TrackService, episode_id: UUID, progress: Any = None
-    ) -> list[UUID]:
-        calls["embed"].append(episode_id)
-        if isinstance(embed, Exception):
-            raise embed
-        if progress is not None:
-            await progress(0.05, "embed")
-            await progress(0.95, "embed")
-        return embed if embed is not None else []
-
-    async def fake_diarize(
-        _self: TrackService, episode_id: UUID, progress: Any = None
-    ) -> list[Any]:
-        calls["diarize"].append(episode_id)
-        if progress is not None:
-            await progress(0.2, "diarize")
-        return list(turns or [])
-
-    async def fake_voices(
-        _self: TrackService, episode_id: UUID, progress: Any = None
-    ) -> list[Any]:
-        calls["voices"].append(episode_id)
-        if progress is not None:
-            await progress(0.05, "voices")
-        return []
-
-    async def fake_asd(
-        _self: TrackService, episode_id: UUID, progress: Any = None
-    ) -> list[dict[str, Any]]:
-        calls["asd"].append(episode_id)
-        if isinstance(asd, Exception):
-            raise asd
-        if progress is not None:
-            await progress(0.1, "asd")
-        return list(asd or [])
-
-    monkeypatch.setattr(TrackService, "detect_faces", fake_detect)
-    monkeypatch.setattr(TrackService, "embed_faces", fake_embed)
-    monkeypatch.setattr(TrackService, "diarize", fake_diarize)
-    monkeypatch.setattr(TrackService, "embed_voices", fake_voices)
-    monkeypatch.setattr(TrackService, "detect_asd", fake_asd)
-    return calls
-
-
 @pytest.mark.parametrize(
-    "case",
-    ["present", "missing-artifact", "disabled", "error", "error-redacted"],
+    "case", ["present", "missing-artifact", "disabled"]
 )
-async def test_analyze_face_embedding_gate_table(
+async def test_chain_face_identity_gate_table(
     uow: UnitOfWork,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
     case: str,
 ) -> None:
+    """Chain creation resolves embed_faces from identity availability.
+
+    Migrated from the analyze() gate table: the error/redacted cases are now
+    task-level best-effort tests in tests/test_queue.py (the chain keeps
+    going and the root message carries the redacted suffix).
+    """
+
+    from app.services.jobs import JobService
+    from tests.fakes import FakeJobQueue
+
     episode = await _analyze_episode(uow)
-    track_id = new_uuid7()
     model = tmp_path / "sface.onnx"
     model.write_bytes(b"fake model")
-
-    embed_result: list[UUID] | Exception = [track_id]
-    expected_error: str | None = None
     expect_embed = True
     if case == "missing-artifact":
         monkeypatch.setattr(settings, "face_embed_backend", "sface")
@@ -1354,97 +1286,78 @@ async def test_analyze_face_embedding_gate_table(
         monkeypatch.setattr(settings, "face_embed_backend", None)
         monkeypatch.setattr(settings, "face_embed_model_path", model)
         expect_embed = False
-    elif case == "error":
-        monkeypatch.setattr(settings, "face_embed_backend", "sface")
-        monkeypatch.setattr(settings, "face_embed_model_path", model)
-        embed_result = RuntimeError("bad artifact")
-        expected_error = "RuntimeError: bad artifact"
-    elif case == "error-redacted":
-        monkeypatch.setattr(settings, "face_embed_backend", "sface")
-        monkeypatch.setattr(settings, "face_embed_model_path", model)
-        leak = tmp_path / "datasets" / "models" / "sface.onnx"
-        embed_result = RuntimeError(f"SFace model file is missing: {leak}")
-        expected_error = "RuntimeError: SFace model file is missing: <path>"
     else:  # present
         monkeypatch.setattr(settings, "face_embed_backend", "sface")
         monkeypatch.setattr(settings, "face_embed_model_path", model)
 
-    calls = _patch_analysis_pipeline(
-        monkeypatch, tracks=[object()], embed=embed_result
+    root = await JobService(uow).create_analysis_chain(
+        FakeJobQueue(), episode.id
     )
-    values: list[float] = []
 
-    async def progress(value: float, _message: str) -> None:
-        values.append(value)
-
-    monkeypatch.setattr(logging.getLogger("dossier.tracks"), "disabled", False)
-    with caplog.at_level(logging.WARNING, logger="dossier.tracks"):
-        result = await TrackService(uow, store=FakeObjectStore()).analyze(
-            episode.id, progress=progress
-        )
-
-    assert calls["embed"] == ([episode.id] if expect_embed else [])
-    assert result["face_embed_count"] == (1 if case == "present" else 0)
-    assert result["face_embed_error"] == expected_error
-    # A skipped/failed face-embed stage must not stop the rest of the analysis.
-    assert calls["diarize"] == [episode.id]
-    assert calls["voices"] == [episode.id]
-    if case == "present":
-        assert result["track_count"] == 1
-        # The face-identity segment sits between detection and diarization.
-        assert values == sorted(values)
-    if case == "error-redacted":
-        assert str(tmp_path) not in caplog.text
-        assert "<path>" in caplog.text
+    stages = root.params["chain_stages"]
+    assert ("embed_faces" in stages) is expect_embed
+    # The identity gate never blocks the rest of the chain.
+    assert "detect_faces" in stages
+    assert "diarize_episode" in stages
+    assert "embed_voices" in stages
 
 
 @pytest.mark.parametrize("configured", [True, False])
-async def test_analyze_resolves_include_asd_from_settings(
+async def test_chain_resolves_include_asd_from_settings(
     uow: UnitOfWork,
-    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     configured: bool,
 ) -> None:
+    from app.services.jobs import JobService
+    from tests.fakes import FakeJobQueue
+
     episode = await _analyze_episode(uow)
     monkeypatch.setattr(settings, "include_asd", configured)
-    calls = _patch_analysis_pipeline(
-        monkeypatch,
-        tracks=[object()],
-        turns=[object()],
-        asd=[{"track_id": "track", "score": 0.5}] if configured else None,
+    monkeypatch.setattr(settings, "face_embed_backend", None)
+
+    root = await JobService(uow).create_analysis_chain(
+        FakeJobQueue(), episode.id
     )
 
-    result = await TrackService(uow, store=FakeObjectStore()).analyze(episode.id)
+    stages = root.params["chain_stages"]
+    assert root.params["include_asd"] is configured
+    assert ("detect_asd_program" in stages) is configured
+    assert ("detect_asd_others" in stages) is configured
 
-    assert calls["asd"] == ([episode.id] if configured else [])
-    assert result["asd_count"] == (1 if configured else 0)
-    assert result["asd_error"] is None
 
-
-async def test_analyze_explicit_false_skips_asd_without_clearing(
-    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_chain_explicit_false_skips_asd_without_clearing(
+    uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from app.services.jobs import JobService
+    from tests.fakes import FakeJobQueue
+
     episode = await _analyze_episode(uow)
     monkeypatch.setattr(settings, "include_asd", True)
+    monkeypatch.setattr(settings, "face_embed_backend", None)
     turn = await _stored_turn(uow, episode, asd_score=0.5)
     await uow.commit()
-    calls = _patch_analysis_pipeline(
-        monkeypatch, tracks=[object()], turns=[object()]
+
+    root = await JobService(uow).create_analysis_chain(
+        FakeJobQueue(), episode.id, include_asd=False
     )
 
-    result = await TrackService(uow, store=FakeObjectStore()).analyze(episode.id, include_asd=False)
-
-    assert calls["asd"] == []
-    assert result["asd_count"] == 0
-    assert result["asd_error"] is None
+    assert "detect_asd_program" not in root.params["chain_stages"]
+    assert "detect_asd_others" not in root.params["chain_stages"]
     stored = await uow.repo(SpeakerTurnRepository).require(turn.id)
     assert stored.asd_score == pytest.approx(0.5)
 
 
-async def test_analyze_records_asd_failure_and_clears_stale_scores(
+async def test_program_asd_failure_records_payload_and_clears_stale_scores(
     uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """Program-scope failure (the chain's best-effort ASD stage) records the
+    redacted error payload and clears stale turn scores before re-raising.
+
+    Migrated from the analyze()-level test: analyze() is deleted and the
+    program pass owns this duty (Task 2); the chain task hook only advances.
+    """
+
     episode, sources, store = await _episode_with_sources(
         uow, [("angle", "cam0", "angles/cam0.mp4")]
     )
@@ -1454,27 +1367,16 @@ async def test_analyze_records_asd_failure_and_clears_stale_scores(
     turn = await _stored_turn(uow, episode, asd_score=0.7, face_track_id=track.id)
     await uow.commit()
     leak = datasets / "models" / "asd.onnx"
-    calls = _patch_analysis_pipeline(
-        monkeypatch,
-        tracks=[object()],
-        turns=[object()],
-        asd=RuntimeError(f"cannot load ASD model {leak}"),
-    )
 
-    monkeypatch.setattr(logging.getLogger("dossier.tracks"), "disabled", False)
-    with caplog.at_level(logging.WARNING, logger="dossier.tracks"):
-        result = await TrackService(uow, datasets_dir=datasets, store=store).analyze(episode.id)
+    async def failing_score(_self: TrackService, **_kwargs: object) -> None:
+        raise RuntimeError(f"cannot load ASD model {leak}")
 
-    assert calls["asd"] == [episode.id]
-    assert result["asd_error"] == "RuntimeError: cannot load ASD model <path>"
-    assert result["asd_count"] == 0
-    # Every other stage still ran and reported.
-    assert calls["diarize"] == [episode.id]
-    assert calls["voices"] == [episode.id]
-    assert result["turn_count"] == 1
-    # Folded in from the former redaction test: payload and logs are redacted.
-    assert str(tmp_path) not in caplog.text
-    assert "<path>" in caplog.text
+    monkeypatch.setattr(TrackService, "_score_asd_scope", failing_score)
+    with pytest.raises(RuntimeError, match="cannot load ASD model"):
+        await TrackService(
+            uow, datasets_dir=datasets, store=store
+        ).detect_asd(episode.id, scope="program")
+
     payload = _asd_payload(store, angle)
     assert payload == {
         "error": {"type": "RuntimeError", "message": "cannot load ASD model <path>"},
@@ -1485,7 +1387,6 @@ async def test_analyze_records_asd_failure_and_clears_stale_scores(
     stored = await uow.repo(SpeakerTurnRepository).require(turn.id)
     assert stored.asd_score is None
     assert stored.face_track_id is None
-
 
 class MintRaisingStore(PresignableStore):
     """Presign-capable store whose mint always raises StorageError."""
@@ -1599,10 +1500,14 @@ async def test_thumbnail_omission_logs_warning_without_url(
         assert "SECRET" not in message
         assert "X-Amz-Signature" not in message
 @pytest.mark.parametrize("case", ["cleanup-fails", "payload-write-fails"])
-async def test_analyze_asd_failure_log_cases_through_analyze(
+async def test_program_asd_failure_log_cases(
     uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    """Log redaction cases exercised through analyze (no private call)."""
+    """Log redaction cases through the program-scope failure recording.
+
+    Migrated from the analyze()-level test (no private call): the program
+    pass invokes the same _record_asd_failure cleanup before re-raising.
+    """
     episode, sources, store = await _episode_with_sources(
         uow, [("angle", "cam0", "angles/cam0.mp4")]
     )
@@ -1610,12 +1515,11 @@ async def test_analyze_asd_failure_log_cases_through_analyze(
     turn = await _stored_turn(uow, episode, asd_score=0.7)
     turn_id = turn.id
     await uow.commit()
-    _patch_analysis_pipeline(
-        monkeypatch,
-        tracks=[object()],
-        turns=[object()],
-        asd=RuntimeError("bad artifact"),
-    )
+
+    async def failing_score(_self: TrackService, **_kwargs: object) -> None:
+        raise RuntimeError("bad artifact")
+
+    monkeypatch.setattr(TrackService, "_score_asd_scope", failing_score)
     warnings: list[str] = []
     monkeypatch.setattr(
         "app.services.tracks.logger.warning",
@@ -1640,10 +1544,12 @@ async def test_analyze_asd_failure_log_cases_through_analyze(
 
         monkeypatch.setattr(store, "put_stream", failing_put)
 
-    result = await TrackService(uow, datasets_dir=datasets, store=store).analyze(episode.id)
+    with pytest.raises(RuntimeError, match="bad artifact"):
+        await TrackService(uow, datasets_dir=datasets, store=store).detect_asd(
+            episode.id, scope="program"
+        )
 
     # The original ASD error is never replaced by a cleanup/logging failure.
-    assert result["asd_error"] == "RuntimeError: bad artifact"
     assert all(str(tmp_path) not in warning for warning in warnings)
     assert all("Traceback" not in warning for warning in warnings)
     stored = await uow.repo(SpeakerTurnRepository).require(turn_id)
@@ -1662,20 +1568,26 @@ async def test_analyze_asd_failure_log_cases_through_analyze(
         # The stale-score cleanup still ran despite the payload failure.
         assert stored.asd_score is None
 
-
-async def test_analyze_refreshes_resolution_after_embed_voices_before_asd(
+async def test_chain_refreshes_resolution_after_embed_voices_before_asd(
     uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Mid-pipeline refresh publishes mic/voiceprint attribution before ASD.
+    """B1 at chain level: embed_voices task refreshes before ASD runs.
 
-    Regression: inside analyze() the only refresh used to run after the
-    ASD tail, so voiceprint-tier attribution waited for the whole ASD
-    pass (or vanished into its failure path), unlike the standalone
-    embed_voices task which refreshes right after embedding. With ASD
-    stubbed to raise, the turns must already be attributed from
-    mic/voiceprint evidence when ASD is entered, and the final refresh
-    must still run afterwards.
+    Regression: inside the deleted analyze() the only refresh used to run
+    after the ASD tail, so voiceprint-tier attribution waited for the whole
+    ASD pass, unlike the standalone embed_voices task which refreshes right
+    after embedding. The chain makes publication-before-ASD structural: the
+    embed_voices task body refreshes, only then does its epilogue advance
+    create the detect_asd_program stage, and the ASD task observes the
+    already-materialised mic/voiceprint attribution when entered.
     """
+    from contextlib import asynccontextmanager
+
+    from app.queue import tasks as task_module
+    from app.repositories.job import JobRepository
+    from app.services.jobs import JobService
+    from tests.fakes import FakeJobQueue
+
     episode, _sources, store = await _episode_with_sources(
         uow, [("angle", "cam0", "angles/cam0.mp4")]
     )
@@ -1724,22 +1636,17 @@ async def test_analyze_refreshes_resolution_after_embed_voices_before_asd(
     )
     await uow.commit()
 
-    _patch_analysis_pipeline(
-        monkeypatch, tracks=[object()], turns=[object()], asd=RuntimeError("asd boom")
-    )
     order: list[str] = []
     at_asd_entry: dict[str, tuple[UUID | None, str | None]] = {}
     evidence_kinds_at_asd_entry: dict[str, list[str]] = {}
 
-    patched_voices = TrackService.embed_voices
-
-    async def recording_voices(
-        self: TrackService, episode_id: UUID, progress: Any = None
+    async def fake_voices(
+        _self: TrackService, _episode_id: UUID, progress: Any = None
     ) -> list[Any]:
         order.append("embed_voices")
-        return await patched_voices(self, episode_id, progress=progress)
+        return []
 
-    monkeypatch.setattr(TrackService, "embed_voices", recording_voices)
+    monkeypatch.setattr(TrackService, "embed_voices", fake_voices)
 
     original_refresh = TrackService.refresh_speaker_resolution
 
@@ -1749,12 +1656,15 @@ async def test_analyze_refreshes_resolution_after_embed_voices_before_asd(
 
     monkeypatch.setattr(TrackService, "refresh_speaker_resolution", recording_refresh)
 
-    async def failing_asd(
-        self: TrackService, episode_id: UUID, progress: Any = None
+    async def recording_asd(
+        self: TrackService,
+        episode_id: UUID,
+        progress: Any = None,
+        scope: str = "all",
     ) -> list[dict[str, Any]]:
         order.append("detect_asd")
         # Snapshot what an observer sees the moment ASD starts: the
-        # mid-pipeline refresh must already have materialised both tiers.
+        # embed_voices task refresh must already have materialised both tiers.
         turns_now = await self._uow.repo(SpeakerTurnRepository).list_for_episode(
             episode_id
         )
@@ -1771,14 +1681,60 @@ async def test_analyze_refreshes_resolution_after_embed_voices_before_asd(
             turn_id = row.turn_id
             cluster = next(t.cluster for t in turns_now if t.id == turn_id)
             evidence_kinds_at_asd_entry.setdefault(cluster, []).append(row.kind)
-        raise RuntimeError("asd boom")
+        return []
 
-    monkeypatch.setattr(TrackService, "detect_asd", failing_asd)
+    monkeypatch.setattr(TrackService, "detect_asd", recording_asd)
 
-    result = await TrackService(uow, store=store).analyze(episode.id)
+    queue = FakeJobQueue()
+    monkeypatch.setattr(task_module, "JobQueue", lambda _pool: queue)
+    monkeypatch.setattr(
+        task_module, "TrackService", lambda task_uow: TrackService(task_uow, store=store)
+    )
 
-    # Refresh between embed_voices and detect_asd, and again at the end.
-    assert order == ["embed_voices", "refresh", "detect_asd", "refresh"]
+    @asynccontextmanager
+    async def fake_open_uow() -> AsyncIterator[UnitOfWork]:
+        yield uow
+
+    monkeypatch.setattr(task_module, "open_uow", fake_open_uow)
+
+    service = JobService(uow)
+    root = await service.create_analysis_chain(queue, episode.id)
+    # Walk the stages before embed_voices at the row level (their service
+    # work is irrelevant here); embed_voices itself runs as its real task.
+    for kind in list(root.params["chain_stages"]):
+        if kind == "embed_voices":
+            break
+        rows = await uow.repo(JobRepository).by_chain(root.id)
+        stage = next(row for row in rows if row.kind == kind)
+        assert await service.mark_running(stage.id)
+        assert await service.mark_succeeded(stage.id)
+        await uow.session.refresh(stage)
+        root = await service.advance_chain(queue, root=root, finished=stage)
+    rows = await uow.repo(JobRepository).by_chain(root.id)
+    by_kind = {row.kind: row for row in rows}
+    voices_stage = by_kind["embed_voices"]
+
+    await task_module.embed_voices(
+        {"job_id": str(voices_stage.id), "redis": object()},
+        str(episode.id),
+        chain_job_id=str(root.id),
+    )
+
+    # The task-body refresh ran between embed_voices work and the advance
+    # epilogue that created the program stage.
+    assert order == ["embed_voices", "refresh"]
+    rows = await uow.repo(JobRepository).by_chain(root.id)
+    by_kind = {row.kind: row for row in rows}
+    program_stage = by_kind["detect_asd_program"]
+    assert program_stage.status == "queued"
+
+    await task_module.detect_asd_program(
+        {"job_id": str(program_stage.id), "redis": object()},
+        str(episode.id),
+        chain_job_id=str(root.id),
+    )
+
+    assert order.index("refresh") < order.index("detect_asd")
     assert at_asd_entry == {
         "mic:ada": (ada.id, "mic"),
         "S0": (ada.id, "voiceprint"),
@@ -1787,16 +1743,9 @@ async def test_analyze_refreshes_resolution_after_embed_voices_before_asd(
         "mic:ada": ["mic"],
         "S0": ["voiceprint"],
     }
-    # ASD failure is still recorded and analyze continues without it.
-    assert result["asd_error"] == "RuntimeError: asd boom"
-    assert result["asd_count"] == 0
-    # The final refresh leaves the mic/voiceprint attribution in place.
-    stored = await uow.repo(SpeakerTurnRepository).list_for_episode(episode.id)
-    by_cluster = {turn.cluster: turn for turn in stored}
-    assert by_cluster["mic:ada"].resolved_person_id == ada.id
-    assert by_cluster["mic:ada"].resolution_kind == "mic"
-    assert by_cluster["S0"].resolved_person_id == ada.id
-    assert by_cluster["S0"].resolution_kind == "voiceprint"
+    # The chain advanced past the program stage to the others tail.
+    rows = await uow.repo(JobRepository).by_chain(root.id)
+    assert "detect_asd_others" in {row.kind for row in rows}
 
 async def test_energy_vad_diarization_makes_one_turn_per_mic(
     uow: UnitOfWork, tmp_path: Path

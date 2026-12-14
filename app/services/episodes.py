@@ -17,7 +17,7 @@ from app.repositories.job import JobRepository
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService, PageResult
 from app.services.ingest import IngestService
-from app.services.jobs import JobService
+from app.services.jobs import JobService, is_chain_root
 from app.services.paths import resolve_workspace_prefix, workspace_prefix_for
 from app.services.seasons import SeasonService
 from app.storage import datasets_store
@@ -269,7 +269,9 @@ class EpisodeService(BaseService):
                 # Raced to a terminal state between the listing and the
                 # cancel; a finished job is not writing to the workspace.
                 continue
-            if queue is not None:
+            if queue is not None and not is_chain_root(cancelled):
+                # A chain root holds no arq job; its child stage (cancelled
+                # by the same cascade) aborts under its own id in this loop.
                 await queue.abort(
                     job_id=cancelled.id, queue=JobService.queue_for(cancelled.kind)
                 )

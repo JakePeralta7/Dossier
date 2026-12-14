@@ -11,9 +11,11 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import logging
 import types
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Union, get_args, get_origin, get_type_hints
 from uuid import UUID
 
@@ -24,12 +26,14 @@ from app.config import settings
 from app.core.exceptions import ConflictError, InvalidOperationError
 from app.models.job import Job
 from app.queue.registry import TASK_REGISTRY, TaskSpec
-from app.repositories.episode import EpisodeRepository
+from app.repositories.episode import EpisodeRepository, SourceRepository
 from app.repositories.job import JobRepository
 from app.services.base import BaseService, PageResult
 
 if TYPE_CHECKING:
     from app.queue.client import JobQueue
+
+logger = logging.getLogger("dossier.jobs")
 
 ACTIVE_STATUSES = ("queued", "running")
 TERMINAL_STATUSES = ("succeeded", "failed", "cancelled")
@@ -77,8 +81,36 @@ _DEVICE_KINDS: dict[str, str] = {
 _UNCONDITIONAL_DEVICE_KINDS = frozenset(
     {"detect_asd", "detect_asd_program", "detect_asd_others"}
 )
+# ---------------------------------------------------------------------------
+# Analysis chain spec (R1/R4): ordered stages, best-effort flags, segment ends.
+#
+# The root analyze_episode row is a durable Postgres row only: it is NEVER
+# enqueued to arq. Each stage row carries params.chain_job_id = root id, and
+# stage-success hooks (JobService.advance_chain) create + enqueue the next
+# stage. Segment ends rebase the old analyze() widths (detect 0.00-0.25,
+# face embed 0.25-0.40, diarize 0.40-0.62, voices 0.62-0.95, ASD 0.95-0.99
+# split program 0.95-0.97 / others 0.97-0.99); root progress only moves at
+# stage boundaries and never regresses.
+#
+# Best-effort is frozen to {embed_faces, detect_asd_program}: in-chain, their
+# failure is recorded as a suffix on the root message and the chain continues
+# (today's analyze() semantics). detect_asd_others is FATAL in-chain: it is
+# the tail merge, and a chain that cannot merge has not finished. Every other
+# stage is fatal in-chain too. Standalone stage jobs (no chain_job_id) stay
+# fail-fast exactly as before.
+ANALYSIS_STAGES: tuple[tuple[str, bool, float], ...] = (
+    ("detect_faces", False, 0.25),
+    ("embed_faces", True, 0.40),
+    ("diarize_episode", False, 0.62),
+    ("embed_voices", False, 0.95),
+    ("detect_asd_program", True, 0.97),
+    ("detect_asd_others", False, 0.99),
+)
+_ANALYSIS_STAGE_MAP: dict[str, tuple[bool, float]] = {
+    kind: (best_effort, segment_end)
+    for kind, best_effort, segment_end in ANALYSIS_STAGES
+}
 _MAX_MESSAGE = 4000
-
 
 def _ensure_tasks() -> None:
     """Import the task modules for their registration side effects."""
@@ -275,6 +307,36 @@ def _validate_task_params(
     return clean
 
 
+def is_chain_root(job: Job) -> bool:
+    """Whether a row is a durable analysis-chain root (never arq-enqueued).
+
+    Detected by the chain contract in params, so a legacy pre-chain
+    analyze_episode row (params without chain_stages) keeps the generic
+    reconciler path and is picked up by the compat shim task.
+    """
+
+    params = job.params or {}
+    return job.kind == "analyze_episode" and isinstance(
+        params.get("chain_stages"), list
+    )
+
+
+def _chain_stages(job: Job) -> list[str]:
+    params = job.params or {}
+    stages = params.get("chain_stages")
+    return [str(s) for s in stages] if isinstance(stages, list) else []
+
+
+def _chain_job_id(job: Job) -> UUID | None:
+    raw = (job.params or {}).get("chain_job_id")
+    if not isinstance(raw, str):
+        return None
+    try:
+        return UUID(raw)
+    except ValueError:
+        return None
+
+
 class JobService(BaseService):
     """Create, list, cancel and transition job rows."""
 
@@ -453,9 +515,446 @@ class JobService(BaseService):
     async def active(self) -> list[Job]:
         return await self._uow.repo(JobRepository).active()
 
+    # ---------------------------------------------------------- analysis chain
+
+    async def _face_identity_available(self) -> bool:
+        """Whether a face-identity backend and its artifact are configured.
+
+        Mirrors TrackService._face_identity_available (the same settings
+        probe the old analyze() gate used). Kept local so the jobs service
+        does not import the tracks service, which would drag the media
+        stack into every jobs import.
+        """
+
+        if not settings.face_embed_backend or settings.face_embed_model_path is None:
+            return False
+        return Path(settings.face_embed_model_path).is_file()
+
+    @staticmethod
+    def _resolve_chain_stages(
+        *, has_angles: bool, face_identity: bool, asd_enabled: bool
+    ) -> list[str]:
+        """Ordered stage kinds for one chain, mirroring the old analyze() gate.
+
+        Face stages need angles; embed_faces additionally needs a configured
+        face-identity backend + artifact (the old gate also required detected
+        tracks, unknowable at creation; embed_faces over zero tracks is a
+        no-op). ASD stages need the resolved include_asd and angles; the old
+        gate also required turns, which a fresh episode does not have until
+        diarize runs, so gating on existing turns would drop ASD forever -
+        the program pass over zero turns publishes and fuses harmlessly.
+        """
+
+        stages: list[str] = []
+        if has_angles:
+            stages.append("detect_faces")
+            if face_identity:
+                stages.append("embed_faces")
+        stages.extend(("diarize_episode", "embed_voices"))
+        if asd_enabled and has_angles:
+            stages.extend(("detect_asd_program", "detect_asd_others"))
+        return stages
+
+    async def create_analysis_chain(
+        self,
+        queue: JobQueue,
+        episode_id: UUID,
+        *,
+        include_asd: bool | None = None,
+    ) -> Job:
+        """Create (or reuse) the durable root row and enqueue stage one.
+
+        The root (kind ``analyze_episode``) is never enqueued to arq; it is
+        held ``running`` for the whole chain and its params are the chain
+        contract: resolved ``include_asd`` plus the ordered ``chain_stages``.
+        A second call while a root is queued/running returns that root (no
+        duplicate chain); after a terminal root a new root is created. The
+        root's ``input_hash`` is empty (exempt from the dedupe index): a root
+        is a chain instance, not an idempotent task input.
+        """
+
+        jobs = self._uow.repo(JobRepository)
+        episode = await self._uow.repo(EpisodeRepository).require(episode_id)
+        sources = await self._uow.repo(SourceRepository).list_for_episode(episode.id)
+        has_angles = any(source.kind == "angle" for source in sources)
+        resolved_asd = settings.include_asd if include_asd is None else include_asd
+        face_identity = has_angles and await self._face_identity_available()
+        stages = self._resolve_chain_stages(
+            has_angles=has_angles,
+            face_identity=face_identity,
+            asd_enabled=resolved_asd,
+        )
+        for candidate in await jobs.active_for_episode(episode.id):
+            if is_chain_root(candidate):
+                await self._ensure_chain_started(candidate, queue)
+                return candidate
+        params: dict[str, Any] = {
+            "include_asd": resolved_asd,
+            "chain_stages": stages,
+        }
+        try:
+            async with self._uow.transaction():
+                root = await jobs.add(
+                    Job(
+                        episode_id=episode.id,
+                        kind="analyze_episode",
+                        status="queued",
+                        progress=0.0,
+                        message="",
+                        input_hash="",
+                        params=params,
+                    )
+                )
+        except IntegrityError:
+            for candidate in await jobs.active_for_episode(episode.id):
+                if is_chain_root(candidate):
+                    return candidate
+            raise
+        await self.mark_running(root.id)
+        fresh = await jobs.require(root.id)
+        await self._uow.session.refresh(fresh)
+        await self._ensure_chain_started(fresh, queue)
+        return fresh
+
+    async def enqueue_analysis_chain(
+        self,
+        queue: JobQueue,
+        *,
+        episode_id: UUID | None = None,
+        params: Mapping[str, Any] | None = None,
+    ) -> Job:
+        """Service-level special case for ``POST /api/jobs`` analyze_episode.
+
+        Validates params against the registered analyze_episode signature
+        (unknown keys and bad types are 422) and resolves the episode id from
+        the typed field or params, then routes to create_analysis_chain so
+        the generic route returns the chain root and never enqueues it.
+        """
+
+        spec = _registered_task("analyze_episode")
+        clean = _validate_task_params(
+            "analyze_episode", spec, params or {}, episode_id=episode_id
+        )
+        resolved = episode_id
+        raw_episode = clean.get("episode_id")
+        if isinstance(raw_episode, str):
+            try:
+                parsed = UUID(raw_episode)
+            except ValueError:
+                raise InvalidOperationError(
+                    "invalid params for analyze_episode: episode_id must be a UUID"
+                ) from None
+            if resolved is not None and parsed != resolved:
+                raise InvalidOperationError(
+                    "invalid params for analyze_episode: episode_id in params "
+                    "does not match the job episode_id"
+                )
+            resolved = parsed
+        if resolved is None:  # pragma: no cover - the validator requires it
+            raise InvalidOperationError(
+                "invalid params for analyze_episode: "
+                "missing required parameter 'episode_id'"
+            )
+        return await self.create_analysis_chain(
+            queue, resolved, include_asd=clean.get("include_asd")
+        )
+
+    async def _ensure_chain_started(self, root: Job, queue: JobQueue) -> None:
+        """Create/enqueue the first stage when chain creation was interrupted."""
+
+        rows = await self._uow.repo(JobRepository).by_chain(root.id)
+        if rows:
+            pending = next(
+                (
+                    row
+                    for row in rows
+                    if row.status == "queued" and row.enqueued_at is None
+                ),
+                None,
+            )
+            if pending is not None:
+                await self._enqueue_stage_row(queue, pending)
+            return
+        stages = _chain_stages(root)
+        if stages:
+            first = await self._stage_row_for(root, stages[0])
+            await self._enqueue_stage_row(queue, first)
+
+    async def _stage_row_for(self, root: Job, kind: str) -> Job:
+        """Create (idempotently, by input_hash) one stage row for a chain."""
+
+        return await self.create(
+            kind,
+            episode_id=root.episode_id,
+            params={"chain_job_id": str(root.id)},
+        )
+
+    async def _enqueue_stage_row(self, queue: JobQueue, stage: Job) -> Job:
+        """Enqueue a stage row once; a stamped or moved row is left alone."""
+
+        jobs = self._uow.repo(JobRepository)
+        fresh = await jobs.require(stage.id)
+        await self._uow.session.refresh(fresh)
+        if fresh.status != "queued" or fresh.enqueued_at is not None:
+            return fresh
+        return await self.enqueue(fresh, queue)
+
+    @staticmethod
+    def _with_best_effort_suffix(message: str, kind: str, detail: str) -> str:
+        suffix = f"{kind} failed: {detail} (continuing)"
+        if message and f"{kind} failed:" in message:
+            return message
+        return f"{message}; {suffix}" if message else suffix
+
+    async def advance_chain(
+        self,
+        queue: JobQueue,
+        *,
+        root: Job,
+        finished: Job,
+        failed: bool = False,
+        error: str | None = None,
+    ) -> Job:
+        """Advance a chain after one stage finished (R1 checks).
+
+        Idempotence (duplicate stage-success delivery, pump racing the
+        stage hook): the root is re-read and CAS-transitioned from
+        queued/running before any next stage is created, progress never
+        regresses (max of current and the finished stage's segment end),
+        and an existing next-stage row that already left ``queued`` means a
+        later hook already moved the chain on. A cancelled/failed/succeeded
+        root is terminal and never resurrected. Best-effort failures append
+        an error suffix to the root message and continue; a fatal failure
+        delegates to fail_chain. Failures here propagate to the caller;
+        task epilogues log them (the pump repairs) instead of raising.
+        """
+
+        jobs = self._uow.repo(JobRepository)
+        current = await jobs.require(root.id)
+        await self._uow.session.refresh(current)
+        if current.status in TERMINAL_STATUSES:
+            return current
+        stages = _chain_stages(current)
+        if finished.kind not in stages:
+            return current
+        index = stages.index(finished.kind)
+        best_effort, segment_end = _ANALYSIS_STAGE_MAP[finished.kind]
+        detail = error or finished.message or "stage failed"
+        if failed and not best_effort:
+            return await self.fail_chain(current, finished.kind, detail)
+        rows = await jobs.by_chain(current.id)
+        by_kind: dict[str, Job] = {}
+        for row in rows:
+            by_kind.setdefault(row.kind, row)
+        if index + 1 >= len(stages):
+            if failed:
+                message = self._with_best_effort_suffix(
+                    current.message, finished.kind, detail
+                )
+            elif "failed:" in current.message:
+                message = current.message
+            else:
+                message = "analysis complete"
+            async with self._uow.transaction():
+                await jobs.transition(
+                    current.id,
+                    from_statuses=ACTIVE_STATUSES,
+                    status="succeeded",
+                    progress=1.0,
+                    message=message[:_MAX_MESSAGE],
+                    finished_at=_now(),
+                )
+            fresh = await jobs.require(current.id)
+            await self._uow.session.refresh(fresh)
+            return fresh
+        next_kind = stages[index + 1]
+        existing_next = by_kind.get(next_kind)
+        if existing_next is not None and existing_next.status != "queued":
+            return current
+        if failed:
+            message = self._with_best_effort_suffix(
+                current.message, finished.kind, detail
+            )
+        elif existing_next is not None:
+            message = current.message or f"{finished.kind} complete"
+        else:
+            message = f"{finished.kind} complete; next: {next_kind}"
+        progress = max(float(current.progress or 0.0), segment_end)
+        async with self._uow.transaction():
+            changed = await jobs.transition(
+                current.id,
+                from_statuses=ACTIVE_STATUSES,
+                status="running",
+                progress=progress,
+                message=message[:_MAX_MESSAGE],
+                started_at=current.started_at or _now(),
+            )
+        if not changed:
+            fresh = await jobs.require(current.id)
+            await self._uow.session.refresh(fresh)
+            return fresh
+        next_row = (
+            existing_next
+            if existing_next is not None
+            else await self._stage_row_for(current, next_kind)
+        )
+        await self._enqueue_stage_row(queue, next_row)
+        fresh = await jobs.require(current.id)
+        await self._uow.session.refresh(fresh)
+        return fresh
+
+    async def fail_chain(self, root: Job, stage: str, error: str) -> Job:
+        """Mark the root failed at a fatal stage; completed stages stay done."""
+
+        jobs = self._uow.repo(JobRepository)
+        current = await jobs.require(root.id)
+        await self._uow.session.refresh(current)
+        if current.status in TERMINAL_STATUSES:
+            return current
+        message = (
+            f"stage {stage} failed: {error}; resume by re-running analysis"
+        )[:_MAX_MESSAGE]
+        async with self._uow.transaction():
+            await jobs.transition(
+                current.id,
+                from_statuses=ACTIVE_STATUSES,
+                status="failed",
+                message=message,
+                finished_at=_now(),
+            )
+        fresh = await jobs.require(current.id)
+        await self._uow.session.refresh(fresh)
+        return fresh
+
+    async def _cancel_chain_children(
+        self, root_id: UUID, queue: JobQueue | None
+    ) -> int:
+        """CAS-cancel active stage rows of a root and abort them best-effort."""
+
+        jobs = self._uow.repo(JobRepository)
+        cancelled = 0
+        for child in await jobs.by_chain(root_id):
+            if child.status not in ACTIVE_STATUSES:
+                continue
+            async with self._uow.transaction():
+                changed = await jobs.transition(
+                    child.id,
+                    from_statuses=ACTIVE_STATUSES,
+                    status="cancelled",
+                    message="cancelled",
+                    finished_at=_now(),
+                )
+            if not changed:
+                continue
+            cancelled += 1
+            if queue is not None:
+                try:
+                    await queue.abort(
+                        job_id=child.id, queue=self.queue_for(child.kind)
+                    )
+                except Exception:  # noqa: BLE001 - the DB cancel is durable
+                    logger.warning(
+                        "could not abort chain child %s", child.id, exc_info=True
+                    )
+        return cancelled
+
+    async def _pump_chain_root(
+        self, root: Job, queue: JobQueue, counts: dict[str, int]
+    ) -> None:
+        """Repair-only pump for one chain root (R1 safety net).
+
+        Acts only when no stage row is live (queued/running), or when a
+        queued stage row was created but never stamped enqueued (worker died
+        mid-advance). It completes the single missed enqueue-next step from
+        the root's stored stage list and row states; it never invents stages
+        and never runs for non-chain jobs. A live queued stage with an
+        enqueue stamp is the generic reconciler's stale-path business.
+        """
+
+        jobs = self._uow.repo(JobRepository)
+        current = await jobs.require(root.id)
+        await self._uow.session.refresh(current)
+        if current.status in TERMINAL_STATUSES:
+            return
+        stages = _chain_stages(current)
+        if not stages:
+            return
+        rows = await jobs.by_chain(current.id)
+        by_kind: dict[str, Job] = {}
+        for row in rows:
+            by_kind.setdefault(row.kind, row)
+        live = [row for row in rows if row.status in ACTIVE_STATUSES]
+        if live:
+            for row in live:
+                if row.status == "queued" and row.enqueued_at is None:
+                    await self._enqueue_stage_row(queue, row)
+                    counts["chain_pumped"] += 1
+            return
+        for index, kind in enumerate(stages):
+            stage_row = by_kind.get(kind)
+            if stage_row is None:
+                if index == 0:
+                    first = await self._stage_row_for(current, kind)
+                    await self._enqueue_stage_row(queue, first)
+                else:
+                    previous = by_kind[stages[index - 1]]
+                    await self.advance_chain(
+                        queue,
+                        root=current,
+                        finished=previous,
+                        failed=previous.status == "failed",
+                        error=previous.message or None,
+                    )
+                counts["chain_pumped"] += 1
+                return
+            if stage_row.status == "failed":
+                best_effort, _segment_end = _ANALYSIS_STAGE_MAP[kind]
+                if best_effort:
+                    await self.advance_chain(
+                        queue,
+                        root=current,
+                        finished=stage_row,
+                        failed=True,
+                        error=stage_row.message or "stage failed",
+                    )
+                    counts["chain_pumped"] += 1
+                else:
+                    await self.fail_chain(
+                        current, kind, stage_row.message or "stage failed"
+                    )
+                    counts["chain_failed"] += 1
+                return
+            if stage_row.status == "cancelled":
+                await self.fail_chain(current, kind, "stage cancelled")
+                counts["chain_failed"] += 1
+                return
+        async with self._uow.transaction():
+            changed = await jobs.transition(
+                current.id,
+                from_statuses=ACTIVE_STATUSES,
+                status="succeeded",
+                progress=1.0,
+                message=current.message or "analysis complete",
+                finished_at=_now(),
+            )
+        if changed:
+            counts["chain_pumped"] += 1
+
     # ------------------------------------------------------------------ cancel
 
-    async def cancel(self, job_id: UUID) -> Job:
+    async def cancel(
+        self, job_id: UUID, queue: JobQueue | None = None
+    ) -> Job:
+        """Cancel one active row; for a chain root, cancel + abort its child.
+
+        The root CAS is authoritative (the child stage's start-of-stage and
+        advance checks refuse to resurrect a cancelled root). The child
+        stage row is CAS-cancelled too and, when a queue is supplied,
+        aborted via queue_for(child.kind); the root itself is never aborted
+        because it holds no arq job. Without a queue the child row still
+        cancels; abort stays the caller's job (episode deletion).
+        """
+
         jobs = self._uow.repo(JobRepository)
         job = await jobs.require(job_id)
         if job.status not in ACTIVE_STATUSES:
@@ -474,6 +973,8 @@ class JobService(BaseService):
             )
         if not changed:
             raise ConflictError(f"job {job_id} changed state and cannot be cancelled")
+        if is_chain_root(job):
+            await self._cancel_chain_children(job_id, queue)
         fresh = await jobs.require(job_id)
         await self._uow.session.refresh(fresh)
         return fresh
@@ -589,9 +1090,39 @@ class JobService(BaseService):
             "queued_failed": 0,
             "running_failed": 0,
             "skipped": 0,
+            "chain_pumped": 0,
+            "chain_failed": 0,
+            "chain_cancelled": 0,
         }
 
         for job in await jobs.active():
+            if is_chain_root(job):
+                # Roots are durable rows only: the generic queued/running
+                # repair below would resurrect a phantom arq job (or fail a
+                # healthy running root). The pump owns roots instead.
+                try:
+                    await self._pump_chain_root(job, queue, counts)
+                except Exception:  # noqa: BLE001 - one bad chain must not stop the sweep
+                    logger.warning(
+                        "chain pump failed for root %s; next sweep retries",
+                        job.id,
+                        exc_info=True,
+                    )
+                continue
+            root_id = _chain_job_id(job)
+            if root_id is not None:
+                root = await jobs.get(root_id)
+                if (
+                    root is not None
+                    and is_chain_root(root)
+                    and root.status in TERMINAL_STATUSES
+                ):
+                    # Stage of a terminal root (cancel raced child creation):
+                    # cancel the child row instead of running proscribed work.
+                    counts["chain_cancelled"] += await self._cancel_chain_children(
+                        root_id, queue
+                    )
+                    continue
             queue_name = self.queue_for(job.kind)
             if job.status == "queued":
                 anchor = job.enqueued_at or job.created_at
@@ -743,6 +1274,11 @@ class JobService(BaseService):
 
         if job.status != "queued":
             return job
+        if is_chain_root(job):
+            # Defense in depth: a chain root must never reach arq, whichever
+            # caller hands it over. The pump owns roots; stages enqueue.
+            logger.warning("refusing to enqueue chain root %s to arq", job.id)
+            return job
         queue_name = self.queue_for(job.kind)
         enqueued = await queue.enqueue(
             kind=job.kind,
@@ -881,10 +1417,12 @@ def _now() -> datetime:
 
 __all__ = [
     "ACTIVE_STATUSES",
+    "ANALYSIS_STAGES",
     "JobService",
     "LIVE_ARQ_STATUSES",
     "RERUN_SUCCEEDED_KINDS",
     "RETRYABLE_STATUSES",
     "TERMINAL_STATUSES",
     "input_hash",
+    "is_chain_root",
 ]

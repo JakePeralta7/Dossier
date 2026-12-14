@@ -15,7 +15,7 @@ from app.api.deps import JobQueueDep, JobServiceDep
 from app.api.schemas.common import Page
 from app.api.schemas.errors import errors
 from app.api.schemas.jobs import JobCreate, JobOut, JobStatus
-from app.services.jobs import RERUN_SUCCEEDED_KINDS
+from app.services.jobs import RERUN_SUCCEEDED_KINDS, is_chain_root
 
 router = APIRouter(tags=["jobs"])
 
@@ -38,6 +38,15 @@ async def enqueue_job(
     job; a failed/cancelled row is reset to queued under the same id.
     """
 
+    if payload.kind == "analyze_episode":
+        # The root is a durable row only (never arq-enqueued); the service
+        # special-case validates params and creates the chain + stage one.
+        # While a root is active this returns it unchanged (no duplicate
+        # chain); after success a new root is created.
+        root = await service.enqueue_analysis_chain(
+            queue, episode_id=payload.episode_id, params=payload.params
+        )
+        return JobOut.model_validate(root)
     job = await service.create(
         payload.kind,
         episode_id=payload.episode_id,
@@ -91,8 +100,11 @@ async def cancel_job(
 ) -> JobOut:
     """Mark the row cancelled first, then ask arq to abort (best effort)."""
 
-    job = await service.cancel(job_id)
-    await queue.abort(job_id=job.id, queue=service.queue_for(job.kind))
+    job = await service.cancel(job_id, queue)
+    if not is_chain_root(job):
+        # A chain root holds no arq job (the service already aborted its
+        # active child); every other row aborts under its own id.
+        await queue.abort(job_id=job.id, queue=service.queue_for(job.kind))
     return JobOut.model_validate(job)
 
 

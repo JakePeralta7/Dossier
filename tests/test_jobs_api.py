@@ -354,3 +354,146 @@ def test_websocket_pushes_jobs_message() -> None:
         assert payload["type"] == "jobs"
         assert payload["items"][0]["kind"] == "gc_resources"
         assert payload["items"][0]["status"] == "running"
+
+# ------------------------------------------------------------- analysis chain
+
+
+async def _chain_episode_row(
+    uow: UnitOfWork, *, status: str = "ready"
+) -> Episode:
+    from app.models.source import Source
+    from app.services.shows import ShowService
+
+    show = await ShowService(uow).create(f"Chain Show {new_uuid7().hex[:8]}")
+    episode = await uow.repository(Episode).add(
+        Episode(show_id=show.id, title="Chain Episode", status=status)
+    )
+    uow.session.add(
+        Source(episode_id=episode.id, kind="angle", key="cam0", path="cam0.mp4")
+    )
+    await uow.commit()
+    return episode
+
+
+async def test_jobs_analyze_episode_returns_root_and_dedupes(
+    client: AsyncClient,
+    queue: FakeJobQueue,
+    uow: UnitOfWork,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "face_embed_backend", None)
+    monkeypatch.setattr(settings, "include_asd", True)
+    episode = await _chain_episode_row(uow)
+
+    first = await client.post(
+        "/api/jobs",
+        json={"kind": "analyze_episode", "episode_id": str(episode.id)},
+    )
+    assert first.status_code == 202
+    body = first.json()
+    assert body["kind"] == "analyze_episode"
+    assert body["status"] == "running"
+    assert body["params"]["chain_stages"] == [
+        "detect_faces",
+        "diarize_episode",
+        "embed_voices",
+        "detect_asd_program",
+        "detect_asd_others",
+    ]
+    assert body["params"]["include_asd"] is True
+    # Only stage one reached the queue; the root itself never does.
+    assert [e["kind"] for e in queue.enqueued] == ["detect_faces"]
+    assert queue.enqueued[0]["params"]["chain_job_id"] == body["id"]
+
+    second = await client.post(
+        "/api/jobs",
+        json={"kind": "analyze_episode", "episode_id": str(episode.id)},
+    )
+    assert second.status_code == 202
+    assert second.json()["id"] == body["id"]
+    assert len(queue.enqueued) == 1
+
+    # After the root succeeds, a rerun creates a NEW root (not a reset).
+    service = JobService(uow)
+    assert await service.mark_succeeded(UUID(body["id"]))
+    third = await client.post(
+        "/api/jobs",
+        json={"kind": "analyze_episode", "episode_id": str(episode.id)},
+    )
+    assert third.status_code == 202
+    assert third.json()["id"] != body["id"]
+    assert len(queue.enqueued) == 2
+
+
+async def test_jobs_analyze_episode_params_include_asd_false(
+    client: AsyncClient,
+    queue: FakeJobQueue,
+    uow: UnitOfWork,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "face_embed_backend", None)
+    monkeypatch.setattr(settings, "include_asd", True)
+    episode = await _chain_episode_row(uow)
+
+    response = await client.post(
+        "/api/jobs",
+        json={
+            "kind": "analyze_episode",
+            "params": {"episode_id": str(episode.id), "include_asd": False},
+        },
+    )
+
+    assert response.status_code == 202
+    body = response.json()
+    assert body["params"]["include_asd"] is False
+    assert body["params"]["chain_stages"] == [
+        "detect_faces",
+        "diarize_episode",
+        "embed_voices",
+    ]
+
+
+class _StubPool:
+    """Minimal arq pool stand-in recording JobQueue calls in order."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, dict[str, Any]]] = []
+
+    async def zrem(self, _name: str, _member: str) -> int:
+        return 1
+
+    async def enqueue_job(self, kind: str, **kwargs: Any) -> object:
+        self.calls.append((kind, str(kwargs.get("_job_id")), kwargs))
+        return object()
+
+
+async def test_post_analyze_returns_root(
+    client: AsyncClient, uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.config import settings
+    from app.main import app
+
+    monkeypatch.setattr(settings, "face_embed_backend", None)
+    monkeypatch.setattr(settings, "include_asd", True)
+    pool = _StubPool()
+    monkeypatch.setattr(app.state, "arq_pool", pool, raising=False)
+    episode = await _chain_episode_row(uow, status="ready")
+
+    first = await client.post(f"/api/episodes/{episode.id}/analyze")
+    assert first.status_code == 202
+    body = first.json()
+    assert body["kind"] == "analyze_episode"
+    assert body["status"] == "running"
+    assert body["params"]["chain_stages"][0] == "detect_faces"
+    # Stage one reached the pool; the root kind itself never does.
+    assert [c[0] for c in pool.calls] == ["detect_faces"]
+    assert pool.calls[0][2]["_job_id"] != body["id"]
+
+    second = await client.post(f"/api/episodes/{episode.id}/analyze")
+    assert second.status_code == 202
+    assert second.json()["id"] == body["id"]
+    assert len(pool.calls) == 1

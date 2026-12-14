@@ -65,6 +65,21 @@ class JobRepository(BaseRepository[Job]):
         )
         return (await self._session.scalars(stmt)).first()
 
+    async def by_chain(self, chain_job_id: UUID) -> list[Job]:
+        """Stage rows of one analysis chain, oldest first.
+
+        Chain linkage rides params.chain_job_id (the root row id), so the
+        lookup is a JSONB text extraction. Service-layer use only: queue tasks
+        reach chain state through JobService, never this repository.
+        """
+
+        stmt = (
+            self._select()
+            .where(Job.params["chain_job_id"].astext == str(chain_job_id))
+            .order_by(Job.created_at, Job.id)
+        )
+        return list((await self._session.scalars(stmt)).all())
+
     def _filtered(
         self,
         *,
