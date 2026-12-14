@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { makeSource, makeTrack } from "../../test/fixtures";
@@ -16,14 +16,7 @@ describe("FaceGallery", () => {
       start_s: 30,
       end_s: 40,
     });
-    render(
-      <FaceGallery
-        tracks={[track]}
-        sources={[source]}
-        selectedSourceId={source.id}
-        onSelect={onSelect}
-      />,
-    );
+    render(<FaceGallery tracks={[track]} selectedSourceId={source.id} onSelect={onSelect} />);
 
     expect(screen.getByText("Face 1")).toBeInTheDocument();
     expect(screen.getByText("0:30–0:40")).toBeInTheDocument();
@@ -32,5 +25,19 @@ describe("FaceGallery", () => {
 
     await user.click(screen.getByRole("button", { name: /Face 1/ }));
     expect(onSelect).toHaveBeenCalledWith(track);
+  });
+
+  it("shows the delayed loading state instead of the empty state while fetching", () => {
+    vi.useFakeTimers();
+    try {
+      render(<FaceGallery tracks={[]} selectedSourceId="source-cam" onSelect={() => {}} loading />);
+      expect(screen.queryByText("No face tracks")).not.toBeInTheDocument();
+      expect(screen.queryByText("Loading face gallery…")).not.toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(250));
+      expect(screen.getByText("Loading face gallery…")).toBeInTheDocument();
+      expect(screen.queryByText("No face tracks")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

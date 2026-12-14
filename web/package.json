@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "packageManager": "pnpm@11.10.0",
+  "packageManager": "pnpm@12.21.0",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
@@ -12,7 +12,8 @@
     "check:icons": "node scripts/check-icons.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
-    "lint:tokens": "node ui-components/scripts/check-tokens.mjs src",
+    "check:tokens": "node ui-components/scripts/check-tokens.mjs src",
+    "check:contrast": "node ui-components/scripts/check-contrast.mjs src/accent.css",
     "gen:api": "npm --prefix codegen run gen:api",
     "check:api": "npm --prefix codegen run check:api",
     "lint": "biome check .",

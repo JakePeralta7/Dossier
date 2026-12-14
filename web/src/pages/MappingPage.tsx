@@ -904,12 +904,14 @@ export function MappingPage() {
                 <div className="min-w-0 space-y-4 lg:col-span-1">
                   {subjects.length > 0 ? (
                     <SubjectQueue
+                      loading={loading}
                       subjects={subjects}
                       selectedCluster={selectedFace ? null : selectedCluster}
                       onSelect={selectSubject}
                     />
                   ) : null}
                   <FaceClusterQueue
+                    loading={loading}
                     clusters={faceClusters}
                     selectedKey={selectedFaceKey}
                     onSelect={selectFaceCluster}

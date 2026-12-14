@@ -58,6 +58,7 @@ export function EpisodePage() {
   const [tracks, setTracks] = useState<FaceTrack[]>([]);
   const [turns, setTurns] = useState<SpeakerTurn[]>([]);
   const [analysisError, setAnalysisError] = useState<unknown>(null);
+  const [analysisLoading, setAnalysisLoading] = useState(true);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const mediaRef = useRef<HTMLMediaElement | null>(null);
@@ -108,6 +109,7 @@ export function EpisodePage() {
     if (!id) return;
     const requestedId = id;
     const isCurrent = () => currentIdRef.current === requestedId;
+    setAnalysisLoading(true);
     try {
       const [allTracks, allTurns] = await Promise.all([
         api.listAllTracks(requestedId),
@@ -119,6 +121,8 @@ export function EpisodePage() {
       setAnalysisError(null);
     } catch (err) {
       if (isCurrent()) setAnalysisError(err);
+    } finally {
+      if (isCurrent()) setAnalysisLoading(false);
     }
   };
 
@@ -508,6 +512,7 @@ export function EpisodePage() {
 
           <div className="mt-4 space-y-4">
             <AnalysisPanel
+              loading={analysisLoading}
               jobs={jobs}
               outputs={{
                 detect_faces: tracks.length > 0,
@@ -518,6 +523,7 @@ export function EpisodePage() {
               onEnqueue={(kind) => enqueue(kind)}
             />
             <Timeline
+              loading={analysisLoading}
               duration={duration}
               currentTime={currentTime}
               tracks={tracks}
@@ -534,8 +540,8 @@ export function EpisodePage() {
               onRunTranscription={() => void enqueue("transcribe")}
             />
             <FaceGallery
+              loading={analysisLoading}
               tracks={tracks}
-              sources={episode.sources}
               selectedSourceId={selectedId}
               onSelect={(track) => seek((track.start_s + track.end_s) / 2)}
             />
@@ -612,7 +618,7 @@ function SourceButton({ source, selected, onSelect, onReclassify, busy }: Source
         selected ? "border-accent-500 bg-accent-500/10" : "border-border hover:border-accent-500",
       )}
     >
-      <button type="button" onClick={onSelect} className="w-full text-left">
+      <button type="button" onClick={onSelect} className="focus-ring w-full rounded-sm text-left">
         <span className="flex items-center justify-between gap-2">
           <span className="truncate text-sm font-medium text-fg">{source.key}</span>
           <StatusBadge

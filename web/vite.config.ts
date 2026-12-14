@@ -1,53 +1,30 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig } from "vite";
+import { dedupeResolveConfig } from "./ui-components/tooling/dedupe.mjs";
+import { sharedIconsPlugin } from "./ui-components/tooling/shared-icons.mjs";
+import { themeInitPlugin } from "./ui-components/tooling/theme-init.mjs";
 
 const base = "/ui/";
 const iconsDir = fileURLToPath(new URL("./icons", import.meta.url));
 const publicDir = fileURLToPath(new URL("./public", import.meta.url));
-
-function sharedIcons(dir: string): Plugin {
-  const svgFiles = () => readdirSync(dir).filter((file) => file.endsWith(".svg"));
-  const isLocal = (name: string) => existsSync(join(publicDir, name));
-  return {
-    name: "shared-icons",
-    configureServer(server) {
-      server.middlewares.use((req, res, next) => {
-        if (!req.url) return next();
-        let pathname: string;
-        try {
-          pathname = decodeURIComponent(req.url.split("?")[0]);
-        } catch {
-          return next();
-        }
-        if (!pathname.startsWith(base) || !pathname.endsWith(".svg")) return next();
-        const name = pathname.slice(base.length);
-        if (name !== basename(name) || isLocal(name)) return next();
-        try {
-          res.setHeader("Content-Type", "image/svg+xml");
-          res.end(readFileSync(join(dir, name)));
-        } catch {
-          next();
-        }
-      });
-    },
-    generateBundle() {
-      for (const file of svgFiles()) {
-        if (isLocal(file)) continue;
-        this.emitFile({ type: "asset", fileName: file, source: readFileSync(join(dir, file)) });
-      }
-    },
-  };
-}
+const uiSource = fileURLToPath(new URL("./ui-components/src", import.meta.url));
+const peerResolve = dedupeResolveConfig(fileURLToPath(new URL("./node_modules", import.meta.url)));
 
 export default defineConfig({
   base,
-  plugins: [sharedIcons(iconsDir), react(), tailwindcss()],
+  plugins: [
+    sharedIconsPlugin({ iconsDir, publicDir, base }),
+    themeInitPlugin({ storageKey: "ui-components:theme" }),
+    react(),
+    tailwindcss(),
+  ],
   resolve: {
-    alias: { "@ui": fileURLToPath(new URL("./ui-components/src", import.meta.url)) },
+    dedupe: peerResolve.dedupe,
+    // Merge the peer-dedupe aliases with the host's @ui alias (prefix form, so
+    // '@ui/...' subpath imports keep resolving into the submodule source).
+    alias: [...peerResolve.alias, { find: "@ui", replacement: uiSource }],
   },
   build: { outDir: "dist", sourcemap: false },
 });

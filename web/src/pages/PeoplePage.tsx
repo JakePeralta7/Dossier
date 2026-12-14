@@ -322,7 +322,7 @@ export function PeoplePage() {
                       <button
                         type="button"
                         onClick={() => void openPerson(person.id)}
-                        className="min-w-0 text-left hover:text-accent-500"
+                        className="focus-ring min-w-0 rounded-sm text-left hover:text-accent-500"
                       >
                         <span className="block truncate font-medium text-fg">{person.name}</span>
                         <span className="block truncate text-xs text-fg-muted">
@@ -527,7 +527,7 @@ export function PeoplePage() {
             : undefined
         }
         error={deleteError ? <p className="text-sm text-danger">{deleteError}</p> : undefined}
-        confirmLabel="Delete"
+        confirmLabel={deleteTarget ? `Delete ${deleteTarget.name}` : "Delete person"}
         loading={deleting}
         onConfirm={() => void confirmDelete()}
       />

@@ -29,9 +29,17 @@
         "noStaticElementInteractions": "error",
         "useKeyWithClickEvents": "error",
         "useButtonType": "error",
-        "noLabelWithoutControl": "error",
+        "noLabelWithoutControl": {
+          "level": "error",
+          "options": { "inputComponents": ["Input", "Select"] }
+        },
+        "noSvgWithoutTitle": "error",
+        "noNoninteractiveTabindex": "error",
+        "noNoninteractiveElementToInteractiveRole": "error",
+        "useAriaPropsSupportedByRole": "error",
+        "useFocusableInteractive": "error",
         "useMediaCaption": "warn",
-        "useSemanticElements": "warn"
+        "useSemanticElements": "error"
       },
       "correctness": {
         "useExhaustiveDependencies": "warn",

@@ -385,8 +385,6 @@ describe("EditorPage stage", () => {
 describe("EditorPage leaving", () => {
   it("confirms before leaving while dirty and stays put when declined", async () => {
     const user = userEvent.setup();
-    const confirm = vi.fn(() => false);
-    vi.stubGlobal("confirm", confirm);
     renderEditorPage({
       session: makeSession({
         state: "editing",
@@ -398,15 +396,24 @@ describe("EditorPage leaving", () => {
 
     await user.click(screen.getByRole("link", { name: /back to pilot/i }));
 
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Unsaved changes"));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Leave the editor?")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/Unsaved changes in the editor will be lost/),
+    ).toBeInTheDocument();
+    // Least-destructive initial focus: the cancel action, not Discard.
+    expect(within(dialog).getByRole("button", { name: "Keep editing" })).toHaveFocus();
+    expect(screen.queryByText("Episode page")).not.toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: "Keep editing" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(screen.queryByText("Episode page")).not.toBeInTheDocument();
     expect(screen.getByText("Editing. Unsaved changes in the editor.")).toBeVisible();
   });
 
   it("leaves while dirty after confirmation", async () => {
     const user = userEvent.setup();
-    const confirm = vi.fn(() => true);
-    vi.stubGlobal("confirm", confirm);
     renderEditorPage({
       session: makeSession({
         state: "editing",
@@ -418,14 +425,13 @@ describe("EditorPage leaving", () => {
 
     await user.click(screen.getByRole("link", { name: /back to pilot/i }));
 
-    expect(confirm).toHaveBeenCalledTimes(1);
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Discard changes" }));
     expect(await screen.findByText("Episode page")).toBeVisible();
   });
 
   it("leaves without confirming while clean", async () => {
     const user = userEvent.setup();
-    const confirm = vi.fn(() => true);
-    vi.stubGlobal("confirm", confirm);
     renderEditorPage({
       session: makeSession({
         state: "editing",
@@ -436,14 +442,12 @@ describe("EditorPage leaving", () => {
 
     await user.click(screen.getByRole("link", { name: /back to pilot/i }));
 
-    expect(confirm).not.toHaveBeenCalled();
     expect(await screen.findByText("Episode page")).toBeVisible();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("does not reopen while dirty when the confirmation is declined", async () => {
     const user = userEvent.setup();
-    const confirm = vi.fn(() => false);
-    vi.stubGlobal("confirm", confirm);
     const reopen = vi.fn();
     renderEditorPage({
       session: makeSession({
@@ -459,15 +463,20 @@ describe("EditorPage leaving", () => {
 
     await user.click(screen.getByRole("button", { name: /Reopen editor/ }));
 
-    expect(confirm).toHaveBeenCalledTimes(1);
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Unsaved changes"));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Reopen the editor?")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/Unsaved changes in the editor will be discarded/),
+    ).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: "Keep editing" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(reopen).not.toHaveBeenCalled();
   });
 
   it("reopens while dirty after confirmation", async () => {
     const user = userEvent.setup();
-    const confirm = vi.fn(() => true);
-    vi.stubGlobal("confirm", confirm);
     const reopen = vi.fn();
     renderEditorPage({
       session: makeSession({
@@ -483,15 +492,15 @@ describe("EditorPage leaving", () => {
 
     await user.click(screen.getByRole("button", { name: /Reopen editor/ }));
 
-    expect(confirm).toHaveBeenCalledTimes(1);
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Discard changes and reopen" }));
     expect(reopen).toHaveBeenCalledTimes(1);
   });
 
   it("re-pushes the editor URL and stays on popstate while dirty when declined", async () => {
+    const user = userEvent.setup();
     window.history.pushState(null, "", `/episodes/${EPISODE_ID}/editor`);
     const editorUrl = window.location.href;
-    const confirm = vi.fn(() => false);
-    vi.stubGlobal("confirm", confirm);
     const pushState = vi.spyOn(window.history, "pushState");
     const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
     renderEditorPage({
@@ -506,18 +515,21 @@ describe("EditorPage leaving", () => {
     window.dispatchEvent(new PopStateEvent("popstate"));
 
     expect(pushState).toHaveBeenCalledWith(null, "", editorUrl);
-    expect(confirm).toHaveBeenCalledTimes(1);
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Unsaved changes"));
+    const dialog = await screen.findByRole("dialog");
+    expect(back).not.toHaveBeenCalled();
+
+    await user.click(within(dialog).getByRole("button", { name: "Keep editing" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(back).not.toHaveBeenCalled();
     expect(screen.getByText("Editing. Unsaved changes in the editor.")).toBeVisible();
     expect(screen.queryByText("Episode page")).not.toBeInTheDocument();
   });
 
   it("navigates back once on popstate while dirty after confirmation, letting that popstate through", async () => {
+    const user = userEvent.setup();
     window.history.pushState(null, "", `/episodes/${EPISODE_ID}/editor`);
     const editorUrl = window.location.href;
-    const confirm = vi.fn(() => true);
-    vi.stubGlobal("confirm", confirm);
     const pushState = vi.spyOn(window.history, "pushState");
     const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
     renderEditorPage({
@@ -532,21 +544,22 @@ describe("EditorPage leaving", () => {
     window.dispatchEvent(new PopStateEvent("popstate"));
 
     expect(pushState).toHaveBeenCalledWith(null, "", editorUrl);
-    expect(confirm).toHaveBeenCalledTimes(1);
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Discard changes" }));
     expect(back).toHaveBeenCalledTimes(1);
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 
     // The confirming navigation's own popstate passes through suppressed:
-    // no second confirm, re-push, or back.
+    // no second dialog, re-push, or back.
     window.dispatchEvent(new PopStateEvent("popstate"));
 
-    expect(confirm).toHaveBeenCalledTimes(1);
     expect(pushState).toHaveBeenCalledTimes(1);
     expect(back).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("leaves popstate untouched while clean", async () => {
-    const confirm = vi.fn(() => true);
-    vi.stubGlobal("confirm", confirm);
     const pushState = vi.spyOn(window.history, "pushState");
     const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
     renderEditorPage({
@@ -559,13 +572,12 @@ describe("EditorPage leaving", () => {
 
     window.dispatchEvent(new PopStateEvent("popstate"));
 
-    expect(confirm).not.toHaveBeenCalled();
     expect(pushState).not.toHaveBeenCalled();
     expect(back).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByText("Editing. Saving creates a new Dossier revision.")).toBeVisible();
   });
 });
-
 describe("EditorPage invalid episode id", () => {
   it("renders the plain-language error state without calling the API or mounting the editor", async () => {
     const { getEpisodeSpy } = renderEditorPage({ episodeId: "not-a-uuid" });

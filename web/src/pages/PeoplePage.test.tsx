@@ -147,7 +147,7 @@ describe("PeoplePage", () => {
       within(dialog).getByText(/Episode matches that name them are deleted too/),
     ).toBeInTheDocument();
 
-    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await user.click(within(dialog).getByRole("button", { name: "Delete Moran" }));
 
     await waitFor(() => {
       expect(screen.queryByText("Moran")).not.toBeInTheDocument();
@@ -171,7 +171,7 @@ describe("PeoplePage", () => {
     await user.click(screen.getByRole("button", { name: "Delete" }));
 
     const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await user.click(within(dialog).getByRole("button", { name: "Delete Moran" }));
 
     expect(await within(dialog).findByText("could not delete the person")).toBeInTheDocument();
     expect(screen.getByText("Moran")).toBeInTheDocument();

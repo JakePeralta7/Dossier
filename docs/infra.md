@@ -689,7 +689,7 @@ uv run ruff check app tests tools migrations
 uv run mypy app
 uv run lint-imports
 uv run python tools/export_openapi.py --check
-cd web && pnpm run typecheck && pnpm run build && pnpm run lint:tokens
+cd web && pnpm run typecheck && pnpm run build && pnpm run check:tokens && pnpm run check:contrast
 cd web && pnpm run gen:api && pnpm run check:api
 docker compose -f compose.yaml -f compose.dev.yaml config
 docker compose -f compose.yaml -f compose.dev.yaml -f compose.test.yaml config

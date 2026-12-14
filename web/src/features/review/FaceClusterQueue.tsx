@@ -1,8 +1,9 @@
-import { Badge, Button } from "@ui";
+import { Badge, Button, Spinner } from "@ui";
 import { ScanFace } from "lucide-react";
 import { useState } from "react";
 import { api } from "../../api/client";
 import type { FaceCluster, SeedProposal } from "../../api/types";
+import { useDelayedLoading } from "../../components/useDelayedLoading";
 import { faceClusterLabel, faceClusterStatus } from "./review";
 
 export interface FaceClusterQueueProps {
@@ -15,6 +16,8 @@ export interface FaceClusterQueueProps {
   autoAssigning?: boolean;
   onAutoAssign?: () => void;
   onEnrolSeed?: (personId: string, clusterKey: string) => void;
+  /** Clusters are still fetching: delayed spinner, never the empty line. */
+  loading?: boolean;
 }
 
 function RepThumb({ trackId, label }: { trackId: string; label: string }) {
@@ -54,12 +57,24 @@ export function FaceClusterQueue({
   autoAssigning = false,
   onAutoAssign,
   onEnrolSeed,
+  loading = false,
 }: FaceClusterQueueProps) {
+  const showSpinner = useDelayedLoading(loading);
   return (
-    <div className="space-y-2">
+    <div aria-busy={loading || undefined} className="space-y-2">
       <h3 className="text-sm font-medium text-fg">Face clusters</h3>
       {unavailable ? (
         <p className="case-meta">Face clusters unavailable</p>
+      ) : loading ? (
+        showSpinner ? (
+          <p
+            role="status"
+            aria-busy="true"
+            className="flex items-center gap-2 text-sm text-fg-muted"
+          >
+            <Spinner /> Loading face clusters…
+          </p>
+        ) : null
       ) : clusters.length === 0 ? (
         <p className="case-meta">No face clusters yet.</p>
       ) : (
@@ -79,7 +94,7 @@ export function FaceClusterQueue({
                 role="option"
                 aria-selected={selected}
                 onClick={() => onSelect(cluster.key)}
-                className="case-queue-item flex min-w-60 shrink-0 items-center gap-3 p-2 text-left lg:w-full lg:min-w-0"
+                className="case-queue-item focus-ring flex min-w-60 shrink-0 items-center gap-3 p-2 text-left lg:w-full lg:min-w-0"
               >
                 <span className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-sm border border-border bg-bg-muted">
                   <RepThumb trackId={cluster.representative_track_id} label={label} />
@@ -114,9 +129,10 @@ export function FaceClusterQueue({
             Auto-assign faces
           </Button>
           <p className="case-meta mt-1">
-            Fits the bar on confirmed clusters, then assigns at the fitted
-            thresholds; the rest stay in the queue below with their scores in
-            the sheet.
+            Fits the bar on confirmed clusters, then suggests assignments at
+            the fitted thresholds (applying them automatically is off until
+            precision is proven); suggestions stay in the queue below with
+            their scores in the sheet.
           </p>
         </div>
       ) : null}

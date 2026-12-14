@@ -89,7 +89,10 @@ describe("collectImports", () => {
 describe("mastersNotice", () => {
   it("names the count, the total size and where the files live", () => {
     const notice = mastersNotice({
-      media: [{ name: "a.mov", size_bytes: 20_000_000_000 }, { name: "b.wav", size_bytes: 1_500_000_000 }],
+      media: [
+        { name: "a.mov", size_bytes: 20_000_000_000 },
+        { name: "b.wav", size_bytes: 1_500_000_000 },
+      ],
     });
     expect(notice).toContain("Full-resolution masters");
     expect(notice).toContain("all 2 files");

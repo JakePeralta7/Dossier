@@ -1,8 +1,8 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Combobox } from "@ui";
 import { useState } from "react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { makeSubject } from "../../test/fixtures";
 import { SubjectQueue } from "./SubjectQueue";
 import { SHORTCUTS_STORAGE_KEY } from "./shortcuts";
@@ -172,5 +172,19 @@ describe("SubjectQueue shortcuts", () => {
     expect(screen.queryByText(/J\/K off/)).not.toBeInTheDocument();
     await user.click(screen.getByRole("switch", { name: "Keyboard shortcuts" }));
     expect(screen.getByText(/J\/K off/)).toBeInTheDocument();
+  });
+
+  it("shows the delayed loading state instead of an empty rail while fetching", () => {
+    vi.useFakeTimers();
+    try {
+      render(<SubjectQueue subjects={[]} selectedCluster={null} onSelect={() => {}} loading />);
+      expect(screen.queryByRole("listbox", { name: "Subject queue" })).not.toBeInTheDocument();
+      expect(screen.queryByText("Loading subjects…")).not.toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(250));
+      expect(screen.getByText("Loading subjects…")).toBeInTheDocument();
+      expect(screen.queryByRole("listbox", { name: "Subject queue" })).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

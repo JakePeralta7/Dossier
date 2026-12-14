@@ -110,10 +110,9 @@ export function SplitDialog({ open, episodeId, subject, onOpenChange, onSplit }:
                 {selectedTurnIds.length} selected
               </p>
             </div>
-            <div
-              role="group"
+            <fieldset
               aria-label="Turns to split"
-              className="max-h-64 space-y-2 overflow-y-auto rounded-sm border border-border bg-bg-muted p-3"
+              className="max-h-64 min-w-0 space-y-2 overflow-y-auto rounded-sm border border-border bg-bg-muted p-3"
             >
               {visibleTurns.map((turn, index) => {
                 const range = `${formatTimestamp(turn.start_s)}–${formatTimestamp(turn.end_s)}`;
@@ -128,7 +127,7 @@ export function SplitDialog({ open, episodeId, subject, onOpenChange, onSplit }:
                   />
                 );
               })}
-            </div>
+            </fieldset>
             {subject.turns.length > PAGE_SIZE ? (
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs text-fg-muted">

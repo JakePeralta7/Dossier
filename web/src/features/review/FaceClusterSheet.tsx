@@ -301,10 +301,9 @@ export function FaceClusterSplitDialog({
                 {selectedTrackIds.length} selected
               </p>
             </div>
-            <div
-              role="group"
+            <fieldset
               aria-label="Tracks to split off"
-              className="max-h-64 space-y-2 overflow-y-auto rounded-sm border border-border bg-bg-muted p-3"
+              className="max-h-64 min-w-0 space-y-2 overflow-y-auto rounded-sm border border-border bg-bg-muted p-3"
             >
               {members.map((track) => {
                 const angleKey = sourceById.get(track.source_id)?.key ?? "Unknown camera";
@@ -318,7 +317,7 @@ export function FaceClusterSplitDialog({
                   />
                 );
               })}
-            </div>
+            </fieldset>
           </>
         )}
         {error ? (
@@ -571,10 +570,9 @@ export function FaceClusterSheet({
               {orderedCameras.map((angleKey) => (
                 <div key={angleKey} className="space-y-2">
                   <p className="case-meta">{angleKey}</p>
-                  <div
-                    role="group"
+                  <fieldset
                     aria-label={`Tracks from ${angleKey}`}
-                    className="grid grid-cols-3 gap-2 sm:grid-cols-4"
+                    className="grid min-w-0 grid-cols-3 gap-2 sm:grid-cols-4"
                   >
                     {(groupsByCamera.get(angleKey) ?? []).map((track) => (
                       <div
@@ -600,7 +598,7 @@ export function FaceClusterSheet({
                         </span>
                       </div>
                     ))}
-                  </div>
+                  </fieldset>
                 </div>
               ))}
               {excludedTracks.length > 0 ? (
