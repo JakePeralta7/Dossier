@@ -21,7 +21,9 @@ from __future__ import annotations
 
 import re
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import cast
 
@@ -156,31 +158,42 @@ class Bundle:
         return max((source.duration_s for source in self.sources), default=0.0)
 
 
-def discover(source: Path | str) -> Bundle:
-    """Probe a file or a bundle directory and describe how it should be ingested."""
+def discover(
+    source: Path | str, *, known_sha256: Mapping[Path, str] | None = None
+) -> Bundle:
+    """Probe a file or a bundle directory and describe how it should be ingested.
+
+    ``known_sha256`` optionally carries digests the caller computed while
+    writing these exact files (upload staging hashes during its copy pass);
+    content dedupe reuses them instead of re-reading every file.
+    """
 
     path = Path(source).expanduser()
     if path.is_file():
-        return _from_file(path.resolve())
+        return _from_file(path.resolve(), known_sha256)
     if path.is_dir():
         root = path.resolve()
         spec = root / SPEC_NAME
         if spec.is_file():
-            return _from_spec(root, spec)
-        return _from_scan(root)
+            return _from_spec(root, spec, known_sha256)
+        return _from_scan(root, known_sha256)
     raise BundleError(f"no such file or folder: {path}")
 
 
-async def discover_async(source: Path | str) -> Bundle:
+async def discover_async(
+    source: Path | str, *, known_sha256: Mapping[Path, str] | None = None
+) -> Bundle:
     """Run :func:`discover` on a worker thread; it probes each file in-process."""
 
-    return await anyio.to_thread.run_sync(discover, Path(source))
+    return await anyio.to_thread.run_sync(
+        partial(discover, Path(source), known_sha256=known_sha256)
+    )
 
 
 # --------------------------------------------------------------------------- inference
 
 
-def _from_file(path: Path) -> Bundle:
+def _from_file(path: Path, known_sha256: Mapping[Path, str] | None = None) -> Bundle:
     result = probe(path)
     root = path.parent
     key = _key(path.stem)
@@ -220,7 +233,7 @@ def _from_file(path: Path) -> Bundle:
             )
         )
 
-    sources = _dedupe_sources(sources, root=root, warnings=warnings)
+    sources = _dedupe_sources(sources, root=root, warnings=warnings, known_sha256=known_sha256)
     if result.video is None:
         warnings.append("audio-only ingest; there is no picture to frame")
     return Bundle(
@@ -232,7 +245,7 @@ def _from_file(path: Path) -> Bundle:
     )
 
 
-def _from_scan(root: Path) -> Bundle:
+def _from_scan(root: Path, known_sha256: Mapping[Path, str] | None = None) -> Bundle:
     videos = _files_in(root, ANGLE_DIRS, VIDEO_SUFFIXES) or _files(root, VIDEO_SUFFIXES)
     audio_files = _audio_files(root)
     if not videos and not audio_files:
@@ -244,7 +257,7 @@ def _from_scan(root: Path) -> Bundle:
         if result.video is None:
             raise BundleError(f"{path.name} is in an angle folder but has no video stream")
     # Identical files are one source; the warning keeps both names visible.
-    angle_probes = _dedupe_probes(probed, root=root, warnings=warnings)
+    angle_probes = _dedupe_probes(probed, root=root, warnings=warnings, known_sha256=known_sha256)
 
     program_position = _program_position(angle_probes)
     angle_keys: set[str] = set()
@@ -277,7 +290,7 @@ def _from_scan(root: Path) -> Bundle:
                     )
                 )
         else:
-            sources.extend(_mic_sources(root, audio_files, warnings=warnings))
+            sources.extend(_mic_sources(root, audio_files, warnings=warnings, known_sha256=known_sha256))
         return Bundle(
             root=root,
             sources=tuple(sources),
@@ -286,7 +299,7 @@ def _from_scan(root: Path) -> Bundle:
         )
 
     if audio_files:
-        sources.extend(_mic_sources(root, audio_files, warnings=warnings))
+        sources.extend(_mic_sources(root, audio_files, warnings=warnings, known_sha256=known_sha256))
     else:
         program_path, program_result = angle_probes[program_position]
         video_index = (
@@ -319,13 +332,17 @@ def _from_scan(root: Path) -> Bundle:
 
 
 def _mic_sources(
-    root: Path, files: list[Path], *, warnings: list[str]
+    root: Path,
+    files: list[Path],
+    *,
+    warnings: list[str],
+    known_sha256: Mapping[Path, str] | None = None,
 ) -> list[BundleSource]:
     entries = [(path, probe(path)) for path in files]
     for path, result in entries:
         if result.audio is None:
             raise BundleError(f"{path.name} is in an audio folder but has no audio stream")
-    entries = _dedupe_probes(entries, root=root, warnings=warnings)
+    entries = _dedupe_probes(entries, root=root, warnings=warnings, known_sha256=known_sha256)
     keys: set[str] = set()
     sources: list[BundleSource] = []
     for path, result in entries:
@@ -414,7 +431,9 @@ def _short_reason(exc: BaseException) -> str:
 # --------------------------------------------------------------------------- episode.toml
 
 
-def _from_spec(root: Path, spec_path: Path) -> Bundle:
+def _from_spec(
+    root: Path, spec_path: Path, known_sha256: Mapping[Path, str] | None = None
+) -> Bundle:
     try:
         data = tomllib.loads(spec_path.read_text("utf-8"))
     except tomllib.TOMLDecodeError as exc:
@@ -429,7 +448,7 @@ def _from_spec(root: Path, spec_path: Path) -> Bundle:
     angle_specs = _list(data, "angles")
     audio_specs = _list(data, "audio")
     if not angle_specs and not audio_specs:
-        return _from_scan(root)
+        return _from_scan(root, known_sha256)
 
     angles = _angle_specs(root, angle_specs)
     if not any(angle.role == ROLE_PROGRAM for angle in angles) and angles:
@@ -631,11 +650,27 @@ def _is_generic_title(title: str) -> bool:
     return bool(_TRACK_TITLE.match(title) or _GENERIC_TITLE.match(title))
 
 
+def _file_sha256(path: Path, known_sha256: Mapping[Path, str] | None) -> str:
+    """SHA-256 of ``path``, reusing a digest computed while writing it.
+
+    Upload staging hashes each file during its copy pass; discovery reuses
+    those digests for content dedupe instead of re-reading every file.
+    Callers only supply digests for bytes they just wrote themselves.
+    """
+
+    if known_sha256:
+        digest = known_sha256.get(path) or known_sha256.get(path.resolve())
+        if digest is not None:
+            return digest
+    return sha256_file(path)
+
+
 def _dedupe_probes(
     entries: list[tuple[Path, ProbeResult]],
     *,
     root: Path,
     warnings: list[str],
+    known_sha256: Mapping[Path, str] | None = None,
 ) -> list[tuple[Path, ProbeResult]]:
     """Keep one probe per file content, across files only.
 
@@ -647,7 +682,7 @@ def _dedupe_probes(
     seen: dict[tuple[int, str], Path] = {}
     kept: list[tuple[Path, ProbeResult]] = []
     for path, result in entries:
-        fingerprint = (result.size_bytes, sha256_file(path))
+        fingerprint = (result.size_bytes, _file_sha256(path, known_sha256))
         first = seen.get(fingerprint)
         if first is not None:
             warnings.append(
@@ -661,7 +696,11 @@ def _dedupe_probes(
 
 
 def _dedupe_sources(
-    sources: list[BundleSource], *, root: Path, warnings: list[str]
+    sources: list[BundleSource],
+    *,
+    root: Path,
+    warnings: list[str],
+    known_sha256: Mapping[Path, str] | None = None,
 ) -> list[BundleSource]:
     """Defensive file dedupe for a single-file bundle.
 
@@ -683,7 +722,7 @@ def _dedupe_sources(
             continue
         digest = digests.get(source.path)
         if digest is None:
-            digest = sha256_file(source.path)
+            digest = _file_sha256(source.path, known_sha256)
             digests[source.path] = digest
         fingerprint = (source.kind, source.path.stat().st_size, digest)
         first = seen.get(fingerprint)

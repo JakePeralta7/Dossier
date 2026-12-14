@@ -2,9 +2,9 @@
 
 Every boto3 call runs via ``anyio.to_thread`` behind the async protocol.
 SHA-256 is computed while streaming the source; S3 ETags are opaque and
-never compared to stored hashes. Multipart parts are at least 8 MiB (above
-any provider minimum) and only streams at or above the 64 MiB threshold go
-multipart; a failed or cancelled multipart is aborted from shielded
+never compared to stored hashes. Multipart parts are 64 MiB and upload with bounded
+concurrency (see ``DEFAULT_PART_SIZE``); only streams at or above the 64 MiB
+threshold go multipart; a failed or cancelled multipart is aborted from shielded
 cleanup so a half-uploaded object never becomes visible.
 
 Capability flags follow the Phase 0 record in ``docs/storage.md`` as
@@ -51,7 +51,12 @@ from app.storage.base import (
 )
 
 DEFAULT_MULTIPART_THRESHOLD = 64 * 1024 * 1024
-DEFAULT_PART_SIZE = 8 * 1024 * 1024
+# 64 MiB parts with 4 concurrent uploads measured ~85 MB/s to the LAN
+# TrueNAS endpoint vs ~23 MB/s for serial parts (1 GiB bench, 2026-12-14):
+# per-part request latency, not the 1 GbE link, bounded the serial path.
+# 64 MiB also keeps a 64 GiB upload near 1024 parts, far under S3's 10000.
+DEFAULT_PART_SIZE = 64 * 1024 * 1024
+DEFAULT_UPLOAD_CONCURRENCY = 4
 
 _CAPABILITIES = StorageCapabilities(
     conditional_put=True,
@@ -70,6 +75,18 @@ _CONFLICT_CODES = frozenset({"Conflict", "409"})
 _RANGE_CODES = frozenset({"InvalidRange"})
 _UNSUPPORTED_CODES = frozenset({"NotImplemented", "501"})
 _CONTENT_RANGE_RE = re.compile(r"^bytes (\d+)-(\d+)/(\d+|\*)$")
+
+
+def _flatten_errors(group: BaseExceptionGroup) -> list[BaseException]:
+    """Flatten nested exception groups from a multipart task group."""
+
+    flattened: list[BaseException] = []
+    for error in group.exceptions:
+        if isinstance(error, BaseExceptionGroup):
+            flattened.extend(_flatten_errors(error))
+        else:
+            flattened.append(error)
+    return flattened
 
 
 _ADDRESSING_STYLES = frozenset({"path", "virtual", "auto"})
@@ -151,17 +168,19 @@ class S3ObjectStore:
         *,
         multipart_threshold: int = DEFAULT_MULTIPART_THRESHOLD,
         part_size: int = DEFAULT_PART_SIZE,
+        upload_concurrency: int = DEFAULT_UPLOAD_CONCURRENCY,
     ) -> None:
         # The credential values live only inside the boto3 client; error
         # mapping below uses fixed messages, so nothing here needs them.
         if not str(bucket).strip():
             raise StorageError("object storage bucket is not configured")
-        if multipart_threshold < 0 or part_size < 1:
+        if multipart_threshold < 0 or part_size < 1 or upload_concurrency < 1:
             raise StorageError("object storage operation failed")
         self._client = client
         self._bucket = str(bucket).strip()
         self._multipart_threshold = multipart_threshold
         self._part_size = part_size
+        self._upload_concurrency = upload_concurrency
 
     @classmethod
     def from_config(
@@ -175,6 +194,7 @@ class S3ObjectStore:
         addressing_style: str = "path",
         multipart_threshold: int = DEFAULT_MULTIPART_THRESHOLD,
         part_size: int = DEFAULT_PART_SIZE,
+        upload_concurrency: int = DEFAULT_UPLOAD_CONCURRENCY,
     ) -> S3ObjectStore:
         client = _build_client(
             endpoint_url=endpoint_url,
@@ -188,6 +208,7 @@ class S3ObjectStore:
             bucket,
             multipart_threshold=multipart_threshold,
             part_size=part_size,
+            upload_concurrency=upload_concurrency,
         )
 
     @property
@@ -201,6 +222,14 @@ class S3ObjectStore:
     @property
     def multipart_threshold(self) -> int:
         return self._multipart_threshold
+
+    @property
+    def part_size(self) -> int:
+        return self._part_size
+
+    @property
+    def upload_concurrency(self) -> int:
+        return self._upload_concurrency
 
     # -------------------------------------------------------------- errors
 
@@ -519,22 +548,39 @@ class S3ObjectStore:
             upload_id = str(created.get("UploadId")) if isinstance(created, dict) else ""
             if not upload_id:
                 raise StorageError("object storage operation failed")
+            etags: dict[int, str] = {}
             part_number = 0
             for buffered in initial_parts:
                 part_number += 1
-                etag = await self._upload_part(key, upload_id, part_number, buffered)
-                parts.append({"PartNumber": part_number, "ETag": etag})
-            while True:
-                part = await anyio.to_thread.run_sync(
-                    partial(read_up_to, stream, self._part_size)
+                etags[part_number] = await self._upload_part(
+                    key, upload_id, part_number, buffered
                 )
-                if not part:
-                    break
-                digest.update(part)
-                size += len(part)
-                part_number += 1
-                etag = await self._upload_part(key, upload_id, part_number, part)
-                parts.append({"PartNumber": part_number, "ETag": etag})
+            if self._upload_concurrency <= 1:
+                while True:
+                    part = await anyio.to_thread.run_sync(
+                        partial(read_up_to, stream, self._part_size)
+                    )
+                    if not part:
+                        break
+                    digest.update(part)
+                    size += len(part)
+                    part_number += 1
+                    etags[part_number] = await self._upload_part(
+                        key, upload_id, part_number, part
+                    )
+            else:
+                size += await self._upload_parts_concurrently(
+                    key,
+                    upload_id,
+                    stream,
+                    first_part_number=part_number,
+                    digest=digest,
+                    etags=etags,
+                )
+            parts = [
+                {"PartNumber": number, "ETag": etags[number]}
+                for number in sorted(etags)
+            ]
             if not parts:
                 # A misleading size hint over an empty stream: publish empty.
                 await self._abort_quietly(key, upload_id)
@@ -563,6 +609,76 @@ class S3ObjectStore:
             raise
         await self._verify_head(key, size)
         return PutResult(key=key, sha256=digest.hexdigest(), size_bytes=size)
+
+    async def _upload_parts_concurrently(
+        self,
+        key: str,
+        upload_id: str,
+        stream: BinaryIO,
+        *,
+        first_part_number: int,
+        digest: Any,
+        etags: dict[int, str],
+    ) -> int:
+        """Feed parts from one reader to bounded-concurrency upload workers.
+
+        A single reader owns the stream, the running SHA-256 and part
+        numbering (sequential disk reads); workers only PUT parts they
+        receive, so at most ``upload_concurrency`` parts upload at once plus
+        a bounded queue of the same depth between reader and workers.
+        Returns the byte count read from ``stream``. A single failure (or
+        cancellation) cancels the group and is re-raised unwrapped, so the
+        caller's shielded abort runs exactly as on the serial path.
+        """
+
+        send_stream, receive_stream = anyio.create_memory_object_stream[
+            tuple[int, bytes]
+        ](max_buffer_size=self._upload_concurrency)
+        bytes_read = 0
+
+        async def reader() -> None:
+            nonlocal bytes_read
+            part_number = first_part_number
+            try:
+                while True:
+                    part = await anyio.to_thread.run_sync(
+                        partial(read_up_to, stream, self._part_size)
+                    )
+                    if not part:
+                        break
+                    digest.update(part)
+                    bytes_read += len(part)
+                    part_number += 1
+                    await send_stream.send((part_number, part))
+            finally:
+                with anyio.CancelScope(shield=True):
+                    await send_stream.aclose()
+
+        async def worker() -> None:
+            while True:
+                try:
+                    part_number, part = await receive_stream.receive()
+                except anyio.EndOfStream:
+                    return
+                etags[part_number] = await self._upload_part(
+                    key, upload_id, part_number, part
+                )
+
+        try:
+            async with anyio.create_task_group() as task_group:
+                task_group.start_soon(reader)
+                for _ in range(self._upload_concurrency):
+                    task_group.start_soon(worker)
+        except BaseExceptionGroup as group:
+            errors = _flatten_errors(group)
+            cancelled = anyio.get_cancelled_exc_class()
+            real = [error for error in errors if not isinstance(error, cancelled)]
+            if len(errors) == 1:
+                raise errors[0] from None
+            if len(real) == 1:
+                raise real[0] from None
+            raise
+        return bytes_read
 
     async def _upload_part(
         self, key: str, upload_id: str, part_number: int, body: bytes

@@ -8,7 +8,8 @@ Long file I/O runs on worker threads and never inside a database transaction.
 The order is deliberate:
 
 1. discover and probe the bundle (no database),
-2. hash the program source and let the partial unique index dedupe,
+2. hash the program source (captured during staging) and let the
+   partial unique index dedupe,
 3. commit a pending row, then move it to ``ingesting``,
 4. copy/move files and write ``episode.toml`` (no transaction),
 5. commit sources, duration, hash and ``status = ready``.
@@ -24,7 +25,7 @@ import io
 import logging
 import shutil
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
@@ -61,7 +62,7 @@ from app.media.storage import (
     sha256_file,
     sha256_file_async,
     slugify,
-    stage_uploads,
+    stage_uploads_with_digests,
     write_episode_toml,
 )
 from app.models.episode import Episode
@@ -151,9 +152,9 @@ class IngestService(BaseService):
         # never leave staged files or a half-created episode behind.
         await SeasonService(self._uow).require_for_show(show_id, season_id)
         try:
-            temp_root, root = await anyio.to_thread.run_sync(
+            temp_root, root, staged_digests = await anyio.to_thread.run_sync(
                 partial(
-                    stage_uploads,
+                    stage_uploads_with_digests,
                     uploads,
                     self._upload_dir,
                     max_files=settings.upload_max_files,
@@ -164,9 +165,17 @@ class IngestService(BaseService):
             raise InvalidOperationError(str(exc)) from exc
 
         try:
-            bundle = await self._discover(root)
+            # Staging hashed every file during its copy pass; discovery and
+            # the program-hash dedupe check reuse those digests instead of
+            # re-reading the staged bundle (one saved read per file, two
+            # for the program source, which was hashed twice before).
+            known_sha256 = await anyio.to_thread.run_sync(
+                partial(_staged_known_digests, temp_root, staged_digests)
+            )
+            bundle = await self._discover(root, known_sha256)
             return await self._create_episode(
-                show, title, bundle, move=True, season_id=season_id
+                show, title, bundle, move=True, season_id=season_id,
+                known_sha256=known_sha256,
             )
         finally:
             await anyio.to_thread.run_sync(shutil.rmtree, temp_root, True)
@@ -252,8 +261,9 @@ class IngestService(BaseService):
         *,
         move: bool,
         season_id: UUID,
+        known_sha256: Mapping[Path, str] | None = None,
     ) -> tuple[Episode, bool]:
-        source_hash = await self._program_hash(bundle)
+        source_hash = await self._program_hash(bundle, known_sha256)
         existing = await self._uow.repo(EpisodeRepository).get_by_source_hash(
             show.id, source_hash
         )
@@ -271,7 +281,8 @@ class IngestService(BaseService):
                 )
             )
         return await self._run_into_new_directory(
-            episode, bundle, move=move, show=show, title=episode_title
+            episode, bundle, move=move, show=show, title=episode_title,
+            known_source_hash=source_hash,
         )
 
     async def _run_into_new_directory(
@@ -282,10 +293,11 @@ class IngestService(BaseService):
         move: bool,
         show: Show | None = None,
         title: str | None = None,
+        known_source_hash: str | None = None,
     ) -> tuple[Episode, bool]:
         show = show or await self._uow.repository(Show).require(episode.show_id)
         episode_title = title or episode.title or bundle.suggested_title
-        source_hash = await self._program_hash(bundle)
+        source_hash = known_source_hash or await self._program_hash(bundle)
         episode_key = episode.id
 
         other = await self._uow.repo(EpisodeRepository).get_by_source_hash(
@@ -546,18 +558,26 @@ class IngestService(BaseService):
 
     # ------------------------------------------------------------------ helpers
 
-    async def _discover(self, root: Path) -> Bundle:
+    async def _discover(
+        self, root: Path, known_sha256: Mapping[Path, str] | None = None
+    ) -> Bundle:
         try:
-            return await discover_async(root)
+            return await discover_async(root, known_sha256=known_sha256)
         except BundlePathError as exc:
             raise InvalidOperationError(str(exc)) from exc
         except (BundleError, MediaError) as exc:
             raise InvalidMediaError(str(exc)) from exc
 
-    async def _program_hash(self, bundle: Bundle) -> str:
+    async def _program_hash(
+        self, bundle: Bundle, known_sha256: Mapping[Path, str] | None = None
+    ) -> str:
         source = bundle.hash_source
         if source is None:
             raise InvalidMediaError("the bundle has no media file to hash")
+        if known_sha256:
+            digest = known_sha256.get(source.path)
+            if digest is not None:
+                return digest
         try:
             return await sha256_file_async(source.path)
         except OSError as exc:
@@ -654,6 +674,23 @@ class IngestService(BaseService):
 
 
 # --------------------------------------------------------------------------- file work
+
+
+def _staged_known_digests(
+    temp_root: Path, digests: Mapping[str, str]
+) -> dict[Path, str]:
+    """Map staged digests (by upload-relative path) to staged file paths.
+
+    Both the staged path and its resolved form are keyed so bundle sources
+    (which discovery resolves) hit without further filesystem access here.
+    """
+
+    known: dict[Path, str] = {}
+    for relative, digest in digests.items():
+        staged = temp_root / relative
+        known[staged] = digest
+        known[staged.resolve()] = digest
+    return known
 
 
 def _hash_in_place(bundle: Bundle, root: Path) -> tuple[_StoredSource, ...]:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -19,6 +20,7 @@ from app.media.storage import (
     safe_relative_path,
     sha256_file,
     stage_uploads,
+    stage_uploads_with_digests,
 )
 from app.models.episode import Episode
 from app.models.label import Label
@@ -577,6 +579,26 @@ def test_stage_uploads_rejection_table(
         assert not uploads.exists()
     else:
         assert list(uploads.iterdir()) == []
+
+
+def test_stage_uploads_with_digests_hashes_during_copy(tmp_path: Path) -> None:
+    """Digests come from the staging copy pass itself, one per staged file."""
+
+    items = [
+        UploadItem("bundle/angles/a.bin", io.BytesIO(b"alpha")),
+        UploadItem("bundle/audio/b.bin", io.BytesIO(b"beta" * 100)),
+    ]
+
+    temp_root, bundle_root, digests = stage_uploads_with_digests(
+        items, tmp_path / "uploads", max_files=10, max_bytes=10_000
+    )
+
+    assert digests == {
+        "bundle/angles/a.bin": hashlib.sha256(b"alpha").hexdigest(),
+        "bundle/audio/b.bin": hashlib.sha256(b"beta" * 100).hexdigest(),
+    }
+    assert (bundle_root / "angles" / "a.bin").read_bytes() == b"alpha"
+    assert (temp_root / "bundle" / "audio" / "b.bin").is_file()
 
 
 async def test_upload_quotas_come_from_settings(

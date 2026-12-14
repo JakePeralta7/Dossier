@@ -261,6 +261,11 @@ def store(stub: StubS3Client) -> S3ObjectStore:
 def test_default_store_supports_conditional_put() -> None:
     default = S3ObjectStore(StubS3Client(), "bucket")
     assert default.capabilities.conditional_put is True
+    # Measured defaults (see DEFAULT_PART_SIZE in app/storage/s3.py): serial
+    # 8 MiB parts managed ~23 MB/s to the LAN endpoint, concurrent 64 MiB
+    # parts ~85 MB/s on the same bench.
+    assert default.part_size == 64 * 1024 * 1024
+    assert default.upload_concurrency == 4
 
 
 async def test_small_put_is_single_and_hashes_while_streaming(
@@ -292,8 +297,10 @@ async def test_large_put_uses_multipart_with_part_sized_parts(
     assert stub.calls.count("create_multipart_upload") == 1
     assert stub.calls.count("complete_multipart_upload") == 1
     assert stub.abort_calls == []
-    assert stub.part_sizes == [256] * 6 + [len(body) - 256 * 6]
-    assert all(size >= 256 for size in stub.part_sizes[:-1])
+    # Parts upload concurrently, so completion order (and thus the stub's
+    # append order) is not part order; the size multiset is the contract.
+    assert sorted(stub.part_sizes) == sorted([256] * 6 + [len(body) - 256 * 6])
+    assert stub.part_sizes.count(256) == 6  # every part but the tail is full
 
 
 async def test_unknown_size_stream_decides_by_spooling_to_threshold(

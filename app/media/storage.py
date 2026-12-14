@@ -188,16 +188,19 @@ def safe_relative_path(name: str) -> Path:
     return path
 
 
-def stage_uploads(
+def stage_uploads_with_digests(
     items: Sequence[UploadItem],
     upload_dir: Path,
     *,
     max_files: int,
     max_bytes: int,
-) -> tuple[Path, Path]:
+) -> tuple[Path, Path, dict[str, str]]:
     """Write uploads under a fresh temp directory, preserving relative paths.
 
-    Returns ``(temp_root, bundle_root)``. A browser folder upload usually has one
+    Returns ``(temp_root, bundle_root, digests)`` where ``digests`` maps each
+    staged file's POSIX relative path to its SHA-256, computed during the same
+    pass that copies the bytes (the copy already reads every byte, so hashing
+    separately would be a second full read). A browser folder upload usually has one
     top-level directory (``MyEpisode/angles/...``); ``bundle_root`` descends into
     it so discovery sees ``angles/`` at the root it expects.
 
@@ -217,6 +220,7 @@ def stage_uploads(
     temp_root = Path(tempfile.mkdtemp(prefix="dossier-upload-", dir=upload_dir))
 
     seen: set[str] = set()
+    digests: dict[str, str] = {}
     total_bytes = 0
     try:
         for item in items:
@@ -241,6 +245,7 @@ def stage_uploads(
             except BaseException:
                 os.close(descriptor)
                 raise
+            digest = hashlib.sha256()
             with handle:
                 while chunk := item.stream.read(CHUNK_SIZE):
                     total_bytes += len(chunk)
@@ -248,12 +253,29 @@ def stage_uploads(
                         raise ValueError(
                             f"upload exceeds the {max_bytes}-byte quota"
                         )
+                    digest.update(chunk)
                     handle.write(chunk)
+            digests[relative.as_posix()] = digest.hexdigest()
     except BaseException:
         shutil.rmtree(temp_root, ignore_errors=True)
         raise
 
-    return temp_root, _collapse_single_directory(temp_root)
+    return temp_root, _collapse_single_directory(temp_root), digests
+
+
+def stage_uploads(
+    items: Sequence[UploadItem],
+    upload_dir: Path,
+    *,
+    max_files: int,
+    max_bytes: int,
+) -> tuple[Path, Path]:
+    """Stage uploads without digests; see :func:`stage_uploads_with_digests`."""
+
+    temp_root, bundle_root, _digests = stage_uploads_with_digests(
+        items, upload_dir, max_files=max_files, max_bytes=max_bytes
+    )
+    return temp_root, bundle_root
 
 
 def _collapse_single_directory(root: Path) -> Path:
@@ -301,6 +323,7 @@ __all__ = [
     "sha256_file_async",
     "slugify",
     "stage_uploads",
+    "stage_uploads_with_digests",
     "store_file",
     "write_episode_toml",
 ]
