@@ -1136,6 +1136,119 @@ async def test_reconciler_fails_queued_when_reenqueue_cannot(
     assert again["queued_seen"] == 0
 
 
+async def test_enqueue_reset_row_discards_stale_and_retries(
+    patched_uow: UnitOfWork,
+) -> None:
+    """Fresh row + False + LIVE probe: stale arq key discarded, retry stamps."""
+
+    service = JobService(patched_uow)
+    job = await service.create("gc_resources")
+    assert job.enqueued_at is None
+    queue = FakeJobQueue(enqueue_results=[False, True], status="in_progress")
+
+    result = await service.enqueue(job, queue)  # type: ignore[arg-type]
+
+    assert result.id == job.id
+    assert result.enqueued_at is not None
+    assert [d["job_id"] for d in queue.discarded] == [job.id]
+    assert len(queue.enqueued) == 2
+
+
+async def test_enqueue_stamped_duplicate_does_not_discard(
+    patched_uow: UnitOfWork,
+) -> None:
+    """A row already stamped enqueued_at keeps the live-duplicate shortcut."""
+
+    service = JobService(patched_uow)
+    job = await service.create("gc_resources")
+    stamped = datetime.now(UTC) - timedelta(minutes=1)
+    job.enqueued_at = stamped
+    await patched_uow.session.flush()
+    queue = FakeJobQueue(enqueue_result=False, status="in_progress")
+
+    result = await service.enqueue(job, queue)  # type: ignore[arg-type]
+
+    assert result.id == job.id
+    assert queue.discarded == []
+    assert len(queue.enqueued) == 1
+
+
+async def test_reconciler_reenqueues_stale_queued_in_progress_only(
+    patched_uow: UnitOfWork,
+) -> None:
+    """DB-queued + arq in_progress-only key past stale: discard + re-enqueue."""
+
+    service = JobService(patched_uow)
+    job = await service.create("gc_resources")
+    job.enqueued_at = datetime.now(UTC) - timedelta(minutes=10)
+    await patched_uow.session.flush()
+    queue = FakeJobQueue(status="in_progress")
+
+    counts = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
+
+    assert counts["reenqueued"] == 1
+    assert [d["job_id"] for d in queue.discarded] == [job.id]
+    assert [entry["job_id"] for entry in queue.enqueued] == [job.id]
+
+
+@pytest.mark.parametrize("ongoing", [None, 0])
+async def test_reconciler_requeues_stranded_running_when_queue_idle(
+    patched_uow: UnitOfWork, ongoing: int | None
+) -> None:
+    """Running + in_progress + stale anchor + idle/unknown queue: requeue."""
+
+    service = JobService(patched_uow)
+    job = await service.create("gc_resources")
+    assert await service.mark_running(job.id)
+    job.started_at = datetime.now(UTC) - timedelta(minutes=10)
+    await patched_uow.session.flush()
+    queue = FakeJobQueue(status="in_progress", ongoing=ongoing)
+
+    counts = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
+
+    assert counts["reenqueued"] == 1
+    assert counts["running_failed"] == 0
+    assert [d["job_id"] for d in queue.discarded] == [job.id]
+    assert [entry["job_id"] for entry in queue.enqueued] == [job.id]
+    await patched_uow.session.refresh(job)
+    assert job.status == "queued"
+    assert job.started_at is None
+    assert job.enqueued_at is not None
+
+
+async def test_reconciler_leaves_running_when_queue_busy(
+    patched_uow: UnitOfWork,
+) -> None:
+    service = JobService(patched_uow)
+    job = await service.create("gc_resources")
+    assert await service.mark_running(job.id)
+    job.started_at = datetime.now(UTC) - timedelta(minutes=10)
+    await patched_uow.session.flush()
+    queue = FakeJobQueue(status="in_progress", ongoing=1)
+
+    counts = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
+
+    assert counts["reenqueued"] == 0
+    assert queue.discarded == []
+    assert queue.enqueued == []
+    await patched_uow.session.refresh(job)
+    assert job.status == "running"
+
+
+async def test_reconciler_leaves_fresh_running(patched_uow: UnitOfWork) -> None:
+    service = JobService(patched_uow)
+    job = await service.create("gc_resources")
+    assert await service.mark_running(job.id)
+    queue = FakeJobQueue(status="in_progress", ongoing=0)
+
+    counts = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
+
+    assert counts["reenqueued"] == 0
+    assert queue.discarded == []
+    assert queue.enqueued == []
+    await patched_uow.session.refresh(job)
+    assert job.status == "running"
+
 @pytest.mark.parametrize("kind", ["gc_resources", "gc_exports"])
 def test_gc_tasks_use_the_cpu_queue(kind: str) -> None:
     assert TASK_REGISTRY.get(kind).queue == "cpu"
@@ -1224,10 +1337,18 @@ class _ArqPoolStub:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, Any]] = []
+        self.values: dict[str, bytes] = {}
 
     async def zrem(self, name: str, member: str) -> int:
         self.calls.append(("zrem", (name, member)))
         return 1
+
+    async def delete(self, *keys: str) -> int:
+        self.calls.append(("delete", keys))
+        return len(keys)
+
+    async def get(self, key: str) -> bytes | None:
+        return self.values.get(key)
 
     async def enqueue_job(
         self, kind: str, *, _job_id: str, _queue_name: str, **kwargs: Any
@@ -1249,6 +1370,38 @@ async def test_enqueue_clears_stale_abort_markers_first() -> None:
         ("zrem", (queue_client.abort_jobs_ss, str(job_id))),
         ("enqueue_job", ("transcribe", str(job_id), "cpu", {})),
     ]
+
+
+async def test_discard_deletes_job_result_and_in_progress_keys() -> None:
+    pool = _ArqPoolStub()
+    queue = JobQueue(pool)  # type: ignore[arg-type]
+    job_id = UUID("01a251e0-0000-7000-8000-0000000000aa")
+
+    await queue.discard(job_id=job_id, queue="cpu")
+
+    assert pool.calls == [
+        (
+            "delete",
+            (
+                queue_client.job_key_prefix + str(job_id),
+                queue_client.result_key_prefix + str(job_id),
+                queue_client.in_progress_key_prefix + str(job_id),
+            ),
+        ),
+        ("zrem", (queue_client.abort_jobs_ss, str(job_id))),
+        ("zrem", ("cpu", str(job_id))),
+    ]
+
+
+async def test_queue_ongoing_parses_health_check() -> None:
+    pool = _ArqPoolStub()
+    queue = JobQueue(pool)  # type: ignore[arg-type]
+    key = "cpu" + queue_client.health_check_key_suffix
+    assert await queue.queue_ongoing("cpu") is None
+    pool.values[key] = b"failed=0 j_retried=0 j_ongoing=3 queued=7"
+    assert await queue.queue_ongoing("cpu") == 3
+    pool.values[key] = b"no-counter-here"
+    assert await queue.queue_ongoing("cpu") is None
 
 
 def test_lock_lease_settings_leave_room_for_the_heartbeat() -> None:

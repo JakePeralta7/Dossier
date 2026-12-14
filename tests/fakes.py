@@ -232,12 +232,17 @@ class FakeJobQueue:
         enqueue_result: bool = True,
         status_value: str = "queued",
         status: str | None = None,
+        ongoing: int | None = None,
+        enqueue_results: list[bool] | None = None,
     ) -> None:
         self.enqueued: list[dict[str, Any]] = []
         self.aborted: list[dict[str, Any]] = []
+        self.discarded: list[dict[str, Any]] = []
         self.params: list[dict[str, Any] | None] = []
         self.statuses: dict[UUID, str] = {}
         self.enqueue_result = enqueue_result
+        self.enqueue_results = list(enqueue_results) if enqueue_results else []
+        self.ongoing = ongoing
         self.status_value = status if status is not None else status_value
 
     async def enqueue(
@@ -252,9 +257,16 @@ class FakeJobQueue:
             {"kind": kind, "queue": queue, "job_id": job_id, "params": params}
         )
         self.params.append(dict(params) if params is not None else None)
-        if self.enqueue_result:
+        result = self.enqueue_results.pop(0) if self.enqueue_results else self.enqueue_result
+        if result:
             self.statuses[job_id] = "queued"
-        return self.enqueue_result
+        return result
+
+    async def discard(self, *, job_id: UUID, queue: str) -> None:
+        self.discarded.append({"job_id": job_id, "queue": queue})
+
+    async def queue_ongoing(self, queue: str) -> int | None:
+        return self.ongoing
 
     async def status(self, *, job_id: UUID, queue: str) -> str:
         return self.statuses.get(job_id, self.status_value)

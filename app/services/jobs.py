@@ -563,8 +563,12 @@ class JobService(BaseService):
         nothing stale, a live arq job, or a row that already left the active
         set. A stale ``queued`` row with a live arq job is left alone; one with
         no arq job is re-enqueued through :meth:`enqueue`, or marked ``failed``
-        with a ``reconciler:`` message when that cannot succeed. A ``running``
-        row whose arq job is gone (``not_found``/``complete``) is marked failed.
+        with a ``reconciler:`` message when that cannot succeed. A stale
+        ``queued`` row whose only arq trace is a stranded in-progress key
+        is discarded and re-enqueued; a stale ``running`` row in the same
+        state on an idle queue is CAS-reset to ``queued``, discarded and
+        re-enqueued. A ``running`` row whose arq job is gone
+        (``not_found``/``complete``) is marked failed.
         """
 
         clock = now or _now()
@@ -585,7 +589,7 @@ class JobService(BaseService):
                     continue
                 counts["queued_seen"] += 1
                 state = await queue.status(job_id=job.id, queue=queue_name)
-                if state in LIVE_ARQ_STATUSES:
+                if state in LIVE_ARQ_STATUSES and state != "in_progress":
                     counts["skipped"] += 1
                     continue
                 missing = self._missing_required_params(job)
@@ -599,6 +603,10 @@ class JobService(BaseService):
                         f"{job.kind}: {', '.join(missing)}",
                     )
                     continue
+                if state == "in_progress":
+                    # Row is queued in Postgres, so no live incarnation
+                    # holds this id: the in-progress key is stranded.
+                    await queue.discard(job_id=job.id, queue=queue_name)
                 try:
                     updated = await self.enqueue(job, queue)
                 except Exception as exc:  # noqa: BLE001 - a bad row must not stop the sweep
@@ -617,6 +625,58 @@ class JobService(BaseService):
                 if state in ("not_found", "complete"):
                     if await self.mark_failed(job.id, "reconciler: no live arq job"):
                         counts["running_failed"] += 1
+                    else:
+                        counts["skipped"] += 1
+                elif state == "in_progress":
+                    # Stranded key repair: arq reports in_progress from the
+                    # mere existence of the in-progress key, even when the
+                    # worker that set it is long gone. A stale running row
+                    # on an idle (or silent) queue has no live incarnation:
+                    # CAS it back to queued, discard the stale keys, and
+                    # enqueue fresh under the same id.
+                    anchor = job.started_at or job.enqueued_at or job.created_at
+                    if (clock - anchor).total_seconds() < stale_after_s:
+                        continue
+                    ongoing = await queue.queue_ongoing(queue_name)
+                    if ongoing is not None and ongoing != 0:
+                        continue
+                    missing = self._missing_required_params(job)
+                    if missing:
+                        if await self.mark_failed(
+                            job.id,
+                            "reconciler: cannot reconstruct parameters for "
+                            f"{job.kind}: {', '.join(missing)}",
+                        ):
+                            counts["running_failed"] += 1
+                        else:
+                            counts["skipped"] += 1
+                        continue
+                    async with self._uow.transaction():
+                        reset = await jobs.transition(
+                            job.id,
+                            from_statuses=("running",),
+                            status="queued",
+                            started_at=None,
+                            enqueued_at=None,
+                            progress=0.0,
+                            message="reconciler: worker lost; requeued",
+                        )
+                    if not reset:
+                        counts["skipped"] += 1
+                        continue
+                    await queue.discard(job_id=job.id, queue=queue_name)
+                    fresh = await jobs.require(job.id)
+                    await self._uow.session.refresh(fresh)
+                    try:
+                        updated = await self.enqueue(fresh, queue)
+                    except Exception as exc:  # noqa: BLE001 - a bad row must not stop the sweep
+                        counts["queued_failed"] += 1
+                        await self.mark_failed(
+                            job.id, f"reconciler: could not re-enqueue: {exc}"
+                        )
+                        continue
+                    if updated.status == "queued":
+                        counts["reenqueued"] += 1
                     else:
                         counts["skipped"] += 1
         return counts
@@ -684,10 +744,26 @@ class JobService(BaseService):
             return await self._stamp_enqueued(job.id)
         state = await queue.status(job_id=job.id, queue=queue_name)
         if state in LIVE_ARQ_STATUSES:
-            # A live arq job already holds this id; record that fact once.
             if job.enqueued_at is not None:
+                # A live arq job already holds this id; record that fact once.
                 return job
-            return await self._stamp_enqueued(job.id)
+            # Fresh/reset row: a LIVE probe here is a stranded stale key
+            # (an arq:in-progress:<id> key alone reports in_progress), not
+            # a running incarnation - this row was never stamped enqueued.
+            # Discard the stale traces and retry once.
+            await queue.discard(job_id=job.id, queue=queue_name)
+            retried = await queue.enqueue(
+                kind=job.kind,
+                queue=queue_name,
+                job_id=job.id,
+                params=self.enqueue_kwargs(job, params),
+            )
+            if retried:
+                return await self._stamp_enqueued(job.id)
+            state = await queue.status(job_id=job.id, queue=queue_name)
+            if state in LIVE_ARQ_STATUSES:
+                # A concurrent caller won the repopulated id; treat as held.
+                return await self._stamp_enqueued(job.id)
         raise ConflictError(
             f"job {job.id} could not be enqueued; the queue no longer holds it"
         )
