@@ -23,9 +23,11 @@ from app.repositories.person import VoiceprintRepository
 from app.repositories.track import (
     PersonMatchRepository,
     SpeakerTurnRepository,
+    TurnSpeakerEvidenceRepository,
 )
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.matches import CarryoverSelection, MatchService
+from app.services.tracks import TrackService
 from app.services.people import PersonService
 from app.services.shows import ShowService
 from tests.fakes import FakeObjectStore
@@ -606,3 +608,64 @@ async def test_carryover_api_routes(uow: UnitOfWork, client: AsyncClient) -> Non
         },
     )
     assert missing_post.status_code == 404
+
+async def test_confirm_carryover_materialises_mic_resolution_e2e(
+    uow: UnitOfWork,
+) -> None:
+    """Wired deps path: carry-over confirm materialises mic-tier resolution.
+
+    Uses the production ``get_match_service`` wiring (real audit and
+    resolution recomputers), not stub-counted hooks: after confirm, the
+    current episode's mic turns carry mic-tier materialised attribution
+    and mic evidence rows, with no explicit resolve trigger.
+    """
+    env = await _confirm_env(uow)
+    current = await uow.repository(Episode).require(env["current_id"])
+    current.workspace = "shows/carryover-e2e/episode-11"
+    await uow.commit()
+
+    store = FakeObjectStore()
+
+    # Production deps wiring (app.api.deps.get_match_service) binds the
+    # real TrackService recomputers; the store is injected because the
+    # test settings carry no S3 endpoint for a store-less construction.
+    async def _audit(episode_id: UUID) -> None:
+        await TrackService(uow, store=store).audit_episode_speakers(episode_id)
+
+    async def _resolution(episode_id: UUID) -> None:
+        await TrackService(uow, store=store).resolve_speaker_turns(episode_id)
+
+    service = MatchService(
+        uow,
+        store=store,
+        audit_recomputer=_audit,
+        resolution_recomputer=_resolution,
+    )
+    result = await service.confirm_carryover(
+        env["current_id"],
+        [
+            CarryoverSelection(cluster="mic:dana", person_id=env["dana_id"]),
+            CarryoverSelection(cluster="mic:noa", person_id=env["noa_id"]),
+        ],
+        attested=True,
+    )
+    assert result.template_episode_id == env["template_id"]
+
+    turns = await uow.repo(SpeakerTurnRepository).list_for_episode(env["current_id"])
+    by_cluster = {turn.cluster: turn for turn in turns}
+    dana_turn = by_cluster["mic:dana"]
+    noa_turn = by_cluster["mic:noa"]
+    assert dana_turn.resolution_kind == "mic"
+    assert dana_turn.resolved_person_id == env["dana_id"]
+    assert noa_turn.resolution_kind == "mic"
+    assert noa_turn.resolved_person_id == env["noa_id"]
+
+    evidence = await uow.repo(TurnSpeakerEvidenceRepository).list_for_episode(
+        env["current_id"]
+    )
+    mic_rows = [row for row in evidence if row.kind == "mic"]
+    assert {row.turn_id for row in mic_rows} == {dana_turn.id, noa_turn.id}
+    assert {row.turn_id: row.person_id for row in mic_rows} == {
+        dana_turn.id: env["dana_id"],
+        noa_turn.id: env["noa_id"],
+    }
