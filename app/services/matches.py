@@ -1462,7 +1462,7 @@ class MatchService(BaseService):
                 )
                 refreshed = await self._face_grouping(episode)
                 await self._apply_derived_seats(episode, refreshed)
-                return EnrollExemplarResult(
+                result = EnrollExemplarResult(
                     cluster=self._cluster_overview(
                         refreshed, self._group_by_key(refreshed, key)
                     ),
@@ -1476,6 +1476,9 @@ class MatchService(BaseService):
             raise ConflictError(
                 f"face cluster {key!r} was updated concurrently; retry the operation"
             ) from exc
+
+        await self._refresh_speaker_resolution(episode_id)
+        return result
 
     async def _mic_cluster_by_person(
         self, episode_id: UUID
@@ -1998,7 +2001,7 @@ class MatchService(BaseService):
                     )
                 refreshed = await self._face_grouping(episode)
                 await self._apply_derived_seats(episode, refreshed)
-                return AutoAssignRun(
+                result = AutoAssignRun(
                     enabled=gate.enabled,
                     floor=gate.floor,
                     margin=gate.margin,
@@ -2011,6 +2014,10 @@ class MatchService(BaseService):
             raise ConflictError(
                 "face clusters were updated concurrently; retry the operation"
             ) from exc
+
+        if any(row.route == "auto_assigned" for row in result.results):
+            await self._refresh_speaker_resolution(episode_id)
+        return result
 
     def _desired_seats_from_grouping(
         self, grouping: _FaceGrouping
@@ -2259,13 +2266,16 @@ class MatchService(BaseService):
                 merged = self._group_containing(
                     refreshed, self._representative(target_group).id
                 )
-                return self._cluster_overview(refreshed, merged)
+                result = self._cluster_overview(refreshed, merged)
         except DBAPIError as exc:
             if not _is_retryable(exc):
                 raise
             raise ConflictError(
                 "the face clusters were updated concurrently; retry the operation"
             ) from exc
+
+        await self._refresh_speaker_resolution(episode_id)
+        return result
 
     async def split_face_cluster(
         self, episode_id: UUID, cluster_key: str, track_ids: list[UUID]
@@ -2308,13 +2318,16 @@ class MatchService(BaseService):
                 )
                 refreshed = await self._face_grouping(episode)
                 subset = self._group_containing(refreshed, ordered[0])
-                return self._cluster_overview(refreshed, subset)
+                result = self._cluster_overview(refreshed, subset)
         except DBAPIError as exc:
             if not _is_retryable(exc):
                 raise
             raise ConflictError(
                 "the face cluster was updated concurrently; retry the operation"
             ) from exc
+
+        await self._refresh_speaker_resolution(episode_id)
+        return result
 
     async def set_face_track_excluded(
         self, episode_id: UUID, face_track_id: UUID, excluded: bool
@@ -2346,13 +2359,16 @@ class MatchService(BaseService):
                 )
                 grouping = await self._face_grouping(episode)
                 await self._apply_derived_seats(episode, grouping)
-                return self._face_overview(grouping)
+                result = self._face_overview(grouping)
         except DBAPIError as exc:
             if not _is_retryable(exc):
                 raise
             raise ConflictError(
                 "the face track was updated concurrently; retry the operation"
             ) from exc
+
+        await self._refresh_speaker_resolution(episode_id)
+        return result
 
     def _group_by_key(
         self, grouping: _FaceGrouping, key: str

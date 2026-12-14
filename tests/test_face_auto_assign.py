@@ -25,7 +25,11 @@ from app.repositories.episode import SourceRepository
 from app.repositories.match_event import MatchEventRepository
 from app.repositories.model import ModelRepository
 from app.repositories.person import FaceprintRepository, SeatRepository
-from app.repositories.track import FaceIdentityMatchRepository, FaceTrackRepository
+from app.repositories.track import (
+    FaceIdentityMatchRepository,
+    FaceTrackRepository,
+    SpeakerTurnRepository,
+)
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.episodes import EpisodeService
 from app.services.face_scoring import (
@@ -40,6 +44,7 @@ from app.services.matches import MatchService
 from app.services.people import PersonService
 from app.services.seasons import SeasonService
 from app.services.shows import ShowService
+from app.services.tracks import TrackService
 from app.services.thresholds import (
     resolve_auto_assign_thresholds,
     resolve_face_thresholds,
@@ -367,6 +372,37 @@ async def test_auto_assign_at_bar_queues_rest_and_revokes(uow: UnitOfWork) -> No
     assert revoked.person_id is None
     assert revoked.assignment_method is None
 
+
+async def test_enrol_and_exclude_refresh_speaker_resolution(uow: UnitOfWork) -> None:
+    """Face mutations re-materialise turn resolution with no other trigger."""
+    _show, episode, _sources, person_a, _person_b, tracks = await _world(uow)
+    store = FakeObjectStore()
+
+    async def _resolve(episode_id: UUID) -> None:
+        await TrackService(uow, store=store).resolve_speaker_turns(episode_id)
+
+    wired = MatchService(
+        uow, store=store, resolution_recomputer=_resolve
+    )
+    episode.workspace = f"shows/auto-{episode.id}/episode"
+    await uow.commit()
+    await _resolve(episode.id)
+    turns = await uow.repo(SpeakerTurnRepository).list_for_episode(episode.id)
+    moran = next(t for t in turns if t.cluster == "mic:moran")
+    assert moran.resolution_kind == "unattributed"
+
+    key = await _key_for(wired, episode.id, tracks["a_wide"].id)
+    await wired.enrol_face_exemplar(episode.id, key, person_id=person_a.id)
+    refreshed = await uow.repo(SpeakerTurnRepository).get(moran.id)
+    assert refreshed is not None
+    assert refreshed.resolution_kind == "face_voice"
+    assert refreshed.resolved_person_id == person_a.id
+
+    await wired.set_face_track_excluded(episode.id, tracks["a_wide"].id, True)
+    refreshed = await uow.repo(SpeakerTurnRepository).get(moran.id)
+    assert refreshed is not None
+    assert refreshed.resolution_kind == "unattributed"
+    assert refreshed.resolved_person_id is None
 
 async def test_auto_assign_kill_switch_is_suggest_only(uow: UnitOfWork) -> None:
     _show, episode, _sources, person_a, person_b, tracks = await _world(uow)

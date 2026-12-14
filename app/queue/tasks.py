@@ -70,11 +70,13 @@ async def detect_faces(
 
     await report_progress(ctx, 0.01, "face detection started")
     async with open_uow() as uow:
-        tracks = await TrackService(uow).detect_faces(
+        service = TrackService(uow)
+        tracks = await service.detect_faces(
             UUID(str(episode_id)),
             source_id=None if source_id is None else UUID(str(source_id)),
             progress=_reporter(ctx),
         )
+        await service.refresh_speaker_resolution(UUID(str(episode_id)))
         return {
             "episode_id": str(episode_id),
             "track_count": len(tracks),
