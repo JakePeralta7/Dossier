@@ -66,7 +66,7 @@ def _failure_reason(exc: BaseException, source: Path | str) -> str:
 
     strerror = getattr(exc, "strerror", None)
     if isinstance(strerror, str) and strerror.strip():
-        return strerror.strip()
+        return strerror.strip().split("?", 1)[0].strip() or "invalid media data"
     message = str(exc).strip()
     candidates: set[str] = set()
     if isinstance(source, Path):
@@ -81,6 +81,7 @@ def _failure_reason(exc: BaseException, source: Path | str) -> str:
             candidates.add(parts._replace(query="", fragment="").geturl())
     for candidate in sorted(candidates, key=len, reverse=True):
         message = message.replace(candidate, "")
+    message = message.split("?", 1)[0]
     message = re.sub(r"\s+", " ", message).strip(" :'\"")
     return message or "invalid media data"
 

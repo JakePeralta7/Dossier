@@ -609,7 +609,10 @@ class TrackService(BaseService):
             for index, source in enumerate(target_refs):
                 locator: Path | str | None = pinned_paths.get(source.id)
                 if locator is None:
-                    url = await presigned_source_url(self._store, source)
+                    try:
+                        url = await presigned_source_url(self._store, source)
+                    except StorageError:
+                        url = None
                     if url is not None:
                         locator = url
                     else:
@@ -662,6 +665,11 @@ class TrackService(BaseService):
                         locators[source.id] = url
                     elif source.id in pinned_paths:
                         locators[source.id] = pinned_paths[source.id]
+                    else:
+                        logger.warning(
+                            "no thumbnail locator for source %s; skipping thumbnails",
+                            source.key,
+                        )
             await self._write_thumbnails(root, drafts, locators, workspace_prefix=prefix)
         finally:
             if pinned:
@@ -808,6 +816,11 @@ class TrackService(BaseService):
             for draft in drafts:
                 locator = locators.get(draft.source_id)
                 if locator is None:
+                    logger.warning(
+                        "no locator for source %s; skipping thumbnail for track %s",
+                        draft.source_id,
+                        draft.id,
+                    )
                     continue
                 target = temp_dir / f"{draft.id}.jpg"
                 try:

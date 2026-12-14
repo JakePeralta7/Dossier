@@ -1472,6 +1472,117 @@ async def test_analyze_records_asd_failure_and_clears_stale_scores(
     assert stored.face_track_id is None
 
 
+class MintRaisingStore(PresignableStore):
+    """Presign-capable store whose mint always raises StorageError."""
+
+    async def presigned_get_url(self, key: str, *, expires_s: int) -> str:
+        raise StorageError("mint failed https://store.example.test/x?X-Amz-Signature=SECRET")
+
+
+class MintThenRaiseStore(PresignableStore):
+    """Mints once (sampling), then raises at thumbnail time."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.mints = 0
+
+    async def presigned_get_url(self, key: str, *, expires_s: int) -> str:
+        self.mints += 1
+        if self.mints > 1:
+            raise StorageError("mint failed https://store.example.test/x?X-Amz-Signature=SECRET")
+        return await super().presigned_get_url(key, expires_s=expires_s)
+
+
+async def _detect_faces_with_fakes(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    store: FakeObjectStore,
+) -> tuple[list[Any], list[Any], list[Any]]:
+    episode, _sources, _store = await _episode_with_sources(
+        uow, [("angle", "cam0", "angles/cam0.mp4")], store=store
+    )
+    cache = WorkingSetCache(tmp_path / "cache", max_bytes=10 * 1024 * 1024)
+    sampled_locators: list[Any] = []
+    thumb_locators: list[Any] = []
+
+    async def fake_sample(
+        path: Any,
+        *,
+        source_id: UUID | None = None,
+        **_kwargs: object,
+    ) -> list[Frame]:
+        sampled_locators.append(path)
+        return [
+            Frame(
+                image=np.zeros((120, 160, 3), dtype=np.uint8),
+                timestamp_s=index * 0.2,
+                source_id=source_id,
+                index=index,
+            )
+            for index in range(5)
+        ]
+
+    async def fake_write(video: Any, output: Path, **_kwargs: object) -> Path:
+        thumb_locators.append(video)
+        Path(output).write_bytes(b"\xff\xd8fake-jpeg")
+        return Path(output)
+
+    monkeypatch.setattr("app.services.tracks.sample_frames_async", fake_sample)
+    monkeypatch.setattr("app.services.tracks.write_thumbnail_async", fake_write)
+    monkeypatch.setattr(settings, "face_backend", "fake-face")
+    with FACE_DETECTORS.thawed():
+        _add_backend(FACE_DETECTORS, "fake-face", FakeFaceDetector)
+        tracks = await TrackService(
+            uow, datasets_dir=tmp_path / "datasets", store=store, cache=cache
+        ).detect_faces(episode.id)
+    return tracks, sampled_locators, thumb_locators
+
+
+async def test_detect_faces_mint_failure_falls_back_to_pin(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mint raising StorageError: sampling pins on demand and completes."""
+
+    tracks, sampled, thumbs = await _detect_faces_with_fakes(
+        uow, tmp_path, monkeypatch, MintRaisingStore()
+    )
+
+    assert tracks
+    assert sampled and all(isinstance(item, Path) for item in sampled)
+    assert all(item.exists() for item in sampled)
+    assert thumbs and all(isinstance(item, Path) for item in thumbs)
+
+
+async def test_thumbnail_omission_logs_warning_without_url(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """No locator at thumbnail time: warn (source key only), never the URL."""
+
+    store = MintThenRaiseStore()
+    # Importing app.main runs uvicorn logging config, which disables
+    # pre-existing loggers; restore the tracks logger so caplog sees it.
+    logging.getLogger("dossier.tracks").disabled = False
+    with caplog.at_level(logging.WARNING, logger="dossier.tracks"):
+        tracks, _sampled, thumbs = await _detect_faces_with_fakes(
+            uow, tmp_path, monkeypatch, store
+        )
+    assert store.mints == 2
+
+    assert tracks
+    assert thumbs == []
+    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert any("cam0" in r.getMessage() for r in warnings), repr(caplog.text) + repr([r.getMessage() for r in caplog.records])
+    for record in warnings:
+        message = record.getMessage()
+        assert "http" not in message
+        assert "SECRET" not in message
+        assert "X-Amz-Signature" not in message
 @pytest.mark.parametrize("case", ["cleanup-fails", "payload-write-fails"])
 async def test_analyze_asd_failure_log_cases_through_analyze(
     uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
