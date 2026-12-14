@@ -51,11 +51,11 @@ from app.services.paths import (
 from app.services.seasons import SeasonService
 from app.services.shows import ShowService
 from app.services.tracks import TrackService, _SourceRef
-from app.services.workcache import pin_sources
-from app.storage.base import StreamedObject
+from app.services.workcache import pin_sources, presigned_source_url
+from app.storage.base import StorageCapabilities, StreamedObject
 from app.storage.cache import CacheRequest, WorkingSetCache
 from tests.factories import EpisodeFactory, ShowFactory
-from tests.fakes import CountingStore
+from tests.fakes import CountingStore, FakeObjectStore
 from tests.filmcraft_fakes import FakeRunner
 from tests.media_fixtures import make_bundle, make_video, require_ffmpeg
 
@@ -85,6 +85,87 @@ async def list_keys(store: CountingStore, prefix: str) -> list[str]:
     return sorted(
         [entry.key async for entry in store.list_objects(prefix) if not entry.is_prefix]
     )
+
+_PRESIGN_CAPS = StorageCapabilities(
+    conditional_put=True,
+    multipart=True,
+    server_side_copy=True,
+    range_get=True,
+    listing=True,
+    presigned_get=True,
+)
+
+
+class PresignableStore(FakeObjectStore):
+    """Fake store that can mint presigned GET URLs (records every mint)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.presigned_calls: list[tuple[str, int]] = []
+
+    @property
+    def capabilities(self) -> StorageCapabilities:
+        return _PRESIGN_CAPS
+
+    async def presigned_get_url(self, key: str, *, expires_s: int) -> str:
+        self.presigned_calls.append((key, expires_s))
+        return (
+            f"https://store.example.test/{key}"
+            f"?X-Amz-Signature=TESTSIGNATURE&X-Amz-Expires={expires_s}"
+        )
+
+
+def _source(path: str) -> Source:
+    return Source(episode_id=uuid4(), kind="angle", key="cam-1", path=path)
+
+
+# ------------------------------------------------------- presigned_source_url
+
+
+async def test_presigned_source_url_mints_with_configured_default_expiry() -> None:
+    store = PresignableStore()
+    store.put("datasets/angles/cam.mp4", b"master-bytes")
+
+    url = await presigned_source_url(store, _source("angles/cam.mp4"))
+
+    key = "datasets/angles/cam.mp4"
+    expected_expiry = settings.storage_presigned_url_ttl_s
+    assert url == (
+        f"https://store.example.test/{key}"
+        f"?X-Amz-Signature=TESTSIGNATURE&X-Amz-Expires={expected_expiry}"
+    )
+    assert store.presigned_calls == [(key, expected_expiry)]
+
+
+async def test_presigned_source_url_honours_explicit_expiry() -> None:
+    store = PresignableStore()
+    store.put("datasets/angles/cam.mp4", b"master-bytes")
+
+    url = await presigned_source_url(store, _source("angles/cam.mp4"), expires_s=120)
+
+    assert url is not None and url.endswith("X-Amz-Expires=120")
+    assert store.presigned_calls == [("datasets/angles/cam.mp4", 120)]
+
+
+async def test_presigned_source_url_returns_none_when_store_cannot_mint() -> None:
+    store = FakeObjectStore()
+    store.put("datasets/angles/cam.mp4", b"master-bytes")
+
+    # The fake's presigned_get_url raises StorageUnsupportedError, so a
+    # None result proves the helper fell back without calling it.
+    assert await presigned_source_url(store, _source("angles/cam.mp4")) is None
+
+
+async def test_presigned_source_url_missing_object_raises_not_found() -> None:
+    store = PresignableStore()
+
+    with pytest.raises(StorageNotFoundError, match="object was not found in object storage"):
+        await presigned_source_url(store, _source("angles/cam.mp4"))
+    assert store.presigned_calls == []
+
+    # An invalid managed key fails the same way (mirrors _classify).
+    with pytest.raises(StorageNotFoundError, match="object was not found in object storage"):
+        await presigned_source_url(store, _source("../escape.mp4"))
 
 
 # ------------------------------------------------------------ cache unit tests

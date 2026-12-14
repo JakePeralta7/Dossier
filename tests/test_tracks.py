@@ -69,6 +69,8 @@ from app.services.tracks import (
     _VoiceWindow,
     _window_dbfs,
 )
+from app.storage.base import StorageCapabilities
+from app.storage.cache import WorkingSetCache
 from tests.fakes import FakeObjectStore
 from tests.media_fixtures import make_bundle, make_video, require_ffmpeg
 
@@ -91,6 +93,33 @@ class FakeFaceDetector:
             if frame.index == 0:
                 detections.append(_detection(frame, width, height, cx=0.15, score=0.8))
         return detections
+
+
+
+class PresignableStore(FakeObjectStore):
+    """Fake store that can mint presigned GET URLs (records every mint)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.presigned_calls: list[tuple[str, int]] = []
+
+    @property
+    def capabilities(self) -> StorageCapabilities:
+        return StorageCapabilities(
+            conditional_put=True,
+            multipart=True,
+            server_side_copy=True,
+            range_get=True,
+            listing=True,
+            presigned_get=True,
+        )
+
+    async def presigned_get_url(self, key: str, *, expires_s: int) -> str:
+        self.presigned_calls.append((key, expires_s))
+        return (
+            f"https://store.example.test/{key}"
+            f"?X-Amz-Signature=TESTSIGNATURE&X-Amz-Expires={expires_s}"
+        )
 
 
 def _detection(
@@ -580,6 +609,78 @@ async def test_detect_faces_clusters_replaces_rows_and_writes_thumbnails(
         key = analysis_key(prefix, f"thumbs/{track.id}.jpg")
         assert store.objects[key]
         assert len(store.objects[key]) > 0
+
+async def test_detect_faces_thumbnails_read_presigned_urls_while_sampling_pins(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Capable store: sampling stays pinned; thumbnails get fresh URLs."""
+
+    store = PresignableStore()
+    episode, sources, _store = await _episode_with_sources(
+        uow, [("angle", "cam0", "angles/cam0.mp4")], store=store
+    )
+    cache = WorkingSetCache(tmp_path / "cache", max_bytes=10 * 1024 * 1024)
+    pinned_file = cache.path_for("datasets/angles/cam0.mp4")
+
+    sampled_locators: list[Path | str] = []
+
+    async def fake_sample(
+        path: Path | str,
+        *,
+        source_id: UUID | None = None,
+        **_kwargs: object,
+    ) -> list[Frame]:
+        sampled_locators.append(path)
+        return [
+            Frame(
+                image=np.zeros((120, 160, 3), dtype=np.uint8),
+                timestamp_s=index * 0.2,
+                source_id=source_id,
+                index=index,
+            )
+            for index in range(5)
+        ]
+
+    thumb_locators: list[Path | str] = []
+
+    async def fake_write(video: Path | str, output: Path, **_kwargs: object) -> Path:
+        thumb_locators.append(video)
+        Path(output).write_bytes(b"\xff\xd8fake-jpeg")
+        return Path(output)
+
+    monkeypatch.setattr("app.services.tracks.sample_frames_async", fake_sample)
+    monkeypatch.setattr("app.services.tracks.write_thumbnail_async", fake_write)
+    monkeypatch.setattr(settings, "face_backend", "fake-face")
+    with FACE_DETECTORS.thawed():
+        _add_backend(FACE_DETECTORS, "fake-face", FakeFaceDetector)
+        tracks = await TrackService(
+            uow, datasets_dir=tmp_path / "datasets", store=store, cache=cache
+        ).detect_faces(episode.id)
+
+    assert tracks
+    # Sampling still runs under the whole-phase pin (Task 3 flips it).
+    assert sampled_locators == [pinned_file]
+    expected_url = (
+        "https://store.example.test/datasets/angles/cam0.mp4"
+        f"?X-Amz-Signature=TESTSIGNATURE&X-Amz-Expires={settings.storage_presigned_url_ttl_s}"
+    )
+    assert thumb_locators == [expected_url] * len(tracks)
+    assert store.presigned_calls == [
+        ("datasets/angles/cam0.mp4", settings.storage_presigned_url_ttl_s)
+    ]
+    # Thumbnails landed in the bucket; the bearer URL was never persisted.
+    thumbs = {
+        key: body
+        for key, body in store.objects.items()
+        if key.endswith(".jpg") and "/thumbs/" in key
+    }
+    assert set(thumbs.values()) == {b"\xff\xd8fake-jpeg"}
+    assert {track.id for track in tracks} == {
+        UUID(key.rsplit("/", 1)[-1].removesuffix(".jpg")) for key in thumbs
+    }
+    assert all(b"TESTSIGNATURE" not in body for body in store.objects.values())
 
 
 @pytest.mark.parametrize(

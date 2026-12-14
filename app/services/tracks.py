@@ -129,6 +129,7 @@ from app.services.workcache import (
     managed_source_key,
     pinned_source_path,
     pinned_source_paths,
+    presigned_source_url,
     working_set_cache,
 )
 from app.storage import datasets_store
@@ -583,8 +584,10 @@ class TrackService(BaseService):
         detector = self._make_detector()
         drafts: list[_TrackDraft] = []
         await report(0.05, "sampling angle frames")
-        # OpenCV sampling and thumbnail decode hold the angles pinned in the
-        # working-set cache (bucket masters) for the whole detection phase.
+        # OpenCV sampling holds the angles pinned in the working-set cache
+        # (bucket masters) for the whole detection phase; thumbnails below
+        # decode direct from S3 via mint-per-use presigned URLs when the
+        # store can mint them, falling back to these pinned paths.
         async with pinned_source_paths(
             self._store, self._cache, target_refs
         ) as paths:
@@ -609,7 +612,15 @@ class TrackService(BaseService):
                 )
 
             await report(0.8, "writing thumbnails")
-            await self._write_thumbnails(root, drafts, paths, workspace_prefix=prefix)
+            # Mint a fresh presigned URL per target at thumbnail time (the
+            # URLs are bearer credentials: in memory only, never logged);
+            # a store that cannot mint falls back to the pinned path.
+            locators: dict[UUID, Path | str] = {}
+            if drafts:
+                for source in target_refs:
+                    url = await presigned_source_url(self._store, source)
+                    locators[source.id] = url if url is not None else paths[source.id]
+            await self._write_thumbnails(root, drafts, locators, workspace_prefix=prefix)
         await report(0.95, "storing tracks")
 
         rows: list[FaceTrack] = []
@@ -713,7 +724,7 @@ class TrackService(BaseService):
         self,
         root: Path,
         drafts: Sequence[_TrackDraft],
-        paths: dict[UUID, Path],
+        locators: dict[UUID, Path | str],
         *,
         workspace_prefix: str | None = None,
     ) -> None:
@@ -721,18 +732,20 @@ class TrackService(BaseService):
             return
         if workspace_prefix is None:
             raise InvalidOperationError("the episode has no workspace prefix")
-        await self._write_thumbnails_to_store(workspace_prefix, drafts, paths)
+        await self._write_thumbnails_to_store(workspace_prefix, drafts, locators)
 
     async def _write_thumbnails_to_store(
         self,
         workspace_prefix: str,
         drafts: Sequence[_TrackDraft],
-        paths: dict[UUID, Path],
+        locators: dict[UUID, Path | str],
     ) -> None:
         """Render each thumbnail to a local temp, then PUT it as one object.
 
-        decoding needs a seekable local target; the JPEG is small, so it is
-        rendered into a temp directory, PUT to ``analysis/thumbs/<track>.jpg``
+        A locator is a pinned local path or a mint-per-use presigned URL
+        (bearer credential: never logged - the warning below carries the
+        track id only); the JPEG is small, so it is rendered into a temp
+        directory, PUT to ``analysis/thumbs/<track>.jpg``
         and the temp tree is removed in shielded cleanup. A failed render or
         PUT leaves no thumbnail object for that track (the API 404s it until
         the next run), exactly like a failed local write.
@@ -746,13 +759,13 @@ class TrackService(BaseService):
         )
         try:
             for draft in drafts:
-                source_path = paths.get(draft.source_id)
-                if source_path is None:
+                locator = locators.get(draft.source_id)
+                if locator is None:
                     continue
                 target = temp_dir / f"{draft.id}.jpg"
                 try:
                     await write_thumbnail_async(
-                        source_path,
+                        locator,
                         target,
                         timestamp_s=(draft.start_s + draft.end_s) / 2.0,
                         width=draft.frame_width,

@@ -100,6 +100,7 @@ from app.services.workcache import (
     pin_resources,
     pin_sources,
     pinned_source_path,
+    presigned_source_url,
     working_set_cache,
 )
 from app.storage import datasets_store
@@ -309,15 +310,24 @@ class EditBuildService(BaseService):
             mixes = select_mixes(source_refs)
 
             await _report(progress, 0.15, "probing the program source")
-            async with pinned_source_path(
-                self._store, self._cache, [program], program.id
-            ) as program_file:
-                try:
-                    probe = await probe_async(program_file)
-                except MediaError as exc:
-                    raise InvalidMediaError(
-                        f"cannot read the program source {program.path} as media"
-                    ) from exc
+            # Probe direct from S3 via a mint-per-use presigned URL when
+            # the store can mint one; otherwise pin the workcache copy.
+            # The URL is a bearer credential: in memory only, never logged.
+            # (The FilmCraft import set below still pins - it is
+            # path-bound.)
+            try:
+                probe_url = await presigned_source_url(self._store, program)
+                if probe_url is not None:
+                    probe = await probe_async(probe_url)
+                else:
+                    async with pinned_source_path(
+                        self._store, self._cache, [program], program.id
+                    ) as program_file:
+                        probe = await probe_async(program_file)
+            except MediaError as exc:
+                raise InvalidMediaError(
+                    f"cannot read the program source {program.path} as media"
+                ) from exc
             video = probe.video
             if video is None or video.width <= 0 or video.height <= 0:
                 raise InvalidMediaError(f"the program source {program.path} has no readable video")

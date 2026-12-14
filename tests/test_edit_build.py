@@ -63,6 +63,8 @@ from app.services.paths import (
     manifest_key,
     workspace_prefix_for,
 )
+from app.storage.base import StorageCapabilities
+from app.storage.cache import WorkingSetCache
 from tests.factories import EpisodeFactory, ShowFactory
 from tests.fakes import FakeObjectStore
 from tests.filmcraft_fakes import FakeRunner
@@ -74,6 +76,33 @@ PERSON_B = UUID("01a251e0-0000-7000-8000-000000000002")
 
 SEQUENCE = SequenceSettings(name="Rough cut", width=640, height=360, fps=25.0, sample_rate=48_000)
 
+
+
+
+class PresignableStore(FakeObjectStore):
+    """Fake store that can mint presigned GET URLs (records every mint)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.presigned_calls: list[tuple[str, int]] = []
+
+    @property
+    def capabilities(self) -> StorageCapabilities:
+        return StorageCapabilities(
+            conditional_put=True,
+            multipart=True,
+            server_side_copy=True,
+            range_get=True,
+            listing=True,
+            presigned_get=True,
+        )
+
+    async def presigned_get_url(self, key: str, *, expires_s: int) -> str:
+        self.presigned_calls.append((key, expires_s))
+        return (
+            f"https://store.example.test/{key}"
+            f"?X-Amz-Signature=TESTSIGNATURE&X-Amz-Expires={expires_s}"
+        )
 
 
 def rough_plan(*, fps: float = 25.0) -> RoughCutPlan:
@@ -1433,3 +1462,93 @@ async def test_real_cli_finishes_a_project_and_renders_qc_stills(
     )
     assert [still.info.width for still in qc.stills] == [640, 640]
     assert all(still.info.size_bytes > 0 for still in qc.stills)
+
+async def test_probe_reads_the_presigned_url_without_materialising_the_master(
+    uow: UnitOfWork,
+    episode: Episode,
+    datasets_dir: Path,
+    resources_dir: Path,
+    runner: FakeRunner,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Capable store: probe gets the URL; the FilmCraft import set still pins."""
+
+    store = PresignableStore()
+    cache = WorkingSetCache(tmp_path / "cache", max_bytes=10 * 1024 * 1024)
+    cache_file = cache.path_for("datasets/angles/program.mp4")
+    dana = await add_person(uow, episode.show_id, "Dana")
+    noa = await add_person(uow, episode.show_id, "Noa")
+    await add_source(
+        uow, episode, datasets_dir, key="program", path="angles/program.mp4",
+        role="program", store=store,
+    )
+    await add_source(
+        uow, episode, datasets_dir, key="cam-1", path="angles/cam-1.mp4", store=store
+    )
+    await add_source(
+        uow, episode, datasets_dir, key="cam-2", path="angles/cam-2.mp4", store=store
+    )
+    await add_source(
+        uow, episode, datasets_dir, kind="mic", key="mic-1", path="audio/mic-1.wav",
+        store=store,
+    )
+    await add_seat(uow, dana.id, "cam-1")
+    await add_seat(uow, noa.id, "cam-2")
+    await add_turn(uow, episode, "S0", 0.0, 1.0)
+    await add_turn(uow, episode, "S1", 1.0, 2.5)
+    await add_match(uow, episode, "S0", dana.id)
+    await add_match(uow, episode, "S1", noa.id)
+    await uow.commit()
+
+    probed: list[Path | str] = []
+    materialised_at_probe: list[bool] = []
+
+    async def fake_probe(locator: Path | str) -> ProbeResult:
+        probed.append(locator)
+        materialised_at_probe.append(cache_file.exists())
+        return ProbeResult(
+            path=Path("program.mp4"),
+            format_name="mp4",
+            duration_s=10.0,
+            size_bytes=1,
+            video=VideoInfo(index=0, codec="h264", width=640, height=360, fps=25.0),
+            audio=AudioInfo(index=1, codec="aac", sample_rate=48_000, channels=2),
+        )
+
+    monkeypatch.setattr(edit_build_module, "probe_async", fake_probe)
+    service = EditBuildService(
+        uow,
+        datasets_dir=datasets_dir,
+        resources_dir=resources_dir,
+        runner=runner,
+        store=store,
+        resources_store=store,
+        cache=cache,
+    )
+
+    outcome = await service.build(episode.id)
+
+    assert (outcome.revision, outcome.cut_count) == (1, 2)
+    expected_url = (
+        "https://store.example.test/datasets/angles/program.mp4"
+        f"?X-Amz-Signature=TESTSIGNATURE&X-Amz-Expires={settings.storage_presigned_url_ttl_s}"
+    )
+    assert probed == [expected_url]
+    assert materialised_at_probe == [False]
+    assert store.presigned_calls == [
+        ("datasets/angles/program.mp4", settings.storage_presigned_url_ttl_s)
+    ]
+    # The FilmCraft import set is path-bound and still pinned at cache
+    # paths; no script, revision or stored object carries the URL.
+    import_paths = [
+        path
+        for script in runner.scripts
+        for command in script
+        if command["id"] == "file.import"
+        for path in command["params"]["paths"]
+    ]
+    assert import_paths
+    assert all(path.startswith(str(cache.root)) for path in import_paths)
+    assert "TESTSIGNATURE" not in json.dumps(runner.scripts)
+    assert all(b"TESTSIGNATURE" not in body for body in store.objects.values())

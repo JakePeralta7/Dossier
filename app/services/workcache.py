@@ -102,6 +102,32 @@ def managed_source_key(source_path: str) -> str | None:
         return None
 
 
+async def presigned_source_url(
+    store: ObjectStore,
+    source: CacheSourceLike,
+    *,
+    expires_s: int | None = None,
+) -> str | None:
+    """A mint-per-use presigned GET URL for one source, or None to pin instead.
+
+    The URL is a bearer credential: return it to the caller for immediate
+    in-memory use only - never persist it and never log it (or anything
+    derived from it). A missing object or invalid managed key raises
+    ``StorageNotFoundError`` exactly like the pinned path (:func:`_classify`);
+    a store without the ``presigned_get`` capability returns ``None`` so the
+    caller falls back to the pinned working-set copy.
+    """
+
+    key = managed_source_key(source.path)
+    if key is None or await store.head(key) is None:
+        raise StorageNotFoundError("object was not found in object storage")
+    if not store.capabilities.presigned_get:
+        return None
+    return await store.presigned_get_url(
+        key, expires_s=expires_s or settings.storage_presigned_url_ttl_s
+    )
+
+
 def _sha_by_path(sources: Sequence[CacheSourceLike]) -> dict[str, str]:
     """First non-empty row digest per stored path (stream rows carry "")."""
 
@@ -294,6 +320,7 @@ __all__ = [
     "managed_source_key",
     "pin_resources",
     "pin_sources",
+    "presigned_source_url",
     "pinned_resources",
     "pinned_source_path",
     "pinned_source_paths",

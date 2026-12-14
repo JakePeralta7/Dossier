@@ -41,6 +41,8 @@ from app.services.transcribe import (
     resolve_whisper_path,
     speaker_for,
 )
+from app.storage.base import StorageCapabilities
+from app.storage.cache import WorkingSetCache
 from tests.factories import EpisodeFactory, ShowFactory
 from tests.fakes import FakeObjectStore
 
@@ -130,6 +132,33 @@ def install_extract(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Path, Path, d
 
     monkeypatch.setattr(transcribe_module, "extract_wav", fake_extract)
     return calls
+
+
+
+class PresignableStore(FakeObjectStore):
+    """Fake store that can mint presigned GET URLs (records every mint)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.presigned_calls: list[tuple[str, int]] = []
+
+    @property
+    def capabilities(self) -> StorageCapabilities:
+        return StorageCapabilities(
+            conditional_put=True,
+            multipart=True,
+            server_side_copy=True,
+            range_get=True,
+            listing=True,
+            presigned_get=True,
+        )
+
+    async def presigned_get_url(self, key: str, *, expires_s: int) -> str:
+        self.presigned_calls.append((key, expires_s))
+        return (
+            f"https://store.example.test/{key}"
+            f"?X-Amz-Signature=TESTSIGNATURE&X-Amz-Expires={expires_s}"
+        )
 
 
 # ------------------------------------------------------------------ seeding
@@ -710,6 +739,67 @@ def test_speaker_for_labels_by_turn_overlap(
     segment: TranscriptSegment, turns: Sequence[_TurnRef], expected: str | None
 ) -> None:
     assert speaker_for(segment, turns) == expected
+
+
+
+async def test_probe_reads_the_presigned_url_without_materialising_the_master(
+    uow: UnitOfWork,
+    datasets_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Capable store: probe gets the URL; only the extraction pin fills."""
+
+    store = PresignableStore()
+    seeded = await seed_episode(uow, datasets_dir, store)
+    episode: Episode = seeded["episode"]  # type: ignore[assignment]
+    cache = WorkingSetCache(tmp_path / "cache", max_bytes=10 * 1024 * 1024)
+    cache_file = cache.path_for("datasets/angles/program.mp4")
+    extracts = install_extract(monkeypatch)
+    await add_turn(uow, episode, "S0", 0.0, 1.2)
+    await uow.commit()
+
+    probed: list[Path | str] = []
+    materialised_at_probe: list[bool] = []
+
+    async def fake_probe(locator: Path | str) -> ProbeResult:
+        probed.append(locator)
+        materialised_at_probe.append(cache_file.exists())
+        return ProbeResult(
+            path=Path("program.mp4"),
+            format_name="mp4",
+            duration_s=2.4,
+            size_bytes=1,
+            video=VideoInfo(index=0, codec="h264", width=640, height=360, fps=25.0),
+            audio=AudioInfo(index=1, codec="aac", sample_rate=48_000, channels=2),
+        )
+
+    monkeypatch.setattr(transcribe_module, "probe_async", fake_probe)
+
+    await TranscribeService(
+        uow,
+        datasets_dir=datasets_dir,
+        store=store,
+        cache=cache,
+        transcriber_factory=factory_for(
+            FakeTranscriber(segments=(TranscriptSegment(0.0, 1.0, "hello"),))
+        ),
+    ).transcribe(episode.id)
+
+    expected_url = (
+        "https://store.example.test/datasets/angles/program.mp4"
+        f"?X-Amz-Signature=TESTSIGNATURE&X-Amz-Expires={settings.storage_presigned_url_ttl_s}"
+    )
+    assert probed == [expected_url]
+    assert materialised_at_probe == [False]
+    assert store.presigned_calls == [
+        ("datasets/angles/program.mp4", settings.storage_presigned_url_ttl_s)
+    ]
+    # The audio-extraction pin below the probe is unchanged (Phase 2): it
+    # still receives the pinned cache path, never the URL.
+    assert extracts[0][0] == cache_file
+    # The bearer URL was never persisted into any published object.
+    assert all(b"TESTSIGNATURE" not in body for body in store.objects.values())
 
 
 def test_speaker_for_breaks_a_tie_by_earliest_turn_then_first_cluster() -> None:

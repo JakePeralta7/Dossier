@@ -78,7 +78,11 @@ from app.services.selection import (
     select_program,
 )
 from app.services.tracks import TrackService
-from app.services.workcache import pinned_source_path, working_set_cache
+from app.services.workcache import (
+    pinned_source_path,
+    presigned_source_url,
+    working_set_cache,
+)
 from app.storage import datasets_store
 from app.storage.base import ObjectStore
 from app.storage.cache import WorkingSetCache
@@ -261,22 +265,29 @@ class TranscribeService(BaseService):
         mixes = select_mixes(source_refs)
 
         await _report(progress, 0.15, "probing the program source")
-        # ffprobe reads the pinned workcache copy of the bucket master -
-        # never a streamed bucket object; a missing object fails visibly
-        # instead of falling back to any local file.
-        async with pinned_source_path(
-            self._store,
-            self._cache,
-            [program],
-            program.id,
-            digest_sources=source_refs,
-        ) as program_file:
-            try:
-                probe = await probe_async(program_file)
-            except MediaError:
-                raise InvalidMediaError(
-                    f"cannot read the program source {program.path} as media"
-                ) from None
+        # Probe reads the bucket master direct from S3 via a mint-per-use
+        # presigned URL when the store can mint one (the header read then
+        # costs a few range GETs, not a full materialisation); otherwise it
+        # pins the workcache copy. Either way a missing object fails
+        # visibly instead of falling back to any local file. The URL is a
+        # bearer credential: used here in memory only, never logged.
+        try:
+            probe_url = await presigned_source_url(self._store, program)
+            if probe_url is not None:
+                probe = await probe_async(probe_url)
+            else:
+                async with pinned_source_path(
+                    self._store,
+                    self._cache,
+                    [program],
+                    program.id,
+                    digest_sources=source_refs,
+                ) as program_file:
+                    probe = await probe_async(program_file)
+        except MediaError:
+            raise InvalidMediaError(
+                f"cannot read the program source {program.path} as media"
+            ) from None
         audio = select_audio_source(
             program=program,
             microphones=microphones,
