@@ -4293,6 +4293,344 @@ async def test_detect_asd_others_merge_reads_program_publish_landed_mid_score(
                 await cleanup.commit()
 
 
+async def test_detect_asd_others_then_program_preserves_both_entry_sets(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets, store = await _make_episode(uow, tmp_path, angles=2, mics=1)
+    angles = sorted(
+        (source for source in episode.sources if source.kind == "angle"),
+        key=lambda source: source.key,
+    )
+    program = next(source for source in angles if source.role == "program")
+    other = next(source for source in angles if source.id != program.id)
+    program_track = await _face_track(
+        uow, episode, start_s=0.0, end_s=1.0, source=program
+    )
+    other_track = await _face_track(
+        uow, episode, start_s=0.0, end_s=2.0, source=other
+    )
+    turn = await _stored_turn(uow, episode)
+    await uow.commit()
+    monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
+    scorer = FakeAsdScorer()
+    scorer.frames = {
+        (program.id, 0.0): [0.2, 0.8],
+        (other.id, 0.0): [0.2, 0.4, 0.6],
+    }
+    _patch_asd_front_end(monkeypatch, scorer)
+    service = TrackService(uow, datasets_dir=datasets, store=store)
+    from app.services.tracks import _asd_resume_fingerprint
+
+    track_refs = [
+        _TrackRef.of(track)
+        for track in await uow.repo(FaceTrackRepository).list_for_episode(episode.id)
+    ]
+
+    # Others completes first (operator-chosen standalone order): the
+    # payload carries others only, honestly fingerprinted as others.
+    await service.detect_asd(episode.id, scope="others")
+    payload = _asd_payload(store, angles[0])
+    assert [entry["track_id"] for entry in payload["tracks"]] == [str(other_track.id)]
+    assert payload["fingerprint"] == _asd_resume_fingerprint(
+        [ref for ref in track_refs if ref.source_id == other.id],
+        duration_s=episode.duration_s,
+        scope="others",
+    )
+    assert turn.asd_score is None
+
+    # Program second: its publish is union-preserving, so the completed
+    # others work survives and the joint payload claims the all fp.
+    await service.detect_asd(episode.id, scope="program")
+    payload = _asd_payload(store, angles[0])
+    expected_order = [
+        program_track if angle.id == program.id else other_track for angle in angles
+    ]
+    assert [entry["track_id"] for entry in payload["tracks"]] == [
+        str(track.id) for track in expected_order
+    ]
+    assert payload["fingerprint"] == _asd_resume_fingerprint(
+        track_refs, duration_s=episode.duration_s, scope="all"
+    )
+    assert turn.asd_score == pytest.approx(0.8)
+    assert turn.face_track_id == program_track.id
+
+    # A program re-run over the union leaves the fused turns unchanged.
+    fused = (turn.asd_score, turn.face_track_id)
+    await service.detect_asd(episode.id, scope="program")
+    stored = await uow.repo(SpeakerTurnRepository).require(turn.id)
+    assert (stored.asd_score, stored.face_track_id) == fused
+    payload = _asd_payload(store, angles[0])
+    assert [entry["track_id"] for entry in payload["tracks"]] == [
+        str(track.id) for track in expected_order
+    ]
+
+
+async def test_detect_asd_merge_drops_entries_after_fingerprint_change(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets, store = await _make_episode(uow, tmp_path, angles=2, mics=1)
+    angles = sorted(
+        (source for source in episode.sources if source.kind == "angle"),
+        key=lambda source: source.key,
+    )
+    program = next(source for source in angles if source.role == "program")
+    other = next(source for source in angles if source.id != program.id)
+    program_track = await _face_track(
+        uow, episode, start_s=0.0, end_s=1.0, source=program
+    )
+    other_track = await _face_track(
+        uow, episode, start_s=0.0, end_s=2.0, source=other
+    )
+    turn = await _stored_turn(uow, episode)
+    await uow.commit()
+    monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
+    scorer = FakeAsdScorer()
+    scorer.frames = {
+        (program.id, 0.0): [0.2, 0.8],
+        (other.id, 0.0): [0.4],
+    }
+    _patch_asd_front_end(monkeypatch, scorer)
+    service = TrackService(uow, datasets_dir=datasets, store=store)
+    from app.services.tracks import _asd_resume_fingerprint
+
+    await service.detect_asd(episode.id, scope="program")
+
+    # A score-affecting settings change between scopes gates the
+    # carried program entries out: the others merge must not claim a
+    # joint all-scope generation over stale program scores.
+    monkeypatch.setattr(settings, "asd_device", "cuda:9")
+    track_refs = [
+        _TrackRef.of(track)
+        for track in await uow.repo(FaceTrackRepository).list_for_episode(episode.id)
+    ]
+    await service.detect_asd(episode.id, scope="others")
+    payload = _asd_payload(store, angles[0])
+    assert [entry["track_id"] for entry in payload["tracks"]] == [str(other_track.id)]
+    assert payload["fingerprint"] == _asd_resume_fingerprint(
+        [ref for ref in track_refs if ref.source_id == other.id],
+        duration_s=episode.duration_s,
+        scope="others",
+    )
+
+    # Re-running program under the new settings completes the union.
+    await service.detect_asd(episode.id, scope="program")
+    payload = _asd_payload(store, angles[0])
+    assert {entry["track_id"] for entry in payload["tracks"]} == {
+        str(program_track.id),
+        str(other_track.id),
+    }
+    assert payload["fingerprint"] == _asd_resume_fingerprint(
+        track_refs, duration_s=episode.duration_s, scope="all"
+    )
+    assert turn.asd_score == pytest.approx(0.8)
+    assert turn.face_track_id == program_track.id
+
+
+async def test_detect_asd_merge_drops_tampered_carried_entries(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets, store = await _make_episode(uow, tmp_path, angles=2, mics=1)
+    angles = sorted(
+        (source for source in episode.sources if source.kind == "angle"),
+        key=lambda source: source.key,
+    )
+    program = next(source for source in angles if source.role == "program")
+    other = next(source for source in angles if source.id != program.id)
+    await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=program)
+    other_track = await _face_track(
+        uow, episode, start_s=0.0, end_s=2.0, source=other
+    )
+    monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
+    scorer = FakeAsdScorer()
+    scorer.frames = {
+        (program.id, 0.0): [0.2, 0.8],
+        (other.id, 0.0): [0.4],
+    }
+    _patch_asd_front_end(monkeypatch, scorer)
+    service = TrackService(uow, datasets_dir=datasets, store=store)
+    await service.detect_asd(episode.id, scope="program")
+
+    # Tamper with the published program entry's source: fingerprint
+    # still matches, but entry validation must drop it on merge.
+    prefix = (
+        f"datasets/{_workspace_of(angles[0])}"
+        if _workspace_of(angles[0])
+        else "datasets"
+    )
+    key = analysis_key(prefix, "asd.json")
+    tampered = json.loads(store.objects[key])
+    tampered["tracks"][0]["source_id"] = str(new_uuid7())
+    store.objects[key] = json.dumps(tampered).encode("utf-8")
+
+    await service.detect_asd(episode.id, scope="others")
+    payload = _asd_payload(store, angles[0])
+    assert [entry["track_id"] for entry in payload["tracks"]] == [str(other_track.id)]
+
+
+async def test_detect_asd_others_after_program_failure_preserves_error(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets, store = await _make_episode(uow, tmp_path, angles=2, mics=1)
+    angles = sorted(
+        (source for source in episode.sources if source.kind == "angle"),
+        key=lambda source: source.key,
+    )
+    program = next(source for source in angles if source.role == "program")
+    other = next(source for source in angles if source.id != program.id)
+    program_track = await _face_track(
+        uow, episode, start_s=0.0, end_s=1.0, source=program
+    )
+    other_track = await _face_track(
+        uow, episode, start_s=0.0, end_s=2.0, source=other
+    )
+    turn = await _stored_turn(
+        uow, episode, asd_score=0.7, face_track_id=program_track.id
+    )
+    await uow.commit()
+    monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
+
+    def broken(_self: TrackService, _providers: Any) -> None:
+        raise RuntimeError("bad ASD artifact")
+
+    monkeypatch.setattr(TrackService, "_make_asd_scorer", broken)
+    service = TrackService(uow, datasets_dir=datasets, store=store)
+    with pytest.raises(RuntimeError, match="bad ASD artifact"):
+        await service.detect_asd(episode.id, scope="program")
+    payload = _asd_payload(store, angles[0])
+    assert payload["error"] == {"type": "RuntimeError", "message": "bad ASD artifact"}
+    stored = await uow.repo(SpeakerTurnRepository).require(turn.id)
+    assert stored.asd_score is None
+    assert stored.face_track_id is None
+
+    # Others after the program failure: entries are kept, the error
+    # signal is preserved (others cannot cure it), and the fingerprint
+    # honestly claims only the others generation.
+    scorer = FakeAsdScorer()
+    scorer.frames = {
+        (program.id, 0.0): [0.2, 0.8],
+        (other.id, 0.0): [0.4],
+    }
+    _patch_asd_front_end(monkeypatch, scorer)
+    from app.services.tracks import _asd_resume_fingerprint
+
+    await service.detect_asd(episode.id, scope="others")
+    payload = _asd_payload(store, angles[0])
+    assert payload["error"]["type"] == "RuntimeError"
+    assert [entry["track_id"] for entry in payload["tracks"]] == [str(other_track.id)]
+    assert payload["scores"] == [
+        {"track_id": str(other_track.id), "score": pytest.approx(0.4)}
+    ]
+    track_refs = [
+        _TrackRef.of(track)
+        for track in await uow.repo(FaceTrackRepository).list_for_episode(episode.id)
+    ]
+    assert payload["fingerprint"] == _asd_resume_fingerprint(
+        [ref for ref in track_refs if ref.source_id == other.id],
+        duration_s=episode.duration_s,
+        scope="others",
+    )
+    # Backfill keeps failing loudly while the error signal stands.
+    with pytest.raises(InvalidOperationError, match="failed ASD run"):
+        await service.backfill_asd_face_tracks(episode.id)
+
+    # A successful program publish clears the error and completes the
+    # union (the preserved others entries gate through).
+    await service.detect_asd(episode.id, scope="program")
+    payload = _asd_payload(store, angles[0])
+    assert "error" not in payload
+    assert {entry["track_id"] for entry in payload["tracks"]} == {
+        str(program_track.id),
+        str(other_track.id),
+    }
+    assert payload["fingerprint"] == _asd_resume_fingerprint(
+        track_refs, duration_s=episode.duration_s, scope="all"
+    )
+    assert turn.asd_score == pytest.approx(0.8)
+    assert turn.face_track_id == program_track.id
+
+
+async def test_detect_asd_program_fuse_failure_keeps_partial_for_resume(
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    require_ffmpeg()
+    episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
+    angle = next(source for source in episode.sources if source.kind == "angle")
+    tracks = [
+        await _face_track(
+            uow, episode, start_s=float(start), end_s=float(start) + 1.0,
+            source=angle,
+        )
+        for start in (0, 1)
+    ]
+    turn = await _stored_turn(uow, episode)
+    await uow.commit()
+    # Capture ids now: the publish rollback below expires ORM state.
+    track_ids = [track.id for track in tracks]
+    turn_id = turn.id
+    from types import SimpleNamespace
+
+    angle_ref = SimpleNamespace(path=angle.path, id=angle.id)  # type: ignore[arg-type]
+    scorer = FakeAsdScorer()
+    scorer.frames = {(angle.id, 0.0): [0.1], (angle.id, 1.0): [0.2]}
+    _patch_asd_front_end(monkeypatch, scorer)
+    calls: list[float] = []
+    _stub_resume_chunk_provider(monkeypatch, calls, {"at": None})
+    service = TrackService(uow, datasets_dir=datasets, store=store)
+    prefix = (
+        f"datasets/{_workspace_of(angle)}" if _workspace_of(angle) else "datasets"
+    )
+    partial_key = analysis_key(prefix, "asd.program.partial.json")
+
+    original_fuse = TrackService._fuse_asd
+
+    async def raising_fuse(_self: Any, *_args: Any, **_kwargs: Any) -> int:
+        raise RuntimeError("fuse exploded")
+
+    monkeypatch.setattr(TrackService, "_fuse_asd", raising_fuse)
+    with pytest.raises(RuntimeError, match="fuse exploded"):
+        await service.detect_asd(episode.id, scope="program")
+
+    # Scoring completed and its partial survived the publish failure:
+    # the partial is deleted only after a successful fuse+commit.
+    partial = json.loads(store.objects[partial_key])
+    assert [entry["track_id"] for entry in partial["tracks"]] == [
+        str(track_id) for track_id in track_ids
+    ]
+    payload = _asd_payload(store, angle_ref)  # type: ignore[arg-type]
+    assert payload["error"]["type"] == "RuntimeError"
+
+    monkeypatch.setattr(TrackService, "_fuse_asd", original_fuse)
+    calls.clear()
+    entries = await service.detect_asd(episode.id, scope="program")
+
+    # Every track resumes from the partial; nothing is rescored.
+    assert calls == []
+    assert [entry["score"] for entry in entries] == pytest.approx([0.1, 0.2])
+    assert partial_key not in store.objects
+    payload = _asd_payload(store, angle_ref)  # type: ignore[arg-type]
+    assert "error" not in payload
+    assert [entry["track_id"] for entry in payload["tracks"]] == [
+        str(track_id) for track_id in track_ids
+    ]
+    stored = await uow.repo(SpeakerTurnRepository).require(turn_id)
+    assert stored.asd_score == pytest.approx(0.1)
+    assert stored.face_track_id == track_ids[0]
+
+
 async def test_embed_voices_writes_normalised_analysis_file(
     uow: UnitOfWork,
     tmp_path: Path,
