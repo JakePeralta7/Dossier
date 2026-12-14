@@ -83,54 +83,73 @@ async def detect_faces(
         }
 
 
-@register_task("diarize_episode", queue="gpu:0", timeout_s=3600, max_tries=1)
+@register_task("diarize_episode", queue="cpu", timeout_s=3600, max_tries=1)
 async def diarize_episode(
     ctx: dict[str, Any], episode_id: str
 ) -> dict[str, object]:
-    async with gpu_lock(ctx, "0"):
-        await report_progress(ctx, 0.01, "diarization started")
-        async with open_uow() as uow:
-            turns = await TrackService(uow).diarize(
-                UUID(str(episode_id)), progress=_reporter(ctx)
-            )
-            return {
-                "episode_id": str(episode_id),
-                "turn_count": len(turns),
-            }
+    await report_progress(ctx, 0.01, "diarization started")
+    async with open_uow() as uow:
+        turns = await TrackService(uow).diarize(
+            UUID(str(episode_id)), progress=_reporter(ctx)
+        )
+        return {
+            "episode_id": str(episode_id),
+            "turn_count": len(turns),
+        }
 
 
-@register_task("embed_voices", queue="gpu:0", timeout_s=3600, max_tries=1)
+@register_task("embed_voices", queue="cpu", timeout_s=3600, max_tries=1)
 async def embed_voices(
     ctx: dict[str, Any], episode_id: str
 ) -> dict[str, object]:
-    async with gpu_lock(ctx, "0"):
-        await report_progress(ctx, 0.01, "voice embedding started")
-        async with open_uow() as uow:
-            service = TrackService(uow)
-            entries = await service.embed_voices(
-                UUID(str(episode_id)), progress=_reporter(ctx)
-            )
-            await service.refresh_speaker_resolution(UUID(str(episode_id)))
-            return {
-                "episode_id": str(episode_id),
-                "cluster_count": len(entries),
-            }
+    await report_progress(ctx, 0.01, "voice embedding started")
+    async with open_uow() as uow:
+        service = TrackService(uow)
+        entries = await service.embed_voices(
+            UUID(str(episode_id)), progress=_reporter(ctx)
+        )
+        await service.refresh_speaker_resolution(UUID(str(episode_id)))
+        return {
+            "episode_id": str(episode_id),
+            "cluster_count": len(entries),
+        }
 
 
 @register_task("detect_asd", queue="gpu:0", timeout_s=6 * 3600, max_tries=1)
 async def detect_asd(ctx: dict[str, Any], episode_id: str) -> dict[str, object]:
-    async with gpu_lock(ctx, "0"):
-        await report_progress(ctx, 0.01, "active-speaker scoring started")
-        async with open_uow() as uow:
-            service = TrackService(uow)
-            scores = await service.detect_asd(
-                UUID(str(episode_id)), progress=_reporter(ctx)
-            )
-            await service.refresh_speaker_resolution(UUID(str(episode_id)))
-            return {
-                "episode_id": str(episode_id),
-                "scored_count": len(scores),
-            }
+    """Score active speakers for one episode (no retries).
+
+    The spec queue stays ``gpu:0``; ``JobService.queue_for`` routes by
+    ``settings.asd_device`` (cpu -> cpu queue, non-cpu -> gpu:0) and the GPU
+    lock is taken exactly on the non-cpu path, where the gpu:0 worker's
+    max_jobs=1 already serializes and the fail-fast lock is the backstop.
+    A cpu-device run never blocks the GPU lane.
+    """
+
+    if _asd_uses_gpu():
+        async with gpu_lock(ctx, "0"):
+            return await _run_detect_asd(ctx, episode_id)
+    return await _run_detect_asd(ctx, episode_id)
+
+
+def _asd_uses_gpu() -> bool:
+    """Whether this run scores on a non-cpu ASD device (and needs the lock)."""
+
+    return str(settings.asd_device).strip().lower() != "cpu"
+
+
+async def _run_detect_asd(ctx: dict[str, Any], episode_id: str) -> dict[str, object]:
+    await report_progress(ctx, 0.01, "active-speaker scoring started")
+    async with open_uow() as uow:
+        service = TrackService(uow)
+        scores = await service.detect_asd(
+            UUID(str(episode_id)), progress=_reporter(ctx)
+        )
+        await service.refresh_speaker_resolution(UUID(str(episode_id)))
+        return {
+            "episode_id": str(episode_id),
+            "scored_count": len(scores),
+        }
 
 
 @register_task("backfill_asd_tracks", queue="cpu", timeout_s=600, max_tries=1)
@@ -151,18 +170,17 @@ async def backfill_asd_tracks(
         }
 
 
-@register_task("embed_faces", queue="gpu:0", timeout_s=3600, max_tries=1)
+@register_task("embed_faces", queue="cpu", timeout_s=3600, max_tries=1)
 async def embed_faces(ctx: dict[str, Any], episode_id: str) -> dict[str, object]:
-    async with gpu_lock(ctx, "0"):
-        await report_progress(ctx, 0.01, "face embedding started")
-        async with open_uow() as uow:
-            updated = await TrackService(uow).embed_faces(
-                UUID(str(episode_id)), progress=_reporter(ctx)
-            )
-            return {
-                "episode_id": str(episode_id),
-                "embedded_count": len(updated),
-            }
+    await report_progress(ctx, 0.01, "face embedding started")
+    async with open_uow() as uow:
+        updated = await TrackService(uow).embed_faces(
+            UUID(str(episode_id)), progress=_reporter(ctx)
+        )
+        return {
+            "episode_id": str(episode_id),
+            "embedded_count": len(updated),
+        }
 
 
 @register_task("analyze_episode", queue="gpu:0", timeout_s=6 * 3600, max_tries=1)

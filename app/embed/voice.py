@@ -225,9 +225,31 @@ class _FeatureOnnxEmbedder:
         return await anyio.to_thread.run_sync(self.embed_blocking, batch)
 
     def embed_blocking(self, samples: Sequence[np.ndarray]) -> list[list[float]]:
-        """Embed on the calling thread; one unit-norm vector per sample."""
+        """Embed on the calling thread; one unit-norm vector per sample.
 
-        return [self._embed_one(sample) for sample in samples]
+        Samples are grouped by identical feature length and each group runs
+        as one batched ``session.run`` (the graph contract is
+        ``(batch, frames, fbank_dim)``); lengths are never padded across
+        groups. One lock acquisition covers the whole call and the output
+        order matches the input order.
+        """
+
+        feature_sets = [self._features(sample) for sample in samples]
+        results: list[list[float] | None] = [None] * len(feature_sets)
+        groups: dict[int, list[int]] = {}
+        for index, features in enumerate(feature_sets):
+            groups.setdefault(int(features.shape[0]), []).append(index)
+        with self._lock:
+            for indices in groups.values():
+                vectors = self._run_batch([feature_sets[i] for i in indices])
+                for index, group_vector in zip(indices, vectors, strict=True):
+                    results[index] = group_vector
+        ordered: list[list[float]] = []
+        for vector in results:
+            if vector is None:  # pragma: no cover - every index is filled above
+                raise RuntimeError(f"{self._label} batch run dropped a sample")
+            ordered.append(vector)
+        return ordered
 
     def _features(self, sample: np.ndarray) -> np.ndarray:
         waveform = np.asarray(sample, dtype=np.float32).reshape(-1)
@@ -249,23 +271,35 @@ class _FeatureOnnxEmbedder:
             features = fit_frames(features, self.input_frames)
         return features
 
-    def _embed_one(self, sample: np.ndarray) -> list[float]:
-        features = self._features(sample)
-        tensor = features[np.newaxis, :, :].astype(np.float32)
-        with self._lock:
-            outputs = self._session.run(None, {self._input_name: tensor})
+    def _run_batch(self, feature_sets: list[np.ndarray]) -> list[list[float]]:
+        """Run one same-length group; the caller holds ``self._lock``.
+
+        Returns one unit-norm vector per input row, in input order.
+        """
+
+        tensor = np.stack(feature_sets).astype(np.float32)
+        outputs = self._session.run(None, {self._input_name: tensor})
         if not outputs:
             raise RuntimeError(f"{self._label} graph returned no outputs")
-        vector = np.asarray(outputs[0], dtype=np.float32).reshape(-1)
-        if vector.size != self.dimension:
+        matrix = np.asarray(outputs[0], dtype=np.float32)
+        if matrix.ndim != 2 or matrix.shape[0] != len(feature_sets):
             raise RuntimeError(
-                f"{self._label} returned {vector.size} dimensions, "
+                f"{self._label} returned shape {matrix.shape} for "
+                f"{len(feature_sets)} samples, expected a "
+                f"({len(feature_sets)}, {self.dimension}) embedding matrix"
+            )
+        if matrix.shape[1] != self.dimension:
+            raise RuntimeError(
+                f"{self._label} returned {matrix.shape[1]} dimensions, "
                 f"expected {self.dimension}"
             )
-        norm = float(np.linalg.norm(vector))
-        if norm == 0.0:
-            raise RuntimeError(f"{self._label} returned a zero vector")
-        return (vector / norm).tolist()
+        vectors: list[list[float]] = []
+        for row in matrix:
+            norm = float(np.linalg.norm(row))
+            if norm == 0.0:
+                raise RuntimeError(f"{self._label} returned a zero vector")
+            vectors.append((row / norm).tolist())
+        return vectors
 
     async def embed_file(self, path: Path | str) -> list[float]:
         """Decode a media file to 16 kHz mono and embed it."""

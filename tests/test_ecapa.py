@@ -23,6 +23,8 @@ def _tiny_ecapa_onnx(
     metadata_dim: int | None = None,
     frames: int = 300,
     frontend: str = "speechbrain-fbank",
+    dynamic_batch: bool = False,
+    mean_norm: bool = True,
 ) -> dict[str, str]:
     onnx = pytest.importorskip("onnx")
     pytest.importorskip("onnxruntime")
@@ -38,14 +40,26 @@ def _tiny_ecapa_onnx(
         helper.make_node("Reshape", ["mean", "shape"], ["flat"]),
         helper.make_node("MatMul", ["flat", "weight"], ["embedding"]),
     ]
+    batch_dim: int | str = "batch" if dynamic_batch else 1
     graph = helper.make_graph(
         nodes,
         "synthetic-ecapa",
-        [helper.make_tensor_value_info("feature", TensorProto.FLOAT, [1, frames, 80])],
-        [helper.make_tensor_value_info("embedding", TensorProto.FLOAT, [1, output_dim])],
+        [
+            helper.make_tensor_value_info(
+                "feature", TensorProto.FLOAT, [batch_dim, frames, 80]
+            )
+        ],
+        [
+            helper.make_tensor_value_info(
+                "embedding", TensorProto.FLOAT, [batch_dim, output_dim]
+            )
+        ],
         initializer=[
             numpy_helper.from_array(weight, name="weight"),
-            numpy_helper.from_array(np.array([1, 80], dtype=np.int64), name="shape"),
+            numpy_helper.from_array(
+                np.array([-1, 80] if dynamic_batch else [1, 80], dtype=np.int64),
+                name="shape",
+            ),
         ],
     )
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
@@ -55,7 +69,7 @@ def _tiny_ecapa_onnx(
         "normalize": "true",
         "output_dim": str(metadata_dim if metadata_dim is not None else output_dim),
         "fbank_dim": "80",
-        "mean_norm": "true",
+        "mean_norm": "true" if mean_norm else "false",
         "input_frames": str(frames),
         "frontend": frontend,
     }
@@ -107,6 +121,79 @@ def test_ecapa_onnx_rejects_runtime_width_mismatch(tmp_path: Path) -> None:
     time = np.arange(16_000) / 16_000
     with pytest.raises(RuntimeError, match="returned 128 dimensions, expected 192"):
         embedder.embed_blocking([np.sin(2 * np.pi * 220 * time).astype(np.float32)])
+
+
+def test_feature_onnx_embedder_batches_grouped_by_feature_length() -> None:
+    # Grouping contract, exercised without onnx/onnxruntime: samples whose
+    # features share a frame count run as one batched session call, other
+    # lengths run separately (never padded across lengths), and the output
+    # order matches the input order.
+    import threading
+
+    from app.embed.voice import _FeatureOnnxEmbedder
+
+    class FakeSession:
+        def __init__(self) -> None:
+            self.shapes: list[tuple[int, ...]] = []
+
+        def run(self, _outputs: object, inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
+            tensor = inputs["feature"]
+            self.shapes.append(tuple(tensor.shape))
+            # Echo each row's first frame (first 4 dims) as its embedding.
+            return [tensor[:, 0, :4].copy()]
+
+    embedder = object.__new__(_FeatureOnnxEmbedder)
+    embedder._session = FakeSession()  # type: ignore[attr-defined]
+    embedder._input_name = "feature"
+    embedder.dimension = 4
+    embedder._lock = threading.Lock()
+    embedder._features = lambda sample: sample  # type: ignore[method-assign]
+
+    def features(tag: int, frames: int) -> np.ndarray:
+        rows = np.zeros((frames, 80), dtype=np.float32)
+        rows[0, :4] = [tag, 1.0, 1.0, 1.0]
+        return rows
+
+    samples = [features(1, 5), features(2, 5), features(3, 7), features(4, 5)]
+    vectors = embedder.embed_blocking(samples)
+
+    session = embedder._session  # type: ignore[attr-defined]
+    assert session.shapes == [(3, 5, 80), (1, 7, 80)]
+    assert len(vectors) == len(samples)
+    for vector, tag in zip(vectors, [1, 2, 3, 4], strict=True):
+        expected = np.array([tag, 1.0, 1.0, 1.0], dtype=np.float32)
+        expected = expected / np.linalg.norm(expected)
+        assert np.allclose(vector, expected, rtol=1e-6, atol=1e-7)
+
+
+def test_ecapa_onnx_batched_embedding_matches_per_sample(tmp_path: Path) -> None:
+    # Parity: one batched run vs per-sample runs on a dynamic-batch graph.
+    # Tolerance is rtol=1e-5, atol=1e-6: CPU ORT may reduce a batch in a
+    # different reduction order than single rows, so last-bit equality is
+    # not promised, but downstream gates consume unit vectors and must not
+    # move at this scale.
+    # The fixture graph is a temporal mean, so it must run without mean
+    # normalisation: CMN features average to ~0 over time, and
+    # unit-normalising that near-zero vector would only amplify rounding
+    # noise rather than measure batching parity.
+    model = tmp_path / "ecapa-batch.onnx"
+    _tiny_ecapa_onnx(model, dynamic_batch=True, mean_norm=False)
+
+    from app.embed.voice import EcapaOnnxEmbedder
+
+    embedder = EcapaOnnxEmbedder(model)
+    time = np.arange(16_000) / 16_000
+    samples = [
+        (amp * np.sin(2 * np.pi * freq * time)).astype(np.float32)
+        for amp, freq in [(0.2, 220), (0.1, 330), (0.3, 440)]
+    ]
+    batched = [np.asarray(vector) for vector in embedder.embed_blocking(samples)]
+    singles = [
+        np.asarray(embedder.embed_blocking([sample])[0]) for sample in samples
+    ]
+    assert len(batched) == len(samples)
+    for batched_vector, single_vector in zip(batched, singles, strict=True):
+        assert np.allclose(batched_vector, single_vector, rtol=1e-5, atol=1e-6)
 
 
 def _tiny_ecapa_files(

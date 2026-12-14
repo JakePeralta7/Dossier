@@ -92,8 +92,12 @@ def test_queue_for_uses_the_spec_queue_by_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _routing_settings(monkeypatch, route_by_device=False, asd_device="0")
+    # detect_asd reaches gpu:0 through its unconditional device routing
+    # (asd_device="0" below), not through this spec-queue fallback.
     assert JobService.queue_for("detect_asd") == "gpu:0"
-    assert JobService.queue_for("diarize_episode") == "gpu:0"
+    assert JobService.queue_for("diarize_episode") == "cpu"
+    assert JobService.queue_for("embed_voices") == "cpu"
+    assert JobService.queue_for("embed_faces") == "cpu"
     assert JobService.queue_for("transcribe") == "cpu"
     assert JobService.queue_for("filmcraft_build") == "edit"
 
@@ -124,6 +128,40 @@ def test_queue_for_transcribe_keeps_sherpa_on_cpu(
         monkeypatch, route_by_device=False, asr_backend="sherpa", asr_device="cuda"
     )
     assert JobService.queue_for("transcribe") == "cpu"
+
+
+@pytest.mark.parametrize("route_by_device", [False, True])
+@pytest.mark.parametrize(
+    ("asd_device", "expected"),
+    [("cpu", "cpu"), ("0", "gpu:0"), ("cuda", "gpu:0"), ("CUDA", "gpu:0")],
+)
+def test_queue_for_detect_asd_routes_by_device_unconditionally(
+    monkeypatch: pytest.MonkeyPatch, route_by_device: bool, asd_device: str, expected: str
+) -> None:
+    # ASD routing is device-aware regardless of the route_by_device
+    # experiment: a cpu device must not serialize behind the gpu:0 worker.
+    _routing_settings(
+        monkeypatch, route_by_device=route_by_device, asd_device=asd_device
+    )
+    assert JobService.queue_for("detect_asd") == expected
+
+
+def test_queue_for_detect_asd_routing_leaves_route_by_device_paths_untouched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # With the experiment off, every other kind still follows its spec queue
+    # (analyze_episode keeps gpu:0 even with a cpu ASD device).
+    _routing_settings(
+        monkeypatch, route_by_device=False, asd_device="cpu", asr_device="cpu"
+    )
+    assert JobService.queue_for("analyze_episode") == "gpu:0"
+    assert JobService.queue_for("transcribe") == "cpu"
+    assert JobService.queue_for("filmcraft_build") == "edit"
+    # With the experiment on, its analyze_episode demotion is unchanged.
+    _routing_settings(
+        monkeypatch, route_by_device=True, asd_device="cpu", asr_device="cpu"
+    )
+    assert JobService.queue_for("analyze_episode") == "cpu"
 
 
 def test_device_routing_ignores_the_queue_list(
@@ -279,6 +317,76 @@ async def test_transcribe_task_takes_gpu_lock_only_on_the_cuda_gpu_worker(
     )
     await task_module.transcribe({"job_id": "job-3"}, episode_id=str(episode_id))
     assert locked == []
+
+
+async def test_detect_asd_task_takes_gpu_lock_only_for_non_cpu_device(
+    monkeypatch: pytest.MonkeyPatch, patched_uow: UnitOfWork
+) -> None:
+    from app.queue import tasks as task_module
+
+    episode_id = UUID("01a251e0-0000-7000-8000-000000000033")
+    seen: dict[str, object] = {}
+
+    class FakeService:
+        def __init__(self, uow: UnitOfWork) -> None:
+            pass
+
+        async def detect_asd(self, episode, *, progress=None):  # noqa: ANN001, ANN201
+            seen["episode"] = episode
+            return []
+
+        async def refresh_speaker_resolution(self, _episode):  # noqa: ANN001, ANN201
+            seen["refreshed"] = True
+
+    locked: list[str] = []
+
+    @asynccontextmanager
+    async def fake_gpu_lock(ctx, device="0", **kwargs):  # noqa: ANN001, ANN201
+        locked.append(device)
+        yield None
+
+    monkeypatch.setattr(task_module, "TrackService", FakeService)
+    monkeypatch.setattr(task_module, "gpu_lock", fake_gpu_lock)
+
+    # Non-cpu ASD device: the gpu_lock is the fail-fast backstop on the
+    # gpu:0 worker, and the post-scoring refresh still runs inside it.
+    monkeypatch.setattr(
+        task_module, "settings", Settings(_env_file=None, asd_device="0")
+    )
+    result = await task_module.detect_asd(
+        {"job_id": "job-1"}, episode_id=str(episode_id)
+    )
+    assert locked == ["0"]
+    assert result["scored_count"] == 0
+    assert seen["episode"] == episode_id
+    assert seen.get("refreshed") is True
+
+    # cpu device: queue_for routes the job to the cpu queue and the task
+    # must not take (or wait on) the GPU lock at all.
+    locked.clear()
+    monkeypatch.setattr(
+        task_module, "settings", Settings(_env_file=None, asd_device="cpu")
+    )
+    await task_module.detect_asd({"job_id": "job-2"}, episode_id=str(episode_id))
+    assert locked == []
+
+    # CUDA path stays fail-fast: a busy device lock propagates untouched.
+    class BusyLock:
+        async def __aenter__(self):  # noqa: ANN201
+            raise GpuBusyError("GPU 0 is busy")
+
+        async def __aexit__(self, *_exc: object) -> bool:  # noqa: ANN001, ANN201
+            return False
+
+    def busy_gpu_lock(ctx, device="0", **kwargs):  # noqa: ANN001, ANN201
+        return BusyLock()
+
+    monkeypatch.setattr(task_module, "gpu_lock", busy_gpu_lock)
+    monkeypatch.setattr(
+        task_module, "settings", Settings(_env_file=None, asd_device="cuda")
+    )
+    with pytest.raises(GpuBusyError, match="busy"):
+        await task_module.detect_asd({"job_id": "job-3"}, episode_id=str(episode_id))
 
 
 @pytest.mark.parametrize(

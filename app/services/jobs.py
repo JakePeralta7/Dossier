@@ -59,14 +59,20 @@ RERUN_SUCCEEDED_KINDS = frozenset(
         "backfill_asd_tracks",
     }
 )
-# Kinds whose compute device is operator-configurable. Device-aware routing
-# (``Settings.route_by_device``, experiment only) reads these; every other
-# kind follows its registered queue.
+# Kinds whose compute device is operator-configurable, mapped to the
+# settings field that selects it. Device-aware routing reads these; every
+# other kind follows its registered queue. ``detect_asd`` is routed
+# device-aware unconditionally (see ``_UNCONDITIONAL_DEVICE_KINDS``); the
+# rest only when the ``Settings.route_by_device`` experiment is on, except
+# ``transcribe``, which has its own always-on check in ``queue_for``.
 _DEVICE_KINDS: dict[str, str] = {
     "analyze_episode": "asd_device",
     "detect_asd": "asd_device",
     "transcribe": "asr_device",
 }
+# Kinds routed device-aware regardless of ``Settings.route_by_device``:
+# a cpu ASD run must not serialize behind the gpu:0 worker (max_jobs=1).
+_UNCONDITIONAL_DEVICE_KINDS = frozenset({"detect_asd"})
 _MAX_MESSAGE = 4000
 
 
@@ -824,9 +830,9 @@ class JobService(BaseService):
         knob selects a non-CPU device; otherwise it stays on ``cpu``. A
         GPU-queue kind without a device knob (its backends are CPU ONNX)
         falls back to ``cpu`` as well. On a CPU-only deployment every device
-        is ``cpu``, so everything routes to ``cpu``. ``transcribe`` is the
-        one exception: it is always device-routed (below), independent of
-        the experiment flag.
+        is ``cpu``, so everything routes to ``cpu``. ``transcribe`` and
+        ``detect_asd`` are the exceptions: both are always device-routed
+        (below), independent of the experiment flag.
         """
 
         _ensure_tasks()
@@ -845,6 +851,15 @@ class JobService(BaseService):
             ):
                 return "gpu:0"
             return "cpu"
+        if kind in _UNCONDITIONAL_DEVICE_KINDS:
+            # ASD scoring is the one stage with a real CUDA path, driven by
+            # asd_device: non-cpu goes to the gpu:0 worker, cpu stays on the
+            # cpu queue instead of serializing behind max_jobs=1 for nothing.
+            unconditional_field = _DEVICE_KINDS[kind]
+            device = str(
+                getattr(settings, unconditional_field, "cpu")
+            ).strip().lower()
+            return "gpu:0" if device != "cpu" else "cpu"
         if not settings.route_by_device:
             return spec.queue
         device_field = _DEVICE_KINDS.get(kind)

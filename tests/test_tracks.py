@@ -537,8 +537,13 @@ async def _episode_with_sources(
 
 def test_analysis_tasks_are_registered_on_expected_queues() -> None:
     assert TASK_REGISTRY.get("detect_faces").queue == "cpu"
-    for kind in ("diarize_episode", "embed_voices", "detect_asd", "embed_faces"):
-        assert TASK_REGISTRY.get(kind).queue == "gpu:0"
+    # CPU-only backends (sherpa provider unset, ONNX CPUExecutionProvider):
+    # registered on the cpu queue, no gpu:0 serialization.
+    for kind in ("diarize_episode", "embed_voices", "embed_faces"):
+        assert TASK_REGISTRY.get(kind).queue == "cpu"
+    # The ASD spec queue stays gpu:0; JobService.queue_for routes by
+    # asd_device (see tests/test_queue.py routing tests).
+    assert TASK_REGISTRY.get("detect_asd").queue == "gpu:0"
     backfill = TASK_REGISTRY.get("backfill_asd_tracks")
     assert backfill.queue == "cpu"
     # Full-episode ASD scoring is long-job class work (see analyze_episode).
@@ -4245,7 +4250,7 @@ async def test_embed_voices_crosstalk_gate_gates_every_mic_symmetrically(
     assert entries == []
 
 
-async def test_gpu_task_takes_and_releases_the_device_lock(
+async def test_diarize_task_runs_without_the_device_lock(
     uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from contextlib import asynccontextmanager
@@ -4303,8 +4308,9 @@ async def test_gpu_task_takes_and_releases_the_device_lock(
     ctx = {"redis": client, "job_id": str(new_uuid7())}
     await diarize_episode(ctx, str(new_uuid7()))
 
-    # The lock was actually taken while the GPU work ran, and released after.
-    assert observed_locked == [True]
+    # Diarization runs on the cpu queue without the GPU lock (sherpa
+    # provider is never raised here), so no device lease is taken at all.
+    assert observed_locked == [False]
     assert "lock:gpu:0" not in client.values
 
 
