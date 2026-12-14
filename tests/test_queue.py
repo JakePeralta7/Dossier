@@ -331,8 +331,11 @@ async def test_detect_asd_task_takes_gpu_lock_only_for_non_cpu_device(
         def __init__(self, uow: UnitOfWork) -> None:
             pass
 
-        async def detect_asd(self, episode, *, progress=None):  # noqa: ANN001, ANN201
+        async def detect_asd(  # noqa: ANN001, ANN201
+            self, episode, *, progress=None, scope="all"
+        ):
             seen["episode"] = episode
+            seen["scope"] = scope
             return []
 
         async def refresh_speaker_resolution(self, _episode):  # noqa: ANN001, ANN201
@@ -359,6 +362,7 @@ async def test_detect_asd_task_takes_gpu_lock_only_for_non_cpu_device(
     assert locked == ["0"]
     assert result["scored_count"] == 0
     assert seen["episode"] == episode_id
+    assert seen["scope"] == "all"
     assert seen.get("refreshed") is True
 
     # cpu device: queue_for routes the job to the cpu queue and the task
@@ -387,6 +391,96 @@ async def test_detect_asd_task_takes_gpu_lock_only_for_non_cpu_device(
     )
     with pytest.raises(GpuBusyError, match="busy"):
         await task_module.detect_asd({"job_id": "job-3"}, episode_id=str(episode_id))
+
+
+@pytest.mark.parametrize("route_by_device", [False, True])
+@pytest.mark.parametrize(
+    ("asd_device", "expected"),
+    [("cpu", "cpu"), ("0", "gpu:0"), ("cuda", "gpu:0")],
+)
+def test_queue_for_asd_scope_kinds_route_by_device_unconditionally(
+    monkeypatch: pytest.MonkeyPatch,
+    route_by_device: bool,
+    asd_device: str,
+    expected: str,
+) -> None:
+    # The scoped ASD kinds follow detect_asd's unconditional device
+    # routing; they are chain-internal and stay out of the rerun set.
+    _routing_settings(
+        monkeypatch, route_by_device=route_by_device, asd_device=asd_device
+    )
+    assert JobService.queue_for("detect_asd_program") == expected
+    assert JobService.queue_for("detect_asd_others") == expected
+    assert "detect_asd_program" not in RERUN_SUCCEEDED_KINDS
+    assert "detect_asd_others" not in RERUN_SUCCEEDED_KINDS
+
+
+async def test_asd_scope_tasks_pass_scope_and_refresh_only_after_program(
+    monkeypatch: pytest.MonkeyPatch, patched_uow: UnitOfWork
+) -> None:
+    from app.queue import tasks as task_module
+
+    episode_id = UUID("01a251e0-0000-7000-8000-000000000034")
+    seen: dict[str, object] = {}
+
+    class FakeService:
+        def __init__(self, uow: UnitOfWork) -> None:
+            pass
+
+        async def detect_asd(  # noqa: ANN001, ANN201
+            self, episode, *, progress=None, scope="all"
+        ):
+            seen["episode"] = episode
+            seen["scope"] = scope
+            return [{"track_id": "t", "score": 0.5}]
+
+        async def refresh_speaker_resolution(self, episode):  # noqa: ANN001, ANN201
+            seen["refreshed"] = episode
+
+    locked: list[str] = []
+
+    @asynccontextmanager
+    async def fake_gpu_lock(ctx, device="0", **kwargs):  # noqa: ANN001, ANN201
+        locked.append(device)
+        yield None
+
+    monkeypatch.setattr(task_module, "TrackService", FakeService)
+    monkeypatch.setattr(task_module, "gpu_lock", fake_gpu_lock)
+
+    # cpu device: no lock; program forwards its scope and refreshes.
+    monkeypatch.setattr(
+        task_module, "settings", Settings(_env_file=None, asd_device="cpu")
+    )
+    result = await task_module.detect_asd_program(
+        {"job_id": "job-p"}, episode_id=str(episode_id)
+    )
+    assert result["scored_count"] == 1
+    assert seen["scope"] == "program"
+    assert seen["refreshed"] == episode_id
+    assert locked == []
+
+    # Others: forwards its scope and never refreshes (fusion already
+    # published the final turn values in the program pass).
+    seen.pop("refreshed", None)
+    result = await task_module.detect_asd_others(
+        {"job_id": "job-o"}, episode_id=str(episode_id)
+    )
+    assert result["scored_count"] == 1
+    assert seen["scope"] == "others"
+    assert "refreshed" not in seen
+    assert locked == []
+
+    # Non-cpu device: both scoped tasks take the fail-fast GPU lock.
+    monkeypatch.setattr(
+        task_module, "settings", Settings(_env_file=None, asd_device="0")
+    )
+    await task_module.detect_asd_program(
+        {"job_id": "job-p2"}, episode_id=str(episode_id)
+    )
+    await task_module.detect_asd_others(
+        {"job_id": "job-o2"}, episode_id=str(episode_id)
+    )
+    assert locked == ["0", "0"]
 
 
 @pytest.mark.parametrize(

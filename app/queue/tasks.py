@@ -126,10 +126,35 @@ async def detect_asd(ctx: dict[str, Any], episode_id: str) -> dict[str, object]:
     A cpu-device run never blocks the GPU lane.
     """
 
-    if _asd_uses_gpu():
-        async with gpu_lock(ctx, "0"):
-            return await _run_detect_asd(ctx, episode_id)
-    return await _run_detect_asd(ctx, episode_id)
+    return await _asd_task_body(ctx, episode_id, scope="all", refresh=True)
+
+
+@register_task("detect_asd_program", queue="gpu:0", timeout_s=2 * 3600, max_tries=1)
+async def detect_asd_program(ctx: dict[str, Any], episode_id: str) -> dict[str, object]:
+    """Score and fuse the program angle only, then refresh resolution.
+
+    Chain-internal companion of detect_asd (not a standalone UI kind):
+    the program pass publishes the program entries and the fused turn
+    scores so review-ready attribution is visible before the others
+    tail runs. Device-aware routing and the conditional GPU lock are
+    exactly as for detect_asd.
+    """
+
+    return await _asd_task_body(ctx, episode_id, scope="program", refresh=True)
+
+
+@register_task("detect_asd_others", queue="gpu:0", timeout_s=4 * 3600, max_tries=1)
+async def detect_asd_others(ctx: dict[str, Any], episode_id: str) -> dict[str, object]:
+    """Score the non-program angles and merge their entries into asd.json.
+
+    No fusion and no resolution refresh: fusion reads the program
+    angle only, so the program pass already published the final turn
+    values and a refresh here would be a no-op rewrite. Device-aware
+    routing and the conditional GPU lock are exactly as for
+    detect_asd.
+    """
+
+    return await _asd_task_body(ctx, episode_id, scope="others", refresh=False)
 
 
 def _asd_uses_gpu() -> bool:
@@ -138,14 +163,32 @@ def _asd_uses_gpu() -> bool:
     return str(settings.asd_device).strip().lower() != "cpu"
 
 
-async def _run_detect_asd(ctx: dict[str, Any], episode_id: str) -> dict[str, object]:
+async def _asd_task_body(
+    ctx: dict[str, Any], episode_id: str, *, scope: str, refresh: bool
+) -> dict[str, object]:
+    """Run one ASD scope under the GPU lock exactly on the non-cpu path."""
+
+    if _asd_uses_gpu():
+        async with gpu_lock(ctx, "0"):
+            return await _run_detect_asd(ctx, episode_id, scope=scope, refresh=refresh)
+    return await _run_detect_asd(ctx, episode_id, scope=scope, refresh=refresh)
+
+
+async def _run_detect_asd(
+    ctx: dict[str, Any],
+    episode_id: str,
+    *,
+    scope: str = "all",
+    refresh: bool = True,
+) -> dict[str, object]:
     await report_progress(ctx, 0.01, "active-speaker scoring started")
     async with open_uow() as uow:
         service = TrackService(uow)
         scores = await service.detect_asd(
-            UUID(str(episode_id)), progress=_reporter(ctx)
+            UUID(str(episode_id)), progress=_reporter(ctx), scope=scope
         )
-        await service.refresh_speaker_resolution(UUID(str(episode_id)))
+        if refresh:
+            await service.refresh_speaker_resolution(UUID(str(episode_id)))
         return {
             "episode_id": str(episode_id),
             "scored_count": len(scores),
@@ -505,6 +548,8 @@ async def train_asd(
 __all__ = [
     "backfill_asd_tracks",
     "detect_asd",
+    "detect_asd_others",
+    "detect_asd_program",
     "detect_faces",
     "diarize_episode",
     "embed_faces",

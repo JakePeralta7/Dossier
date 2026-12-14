@@ -68,11 +68,15 @@ RERUN_SUCCEEDED_KINDS = frozenset(
 _DEVICE_KINDS: dict[str, str] = {
     "analyze_episode": "asd_device",
     "detect_asd": "asd_device",
+    "detect_asd_program": "asd_device",
+    "detect_asd_others": "asd_device",
     "transcribe": "asr_device",
 }
 # Kinds routed device-aware regardless of ``Settings.route_by_device``:
 # a cpu ASD run must not serialize behind the gpu:0 worker (max_jobs=1).
-_UNCONDITIONAL_DEVICE_KINDS = frozenset({"detect_asd"})
+_UNCONDITIONAL_DEVICE_KINDS = frozenset(
+    {"detect_asd", "detect_asd_program", "detect_asd_others"}
+)
 _MAX_MESSAGE = 4000
 
 
@@ -831,7 +835,7 @@ class JobService(BaseService):
         GPU-queue kind without a device knob (its backends are CPU ONNX)
         falls back to ``cpu`` as well. On a CPU-only deployment every device
         is ``cpu``, so everything routes to ``cpu``. ``transcribe`` and
-        ``detect_asd`` are the exceptions: both are always device-routed
+        the ``detect_asd*`` kinds are the exceptions: they are always device-routed
         (below), independent of the experiment flag.
         """
 

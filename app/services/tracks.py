@@ -82,7 +82,7 @@ from app.models.source import Source
 from app.models.speaker_audit import EpisodeSpeakerAudit
 from app.models.speaker_evidence import TurnSpeakerEvidence
 from app.models.speaker_turn import SpeakerTurn
-from app.repositories.episode import SourceRepository
+from app.repositories.episode import EpisodeRepository, SourceRepository
 from app.repositories.person import MicRepository, PersonRepository, VoiceprintRepository
 from app.repositories.track import (
     EpisodeSpeakerAuditRepository,
@@ -1672,6 +1672,8 @@ class TrackService(BaseService):
         workspace_prefix: str,
         fingerprint: str,
         tracks: Sequence[_TrackRef],
+        *,
+        partial_filename: str = "asd.partial.json",
     ) -> tuple[dict[UUID, dict[str, Any]], dict[UUID, float]]:
         """Completed per-track entries from an interrupted detect_asd run.
 
@@ -1681,10 +1683,11 @@ class TrackService(BaseService):
         is also cross-checked against its DB track (source match,
         origin inside the track interval, finite scores); mismatches
         are dropped so a stale or edited partial can never inject
-        foreign frames into the final assembly.
+        foreign frames into the final assembly. ``partial_filename``
+        selects the scope's partial file (see ``_ASD_PARTIAL_FILENAMES``).
         """
 
-        key = analysis_key(workspace_prefix, "asd.partial.json")
+        key = analysis_key(workspace_prefix, partial_filename)
         if await self._store.head(key) is None:
             return {}, {}
         try:
@@ -1780,75 +1783,51 @@ class TrackService(BaseService):
             )
         return done, scores
 
-    async def detect_asd(
-        self, episode_id: UUID, progress: Progress | None = None
-    ) -> list[dict[str, Any]]:
-        """Score every angle's face tracks and fuse ASD into speaker turns.
+    async def _score_asd_scope(
+        self,
+        *,
+        episode_duration_s: float | None,
+        root: Path,
+        prefix: str,
+        scoped_angles: list[_SourceRef],
+        by_source: dict[UUID, list[_TrackRef]],
+        ordered_ids: list[UUID],
+        fingerprint: str,
+        partial_filename: str,
+        report: Progress,
+    ) -> tuple[dict[UUID, dict[str, Any]], dict[UUID, float], dict[UUID, list[float]]]:
+        """Score one ASD scope's tracks, resuming from its partial file.
 
-        ``analysis/asd.json`` carries per-frame scores for every angle source
-        (sorted by ``key``) plus the aggregate per-track means the review code
-        already reads. The program angle's frames then set
-        ``speaker_turn.asd_score`` and ``face_track_id`` through
-        :meth:`_fuse_asd` (smoothing, competition and aggregation per the
-        ``asd_*`` settings; the defaults keep the historical maximum
-        in-turn frame score).
+        The per-angle chunk-streaming loop shared by every scope: angles
+        are visited in key order, completed tracks resume from the scope
+        partial under ``fingerprint``, and each finished track rewrites
+        the partial before progress is reported, so a kill loses at most
+        the track in flight.
         """
-
-        report = progress or _noop_progress
-        episode = await self._episode(episode_id)
-        sources = await self._sources(episode.id)
-        tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(episode.id)
-        root, prefix = await self._workspace_ref(episode, sources)
-        angles = sorted(
-            (_SourceRef.of(source) for source in sources if source.kind == "angle"),
-            key=lambda source: source.key,
-        )
-        track_refs = [_TrackRef.of(track) for track in tracks]
-        episode_key = episode.id
-        await self._uow.end_read_transaction()
-        if not angles:
-            with suppress(Exception):
-                await self._store.delete(
-                    analysis_key(prefix, "asd.partial.json")
-                )
-            await self._write_analysis(
-                "asd.json", {"scores": [], "tracks": []}, root=root, workspace_prefix=prefix
-            )
-            await self._fuse_asd(episode_key, program_id=None, tracks=[], frames={})
-            await report(1.0, "no angle sources to score")
-            return []
-
-        by_source: dict[UUID, list[_TrackRef]] = defaultdict(list)
-        for track in track_refs:
-            by_source[track.source_id].append(track)
 
         # One crop provider per angle: the source frame rate is probed once and
         # reused for every track of that angle. All providers feed the single
         # scorer this call builds. The scored angles stay pinned in the
         # working-set cache while ffprobe/crops/decode read them.
-        scored_angles = [source for source in angles if by_source.get(source.id)]
+        scored_angles = [source for source in scoped_angles if by_source.get(source.id)]
         frames_by_track: dict[UUID, list[float]] = {}
-        # Incremental persistence: after each track, the completed
-        # entries are rewritten to analysis/asd.partial.json under a
-        # resume fingerprint (model + score-affecting config + track
-        # set). A timeout/cancel loses at most the track in flight;
-        # a re-run under the same fingerprint skips completed tracks.
-        # The final asd.json assembly below stays all-or-nothing.
-        ordered_ids = [
-            track.id
-            for source in angles
+        scoped_tracks = [
+            track
+            for source in scoped_angles
             for track in by_source.get(source.id, [])
         ]
-        fingerprint = _asd_resume_fingerprint(
-            track_refs, duration_s=episode.duration_s
-        )
+        # Incremental persistence: after each track, the completed entries
+        # are rewritten to this scope's partial file under its resume
+        # fingerprint (model + score-affecting config + scoped track set).
+        # A timeout/cancel loses at most the track in flight; a re-run
+        # under the same fingerprint skips completed tracks.
         done, done_scores = await self._load_asd_partial(
-            prefix, fingerprint, track_refs
+            prefix, fingerprint, scoped_tracks, partial_filename=partial_filename
         )
 
         async def write_partial() -> None:
             await self._write_analysis(
-                "asd.partial.json",
+                partial_filename,
                 {
                     "fingerprint": fingerprint,
                     "tracks": [done[tid] for tid in ordered_ids if tid in done],
@@ -1861,6 +1840,7 @@ class TrackService(BaseService):
                 root=root,
                 workspace_prefix=prefix,
             )
+
         async with pinned_source_paths(
             self._store, self._cache, scored_angles
         ) as paths:
@@ -1872,7 +1852,7 @@ class TrackService(BaseService):
             # when enabled a stored detection may be used only within the
             # effective face-sampling interval of the target timestamp,
             # capped at 2.0 s by the provider regardless of that interval.
-            sampling_every_s, _ = _face_sampling(episode.duration_s)
+            sampling_every_s, _ = _face_sampling(episode_duration_s)
             for source in scored_angles:
                 path = paths[source.id]
                 info = await probe_async(path)
@@ -1888,7 +1868,7 @@ class TrackService(BaseService):
             total_tracks = max(1, len(ordered_ids))
             completed_count = 0
 
-            for source in angles:
+            for source in scoped_angles:
                 source_tracks = by_source.get(source.id, [])
                 if not source_tracks or not providers:
                     continue
@@ -1944,7 +1924,9 @@ class TrackService(BaseService):
                 }
                 finished_ids: set[UUID] = set()
 
-                async def finish_track(track: _TrackRef, frame_scores: list[float]) -> None:
+                async def finish_track(
+                    track: _TrackRef, frame_scores: list[float]
+                ) -> None:
                     nonlocal completed_count
                     frames_by_track[track.id] = frame_scores
                     done[track.id] = {
@@ -2044,48 +2026,297 @@ class TrackService(BaseService):
                 for track, _data in pending:
                     if track.id not in finished_ids and track.id not in done:
                         await finish_track(track, pending_scores[track.id])
+        return done, done_scores, frames_by_track
 
-        # All-or-nothing assembly: every scored angle track exactly
-        # once, in deterministic angle/track order, whether its scores
-        # came from this run or a resumed partial.
-        frame_entries = [done[tid] for tid in ordered_ids if tid in done]
-        entries = [
-            {"track_id": str(tid), "score": done_scores[tid]}
-            for tid in ordered_ids
-            if tid in done
-        ]
-        payload: dict[str, Any]
-        if frame_entries:
-            payload = {
-                "source_id": str(angles[0].id),
-                "fps": 25,
-                "fingerprint": fingerprint,
-                "tracks": frame_entries,
-                "scores": entries,
-            }
+    async def detect_asd(
+        self,
+        episode_id: UUID,
+        progress: Progress | None = None,
+        *,
+        scope: str = "all",
+    ) -> list[dict[str, Any]]:
+        """Score face tracks and fuse ASD into speaker turns, by scope.
+
+        ``scope`` selects the angle subset: ``"all"`` (the default, and the
+        historical behavior) scores every angle, ``"program"`` only the
+        program angle (``role == "program"``, else the first angle by key),
+        and ``"others"`` every remaining angle. Each scope resumes from
+        its own partial file under its own fingerprint (see
+        ``_asd_resume_fingerprint``).
+
+        A program or all run writes analysis/asd.json with its scope's
+        entries and fuses the program angle's frames into
+        ``speaker_turn.asd_score``/``face_track_id`` through ``_fuse_asd``. An
+        others run instead merges its entries into the existing
+        ``asd.json`` (see ``_publish_asd_others``) and neither fuses nor
+        clears: fusion reads the program angle only, so the turns
+        already carry the final values. A failed program run records
+        the error payload and clears stale turn scores via
+        ``_record_asd_failure`` before re-raising; the caller of an all
+        run (analyze) keeps that duty, and an others failure leaves
+        turns and the published scores untouched. The publish
+        read-modify-write runs under the episode row lock
+        (``EpisodeRepository.lock``), the transcribe-publication
+        precedent, so a concurrent standalone run cannot lose a merge
+        or have its write clobbered by a stale snapshot.
+        """
+
+        if scope not in ("program", "others", "all"):
+            raise InvalidOperationError(
+                f"unknown ASD scope {scope!r}; "
+                "expected 'program', 'others' or 'all'"
+            )
+        report = progress or _noop_progress
+        episode = await self._episode(episode_id)
+        sources = await self._sources(episode.id)
+        tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(episode.id)
+        root, prefix = await self._workspace_ref(episode, sources)
+        angles = sorted(
+            (_SourceRef.of(source) for source in sources if source.kind == "angle"),
+            key=lambda source: source.key,
+        )
+        track_refs = [_TrackRef.of(track) for track in tracks]
+        episode_key = episode.id
+        await self._uow.end_read_transaction()
+        if not angles:
+            if scope == "others":
+                # Nothing to score or merge, and others never fuses or
+                # rewrites the published payload on its own.
+                await report(1.0, "no angle sources to score")
+                return []
+            async with self._uow.transaction():
+                await self._uow.repo(EpisodeRepository).lock(episode_key)
+                for partial_filename in _ASD_PARTIAL_FILENAMES.values():
+                    with suppress(Exception):
+                        await self._store.delete(
+                            analysis_key(prefix, partial_filename)
+                        )
+                await self._write_analysis(
+                    "asd.json",
+                    {"scores": [], "tracks": []},
+                    root=root,
+                    workspace_prefix=prefix,
+                )
+                await self._fuse_asd(episode_key, program_id=None, tracks=[], frames={})
+            await report(1.0, "no angle sources to score")
+            return []
+
+        by_source: dict[UUID, list[_TrackRef]] = defaultdict(list)
+        for track in track_refs:
+            by_source[track.source_id].append(track)
+        program = _resolve_program_angle(angles)
+        if scope == "program":
+            scoped_angles = [program]
+        elif scope == "others":
+            scoped_angles = [source for source in angles if source.id != program.id]
         else:
-            payload = {
-                "source_id": str(angles[0].id),
-                "scores": [],
-                "tracks": [],
-            }
-        await self._write_analysis(
-            "asd.json", payload, root=root, workspace_prefix=prefix
+            scoped_angles = angles
+        scoped_ids = {source.id for source in scoped_angles}
+        scoped_tracks = [
+            track for track in track_refs if track.source_id in scoped_ids
+        ]
+        ordered_ids = [
+            track.id
+            for source in scoped_angles
+            for track in by_source.get(source.id, [])
+        ]
+        fingerprint = _asd_resume_fingerprint(
+            scoped_tracks, duration_s=episode.duration_s, scope=scope
         )
-        with suppress(Exception):
-            await self._store.delete(analysis_key(prefix, "asd.partial.json"))
-        program = next(
-            (source for source in angles if source.role == "program"), angles[0]
-        )
-        await self._fuse_asd(
-            episode_key,
-            program_id=program.id,
-            tracks=[track for track in track_refs if track.source_id == program.id],
-            frames=frames_by_track,
-            origins={track.id: float(track.start_s) for track in track_refs},
-        )
+        partial_filename = _ASD_PARTIAL_FILENAMES[scope]
+
+        try:
+            done, done_scores, frames_by_track = await self._score_asd_scope(
+                episode_duration_s=episode.duration_s,
+                root=root,
+                prefix=prefix,
+                scoped_angles=scoped_angles,
+                by_source=by_source,
+                ordered_ids=ordered_ids,
+                fingerprint=fingerprint,
+                partial_filename=partial_filename,
+                report=report,
+            )
+            # Assembly: every scored track exactly once, in deterministic
+            # angle/track order, whether its scores came from this run or
+            # a resumed partial.
+            frame_entries = [done[tid] for tid in ordered_ids if tid in done]
+            entries = [
+                {"track_id": str(tid), "score": done_scores[tid]}
+                for tid in ordered_ids
+                if tid in done
+            ]
+            if scope == "others":
+                await self._publish_asd_others(
+                    episode_key,
+                    root=root,
+                    prefix=prefix,
+                    angles=angles,
+                    track_refs=track_refs,
+                    ordered_ids=[
+                        track.id
+                        for source in angles
+                        for track in by_source.get(source.id, [])
+                    ],
+                    new_frame_entries=frame_entries,
+                    new_scores={
+                        str(tid): done_scores[tid]
+                        for tid in ordered_ids
+                        if tid in done
+                    },
+                    duration_s=episode.duration_s,
+                )
+            else:
+                payload = _asd_payload(
+                    str(angles[0].id), fingerprint, frame_entries, entries
+                )
+                async with self._uow.transaction():
+                    await self._uow.repo(EpisodeRepository).lock(episode_key)
+                    await self._write_analysis(
+                        "asd.json", payload, root=root, workspace_prefix=prefix
+                    )
+                    with suppress(Exception):
+                        await self._store.delete(
+                            analysis_key(prefix, partial_filename)
+                        )
+                    await self._fuse_asd(
+                        episode_key,
+                        program_id=program.id,
+                        tracks=[
+                            track
+                            for track in track_refs
+                            if track.source_id == program.id
+                        ],
+                        frames=frames_by_track,
+                        origins={
+                            track.id: float(track.start_s) for track in track_refs
+                        },
+                    )
+        except Exception as exc:
+            if scope == "program":
+                # The program pass owns fusion, so its failure owns the
+                # stale-score clearing too (mirrors analyze's all-scope
+                # recording); an others failure must leave the fused
+                # turns and published program scores exactly as they are.
+                detail = redact_paths(str(exc), settings.asd_model_path)
+                await self._record_asd_failure(
+                    episode_key,
+                    episode=episode,
+                    sources=sources,
+                    error_type=type(exc).__name__,
+                    message=detail,
+                )
+            raise
         await report(0.95 if frame_entries else 1.0, f"scored {len(entries)} tracks")
         return entries
+
+    async def _publish_asd_others(
+        self,
+        episode_id: UUID,
+        *,
+        root: Path,
+        prefix: str,
+        angles: list[_SourceRef],
+        track_refs: list[_TrackRef],
+        ordered_ids: list[UUID],
+        new_frame_entries: list[dict[str, Any]],
+        new_scores: dict[str, float],
+        duration_s: float | None,
+    ) -> None:
+        """Merge others-scope entries into asd.json under the episode lock.
+
+        The existing payload is read inside the lock (never snapshotted
+        before scoring), so a program publish that landed while this
+        scope was scoring survives the merge. Entries are keyed by
+        track id, overlaid with the new others entries, and rewritten
+        in the all-angle deterministic order with today's payload
+        shape: ``source_id`` is ``angles[0]``, and the fingerprint is the
+        all-scope resume fingerprint over every track. A missing,
+        malformed or error-marked existing payload contributes no
+        entries (best effort, like the stats reader); the merged file
+        then carries the others entries only and no ``error`` key. No
+        fusion happens here: fusion reads the program angle only. A
+        program-scope publish landing after this merge intentionally
+        resets the file to program-only (today's overwrite semantics);
+        the others scope must then run again to re-merge.
+        """
+
+        new_by_id = {
+            str(entry["track_id"]): entry
+            for entry in new_frame_entries
+            if isinstance(entry.get("track_id"), str)
+        }
+        async with self._uow.transaction():
+            await self._uow.repo(EpisodeRepository).lock(episode_id)
+            frame_by_id: dict[str, dict[str, Any]] = {}
+            score_by_id: dict[str, float] = {}
+            key = analysis_key(prefix, "asd.json")
+            if await self._store.head(key) is not None:
+                existing: Any = None
+                try:
+                    existing = json.loads(await _get_store_text(self._store, key))
+                except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                    logger.warning(
+                        "ignoring malformed asd.json while merging ASD "
+                        "others entries: %s",
+                        exc,
+                    )
+                if isinstance(existing, dict) and existing.get("error") is None:
+                    raw_tracks = existing.get("tracks")
+                    if isinstance(raw_tracks, list):
+                        for entry in raw_tracks:
+                            if isinstance(entry, dict) and isinstance(
+                                entry.get("track_id"), str
+                            ):
+                                frame_by_id[entry["track_id"]] = entry
+                    raw_scores = existing.get("scores")
+                    if isinstance(raw_scores, list):
+                        for item in raw_scores:
+                            if not isinstance(item, dict):
+                                continue
+                            raw_score = item.get("score")
+                            if (
+                                isinstance(item.get("track_id"), str)
+                                and isinstance(raw_score, (int, float))
+                                and not isinstance(raw_score, bool)
+                                and math.isfinite(float(raw_score))
+                            ):
+                                score_by_id[item["track_id"]] = float(raw_score)
+            frame_by_id.update(new_by_id)
+            score_by_id.update(new_scores)
+            frame_entries: list[dict[str, Any]] = []
+            entries: list[dict[str, Any]] = []
+            for track_id in ordered_ids:
+                track_key = str(track_id)
+                entry = frame_by_id.get(track_key)
+                if entry is None:
+                    continue
+                frame_entries.append(entry)
+                score = score_by_id.get(track_key)
+                if score is None:
+                    raw_values = entry.get("frame_scores")
+                    values = [
+                        float(value)
+                        for value in raw_values
+                        if isinstance(value, (int, float))
+                        and not isinstance(value, bool)
+                        and math.isfinite(float(value))
+                    ] if isinstance(raw_values, list) else []
+                    score = float(np.mean(values)) if values else 0.0
+                entries.append({"track_id": track_key, "score": score})
+            fingerprint = _asd_resume_fingerprint(
+                track_refs, duration_s=duration_s, scope="all"
+            )
+            await self._write_analysis(
+                "asd.json",
+                _asd_payload(str(angles[0].id), fingerprint, frame_entries, entries),
+                root=root,
+                workspace_prefix=prefix,
+            )
+            with suppress(Exception):
+                await self._store.delete(
+                    analysis_key(prefix, _ASD_PARTIAL_FILENAMES["others"])
+                )
 
     async def _fuse_asd(
         self,
@@ -4192,8 +4423,49 @@ def _asd_frame_better(
 ASD_SCORER_CODE_VERSION = "asd-code-v2"
 
 
+# Per-scope ASD partial files. The all scope keeps the historical
+# filename so an interrupted legacy run resumes across this split;
+# the scoped passes write their own files so a mid-program kill never
+# invalidates (or is invalidated by) a mid-others kill.
+_ASD_PARTIAL_FILENAMES: dict[str, str] = {
+    "program": "asd.program.partial.json",
+    "others": "asd.others.partial.json",
+    "all": "asd.partial.json",
+}
+
+
+def _resolve_program_angle(angles: Sequence[_SourceRef]) -> _SourceRef:
+    """The program angle: role ``"program"`` if present, else ``angles[0]``."""
+
+    return next(
+        (source for source in angles if source.role == "program"), angles[0]
+    )
+
+
+def _asd_payload(
+    source_id: str,
+    fingerprint: str,
+    frame_entries: list[dict[str, Any]],
+    entries: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """The ``asd.json`` payload shape backfill and stats already read."""
+
+    if frame_entries:
+        return {
+            "source_id": source_id,
+            "fps": 25,
+            "fingerprint": fingerprint,
+            "tracks": frame_entries,
+            "scores": entries,
+        }
+    return {"source_id": source_id, "scores": [], "tracks": []}
+
+
 def _asd_resume_fingerprint(
-    tracks: Sequence[_TrackRef], *, duration_s: float | None = None
+    tracks: Sequence[_TrackRef],
+    *,
+    duration_s: float | None = None,
+    scope: str = "all",
 ) -> str:
     """Resume key for incremental ASD scoring (see detect_asd).
 
@@ -4204,11 +4476,15 @@ def _asd_resume_fingerprint(
     tracked crops are on, and the full track set (ids, intervals,
     boxes, detections). Fusion-only settings (smoothing,
     competition, aggregation) are excluded on purpose: they
-    re-apply at fuse time and must not invalidate stored scores.
+    re-apply at fuse time and must not invalidate stored scores. The
+    scope label and the track subset passed in partition the resume
+    space by ASD scope: a program-track change reshapes only the
+    program (and all) fingerprints, never the others one.
     """
 
     digest = hashlib.sha256()
     digest.update(ASD_SCORER_CODE_VERSION.encode("utf-8"))
+    digest.update(b"scope:" + scope.encode("utf-8"))
     model_path = Path(settings.asd_model_path)
     try:
         digest.update(model_path.read_bytes())
