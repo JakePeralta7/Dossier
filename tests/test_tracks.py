@@ -28,6 +28,7 @@ from app.media.probe import probe_async
 from app.media.storage import UploadItem
 from app.models.episode import Episode
 from app.models.face_track import FaceTrack
+from app.models.person_match import PersonMatch
 from app.models.source import Source
 from app.models.speaker_turn import SpeakerTurn
 from app.models.voiceprint import Voiceprint
@@ -37,6 +38,7 @@ from app.repositories.track import (
     EpisodeSpeakerAuditRepository,
     FaceTrackRepository,
     SpeakerTurnRepository,
+    TurnSpeakerEvidenceRepository,
 )
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.episodes import EpisodeService
@@ -1533,6 +1535,141 @@ async def test_analyze_asd_failure_log_cases_through_analyze(
         # The stale-score cleanup still ran despite the payload failure.
         assert stored.asd_score is None
 
+
+async def test_analyze_refreshes_resolution_after_embed_voices_before_asd(
+    uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mid-pipeline refresh publishes mic/voiceprint attribution before ASD.
+
+    Regression: inside analyze() the only refresh used to run after the
+    ASD tail, so voiceprint-tier attribution waited for the whole ASD
+    pass (or vanished into its failure path), unlike the standalone
+    embed_voices task which refreshes right after embedding. With ASD
+    stubbed to raise, the turns must already be attributed from
+    mic/voiceprint evidence when ASD is entered, and the final refresh
+    must still run afterwards.
+    """
+    episode, _sources, store = await _episode_with_sources(
+        uow, [("angle", "cam0", "angles/cam0.mp4")]
+    )
+    ada = await PersonService(uow).create(episode.show_id, "Ada")
+    ben = await PersonService(uow).create(episode.show_id, "Ben")
+
+    def vector(*coords: float) -> list[float]:
+        values = [0.0] * 192
+        for index, value in enumerate(coords):
+            values[index] = value
+        return values
+
+    uow.session.add_all(
+        [
+            Voiceprint(
+                person_id=ada.id, model="eres2net", embedding=vector(1.0), quality=1.0
+            ),
+            Voiceprint(
+                person_id=ben.id, model="eres2net", embedding=vector(0.0, 1.0), quality=1.0
+            ),
+        ]
+    )
+    # _episode_with_sources lands workspace resolution on the datasets root.
+    store.objects[analysis_key("datasets", "voiceprints.json")] = json.dumps(
+        [
+            {
+                "cluster": "S0",
+                "model": "eres2net",
+                "windows": [
+                    {
+                        "start_s": 20.0,
+                        "end_s": 24.0,
+                        "quality": 1.0,
+                        "vector": vector(1.0),
+                    }
+                ],
+            }
+        ]
+    ).encode()
+    await _stored_turn(uow, episode, cluster="mic:ada", start_s=0.0, end_s=10.0)
+    await _stored_turn(uow, episode, cluster="S0", start_s=20.0, end_s=28.0)
+    uow.session.add(
+        PersonMatch(
+            episode_id=episode.id, cluster="mic:ada", person_id=ada.id, confirmed=True
+        )
+    )
+    await uow.commit()
+
+    _patch_analysis_pipeline(
+        monkeypatch, tracks=[object()], turns=[object()], asd=RuntimeError("asd boom")
+    )
+    order: list[str] = []
+    at_asd_entry: dict[str, tuple[UUID | None, str | None]] = {}
+    evidence_kinds_at_asd_entry: dict[str, list[str]] = {}
+
+    patched_voices = TrackService.embed_voices
+
+    async def recording_voices(
+        self: TrackService, episode_id: UUID, progress: Any = None
+    ) -> list[Any]:
+        order.append("embed_voices")
+        return await patched_voices(self, episode_id, progress=progress)
+
+    monkeypatch.setattr(TrackService, "embed_voices", recording_voices)
+
+    original_refresh = TrackService.refresh_speaker_resolution
+
+    async def recording_refresh(self: TrackService, episode_id: UUID) -> None:
+        order.append("refresh")
+        await original_refresh(self, episode_id)
+
+    monkeypatch.setattr(TrackService, "refresh_speaker_resolution", recording_refresh)
+
+    async def failing_asd(
+        self: TrackService, episode_id: UUID, progress: Any = None
+    ) -> list[dict[str, Any]]:
+        order.append("detect_asd")
+        # Snapshot what an observer sees the moment ASD starts: the
+        # mid-pipeline refresh must already have materialised both tiers.
+        turns_now = await self._uow.repo(SpeakerTurnRepository).list_for_episode(
+            episode_id
+        )
+        at_asd_entry.update(
+            {
+                turn.cluster: (turn.resolved_person_id, turn.resolution_kind)
+                for turn in turns_now
+            }
+        )
+        evidence = await self._uow.repo(
+            TurnSpeakerEvidenceRepository
+        ).list_for_episode(episode_id)
+        for row in evidence:
+            turn_id = row.turn_id
+            cluster = next(t.cluster for t in turns_now if t.id == turn_id)
+            evidence_kinds_at_asd_entry.setdefault(cluster, []).append(row.kind)
+        raise RuntimeError("asd boom")
+
+    monkeypatch.setattr(TrackService, "detect_asd", failing_asd)
+
+    result = await TrackService(uow, store=store).analyze(episode.id)
+
+    # Refresh between embed_voices and detect_asd, and again at the end.
+    assert order == ["embed_voices", "refresh", "detect_asd", "refresh"]
+    assert at_asd_entry == {
+        "mic:ada": (ada.id, "mic"),
+        "S0": (ada.id, "voiceprint"),
+    }
+    assert evidence_kinds_at_asd_entry == {
+        "mic:ada": ["mic"],
+        "S0": ["voiceprint"],
+    }
+    # ASD failure is still recorded and analyze continues without it.
+    assert result["asd_error"] == "RuntimeError: asd boom"
+    assert result["asd_count"] == 0
+    # The final refresh leaves the mic/voiceprint attribution in place.
+    stored = await uow.repo(SpeakerTurnRepository).list_for_episode(episode.id)
+    by_cluster = {turn.cluster: turn for turn in stored}
+    assert by_cluster["mic:ada"].resolved_person_id == ada.id
+    assert by_cluster["mic:ada"].resolution_kind == "mic"
+    assert by_cluster["S0"].resolved_person_id == ada.id
+    assert by_cluster["S0"].resolution_kind == "voiceprint"
 
 async def test_energy_vad_diarization_makes_one_turn_per_mic(
     uow: UnitOfWork, tmp_path: Path

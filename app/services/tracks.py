@@ -451,6 +451,13 @@ class TrackService(BaseService):
         voices = await self.embed_voices(
             episode_key, progress=_segment(report, 0.62, 0.95)
         )
+        # Publish mic/voiceprint attribution before the ASD tail, mirroring
+        # the standalone embed_voices task. Resolution is recompute-from-
+        # evidence (idempotent, and the mic/voiceprint tiers need no ASD
+        # artifact), so this is safe mid-pipeline: voiceprint-tier rows are
+        # visible even if ASD then fails or runs long. The final refresh
+        # below still re-resolves once ASD scores exist.
+        await self.refresh_speaker_resolution(episode_key)
         asd_count = 0
         asd_error: str | None = None
         if asd_enabled and has_angles and turns:
