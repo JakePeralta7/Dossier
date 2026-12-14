@@ -646,7 +646,7 @@ def test_face_auto_assign_suggest_only_0023() -> None:
     engine = create_engine(url, poolclass=NullPool)
     try:
         with engine.begin() as connection:
-            fitted_id = connection.execute(
+            connection.execute(
                 text(
                     "INSERT INTO model (kind, name, version, path, metrics) VALUES "
                     "('face', 'sface', 'fitted', '', "

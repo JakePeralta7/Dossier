@@ -44,11 +44,11 @@ from app.services.matches import MatchService
 from app.services.people import PersonService
 from app.services.seasons import SeasonService
 from app.services.shows import ShowService
-from app.services.tracks import TrackService
 from app.services.thresholds import (
     resolve_auto_assign_thresholds,
     resolve_face_thresholds,
 )
+from app.services.tracks import TrackService
 from tests.fakes import FakeObjectStore
 
 
