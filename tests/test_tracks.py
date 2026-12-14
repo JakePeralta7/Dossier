@@ -610,12 +610,12 @@ async def test_detect_faces_clusters_replaces_rows_and_writes_thumbnails(
         assert store.objects[key]
         assert len(store.objects[key]) > 0
 
-async def test_detect_faces_thumbnails_read_presigned_urls_while_sampling_pins(
+async def test_detect_faces_sampling_and_thumbnails_read_presigned_urls(
     uow: UnitOfWork,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Capable store: sampling stays pinned; thumbnails get fresh URLs."""
+    """Capable store: sampling and thumbnails get fresh URLs; nothing pins."""
 
     store = PresignableStore()
     episode, sources, _store = await _episode_with_sources(
@@ -660,15 +660,19 @@ async def test_detect_faces_thumbnails_read_presigned_urls_while_sampling_pins(
         ).detect_faces(episode.id)
 
     assert tracks
-    # Sampling still runs under the whole-phase pin (Task 3 flips it).
-    assert sampled_locators == [pinned_file]
     expected_url = (
         "https://store.example.test/datasets/angles/cam0.mp4"
         f"?X-Amz-Signature=TESTSIGNATURE&X-Amz-Expires={settings.storage_presigned_url_ttl_s}"
     )
+    # Sampling decodes direct from S3: the sampler received the presigned
+    # URL string and no master was materialized into the cache.
+    assert sampled_locators == [expected_url]
+    assert not pinned_file.exists()
     assert thumb_locators == [expected_url] * len(tracks)
+    # One mint just before sampling, one fresh mint at thumbnail time.
     assert store.presigned_calls == [
-        ("datasets/angles/cam0.mp4", settings.storage_presigned_url_ttl_s)
+        ("datasets/angles/cam0.mp4", settings.storage_presigned_url_ttl_s),
+        ("datasets/angles/cam0.mp4", settings.storage_presigned_url_ttl_s),
     ]
     # Thumbnails landed in the bucket; the bearer URL was never persisted.
     thumbs = {

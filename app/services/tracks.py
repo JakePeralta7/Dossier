@@ -127,6 +127,7 @@ from app.services.thresholds import resolve_match_thresholds
 from app.services.voiceprints import load_voiceprint_entries_from_store
 from app.services.workcache import (
     managed_source_key,
+    pin_sources,
     pinned_source_path,
     pinned_source_paths,
     presigned_source_url,
@@ -584,17 +585,39 @@ class TrackService(BaseService):
         detector = self._make_detector()
         drafts: list[_TrackDraft] = []
         await report(0.05, "sampling angle frames")
-        # OpenCV sampling holds the angles pinned in the working-set cache
-        # (bucket masters) for the whole detection phase; thumbnails below
-        # decode direct from S3 via mint-per-use presigned URLs when the
-        # store can mint them, falling back to these pinned paths.
-        async with pinned_source_paths(
-            self._store, self._cache, target_refs
-        ) as paths:
+        # Face sampling decodes direct from S3 via mint-per-use presigned
+        # URLs (minted just before each source is sampled) when the store
+        # can mint them; capability-off sources are pinned as a subset for
+        # the phase. URLs are bearer credentials: in memory only, never
+        # logged. Thumbnails below mint fresh URLs (Task 2) with fallback
+        # to any pinned path.
+        pinned_paths: dict[UUID, Path] = {}
+        pinned: list[Path] = []
+        if not self._store.capabilities.presigned_get:
+            pinned_paths, pinned = await pin_sources(
+                self._store, self._cache, target_refs, digest_sources=target_refs
+            )
+        try:
             for index, source in enumerate(target_refs):
-                path = paths[source.id]
+                locator: Path | str | None = pinned_paths.get(source.id)
+                if locator is None:
+                    url = await presigned_source_url(self._store, source)
+                    if url is not None:
+                        locator = url
+                    else:
+                        # The store lost the capability after the subset
+                        # pin above; pin this source on demand.
+                        on_demand, newly_pinned = await pin_sources(
+                            self._store,
+                            self._cache,
+                            [source],
+                            digest_sources=target_refs,
+                        )
+                        pinned_paths.update(on_demand)
+                        pinned.extend(path for path in newly_pinned if path not in pinned)
+                        locator = on_demand[source.id]
                 frames = await sample_frames_async(
-                    path,
+                    locator,
                     sample_every_s=every_s,
                     max_frames=max_frames,
                     source_id=source.id,
@@ -612,15 +635,31 @@ class TrackService(BaseService):
                 )
 
             await report(0.8, "writing thumbnails")
-            # Mint a fresh presigned URL per target at thumbnail time (the
-            # URLs are bearer credentials: in memory only, never logged);
-            # a store that cannot mint falls back to the pinned path.
+            # Mint a fresh presigned URL at thumbnail time, only for
+            # sources that produced drafts (the URLs are bearer
+            # credentials: in memory only, never logged); a store that
+            # cannot mint, or a transient mint failure, falls back to the
+            # pinned path when one exists, else the thumbnail is skipped.
             locators: dict[UUID, Path | str] = {}
             if drafts:
+                needed = {draft.source_id for draft in drafts}
                 for source in target_refs:
-                    url = await presigned_source_url(self._store, source)
-                    locators[source.id] = url if url is not None else paths[source.id]
+                    if source.id not in needed:
+                        continue
+                    try:
+                        url = await presigned_source_url(self._store, source)
+                    except StorageError:
+                        url = None
+                    if url is not None:
+                        locators[source.id] = url
+                    elif source.id in pinned_paths:
+                        locators[source.id] = pinned_paths[source.id]
             await self._write_thumbnails(root, drafts, locators, workspace_prefix=prefix)
+        finally:
+            if pinned:
+                self._cache.unpin(pinned)
+                with anyio.CancelScope(shield=True):
+                    await anyio.to_thread.run_sync(self._cache.evict)
         await report(0.95, "storing tracks")
 
         rows: list[FaceTrack] = []

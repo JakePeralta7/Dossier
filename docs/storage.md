@@ -668,8 +668,8 @@ where the row has one - never existence-only**; a corrupt or replaced
 entry is refetched or rejected. Managed masters are immutable
 post-ingest by construction, so no stale-master path exists.
 
-**Direct-from-S3 reads.** Probe and thumbnail reads (and, once the
-sampling flip lands, face frame sampling) need no materialisation when
+**Direct-from-S3 reads.** Probe, thumbnail, and face-sampling reads
+need no materialisation when
 the bucket can mint presigned GET URLs: the job mints a fresh URL per
 use (in memory only, never persisted or logged) and the in-process
 PyAV/OpenCV readers open it directly, so a header read costs a few
