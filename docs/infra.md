@@ -40,7 +40,7 @@ scratch (upload-staging mirrors, thumbnail renders) and streams bucket objects i
 `train` uses it only for staging scratch (`/data/runs/.training-scratch`, bounded separately
 by `DOSSIER_TRAINING_SCRATCH_MAX_BYTES` — train never pins masters through the Tier 2 cache).
 Size the volume for the sum of the Tier 2 per-container cache caps (each cache-using container
-enforces `DOSSIER_STORAGE_CACHE_MAX_BYTES` independently; 96 GiB at the 32 GiB default across
+enforces `DOSSIER_STORAGE_CACHE_MAX_BYTES` independently; 192 GiB at the 64 GiB default across
 `worker` + `worker-gpu` + `filmcraft`), plus headroom for api/train scratch on the same
 volume (up to train's scratch bound while a train job runs), or lower the caps per service. The `config` volume holds
 the persisted operator settings (`settings.json`) and the wizard-written S3 key files:
@@ -188,7 +188,8 @@ Key runtime settings:
 - `DOSSIER_STORAGE_CACHE_DIR`, `DOSSIER_STORAGE_CACHE_MAX_BYTES` — the Tier 2
   working-set cache (Phase 4: managed masters in the datasets bucket,
   materialized locally for subprocess jobs). Defaults `/data/workcache` and
-  32 GiB (two maximal 16 GiB uploads). The `workcache` volume mounts at `/data`
+  64 GiB, sized from measured bundle pin sets (E11 pin set 34.8 GB; ASD pinned
+  subset ~31 GiB — one maximal pin set plus headroom). The `workcache` volume mounts at `/data`
   in the workers and train (where the Tier 2 cache lives) and also in `api`,
   which uses it only as ephemeral scratch and streams bucket objects itself —
   it never pins masters in the cache. See

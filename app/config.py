@@ -979,9 +979,12 @@ class Settings(BaseSettings):
         default_factory=lambda: Path(tempfile.gettempdir()) / "dossier-uploads"
     )
     # One multipart ingest is bounded on both axes; staging enforces them
-    # before anything reaches the dataset volume.
+    # before anything reaches the dataset volume. The byte cap is sized from
+    # measured episode bundles (3 angles ~11.6 GB each + 5 mic files): the
+    # largest single bundle file measured ~11.6 GB, so 32 GiB leaves ample
+    # headroom above any one measured file.
     upload_max_files: int = Field(default=100, ge=1)
-    upload_max_bytes: int = Field(default=16 * 1024**3, ge=1)
+    upload_max_bytes: int = Field(default=32 * 1024**3, ge=1)
     models_dir: Path = Path("/data/models")
     exports_dir: Path = Path("/data/exports")
     # The show-scoped resource catalog (fonts, end cards, brand, SFX). This is
@@ -995,11 +998,14 @@ class Settings(BaseSettings):
     # build passes to the CLI are exactly the paths a later export
     # re-materializes. Compose mounts the `workcache` volume here into the
     # worker/filmcraft services only (never the API, which streams).
-    # The byte cap holds a whole large episode's pin set: one upload is
-    # bounded by `upload_max_bytes` (16 GiB by default), so twice that -
-    # one maximal episode plus LRU residency headroom - is the default.
+    # The byte cap holds a whole large episode's pin set, sized from measured
+    # bundles rather than from the upload cap: the E11 working-set pin set
+    # measured 34,818,439,569 bytes (34.8 GB) and the ASD pinned subset (all
+    # scored angles) ~31 GiB, both of which hard-failed the previous 32 GiB
+    # cap. 64 GiB fits one maximal pin set with headroom; size the
+    # `workcache` volume for the summed caps of the cache-using containers.
     storage_cache_dir: Path = Path("/data/workcache")
-    storage_cache_max_bytes: int = Field(default=32 * 1024**3, ge=1)
+    storage_cache_max_bytes: int = Field(default=64 * 1024**3, ge=1)
     # TTL for presigned GET URLs minted per use by direct-from-S3 reads.
     # The URL is a bearer credential: mint it at the point of use, never
     # persist or log it, and let it expire promptly after the read. The

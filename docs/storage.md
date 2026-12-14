@@ -31,7 +31,8 @@ the quickest fix when the Docker WSL disk is filling C:.
 
 Browser uploads are staged under `upload_dir` before ingest. One request is
 bounded by `DOSSIER_UPLOAD_MAX_FILES` (default 100) and
-`DOSSIER_UPLOAD_MAX_BYTES` (default 16 GiB). Relative names are validated
+`DOSSIER_UPLOAD_MAX_BYTES` (default 32 GiB, sized from measured bundle files:
+the largest single measured bundle file is ~11.6 GB). Relative names are validated
 against the rules Windows and SMB enforce — reserved device names (`CON`,
 `PRN`, `NUL`, `COM1`…, even with an extension), trailing dots or spaces,
 control characters, `<>"|?*`, and components over 255 characters — and are
@@ -657,8 +658,10 @@ training-discovery parity, as in Phase 2.
 Subprocess consumers cannot read bucket objects, so jobs materialize their
 pin set into the bounded working-set cache (`app/storage/cache.py`,
 `DOSSIER_STORAGE_CACHE_DIR` default `/data/workcache`,
-`DOSSIER_STORAGE_CACHE_MAX_BYTES` default 32 GiB = two maximal 16 GiB
-uploads: one whole large episode plus residency headroom). The cache root
+`DOSSIER_STORAGE_CACHE_MAX_BYTES` default 64 GiB, sized from measured bundle
+pin sets (E11 pin set 34,818,439,569 bytes / 34.8 GB; ASD pinned subset
+~31 GiB — both hard-failed the previous 32 GiB cap): one maximal episode
+pin set plus headroom). The cache root
 mirrors bucket keys (`<cache>/datasets/...`, `<cache>/resources/...`), so
 the paths a FilmCraft build passes to `file.import` are exactly the paths
 a later export/render/QC re-materializes before opening the stored
@@ -696,7 +699,7 @@ unleased files at job start/end and on capacity pressure, counts-only
 logging. **Volume sizing:** each container enforces the cap
 independently, so size the `workcache` volume for the *sum* of the Tier 2
 per-container caps of the cache-using services (worker + worker-gpu +
-filmcraft: 96 GiB at the 32 GiB default), plus headroom for the scratch the
+filmcraft: 192 GiB at the 64 GiB default), plus headroom for the scratch the
 other services keep on the same volume: `api` uses it only as ephemeral
 scratch and `train` only for staging scratch (`/data/runs/.training-scratch`,
 bounded by `DOSSIER_TRAINING_SCRATCH_MAX_BYTES`, not by this cap) — neither
