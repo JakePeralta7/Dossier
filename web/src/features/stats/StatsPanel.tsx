@@ -12,6 +12,7 @@ import type {
   RollupStats,
   Season,
 } from "../../api/types";
+import { WrappedStats } from "./wrapped/WrappedStats";
 
 /** Seconds as a timestamp (0 renders 0:00, never a blank). */
 function fmtSeconds(value: number): string {
@@ -354,6 +355,7 @@ export function EpisodeStatsPanel({ episodeId }: { episodeId: string }) {
             <Loading label="Loading statistics…" />
           ) : (
             <div className="space-y-4">
+              <WrappedStats stats={stats} scopeLabel="This episode" />
               <SummaryStrip
                 items={[
                   { label: "Runtime", value: fmtSeconds(stats.runtime_s) },
@@ -502,6 +504,9 @@ export function ShowStatsPanel({ showId, seasons }: { showId: string; seasons: S
 
   return (
     <div className="space-y-4">
+      {showStats ? (
+        <WrappedStats stats={showStats} scopeLabel="The whole show" showId={showId} />
+      ) : null}
       <RollupSection title="Show statistics" stats={showStats} failed={showFailed} />
       {seasons.map((season) => (
         <RollupSection
