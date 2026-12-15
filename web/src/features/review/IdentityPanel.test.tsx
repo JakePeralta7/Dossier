@@ -145,6 +145,44 @@ describe("IdentityPanel suggestions", () => {
     expect(within(rows[1]).queryByText("Threshold met")).toBeNull();
   });
 
+  it("shows the strength label only for the accepted top candidate, not a runner-up sharing the margin", () => {
+    renderPanel({
+      suggestions: makeIdentitySuggestions({
+        clusters: [
+          makeClusterSuggestion({
+            voice_candidates: [
+              makeIdentityCandidate({
+                person_id: "top-person",
+                person_name: "Dana",
+                score: 0.95,
+                margin: 0.15,
+                accepted: true,
+              }),
+              makeIdentityCandidate({
+                person_id: "runner-person",
+                person_name: "Moran",
+                score: 0.8,
+                margin: 0.15,
+                accepted: false,
+              }),
+            ],
+            face_suggestions: [],
+          }),
+        ],
+      }),
+    });
+
+    const rows = within(suggestionGroup()).getAllByRole("listitem");
+    // Accepted top candidate keeps its strength band...
+    expect(within(rows[0]).getByText(/Strong match/)).toBeInTheDocument();
+    // ...but the runner-up, carrying the same top-1/top-2 margin, must not
+    // inherit a band from the winner margin. Score/margin text stays.
+    expect(rows[1]).toHaveTextContent("score 0.800 · margin 0.150");
+    expect(
+      within(rows[1]).queryByText(/Strong match|Likely match|Possible match|Weak match/),
+    ).toBeNull();
+  });
+
   it("Use fills the person draft", async () => {
     const user = userEvent.setup();
     const props = renderPanel({
