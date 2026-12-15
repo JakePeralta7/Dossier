@@ -30,6 +30,7 @@ import type {
   FaceTrack,
   MatchOverview,
   Page,
+  Person,
   SpeakerTurn,
   Voiceprint,
 } from "../api/types";
@@ -229,14 +230,25 @@ export function MappingPage() {
     turnsQuery.error;
 
   // --- Draft/selection reconciliation (pure transform over query data) ---
-  // load() records its options here before refetching; when the core data
-  // signature changes, this transform derives the next drafts (fresh from
-  // filed rows + mic prefills, merging preserved dirty drafts when asked)
-  // and the next selections. Render-phase adjustment per React guidance.
+  // applyReconciliation derives the next drafts/selection from the query
+  // cache. It runs exactly once per load, AFTER every refetched query
+  // (including face clusters) has settled — never on the first partial
+  // landing, which would consume preserveDrafts/after/quiet/faceKeyAfter
+  // against stale data and lose them. The effect below covers the initial
+  // mount (no load call): it also waits for the full signature to settle
+  // and is suppressed while a load is in flight (load applies atomically).
   const pendingOptionsRef = useRef<LoadOptions>({});
   const prevCoreSigRef = useRef<string | null>(null);
   const prevRowsRef = useRef<MatchOverview[]>([]);
   const prevFaceTracksRef = useRef<Map<string, string[]>>(new Map());
+  const loadInFlightRef = useRef(false);
+  const currentIdRef = useRef(id);
+  currentIdRef.current = id;
+  const advisorySettled =
+    suggestionsQuery.isFetched &&
+    faceClustersQuery.isFetched &&
+    seedQuery.isFetched &&
+    carryoverQuery.isFetched;
   const coreReady = Boolean(
     episodeQuery.data &&
       showQuery.data &&
@@ -245,23 +257,43 @@ export function MappingPage() {
       tracksQuery.data &&
       turnsQuery.data,
   );
-  const coreSig = coreReady
-    ? [
-        episodeQuery.dataUpdatedAt,
-        showQuery.dataUpdatedAt,
-        matchesQuery.dataUpdatedAt,
-        peopleQuery.dataUpdatedAt,
-        tracksQuery.dataUpdatedAt,
-        turnsQuery.dataUpdatedAt,
-      ].join(":")
-    : null;
-  if (coreSig !== null && prevCoreSigRef.current !== coreSig) {
-    prevCoreSigRef.current = coreSig;
-    const options = pendingOptionsRef.current;
-    pendingOptionsRef.current = {};
-    const rowByClusterLoaded = new Map(rows.map((row) => [row.cluster, row]));
+  const coreSig =
+    coreReady && advisorySettled
+      ? [
+          episodeQuery.dataUpdatedAt,
+          matchesQuery.dataUpdatedAt,
+          tracksQuery.dataUpdatedAt,
+          turnsQuery.dataUpdatedAt,
+          suggestionsQuery.dataUpdatedAt,
+          faceClustersQuery.dataUpdatedAt,
+          seedQuery.dataUpdatedAt,
+          carryoverQuery.dataUpdatedAt,
+          showQuery.dataUpdatedAt,
+          peopleQuery.dataUpdatedAt,
+        ].join(":")
+      : null;
+
+  const applyReconciliation = (options: LoadOptions): Subject[] | undefined => {
+    const ep = queryClient.getQueryData<EpisodeDetail>(QUERY_KEYS.episodes.detail(id));
+    const loadedMatches =
+      queryClient.getQueryData<MatchOverview[]>(QUERY_KEYS.episodes.matches(id)) ?? [];
+    if (!ep) return undefined;
+    const loadedPeople =
+      queryClient.getQueryData<Page<Person>>(QUERY_KEYS.people.list(ep.show_id))?.items ?? [];
+    const loadedTracks =
+      queryClient.getQueryData<Page<FaceTrack>>(QUERY_KEYS.episodes.trackPage(id))?.items ?? [];
+    const loadedTurns =
+      queryClient.getQueryData<SpeakerTurn[]>(QUERY_KEYS.episodes.turns(id)) ?? [];
+    const face = queryClient.getQueryData<FaceClusters>(QUERY_KEYS.episodes.faceClusters(id));
+    const nextSubjects = buildSubjects({
+      episode: ep,
+      matches: loadedMatches,
+      tracks: loadedTracks,
+      turns: loadedTurns,
+    });
+    const rowByClusterLoaded = new Map(loadedMatches.map((row) => [row.cluster, row]));
     const nextDrafts: Record<string, ReviewDraft> = {};
-    for (const subject of subjects) {
+    for (const subject of nextSubjects) {
       const row = rowByClusterLoaded.get(subject.cluster);
       const draft = row ? draftFromRow(row) : { ...EMPTY_DRAFT };
       // Dedicated-mic prefill: a draft-only suggestion from a unique
@@ -270,7 +302,7 @@ export function MappingPage() {
       if (!draft.personId && !row?.person_id) {
         let prefilled = micPrefillsRef.current.get(subject.cluster);
         if (!prefilled) {
-          const found = micPrefillPersonId(subject.micKey, people);
+          const found = micPrefillPersonId(subject.micKey, loadedPeople);
           if (found) {
             micPrefillsRef.current.set(subject.cluster, found);
             prefilled = found;
@@ -280,37 +312,52 @@ export function MappingPage() {
       }
       nextDrafts[subject.cluster] = draft;
     }
-    if (options.preserveDrafts) {
+    setDrafts((currentDrafts) => {
+      if (!options.preserveDrafts) return nextDrafts;
       // A stamp/withdraw/merge reload must not silently discard edits the
       // user has pending on other subjects, including clusters that have
       // turns but no match row yet (they are absent from nextDrafts).
+      const preserved = { ...nextDrafts };
       const previousRows = new Map(prevRowsRef.current.map((row) => [row.cluster, row]));
-      const liveClusters = new Set(subjects.map((subject) => subject.cluster));
-      for (const [cluster, draft] of Object.entries(drafts)) {
+      const liveClusters = new Set(nextSubjects.map((subject) => subject.cluster));
+      for (const [cluster, draft] of Object.entries(currentDrafts)) {
         if (!liveClusters.has(cluster)) continue;
         const row = previousRows.get(cluster);
         const edited =
           draft.personId !== (row?.person_id ?? "") ||
           draft.faceTrackId !== (row?.face_track_id ?? "");
-        if (edited) nextDrafts[cluster] = draft;
+        if (edited) preserved[cluster] = draft;
       }
-    }
-    setDrafts(nextDrafts);
-    setSelectedCluster((current) => nextSelectedCluster(subjects, current, options.after));
+      return preserved;
+    });
+    setSelectedCluster((current) => nextSelectedCluster(nextSubjects, current, options.after));
     setSelectedFaceKey((current) =>
       resolveFaceSelection({
         explicitKey: options.faceKeyAfter,
         currentKey: current,
         previousTracksByKey: prevFaceTracksRef.current,
-        freshClusters: faceClusters,
+        freshClusters: face?.clusters ?? [],
       }),
     );
     if (options.quiet) setAttributionRefreshKey((key) => key + 1);
-    prevRowsRef.current = rows;
+    prevRowsRef.current = loadedMatches;
     prevFaceTracksRef.current = new Map(
-      faceClusters.map((cluster) => [cluster.key, cluster.track_ids] as const),
+      (face?.clusters ?? []).map((cluster) => [cluster.key, cluster.track_ids] as const),
     );
-  }
+    return nextSubjects;
+  };
+
+  // Initial-mount application (load() applies atomically itself and syncs
+  // prevCoreSigRef, so this effect never re-applies a consumed load).
+  useEffect(() => {
+    if (coreSig === null || loadInFlightRef.current) return;
+    if (prevCoreSigRef.current === coreSig) return;
+    prevCoreSigRef.current = coreSig;
+    const options = pendingOptionsRef.current;
+    pendingOptionsRef.current = {};
+    applyReconciliation(options);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [coreSig]);
 
   const exportMut = useMutation({ mutationFn: () => api.exportEpisode(id) });
   const enrollVoiceMut = useMutation({
@@ -343,16 +390,19 @@ export function MappingPage() {
   });
 
   // Refresh the case file after a write (or on retry / job completion):
-  // record the reconciliation options, snapshot the previous face-cluster
-  // membership (keys are recomputed server-side per read, so selection is
-  // re-derived from tracks, never retained by key string alone), then
-  // refetch every case-file query. The render-phase transform above consumes
-  // the options when the fresh data lands. Resolves to the subjects just
-  // loaded (undefined when there is no episode), so write handlers can name
-  // a subject from fresh data instead of a stale closure.
+  // snapshot the previous face-cluster membership (keys are recomputed
+  // server-side per read, so selection is re-derived from tracks, never
+  // retained by key string alone), refetch every case-file query, and only
+  // AFTER all of them have settled apply the reconciliation exactly once
+  // with the caller's options — faceKeyAfter resolves against the fresh
+  // face list, preserved drafts are compared against the pre-load rows.
+  // Resolves to the subjects just loaded (undefined when there is no
+  // episode), so write handlers can name a subject from fresh data instead
+  // of a stale closure.
   const load = async (options: LoadOptions = {}): Promise<Subject[] | undefined> => {
     if (!id) return undefined;
-    pendingOptionsRef.current = options;
+    const requestedId = id;
+    loadInFlightRef.current = true;
     const cachedFace = queryClient.getQueryData<FaceClusters>(QUERY_KEYS.episodes.faceClusters(id));
     prevFaceTracksRef.current = new Map(
       (cachedFace?.clusters ?? []).map((cluster) => [cluster.key, cluster.track_ids] as const),
@@ -373,23 +423,29 @@ export function MappingPage() {
     if (showId) {
       keys.push(QUERY_KEYS.shows.detail(showId), QUERY_KEYS.people.list(showId));
     }
-    await Promise.all(
-      keys.map((queryKey) => queryClient.refetchQueries({ queryKey, exact: true })),
-    );
-    const ep = queryClient.getQueryData<EpisodeDetail>(QUERY_KEYS.episodes.detail(id));
-    if (!ep) return undefined;
-    return buildSubjects({
-      episode: ep,
-      matches: queryClient.getQueryData<MatchOverview[]>(QUERY_KEYS.episodes.matches(id)) ?? [],
-      tracks:
-        queryClient.getQueryData<Page<FaceTrack>>(QUERY_KEYS.episodes.trackPage(id))?.items ?? [],
-      turns: queryClient.getQueryData<SpeakerTurn[]>(QUERY_KEYS.episodes.turns(id)) ?? [],
-    });
+    try {
+      await Promise.all(
+        keys.map((queryKey) => queryClient.refetchQueries({ queryKey, exact: true })),
+      );
+    } finally {
+      loadInFlightRef.current = false;
+    }
+    // Navigating A->B while this load was in flight: the newer episode's
+    // queries own the page now; applying would resurrect A's reconciliation.
+    if (currentIdRef.current !== requestedId) return undefined;
+    const applied = applyReconciliation(options);
+    // Sync the signature so the mount effect does not re-apply this load.
+    prevCoreSigRef.current = keys
+      .map((queryKey) => queryClient.getQueryState(queryKey)?.dataUpdatedAt ?? 0)
+      .join(":");
+    return applied;
   };
 
   useEffect(() => {
     // A new episode is a new review session: dismissals never leak across it,
-    // and the next core-data arrival re-derives drafts/selection from scratch.
+    // the next core-data arrival re-derives drafts/selection from scratch,
+    // and completed-jobs priming restarts (null = not yet observed, distinct
+    // from an observed empty completed set).
     setDismissedClusters(new Set());
     micPrefillsRef.current = new Map();
     setSelectedFaceKey(null);
@@ -399,21 +455,28 @@ export function MappingPage() {
     prevCoreSigRef.current = null;
     prevRowsRef.current = [];
     prevFaceTracksRef.current = new Map();
+    prevCompletedRef.current = null;
   }, [id]);
 
   const completedJobs = jobs
     .filter((job) => job.status === "succeeded")
     .map((job) => job.id)
     .join(",");
-  const prevCompletedRef = useRef("");
+  const prevCompletedRef = useRef<string | null>(null);
   useEffect(() => {
     // Reload the case file when an analysis job finishes while this page is
-    // open. The first sighting only primes the ref, so mount does not
-    // double-fetch reads the queries are already performing.
-    if (prevCompletedRef.current === completedJobs) return;
-    const first = prevCompletedRef.current === "";
-    prevCompletedRef.current = completedJobs;
-    if (!first && completedJobs) void load();
+    // open. The null sentinel primes on first observation only, so mount
+    // does not double-fetch reads the queries are already performing — but
+    // an observed "" (nothing succeeded yet) is a real observation: the
+    // first job to succeed afterwards is a change and must reload.
+    if (prevCompletedRef.current === null) {
+      prevCompletedRef.current = completedJobs;
+      return;
+    }
+    if (prevCompletedRef.current !== completedJobs) {
+      prevCompletedRef.current = completedJobs;
+      if (completedJobs) void load();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [completedJobs]);
 

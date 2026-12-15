@@ -1073,3 +1073,195 @@ describe("MappingPage mic carry-over", () => {
     expect(screen.queryByText(/Carry over mic mapping/)).not.toBeInTheDocument();
   });
 });
+
+describe("MappingPage fix round 2 regressions", () => {
+  it("reloads the case file when the first job completes after mounting with none succeeded", async () => {
+    serveReviewApi({
+      matches: [makeMatch({ cluster: "SPEAKER_00", turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: "turn-a", cluster: "SPEAKER_00", start_s: 0, end_s: 10 })],
+    });
+    let succeeded = false;
+    server.use(
+      http.get("/api/jobs", () =>
+        HttpResponse.json({
+          items: [
+            makeJob({ status: succeeded ? "succeeded" : "running", progress: succeeded ? 1 : 0.5 }),
+          ],
+          total: 1,
+          limit: 100,
+          offset: 0,
+        }),
+      ),
+    );
+    renderReviewPage();
+    await waitForCase();
+    expect(within(queue()).queryByRole("option", { name: /SUBJECT 02/ })).not.toBeInTheDocument();
+
+    // The finished analysis lands a second subject on the server, and the
+    // job flips to succeeded. The next jobs poll must reload the case file:
+    // an observed empty completed set is a real observation, not "unprimed".
+    server.use(
+      http.get("/api/episodes/:id/matches", () =>
+        HttpResponse.json([
+          makeMatch({ cluster: "SPEAKER_00", turn_count: 1, duration_s: 10 }),
+          makeMatch({ cluster: "SPEAKER_01", turn_count: 1, duration_s: 10 }),
+        ]),
+      ),
+      http.get("/api/episodes/:id/turns", () =>
+        HttpResponse.json({
+          items: [
+            makeTurn({ id: "turn-a", cluster: "SPEAKER_00", start_s: 0, end_s: 10 }),
+            makeTurn({ id: "turn-b", cluster: "SPEAKER_01", start_s: 20, end_s: 30 }),
+          ],
+          total: 2,
+          limit: 500,
+          offset: 0,
+        }),
+      ),
+    );
+    succeeded = true;
+
+    expect(
+      await within(queue()).findByRole("option", { name: /SUBJECT 02/ }, { timeout: 6000 }),
+    ).toBeInTheDocument();
+  });
+
+  it("preserves dirty drafts when a preserveDrafts reload lands out of order (staggered reads)", async () => {
+    const user = userEvent.setup();
+    let liveMatches = [
+      makeMatch({ cluster: "SPEAKER_00", turn_count: 1, duration_s: 10 }),
+      CLEARED_MATCH,
+    ];
+    const api = serveReviewApi({
+      matches: liveMatches,
+      turns: [
+        makeTurn({ id: "turn-a", cluster: "SPEAKER_00", start_s: 0, end_s: 10 }),
+        makeTurn({ id: "turn-b", cluster: "SPEAKER_01", start_s: 20, end_s: 30 }),
+      ],
+    });
+    // Stagger: once gated, the matches read resolves in a later macrotask
+    // than every other refetch, so intermediate renders flush with the
+    // other queries already fresh. Same-microtask mocks would mask this.
+    let gated = false;
+    server.use(
+      http.get("/api/episodes/:id/matches", async () => {
+        if (gated) await new Promise((resolve) => setTimeout(resolve, 250));
+        return HttpResponse.json(liveMatches);
+      }),
+    );
+    renderReviewPage();
+    await waitForCase();
+
+    await selectPerson(user, "Moran");
+    expect(personPicker()).toHaveTextContent("Moran");
+
+    gated = true;
+    await user.click(within(queue()).getByRole("option", { name: /SUBJECT 02/ }));
+    await user.click(screen.getByRole("button", { name: "Stamp identity" }));
+    await waitFor(() => expect(api.writes).toBe(1));
+    liveMatches = [
+      liveMatches[0] as (typeof liveMatches)[number],
+      { ...CLEARED_MATCH, confirmed: true },
+    ];
+
+    await waitFor(
+      () =>
+        expect(within(queue()).getByRole("option", { name: /SUBJECT 01/ })).toHaveAttribute(
+          "aria-selected",
+          "true",
+        ),
+      { timeout: 4000 },
+    );
+    // The pending draft on SUBJECT 01 survived the out-of-order reload.
+    expect(personPicker()).toHaveTextContent("Moran");
+    expect(screen.getByRole("status", { name: "Review updates" })).toHaveTextContent(
+      "Moran stamped.",
+    );
+  });
+
+  it("applies faceKeyAfter after the face-clusters read lands late (staggered)", async () => {
+    const user = userEvent.setup();
+    serveReviewApi({
+      matches: [makeMatch({ cluster: "SPEAKER_00", turn_count: 1, duration_s: 10 })],
+      turns: [makeTurn({ id: "turn-a", cluster: "SPEAKER_00", start_s: 0, end_s: 10 })],
+      tracks: [
+        makeTrack(),
+        makeTrack({ id: FACE_TRACK_2_ID, cluster: "FACE_00", start_s: 30, end_s: 40 }),
+      ],
+    });
+    let gated = false;
+    let overview = makeFaceClusters({
+      clusters: [
+        makeFaceCluster({
+          key: "fc1",
+          track_ids: [FACE_ID, FACE_TRACK_2_ID],
+          representative_track_id: FACE_ID,
+          source_keys: ["host"],
+        }),
+      ],
+    });
+    // Two-stage stagger: the matches read lands after one macrotask (60ms)
+    // while face-clusters is held for 500ms, forcing a render flush with
+    // the core signature changed but the face list still stale.
+    server.use(
+      http.get("/api/episodes/:id/matches", async () => {
+        if (gated) await new Promise((resolve) => setTimeout(resolve, 60));
+        return HttpResponse.json([
+          makeMatch({ cluster: "SPEAKER_00", turn_count: 1, duration_s: 10 }),
+        ]);
+      }),
+      http.get("/api/episodes/:id/face-clusters", async () => {
+        if (gated) await new Promise((resolve) => setTimeout(resolve, 500));
+        return HttpResponse.json(overview);
+      }),
+    );
+    renderReviewPage();
+    await waitForCase();
+
+    const faceQueueList = screen.getByRole("listbox", { name: "Face cluster queue" });
+    await user.click(within(faceQueueList).getByRole("option", { name: /FC1/ }));
+    const sheet = await screen.findByRole("region", { name: "FC1 face cluster" });
+
+    gated = true;
+    await user.click(within(sheet).getByRole("button", { name: /^Split…/ }));
+    await user.click(screen.getByRole("checkbox", { name: /0:30/ }));
+    await user.click(screen.getByRole("button", { name: "Split face cluster" }));
+    // The fresh overview (with the new FC2 the split created) lands late;
+    // resolving faceKeyAfter against the stale list would drop the selection.
+    overview = makeFaceClusters({
+      clusters: [
+        makeFaceCluster({
+          key: "fc1",
+          track_ids: [FACE_ID],
+          representative_track_id: FACE_ID,
+          source_keys: ["host"],
+        }),
+        makeFaceCluster({
+          key: "fc2",
+          track_ids: [FACE_TRACK_2_ID],
+          representative_track_id: FACE_TRACK_2_ID,
+          source_keys: ["host"],
+        }),
+      ],
+    });
+
+    // Mid-load (matches landed, face-clusters still gated): the selection
+    // must not have been resolved yet against the stale face list — the
+    // FC1 sheet stays put until every read settles.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    // (Text query, not role: the closing split dialog may still aria-hide
+    // the sheet for a frame; presence of the sheet body is the signal.)
+    expect(screen.queryByText("Member tracks")).not.toBeNull();
+
+    await waitFor(
+      () =>
+        expect(screen.getByRole("status", { name: "Review updates" })).toHaveTextContent(
+          "Face cluster FC1 split into FC2.",
+        ),
+      { timeout: 4000 },
+    );
+    expect(await screen.findByRole("region", { name: "FC2 face cluster" })).toBeInTheDocument();
+  });
+});
