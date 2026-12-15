@@ -323,35 +323,19 @@ def validate_backends() -> list[str]:
             errors.append(f"{label} backend: {type(exc).__name__}: {exc}")
 
     # Plugin-catalog consultation (composition root): build the spec
-    # catalogs from the live registries and confirm every configured name
-    # that resolves in its registry also resolves in its provider catalog.
-    # A name missing from both already produced the historical error above,
-    # so only a catalog/registry mismatch appends a new one; outcomes for
-    # valid and typo configurations are identical to the registry check.
-    _catalog_names = {
-        "face": "face-detectors",
-        "diarizer": "diarizers",
-        "asd": "asd-backends",
-        "voice": "voice-embedders",
-        "face-embed": "face-embedders",
-        "asr": "transcribers",
-    }
+    # catalogs from the live registries. One-way catalog-subset-of-registry
+    # semantics (mirroring validate_catalogs): a configured name absent
+    # from the catalog snapshot is NOT an error - the catalog is a
+    # first-build-wins snapshot, so a backend registered after the build
+    # (tests thaw-add fakes) still resolves through the live registry
+    # check above. A typo still fails that registry check exactly as
+    # before; a catalog build failure is reported, never raised.
     try:
         from app.composition import build_catalogs
 
-        _built_catalogs = build_catalogs()
+        build_catalogs()
     except Exception as exc:  # noqa: BLE001 - startup must report, not crash
         errors.append(f"cannot build plugin catalogs: {type(exc).__name__}: {exc}")
-        _built_catalogs = {}
-    for label, key, registry in selections:
-        if key is None or key not in registry:
-            continue
-        catalog = _built_catalogs.get(_catalog_names[label])
-        if catalog is not None and catalog.try_get(key) is None:
-            errors.append(
-                f"{label} backend: plugin catalog {_catalog_names[label]!r} "
-                f"has no entry {key!r} registered in its registry"
-            )
 
     if not errors:
         kinds = ["voice"] + (["face"] if settings.face_embed_backend else [])

@@ -283,7 +283,13 @@ def validate_catalogs() -> list[str]:
     for kind, task_spec in TASK_REGISTRY.items():
         spec = tasks.try_get(kind)
         if spec is None:
-            errors.append(f"task {kind!r} missing from plugin catalog")
+            # One-way catalog-subset-of-registry semantics (same direction
+            # as the provider catalogs below): the catalog is a
+            # first-build-wins snapshot, so a task registered into
+            # TASK_REGISTRY after the build (tests thaw-add fakes) is
+            # absent from it without being an error - routing still
+            # resolves it through the live registry. Catalog-present
+            # entries are still fully cross-checked below.
             continue
         if spec.factory is not task_spec.func:
             errors.append(f"task {kind!r} catalog factory differs from TaskSpec.func")

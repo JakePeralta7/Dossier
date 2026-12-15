@@ -8,7 +8,7 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from app.composition import build_catalogs, freeze_catalogs, get_catalog, validate_catalogs
-from app.core.plugin_registry import PluginCatalog, PluginSpec, RegistryError
+from app.core.plugin_registry import PluginCatalog, PluginSpec, RegistryError, ResourcePolicy
 from app.core.registry import DuplicateRegistration, UnknownRegistration
 from app.queue.registry import TASK_REGISTRY
 from app.services.jobs_validation import (
@@ -259,9 +259,9 @@ def _legacy_queue_oracle(kind: str, settings: object) -> str:
         return "gpu:0" if device != "cpu" else "cpu"
     if not settings.route_by_device:  # type: ignore[attr-defined]
         return spec.queue
-    field = _DEVICE_KINDS.get(kind)
-    if field is not None:
-        device = str(getattr(settings, field, "cpu")).strip().lower()
+    device_field = _DEVICE_KINDS.get(kind)
+    if device_field is not None:
+        device = str(getattr(settings, device_field, "cpu")).strip().lower()
         return "gpu:0" if device != "cpu" else "cpu"
     if spec.queue.startswith("gpu"):
         return "cpu"
@@ -286,7 +286,7 @@ def test_queue_for_matches_legacy_oracle_across_settings(
     ]
     kinds = [kind for kind, _spec in TASK_REGISTRY.items()] + ["no_such_kind"]
     for overrides in combos:
-        candidate = Settings(_env_file=None, **overrides)  # type: ignore[arg-type]
+        candidate = Settings(_env_file=None, **overrides)
         monkeypatch.setattr(jobs_module, "settings", candidate)
         for kind in kinds:
             assert JobService.queue_for(kind) == _legacy_queue_oracle(kind, candidate), (
@@ -295,7 +295,7 @@ def test_queue_for_matches_legacy_oracle_across_settings(
             )
 
 
-def test_queue_for_falls_back_when_catalog_spec_disagrees(
+def test_queue_for_catalog_spec_is_primary_with_missing_or_malformed_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     build_catalogs()
@@ -312,11 +312,17 @@ def test_queue_for_falls_back_when_catalog_spec_disagrees(
             key=spec.key,
             category=spec.category,
             factory=spec.factory,
-            resources=spec.resources.__class__(queue="gpu:0"),
+            resources=ResourcePolicy(queue="gpu:0"),
         )
 
     monkeypatch.setattr("app.composition.get_task_spec", disagreeing)
-    # Catalog queue disagrees with TaskSpec.queue: legacy routing wins.
+    # Spec-primary: a present catalog spec's queue decides the generic
+    # tail even when it disagrees with TaskSpec.queue (real specs are
+    # derived equal, so production routing is unchanged).
+    assert JobService.queue_for("detect_faces") == "gpu:0"
+
+    # Missing spec: fall back to the live TaskSpec queue.
+    monkeypatch.setattr("app.composition.get_task_spec", lambda kind: None)
     assert JobService.queue_for("detect_faces") == "cpu"
 
     def boom(kind: str) -> PluginSpec:
@@ -324,3 +330,82 @@ def test_queue_for_falls_back_when_catalog_spec_disagrees(
 
     monkeypatch.setattr("app.composition.get_task_spec", boom)
     assert JobService.queue_for("detect_faces") == "cpu"
+
+    def malformed_resources(kind: str) -> PluginSpec:
+        spec = build_catalogs()["tasks"].get(kind)
+        return PluginSpec(
+            key=spec.key,
+            category=spec.category,
+            factory=spec.factory,
+            resources=None,  # type: ignore[arg-type]
+        )
+
+    monkeypatch.setattr("app.composition.get_task_spec", malformed_resources)
+    # Malformed spec (resources=None) must fall back, never raise where
+    # the pre-existing logic returned a queue.
+    assert JobService.queue_for("detect_faces") == "cpu"
+
+    def malformed_queue(kind: str) -> PluginSpec:
+        spec = build_catalogs()["tasks"].get(kind)
+        return PluginSpec(
+            key=spec.key,
+            category=spec.category,
+            factory=spec.factory,
+            resources=ResourcePolicy(queue=None),
+        )
+
+    monkeypatch.setattr("app.composition.get_task_spec", malformed_queue)
+    assert JobService.queue_for("detect_faces") == "cpu"
+
+
+def test_post_build_thaw_added_task_and_backend_do_not_false_fail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One-way snapshot semantics: entries added to the live registries
+    after the first catalog build are absent from the snapshot without
+    being validation errors, while construction/routing via the live
+    registries still works."""
+    build_catalogs()
+    from app.checks import validate_backends
+    from app.config import Settings
+    from app.config import settings as app_settings
+    from app.detect.registry import FACE_DETECTORS
+    from app.queue.registry import TaskSpec
+    from app.services import jobs as jobs_module
+    from app.services.jobs import JobService
+
+    task_key = "host_validation_probe"
+    backend_key = "host-validation-fake-face"
+
+    async def probe() -> None:
+        pass
+
+    class FakeFaceDetector:
+        pass
+
+    monkeypatch.setattr(jobs_module, "settings", Settings(_env_file=None))
+    try:
+        with TASK_REGISTRY.thawed():
+            TASK_REGISTRY.add(task_key, TaskSpec(func=probe, queue="edit"))
+        with FACE_DETECTORS.thawed():
+            FACE_DETECTORS.add(backend_key, FakeFaceDetector)
+
+        # Both absent from the first-build-wins catalog snapshot.
+        assert build_catalogs()["tasks"].try_get(task_key) is None
+        assert build_catalogs()["face-detectors"].try_get(backend_key) is None
+
+        # Neither validation surface false-fails on the snapshot gap.
+        assert validate_catalogs() == []
+        monkeypatch.setattr(app_settings, "face_backend", backend_key)
+        assert validate_backends() == []
+
+        # The live registries still construct and route.
+        assert TASK_REGISTRY.get(task_key).func is probe
+        assert JobService.queue_for(task_key) == "edit"
+        assert FACE_DETECTORS.get(backend_key) is FakeFaceDetector
+        assert isinstance(FACE_DETECTORS.get(backend_key)(), FakeFaceDetector)
+    finally:
+        # thawed() only restores the frozen flag; remove the probe entries
+        # so later tests see the real registries.
+        TASK_REGISTRY._items.pop(task_key, None)  # noqa: SLF001 - test cleanup
+        FACE_DETECTORS._items.pop(backend_key, None)  # noqa: SLF001 - test cleanup

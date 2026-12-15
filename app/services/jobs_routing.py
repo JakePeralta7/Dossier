@@ -21,7 +21,6 @@ from app.queue.registry import TASK_REGISTRY
 from app.repositories.job import JobRepository
 
 if TYPE_CHECKING:
-    from app.core.plugin_registry import PluginSpec
     from app.queue.client import JobQueue
 
 from typing import TYPE_CHECKING
@@ -41,22 +40,31 @@ if TYPE_CHECKING:
 logger = logging.getLogger("dossier.jobs")
 
 
-def _catalog_task_spec(kind: str) -> PluginSpec | None:
-    """Best-effort plugin-catalog spec for kind (None means fall back).
+def _catalog_queue(kind: str) -> str | None:
+    """Queue from the plugin-catalog spec for kind (None means fall back).
 
     The composition catalog is built lazily on first use; importing it here
     (inside the call, after _ensure_tasks) avoids an import cycle with
-    app.queue.tasks/app.services. Any failure or missing spec returns None
-    and routing follows the pre-existing logic exactly.
+    app.queue.tasks/app.services. Every spec field access happens inside
+    the try, so a malformed spec (e.g. resources=None or a queue that is
+    not a non-empty string) returns None exactly like a missing spec or a
+    catalog failure: the caller then falls back to the live TaskSpec queue
+    instead of raising where the pre-existing logic returned a queue.
     """
 
     try:
         from app.composition import get_task_spec
 
-        return get_task_spec(kind)
+        catalog_spec = get_task_spec(kind)
+        if catalog_spec is None:
+            return None
+        queue = catalog_spec.resources.queue
     except Exception:  # noqa: BLE001 - catalog trouble must never change routing
         logger.debug("plugin catalog unavailable for %s; using legacy routing", kind)
         return None
+    if not isinstance(queue, str) or not queue:
+        return None
+    return queue
 
 
 class JobsRouting:
@@ -183,23 +191,6 @@ class JobsRouting:
         spec = TASK_REGISTRY.try_get(kind)
         if spec is None:
             return effective_settings.queue_name
-        # Plugin-catalog consultation: the catalog spec's routing resources
-        # are used only when they provably match the live TaskSpec fields
-        # and device tables; on any mismatch (or a missing spec) the
-        # pre-existing logic below decides, unchanged.
-        effective_queue = spec.queue
-        catalog_spec = _catalog_task_spec(kind)
-        if catalog_spec is not None:
-            _res = catalog_spec.resources
-            if (
-                _res.queue == spec.queue
-                and _res.timeout_s == spec.timeout_s
-                and _res.keep_result_s == spec.keep_result_s
-                and catalog_spec.retry.max_tries == spec.max_tries
-                and _res.device_setting == _DEVICE_KINDS.get(kind)
-                and (_res.device_policy == "unconditional") == (kind in _UNCONDITIONAL_DEVICE_KINDS)
-            ):
-                effective_queue = _res.queue or spec.queue
         if kind == "transcribe":
             # An explicit CUDA device on the faster-whisper backend goes to
             # the GPU worker; everything else stays on the cpu queue. A
@@ -219,6 +210,14 @@ class JobsRouting:
             unconditional_field = _DEVICE_KINDS[kind]
             device = str(getattr(effective_settings, unconditional_field, "cpu")).strip().lower()
             return "gpu:0" if device != "cpu" else "cpu"
+        # Plugin-catalog consultation (spec-primary): when a catalog spec
+        # is present its queue decides the generic tail; the live TaskSpec
+        # queue is consulted only on a missing/malformed/unavailable spec
+        # (_catalog_queue returns None in those cases). The transcribe and
+        # unconditional branches above are deliberately untouched. Real
+        # specs are derived equal to TaskSpec.queue, so this is zero-change
+        # for every real kind; a disagreeing spec now actually routes.
+        effective_queue = _catalog_queue(kind) or spec.queue
         if not effective_settings.route_by_device:
             return effective_queue
         device_field = _DEVICE_KINDS.get(kind)
