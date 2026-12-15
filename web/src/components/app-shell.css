@@ -1,0 +1,32 @@
+/*
+ * Shell-scoped enhancements for the pinned ui-components shell (697ed87).
+ * AppLayout/Nav are consumed as-is; these rules only strengthen the host
+ * shell's own chrome: a non-color-only current-section treatment for nav
+ * links (weight + inset start indicator alongside the accent tint, so the
+ * state survives forced-colors where only the weight remains) and 44px
+ * coarse-pointer targets (--size-control-touch) for sidebar/drawer
+ * controls that the library sizes below that on touch devices. Selectors
+ * use the library's pinned aria-labels; scoped to the shell nav/aside so
+ * page interiors are untouched.
+ */
+
+nav[aria-label="Main navigation"] a[aria-current] {
+  font-weight: 600;
+  box-shadow: inset 3px 0 0 hsl(var(--accent-500));
+}
+
+@media (pointer: coarse) {
+  aside a,
+  nav[aria-label="Mobile navigation"] a,
+  aside button {
+    min-height: var(--size-control-touch);
+  }
+}
+
+/* The fixed mobile hamburger is rendered by Nav outside the aside; it is
+   only shown below sm, where no other shell control can crowd it. */
+button[aria-label="Open menu"],
+button[aria-label="Close menu"] {
+  min-height: var(--size-control-touch);
+  min-width: var(--size-control-touch);
+}
