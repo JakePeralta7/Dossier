@@ -148,6 +148,7 @@ module = [
   "torch",
   "torch.*",
   "onnx",
+  "onnx.*",
   "faster_whisper",
   "ctranslate2",
   "av",
