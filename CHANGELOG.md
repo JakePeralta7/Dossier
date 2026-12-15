@@ -1,0 +1,61 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Identity: faceprint seeds, fitted-bar auto-assign with derived seats and
+  seat-cascade corrections (show-wide desired set, pagination, honest fitted
+  bar); per-modality face and voice match thresholds, AS-norm and quality
+  calibration for voice scoring, and face/voice identity suggestions in review.
+- Identity / first-run setup guards: setup endpoints gated by token and
+  loopback checks, setup token minted per boot in memory, and budgeted
+  setup-token attempts. No OIDC provider integration is claimed here.
+- Health and readiness: canonical `/readyz` with a 2s bound and
+  `Cache-Control: no-store`, setup- and S3-aware readiness responses, and
+  `X-Request-ID` echo/generation on every response.
+- Backup and restore documentation: operator `pg_dump`/`pg_restore`
+  procedure covering `pgdata`, the `config` volume and the bucket together,
+  with pool-budget, retention and restore-drill documentation (DT9).
+  Automated backup scheduling remains deferred; no backup producer is claimed.
+- Database persistence: explicit `max_connections` ceiling with pool-budget
+  documentation (DT9), and Alembic runs serialised on a session advisory lock
+  with a single-head guard (DT9).
+- Frontend convergence: TanStack Query adoption with a bundle budget and
+  320px reflow fixes (DT7), MappingPage rendered from query data with draft
+  reconciliation as a pure transform, a 320px Playwright gate with Models
+  `renderCard`, StatsPanel cards and touch targets (T74-DO), and API client
+  F2 timeout/signal handling, dual-read errors and explicit 204 responses (DT5).
+- API contract: frozen `ErrorOut` error envelope documented, with an
+  `oasdiff` breaking-change gate in CI (DT6).
+- Jobs and pipeline: analysis stages chained behind a durable root row with
+  pump repair, stage-weighted root progress, resume of failed chains in place,
+  and pipeline root/stage detail surfaced in the web UI.
+- Observability and runtime: JSON logging for every long-lived Dossier
+  process with compose log rotation pinned (DT8); compose LAN-direct bind
+  default, hardened worker tmpfs and `read_only` close-out (DT10).
+- Governance: `CODEOWNERS` and PR template (T78-M), AGENTS/CI gate parity
+  with DD1/DD2 records (DT12), and the Playwright 320px command documented
+  in `AGENTS.md` (T74-DO).
+
+### Changed
+
+- Compose: worker tmpfs sized from the transcribe worst case (DT10 fix
+  round 1).
+- Frontend: completed-jobs query primed on the null sentinel and
+  MappingPage reconciliation applied atomically (DT7 fix rounds 1-2).
+
+### Fixed
+
+- CI and tooling: add `onnx.*` to the mypy `ignore_missing_imports`
+  override for training (`3302486`); add `pyyaml` to the dev extra for
+  test collection (`278cbab`); clear remaining Biome lint errors
+  (format and organizeImports); use template literals in CarryoverPanel;
+  resolve `CREATE_NEW_PROCESS_GROUP` via `getattr` for Linux mypy.
+- Web/checks: ruff format gate, training mypy and scanner jobs in CI (DT4).
+
