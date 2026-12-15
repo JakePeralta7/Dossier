@@ -206,21 +206,95 @@ container start do not require a running database.
 
 ## API errors
 
-Every failing API response has one shape, `ErrorOut` (`app/api/schemas/errors.py`):
-`{"code": str, "detail": str, "fields"?: {str: str}}`. `code` is stable and machine-readable:
-the domain exception class name (`NotFoundError`, `ConflictError`, `InvalidOperationError`, ...),
-`RangeNotSatisfiable` for an unsatisfiable byte range,
-`UnknownRegistration`, `ValidationError` for request validation, `HTTPError` for any
-`HTTPException` (including FastAPI's own 404/405; the original status code and headers are kept),
-or `InternalError` for an unhandled bug. `fields` appears only on validation failures and maps a
-flattened request location (`title`, `turn_ids.0`) to the first message reported for it. The
-unhandled-exception handler logs the traceback server-side and returns a fixed 500 body, never the
-exception text.
+Every failing API response has one frozen shape, `ErrorOut`
+(`app/api/schemas/errors.py`): `{"code": str, "detail": str, "fields"?: {str: str}}`,
+served as `application/json`. `code` is a stable machine-readable string and
+`detail` is always a string (a non-string `HTTPException` detail is JSON-encoded,
+sorted keys, into that string). `fields` is **omitted, not null**, when there is
+nothing to add (see `_payload` in `app/api/errors.py`); on the wire it appears only
+on validation-shaped failures and maps a flattened request location (`title`,
+`items.0.name`, or `request` for a non-object body) to the first message reported
+for it. The OpenAPI `ErrorOut` schema types the same members (`code` and `detail`
+required; `fields` optional), and routers document only the statuses a route can
+really produce with `responses=errors(...)`, so `schema.d.ts` types every error as
+`ErrorOut`.
 
-Handlers live in `app/api/errors.py` and are installed by `app.main`. Routers document only the
-statuses a route can really produce with `responses=errors(...)` from the same schema module, so
-the OpenAPI document (and `schema.d.ts`) types every error as `ErrorOut`. `/readyz` is the one
-exception: its 503s carry the setup/S3/dependency state bodies.
+RFC 9457 members (`type`, `title`, `status`, `instance`, ...) are deliberately
+**not** emitted: the house envelope stays frozen until the estate-wide flip, when
+they would be added for every service at once behind the clients' dual-read.
+
+### Producers
+
+| Producer | Body / content-type | HTTP codes | Verdict |
+| --- | --- | --- | --- |
+| `domain_error_handler` (`app/api/errors.py`) via `_payload` | `{code: <DomainError subclass name>, detail}` / `application/json` | The exception's own status (`401/404/409/413/415/416/422/500/501` per `app/core/exceptions.py`) | Conforms |
+| `unknown_registration_handler` (`app/api/errors.py`) | `{code: "UnknownRegistration", detail}` | `422` | Conforms |
+| `http_exception_handler` (`app/api/errors.py`) | `{code: "HTTPError", detail}` preserving status and headers | Passthrough (any) | Conforms |
+| `validation_error_handler` (`app/api/errors.py`) | `{code: "ValidationError", detail: "request validation failed", fields: {dotted loc: first msg}}` | `422` | Conforms |
+| `internal_error_handler` (`app/api/errors.py`) | Fixed `{code: "InternalError", detail: "internal server error"}`; traceback logged server-side, never in the body | `500` | Conforms |
+| Raised `HTTPException`s (routers in `app/api/setup.py`, `episodes.py`, `edits.py`, `resources.py`, `app/main.py`; plus FastAPI/Starlette routing `404`/`405`, including the disabled docs/OpenAPI URLs) | Enveloped by `http_exception_handler` above | `400/403/404/422/428/503` at the sites; passthrough in general | Conforms |
+| `TrustedHostMiddleware` (`app/api/middleware.py`) | `{code: "InvalidHost", detail: "untrusted host header"}` / `application/json`, sent as raw ASGI outside the exception handlers | `400` (WebSocket: close `1008`, no body) | Conforms |
+| `SetupGateMiddleware` (`app/api/middleware.py`) | `{code: "setup_required", detail}` (two fixed details), or `{code: "HTTPError", detail: "Not Found"}` for `/setup/*` after completion | `503`, `404` (WebSocket: close `1013`/`1008`, no body) | Conforms |
+| `RequestIdMiddleware` (`app/api/middleware.py`) unhandled-exception fallback | Byte-identical fixed `InternalError` body / `application/json`; the exception still propagates (the response has started, so no second body is sent) | `500` | Conforms |
+| `MediaFileResponse` (`app/api/responses.py`) 416 interception and `_range_not_satisfiable` (store-backed sibling) | `{code: "RangeNotSatisfiable", detail: "requested byte range not satisfiable"}` / `application/json`, `Content-Range` preserved/set | `416` | Conforms. Note the domain path to the same condition (`StorageRangeNotSatisfiableError`) answers `416` with `code` = the class name via the domain handler - same shape, different code string by path |
+| `_problem_response` (`app/api/setup.py`, for `SetupProblem` from `app/services/setup.py`: setup completion and model download) | `{code: "ValidationError"\|"HTTPError", detail[, fields][, error_code]}`, `fields` omitted when empty | `422`/`503` passthrough | **Deviation (filed, not fixed here):** the extra `error_code` member is not in `ErrorOut`/the OpenAPI schema those routes document. No web consumer reads `error_code` from an error body (the client's `error_code` reads are success-body members); the value also rides inside `detail` text. Dropping it (or folding it into the estate flip) is a follow-up, because any change here is a contract change first, not a cleanup |
+| `/health` and `/readyz` (`app/api/health.py`) | Canonical `{status, checks}` (+ frozen legacy superset fields on the setup/S3 paths), `Cache-Control: no-store` | `200`/`503` | Out of the envelope by design (DT2 canonical health contract, separate from `ErrorOut`) |
+
+Two related paths are conforming by construction rather than by a body of their
+own: Starlette's bare-text `400` for a malformed `Range` header is unreachable
+through the API's file routes because every GET file path drops implausible
+ranges first (`drop_implausible_range` in `app/api/responses.py` and its callers;
+the HEAD probe never invokes the file response), and malformed multipart bodies
+have no Dossier-built error body - whatever parsing raises inside a covered
+handler is enveloped above (the web client's `400 ... parsing the body` string
+match in `upload.ts` is legacy tolerance, not a current producer). WebSocket
+endpoints emit no HTTP error body at all (gate closes and a clean close from
+`app/api/websocket.py` are transport-level signals). The known consumers are the
+web client's dual-read (`ApiError` in `web/src/api/errors.ts`, deriving
+`code`/`detail`/`fields` additively and tolerating extra members), the editor
+session's save-error detail reader (`body.detail`, else `body.code`), and the
+upload path (`ApiError` + `errorMessage`).
+
+### OpenAPI breaking-change gate (oasdiff)
+
+CI runs upstream oasdiff against the exported OpenAPI document so an
+envelope/schema change cannot silently break clients. The backend job's
+`OpenAPI breaking changes (oasdiff)` step (after both `export_openapi` freshness
+gates, which prove the committed `web/src/api/openapi.json` is the generated
+current spec) runs the digest-pinned Docker Hub image
+`tufin/oasdiff:v1.45.0@sha256:735f2507...` - the same image the official
+`oasdiff/oasdiff-action` Dockerfile is built `FROM`. No sister repo pins oasdiff
+(searched the estate at DT6: zero hits), so this is an upstream pin with the
+version in the tag and the digest in the reference, following the `gitleaks`
+job's digest-pin pattern in the same workflow; Dependabot's `github-actions`
+entry does not bump Docker image references in `run:` blocks, so the pin is
+bumped deliberately in the same commit as a test update
+(`tests/test_ci_integrity.py` pins the image string).
+
+Base-ref resolution (the backend checkout uses `fetch-depth: 0` for this):
+
+- `pull_request`: base = `merge-base(github.event.pull_request.base.sha, HEAD)`,
+  spec extracted with `git show <base>:web/src/api/openapi.json`; the step gates
+  with `oasdiff breaking --fail-on WARN` (exit 1 at `ERR` or `WARN`).
+- `push`: base = `merge-base(github.event.before, HEAD)` (falling back to the
+  parent commit when `before` is the all-zeros branch-creation value, and to a
+  `::notice::` skip if the base object is unavailable); the step is
+  **report-only** - it prints the breaking changes but exits 0.
+
+Report-only on push is deliberate. A push to `main` cannot be gated
+retroactively, and Dossier `main` carries a long pre-gate local history (62
+commits ahead of `origin/main` at DT6). Verified locally at DT6: the
+`origin/main`..HEAD diff reports exactly 31 `ERR` changes, all
+`response-optional-property-added` (new optional response properties on
+`additionalProperties: false` schemas) from that pre-gate history. Gating that
+range would paint the first big-bang push of `main` red with no pull request to
+amend; comparing `origin/main` after the push lands would instead be vacuous
+(base == HEAD). So the expected first-push result is: the step runs, prints the
+31-change baseline report in the log, and the run stays green because the base
+for subsequent pushes is the pushed tip - from then on every push compares
+incrementally (report-only), and every pull request gates for real against its
+merge-base. Nothing is silently skipped: a missing base object emits an
+explicit `::notice::`.
 
 ## Frontend
 

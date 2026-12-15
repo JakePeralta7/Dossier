@@ -36,6 +36,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          # Full history so the oasdiff step below can resolve merge-base
+          # and extract the base spec via `git show <base>:<path>`.
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
@@ -70,7 +73,45 @@ jobs:
         working-directory: web/codegen
       - name: OpenAPI types freshness
         run: uv run python tools/export_openapi.py --check-types
-
+      - name: OpenAPI breaking changes (oasdiff)
+        # Digest-pinned oasdiff: upstream Docker Hub image tufin/oasdiff
+        # v1.45.0 (the image the official oasdiff-action Dockerfile builds
+        # FROM; no sister-repo pin exists - see docs/architecture.md).
+        # Base spec: merge-base of the PR base SHA (pull_request) or the
+        # push before SHA (push) with HEAD, extracted from git history.
+        # Head spec: the committed web/src/api/openapi.json, already proven
+        # current by the two freshness gates above. Pull-request runs gate
+        # on --fail-on WARN (exit 1); push runs are report-only because a
+        # push cannot be gated retroactively - see docs/architecture.md
+        # for the first-push baseline reasoning.
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            candidate="$PR_BASE_SHA"
+            fail_on="--fail-on WARN"
+            mode=gate
+          else
+            candidate="$PUSH_BEFORE"
+            fail_on=""
+            mode=report-only
+          fi
+          if [ -z "$candidate" ] || [ "$candidate" = "0000000000000000000000000000000000000000" ]; then
+            candidate="$(git rev-parse HEAD^)"
+          fi
+          base_sha="$(git merge-base "$candidate" HEAD 2>/dev/null || printf '%s' "$candidate")"
+          if ! git cat-file -e "$base_sha^{commit}" 2>/dev/null; then
+            echo "::notice::oasdiff base $base_sha unavailable; skipping gate"
+            exit 0
+          fi
+          git show "$base_sha:web/src/api/openapi.json" > "$RUNNER_TEMP/base-openapi.json"
+          echo "oasdiff mode=$mode base=$base_sha head=$(git rev-parse HEAD)"
+          # shellcheck disable=SC2086 -- word-splitting of fail_on is intended
+          docker run --rm -v "$PWD:/work" -v "$RUNNER_TEMP:/base:ro" -w /work \
+            tufin/oasdiff:v1.45.0@sha256:735f2507ec8d680b28d4d156b1d6597165b7100bbad077c01e3c2bc8f39c4831 \
+            breaking $fail_on /base/base-openapi.json web/src/api/openapi.json
   frontend:
     runs-on: ubuntu-latest
     timeout-minutes: 20

@@ -66,6 +66,12 @@ uv run mypy training/dossier_training
 uv run lint-imports
 uv run python tools/export_openapi.py --check
 uv run python tools/export_openapi.py --check-types
+# OpenAPI breaking-change gate (same digest-pinned image as CI): extract the
+# base spec for the ref you are comparing against (e.g. origin/main, or the
+# merge-base of your PR base), then run oasdiff locally and delete the temp file.
+git show origin/main:web/src/api/openapi.json > base-openapi.json
+docker run --rm -v "$PWD:/work" -w /work tufin/oasdiff:v1.45.0@sha256:735f2507ec8d680b28d4d156b1d6597165b7100bbad077c01e3c2bc8f39c4831 breaking --fail-on WARN base-openapi.json web/src/api/openapi.json
+rm -f base-openapi.json
 ```
 
 Tests always run against Postgres (never SQLite). From a host checkout,

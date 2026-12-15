@@ -99,6 +99,49 @@ def test_ci_dependency_review_runs_on_pull_requests_only():
     assert job["if"] == "github.event_name == 'pull_request'"
 
 
+OASDIFF_IMAGE = (
+    "tufin/oasdiff:v1.45.0@sha256:735f2507ec8d680b28d4d156b1d6597165b7100bbad077c01e3c2bc8f39c4831"
+)
+
+
+def _backend_steps() -> list:
+    return _ci()["jobs"]["backend"]["steps"]
+
+
+def _oasdiff_step() -> dict:
+    for step in _backend_steps():
+        if step.get("name") == "OpenAPI breaking changes (oasdiff)":
+            return step
+    raise AssertionError("backend job has no oasdiff step")
+
+
+def test_ci_oasdiff_gate_is_pinned_and_after_freshness_gates():
+    assert OASDIFF_IMAGE in _ci_text()
+    names = [step.get("name") for step in _backend_steps()]
+    assert names.index("OpenAPI breaking changes (oasdiff)") > names.index(
+        "OpenAPI types freshness"
+    )
+    # Full history is required to resolve merge-base and extract the base spec.
+    assert _backend_steps()[0]["with"]["fetch-depth"] == 0
+
+
+def test_ci_oasdiff_gate_resolves_base_ref_and_fails_on_warn():
+    step = _oasdiff_step()
+    run = step["run"]
+    assert "--fail-on WARN" in run
+    assert "merge-base" in run
+    assert "web/src/api/openapi.json" in run
+    env = step["env"]
+    assert env["PR_BASE_SHA"] == "${{ github.event.pull_request.base.sha }}"
+    assert env["PUSH_BEFORE"] == "${{ github.event.before }}"
+
+
+def test_agents_verification_block_names_the_oasdiff_gate():
+    agents = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    assert OASDIFF_IMAGE in agents
+    assert "breaking --fail-on WARN" in agents
+
+
 def test_agents_verification_block_names_the_ci_gates():
     agents = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
     for command in (
