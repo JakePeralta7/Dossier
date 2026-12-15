@@ -48,6 +48,7 @@ pnpm run build     # tsc -b && vite build
 pnpm run typecheck
 pnpm run lint
 pnpm run test      # vitest run
+pnpm run test:e2e:320  # Playwright 320px responsive suite (local-only; `pnpm exec playwright install chromium` once)
 pnpm run check:tokens
 pnpm run check:contrast
 pnpm run check:icons
