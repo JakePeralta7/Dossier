@@ -4230,6 +4230,7 @@ async def test_detect_asd_publish_loser_unions_winner_entries_read_inside_lock(
 
     from app.models.show import Show
     from app.repositories.episode import EpisodeRepository
+    from app.services.track_asd import TrackAsd
     from app.services.tracks import (
         _ASD_PARTIAL_FILENAMES,
         _asd_resume_fingerprint,
@@ -4245,10 +4246,10 @@ async def test_detect_asd_publish_loser_unions_winner_entries_read_inside_lock(
     release = asyncio.Event()
     loser_at_lock = asyncio.Event()
     lock_calls: list[UUID] = []
-    original_gated = TrackService._read_gated_asd_entries
+    original_gated = TrackAsd._read_gated_asd_entries
     original_lock = EpisodeRepository.lock
 
-    async def pausing_gated(self: TrackService, **kwargs: Any) -> Any:
+    async def pausing_gated(self: TrackAsd, **kwargs: Any) -> Any:
         entered.set()
         await release.wait()
         return await original_gated(self, **kwargs)
@@ -4259,7 +4260,7 @@ async def test_detect_asd_publish_loser_unions_winner_entries_read_inside_lock(
             loser_at_lock.set()
         return await original_lock(self, episode_id)
 
-    monkeypatch.setattr(TrackService, "_read_gated_asd_entries", pausing_gated)
+    monkeypatch.setattr(TrackAsd, "_read_gated_asd_entries", pausing_gated)
     monkeypatch.setattr(EpisodeRepository, "lock", tracking_lock)
     show_id: Any = None
     episode_id: Any = None

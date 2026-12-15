@@ -8,10 +8,12 @@ verbatim from app.services.tracks.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 from typing import Any, BinaryIO
 from uuid import UUID
 
@@ -21,6 +23,7 @@ import numpy as np
 from app.core.exceptions import InvalidOperationError
 from app.models.face_track import FaceTrack
 from app.models.source import Source
+from app.services.paths import analysis_file
 from app.storage.base import ObjectStore
 
 # Tracklet association. A detection joins an open tracklet only when the gap
@@ -157,3 +160,43 @@ async def _get_store_text(store: ObjectStore, key: str) -> str:
 
 def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+@dataclass(frozen=True, slots=True)
+class _TrackDraft:
+    id: UUID
+    source_id: UUID
+    cluster: str
+    start_s: float
+    end_s: float
+    cx: float
+    cy: float
+    w: float
+    h: float
+    quality: float
+    frame_width: int
+    frame_height: int
+    landmarks: list[list[float]] | None = None
+    detections: list[dict[str, Any]] | None = None
+
+
+async def _write_json(root: Path, name: str, payload: Any) -> Path:
+    target = analysis_file(root, name)
+    body = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    return await anyio.to_thread.run_sync(partial(_write_text, target, body))
+
+
+def _read_text(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _write_text(target: Path, body: str) -> Path:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_suffix(target.suffix + ".tmp")
+    temporary.write_text(body, encoding="utf-8", newline="\n")
+    temporary.replace(target)
+    return target
+
+
+async def _noop_progress(_value: float, _message: str) -> None:
+    return None
