@@ -42,6 +42,11 @@ dev = [
   "import-linter>=2.17,<3",
   "polyfactory>=3,<4",
   "pyyaml>=6,<7",
+  # tests/test_tracks.py exercises app/media/crops.py (track/ASD crops),
+  # which decodes via cv2; CI syncs only --extra dev, so the headless
+  # wheel (already locked via the worker extra) must be here too for
+  # the Test step to run those tests instead of failing on import.
+  "opencv-python-headless>=4.10,<5",
 ]
 worker = [
   "opencv-python-headless>=4.10,<5",
