@@ -69,9 +69,7 @@ class PersonStatsOut(APIModel):
     speaking_visible_share_pct: float
     interruptions: int
     interruption_attempts: int = Field(description=INTERRUPTION_ATTEMPTS_DESCRIPTION)
-    successful_interruption_rate: float = Field(
-        description=INTERRUPTION_RATE_DESCRIPTION
-    )
+    successful_interruption_rate: float = Field(description=INTERRUPTION_RATE_DESCRIPTION)
     backchannels: int
     appearances_speaking: int
     appearances_visible: int

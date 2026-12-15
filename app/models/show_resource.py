@@ -52,9 +52,7 @@ class ShowResource(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
         Index("ix_show_resource_sha256", "sha256"),
     )
 
-    show_id: Mapped[UUID] = mapped_column(
-        ForeignKey("show.id", ondelete="CASCADE"), nullable=False
-    )
+    show_id: Mapped[UUID] = mapped_column(ForeignKey("show.id", ondelete="CASCADE"), nullable=False)
     kind: Mapped[str] = mapped_column(Text, nullable=False)
     name: Mapped[str] = mapped_column(CITEXT, nullable=False)
     # The display name from the upload; never used to build a path.
@@ -72,8 +70,6 @@ class ShowResource(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
         nullable=False,
         server_default=text("'{}'::jsonb"),
     )
-    archived_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     show: Mapped[Show] = relationship(lazy="raise_on_sql")

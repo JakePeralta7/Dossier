@@ -79,9 +79,7 @@ def _complete_live() -> bool:
     try:
         return bool(settings.setup_complete)
     except ValueError:
-        raise HTTPException(
-            status_code=503, detail="setup configuration is unavailable"
-        ) from None
+        raise HTTPException(status_code=503, detail="setup configuration is unavailable") from None
 
 
 def _require_incomplete() -> None:
@@ -94,10 +92,7 @@ def _require_loopback(request: Request) -> None:
     if not setup_service.is_loopback_host(request.headers.get("host")):
         raise HTTPException(
             status_code=403,
-            detail=(
-                "setup is only available from a loopback host; "
-                "use localhost or an SSH tunnel"
-            ),
+            detail=("setup is only available from a loopback host; use localhost or an SSH tunnel"),
         )
 
 
@@ -110,13 +105,9 @@ def _require_token(request: Request, provided: str | None) -> None:
     # once by the service at mint). Returns None once invalidated, and
     # the getter then refuses to re-mint in this process.
     stored = setup_service.ensure_token_when_incomplete(settings)
-    candidate = provided if provided is not None else request.headers.get(
-        "x-setup-token"
-    )
+    candidate = provided if provided is not None else request.headers.get("x-setup-token")
     # Digest only - the stored value itself is never kept or logged here.
-    fingerprint = (
-        hashlib.sha256(stored.encode("utf-8")).hexdigest() if stored else None
-    )
+    fingerprint = hashlib.sha256(stored.encode("utf-8")).hexdigest() if stored else None
     with _TOKEN_ATTEMPT_LOCK:
         if fingerprint != _token_attempt_fingerprint:
             # Token changed (new mint after restart/reset) or was
@@ -150,16 +141,12 @@ async def _status_payload() -> dict:
     try:
         return await setup_service.build_status_async(settings)
     except ValueError:
-        raise HTTPException(
-            status_code=503, detail="setup configuration is unavailable"
-        ) from None
+        raise HTTPException(status_code=503, detail="setup configuration is unavailable") from None
 
 
 def _problem_response(problem: SetupProblem) -> JSONResponse:
     body: dict = {
-        "code": "ValidationError"
-        if problem.status_code == 422
-        else "HTTPError",
+        "code": "ValidationError" if problem.status_code == 422 else "HTTPError",
         "detail": problem.detail,
     }
     if problem.fields:
@@ -224,9 +211,7 @@ async def operator_settings() -> OperatorSettingsOut:
             status_code=503,
             detail="initial setup is required before the API is available",
         )
-    return OperatorSettingsOut.model_validate(
-        setup_service.build_operator_facts(settings)
-    )
+    return OperatorSettingsOut.model_validate(setup_service.build_operator_facts(settings))
 
 
 @router.post(
@@ -248,9 +233,7 @@ async def download_models() -> SetupStatusOut | JSONResponse:
     try:
         await setup_service.run_model_download()
     except InvalidOperationError:
-        return _problem_response(
-            SetupProblem(422, "model download already in progress")
-        )
+        return _problem_response(SetupProblem(422, "model download already in progress"))
     except ModelDownloadError as exc:
         return _problem_response(
             SetupProblem(
@@ -287,10 +270,8 @@ async def test_s3(
                 secret_key=payload.s3_secret_key,
             )
         )
-    except (ValueError, OSError):
-        raise HTTPException(
-            status_code=503, detail="setup configuration is unavailable"
-        ) from None
+    except ValueError, OSError:
+        raise HTTPException(status_code=503, detail="setup configuration is unavailable") from None
     return S3ConnectionTestOut.model_validate(result)
 
 
@@ -322,10 +303,8 @@ async def complete_setup(
         )
     except SetupProblem as problem:
         return _problem_response(problem)
-    except (ValueError, OSError):
-        raise HTTPException(
-            status_code=503, detail="setup configuration is unavailable"
-        ) from None
+    except ValueError, OSError:
+        raise HTTPException(status_code=503, detail="setup configuration is unavailable") from None
     return JSONResponse(
         status_code=200,
         content=SetupCompleteOut(ok=True, **result).model_dump(),

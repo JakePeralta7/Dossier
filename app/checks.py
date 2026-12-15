@@ -80,19 +80,14 @@ def validate_registries() -> list[str]:
 
     for name, model in MODEL_REGISTRY.items():
         if model.__tablename__ != name:
-            errors.append(
-                f"MODEL_REGISTRY[{name!r}] points at table {model.__tablename__!r}"
-            )
+            errors.append(f"MODEL_REGISTRY[{name!r}] points at table {model.__tablename__!r}")
         if model not in REPOSITORY_REGISTRY:
             errors.append(f"model {name!r} has no registered repository")
 
     registered_repos = {model for model, _ in REPOSITORY_REGISTRY.items()}
     for model, repo in REPOSITORY_REGISTRY.items():
         if model not in registered_classes:
-            errors.append(
-                f"repository {repo.__name__} serves unregistered model "
-                f"{model.__name__}"
-            )
+            errors.append(f"repository {repo.__name__} serves unregistered model {model.__name__}")
         if repo.model is not model:
             errors.append(
                 f"repository {repo.__name__} declares model {repo.model.__name__}, "
@@ -175,8 +170,7 @@ def check_schema() -> int:
     try:
         with engine.connect() as connection:
             extensions = {
-                row[0]
-                for row in connection.execute(text("SELECT extname FROM pg_extension"))
+                row[0] for row in connection.execute(text("SELECT extname FROM pg_extension"))
             }
             for extension in EXPECTED_EXTENSIONS:
                 if extension not in extensions:
@@ -208,17 +202,14 @@ def check_schema() -> int:
                     "AND a.attnum > 0 AND NOT a.attisdropped"
                 )
             )
-            actual_columns = {
-                (row[0], row[1]): _normalize_type(row[2]) for row in rows
-            }
+            actual_columns = {(row[0], row[1]): _normalize_type(row[2]) for row in rows}
             for (table, column), expected_type in expected_columns.items():
                 actual_type = actual_columns.get((table, column))
                 if actual_type is None:
                     errors.append(f"missing column {table}.{column}")
                 elif actual_type != expected_type:
                     errors.append(
-                        f"{table}.{column} is {actual_type!r}, "
-                        f"expected {expected_type!r}"
+                        f"{table}.{column} is {actual_type!r}, expected {expected_type!r}"
                     )
             for (table, column), dimension in vector_dimensions.items():
                 actual_type = actual_columns.get((table, column))
@@ -266,8 +257,7 @@ def expected_embedding_dimension(kind: str) -> int:
         table, column = _EMBEDDER_VECTOR_COLUMNS[kind]
     except KeyError:
         raise ValueError(
-            f"unknown embedder kind {kind!r}; expected one of "
-            f"{sorted(_EMBEDDER_VECTOR_COLUMNS)}"
+            f"unknown embedder kind {kind!r}; expected one of {sorted(_EMBEDDER_VECTOR_COLUMNS)}"
         ) from None
     dimension = _vector_dimensions().get((table, column))
     if dimension is None:
@@ -390,8 +380,7 @@ def validate_tasks() -> list[str]:
             errors.append(f"task registry has an invalid name {kind!r}")
         if spec.queue not in allowed_queues:
             errors.append(
-                f"task {kind!r} uses queue {spec.queue!r}, not one of "
-                f"{sorted(allowed_queues)}"
+                f"task {kind!r} uses queue {spec.queue!r}, not one of {sorted(allowed_queues)}"
             )
         if not inspect.iscoroutinefunction(spec.func):
             errors.append(f"task {kind!r} is not an async function")

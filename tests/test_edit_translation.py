@@ -135,12 +135,8 @@ def canonical_project() -> dict[str, Any]:
                                 "item": 1,
                                 "start": 0,
                                 "duration": 254_016_000_000,
-                                "effects": [
-                                    {"id": "motion", "params": {"scale": 100}}
-                                ],
-                                "captions": [
-                                    {"id": 6, "text": "one", "start": 0, "end": 10}
-                                ],
+                                "effects": [{"id": "motion", "params": {"scale": 100}}],
+                                "captions": [{"id": 6, "text": "one", "start": 0, "end": 10}],
                             }
                         ],
                     }
@@ -232,8 +228,9 @@ def test_bind_media_allows_two_items_for_one_name() -> None:
     restored = json.loads(reverse_project(dumps(translated), manifest, base))
     original = json.loads(base)
     for item in ("1", "7"):
-        assert restored["project"]["items"][item]["kind"]["Media"]["media"] == (
-            original["project"]["items"][item]["kind"]["Media"]["media"]
+        assert (
+            restored["project"]["items"][item]["kind"]["Media"]["media"]
+            == (original["project"]["items"][item]["kind"]["Media"]["media"])
         )
 
 
@@ -284,9 +281,7 @@ def test_forward_removes_every_host_path() -> None:
 def test_forward_maps_each_media_item_to_a_unique_virtual_name() -> None:
     document = browser_document()
 
-    paths = [
-        media_of(document, item)["File"]["path"] for item in ("1", "4")
-    ]
+    paths = [media_of(document, item)["File"]["path"] for item in ("1", "4")]
     assert paths == [FILES_PREFIX + CAM_NAME, FILES_PREFIX + MIC_NAME]
     assert len(set(paths)) == 2
     for path in paths:
@@ -307,11 +302,9 @@ def test_forward_preserves_ids_times_effects_captions_and_view() -> None:
         "recent": None,
     }
     for item in ("1", "4", "9"):
-        assert document["project"]["items"][item]["id"] == (
-            source["project"]["items"][item]["id"]
-        )
-        assert document["project"]["items"][item]["name"] == (
-            source["project"]["items"][item]["name"]
+        assert document["project"]["items"][item]["id"] == (source["project"]["items"][item]["id"])
+        assert (
+            document["project"]["items"][item]["name"] == (source["project"]["items"][item]["name"])
         )
         assert document["project"]["items"][item].get("created") == (
             source["project"]["items"][item].get("created")
@@ -334,9 +327,7 @@ def test_forward_preserves_ids_times_effects_captions_and_view() -> None:
 def test_forward_rejects_untranslatable_media() -> None:
     document = canonical_project()
     item = document["project"]["items"]["1"]
-    item["kind"]["Media"]["media"]["File"]["path"] = str(
-        RESOURCES / "shows" / "brand.png"
-    )
+    item["kind"]["Media"]["media"]["File"]["path"] = str(RESOURCES / "shows" / "brand.png")
     document["project"]["saved_media_paths"]["1"] = {
         "media": str(RESOURCES / "shows" / "brand.png")
     }
@@ -351,18 +342,14 @@ def test_forward_rejects_a_host_path_it_cannot_sanitize() -> None:
     document["project"]["items"]["9"]["metadata"] = {"source": str(CAM)}
 
     with pytest.raises(TranslationError) as raised:
-        forward_project(
-            dumps(document), bindings(), host_roots=[str(DATASETS), str(RESOURCES)]
-        )
+        forward_project(dumps(document), bindings(), host_roots=[str(DATASETS), str(RESOURCES)])
     assert str(CAM) not in str(raised.value)
 
 
 def test_forward_keeps_user_text_that_looks_like_a_path() -> None:
     document = canonical_project()
     document["project"]["items"]["1"]["label"] = "C:\\take 2"
-    document["project"]["sequence"]["tracks"][0]["clips"][0]["captions"][0][
-        "text"
-    ] = "/sighs"
+    document["project"]["sequence"]["tracks"][0]["clips"][0]["captions"][0]["text"] = "/sighs"
     base = dumps(document)
     manifest = bind_media(base, CATALOG)
     roots = [str(DATASETS), str(RESOURCES)]
@@ -371,24 +358,17 @@ def test_forward_keeps_user_text_that_looks_like_a_path() -> None:
     browser = json.loads(translated)
     assert browser["project"]["items"]["1"]["label"] == "C:\\take 2"
     assert (
-        browser["project"]["sequence"]["tracks"][0]["clips"][0]["captions"][0][
-            "text"
-        ]
-        == "/sighs"
+        browser["project"]["sequence"]["tracks"][0]["clips"][0]["captions"][0]["text"] == "/sighs"
     )
 
-    restored = json.loads(
-        reverse_project(translated, manifest, base, host_roots=roots)
-    )
+    restored = json.loads(reverse_project(translated, manifest, base, host_roots=roots))
     assert restored == json.loads(base)
 
 
 @pytest.mark.parametrize(
     "document",
     [
-        pytest.param(
-            {"format": "filmcraft.project", "schema_version": 19}, id="no-project"
-        ),
+        pytest.param({"format": "filmcraft.project", "schema_version": 19}, id="no-project"),
         pytest.param(
             {
                 "format": "filmcraft",
@@ -443,9 +423,7 @@ def test_desktop_project_round_trips_through_reverse() -> None:
     document = canonical_project()
     # User text is not a path: a label or caption may start with /files/.
     document["project"]["items"]["1"]["metadata"]["note"] = "/files/keep me"
-    document["project"]["sequence"]["tracks"][0]["clips"][0]["captions"][0][
-        "text"
-    ] = "/files/sighs"
+    document["project"]["sequence"]["tracks"][0]["clips"][0]["captions"][0]["text"] = "/files/sighs"
     base = dumps(document)
     manifest = bind_media(base, CATALOG)
 
@@ -586,12 +564,8 @@ def test_reverse_restores_stripped_fields_from_the_base_not_the_browser() -> Non
         "audioPreviews": None,
         "autoSave": str(DATASETS / "autosave"),
     }
-    assert restored["project"]["settings"]["ingest"]["destination"] == str(
-        DATASETS / "ingest"
-    )
-    assert restored["project"]["settings"]["lut"] == str(
-        DATASETS / "luts" / "show.cube"
-    )
+    assert restored["project"]["settings"]["ingest"]["destination"] == str(DATASETS / "ingest")
+    assert restored["project"]["settings"]["lut"] == str(DATASETS / "luts" / "show.cube")
 
 
 @pytest.mark.parametrize(
@@ -703,21 +677,15 @@ def test_reverse_rejects_a_host_path_in_another_field() -> None:
         # names that look like paths are covered by
         # test_reverse_accepts_bin_names_that_look_like_paths.
         pytest.param(
-            lambda d: d["project"]["settings"].__setitem__(
-                "scratch", "\\\\server\\share"
-            ),
+            lambda d: d["project"]["settings"].__setitem__("scratch", "\\\\server\\share"),
             id="scratch",
         ),
         pytest.param(
-            lambda d: d["project"]["settings"]["ingest"].__setitem__(
-                "destination", "/etc"
-            ),
+            lambda d: d["project"]["settings"]["ingest"].__setitem__("destination", "/etc"),
             id="ingest",
         ),
         pytest.param(
-            lambda d: media_of(d, "1").__setitem__(
-                "proxy", {"File": {"path": "C:\\evil.mp4"}}
-            ),
+            lambda d: media_of(d, "1").__setitem__("proxy", {"File": {"path": "C:\\evil.mp4"}}),
             id="proxy",
         ),
         pytest.param(
@@ -741,18 +709,10 @@ def test_reverse_rejects_a_host_path_in_a_path_typed_field(mutate: Any) -> None:
     "mutate",
     [
         pytest.param(lambda d: d.__setitem__("extra", 1), id="unknown-key"),
-        pytest.param(
-            lambda d: d.pop("format"), id="missing-format"
-        ),
-        pytest.param(
-            lambda d: d.__setitem__("format", "filmcraft"), id="wrong-format"
-        ),
-        pytest.param(
-            lambda d: d.__setitem__("schema_version", 18), id="wrong-schema"
-        ),
-        pytest.param(
-            lambda d: d.pop("project"), id="missing-project"
-        ),
+        pytest.param(lambda d: d.pop("format"), id="missing-format"),
+        pytest.param(lambda d: d.__setitem__("format", "filmcraft"), id="wrong-format"),
+        pytest.param(lambda d: d.__setitem__("schema_version", 18), id="wrong-schema"),
+        pytest.param(lambda d: d.pop("project"), id="missing-project"),
     ],
 )
 def test_reverse_rejects_a_shape_it_cannot_accept(mutate: Any) -> None:
@@ -788,9 +748,7 @@ def test_reverse_rejects_a_name_from_another_session() -> None:
     )
     document = json.loads(forward_project(base, other_session))
     # The body was produced for another session: its names are not ours.
-    media_of(document, "1")["File"]["path"] = (
-        FILES_PREFIX + "ds-fedcba9876543210-1-cam0.mp4"
-    )
+    media_of(document, "1")["File"]["path"] = FILES_PREFIX + "ds-fedcba9876543210-1-cam0.mp4"
 
     with pytest.raises(InvalidOperationError):
         reverse_project(dumps(document), this_session, base)

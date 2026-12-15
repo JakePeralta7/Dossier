@@ -45,9 +45,7 @@ def _load_session(model_path: Path) -> Any:
             "onnxruntime is not installed; install the Dossier worker extra "
             "(`uv sync --extra worker`)"
         ) from exc
-    return onnxruntime.InferenceSession(
-        str(model_path), providers=["CPUExecutionProvider"]
-    )
+    return onnxruntime.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
 
 
 @register(FACE_EMBEDDERS, "arcface")
@@ -174,9 +172,7 @@ class SFaceEmbedder:
 
         vectors: list[list[float]] = []
         for crop in samples:
-            blob = np.ascontiguousarray(
-                _prepare_sface_crop(crop)[None], dtype=np.float32
-            )
+            blob = np.ascontiguousarray(_prepare_sface_crop(crop)[None], dtype=np.float32)
             with self._lock:
                 outputs = self._session.run(None, {self._input_name: blob})
             if not outputs:
@@ -212,8 +208,7 @@ def _check_sface_input(spec: Any, model_path: Path) -> None:
         *FACE_INPUT_SIZE,
     ):
         raise RuntimeError(
-            f"SFace model input is {tuple(tail)}, expected (3, 112, 112): "
-            f"{model_path}"
+            f"SFace model input is {tuple(tail)}, expected (3, 112, 112): {model_path}"
         )
 
 

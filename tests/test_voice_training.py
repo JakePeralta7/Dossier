@@ -151,15 +151,11 @@ def test_plan_merges_splits_and_skips(tmp_path: Path) -> None:
 def test_split_is_disjoint_and_deterministic() -> None:
     keys = ["e1", "e2", "e3", "e4", "e5"]
 
-    train, validation = split_episodes(
-        keys, holdout_episodes=["e5"], holdout_fraction=0.5
-    )
+    train, validation = split_episodes(keys, holdout_episodes=["e5"], holdout_fraction=0.5)
     assert set(train).isdisjoint(validation)
     assert validation == ["e3", "e4", "e5"]
     assert train == ["e1", "e2"]
-    assert split_episodes(keys, holdout_fraction=0.5) == split_episodes(
-        keys, holdout_fraction=0.5
-    )
+    assert split_episodes(keys, holdout_fraction=0.5) == split_episodes(keys, holdout_fraction=0.5)
     with pytest.raises(VoiceDataError, match="not found"):
         split_episodes(keys, holdout_episodes=["missing"])
     with pytest.raises(VoiceDataError, match="every episode"):
@@ -183,10 +179,8 @@ def test_prepare_dataset_writes_manifest_spk2utt_and_vendor_csv(tmp_path: Path) 
     header = result.manifest.read_text(encoding="utf-8").splitlines()[0]
     assert header == "wav,spk_id"
     assert result.spk2utt.read_text(encoding="utf-8").splitlines() == [
-        "person-a "
-        + " ".join(row.wav for row in result.rows if row.person_id == "person-a"),
-        "person-b "
-        + " ".join(row.wav for row in result.rows if row.person_id == "person-b"),
+        "person-a " + " ".join(row.wav for row in result.rows if row.person_id == "person-a"),
+        "person-b " + " ".join(row.wav for row in result.rows if row.person_id == "person-b"),
     ]
     vendor_header = result.train_csv.read_text(encoding="utf-8").splitlines()[0]
     assert vendor_header == "ID,path,spk"
@@ -282,9 +276,9 @@ def test_fake_training_selects_the_validation_best_epoch(tmp_path: Path, monkeyp
 
     monkeypatch.setattr(voice_train, "embed_utterance", fake_embed)
 
-    records = voice_train.evaluate_epochs(tmp_path / "models", dataset, VoiceTrainConfig(
-        datasets_dir=tmp_path, runs_dir=tmp_path
-    ))
+    records = voice_train.evaluate_epochs(
+        tmp_path / "models", dataset, VoiceTrainConfig(datasets_dir=tmp_path, runs_dir=tmp_path)
+    )
     assert [record.epoch for record in records] == [1, 2, 3]
     assert voice_train.select_epoch(records).epoch == 1
 
@@ -380,9 +374,7 @@ def _nist_eer(target: np.ndarray, non_target: np.ndarray) -> float:
     """The vendor's compute_pmiss_pfa_rbst + compute_eer, without SciPy."""
 
     scores = np.concatenate([target, non_target])
-    labels = np.concatenate(
-        [np.ones(len(target)), np.zeros(len(non_target))], dtype=np.float64
-    )
+    labels = np.concatenate([np.ones(len(target)), np.zeros(len(non_target))], dtype=np.float64)
     labels = labels[np.argsort(scores)]
     miss = np.cumsum(labels == 1) / np.sum(labels == 1)
     false_alarm = 1.0 - np.cumsum(labels == 0) / np.sum(labels == 0)
@@ -390,9 +382,7 @@ def _nist_eer(target: np.ndarray, non_target: np.ndarray) -> float:
     first = int(np.flatnonzero(difference >= 0)[0])
     last = int(np.flatnonzero(difference < 0)[-1])
     share = (miss[first] - false_alarm[first]) / (
-        false_alarm[last]
-        - false_alarm[first]
-        - (miss[last] - miss[first])
+        false_alarm[last] - false_alarm[first] - (miss[last] - miss[first])
     )
     return float(miss[first] + share * (miss[last] - miss[first]))
 
@@ -405,12 +395,8 @@ def test_equal_error_rate_matches_the_nist_definition() -> None:
     assert equal_error_rate(
         np.array([0.18, 0.77, 0.49, 0.13, 0.41, 0.52]), np.array([0.28])
     ) == pytest.approx(1.0 / 3.0, abs=1e-12)
-    assert equal_error_rate(
-        np.array([0.9, 0.8]), np.array([0.1, 0.2])
-    ) == pytest.approx(0.0)
-    assert equal_error_rate(
-        np.array([0.5, 0.5]), np.array([0.5, 0.5])
-    ) == pytest.approx(0.5)
+    assert equal_error_rate(np.array([0.9, 0.8]), np.array([0.1, 0.2])) == pytest.approx(0.0)
+    assert equal_error_rate(np.array([0.5, 0.5]), np.array([0.5, 0.5])) == pytest.approx(0.5)
 
     rng = np.random.default_rng(7)
     for _ in range(100):
@@ -529,9 +515,7 @@ def test_calibration_rejects_bad_input(tmp_path: Path) -> None:
 
     path = tmp_path / "clusters.json"
     path.write_text(
-        json.dumps(
-            [{"episode_id": "ep1", "cluster": "c", "person_id": "p", "vector": [1, 0]}]
-        ),
+        json.dumps([{"episode_id": "ep1", "cluster": "c", "person_id": "p", "vector": [1, 0]}]),
         encoding="utf-8",
     )
     assert len(load_samples(path)) == 1
@@ -651,8 +635,7 @@ def test_speed_perturb_and_lm_stay_in_step_and_specaugment_is_opt_in(tmp_path: P
 
     augmented = payload(spec_augment=True)
     assert (
-        augmented["feature_extractor"]["obj"]
-        == "dossier_training.voice.augment.SpecAugmentFBank"
+        augmented["feature_extractor"]["obj"] == "dossier_training.voice.augment.SpecAugmentFBank"
     )
 
 
@@ -679,9 +662,7 @@ def test_fallback_baseline_matches_the_vendored_yaml_when_pyyaml_is_present() ->
 
 
 def test_voice_worker_params_and_registration() -> None:
-    params = train_worker._voice_train_params(
-        {"holdout_episode": ["e1"], "epochs": 2, "lr": 0.001}
-    )
+    params = train_worker._voice_train_params({"holdout_episode": ["e1"], "epochs": 2, "lr": 0.001})
     assert params["holdout_episodes"] == ["e1"]
     assert params["epochs"] == 2
     assert params["filename"] == "voice.onnx"
@@ -694,14 +675,8 @@ def test_voice_worker_params_and_registration() -> None:
     with pytest.raises(train_worker.WorkerError, match="precision_floor"):
         train_worker._voice_train_params({"precision_floor": 2.0})
     # A string "false" must not become True through bool().
-    assert (
-        train_worker._voice_train_params({"speed_perturb": "false"})["speed_perturb"]
-        is False
-    )
-    assert (
-        train_worker._voice_train_params({"speed_perturb": "true"})["speed_perturb"]
-        is True
-    )
+    assert train_worker._voice_train_params({"speed_perturb": "false"})["speed_perturb"] is False
+    assert train_worker._voice_train_params({"speed_perturb": "true"})["speed_perturb"] is True
     assert train_worker._voice_train_params({"spec_augment": True})["spec_augment"] is True
     assert train_worker._voice_train_params({})["spec_augment"] is False
     with pytest.raises(train_worker.WorkerError, match="speed_perturb"):
@@ -849,9 +824,7 @@ def test_export_voice_round_trips_through_the_app_backend(tmp_path: Path) -> Non
     from app.embed.voice import Eres2NetOnnxEmbedder
 
     embedder = Eres2NetOnnxEmbedder(result.onnx)
-    vector = np.asarray(
-        embedder.embed_blocking([np.zeros(16_000, dtype=np.float32)])[0]
-    )
+    vector = np.asarray(embedder.embed_blocking([np.zeros(16_000, dtype=np.float32)])[0])
     assert vector.shape == (192,)
     assert np.linalg.norm(vector) == pytest.approx(1.0, abs=1e-5)
 

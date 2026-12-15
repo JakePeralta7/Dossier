@@ -49,9 +49,7 @@ async def test_require_missing_raises(uow) -> None:  # type: ignore[no-untyped-d
 
 async def test_eager_load_with_people_and_prints(uow) -> None:  # type: ignore[no-untyped-def]
     show = await uow.repository(Show).add(ShowFactory.build())
-    person = await uow.repository(Person).add(
-        PersonFactory.build(show_id=show.id, name="Dana")
-    )
+    person = await uow.repository(Person).add(PersonFactory.build(show_id=show.id, name="Dana"))
     await uow.repository(Voiceprint).add(
         Voiceprint(
             person_id=person.id,
@@ -82,9 +80,7 @@ async def test_unloaded_relationship_raises(uow) -> None:  # type: ignore[no-unt
 
 async def test_episode_with_sources(uow) -> None:  # type: ignore[no-untyped-def]
     show = await uow.repository(Show).add(ShowFactory.build())
-    episode = await uow.repository(Episode).add(
-        EpisodeFactory.build(show_id=show.id)
-    )
+    episode = await uow.repository(Episode).add(EpisodeFactory.build(show_id=show.id))
     source = await uow.repository(Source).add(
         SourceFactory.build(episode_id=episode.id, kind="angle", key="cam-a")
     )
@@ -104,9 +100,7 @@ async def test_episode_with_sources(uow) -> None:  # type: ignore[no-untyped-def
 
 async def test_vector_round_trip(uow) -> None:  # type: ignore[no-untyped-def]
     show = await uow.repository(Show).add(ShowFactory.build())
-    person = await uow.repository(Person).add(
-        PersonFactory.build(show_id=show.id)
-    )
+    person = await uow.repository(Person).add(PersonFactory.build(show_id=show.id))
     vector = _vector(3, 192)
     voiceprint = await uow.repository(Voiceprint).add(
         Voiceprint(person_id=person.id, model="eres2net", embedding=vector, quality=0.5)
@@ -119,16 +113,10 @@ async def test_vector_round_trip(uow) -> None:  # type: ignore[no-untyped-def]
 
 async def test_filtered_hnsw_nearest(uow) -> None:  # type: ignore[no-untyped-def]
     show = await uow.repository(Show).add(ShowFactory.build())
-    episode = await uow.repository(Episode).add(
-        EpisodeFactory.build(show_id=show.id)
-    )
+    episode = await uow.repository(Episode).add(EpisodeFactory.build(show_id=show.id))
     other = await uow.repository(Episode).add(EpisodeFactory.build(show_id=show.id))
-    source = await uow.repository(Source).add(
-        SourceFactory.build(episode_id=episode.id)
-    )
-    other_source = await uow.repository(Source).add(
-        SourceFactory.build(episode_id=other.id)
-    )
+    source = await uow.repository(Source).add(SourceFactory.build(episode_id=episode.id))
+    other_source = await uow.repository(Source).add(SourceFactory.build(episode_id=other.id))
 
     tracks = []
     for index in range(3):
@@ -162,9 +150,7 @@ async def test_filtered_hnsw_nearest(uow) -> None:  # type: ignore[no-untyped-de
         )
     )
 
-    nearest = await uow.repo(FaceTrackRepository).nearest(
-        episode.id, _vector(0), limit=3
-    )
+    nearest = await uow.repo(FaceTrackRepository).nearest(episode.id, _vector(0), limit=3)
     assert [track.id for track in nearest] == [tracks[0].id, tracks[1].id, tracks[2].id]
     assert all(track.episode_id == episode.id for track in nearest)
 
@@ -175,13 +161,9 @@ async def test_partial_unique_source_hash(uow) -> None:  # type: ignore[no-untyp
     await uow.repository(Episode).add(EpisodeFactory.build(show_id=show.id))
     await uow.repository(Episode).add(EpisodeFactory.build(show_id=show.id))
 
-    await uow.repository(Episode).add(
-        EpisodeFactory.build(show_id=show.id, source_hash="abc")
-    )
+    await uow.repository(Episode).add(EpisodeFactory.build(show_id=show.id, source_hash="abc"))
     with pytest.raises(IntegrityError):
-        await uow.repository(Episode).add(
-            EpisodeFactory.build(show_id=show.id, source_hash="abc")
-        )
+        await uow.repository(Episode).add(EpisodeFactory.build(show_id=show.id, source_hash="abc"))
 
 
 @pytest.mark.parametrize("env", ["dev", "prod"])

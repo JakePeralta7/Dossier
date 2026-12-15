@@ -15,9 +15,7 @@ from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 
 
-def make_font(
-    path: Path, *, family: str = "Dossier Test", style: str = "Regular"
-) -> Path:
+def make_font(path: Path, *, family: str = "Dossier Test", style: str = "Regular") -> Path:
     """A tiny real TrueType font with a family/style/version name table."""
 
     builder = FontBuilder(1000, isTTF=True)

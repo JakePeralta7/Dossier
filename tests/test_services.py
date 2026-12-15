@@ -43,9 +43,7 @@ from tests.fakes import FakeObjectStore
 async def _episode(uow, show_id, title=""):  # type: ignore[no-untyped-def]
     """Create an episode the required-season way, for service fixtures."""
 
-    season, _count = await SeasonService(uow).create(
-        show_id, f"Season {uuid4().hex[:8]}"
-    )
+    season, _count = await SeasonService(uow).create(show_id, f"Season {uuid4().hex[:8]}")
     return await EpisodeService(uow).create(show_id, title, season_id=season.id)
 
 
@@ -94,9 +92,7 @@ async def test_episode_status_validation(uow) -> None:  # type: ignore[no-untype
     show = await ShowService(uow).create("Episode Show")
     episode = await _episode(uow, show.id, "Pilot")
 
-    updated = await EpisodeService(uow).update(
-        episode.id, status="ready", duration_s=12.5
-    )
+    updated = await EpisodeService(uow).update(episode.id, status="ready", duration_s=12.5)
     assert updated.status == "ready"
     assert updated.duration_s == pytest.approx(12.5)
 
@@ -161,9 +157,7 @@ async def test_person_consent_is_normalized_and_validated(uow) -> None:  # type:
     show = await ShowService(uow).create("Consent Show")
     people = PersonService(uow)
 
-    created = await people.create(
-        show.id, "Dana", consent={"granted": True, "signed": True}
-    )
+    created = await people.create(show.id, "Dana", consent={"granted": True, "signed": True})
     assert created.consent == {"granted": True, "status": "granted"}
 
     updated = await people.update(
@@ -183,6 +177,7 @@ async def test_person_consent_is_normalized_and_validated(uow) -> None:  # type:
         await people.create(show.id, "Noa", consent=contradiction)
     with pytest.raises(InvalidOperationError, match="granted and withdrawn"):
         await people.update(created.id, consent=contradiction)
+
 
 async def test_merge_clusters_moves_turns_and_match(uow) -> None:  # type: ignore[no-untyped-def]
     show = await ShowService(uow).create("Merge Show")
@@ -219,10 +214,7 @@ async def test_merge_clusters_moves_turns_and_match(uow) -> None:  # type: ignor
 
     assert moved == 1
     clusters = {
-        turn.cluster
-        for turn in await uow.repo(SpeakerTurnRepository).list_for_episode(
-            episode.id
-        )
+        turn.cluster for turn in await uow.repo(SpeakerTurnRepository).list_for_episode(episode.id)
     }
     assert clusters == {"S0"}
 
@@ -231,11 +223,7 @@ async def test_delete_person_cascades_matches_and_biometrics(uow) -> None:  # ty
     show = await ShowService(uow).create("Cascade Show")
     episode = await _episode(uow, show.id, "Cascade Episode")
     person = await PersonService(uow).create(show.id, "Cascade Person")
-    uow.session.add(
-        SpeakerTurn(
-            episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0
-        )
-    )
+    uow.session.add(SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0))
     await uow.session.flush()
     uow.session.add_all(
         [
@@ -274,9 +262,7 @@ async def test_delete_person_cascades_matches_and_biometrics(uow) -> None:  # ty
     await PersonService(uow).delete(person.id)
 
     for model in (PersonMatch, Voiceprint, Faceprint, Seat):
-        remaining = await uow.session.scalar(
-            select(func.count()).select_from(model)
-        )
+        remaining = await uow.session.scalar(select(func.count()).select_from(model))
         assert remaining == 0, model.__name__
 
     dangling = await uow.session.scalar(
@@ -333,17 +319,13 @@ async def test_merge_and_split_record_audit_events(uow) -> None:  # type: ignore
 
     clusters = {
         turn.id: turn.cluster
-        for turn in await uow.repo(SpeakerTurnRepository).list_for_episode(
-            episode.id
-        )
+        for turn in await uow.repo(SpeakerTurnRepository).list_for_episode(episode.id)
     }
     assert clusters == {first.id: "S1:s1", second.id: "S1:s1", third.id: "S1"}
 
     by_action = {
         event.action: event
-        for event in await uow.repo(MatchEventRepository).list_for_episode(
-            episode.id
-        )
+        for event in await uow.repo(MatchEventRepository).list_for_episode(episode.id)
     }
     assert set(by_action) == {"merge", "split"}
     split_event = by_action["split"]
@@ -351,9 +333,7 @@ async def test_merge_and_split_record_audit_events(uow) -> None:  # type: ignore
     assert split_event.from_cluster == "S1"
     assert split_event.payload["moved_turn_ids"] == [str(first.id), str(second.id)]
 
-    new_match = await uow.repo(PersonMatchRepository).for_cluster(
-        episode.id, "S1:s1"
-    )
+    new_match = await uow.repo(PersonMatchRepository).for_cluster(episode.id, "S1:s1")
     assert new_match is not None
     assert new_match.confirmed is False
     assert new_match.person_id is None
@@ -381,9 +361,7 @@ async def test_split_rejects_foreign_turns_and_moves_nothing(uow) -> None:  # ty
 
     clusters = {
         turn.id: turn.cluster
-        for turn in await uow.repo(SpeakerTurnRepository).list_for_episode(
-            episode_id
-        )
+        for turn in await uow.repo(SpeakerTurnRepository).list_for_episode(episode_id)
     }
     assert clusters == {source_id: "S0", other_id: "S1"}
     assert await uow.repo(PersonMatchRepository).count() == 0
@@ -451,18 +429,14 @@ async def test_split_emptying_a_confirmed_cluster_is_refused(uow) -> None:  # ty
 
     clusters = {
         row.id: row.cluster
-        for row in await uow.repo(SpeakerTurnRepository).list_for_episode(
-            episode_id
-        )
+        for row in await uow.repo(SpeakerTurnRepository).list_for_episode(episode_id)
     }
     assert clusters == {turn_id: "S0"}
     match = await uow.repo(PersonMatchRepository).for_cluster(episode_id, "S0")
     assert match is not None
     assert match.confirmed is True
     assert match.person_id == person_id
-    assert await uow.repo(PersonMatchRepository).for_cluster(
-        episode_id, "S0:s1"
-    ) is None
+    assert await uow.repo(PersonMatchRepository).for_cluster(episode_id, "S0:s1") is None
     assert await uow.repo(MatchEventRepository).count() == 0
 
 
@@ -494,15 +468,11 @@ async def test_split_into_an_existing_cluster_is_refused(uow) -> None:  # type: 
     first_id = first.id
 
     with pytest.raises(InvalidOperationError, match="already exists"):
-        await service.split_cluster(
-            episode_id, "S0", [first_id], new_cluster="S1"
-        )
+        await service.split_cluster(episode_id, "S0", [first_id], new_cluster="S1")
 
     clusters = {
         row.id: row.cluster
-        for row in await uow.repo(SpeakerTurnRepository).list_for_episode(
-            episode_id
-        )
+        for row in await uow.repo(SpeakerTurnRepository).list_for_episode(episode_id)
     }
     assert clusters[first_id] == "S0"
     match = await uow.repo(PersonMatchRepository).for_cluster(episode_id, "S1")
@@ -534,11 +504,7 @@ async def test_identity_write_maps_deadlock_to_conflict(uow, monkeypatch) -> Non
 
     show = await ShowService(uow).create("Deadlock Show")
     episode = await _episode(uow, show.id, "Deadlock Episode")
-    uow.session.add(
-        SpeakerTurn(
-            episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0
-        )
-    )
+    uow.session.add(SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0))
     await uow.session.flush()
 
     class Deadlock(Exception):
@@ -557,11 +523,7 @@ async def test_identity_write_maps_integrity_error_to_conflict(uow, monkeypatch)
 
     show = await ShowService(uow).create("Integrity Show")
     episode = await _episode(uow, show.id, "Integrity Episode")
-    uow.session.add(
-        SpeakerTurn(
-            episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0
-        )
-    )
+    uow.session.add(SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0))
     await uow.session.flush()
 
     async def duplicate(*_args, **_kwargs):  # type: ignore[no-untyped-def]
@@ -593,12 +555,8 @@ async def test_confirm_and_merge_serialize_per_episode(engine, monkeypatch) -> N
         await setup.flush()
         setup.add_all(
             [
-                SpeakerTurn(
-                    episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0
-                ),
-                SpeakerTurn(
-                    episode_id=episode.id, cluster="S1", start_s=1.0, end_s=2.0
-                ),
+                SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0),
+                SpeakerTurn(episode_id=episode.id, cluster="S1", start_s=1.0, end_s=2.0),
                 PersonMatch(
                     episode_id=episode.id,
                     cluster="S0",
@@ -662,15 +620,9 @@ async def test_confirm_and_merge_serialize_per_episode(engine, monkeypatch) -> N
 
         async with maker() as check:
             rows = (
-                await check.scalars(
-                    select(PersonMatch).where(
-                        PersonMatch.episode_id == episode_id
-                    )
-                )
+                await check.scalars(select(PersonMatch).where(PersonMatch.episode_id == episode_id))
             ).all()
-            survivors = {
-                row.cluster: (row.confirmed, row.person_id) for row in rows
-            }
+            survivors = {row.cluster: (row.confirmed, row.person_id) for row in rows}
         expected_cluster = "S0" if merge_conflict else "S1"
         assert survivors.get(expected_cluster) == (True, person_id)
     finally:
@@ -718,7 +670,8 @@ async def _faceprint_fixture(
 
 
 async def test_confirming_a_match_writes_exactly_one_faceprint(
-    uow, monkeypatch  # type: ignore[no-untyped-def]
+    uow,
+    monkeypatch,  # type: ignore[no-untyped-def]
 ) -> None:
     episode, person, track = await _faceprint_fixture(uow, monkeypatch)
     service = MatchService(uow, store=FakeObjectStore())
@@ -740,7 +693,8 @@ async def test_confirming_a_match_writes_exactly_one_faceprint(
 
 
 async def test_faceprint_dedupe_replaces_only_a_higher_quality_sample(
-    uow, monkeypatch  # type: ignore[no-untyped-def]
+    uow,
+    monkeypatch,  # type: ignore[no-untyped-def]
 ) -> None:
     episode, person, track = await _faceprint_fixture(uow, monkeypatch, quality=0.4)
     service = MatchService(uow, store=FakeObjectStore())
@@ -782,7 +736,8 @@ async def test_faceprint_dedupe_replaces_only_a_higher_quality_sample(
 
 
 async def test_faceprint_hook_needs_confirmation_embedding_and_face_identity(
-    uow, monkeypatch  # type: ignore[no-untyped-def]
+    uow,
+    monkeypatch,  # type: ignore[no-untyped-def]
 ) -> None:
     episode, person, track = await _faceprint_fixture(uow, monkeypatch)
     service = MatchService(uow, store=FakeObjectStore())
@@ -816,7 +771,10 @@ async def test_faceprint_hook_needs_confirmation_embedding_and_face_identity(
     ],
 )
 async def test_faceprint_sync_skips_mismatched_provenance(
-    uow, monkeypatch, embedding_model, embedding_dim  # type: ignore[no-untyped-def]
+    uow,
+    monkeypatch,
+    embedding_model,
+    embedding_dim,  # type: ignore[no-untyped-def]
 ) -> None:
     episode, person, track = await _faceprint_fixture(uow, monkeypatch)
     track.embedding_model = embedding_model
@@ -834,7 +792,8 @@ async def test_faceprint_sync_skips_mismatched_provenance(
 
 
 async def test_faceprint_sync_accepts_legacy_track_for_sface(
-    uow, monkeypatch  # type: ignore[no-untyped-def]
+    uow,
+    monkeypatch,  # type: ignore[no-untyped-def]
 ) -> None:
     episode, person, track = await _faceprint_fixture(uow, monkeypatch)
     monkeypatch.setattr(settings, "face_embed_backend", "sface")
@@ -847,7 +806,5 @@ async def test_faceprint_sync_accepts_legacy_track_for_sface(
         episode.id, "S0", person_id=person.id, face_track_id=track.id, confirmed=True
     )
 
-    rows = await uow.repo(FaceprintRepository).list_for_scope(
-        person.id, "sface", episode.id
-    )
+    rows = await uow.repo(FaceprintRepository).list_for_scope(person.id, "sface", episode.id)
     assert len(rows) == 1

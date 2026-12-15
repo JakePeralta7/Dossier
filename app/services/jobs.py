@@ -79,9 +79,7 @@ _DEVICE_KINDS: dict[str, str] = {
 }
 # Kinds routed device-aware regardless of ``Settings.route_by_device``:
 # a cpu ASD run must not serialize behind the gpu:0 worker (max_jobs=1).
-_UNCONDITIONAL_DEVICE_KINDS = frozenset(
-    {"detect_asd", "detect_asd_program", "detect_asd_others"}
-)
+_UNCONDITIONAL_DEVICE_KINDS = frozenset({"detect_asd", "detect_asd_program", "detect_asd_others"})
 # ---------------------------------------------------------------------------
 # Analysis chain spec (R1/R4): ordered stages, best-effort flags, segment ends.
 #
@@ -112,10 +110,10 @@ ANALYSIS_STAGES: tuple[tuple[str, bool, float], ...] = (
     ("detect_asd_others", False, 0.99),
 )
 _ANALYSIS_STAGE_MAP: dict[str, tuple[bool, float]] = {
-    kind: (best_effort, segment_end)
-    for kind, best_effort, segment_end in ANALYSIS_STAGES
+    kind: (best_effort, segment_end) for kind, best_effort, segment_end in ANALYSIS_STAGES
 }
 _MAX_MESSAGE = 4000
+
 
 def _ensure_tasks() -> None:
     """Import the task modules for their registration side effects."""
@@ -183,9 +181,7 @@ def _matches_annotation(value: Any, annotation: Any) -> bool | None:
         return None
     origin = get_origin(annotation)
     if origin is Union or origin is types.UnionType:
-        results = [
-            _matches_annotation(value, option) for option in get_args(annotation)
-        ]
+        results = [_matches_annotation(value, option) for option in get_args(annotation)]
         if any(result is True for result in results):
             return True
         if all(result is None for result in results):
@@ -224,9 +220,7 @@ def _matches_annotation(value: Any, annotation: Any) -> bool | None:
 def _describe_annotation(annotation: Any) -> str:
     origin = get_origin(annotation)
     if origin is Union or origin is types.UnionType:
-        return " | ".join(
-            _describe_annotation(option) for option in get_args(annotation)
-        )
+        return " | ".join(_describe_annotation(option) for option in get_args(annotation))
     if isinstance(annotation, type):
         return annotation.__name__
     return str(annotation).replace("typing.", "")
@@ -253,11 +247,11 @@ def _validate_task_params(
     # even for a task whose signature cannot be inspected.
     try:
         json.dumps(clean, allow_nan=False)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         errors.append("params must contain only JSON values")
     try:
         parameters = inspect.signature(spec.func).parameters
-    except (TypeError, ValueError):  # pragma: no cover - builtins have no signature
+    except TypeError, ValueError:  # pragma: no cover - builtins have no signature
         if errors:
             raise InvalidOperationError(
                 f"invalid params for {kind}: " + "; ".join(errors)
@@ -265,8 +259,7 @@ def _validate_task_params(
         return clean
     hints = _resolved_hints(spec.func)
     accepts_kwargs = any(
-        parameter.kind is inspect.Parameter.VAR_KEYWORD
-        for parameter in parameters.values()
+        parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
     )
     for key, value in clean.items():
         if not isinstance(key, str):
@@ -275,9 +268,7 @@ def _validate_task_params(
         if key == "ctx":
             # The worker calls spec.func(ctx, **kwargs); a persisted ctx would
             # make every attempt fail with "multiple values for argument".
-            errors.append(
-                f"key {key!r} is reserved by the worker; do not pass it"
-            )
+            errors.append(f"key {key!r} is reserved by the worker; do not pass it")
             continue
         if key.startswith("_"):
             errors.append(f"key {key!r} is reserved; do not start with '_'")
@@ -291,8 +282,7 @@ def _validate_task_params(
         matches = _matches_annotation(value, annotation)
         if matches is False:
             errors.append(
-                f"{key} must be {_describe_annotation(annotation)}, "
-                f"got {type(value).__name__}"
+                f"{key} must be {_describe_annotation(annotation)}, got {type(value).__name__}"
             )
     for name, parameter in parameters.items():
         if name == "ctx" or parameter.kind in (
@@ -312,10 +302,7 @@ def _validate_task_params(
     return clean
 
 
-_CHAIN_REPAIR_HINT = (
-    "if this chain stalls, re-POST /analyze or run reconcile_jobs "
-    "(manual repair)"
-)
+_CHAIN_REPAIR_HINT = "if this chain stalls, re-POST /analyze or run reconcile_jobs (manual repair)"
 
 
 def _with_repair_hint(message: str) -> str:
@@ -335,9 +322,7 @@ def _with_repair_hint(message: str) -> str:
 
 _BEST_EFFORT_SUFFIX_RE = re.compile(
     r"\b(?:"
-    + "|".join(
-        re.escape(kind) for kind, best_effort, _end in ANALYSIS_STAGES if best_effort
-    )
+    + "|".join(re.escape(kind) for kind, best_effort, _end in ANALYSIS_STAGES if best_effort)
     + r") failed: .*? \(continuing\)",
     re.DOTALL,
 )
@@ -401,9 +386,7 @@ def is_chain_root(job: Job) -> bool:
     """
 
     params = job.params or {}
-    return job.kind == "analyze_episode" and isinstance(
-        params.get("chain_stages"), list
-    )
+    return job.kind == "analyze_episode" and isinstance(params.get("chain_stages"), list)
 
 
 def _chain_stages(job: Job) -> list[str]:
@@ -476,7 +459,7 @@ class JobService(BaseService):
                     episode_id = candidate
                     try:
                         declared = "episode_id" in inspect.signature(spec.func).parameters
-                    except (TypeError, ValueError):  # pragma: no cover
+                    except TypeError, ValueError:  # pragma: no cover
                         declared = False
                     if declared:
                         config.pop("episode_id", None)
@@ -584,9 +567,7 @@ class JobService(BaseService):
                 limit=limit,
                 offset=offset,
             ),
-            total=await jobs.count_filtered(
-                status=status, kind=kind, episode_id=episode_id
-            ),
+            total=await jobs.count_filtered(status=status, kind=kind, episode_id=episode_id),
         )
 
     async def detail(self, job_id: UUID) -> Job:
@@ -674,9 +655,7 @@ class JobService(BaseService):
         jobs = self._uow.repo(JobRepository)
         async with self._uow.transaction():
             episode = await self._uow.repo(EpisodeRepository).lock(episode_id)
-            sources = await self._uow.repo(SourceRepository).list_for_episode(
-                episode.id
-            )
+            sources = await self._uow.repo(SourceRepository).list_for_episode(episode.id)
             has_angles = any(source.kind == "angle" for source in sources)
             resolved_asd = settings.include_asd if include_asd is None else include_asd
             face_identity = has_angles and await self._face_identity_available()
@@ -737,6 +716,7 @@ class JobService(BaseService):
         pumped = await jobs.require(root.id)
         await self._uow.session.refresh(pumped)
         return pumped
+
     async def enqueue_analysis_chain(
         self,
         queue: JobQueue,
@@ -753,9 +733,7 @@ class JobService(BaseService):
         """
 
         spec = _registered_task("analyze_episode")
-        clean = _validate_task_params(
-            "analyze_episode", spec, params or {}, episode_id=episode_id
-        )
+        clean = _validate_task_params("analyze_episode", spec, params or {}, episode_id=episode_id)
         resolved = episode_id
         raw_episode = clean.get("episode_id")
         if isinstance(raw_episode, str):
@@ -773,8 +751,7 @@ class JobService(BaseService):
             resolved = parsed
         if resolved is None:  # pragma: no cover - the validator requires it
             raise InvalidOperationError(
-                "invalid params for analyze_episode: "
-                "missing required parameter 'episode_id'"
+                "invalid params for analyze_episode: missing required parameter 'episode_id'"
             )
         return await self.create_analysis_chain(
             queue, resolved, include_asd=clean.get("include_asd")
@@ -815,9 +792,7 @@ class JobService(BaseService):
             rows = await jobs.by_chain(current.id)
             resumed = await self._resume_failed_stage(current, rows)
             if resumed is None:
-                raise ConflictError(
-                    f"chain root {root_id} has no failed stage to resume from"
-                )
+                raise ConflictError(f"chain root {root_id} has no failed stage to resume from")
             root, stage_row = resumed
         await self._enqueue_stage_row(queue, stage_row)
         fresh = await jobs.require(root.id)
@@ -853,9 +828,7 @@ class JobService(BaseService):
             return None
         return None
 
-    async def _resume_failed_stage(
-        self, root: Job, rows: Sequence[Job]
-    ) -> tuple[Job, Job] | None:
+    async def _resume_failed_stage(self, root: Job, rows: Sequence[Job]) -> tuple[Job, Job] | None:
         """Reset root + failed stage for resume; caller holds the episode lock.
 
         Returns ``(root, stage_row)`` or None when the root has no resumable
@@ -923,11 +896,7 @@ class JobService(BaseService):
             return
         if any(row.status in ACTIVE_STATUSES for row in rows):
             pending = next(
-                (
-                    row
-                    for row in rows
-                    if row.status == "queued" and row.enqueued_at is None
-                ),
+                (row for row in rows if row.status == "queued" and row.enqueued_at is None),
                 None,
             )
             if pending is not None:
@@ -935,6 +904,7 @@ class JobService(BaseService):
             return
         counts = {"chain_pumped": 0, "chain_failed": 0, "chain_cancelled": 0}
         await self._pump_chain_root(root, queue, counts)
+
     async def _stage_row_for(self, root: Job, kind: str) -> Job:
         """Create (idempotently, by input_hash) one stage row for a chain."""
 
@@ -1022,9 +992,7 @@ class JobService(BaseService):
         existing_next = by_kind.get(next_kind)
         if existing_next is not None and existing_next.status != "queued":
             return current
-        message = _chain_message(
-            stages, next_kind, suffixes=suffixes, hint=True
-        )
+        message = _chain_message(stages, next_kind, suffixes=suffixes, hint=True)
         progress = max(float(current.progress or 0.0), segment_end)
         async with self._uow.transaction():
             changed = await jobs.transition(
@@ -1076,9 +1044,7 @@ class JobService(BaseService):
         await self._uow.session.refresh(fresh)
         return fresh
 
-    async def _cancel_chain_children(
-        self, root_id: UUID, queue: JobQueue | None
-    ) -> int:
+    async def _cancel_chain_children(self, root_id: UUID, queue: JobQueue | None) -> int:
         """CAS-cancel active stage rows of a root and abort them best-effort."""
 
         jobs = self._uow.repo(JobRepository)
@@ -1099,18 +1065,12 @@ class JobService(BaseService):
             cancelled += 1
             if queue is not None:
                 try:
-                    await queue.abort(
-                        job_id=child.id, queue=self.queue_for(child.kind)
-                    )
+                    await queue.abort(job_id=child.id, queue=self.queue_for(child.kind))
                 except Exception:  # noqa: BLE001 - the DB cancel is durable
-                    logger.warning(
-                        "could not abort chain child %s", child.id, exc_info=True
-                    )
+                    logger.warning("could not abort chain child %s", child.id, exc_info=True)
         return cancelled
 
-    async def _pump_chain_root(
-        self, root: Job, queue: JobQueue, counts: dict[str, int]
-    ) -> None:
+    async def _pump_chain_root(self, root: Job, queue: JobQueue, counts: dict[str, int]) -> None:
         """Repair-only pump for one chain root (R1 safety net).
 
         Acts only when no stage row is live (queued/running), or when a
@@ -1169,9 +1129,7 @@ class JobService(BaseService):
                     )
                     counts["chain_pumped"] += 1
                 else:
-                    await self.fail_chain(
-                        current, kind, stage_row.message or "stage failed"
-                    )
+                    await self.fail_chain(current, kind, stage_row.message or "stage failed")
                     counts["chain_failed"] += 1
                 return
             if stage_row.status == "cancelled":
@@ -1197,9 +1155,7 @@ class JobService(BaseService):
 
     # ------------------------------------------------------------------ cancel
 
-    async def cancel(
-        self, job_id: UUID, queue: JobQueue | None = None
-    ) -> Job:
+    async def cancel(self, job_id: UUID, queue: JobQueue | None = None) -> Job:
         """Cancel one active row; for a chain root, cancel + abort its child.
 
         The root CAS is authoritative (the child stage's start-of-stage and
@@ -1214,8 +1170,7 @@ class JobService(BaseService):
         job = await jobs.require(job_id)
         if job.status not in ACTIVE_STATUSES:
             raise ConflictError(
-                f"job {job_id} is {job.status}; only queued or running jobs can "
-                "be cancelled"
+                f"job {job_id} is {job.status}; only queued or running jobs can be cancelled"
             )
 
         async with self._uow.transaction():
@@ -1367,16 +1322,10 @@ class JobService(BaseService):
             root_id = _chain_job_id(job)
             if root_id is not None:
                 root = await jobs.get(root_id)
-                if (
-                    root is not None
-                    and is_chain_root(root)
-                    and root.status in TERMINAL_STATUSES
-                ):
+                if root is not None and is_chain_root(root) and root.status in TERMINAL_STATUSES:
                     # Stage of a terminal root (cancel raced child creation):
                     # cancel the child row instead of running proscribed work.
-                    counts["chain_cancelled"] += await self._cancel_chain_children(
-                        root_id, queue
-                    )
+                    counts["chain_cancelled"] += await self._cancel_chain_children(root_id, queue)
                     continue
             queue_name = self.queue_for(job.kind)
             if job.status == "queued":
@@ -1407,9 +1356,7 @@ class JobService(BaseService):
                     updated = await self.enqueue(job, queue)
                 except Exception as exc:  # noqa: BLE001 - a bad row must not stop the sweep
                     counts["queued_failed"] += 1
-                    await self.mark_failed(
-                        job.id, f"reconciler: could not re-enqueue: {exc}"
-                    )
+                    await self.mark_failed(job.id, f"reconciler: could not re-enqueue: {exc}")
                     continue
                 if updated.status == "queued":
                     counts["reenqueued"] += 1
@@ -1467,9 +1414,7 @@ class JobService(BaseService):
                         updated = await self.enqueue(fresh, queue)
                     except Exception as exc:  # noqa: BLE001 - a bad row must not stop the sweep
                         counts["queued_failed"] += 1
-                        await self.mark_failed(
-                            job.id, f"reconciler: could not re-enqueue: {exc}"
-                        )
+                        await self.mark_failed(job.id, f"reconciler: could not re-enqueue: {exc}")
                         continue
                     if updated.status == "queued":
                         counts["reenqueued"] += 1
@@ -1494,7 +1439,7 @@ class JobService(BaseService):
             return []
         try:
             parameters = inspect.signature(spec.func).parameters
-        except (TypeError, ValueError):  # pragma: no cover - builtins have no signature
+        except TypeError, ValueError:  # pragma: no cover - builtins have no signature
             return []
         supplied = self.enqueue_kwargs(job)
         missing: list[str] = []
@@ -1565,25 +1510,19 @@ class JobService(BaseService):
             if state in LIVE_ARQ_STATUSES:
                 # A concurrent caller won the repopulated id; treat as held.
                 return await self._stamp_enqueued(job.id)
-        raise ConflictError(
-            f"job {job.id} could not be enqueued; the queue no longer holds it"
-        )
+        raise ConflictError(f"job {job.id} could not be enqueued; the queue no longer holds it")
 
     async def _stamp_enqueued(self, job_id: UUID) -> Job:
         """Record that a queue holds the row, then return the refreshed row."""
 
         jobs = self._uow.repo(JobRepository)
         async with self._uow.transaction():
-            await jobs.transition(
-                job_id, from_statuses=("queued",), enqueued_at=_now()
-            )
+            await jobs.transition(job_id, from_statuses=("queued",), enqueued_at=_now())
         fresh = await jobs.require(job_id)
         await self._uow.session.refresh(fresh)
         return fresh
 
-    def enqueue_kwargs(
-        self, job: Job, params: Mapping[str, Any] | None = None
-    ) -> dict[str, Any]:
+    def enqueue_kwargs(self, job: Job, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """Build the arq keyword arguments for one job.
 
         ``params`` defaults to the row's stored ``job.params``, which is what
@@ -1610,7 +1549,7 @@ class JobService(BaseService):
             return kwargs
         try:
             parameters = inspect.signature(spec.func).parameters
-        except (TypeError, ValueError):  # pragma: no cover - builtins have no signature
+        except TypeError, ValueError:  # pragma: no cover - builtins have no signature
             return kwargs
         if "episode_id" in parameters:
             kwargs["episode_id"] = str(job.episode_id)
@@ -1651,9 +1590,7 @@ class JobService(BaseService):
             # asd_device: non-cpu goes to the gpu:0 worker, cpu stays on the
             # cpu queue instead of serializing behind max_jobs=1 for nothing.
             unconditional_field = _DEVICE_KINDS[kind]
-            device = str(
-                getattr(settings, unconditional_field, "cpu")
-            ).strip().lower()
+            device = str(getattr(settings, unconditional_field, "cpu")).strip().lower()
             return "gpu:0" if device != "cpu" else "cpu"
         if not settings.route_by_device:
             return spec.queue

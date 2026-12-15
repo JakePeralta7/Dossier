@@ -27,9 +27,7 @@ def api_overrides(queue: FakeJobQueue) -> dict[Any, Any]:
     return {get_job_queue: lambda: queue}
 
 
-async def test_enqueue_is_idempotent(
-    client: AsyncClient, queue: FakeJobQueue
-) -> None:
+async def test_enqueue_is_idempotent(client: AsyncClient, queue: FakeJobQueue) -> None:
     first = await client.post("/api/jobs", json={"kind": "gc_resources"})
     assert first.status_code == 202
     job = first.json()
@@ -52,9 +50,7 @@ async def test_enqueue_is_idempotent(
     assert detail.json()["id"] == job["id"]
 
 
-async def test_enqueue_persists_params(
-    client: AsyncClient, uow: UnitOfWork
-) -> None:
+async def test_enqueue_persists_params(client: AsyncClient, uow: UnitOfWork) -> None:
     response = await client.post(
         "/api/jobs",
         json={
@@ -68,9 +64,7 @@ async def test_enqueue_persists_params(
     assert body["params"] == {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}
 
     detail = await client.get(f"/api/jobs/{body['id']}")
-    assert detail.json()["params"] == {
-        "episode_id": "01a251e0-0000-7000-8000-0000000000aa"
-    }
+    assert detail.json()["params"] == {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}
     row = await uow.repository(Job).require(UUID(body["id"]))
     assert row.params == {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}
 
@@ -87,9 +81,7 @@ async def test_invalid_param_is_422_before_a_row_is_written(
     uow: UnitOfWork,
     params: dict[str, Any],
 ) -> None:
-    response = await client.post(
-        "/api/jobs", json={"kind": "detect_faces", "params": params}
-    )
+    response = await client.post("/api/jobs", json={"kind": "detect_faces", "params": params})
 
     assert response.status_code == 422
     assert response.json()["code"] == "InvalidOperationError"
@@ -102,9 +94,7 @@ async def test_unknown_kind_is_422(client: AsyncClient) -> None:
     assert response.json()["code"] == "UnknownRegistration"
 
 
-async def test_queue_that_lost_the_job_is_409(
-    client: AsyncClient, queue: FakeJobQueue
-) -> None:
+async def test_queue_that_lost_the_job_is_409(client: AsyncClient, queue: FakeJobQueue) -> None:
     """A queued row no queue holds must not be reported as accepted."""
 
     queue.enqueue_result = False
@@ -116,9 +106,7 @@ async def test_queue_that_lost_the_job_is_409(
     assert response.json()["code"] == "ConflictError"
 
 
-async def test_queue_still_holding_the_job_is_202(
-    client: AsyncClient, queue: FakeJobQueue
-) -> None:
+async def test_queue_still_holding_the_job_is_202(client: AsyncClient, queue: FakeJobQueue) -> None:
     """``enqueue`` False is fine when arq still has the id (duplicate enqueue)."""
 
     queue.enqueue_result = False
@@ -151,9 +139,7 @@ async def test_enqueue_injects_episode_id_from_task_signature(
     """
 
     show = await ShowService(uow).create(f"Queue Show {new_uuid7().hex[:8]}")
-    episode = await uow.repository(Episode).add(
-        Episode(show_id=show.id, title="Queue Episode")
-    )
+    episode = await uow.repository(Episode).add(Episode(show_id=show.id, title="Queue Episode"))
 
     injected = await client.post(
         "/api/jobs",
@@ -208,9 +194,7 @@ async def test_params_episode_id_is_normalized_to_column(
     client: AsyncClient, uow: UnitOfWork
 ) -> None:
     show = await ShowService(uow).create(f"Params Show {new_uuid7().hex[:8]}")
-    episode = await uow.repository(Episode).add(
-        Episode(show_id=show.id, title="Params Episode")
-    )
+    episode = await uow.repository(Episode).add(Episode(show_id=show.id, title="Params Episode"))
     episode_id = str(episode.id)
     created = await client.post(
         "/api/jobs",
@@ -228,9 +212,7 @@ async def test_params_episode_id_is_normalized_to_column(
     assert filtered.json()["items"][0]["id"] == body["id"]
 
 
-async def test_cancel_marks_and_aborts(
-    client: AsyncClient, queue: FakeJobQueue
-) -> None:
+async def test_cancel_marks_and_aborts(client: AsyncClient, queue: FakeJobQueue) -> None:
     job = (await client.post("/api/jobs", json={"kind": "gc_resources"})).json()
 
     cancelled = await client.post(f"/api/jobs/{job['id']}/cancel")
@@ -243,9 +225,7 @@ async def test_cancel_marks_and_aborts(
     assert again.json()["code"] == "ConflictError"
 
 
-async def test_cancel_finished_job_conflicts(
-    client: AsyncClient, uow: UnitOfWork
-) -> None:
+async def test_cancel_finished_job_conflicts(client: AsyncClient, uow: UnitOfWork) -> None:
     job = (await client.post("/api/jobs", json={"kind": "gc_resources"})).json()
     service = JobService(uow)
     await service.mark_running(UUID(job["id"]))
@@ -255,9 +235,7 @@ async def test_cancel_finished_job_conflicts(
     assert response.status_code == 409
 
 
-@pytest.mark.parametrize(
-    "kind", ["gc_resources", "gc_exports", "reconcile_jobs"]
-)
+@pytest.mark.parametrize("kind", ["gc_resources", "gc_exports", "reconcile_jobs"])
 async def test_gc_kinds_can_be_invoked_again(
     client: AsyncClient,
     queue: FakeJobQueue,
@@ -355,12 +333,11 @@ def test_websocket_pushes_jobs_message() -> None:
         assert payload["items"][0]["kind"] == "gc_resources"
         assert payload["items"][0]["status"] == "running"
 
+
 # ------------------------------------------------------------- analysis chain
 
 
-async def _chain_episode_row(
-    uow: UnitOfWork, *, status: str = "ready"
-) -> Episode:
+async def _chain_episode_row(uow: UnitOfWork, *, status: str = "ready") -> Episode:
     from app.models.source import Source
     from app.services.shows import ShowService
 
@@ -368,9 +345,7 @@ async def _chain_episode_row(
     episode = await uow.repository(Episode).add(
         Episode(show_id=show.id, title="Chain Episode", status=status)
     )
-    uow.session.add(
-        Source(episode_id=episode.id, kind="angle", key="cam0", path="cam0.mp4")
-    )
+    uow.session.add(Source(episode_id=episode.id, kind="angle", key="cam0", path="cam0.mp4"))
     await uow.commit()
     return episode
 
@@ -497,6 +472,7 @@ async def test_post_analyze_returns_root(
     assert second.status_code == 202
     assert second.json()["id"] == body["id"]
     assert len(pool.calls) == 1
+
 
 async def test_repost_analyze_pumps_stalled_chain(
     client: AsyncClient,

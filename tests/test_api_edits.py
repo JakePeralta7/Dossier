@@ -90,16 +90,12 @@ def _seed_export(
 
 
 @pytest.fixture
-def api_overrides(
-    uow: UnitOfWork, fake_store: FakeObjectStore
-) -> dict[Any, Any]:
+def api_overrides(uow: UnitOfWork, fake_store: FakeObjectStore) -> dict[Any, Any]:
     return {
         get_edit_project_service: lambda: EditProjectService(
             uow, store=fake_store, exports_store=fake_store
         ),
-        get_edit_translation_service: lambda: EditTranslationService(
-            uow, object_store=fake_store
-        ),
+        get_edit_translation_service: lambda: EditTranslationService(uow, object_store=fake_store),
         get_edit_session_service: lambda: EditSessionService(
             uow,
             datasets_store=fake_store,
@@ -147,9 +143,7 @@ async def put(
     request_headers: dict[str, str | bytes] = dict(headers or {})
     if if_match is not None:
         request_headers["If-Match"] = if_match
-    return await client.put(
-        url(episode_id, "/project"), content=body, headers=request_headers
-    )
+    return await client.put(url(episode_id, "/project"), content=body, headers=request_headers)
 
 
 # --------------------------------------------------------------- project GET/PUT
@@ -207,9 +201,7 @@ async def test_stale_if_match_is_409_and_writes_nothing(
     await put(client, episode.id, project_bytes(marker="one"))
     await put(client, episode.id, project_bytes(marker="two"), if_match='"rev-1"')
 
-    stale = await put(
-        client, episode.id, project_bytes(marker="stale"), if_match='"rev-1"'
-    )
+    stale = await put(client, episode.id, project_bytes(marker="stale"), if_match='"rev-1"')
     assert_error(stale, 409, "ConflictError")
 
     listed = await client.get(url(episode.id, "/revisions"))
@@ -228,9 +220,7 @@ async def test_missing_if_match_after_the_first_save_is_428(
     assert_error(blind, 428, "HTTPError")
 
 
-async def test_base_revision_header_is_accepted(
-    client: AsyncClient, episode: Episode
-) -> None:
+async def test_base_revision_header_is_accepted(client: AsyncClient, episode: Episode) -> None:
     await put(client, episode.id, project_bytes())
 
     response = await put(
@@ -284,41 +274,25 @@ async def test_malformed_if_match_is_422(
 
 async def test_unknown_episode_is_404(client: AsyncClient) -> None:
     missing = new_uuid7()
-    assert_error(
-        await client.get(url(missing, "/project")), 404, "NotFoundError"
-    )
-    assert_error(
-        await client.get(url(missing, "/revisions")), 404, "NotFoundError"
-    )
-    assert_error(
-        await client.get(url(missing, "/revisions/1")), 404, "NotFoundError"
-    )
-    assert_error(
-        await put(client, missing, project_bytes()), 404, "NotFoundError"
-    )
-    assert_error(
-        await client.get(url(missing, "/exports/1/clip.mp4")), 404, "NotFoundError"
-    )
+    assert_error(await client.get(url(missing, "/project")), 404, "NotFoundError")
+    assert_error(await client.get(url(missing, "/revisions")), 404, "NotFoundError")
+    assert_error(await client.get(url(missing, "/revisions/1")), 404, "NotFoundError")
+    assert_error(await put(client, missing, project_bytes()), 404, "NotFoundError")
+    assert_error(await client.get(url(missing, "/exports/1/clip.mp4")), 404, "NotFoundError")
 
 
 async def test_no_project_is_404_for_the_head_and_unknown_revision(
     client: AsyncClient, episode: Episode
 ) -> None:
-    assert_error(
-        await client.get(url(episode.id, "/project")), 404, "NotFoundError"
-    )
-    assert_error(
-        await client.get(url(episode.id, "/revisions/1")), 404, "NotFoundError"
-    )
+    assert_error(await client.get(url(episode.id, "/project")), 404, "NotFoundError")
+    assert_error(await client.get(url(episode.id, "/revisions/1")), 404, "NotFoundError")
 
     listed = await client.get(url(episode.id, "/revisions"))
     assert listed.status_code == 200
     assert listed.json() == {"items": [], "total": 0, "limit": 50, "offset": 0}
 
 
-async def test_browser_mode_requires_a_session(
-    client: AsyncClient, episode: Episode
-) -> None:
+async def test_browser_mode_requires_a_session(client: AsyncClient, episode: Episode) -> None:
     """The browser project is a capability view: no token, no bytes."""
 
     missing = await client.get(url(episode.id, "/project"), params={"browser": 1})
@@ -343,9 +317,7 @@ async def test_browser_put_without_a_token_is_401_and_writes_nothing(
 
 async def test_unknown_revision_is_404(client: AsyncClient, episode: Episode) -> None:
     await put(client, episode.id, project_bytes())
-    assert_error(
-        await client.get(url(episode.id, "/revisions/2")), 404, "NotFoundError"
-    )
+    assert_error(await client.get(url(episode.id, "/revisions/2")), 404, "NotFoundError")
 
 
 async def test_oversized_declared_body_is_413(
@@ -360,9 +332,7 @@ async def test_oversized_declared_body_is_413(
     assert_error(await client.get(url(episode.id, "/project")), 404)
 
 
-async def test_absurdly_long_content_length_is_413(
-    client: AsyncClient, episode: Episode
-) -> None:
+async def test_absurdly_long_content_length_is_413(client: AsyncClient, episode: Episode) -> None:
     response = await client.put(
         url(episode.id, "/project"),
         content=b"{}",
@@ -407,9 +377,7 @@ async def test_client_disconnect_during_the_put_body_is_a_quiet_400(
     start = next(m for m in sent if m["type"] == "http.response.start")
     assert start["status"] == 400
     body_message = next(m for m in sent if m["type"] == "http.response.body")
-    assert ErrorOut.model_validate_json(body_message.get("body", b"")).code == (
-        "HTTPError"
-    )
+    assert ErrorOut.model_validate_json(body_message.get("body", b"")).code == ("HTTPError")
     assert_error(await client.get(url(episode.id, "/project")), 404)
 
 
@@ -472,9 +440,7 @@ async def test_revision_list_is_newest_first_and_paginated(
     assert data["items"][0]["base_revision"] == 2
     assert data["items"][1]["base_revision"] == 1
 
-    second = await client.get(
-        url(episode.id, "/revisions"), params={"limit": 2, "offset": 2}
-    )
+    second = await client.get(url(episode.id, "/revisions"), params={"limit": 2, "offset": 2})
     assert [item["revision"] for item in second.json()["items"]] == [1]
     assert second.json()["total"] == 3
 
@@ -523,9 +489,7 @@ async def test_export_download_bytes_range_and_attachment(
     assert ignored.status_code == 200
     assert ignored.content == payload
 
-    unsatisfiable = await client.get(
-        export_url, headers={"Range": f"bytes={len(payload)}-"}
-    )
+    unsatisfiable = await client.get(export_url, headers={"Range": f"bytes={len(payload)}-"})
     assert unsatisfiable.status_code == 416
     assert unsatisfiable.headers["content-range"] == f"bytes */{len(payload)}"
     assert ErrorOut.model_validate(unsatisfiable.json()).code == "RangeNotSatisfiable"
@@ -600,9 +564,7 @@ async def test_export_unknown_revision_or_file_is_404(
     fake_store.objects[export_marker_key(episode.id, 1, "folder.mp4")] = json.dumps(
         {"generation": gen, "size_bytes": 3, "sha256": "0" * 64}
     ).encode("utf-8")
-    assert_error(
-        await client.get(url(episode.id, "/exports/1/folder.mp4")), 404
-    )
+    assert_error(await client.get(url(episode.id, "/exports/1/folder.mp4")), 404)
 
 
 async def test_export_without_a_project_is_404(

@@ -104,9 +104,7 @@ def test_build_cues_punctuation_is_the_preferred_break() -> None:
 
 
 def test_build_cues_applies_the_reading_speed() -> None:
-    cues = build_cues(
-        [TranscriptSegment(0.0, 0.1, "Hello captions")], max_chars=42, cps=10
-    )
+    cues = build_cues([TranscriptSegment(0.0, 0.1, "Hello captions")], max_chars=42, cps=10)
 
     assert len(cues) == 1
     assert cues[0].end_s - cues[0].start_s >= len("Hello captions") / 10
@@ -166,8 +164,7 @@ def test_build_cues_are_monotonic_and_never_overlap() -> None:
     assert [cue.start_s for cue in ordered] == sorted(cue.start_s for cue in ordered)
 
     segments = [
-        TranscriptSegment(index * 0.5, index * 0.5 + 0.6, "word " * 10)
-        for index in range(6)
+        TranscriptSegment(index * 0.5, index * 0.5 + 0.6, "word " * 10) for index in range(6)
     ]
 
     cues = build_cues(segments, max_chars=15, cps=20)
@@ -231,21 +228,16 @@ def test_redact_paths_scrubs_signed_urls_whole_but_keeps_plain_urls() -> None:
     result = redact_paths(text)
 
     assert result == (
-        f"failed opening {REDACTED_URL}; "
-        "see https://example.com/a/b?x=1 and 1/2 km/h"
+        f"failed opening {REDACTED_URL}; see https://example.com/a/b?x=1 and 1/2 km/h"
     )
     assert "deadbeef" not in result
     # Param-name matching is case-insensitive (legacy Signature= signing too).
     assert redact_paths("u https://h.test/k?signature=abc v") == f"u {REDACTED_URL} v"
-    assert redact_paths("u https://h.test/k?AWSAccessKeyId=AKID v") == (
-        f"u {REDACTED_URL} v"
-    )
+    assert redact_paths("u https://h.test/k?AWSAccessKeyId=AKID v") == (f"u {REDACTED_URL} v")
 
 
 def test_build_cues_treats_the_hebrew_sof_pasuq_as_a_sentence_end() -> None:
-    cues = build_cues(
-        [TranscriptSegment(0.0, 6.0, "ראשון׃ שני שלישי")], max_chars=12, cps=100
-    )
+    cues = build_cues([TranscriptSegment(0.0, 6.0, "ראשון׃ שני שלישי")], max_chars=12, cps=100)
 
     assert cues[0].text == "ראשון׃"
 
@@ -411,8 +403,7 @@ def install_faster_whisper(
                 raise transcribe_error
             seen["transcribe"].append((audio, kwargs))
             rows = [
-                SimpleNamespace(start=start, end=end, text=text)
-                for start, end, text in segments
+                SimpleNamespace(start=start, end=end, text=text) for start, end, text in segments
             ]
             return iter(rows), SimpleNamespace(language=language, duration=duration)
 
@@ -490,9 +481,7 @@ def test_faster_whisper_compute_type_follows_the_device(
     compute_type: str,
 ) -> None:
     install_faster_whisper(monkeypatch)
-    monkeypatch.setattr(
-        "app.asr.faster_whisper._cuda_device_count", lambda: cuda_count
-    )
+    monkeypatch.setattr("app.asr.faster_whisper._cuda_device_count", lambda: cuda_count)
 
     transcriber = FasterWhisperTranscriber(
         _artifacts(tmp_path, whisper=_snapshot(tmp_path / "snap")), device=device
@@ -508,9 +497,7 @@ def test_faster_whisper_without_the_extra_is_a_clear_error(
     monkeypatch.setitem(sys.modules, "faster_whisper", None)
 
     with pytest.raises(AsrBackendError, match="asr extra"):
-        FasterWhisperTranscriber(
-            _artifacts(tmp_path, whisper=_snapshot(tmp_path / "snap"))
-        )
+        FasterWhisperTranscriber(_artifacts(tmp_path, whisper=_snapshot(tmp_path / "snap")))
 
 
 # ------------------------------------------------------------------ sherpa
@@ -522,9 +509,7 @@ def write_wav(
     time = np.arange(int(seconds * rate)) / rate
     samples = (0.5 * np.sin(2 * np.pi * 220 * time)).astype(np.float32)
     if silence_s:
-        samples = np.concatenate(
-            [samples, np.zeros(int(silence_s * rate), dtype=np.float32)]
-        )
+        samples = np.concatenate([samples, np.zeros(int(silence_s * rate), dtype=np.float32)])
     pcm = np.clip(samples * 32767, -32768, 32767).astype("<i2")
     path.parent.mkdir(parents=True, exist_ok=True)
     with wave.open(str(path), "wb") as handle:
@@ -736,9 +721,7 @@ def test_extract_wav_failure_leaves_no_file(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("method", ["wav", "flac", "flacs"])
-def test_a_timed_out_extraction_leaves_no_partial_file(
-    tmp_path: Path, method: str
-) -> None:
+def test_a_timed_out_extraction_leaves_no_partial_file(tmp_path: Path, method: str) -> None:
     from app.media.probe import MediaError
 
     source = tmp_path / "in.mp4"
@@ -756,9 +739,7 @@ def test_a_timed_out_extraction_leaves_no_partial_file(
             extract_audio_streams(source, {0: target}, timeout_s=0)
 
     assert not target.exists()
-    leftovers = [
-        path for path in tmp_path.rglob("*") if path.is_file() and path != source
-    ]
+    leftovers = [path for path in tmp_path.rglob("*") if path.is_file() and path != source]
     assert leftovers == []
 
 
@@ -775,9 +756,7 @@ def test_extract_audio_streams_failure_leaves_no_files(tmp_path: Path) -> None:
     ):
         extract_audio_streams(source, destinations)
 
-    leftovers = [
-        path for path in tmp_path.rglob("*") if path.is_file() and path != source
-    ]
+    leftovers = [path for path in tmp_path.rglob("*") if path.is_file() and path != source]
     assert leftovers == []
 
 
@@ -867,9 +846,7 @@ def test_real_model_transcribes_english_speech(tmp_path: Path) -> None:
 def test_real_model_transcribes_a_hebrew_fixture(tmp_path: Path) -> None:
     fixture = os.environ.get("DOSSIER_ASR_HEBREW_FIXTURE")
     if not fixture or not Path(fixture).is_file():
-        pytest.skip(
-            "set DOSSIER_ASR_HEBREW_FIXTURE to a short Hebrew recording to run this"
-        )
+        pytest.skip("set DOSSIER_ASR_HEBREW_FIXTURE to a short Hebrew recording to run this")
     model = os.environ.get("DOSSIER_ASR_HEBREW_MODEL_PATH") or REAL_MODEL_PATH
     transcriber = FasterWhisperTranscriber(
         AsrArtifacts(whisper=Path(model or ""), **_unused_sherpa(tmp_path))
@@ -881,6 +858,3 @@ def test_real_model_transcribes_a_hebrew_fixture(tmp_path: Path) -> None:
     assert result.segments
     cues = build_cues(result.segments, max_chars=42, cps=15, duration_s=result.duration_s)
     assert cues and parse_srt(format_srt(cues))
-
-
-

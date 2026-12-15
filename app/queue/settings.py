@@ -91,8 +91,7 @@ def wrap_task(kind: str, spec: TaskSpec) -> WorkerCoroutine:
             result = await spec.func(ctx, *args, **kwargs)
         except asyncio.CancelledError:
             logger.info(
-                "task %s cancelled (job %s); leaving the row for the cancel "
-                "endpoint or a retry",
+                "task %s cancelled (job %s); leaving the row for the cancel endpoint or a retry",
                 kind,
                 job_id,
             )
@@ -194,9 +193,7 @@ async def on_startup(ctx: dict[str, Any]) -> None:
             materialized = await ensure_configured_models(store, settings)
         except StorageError as exc:
             raise RuntimeError(f"model download cache: {exc.message}") from None
-        logger.info(
-            "model download cache ready: %d file(s) materialized", len(materialized)
-        )
+        logger.info("model download cache ready: %d file(s) materialized", len(materialized))
 
     freeze_registries()
     ctx["queue_name"] = settings.queue_name

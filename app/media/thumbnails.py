@@ -56,9 +56,7 @@ def crop_geometry(
 def _is_url(value: object) -> bool:
     """True for http(s) URL strings (presigned object-store URLs)."""
 
-    return isinstance(value, str) and value.lower().startswith(
-        ("http://", "https://")
-    )
+    return isinstance(value, str) and value.lower().startswith(("http://", "https://"))
 
 
 def _failure_reason(exc: BaseException, source: Path | str) -> str:
@@ -149,7 +147,7 @@ def _scan_for_frame(
             else:
                 try:
                     stamp_time = float(stamp)
-                except (TypeError, ValueError):
+                except TypeError, ValueError:
                     stamp_time = None
             if timestamp_s <= 0 or stamp_time is None or stamp_time >= timestamp_s - 1e-6:
                 return frame
@@ -181,20 +179,18 @@ def grab_frame(
         if timeout_s is None:
             container = av.open(str(source), metadata_errors="ignore")
         else:
-            container = av.open(
-                str(source), metadata_errors="ignore", timeout=timeout_s
-            )
+            container = av.open(str(source), metadata_errors="ignore", timeout=timeout_s)
     except TypeError:
         try:
             container = av.open(str(source))
         except Exception as exc:
-            raise ThumbnailError(
-                f"could not decode a frame: {_failure_reason(exc, source)}"
-            ) from (None if is_url else exc)
+            raise ThumbnailError(f"could not decode a frame: {_failure_reason(exc, source)}") from (
+                None if is_url else exc
+            )
     except Exception as exc:
-        raise ThumbnailError(
-            f"could not decode a frame: {_failure_reason(exc, source)}"
-        ) from (None if is_url else exc)
+        raise ThumbnailError(f"could not decode a frame: {_failure_reason(exc, source)}") from (
+            None if is_url else exc
+        )
     try:
         stream = _select_video_stream(container)
         if stream is None:
@@ -217,23 +213,19 @@ def grab_frame(
             if timeout_s is None:
                 container = av.open(str(source), metadata_errors="ignore")
             else:
-                container = av.open(
-                    str(source), metadata_errors="ignore", timeout=timeout_s
-                )
+                container = av.open(str(source), metadata_errors="ignore", timeout=timeout_s)
             stream = _select_video_stream(container)
             if stream is not None:
                 frame = _scan_for_frame(container, stream, timestamp_s, deadline)
         if frame is None:
-            raise ThumbnailError(
-                "could not decode a frame: no frame at the requested timestamp"
-            )
+            raise ThumbnailError("could not decode a frame: no frame at the requested timestamp")
         return frame
     except ThumbnailError:
         raise
     except Exception as exc:
-        raise ThumbnailError(
-            f"could not decode a frame: {_failure_reason(exc, source)}"
-        ) from (None if is_url else exc)
+        raise ThumbnailError(f"could not decode a frame: {_failure_reason(exc, source)}") from (
+            None if is_url else exc
+        )
     finally:
         with suppress(Exception):
             container.close()
@@ -256,18 +248,14 @@ def write_frame_jpeg(frame: Any, target: Path, *, max_width: int | None = None) 
         out_width = min(max_width, width)
         scaled = height * out_width / width
         out_height = max(2, int((scaled + 1) // 2) * 2)
-        image = frame.reformat(
-            width=out_width, height=out_height, format="yuvj420p"
-        )
+        image = frame.reformat(width=out_width, height=out_height, format="yuvj420p")
     else:
         image = frame.reformat(format="yuvj420p")
     target = Path(target)
     try:
         image.save(str(target), qscale=3)
     except Exception as exc:
-        raise ThumbnailError(
-            f"could not encode the frame: {_failure_reason(exc, target)}"
-        ) from exc
+        raise ThumbnailError(f"could not encode the frame: {_failure_reason(exc, target)}") from exc
     if not target.is_file() or target.stat().st_size == 0:
         raise ThumbnailError("could not encode the frame: no output was written")
 
@@ -293,9 +281,7 @@ def write_thumbnail(
     target = Path(output)
     if isinstance(source, Path) and not source.is_file():
         raise ThumbnailError(f"source file is missing: {source.name}")
-    crop_w, crop_h, x, y = crop_geometry(
-        width, height, cx=cx, cy=cy, w=w, h=h
-    )
+    crop_w, crop_h, x, y = crop_geometry(width, height, cx=cx, cy=cy, w=w, h=h)
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
         frame = grab_frame(source, timestamp_s)
@@ -303,21 +289,18 @@ def write_thumbnail(
         cropped = array[y : y + crop_h, x : x + crop_w]
         if cropped.shape[:2] != (crop_h, crop_w):
             raise ThumbnailError(
-                "could not decode a frame: the frame does not match the "
-                "reported dimensions"
+                "could not decode a frame: the frame does not match the reported dimensions"
             )
-        image = av.VideoFrame.from_ndarray(
-            np.ascontiguousarray(cropped), format="rgb24"
-        )
+        image = av.VideoFrame.from_ndarray(np.ascontiguousarray(cropped), format="rgb24")
         write_frame_jpeg(image, target)
     except ThumbnailError as exc:
         reason = str(exc)
         prefix = "could not decode a frame: "
         if reason.startswith(prefix):
             reason = reason[len(prefix) :]
-        raise ThumbnailError(
-            f"could not write {target.name}: {reason}"
-        ) from (None if is_url else exc)
+        raise ThumbnailError(f"could not write {target.name}: {reason}") from (
+            None if is_url else exc
+        )
     except Exception as exc:
         raise ThumbnailError(
             f"could not write {target.name}: {_failure_reason(exc, source)}"

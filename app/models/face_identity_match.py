@@ -43,9 +43,7 @@ class FaceIdentityMatch(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Bas
     person_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("person.id", ondelete="CASCADE"), nullable=True
     )
-    confirmed: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, server_default=text("false")
-    )
+    confirmed: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
 
     episode: Mapped[Episode] = relationship(
         back_populates="face_identity_matches", lazy="raise_on_sql"

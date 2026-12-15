@@ -188,7 +188,7 @@ def _with_persisted_overlay(environ: dict[str, str]) -> tuple[dict[str, str], li
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return merged, []
-    except (OSError, UnicodeDecodeError):
+    except OSError, UnicodeDecodeError:
         return merged, [f"persisted settings file {path} cannot be read"]
     try:
         raw = json.loads(text)
@@ -341,7 +341,10 @@ def error_detail(exc: BaseException, secrets: tuple[str, ...] = ()) -> dict[str,
 
 def _is_not_found(detail: dict[str, Any]) -> bool:
     return detail.get("http_status") == 404 or detail.get("code") in {
-        "404", "NoSuchKey", "NotFound", "NoSuchUpload",
+        "404",
+        "NoSuchKey",
+        "NotFound",
+        "NoSuchUpload",
     }
 
 
@@ -351,8 +354,10 @@ def _body_bytes(response: dict[str, Any]) -> bytes:
 
 
 def _iso(value: Any) -> str | None:
-    return value.isoformat() if isinstance(value, datetime) else (
-        str(value) if value is not None else None
+    return (
+        value.isoformat()
+        if isinstance(value, datetime)
+        else (str(value) if value is not None else None)
     )
 
 
@@ -365,9 +370,8 @@ def _etag_shape(etag: Any) -> dict[str, Any]:
         "length": len(text),
         "multipart_suffix": "-" in inner,
         # Shape only: ETag is opaque on every provider, never a hash input.
-        "looks_like_md5_hex": len(inner) == 32 and all(
-            c in "0123456789abcdef" for c in inner.lower()
-        ),
+        "looks_like_md5_hex": len(inner) == 32
+        and all(c in "0123456789abcdef" for c in inner.lower()),
         "note": "ETag is opaque; never treat it as a content hash",
     }
 
@@ -401,7 +405,9 @@ def _default_checksum_client(ctx: _Context) -> tuple[Any, str]:
     return ctx.client, "injected_client"
 
 
-def list_all_keys(client: Any, bucket: str, prefix: str, *, max_keys: int | None = None) -> list[str]:
+def list_all_keys(
+    client: Any, bucket: str, prefix: str, *, max_keys: int | None = None
+) -> list[str]:
     keys: list[str] = []
     token: str | None = None
     while True:
@@ -462,8 +468,12 @@ def _list_versions(client: Any, bucket: str, prefix: str) -> list[dict[str, Any]
 
 
 def cleanup_prefix(
-    client: Any, bucket: str, prefix: str, *,
-    uploads: dict[str, str] | None = None, secrets: tuple[str, ...] = (),
+    client: Any,
+    bucket: str,
+    prefix: str,
+    *,
+    uploads: dict[str, str] | None = None,
+    secrets: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Abort spike uploads; delete every spike object/version under prefix.
 
@@ -473,9 +483,13 @@ def cleanup_prefix(
     listing is an error, never a pass.
     """
     detail: dict[str, Any] = {
-        "objects_deleted": 0, "versions_deleted": 0, "uploads_aborted": 0,
-        "remaining_keys": None, "remaining_uploads": None,
-        "confirmed_empty": False, "errors": [],
+        "objects_deleted": 0,
+        "versions_deleted": 0,
+        "uploads_aborted": 0,
+        "remaining_keys": None,
+        "remaining_uploads": None,
+        "confirmed_empty": False,
+        "errors": [],
     }
     errors: list[str] = detail["errors"]
     try:
@@ -497,7 +511,7 @@ def cleanup_prefix(
         keys = []
         errors.append(f"list objects: {error_detail(exc, secrets)}")
     for start in range(0, len(keys), 1000):
-        chunk = keys[start:start + 1000]
+        chunk = keys[start : start + 1000]
         try:
             response = client.delete_objects(
                 Bucket=bucket, Delete={"Objects": [{"Key": k} for k in chunk]}
@@ -675,9 +689,7 @@ def _probe_default_checksum(ctx: _Context) -> tuple[str, dict[str, Any]]:
     try:
         put = client.put_object(Bucket=ctx.bucket, Key=key, Body=content)
     except Exception as exc:
-        raise _ProbeFailure(
-            {"stage": "put", **detail, **error_detail(exc, ctx.secrets)}
-        ) from exc
+        raise _ProbeFailure({"stage": "put", **detail, **error_detail(exc, ctx.secrets)}) from exc
     detail["put_response_checksum_fields"] = _checksum_fields(put)
     explicit: dict[str, Any] = {}
     for algorithm in ("CRC32", "CRC64NVME"):
@@ -725,14 +737,19 @@ def _probe_default_checksum_multipart(ctx: _Context) -> tuple[str, dict[str, Any
         p1 = client.upload_part(Bucket=ctx.bucket, Key=key, UploadId=uid, PartNumber=1, Body=first)
         p2 = client.upload_part(Bucket=ctx.bucket, Key=key, UploadId=uid, PartNumber=2, Body=second)
         detail["part_response_checksum_fields"] = {
-            "part1": _checksum_fields(p1), "part2": _checksum_fields(p2)
+            "part1": _checksum_fields(p1),
+            "part2": _checksum_fields(p2),
         }
         completed = client.complete_multipart_upload(
-            Bucket=ctx.bucket, Key=key, UploadId=uid,
-            MultipartUpload={"Parts": [
-                {"PartNumber": 1, "ETag": p1["ETag"]},
-                {"PartNumber": 2, "ETag": p2["ETag"]},
-            ]},
+            Bucket=ctx.bucket,
+            Key=key,
+            UploadId=uid,
+            MultipartUpload={
+                "Parts": [
+                    {"PartNumber": 1, "ETag": p1["ETag"]},
+                    {"PartNumber": 2, "ETag": p2["ETag"]},
+                ]
+            },
         )
     except Exception as exc:
         raise _ProbeFailure({**detail, **error_detail(exc, ctx.secrets)}) from exc
@@ -760,27 +777,29 @@ def _probe_conditional(ctx: _Context) -> tuple[str, dict[str, Any]]:
     except Exception as exc:
         info = error_detail(exc, ctx.secrets)
         current = _body_bytes(ctx.client.get_object(Bucket=ctx.bucket, Key=key))
-        detail.update({
-            "existing_key_rejected": current == b"version-1",
-            "preserved_original_content": current == b"version-1",
-            "error_code": info.get("code"),
-            "error_http_status": info.get("http_status"),
-            "error_message": info.get("message"),
-        })
+        detail.update(
+            {
+                "existing_key_rejected": current == b"version-1",
+                "preserved_original_content": current == b"version-1",
+                "error_code": info.get("code"),
+                "error_http_status": info.get("http_status"),
+                "error_message": info.get("message"),
+            }
+        )
         if current != b"version-1":
-            raise _ProbeFailure(
-                {**detail, "message": "rejected but object changed"}
-            ) from exc
+            raise _ProbeFailure({**detail, "message": "rejected but object changed"}) from exc
         return PASS, detail
     current = _body_bytes(ctx.client.get_object(Bucket=ctx.bucket, Key=key))
-    detail.update({
-        "existing_key_rejected": False,
-        "overwrote_existing_key": current == b"version-2",
-        "message": (
-            "provider ignored If-None-Match on an existing key and overwrote "
-            "it; conditional PUT is absent (feature-detect or fail closed)"
-        ),
-    })
+    detail.update(
+        {
+            "existing_key_rejected": False,
+            "overwrote_existing_key": current == b"version-2",
+            "message": (
+                "provider ignored If-None-Match on an existing key and overwrote "
+                "it; conditional PUT is absent (feature-detect or fail closed)"
+            ),
+        }
+    )
     return FAIL, detail
 
 
@@ -806,7 +825,8 @@ def _probe_conditional_concurrent_delete(ctx: _Context) -> tuple[str, dict[str, 
         outcomes: dict[str, Any] = {}
 
         def _conditional(
-            _barrier: threading.Barrier = barrier, _key: str = key,
+            _barrier: threading.Barrier = barrier,
+            _key: str = key,
             _outcomes: dict[str, Any] = outcomes,
         ) -> None:
             try:
@@ -820,7 +840,8 @@ def _probe_conditional_concurrent_delete(ctx: _Context) -> tuple[str, dict[str, 
                 _outcomes["conditional"] = ("error", info.get("code"), info.get("http_status"))
 
         def _deleter(
-            _barrier: threading.Barrier = barrier, _key: str = key,
+            _barrier: threading.Barrier = barrier,
+            _key: str = key,
             _outcomes: dict[str, Any] = outcomes,
         ) -> None:
             try:
@@ -869,12 +890,16 @@ def _probe_conditional_concurrent_delete(ctx: _Context) -> tuple[str, dict[str, 
         else:
             coherent = False
         if not coherent:
-            violations.append({
-                "key_index": index,
-                "conditional": {"outcome": cond[0], "code": cond[1], "http_status": cond[2]},
-                "delete": {"outcome": dele[0], "code": dele[1], "http_status": dele[2]},
-                "final_body": (final.decode("ascii", "replace") if isinstance(final, bytes) else final),
-            })
+            violations.append(
+                {
+                    "key_index": index,
+                    "conditional": {"outcome": cond[0], "code": cond[1], "http_status": cond[2]},
+                    "delete": {"outcome": dele[0], "code": dele[1], "http_status": dele[2]},
+                    "final_body": (
+                        final.decode("ascii", "replace") if isinstance(final, bytes) else final
+                    ),
+                }
+            )
 
     detail: dict[str, Any] = {
         "iterations": iterations,
@@ -893,9 +918,7 @@ def _probe_conditional_concurrent_delete(ctx: _Context) -> tuple[str, dict[str, 
 
 
 def _visible_upload_ids(ctx: _Context) -> set[str]:
-    return {
-        str(i["UploadId"]) for i in _list_multipart_uploads(ctx.client, ctx.bucket, ctx.prefix)
-    }
+    return {str(i["UploadId"]) for i in _list_multipart_uploads(ctx.client, ctx.bucket, ctx.prefix)}
 
 
 def _probe_multipart(ctx: _Context) -> tuple[str, dict[str, Any]]:
@@ -906,24 +929,34 @@ def _probe_multipart(ctx: _Context) -> tuple[str, dict[str, Any]]:
     uid = str(ctx.client.create_multipart_upload(Bucket=ctx.bucket, Key=min_key)["UploadId"])
     ctx.active_uploads[uid] = min_key
     try:
-        p1 = ctx.client.upload_part(Bucket=ctx.bucket, Key=min_key, UploadId=uid, PartNumber=1, Body=b"small")
-        p2 = ctx.client.upload_part(Bucket=ctx.bucket, Key=min_key, UploadId=uid, PartNumber=2, Body=b"tail")
+        p1 = ctx.client.upload_part(
+            Bucket=ctx.bucket, Key=min_key, UploadId=uid, PartNumber=1, Body=b"small"
+        )
+        p2 = ctx.client.upload_part(
+            Bucket=ctx.bucket, Key=min_key, UploadId=uid, PartNumber=2, Body=b"tail"
+        )
         try:
             ctx.client.complete_multipart_upload(
-                Bucket=ctx.bucket, Key=min_key, UploadId=uid,
-                MultipartUpload={"Parts": [
-                    {"PartNumber": 1, "ETag": p1["ETag"]},
-                    {"PartNumber": 2, "ETag": p2["ETag"]},
-                ]},
+                Bucket=ctx.bucket,
+                Key=min_key,
+                UploadId=uid,
+                MultipartUpload={
+                    "Parts": [
+                        {"PartNumber": 1, "ETag": p1["ETag"]},
+                        {"PartNumber": 2, "ETag": p2["ETag"]},
+                    ]
+                },
             )
         except Exception as exc:
             info = error_detail(exc, ctx.secrets)
-            detail["min_part"].update({
-                "sub_5mib_nonfinal_part_accepted_on_complete": False,
-                "entity_too_small": info.get("code") == "EntityTooSmall",
-                "error_code": info.get("code"),
-                "error_http_status": info.get("http_status"),
-            })
+            detail["min_part"].update(
+                {
+                    "sub_5mib_nonfinal_part_accepted_on_complete": False,
+                    "entity_too_small": info.get("code") == "EntityTooSmall",
+                    "error_code": info.get("code"),
+                    "error_http_status": info.get("http_status"),
+                }
+            )
             ctx.client.abort_multipart_upload(Bucket=ctx.bucket, Key=min_key, UploadId=uid)
             ctx.active_uploads.pop(uid, None)
         else:
@@ -954,11 +987,15 @@ def _probe_multipart(ctx: _Context) -> tuple[str, dict[str, Any]]:
         failures.append("in-progress upload not listed")
     try:
         completed = ctx.client.complete_multipart_upload(
-            Bucket=ctx.bucket, Key=key, UploadId=uid,
-            MultipartUpload={"Parts": [
-                {"PartNumber": 1, "ETag": p1["ETag"]},
-                {"PartNumber": 2, "ETag": p2["ETag"]},
-            ]},
+            Bucket=ctx.bucket,
+            Key=key,
+            UploadId=uid,
+            MultipartUpload={
+                "Parts": [
+                    {"PartNumber": 1, "ETag": p1["ETag"]},
+                    {"PartNumber": 2, "ETag": p2["ETag"]},
+                ]
+            },
         )
     except Exception as exc:
         raise _ProbeFailure({"stage": "complete", **error_detail(exc, ctx.secrets)}) from exc
@@ -969,9 +1006,13 @@ def _probe_multipart(ctx: _Context) -> tuple[str, dict[str, Any]]:
     ctx.client.delete_object(Bucket=ctx.bucket, Key=key)
 
     abort_key = ctx.prefix + "multipart-abort.bin"
-    abort_uid = str(ctx.client.create_multipart_upload(Bucket=ctx.bucket, Key=abort_key)["UploadId"])
+    abort_uid = str(
+        ctx.client.create_multipart_upload(Bucket=ctx.bucket, Key=abort_key)["UploadId"]
+    )
     ctx.active_uploads[abort_uid] = abort_key
-    ctx.client.upload_part(Bucket=ctx.bucket, Key=abort_key, UploadId=abort_uid, PartNumber=1, Body=b"discard me")
+    ctx.client.upload_part(
+        Bucket=ctx.bucket, Key=abort_key, UploadId=abort_uid, PartNumber=1, Body=b"discard me"
+    )
     ctx.client.abort_multipart_upload(Bucket=ctx.bucket, Key=abort_key, UploadId=abort_uid)
     ctx.active_uploads.pop(abort_uid, None)
     discarded = abort_uid not in _visible_upload_ids(ctx)
@@ -1036,12 +1077,18 @@ def _probe_conditional_multipart(ctx: _Context) -> tuple[str, dict[str, Any]]:
     uid = str(ctx.client.create_multipart_upload(Bucket=ctx.bucket, Key=missing_key)["UploadId"])
     ctx.active_uploads[uid] = missing_key
     part = ctx.client.upload_part(
-        Bucket=ctx.bucket, Key=missing_key, UploadId=uid, PartNumber=1,
+        Bucket=ctx.bucket,
+        Key=missing_key,
+        UploadId=uid,
+        PartNumber=1,
         Body=b"multipart-conditional-one",
     )
     try:
         ctx.client.complete_multipart_upload(
-            Bucket=ctx.bucket, Key=missing_key, UploadId=uid, IfNoneMatch="*",
+            Bucket=ctx.bucket,
+            Key=missing_key,
+            UploadId=uid,
+            IfNoneMatch="*",
             MultipartUpload={"Parts": [{"PartNumber": 1, "ETag": part["ETag"]}]},
         )
     except Exception as exc:
@@ -1051,7 +1098,8 @@ def _probe_conditional_multipart(ctx: _Context) -> tuple[str, dict[str, Any]]:
         classification = _conditional_complete_classification(info)
         if classification == "client_side_rejection":
             return UNVERIFIED, {
-                **detail, "missing_key_complete": {"outcome": "error", **info},
+                **detail,
+                "missing_key_complete": {"outcome": "error", **info},
                 "message": (
                     "client rejected the conditional-complete call before any "
                     "provider answer; conditional multipart is not supported "
@@ -1062,13 +1110,18 @@ def _probe_conditional_multipart(ctx: _Context) -> tuple[str, dict[str, Any]]:
             {
                 **detail,
                 "missing_key_complete": {
-                    "outcome": "error", "classification": classification, **info,
+                    "outcome": "error",
+                    "classification": classification,
+                    **info,
                 },
             }
         ) from exc
     ctx.active_uploads.pop(uid, None)
     detail["missing_key_complete"] = "success"
-    if _body_bytes(ctx.client.get_object(Bucket=ctx.bucket, Key=missing_key)) != b"multipart-conditional-one":
+    if (
+        _body_bytes(ctx.client.get_object(Bucket=ctx.bucket, Key=missing_key))
+        != b"multipart-conditional-one"
+    ):
         raise _ProbeFailure({**detail, "message": "completed bytes differ on missing key"})
 
     existing_key = ctx.prefix + "conditional-multipart-existing.txt"
@@ -1076,19 +1129,27 @@ def _probe_conditional_multipart(ctx: _Context) -> tuple[str, dict[str, Any]]:
     uid = str(ctx.client.create_multipart_upload(Bucket=ctx.bucket, Key=existing_key)["UploadId"])
     ctx.active_uploads[uid] = existing_key
     part = ctx.client.upload_part(
-        Bucket=ctx.bucket, Key=existing_key, UploadId=uid, PartNumber=1,
+        Bucket=ctx.bucket,
+        Key=existing_key,
+        UploadId=uid,
+        PartNumber=1,
         Body=b"replacement-content",
     )
     try:
         ctx.client.complete_multipart_upload(
-            Bucket=ctx.bucket, Key=existing_key, UploadId=uid, IfNoneMatch="*",
+            Bucket=ctx.bucket,
+            Key=existing_key,
+            UploadId=uid,
+            IfNoneMatch="*",
             MultipartUpload={"Parts": [{"PartNumber": 1, "ETag": part["ETag"]}]},
         )
     except Exception as exc:
         info = error_detail(exc, ctx.secrets)
         classification = _conditional_complete_classification(info)
         detail["existing_key_complete"] = {
-            "outcome": "error", "classification": classification, **info,
+            "outcome": "error",
+            "classification": classification,
+            **info,
         }
         _abort_quietly(ctx.client, ctx.bucket, existing_key, uid)
         ctx.active_uploads.pop(uid, None)
@@ -1119,13 +1180,15 @@ def _probe_conditional_multipart(ctx: _Context) -> tuple[str, dict[str, Any]]:
     body = _body_bytes(ctx.client.get_object(Bucket=ctx.bucket, Key=existing_key))
     detail["existing_key_complete"] = "success"
     detail["preserved_original"] = body == b"original"
-    raise _ProbeFailure({
-        **detail,
-        "message": (
-            "provider ignored If-None-Match on CompleteMultipartUpload and "
-            "overwrote the existing key; conditional multipart is absent"
-        ),
-    })
+    raise _ProbeFailure(
+        {
+            **detail,
+            "message": (
+                "provider ignored If-None-Match on CompleteMultipartUpload and "
+                "overwrote the existing key; conditional multipart is absent"
+            ),
+        }
+    )
 
 
 def _abort_quietly(client: Any, bucket: str, key: str, upload_id: str) -> None:
@@ -1169,21 +1232,26 @@ def _probe_listing_pagination(ctx: _Context) -> tuple[str, dict[str, Any]]:
                 raise _ProbeFailure({"message": "truncated page without continuation token"})
     finally:
         try:
-            existing = [k for k in list_all_keys(ctx.client, ctx.bucket, page_prefix) if k in expected]
+            existing = [
+                k for k in list_all_keys(ctx.client, ctx.bucket, page_prefix) if k in expected
+            ]
             for start in range(0, len(existing), 1000):
                 ctx.client.delete_objects(
                     Bucket=ctx.bucket,
-                    Delete={"Objects": [{"Key": k} for k in existing[start:start + 1000]]},
+                    Delete={"Objects": [{"Key": k} for k in existing[start : start + 1000]]},
                 )
         except Exception:
             pass  # global cleanup repeats under the whole prefix
     if set(listed) != expected:
-        raise _ProbeFailure({
-            "expected_keys": len(expected), "listed_keys": len(listed),
-            "missing": sorted(expected - set(listed))[:5],
-            "extra": sorted(set(listed) - expected)[:5],
-            "message": "pagination did not exhaust to the created key set",
-        })
+        raise _ProbeFailure(
+            {
+                "expected_keys": len(expected),
+                "listed_keys": len(listed),
+                "missing": sorted(expected - set(listed))[:5],
+                "extra": sorted(set(listed) - expected)[:5],
+                "message": "pagination did not exhaust to the created key set",
+            }
+        )
     return PASS, {"keys_created": len(expected), "pages": pages, "exhaustive": True}
 
 
@@ -1209,7 +1277,7 @@ def _bulk_delete(client: Any, keys: list[str], bucket: str) -> list[str]:
     """DeleteKeys in <=1000 chunks; returns keys whose delete errored/survived."""
     failed: list[str] = []
     for start in range(0, len(keys), 1000):
-        chunk = keys[start:start + 1000]
+        chunk = keys[start : start + 1000]
         try:
             response = client.delete_objects(
                 Bucket=bucket, Delete={"Objects": [{"Key": k} for k in chunk]}
@@ -1224,7 +1292,8 @@ def _bulk_delete(client: Any, keys: list[str], bucket: str) -> list[str]:
                     failed.append(key)
             continue
         failed.extend(
-            str(e.get("Key")) for e in (response.get("Errors") or [])
+            str(e.get("Key"))
+            for e in (response.get("Errors") or [])
             if isinstance(e, dict) and e.get("Key")
         )
     return failed
@@ -1251,28 +1320,40 @@ def _probe_listing_pagination_after_deletes(ctx: _Context) -> tuple[str, dict[st
         to_delete = [k for i, k in enumerate(keys) if i % 3 == 0]
         failed = _bulk_delete(ctx.client, to_delete, ctx.bucket)
         if failed:
-            raise _ProbeFailure({
-                "stage": "delete", "failed_deletes": failed[:5],
-                "message": "bulk delete reported per-key errors",
-            })
+            raise _ProbeFailure(
+                {
+                    "stage": "delete",
+                    "failed_deletes": failed[:5],
+                    "message": "bulk delete reported per-key errors",
+                }
+            )
         expected = set(keys) - set(to_delete)
         listed, pages = _paginate(ctx.client, ctx.bucket, page_prefix, 250)
         duplicates = len(listed) - len(set(listed))
         missing = sorted(expected - set(listed))
         extra = sorted(set(listed) - expected)
         detail["stage1_before_listing_deletes"] = {
-            "keys_created": len(keys), "deleted": len(to_delete),
-            "survivors_expected": len(expected), "pages": pages,
-            "listed": len(listed), "duplicates": duplicates,
-            "missing_sample": missing[:5], "extra_sample": extra[:5],
+            "keys_created": len(keys),
+            "deleted": len(to_delete),
+            "survivors_expected": len(expected),
+            "pages": pages,
+            "listed": len(listed),
+            "duplicates": duplicates,
+            "missing_sample": missing[:5],
+            "extra_sample": extra[:5],
         }
         if duplicates or missing or extra:
-            raise _ProbeFailure({
-                **detail, "message": "post-delete pagination is not exact (see stage1)",
-            })
+            raise _ProbeFailure(
+                {
+                    **detail,
+                    "message": "post-delete pagination is not exact (see stage1)",
+                }
+            )
     finally:
         try:
-            existing = [k for k in list_all_keys(ctx.client, ctx.bucket, page_prefix) if k in set(keys)]
+            existing = [
+                k for k in list_all_keys(ctx.client, ctx.bucket, page_prefix) if k in set(keys)
+            ]
             _bulk_delete(ctx.client, existing, ctx.bucket)
         except Exception:
             pass  # global cleanup repeats under the whole prefix
@@ -1314,7 +1395,9 @@ def _probe_listing_pagination_after_deletes(ctx: _Context) -> tuple[str, dict[st
         }
     finally:
         try:
-            existing = [k for k in list_all_keys(ctx.client, ctx.bucket, s2_prefix) if k in set(s2_keys)]
+            existing = [
+                k for k in list_all_keys(ctx.client, ctx.bucket, s2_prefix) if k in set(s2_keys)
+            ]
             _bulk_delete(ctx.client, existing, ctx.bucket)
         except Exception:
             pass
@@ -1357,14 +1440,16 @@ def _probe_last_modified(ctx: _Context) -> tuple[str, dict[str, Any]]:
     ctx.client.put_object(Bucket=ctx.bucket, Key=key, Body=b"version-2")
     second = ctx.client.head_object(Bucket=ctx.bucket, Key=key).get("LastModified")
     listed = [
-        i for i in ctx.client.list_objects_v2(Bucket=ctx.bucket, Prefix=key).get("Contents", [])
+        i
+        for i in ctx.client.list_objects_v2(Bucket=ctx.bucket, Prefix=key).get("Contents", [])
         if i.get("Key") == key
     ]
     detail = {
         "first_last_modified": _iso(first),
         "second_last_modified": _iso(second),
         "delta_seconds": (second - first).total_seconds()
-        if isinstance(first, datetime) and isinstance(second, datetime) else None,
+        if isinstance(first, datetime) and isinstance(second, datetime)
+        else None,
         "equal_timestamps": first == second,
         "tzinfo": str(getattr(second, "tzinfo", None)),
         "listed_last_modified": _iso(listed[0].get("LastModified")) if listed else None,
@@ -1386,7 +1471,9 @@ def _probe_range(ctx: _Context) -> tuple[str, dict[str, Any]]:
     }
     suffix = ctx.client.get_object(Bucket=ctx.bucket, Key=key, Range="bytes=-4")
     detail["suffix_range"] = {"body": _body_bytes(suffix).decode("ascii", "replace")}
-    detail["beyond_eof"] = classify_range_beyond_eof(ctx.client, ctx.bucket, key, secrets=ctx.secrets)
+    detail["beyond_eof"] = classify_range_beyond_eof(
+        ctx.client, ctx.bucket, key, secrets=ctx.secrets
+    )
     try:
         partial = ctx.client.get_object(Bucket=ctx.bucket, Key=key, Range="bytes=14-100")
         detail["partial_beyond_eof"] = {
@@ -1432,10 +1519,16 @@ def _probe_copy(ctx: _Context) -> tuple[str, dict[str, Any]]:
             Bucket=ctx.bucket, Key=existing, CopySource={"Bucket": ctx.bucket, "Key": source}
         )
         after = _body_bytes(ctx.client.get_object(Bucket=ctx.bucket, Key=existing))
-        overwrite: dict[str, Any] = {"outcome": "copied", "body_replaced": after == b"source-content"}
+        overwrite: dict[str, Any] = {
+            "outcome": "copied",
+            "body_replaced": after == b"source-content",
+        }
     except Exception as exc:
         overwrite = {"outcome": "error", **error_detail(exc, ctx.secrets)}
-    detail = {"copy_to_new_key_content_matches": fresh_body == b"source-content", "overwrite_copy": overwrite}
+    detail = {
+        "copy_to_new_key_content_matches": fresh_body == b"source-content",
+        "overwrite_copy": overwrite,
+    }
     if fresh_body != b"source-content" or overwrite.get("body_replaced") is not True:
         raise _ProbeFailure({**detail, "message": "copy behavior deviates (see detail)"})
     return PASS, detail
@@ -1447,8 +1540,12 @@ def _probe_delete_missing(ctx: _Context) -> tuple[str, dict[str, Any]]:
     except Exception as exc:
         info = error_detail(exc, ctx.secrets)
         raise _ProbeFailure(
-            {"outcome": "error", "idempotent": False,
-             "message": "DELETE of a missing key errored", **info}
+            {
+                "outcome": "error",
+                "idempotent": False,
+                "message": "DELETE of a missing key errored",
+                **info,
+            }
         ) from exc
     return PASS, {"outcome": "no_error", "idempotent": True}
 
@@ -1467,7 +1564,9 @@ def _probe_versioned_delete(ctx: _Context) -> tuple[str, dict[str, Any]]:
         except Exception as exc:
             readable = not _is_not_found(error_detail(exc, ctx.secrets))
         try:
-            entries = [e for e in _list_versions(ctx.client, ctx.bucket, key) if e.get("Key") == key]
+            entries = [
+                e for e in _list_versions(ctx.client, ctx.bucket, key) if e.get("Key") == key
+            ]
             listing_error: dict[str, Any] | None = None
         except Exception as exc:
             entries = []
@@ -1498,7 +1597,8 @@ def _probe_versioned_delete(ctx: _Context) -> tuple[str, dict[str, Any]]:
     except Exception as exc:
         readable = not _is_not_found(error_detail(exc, ctx.secrets))
     markers = [
-        i for i in _list_versions(ctx.client, ctx.bucket, key)
+        i
+        for i in _list_versions(ctx.client, ctx.bucket, key)
         if i.get("_kind") == "DeleteMarkers" and i.get("Key") == key
     ]
     detail = {
@@ -1543,19 +1643,19 @@ def _probe_versioned_scratch_bucket(ctx: _Context) -> tuple[str, dict[str, Any]]
         "versioning_status": status or "NotEnabled (absent)",
     }
     if status != "Enabled":
-        raise _ProbeFailure({
-            **detail,
-            "message": "scratch bucket must have versioning Enabled for this probe",
-        })
+        raise _ProbeFailure(
+            {
+                **detail,
+                "message": "scratch bucket must have versioning Enabled for this probe",
+            }
+        )
     prefix = ctx.prefix + "versioned-scratch/"
     key = prefix + "object.txt"
     failure: dict[str, Any] | None = None
     try:
         put1 = ctx.client.put_object(Bucket=bucket, Key=key, Body=b"version-1")
         put2 = ctx.client.put_object(Bucket=bucket, Key=key, Body=b"version-2")
-        detail["put_returns_version_id"] = all(
-            bool(r.get("VersionId")) for r in (put1, put2)
-        )
+        detail["put_returns_version_id"] = all(bool(r.get("VersionId")) for r in (put1, put2))
         ctx.client.delete_object(Bucket=bucket, Key=key)
         try:
             ctx.client.head_object(Bucket=bucket, Key=key)
@@ -1563,19 +1663,16 @@ def _probe_versioned_scratch_bucket(ctx: _Context) -> tuple[str, dict[str, Any]]
         except Exception as exc:
             readable = not _is_not_found(error_detail(exc, ctx.secrets))
         entries = _list_versions(ctx.client, bucket, key)
-        markers = [
-            e for e in entries
-            if e.get("_kind") == "DeleteMarkers" and e.get("Key") == key
-        ]
-        versions = [
-            e for e in entries if e.get("_kind") == "Versions" and e.get("Key") == key
-        ]
-        detail.update({
-            "readable_after_delete": readable,
-            "object_versions_listed": len(versions),
-            "delete_markers_listed": len(markers),
-            "delete_marker_is_latest": any(e.get("IsLatest") for e in markers),
-        })
+        markers = [e for e in entries if e.get("_kind") == "DeleteMarkers" and e.get("Key") == key]
+        versions = [e for e in entries if e.get("_kind") == "Versions" and e.get("Key") == key]
+        detail.update(
+            {
+                "readable_after_delete": readable,
+                "object_versions_listed": len(versions),
+                "delete_markers_listed": len(markers),
+                "delete_marker_is_latest": any(e.get("IsLatest") for e in markers),
+            }
+        )
         if (
             readable
             or not markers
@@ -1586,9 +1683,7 @@ def _probe_versioned_scratch_bucket(ctx: _Context) -> tuple[str, dict[str, Any]]
             failure = {**detail, "message": "delete-marker behavior deviates"}
         else:
             try:
-                ctx.client.put_object(
-                    Bucket=bucket, Key=key, Body=b"version-3", IfNoneMatch="*"
-                )
+                ctx.client.put_object(Bucket=bucket, Key=key, Body=b"version-3", IfNoneMatch="*")
                 recreated = _body_bytes(ctx.client.get_object(Bucket=bucket, Key=key))
             except Exception as exc:
                 info = error_detail(exc, ctx.secrets)
@@ -1633,7 +1728,9 @@ def _probe_versioned_scratch_bucket(ctx: _Context) -> tuple[str, dict[str, Any]]
     # ``versions_remaining is None`` only ever accompanies a recorded
     # cleanup error (the listing-failure branch), so the errors check
     # below subsumes it: no separate None guard is needed.
-    if detail.get("cleanup", {}).get("versions_remaining") not in (0, None) or detail.get("cleanup", {}).get("errors"):
+    if detail.get("cleanup", {}).get("versions_remaining") not in (0, None) or detail.get(
+        "cleanup", {}
+    ).get("errors"):
         raise _ProbeFailure({**detail, "message": "scratch-bucket cleanup did not confirm empty"})
     if failure is not None:
         raise _ProbeFailure(failure)
@@ -1671,23 +1768,38 @@ def _summary(probes: list[dict[str, Any]]) -> dict[str, int]:
 
 
 def run_spike(
-    client: Any, *, bucket: str, prefix: str | None = None,
+    client: Any,
+    *,
+    bucket: str,
+    prefix: str | None = None,
     pagination_keys: int = _DEFAULT_PAGINATION_KEYS,
-    secrets: tuple[str, ...] = (), config_summary: dict[str, Any] | None = None,
+    secrets: tuple[str, ...] = (),
+    config_summary: dict[str, Any] | None = None,
     config: SpikeConfig | None = None,
 ) -> dict[str, Any]:
     """Run every probe against ``client``; always appends a cleanup result."""
     run_prefix = prefix or f"spike-{uuid.uuid4().hex}/"
-    ctx = _Context(client=client, bucket=bucket, prefix=run_prefix, secrets=secrets,
-                   pagination_keys=pagination_keys, config=config,
-                   versioned_bucket=config.versioned_bucket if config else None)
+    ctx = _Context(
+        client=client,
+        bucket=bucket,
+        prefix=run_prefix,
+        secrets=secrets,
+        pagination_keys=pagination_keys,
+        config=config,
+        versioned_bucket=config.versioned_bucket if config else None,
+    )
     probes: list[dict[str, Any]] = []
     bucket_reachable = False
     try:
         for name, probe in _PROBES:
             if probes and not bucket_reachable:
-                probes.append({"probe": name, "status": UNVERIFIED,
-                               "detail": {"message": "skipped: bucket access failed"}})
+                probes.append(
+                    {
+                        "probe": name,
+                        "status": UNVERIFIED,
+                        "detail": {"message": "skipped: bucket access failed"},
+                    }
+                )
                 continue
             try:
                 status, detail = probe(ctx)
@@ -1700,14 +1812,21 @@ def run_spike(
                 bucket_reachable = status == PASS
     finally:
         cleanup = cleanup_prefix(
-            client, bucket, run_prefix,
-            uploads=dict(ctx.active_uploads), secrets=secrets,
+            client,
+            bucket,
+            run_prefix,
+            uploads=dict(ctx.active_uploads),
+            secrets=secrets,
         )
     cleanup_ok = bool(cleanup.get("confirmed_empty")) and not cleanup["errors"]
     probes.append({"probe": "cleanup", "status": PASS if cleanup_ok else FAIL, "detail": cleanup})
     return {
-        "config": config_summary or {}, "prefix": run_prefix, "bucket": bucket,
-        "pagination_keys": pagination_keys, "probes": probes, "summary": _summary(probes),
+        "config": config_summary or {},
+        "prefix": run_prefix,
+        "bucket": bucket,
+        "pagination_keys": pagination_keys,
+        "probes": probes,
+        "summary": _summary(probes),
     }
 
 
@@ -1726,7 +1845,8 @@ def format_report(report: dict[str, Any], *, fmt: str = "table") -> str:
         f"credentials: source={config.get('credential_source')} "
         f"access_present={config.get('access_key_present')} "
         f"secret_present={config.get('secret_key_present')}",
-        "", f"{'PROBE':<36} {'STATUS':<11} DETAIL",
+        "",
+        f"{'PROBE':<36} {'STATUS':<11} DETAIL",
     ]
     for probe in report["probes"]:
         detail = json.dumps(probe["detail"], default=str)
@@ -1734,45 +1854,69 @@ def format_report(report: dict[str, Any], *, fmt: str = "table") -> str:
             detail = detail[:237] + "..."
         lines.append(f"{probe['probe']:<36} {probe['status']:<11} {detail}")
     summary = report["summary"]
-    lines += ["", f"summary: PASS={summary.get(PASS, 0)} FAIL={summary.get(FAIL, 0)} "
-              f"UNVERIFIED={summary.get(UNVERIFIED, 0)} total={summary.get('total', 0)}"]
+    lines += [
+        "",
+        f"summary: PASS={summary.get(PASS, 0)} FAIL={summary.get(FAIL, 0)} "
+        f"UNVERIFIED={summary.get(UNVERIFIED, 0)} total={summary.get('total', 0)}",
+    ]
     return "\n".join(lines)
 
 
-def _cannot_run_report(config_summary: dict[str, Any], message: str, *, probe_status: str) -> dict[str, Any]:
-    probes = [{
-        "probe": "config", "status": probe_status,
-        "detail": {"message": message, "missing": config_summary.get("missing", [])},
-    }]
+def _cannot_run_report(
+    config_summary: dict[str, Any], message: str, *, probe_status: str
+) -> dict[str, Any]:
+    probes = [
+        {
+            "probe": "config",
+            "status": probe_status,
+            "detail": {"message": message, "missing": config_summary.get("missing", [])},
+        }
+    ]
     probes.extend(
         {"probe": name, "status": UNVERIFIED, "detail": {"message": "skipped: spike could not run"}}
         for name in [n for n, _ in _PROBES] + ["cleanup"]
     )
     return {
-        "config": config_summary, "prefix": None, "bucket": config_summary.get("bucket"),
-        "pagination_keys": _DEFAULT_PAGINATION_KEYS, "probes": probes, "summary": _summary(probes),
+        "config": config_summary,
+        "prefix": None,
+        "bucket": config_summary.get("bucket"),
+        "pagination_keys": _DEFAULT_PAGINATION_KEYS,
+        "probes": probes,
+        "summary": _summary(probes),
     }
 
 
 def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="tools/spike_s3.py")
     parser.add_argument("--format", choices=("table", "json"), default="table")
-    parser.add_argument("--pagination-keys", type=int, default=_DEFAULT_PAGINATION_KEYS,
-                        help="keys created for the >1000-key pagination probe (default 1005)")
-    parser.add_argument("--check-config", action="store_true",
-                        help="only validate env/credentials presence; no network calls")
+    parser.add_argument(
+        "--pagination-keys",
+        type=int,
+        default=_DEFAULT_PAGINATION_KEYS,
+        help="keys created for the >1000-key pagination probe (default 1005)",
+    )
+    parser.add_argument(
+        "--check-config",
+        action="store_true",
+        help="only validate env/credentials presence; no network calls",
+    )
     args = parser.parse_args(argv)
     environ = dict(os.environ if env is None else env)
     summary = describe_env(environ)
     if args.check_config:
-        print(json.dumps({"ready": not summary["missing"],
-                          "missing": summary["missing"], "config": summary}, indent=2))
+        print(
+            json.dumps(
+                {"ready": not summary["missing"], "missing": summary["missing"], "config": summary},
+                indent=2,
+            )
+        )
         return 2 if summary["missing"] else 0
     if args.pagination_keys < 1:
         parser.error("--pagination-keys must be >= 1")
     if summary["missing"]:
         report = _cannot_run_report(
-            summary, "missing configuration: " + ", ".join(summary["missing"]),
+            summary,
+            "missing configuration: " + ", ".join(summary["missing"]),
             probe_status=FAIL,
         )
         print(format_report(report, fmt=args.format))
@@ -1781,12 +1925,18 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
     try:
         client = create_client(config)
     except SpikeDependencyError as exc:
-        print(format_report(_cannot_run_report(summary, str(exc), probe_status=UNVERIFIED),
-                            fmt=args.format))
+        print(
+            format_report(
+                _cannot_run_report(summary, str(exc), probe_status=UNVERIFIED), fmt=args.format
+            )
+        )
         return 2
     report = run_spike(
-        client, bucket=config.bucket, pagination_keys=args.pagination_keys,
-        secrets=config.secret_values, config_summary=config.public_dict(),
+        client,
+        bucket=config.bucket,
+        pagination_keys=args.pagination_keys,
+        secrets=config.secret_values,
+        config_summary=config.public_dict(),
         config=config,
     )
     print(format_report(report, fmt=args.format))

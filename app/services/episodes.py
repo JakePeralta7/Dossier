@@ -33,9 +33,7 @@ _VALID_STATUSES = {status.value for status in EpisodeStatus}
 def _is_synthesized_mix(source: Source) -> bool:
     """The derived normalized-sum mix, as opposed to a recorded program stream."""
 
-    return source.key == "program-mix" and source.path.endswith(
-        "analysis/audio/program-mix.wav"
-    )
+    return source.key == "program-mix" and source.path.endswith("analysis/audio/program-mix.wav")
 
 
 class EpisodeService(BaseService):
@@ -56,9 +54,7 @@ class EpisodeService(BaseService):
 
         episodes = self._uow.repository(Episode)
         async with self._uow.transaction():
-            episode = await episodes.add(
-                Episode(show_id=show_id, season_id=season_id, title=title)
-            )
+            episode = await episodes.add(Episode(show_id=show_id, season_id=season_id, title=title))
         return await self.detail(episode.id)
 
     async def create_from_upload(
@@ -73,9 +69,7 @@ class EpisodeService(BaseService):
             show_id, title, uploads, season_id=season_id
         )
 
-    async def move_to_season(
-        self, episode_id: UUID, season_id: UUID | None
-    ) -> Episode:
+    async def move_to_season(self, episode_id: UUID, season_id: UUID | None) -> Episode:
         """Assign an episode to a season of its show, or unassign it.
 
         ``None`` returns the episode to "Needs season" (allowed here even
@@ -86,9 +80,7 @@ class EpisodeService(BaseService):
         episode = await self._uow.repository(Episode).require(episode_id)
         season = None
         if season_id is not None:
-            season = await SeasonService(self._uow).require_for_show(
-                episode.show_id, season_id
-            )
+            season = await SeasonService(self._uow).require_for_show(episode.show_id, season_id)
         async with self._uow.transaction():
             current = await self._uow.repository(Episode).require(episode_id)
             # Assign the relationship (not just the FK) so the in-session
@@ -113,9 +105,7 @@ class EpisodeService(BaseService):
         """
 
         episode = await self._uow.repository(Episode).require(episode_id)
-        sources = list(
-            await self._uow.repo(SourceRepository).list_for_episode(episode.id)
-        )
+        sources = list(await self._uow.repo(SourceRepository).list_for_episode(episode.id))
         source = next((row for row in sources if row.id == source_id), None)
         if source is None:
             raise NotFoundError("source", source_id)
@@ -143,11 +133,7 @@ class EpisodeService(BaseService):
         others = [row for row in sources if row.id != source.id]
         if kind == "mixed":
             real_mix = next(
-                (
-                    row
-                    for row in others
-                    if row.kind == "mixed" and not _is_synthesized_mix(row)
-                ),
+                (row for row in others if row.kind == "mixed" and not _is_synthesized_mix(row)),
                 None,
             )
             if real_mix is not None:
@@ -163,19 +149,13 @@ class EpisodeService(BaseService):
 
         async with self._uow.transaction():
             current = await self._uow.repository(Episode).require(episode.id)
-            fresh = list(
-                await self._uow.repo(SourceRepository).list_for_episode(current.id)
-            )
+            fresh = list(await self._uow.repo(SourceRepository).list_for_episode(current.id))
             target = next((row for row in fresh if row.id == source_id), None)
             if target is None:  # pragma: no cover - deleted between read and write
                 raise NotFoundError("source", source_id)
             if kind == "mixed":
                 for row in fresh:
-                    if (
-                        row.id != target.id
-                        and row.kind == "mixed"
-                        and _is_synthesized_mix(row)
-                    ):
+                    if row.id != target.id and row.kind == "mixed" and _is_synthesized_mix(row):
                         await self._uow.session.delete(row)
             target.kind = kind
             await self._uow.session.flush()
@@ -183,9 +163,7 @@ class EpisodeService(BaseService):
         return target
 
     async def ingest(self, episode_id: UUID, *, rebuild: bool = False) -> Episode:
-        return await IngestService(self._uow, store=self._store).ingest(
-            episode_id, rebuild=rebuild
-        )
+        return await IngestService(self._uow, store=self._store).ingest(episode_id, rebuild=rebuild)
 
     async def list_for_show(
         self, show_id: UUID, *, limit: int = 100, offset: int = 0
@@ -204,9 +182,7 @@ class EpisodeService(BaseService):
         return episode
 
     async def by_source_hash(self, show_id: UUID, source_hash: str) -> Episode:
-        episode = await self._uow.repo(EpisodeRepository).get_by_source_hash(
-            show_id, source_hash
-        )
+        episode = await self._uow.repo(EpisodeRepository).get_by_source_hash(show_id, source_hash)
         if episode is None:
             raise NotFoundError("episode", source_hash)
         return episode
@@ -256,9 +232,7 @@ class EpisodeService(BaseService):
             current = await episodes.require(episode_id)
             await episodes.delete(current)
 
-    async def _cancel_active_jobs(
-        self, episode_id: UUID, queue: JobQueue | None
-    ) -> None:
+    async def _cancel_active_jobs(self, episode_id: UUID, queue: JobQueue | None) -> None:
         """Cancel DB-first, then best-effort abort in arq (mirrors the jobs route)."""
 
         jobs = JobService(self._uow)
@@ -272,13 +246,9 @@ class EpisodeService(BaseService):
             if queue is not None and not is_chain_root(cancelled):
                 # A chain root holds no arq job; its child stage (cancelled
                 # by the same cascade) aborts under its own id in this loop.
-                await queue.abort(
-                    job_id=cancelled.id, queue=JobService.queue_for(cancelled.kind)
-                )
+                await queue.abort(job_id=cancelled.id, queue=JobService.queue_for(cancelled.kind))
 
-    async def _delete_workspace_objects(
-        self, episode: Episode, sources: Sequence[Source]
-    ) -> None:
+    async def _delete_workspace_objects(self, episode: Episode, sources: Sequence[Source]) -> None:
         """Abort multipart uploads, then delete every object under the workspace.
 
         Failures propagate: the episode row still exists afterwards, so the
@@ -300,10 +270,6 @@ class EpisodeService(BaseService):
         uploads = [entry async for entry in store.list_multipart_uploads(prefix)]
         for upload in uploads:
             await store.abort_multipart_upload(upload.key, upload.upload_id)
-        keys = [
-            entry.key
-            async for entry in store.list_objects(prefix)
-            if not entry.is_prefix
-        ]
+        keys = [entry.key async for entry in store.list_objects(prefix) if not entry.is_prefix]
         for key in keys:
             await store.delete(key)

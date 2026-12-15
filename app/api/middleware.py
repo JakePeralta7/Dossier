@@ -131,9 +131,7 @@ class TrustedHostMiddleware:
     def __init__(self, app: Any) -> None:
         self.app = app
 
-    async def __call__(
-        self, scope: dict[str, Any], receive: Any, send: Any
-    ) -> None:
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope.get("type") in {"http", "websocket"}:
             host = parse_host_header(_host_from_scope(scope))
             # A missing Host is rejected fail-closed like any untrusted
@@ -156,9 +154,7 @@ class SetupGateMiddleware:
     def __init__(self, app: Any) -> None:
         self.app = app
 
-    async def __call__(
-        self, scope: dict[str, Any], receive: Any, send: Any
-    ) -> None:
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         scope_type = scope.get("type")
         if scope_type not in {"http", "websocket"}:
             await self.app(scope, receive, send)
@@ -192,9 +188,7 @@ class SetupGateMiddleware:
                 if scope_type == "websocket":
                     await send({"type": "websocket.close", "code": 1008})
                 else:
-                    await _send_http_json(
-                        send, 404, {"code": "HTTPError", "detail": "Not Found"}
-                    )
+                    await _send_http_json(send, 404, {"code": "HTTPError", "detail": "Not Found"})
                 return
             await self.app(scope, receive, send)
             return

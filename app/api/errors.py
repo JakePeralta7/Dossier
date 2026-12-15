@@ -40,9 +40,7 @@ logger = logging.getLogger("dossier.api")
 _LOC_PREFIXES = frozenset({"body", "query", "path", "header", "cookie"})
 
 
-def _payload(
-    code: str, message: str, fields: dict[str, str] | None = None
-) -> dict[str, Any]:
+def _payload(code: str, message: str, fields: dict[str, str] | None = None) -> dict[str, Any]:
     """The envelope; ``fields`` is omitted (not null) when there is nothing to add."""
 
     payload: dict[str, Any] = {"code": code, "detail": message}
@@ -80,9 +78,7 @@ async def unknown_registration_handler(_request: Request, exc: Exception) -> JSO
     # The same error while resolving configured settings is a startup failure
     # because startup resolves eagerly and does not go through HTTP.
     assert isinstance(exc, UnknownRegistration)
-    return JSONResponse(
-        status_code=422, content=_payload("UnknownRegistration", str(exc))
-    )
+    return JSONResponse(status_code=422, content=_payload("UnknownRegistration", str(exc)))
 
 
 async def http_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
@@ -107,9 +103,7 @@ async def validation_error_handler(_request: Request, exc: Exception) -> JSONRes
     assert isinstance(exc, RequestValidationError)
     return JSONResponse(
         status_code=422,
-        content=_payload(
-            "ValidationError", "request validation failed", _flatten_validation(exc)
-        ),
+        content=_payload("ValidationError", "request validation failed", _flatten_validation(exc)),
     )
 
 

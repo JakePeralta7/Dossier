@@ -60,9 +60,7 @@ class FaceTrack(UUIDPrimaryKeyMixin, Base):
     w: Mapped[float] = mapped_column(REAL, nullable=False)
     h: Mapped[float] = mapped_column(REAL, nullable=False)
     cluster: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
-    quality: Mapped[float] = mapped_column(
-        REAL, nullable=False, server_default=text("0")
-    )
+    quality: Mapped[float] = mapped_column(REAL, nullable=False, server_default=text("0"))
     embedding: Mapped[list[float] | None] = mapped_column(Vector(512), nullable=True)
     # Provenance of ``embedding``: the producing backend name and its raw
     # (pre-padding) output width. Both NULL on legacy rows embedded before
@@ -75,9 +73,7 @@ class FaceTrack(UUIDPrimaryKeyMixin, Base):
     # Every accepted cluster member in timestamp order, as
     # ``{ts, cx, cy, w, h, score, landmarks}`` in normalised coordinates;
     # NULL on legacy rows detected before this column existed.
-    detections: Mapped[list[dict[str, Any]] | None] = mapped_column(
-        JSONB, nullable=True
-    )
+    detections: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB, nullable=True)
     # Operator grouping override for the cross-camera identity clustering:
     # tracks sharing a non-null label are must-linked (pre-merged chunklets);
     # tracks with different non-null labels are cannot-linked to each other.
@@ -85,16 +81,10 @@ class FaceTrack(UUIDPrimaryKeyMixin, Base):
     operator_cluster: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Operator-excluded phantom/poster/false-detection tracks leave the
     # identity clustering and mapping entirely.
-    excluded: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, server_default=text("false")
-    )
+    excluded: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
 
-    episode: Mapped[Episode] = relationship(
-        back_populates="face_tracks", lazy="raise_on_sql"
-    )
-    source: Mapped[Source] = relationship(
-        back_populates="face_tracks", lazy="raise_on_sql"
-    )
+    episode: Mapped[Episode] = relationship(back_populates="face_tracks", lazy="raise_on_sql")
+    source: Mapped[Source] = relationship(back_populates="face_tracks", lazy="raise_on_sql")
     person_matches: Mapped[list[PersonMatch]] = relationship(
         back_populates="face_track",
         passive_deletes=True,

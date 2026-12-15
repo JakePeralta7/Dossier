@@ -98,7 +98,6 @@ class FakeFaceDetector:
         return detections
 
 
-
 class PresignableStore(FakeObjectStore):
     """Fake store that can mint presigned GET URLs (records every mint)."""
 
@@ -125,9 +124,7 @@ class PresignableStore(FakeObjectStore):
         )
 
 
-def _detection(
-    frame: Frame, width: int, height: int, *, cx: float, score: float
-) -> FaceDetection:
+def _detection(frame: Frame, width: int, height: int, *, cx: float, score: float) -> FaceDetection:
     box_w = 0.2 * width
     box_h = 0.2 * height
     return FaceDetection(
@@ -192,9 +189,7 @@ def _angle_source() -> Source:
     )
 
 
-def _tracklet(
-    index: int, timestamps: Sequence[float], *, cx: float = 0.5
-) -> _Tracklet:
+def _tracklet(index: int, timestamps: Sequence[float], *, cx: float = 0.5) -> _Tracklet:
     """A tracklet with one identical detection per timestamp."""
 
     return _Tracklet(
@@ -251,9 +246,7 @@ def _speaker_turn(start_s: float = 0.0, end_s: float = 1.0) -> SpeakerTurn:
     )
 
 
-async def _stored_turn(
-    uow: UnitOfWork, episode: Any, **fields: Any
-) -> SpeakerTurn:
+async def _stored_turn(uow: UnitOfWork, episode: Any, **fields: Any) -> SpeakerTurn:
     """Persist a default 0-1 s turn, with ``fields`` overriding columns."""
 
     values: dict[str, Any] = {
@@ -361,13 +354,9 @@ def _patch_face_pipeline(
     )
     monkeypatch.setattr(
         "app.services.tracks._face_crop",
-        lambda _image, _detection, size=(112, 112): np.full(
-            (112, 112, 3), 128, dtype=np.uint8
-        ),
+        lambda _image, _detection, size=(112, 112): np.full((112, 112, 3), 128, dtype=np.uint8),
     )
-    monkeypatch.setattr(
-        "app.services.tracks.laplacian_variance", variance or (lambda _crop: 100.0)
-    )
+    monkeypatch.setattr("app.services.tracks.laplacian_variance", variance or (lambda _crop: 100.0))
 
 
 class FakeDiarizer:
@@ -378,9 +367,7 @@ class FakeDiarizer:
     def __init__(self, *_args: object, **_kwargs: object) -> None:
         pass
 
-    async def turns(
-        self, _audio: Path, *, speakers: int | None = None
-    ) -> list[SpeakerTurnData]:
+    async def turns(self, _audio: Path, *, speakers: int | None = None) -> list[SpeakerTurnData]:
         FakeDiarizer.received_speakers.append(speakers)
         return [
             SpeakerTurnData(
@@ -420,15 +407,11 @@ class FakeAsdScorer:
         crops: Sequence[np.ndarray] | None = None,
         samples: np.ndarray | None = None,
     ) -> list[float]:
-        self.calls.append(
-            (face_track.source_id, face_track.start_s, face_track.end_s)
-        )
+        self.calls.append((face_track.source_id, face_track.start_s, face_track.end_s))
         return list(self.frames.get((face_track.source_id, face_track.start_s), []))
 
 
-def _patch_asd_front_end(
-    monkeypatch: pytest.MonkeyPatch, scorer: FakeAsdScorer
-) -> list[Path]:
+def _patch_asd_front_end(monkeypatch: pytest.MonkeyPatch, scorer: FakeAsdScorer) -> list[Path]:
     """Stub the scorer and record audio decodes for detect_asd tests."""
 
     decodes: list[Path] = []
@@ -438,9 +421,7 @@ def _patch_asd_front_end(
         decodes.append(Path(path))
         return np.zeros(sample_rate, dtype=np.float32)
 
-    monkeypatch.setattr(
-        TrackService, "_make_asd_scorer", lambda _self, _providers: scorer
-    )
+    monkeypatch.setattr(TrackService, "_make_asd_scorer", lambda _self, _providers: scorer)
     monkeypatch.setattr("app.services.tracks.decode_audio_async", fake_decode)
     return decodes
 
@@ -498,9 +479,7 @@ async def _make_episode(
     store = FakeObjectStore()
     episode, _dup = await IngestService(
         uow, datasets_dir=datasets, upload_dir=tmp_path / "uploads", store=store
-    ).create_from_upload(
-        show.id, "Analysis Episode", _upload_items(bundle), season_id=season.id
-    )
+    ).create_from_upload(show.id, "Analysis Episode", _upload_items(bundle), season_id=season.id)
     return episode, datasets, store
 
 
@@ -520,12 +499,9 @@ async def _episode_with_sources(
     store = store or FakeObjectStore()
     show = await ShowService(uow).create(f"Light {new_uuid7().hex}")
     season, _count = await SeasonService(uow).create(show.id, "Season 1")
-    episode = await EpisodeService(uow).create(
-        show.id, "Light Episode", season_id=season.id
-    )
+    episode = await EpisodeService(uow).create(show.id, "Light Episode", season_id=season.id)
     sources = [
-        Source(episode_id=episode.id, kind=kind, key=key, path=path)
-        for kind, key, path in specs
+        Source(episode_id=episode.id, kind=kind, key=key, path=path) for kind, key, path in specs
     ]
     for source in sources:
         uow.session.add(source)
@@ -627,6 +603,7 @@ async def test_detect_faces_clusters_replaces_rows_and_writes_thumbnails(
         key = analysis_key(prefix, f"thumbs/{track.id}.jpg")
         assert store.objects[key]
         assert len(store.objects[key]) > 0
+
 
 async def test_detect_faces_sampling_and_thumbnails_read_presigned_urls(
     uow: UnitOfWork,
@@ -792,9 +769,7 @@ def test_cluster_source_table(case: str) -> None:
     elif case == "moving-face":
         every_s = 0.2
         frames = [_sampled_frame(index, every_s=every_s) for index in range(6)]
-        detections = [
-            _face(frame, cx=0.2 + 0.06 * index) for index, frame in enumerate(frames)
-        ]
+        detections = [_face(frame, cx=0.2 + 0.06 * index) for index, frame in enumerate(frames)]
         drafts = service._cluster_source(source, frames, detections, every_s=every_s)
         assert len(drafts) == 1
         assert drafts[0].start_s == pytest.approx(0.0)
@@ -876,19 +851,13 @@ def test_cluster_source_table(case: str) -> None:
         # with each detection's own landmarks (frame 0: (80, 60) on 160x120).
         assert draft.detections is not None
         assert [entry["ts"] for entry in draft.detections] == pytest.approx([0.0, 0.2, 0.4])
-        assert [entry["cx"] for entry in draft.detections] == pytest.approx(
-            [0.50, 0.51, 0.52]
-        )
-        assert [entry["score"] for entry in draft.detections] == pytest.approx(
-            [0.80, 0.95, 0.90]
-        )
+        assert [entry["cx"] for entry in draft.detections] == pytest.approx([0.50, 0.51, 0.52])
+        assert [entry["score"] for entry in draft.detections] == pytest.approx([0.80, 0.95, 0.90])
         assert draft.detections[0]["landmarks"] == [[0.5, 0.5]] * 5
         assert draft.detections[1]["landmarks"] == [[0.5, 0.2]] * 5
     elif case == "single-detection":
         frames = [_sampled_frame(0)]
-        drafts = service._cluster_source(
-            source, frames, [_face(frames[0], cx=0.5)], every_s=0.2
-        )
+        drafts = service._cluster_source(source, frames, [_face(frames[0], cx=0.5)], every_s=0.2)
         assert len(drafts) == 1
         assert drafts[0].cx == pytest.approx(0.5)
     else:  # lone-detection-dropped
@@ -951,9 +920,7 @@ async def test_embed_faces_samples_at_most_ten_timestamps_by_default(
         uow, [("angle", "cam0", "angles/cam0.mp4")]
     )
     datasets = tmp_path / "datasets"
-    track = await _face_track(
-        uow, episode, start_s=start_s, end_s=end_s, source=sources[0]
-    )
+    track = await _face_track(uow, episode, start_s=start_s, end_s=end_s, source=sources[0])
     detector = SamplingFaceDetector()
     embedder = FakeFaceEmbedder()
     _patch_face_pipeline(monkeypatch, detector, embedder)
@@ -981,9 +948,7 @@ async def test_embed_faces_skips_low_score_and_blurred_samples(
         uow, [("angle", "cam0", "angles/cam0.mp4")]
     )
     datasets = tmp_path / "datasets"
-    track = await _face_track(
-        uow, episode, start_s=0.0, end_s=10.0, source=sources[0]
-    )
+    track = await _face_track(uow, episode, start_s=0.0, end_s=10.0, source=sources[0])
     detector = SamplingFaceDetector(scores=[0.9, 0.9, 0.5, 0.9, 0.9])
     embedder = FakeFaceEmbedder()
     calls = {"count": 0}
@@ -1012,9 +977,7 @@ async def test_embed_faces_leaves_a_track_without_accepted_samples_empty(
         uow, [("angle", "cam0", "angles/cam0.mp4")]
     )
     datasets = tmp_path / "datasets"
-    track = await _face_track(
-        uow, episode, start_s=0.0, end_s=10.0, source=sources[0]
-    )
+    track = await _face_track(uow, episode, start_s=0.0, end_s=10.0, source=sources[0])
     detector = SamplingFaceDetector(scores=[0.2] * 5)
     embedder = FakeFaceEmbedder()
     _patch_face_pipeline(monkeypatch, detector, embedder)
@@ -1104,9 +1067,7 @@ async def test_embed_faces_pools_by_quality_and_stores_provenance(
         uow, [("angle", "cam0", "angles/cam0.mp4")]
     )
     datasets = tmp_path / "datasets"
-    track = await _face_track(
-        uow, episode, start_s=0.0, end_s=1.0, source=sources[0]
-    )
+    track = await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=sources[0])
     detector = SamplingFaceDetector(scores=[1.0, 0.8])
 
     class BasisEmbedder(FakeFaceEmbedder):
@@ -1202,9 +1163,7 @@ async def test_embed_faces_inference_runs_without_an_open_transaction(
     datasets = tmp_path / "datasets"
     track = None
     if with_track:
-        track = await _face_track(
-            uow, episode, start_s=0.0, end_s=1.0, source=sources[0]
-        )
+        track = await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=sources[0])
     constructed: list[bool] = []
     observed: list[bool] = []
 
@@ -1220,9 +1179,7 @@ async def test_embed_faces_inference_runs_without_an_open_transaction(
             return await super().embed(samples)
 
     _patch_face_pipeline(monkeypatch, SamplingFaceDetector(), FakeFaceEmbedder())
-    monkeypatch.setattr(
-        TrackService, "_make_face_embedder", lambda _self: ProbingEmbedder()
-    )
+    monkeypatch.setattr(TrackService, "_make_face_embedder", lambda _self: ProbingEmbedder())
 
     updated = await TrackService(uow, datasets_dir=datasets, store=store).embed_faces(episode.id)
 
@@ -1245,19 +1202,13 @@ async def _analyze_episode(uow: UnitOfWork) -> Any:
 
     show = await ShowService(uow).create(f"Analyze {new_uuid7().hex[:8]}")
     season, _count = await SeasonService(uow).create(show.id, "Season 1")
-    episode = await EpisodeService(uow).create(
-        show.id, "Analyze Episode", season_id=season.id
-    )
-    uow.session.add(
-        Source(episode_id=episode.id, kind="angle", key="cam0", path="cam0.mp4")
-    )
+    episode = await EpisodeService(uow).create(show.id, "Analyze Episode", season_id=season.id)
+    uow.session.add(Source(episode_id=episode.id, kind="angle", key="cam0", path="cam0.mp4"))
     await uow.commit()
     return episode
 
 
-@pytest.mark.parametrize(
-    "case", ["present", "missing-artifact", "disabled"]
-)
+@pytest.mark.parametrize("case", ["present", "missing-artifact", "disabled"])
 async def test_chain_face_identity_gate_table(
     uow: UnitOfWork,
     tmp_path: Path,
@@ -1290,9 +1241,7 @@ async def test_chain_face_identity_gate_table(
         monkeypatch.setattr(settings, "face_embed_backend", "sface")
         monkeypatch.setattr(settings, "face_embed_model_path", model)
 
-    root = await JobService(uow).create_analysis_chain(
-        FakeJobQueue(), episode.id
-    )
+    root = await JobService(uow).create_analysis_chain(FakeJobQueue(), episode.id)
 
     stages = root.params["chain_stages"]
     assert ("embed_faces" in stages) is expect_embed
@@ -1315,9 +1264,7 @@ async def test_chain_resolves_include_asd_from_settings(
     monkeypatch.setattr(settings, "include_asd", configured)
     monkeypatch.setattr(settings, "face_embed_backend", None)
 
-    root = await JobService(uow).create_analysis_chain(
-        FakeJobQueue(), episode.id
-    )
+    root = await JobService(uow).create_analysis_chain(FakeJobQueue(), episode.id)
 
     stages = root.params["chain_stages"]
     assert root.params["include_asd"] is configured
@@ -1348,7 +1295,9 @@ async def test_chain_explicit_false_skips_asd_without_clearing(
 
 
 async def test_program_asd_failure_records_payload_and_clears_stale_scores(
-    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    uow: UnitOfWork,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Program-scope failure (the chain's best-effort ASD stage) records the
@@ -1373,9 +1322,9 @@ async def test_program_asd_failure_records_payload_and_clears_stale_scores(
 
     monkeypatch.setattr(TrackService, "_score_asd_scope", failing_score)
     with pytest.raises(RuntimeError, match="cannot load ASD model"):
-        await TrackService(
-            uow, datasets_dir=datasets, store=store
-        ).detect_asd(episode.id, scope="program")
+        await TrackService(uow, datasets_dir=datasets, store=store).detect_asd(
+            episode.id, scope="program"
+        )
 
     payload = _asd_payload(store, angle)
     assert payload == {
@@ -1387,6 +1336,7 @@ async def test_program_asd_failure_records_payload_and_clears_stale_scores(
     stored = await uow.repo(SpeakerTurnRepository).require(turn.id)
     assert stored.asd_score is None
     assert stored.face_track_id is None
+
 
 class MintRaisingStore(PresignableStore):
     """Presign-capable store whose mint always raises StorageError."""
@@ -1485,20 +1435,22 @@ async def test_thumbnail_omission_logs_warning_without_url(
     # pre-existing loggers; restore the tracks logger so caplog sees it.
     logging.getLogger("dossier.tracks").disabled = False
     with caplog.at_level(logging.WARNING, logger="dossier.tracks"):
-        tracks, _sampled, thumbs = await _detect_faces_with_fakes(
-            uow, tmp_path, monkeypatch, store
-        )
+        tracks, _sampled, thumbs = await _detect_faces_with_fakes(uow, tmp_path, monkeypatch, store)
     assert store.mints == 2
 
     assert tracks
     assert thumbs == []
     warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
-    assert any("cam0" in r.getMessage() for r in warnings), repr(caplog.text) + repr([r.getMessage() for r in caplog.records])
+    assert any("cam0" in r.getMessage() for r in warnings), repr(caplog.text) + repr(
+        [r.getMessage() for r in caplog.records]
+    )
     for record in warnings:
         message = record.getMessage()
         assert "http" not in message
         assert "SECRET" not in message
         assert "X-Amz-Signature" not in message
+
+
 @pytest.mark.parametrize("case", ["cleanup-fails", "payload-write-fails"])
 async def test_program_asd_failure_log_cases(
     uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
@@ -1528,6 +1480,7 @@ async def test_program_asd_failure_log_cases(
     leak = tmp_path / "datasets" / "episode" / "analysis" / "asd.json"
 
     if case == "cleanup-fails":
+
         async def failing_list(_self: SpeakerTurnRepository, _episode_id: UUID) -> list[Any]:
             raise RuntimeError(f"database is gone at {leak}")
 
@@ -1568,6 +1521,7 @@ async def test_program_asd_failure_log_cases(
         # The stale-score cleanup still ran despite the payload failure.
         assert stored.asd_score is None
 
+
 async def test_chain_refreshes_resolution_after_embed_voices_before_asd(
     uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1602,12 +1556,8 @@ async def test_chain_refreshes_resolution_after_embed_voices_before_asd(
 
     uow.session.add_all(
         [
-            Voiceprint(
-                person_id=ada.id, model="eres2net", embedding=vector(1.0), quality=1.0
-            ),
-            Voiceprint(
-                person_id=ben.id, model="eres2net", embedding=vector(0.0, 1.0), quality=1.0
-            ),
+            Voiceprint(person_id=ada.id, model="eres2net", embedding=vector(1.0), quality=1.0),
+            Voiceprint(person_id=ben.id, model="eres2net", embedding=vector(0.0, 1.0), quality=1.0),
         ]
     )
     # _episode_with_sources lands workspace resolution on the datasets root.
@@ -1630,9 +1580,7 @@ async def test_chain_refreshes_resolution_after_embed_voices_before_asd(
     await _stored_turn(uow, episode, cluster="mic:ada", start_s=0.0, end_s=10.0)
     await _stored_turn(uow, episode, cluster="S0", start_s=20.0, end_s=28.0)
     uow.session.add(
-        PersonMatch(
-            episode_id=episode.id, cluster="mic:ada", person_id=ada.id, confirmed=True
-        )
+        PersonMatch(episode_id=episode.id, cluster="mic:ada", person_id=ada.id, confirmed=True)
     )
     await uow.commit()
 
@@ -1665,18 +1613,11 @@ async def test_chain_refreshes_resolution_after_embed_voices_before_asd(
         order.append("detect_asd")
         # Snapshot what an observer sees the moment ASD starts: the
         # embed_voices task refresh must already have materialised both tiers.
-        turns_now = await self._uow.repo(SpeakerTurnRepository).list_for_episode(
-            episode_id
-        )
+        turns_now = await self._uow.repo(SpeakerTurnRepository).list_for_episode(episode_id)
         at_asd_entry.update(
-            {
-                turn.cluster: (turn.resolved_person_id, turn.resolution_kind)
-                for turn in turns_now
-            }
+            {turn.cluster: (turn.resolved_person_id, turn.resolution_kind) for turn in turns_now}
         )
-        evidence = await self._uow.repo(
-            TurnSpeakerEvidenceRepository
-        ).list_for_episode(episode_id)
+        evidence = await self._uow.repo(TurnSpeakerEvidenceRepository).list_for_episode(episode_id)
         for row in evidence:
             turn_id = row.turn_id
             cluster = next(t.cluster for t in turns_now if t.id == turn_id)
@@ -1747,14 +1688,13 @@ async def test_chain_refreshes_resolution_after_embed_voices_before_asd(
     rows = await uow.repo(JobRepository).by_chain(root.id)
     assert "detect_asd_others" in {row.kind for row in rows}
 
+
 async def test_energy_vad_diarization_makes_one_turn_per_mic(
     uow: UnitOfWork, tmp_path: Path
 ) -> None:
     require_ffmpeg()
     episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=2)
-    mic_keys = sorted(
-        source.key for source in episode.sources if source.kind == "mic"
-    )
+    mic_keys = sorted(source.key for source in episode.sources if source.kind == "mic")
     await uow.repo(SpeakerTurnRepository).add(
         SpeakerTurn(
             episode_id=episode.id,
@@ -1866,15 +1806,11 @@ async def test_diarizer_backend_single_mic_overlap(
     assert [turn.overlap for turn in stored] == [overlap]
 
 
-async def test_deleting_a_face_track_clears_the_turn_link(
-    uow: UnitOfWork, tmp_path: Path
-) -> None:
+async def test_deleting_a_face_track_clears_the_turn_link(uow: UnitOfWork, tmp_path: Path) -> None:
     require_ffmpeg()
     episode, _datasets, _store = await _make_episode(uow, tmp_path, angles=1, mics=1)
     track = await _face_track(uow, episode, start_s=0.0, end_s=1.0)
-    turn = await _stored_turn(
-        uow, episode, asd_score=0.5, face_track_id=track.id
-    )
+    turn = await _stored_turn(uow, episode, asd_score=0.5, face_track_id=track.id)
     await uow.commit()
 
     await uow.session.delete(track)
@@ -1945,15 +1881,11 @@ def test_target_times_stay_on_the_25_fps_grid() -> None:
 
 
 @pytest.mark.parametrize("source_fps", [30, 15])
-def test_track_crops_resamples_decoded_frames_to_25_fps(
-    tmp_path: Path, source_fps: int
-) -> None:
+def test_track_crops_resamples_decoded_frames_to_25_fps(tmp_path: Path, source_fps: int) -> None:
     require_ffmpeg()
     from app.media.crops import track_crops
 
-    path = make_video(
-        tmp_path / f"clip{source_fps}.mp4", duration=2.0, fps=source_fps
-    )
+    path = make_video(tmp_path / f"clip{source_fps}.mp4", duration=2.0, fps=source_fps)
 
     crops = track_crops(
         path,
@@ -1966,8 +1898,7 @@ def test_track_crops_resamples_decoded_frames_to_25_fps(
     assert len(crops) == 25
     if source_fps < 25:
         assert any(
-            np.array_equal(earlier, later)
-            for earlier, later in zip(crops, crops[1:], strict=False)
+            np.array_equal(earlier, later) for earlier, later in zip(crops, crops[1:], strict=False)
         ), "a 15 fps source must duplicate frames onto the 25 fps grid"
 
 
@@ -1978,9 +1909,7 @@ def test_track_crop_chunks_match_track_crops_and_cap(tmp_path: Path) -> None:
     path = make_video(tmp_path / "clip.mp4", duration=2.0, fps=30)
     track = _asd_track_data(start_s=0.0, end_s=2.0)
 
-    chunks = list(
-        _iter_track_crop_chunks(path, track, source_fps=30.0, chunk_frames=10)
-    )
+    chunks = list(_iter_track_crop_chunks(path, track, source_fps=30.0, chunk_frames=10))
     flat = [crop for _start, chunk in chunks for crop in chunk]
     whole = track_crops(path, track, source_fps=30.0)
 
@@ -2005,42 +1934,162 @@ def test_track_crop_chunks_match_track_crops_and_cap(tmp_path: Path) -> None:
 _GOLDEN_CLUSTER_HASHES = [
     # track 0: start=0.0 end=2.0 cx=0.55 cy=0.45
     [
-        "8736fa1be8e1ccdb", "dbef590ae4d405ca", "bd57ecb34849a54d", "c3c1c6710d87ac83", "e1bcffb138353a00",
-        "36e35f3de4d560df", "be99bde7e96edad1", "d4a4179e9113259f", "58e53e18bb92a90c", "7da6cb20e53675b3",
-        "ea712a5311df58c5", "273191b3524951f9", "a569308baab4c709", "848f2e5e3397dd76", "19536c59693eb4f1",
-        "9ddf701e3a88a127", "9e486255ecc50e37", "ea86700bd6dd1e06", "abb9c36c9436cb75", "e055b3948c36cc98",
-        "e7f09b977f8e862a", "cd7a032dff8d9b8b", "a222c5f31f3d4416", "730a8be8e3c064c3", "1766e62b2c28d538",
-        "532bb318bcc979b8", "c67f0c1ec98dc16e", "9427633d3e3182c0", "283a123cdd10fb52", "508c38934bdb2ab8",
-        "009ba7d7f310de23", "62c679e93aed4387", "02f9ab3a2bd9052e", "ad23dc905a921d6a", "cea2719e201519a5",
-        "ca513dbd6212250f", "0b562bee6c5602a9", "e59f0201c705bbb6", "01e96587febe8d2f", "d737f23bc1dea406",
-        "785adf251be4ee4b", "d27e7f95a42f5718", "9a36f7fe4ceb0db3", "6b348b2473da3208", "fd7d3864d2466e61",
-        "8e603d68d5695d9e", "caafb096f06b6a7c", "847e4de0a112aea3", "e11b96ffc082f771", "e2afbedb57063bc3",
+        "8736fa1be8e1ccdb",
+        "dbef590ae4d405ca",
+        "bd57ecb34849a54d",
+        "c3c1c6710d87ac83",
+        "e1bcffb138353a00",
+        "36e35f3de4d560df",
+        "be99bde7e96edad1",
+        "d4a4179e9113259f",
+        "58e53e18bb92a90c",
+        "7da6cb20e53675b3",
+        "ea712a5311df58c5",
+        "273191b3524951f9",
+        "a569308baab4c709",
+        "848f2e5e3397dd76",
+        "19536c59693eb4f1",
+        "9ddf701e3a88a127",
+        "9e486255ecc50e37",
+        "ea86700bd6dd1e06",
+        "abb9c36c9436cb75",
+        "e055b3948c36cc98",
+        "e7f09b977f8e862a",
+        "cd7a032dff8d9b8b",
+        "a222c5f31f3d4416",
+        "730a8be8e3c064c3",
+        "1766e62b2c28d538",
+        "532bb318bcc979b8",
+        "c67f0c1ec98dc16e",
+        "9427633d3e3182c0",
+        "283a123cdd10fb52",
+        "508c38934bdb2ab8",
+        "009ba7d7f310de23",
+        "62c679e93aed4387",
+        "02f9ab3a2bd9052e",
+        "ad23dc905a921d6a",
+        "cea2719e201519a5",
+        "ca513dbd6212250f",
+        "0b562bee6c5602a9",
+        "e59f0201c705bbb6",
+        "01e96587febe8d2f",
+        "d737f23bc1dea406",
+        "785adf251be4ee4b",
+        "d27e7f95a42f5718",
+        "9a36f7fe4ceb0db3",
+        "6b348b2473da3208",
+        "fd7d3864d2466e61",
+        "8e603d68d5695d9e",
+        "caafb096f06b6a7c",
+        "847e4de0a112aea3",
+        "e11b96ffc082f771",
+        "e2afbedb57063bc3",
     ],
     # track 1: start=0.53 end=2.53 cx=0.5 cy=0.4
     [
-        "58922521e3d30bc9", "7e0d5968f1a10cc7", "f1e68cafa8e48878", "839ba3532eb98434", "d7fb548b85b1f676",
-        "148befb94b8a56ae", "051f70486a8a83fa", "a2e19e9c16d00fc7", "be960aba3029a7ef", "80b988c7b7b48d88",
-        "3350c29330a527e4", "930e3a2077b23082", "fe508dc91e97466c", "9f1a6bf3e33cfda3", "6425ad22bcb47e43",
-        "ec545799669ec64e", "3e310641e205b61b", "3f47af31e6f3975d", "4be4a562573c1532", "ffaee449b0fff34a",
-        "9ae8c9a0e49e921a", "77fa2a6e8896b8db", "0b0ba190d60a7df5", "e2ba0adc682809ae", "1e885e950fa81f5f",
-        "cf91d83a3acbb1c1", "60e705952e6ff56d", "2383b73bd52fe96a", "e7ed7017cf77ee88", "baa531a6dfd2e988",
-        "6d1753f62d38d357", "99ec608c8b8c4d78", "5af51ecdfc3fae9b", "e0f096133abb7194", "ad66f95d507b3f30",
-        "fdcd10d93890cf82", "1d3b8f9bd6a784f2", "894b9126363d592d", "48a9f26d46a654f6", "b96dbf3c1c24cfa7",
-        "cda5fb6a22a9c9b5", "c21f42cf0c8dd448", "ae271a1b5e8d8197", "dc03580796cf9a21", "2dde7f2d76bac2bc",
-        "06c29a3842a364a1", "46308488f67f61f3", "628b619a666cb256", "6e21223d59c96b2c", "2d5c2ddf86cd2929",
+        "58922521e3d30bc9",
+        "7e0d5968f1a10cc7",
+        "f1e68cafa8e48878",
+        "839ba3532eb98434",
+        "d7fb548b85b1f676",
+        "148befb94b8a56ae",
+        "051f70486a8a83fa",
+        "a2e19e9c16d00fc7",
+        "be960aba3029a7ef",
+        "80b988c7b7b48d88",
+        "3350c29330a527e4",
+        "930e3a2077b23082",
+        "fe508dc91e97466c",
+        "9f1a6bf3e33cfda3",
+        "6425ad22bcb47e43",
+        "ec545799669ec64e",
+        "3e310641e205b61b",
+        "3f47af31e6f3975d",
+        "4be4a562573c1532",
+        "ffaee449b0fff34a",
+        "9ae8c9a0e49e921a",
+        "77fa2a6e8896b8db",
+        "0b0ba190d60a7df5",
+        "e2ba0adc682809ae",
+        "1e885e950fa81f5f",
+        "cf91d83a3acbb1c1",
+        "60e705952e6ff56d",
+        "2383b73bd52fe96a",
+        "e7ed7017cf77ee88",
+        "baa531a6dfd2e988",
+        "6d1753f62d38d357",
+        "99ec608c8b8c4d78",
+        "5af51ecdfc3fae9b",
+        "e0f096133abb7194",
+        "ad66f95d507b3f30",
+        "fdcd10d93890cf82",
+        "1d3b8f9bd6a784f2",
+        "894b9126363d592d",
+        "48a9f26d46a654f6",
+        "b96dbf3c1c24cfa7",
+        "cda5fb6a22a9c9b5",
+        "c21f42cf0c8dd448",
+        "ae271a1b5e8d8197",
+        "dc03580796cf9a21",
+        "2dde7f2d76bac2bc",
+        "06c29a3842a364a1",
+        "46308488f67f61f3",
+        "628b619a666cb256",
+        "6e21223d59c96b2c",
+        "2d5c2ddf86cd2929",
     ],
     # track 2: start=1.71 end=3.71 cx=0.6 cy=0.5
     [
-        "67caca8b19b3e989", "a740289635f05ec2", "1c08a90b3dae0614", "fdeb20aa18c3e771", "7363bff655acb464",
-        "d5b2426a70009153", "feca0cbf9c383cf3", "e81de4dba8c21dde", "e6da1c45a9962383", "67b843459ae3967b",
-        "2fee2043797c8b5e", "1a82e6e05e4b528c", "01b765654f9bb43b", "4e0eaf152833e31d", "30381024136e06a7",
-        "c42aa7aee88c6561", "48c097d8ad100fa0", "08503a58eec7d8c4", "e97cdd1bda049aa6", "394d2c19dad33231",
-        "ff1d10189b62520e", "3d46223a33611dc1", "54e9db497eba6f3b", "27a9c4b3838bede6", "8741da871b55a234",
-        "1331fdb9101f77ab", "28d5929aea2e5604", "edfeb022919b360c", "a89aaff982205b6e", "5951e8487cfb4688",
-        "28638ddb029c6ea7", "deeb8f607cd2faaa", "9d088c5a67991d5f", "8afbd367287ea237", "33dcc239e333be2c",
-        "cc53c4280c444968", "24619247f3578760", "7439e284436b8d93", "5718833cadc0d7f3", "1cb17837cf093bf6",
-        "bb3ef5f55caeb572", "df73e5bb52aab3ce", "ac3df3816e10c219", "2bcecf0848be551f", "09a463d5c529adb9",
-        "db1d522c182db85e", "3c6434ba9beaa91c", "abf07111cc493540", "a9cf11af3de74706", "f1a891c5c161a427",
+        "67caca8b19b3e989",
+        "a740289635f05ec2",
+        "1c08a90b3dae0614",
+        "fdeb20aa18c3e771",
+        "7363bff655acb464",
+        "d5b2426a70009153",
+        "feca0cbf9c383cf3",
+        "e81de4dba8c21dde",
+        "e6da1c45a9962383",
+        "67b843459ae3967b",
+        "2fee2043797c8b5e",
+        "1a82e6e05e4b528c",
+        "01b765654f9bb43b",
+        "4e0eaf152833e31d",
+        "30381024136e06a7",
+        "c42aa7aee88c6561",
+        "48c097d8ad100fa0",
+        "08503a58eec7d8c4",
+        "e97cdd1bda049aa6",
+        "394d2c19dad33231",
+        "ff1d10189b62520e",
+        "3d46223a33611dc1",
+        "54e9db497eba6f3b",
+        "27a9c4b3838bede6",
+        "8741da871b55a234",
+        "1331fdb9101f77ab",
+        "28d5929aea2e5604",
+        "edfeb022919b360c",
+        "a89aaff982205b6e",
+        "5951e8487cfb4688",
+        "28638ddb029c6ea7",
+        "deeb8f607cd2faaa",
+        "9d088c5a67991d5f",
+        "8afbd367287ea237",
+        "33dcc239e333be2c",
+        "cc53c4280c444968",
+        "24619247f3578760",
+        "7439e284436b8d93",
+        "5718833cadc0d7f3",
+        "1cb17837cf093bf6",
+        "bb3ef5f55caeb572",
+        "df73e5bb52aab3ce",
+        "ac3df3816e10c219",
+        "2bcecf0848be551f",
+        "09a463d5c529adb9",
+        "db1d522c182db85e",
+        "3c6434ba9beaa91c",
+        "abf07111cc493540",
+        "a9cf11af3de74706",
+        "f1a891c5c161a427",
     ],
 ]
 
@@ -2153,9 +2202,7 @@ def test_cluster_provider_matches_golden_hashes_and_reduces_decodes(
     # still produce exactly the pinned hashes.
     for entry, item in zip(_GOLDEN_CLUSTER_HASHES, tracks, strict=True):
         chunks = list(
-            _iter_track_crop_chunks(
-                path, item, fps=25.0, chunk_frames=10, source_fps=30.0
-            )
+            _iter_track_crop_chunks(path, item, fps=25.0, chunk_frames=10, source_fps=30.0)
         )
         assert [len(chunk) for _start, chunk in chunks] == [10] * 5
         assert [round(start, 6) for start, _chunk in chunks] == [
@@ -2173,11 +2220,7 @@ def test_cluster_provider_matches_golden_hashes_and_reduces_decodes(
         mine = [event for event in events if event.track is item]
         assert mine[-1].crops is None
         assert sum(event.crops is None for event in mine) == 1
-        chunks = [
-            (event.start_s, event.crops)
-            for event in mine
-            if event.crops is not None
-        ]
+        chunks = [(event.start_s, event.crops) for event in mine if event.crops is not None]
         assert [len(chunk) for _start, chunk in chunks] == [10] * 5
         assert [round(start, 6) for start, _chunk in chunks] == [
             round(item.start_s + 0.4 * index, 6) for index in range(5)
@@ -2199,9 +2242,7 @@ def test_cluster_provider_matches_per_track_provider_resampled_and_tracked(
     require_ffmpeg()
     from app.media.crops import _iter_track_crop_chunks, make_track_cluster_provider
 
-    path = _make_testsrc2_video(
-        tmp_path / f"parity{source_fps}.mp4", fps=source_fps, duration=6.0
-    )
+    path = _make_testsrc2_video(tmp_path / f"parity{source_fps}.mp4", fps=source_fps, duration=6.0)
     detections = [
         {
             "ts": 0.4,
@@ -2285,11 +2326,7 @@ def test_cluster_provider_matches_per_track_provider_resampled_and_tracked(
         mine = [event for event in events if event.track is item]
         assert mine[-1].crops is None
         assert sum(event.crops is None for event in mine) == 1
-        chunks = [
-            (event.start_s, event.crops)
-            for event in mine
-            if event.crops is not None
-        ]
+        chunks = [(event.start_s, event.crops) for event in mine if event.crops is not None]
         assert [(round(s, 6), len(ch)) for s, ch in chunks] == old_info
         assert [_crop_hash(crop) for _s, chunk in chunks for crop in chunk] == old_hashes
 
@@ -2348,9 +2385,7 @@ def test_tracked_crop_geometry_nearest_within_gap_else_median_box() -> None:
     fallback = (0.5, 0.5, 0.2, 0.2)
 
     # Nearest detection wins, with its landmarks.
-    cx, cy, w, h, found = _tracked_crop_geometry(
-        tracked, 0.5, fallback=fallback, max_gap_s=2.0
-    )
+    cx, cy, w, h, found = _tracked_crop_geometry(tracked, 0.5, fallback=fallback, max_gap_s=2.0)
     assert (cx, cy, w, h) == (0.2, 0.4, 0.2, 0.2)
     assert found == tuple(tuple(point) for point in landmarks)
     # Equidistant at 3.0 s prefers the earlier detection (2.0 s).
@@ -2367,13 +2402,15 @@ def test_tracked_crop_geometry_nearest_within_gap_else_median_box() -> None:
         0.2,
         0.2,
     )
-    assert _tracked_crop_geometry(
-        tracked, 6.01, fallback=fallback, max_gap_s=2.0
-    ) == (*fallback, None)
+    assert _tracked_crop_geometry(tracked, 6.01, fallback=fallback, max_gap_s=2.0) == (
+        *fallback,
+        None,
+    )
     # A tighter (sampling-interval) gap rejects the same detections sooner.
-    assert _tracked_crop_geometry(
-        tracked, 0.6, fallback=fallback, max_gap_s=0.5
-    ) == (*fallback, None)
+    assert _tracked_crop_geometry(tracked, 0.6, fallback=fallback, max_gap_s=0.5) == (
+        *fallback,
+        None,
+    )
 
 
 def test_tracked_detections_skip_malformed_entries_and_tolerate_none() -> None:
@@ -2399,13 +2436,21 @@ def test_tracked_detections_skip_malformed_entries_and_tolerate_none() -> None:
     ]
     tracked = _tracked_detections(malformed)
 
-    assert _tracked_crop_geometry(
-        tracked, 1.0, fallback=(0.5, 0.5, 0.2, 0.2), max_gap_s=2.0
-    ) == (0.3, 0.4, 0.2, 0.2, None)
+    assert _tracked_crop_geometry(tracked, 1.0, fallback=(0.5, 0.5, 0.2, 0.2), max_gap_s=2.0) == (
+        0.3,
+        0.4,
+        0.2,
+        0.2,
+        None,
+    )
     # No usable detections at all (the legacy NULL case) is the median box.
-    assert _tracked_crop_geometry(
-        [], 1.0, fallback=(0.5, 0.5, 0.2, 0.2), max_gap_s=2.0
-    ) == (0.5, 0.5, 0.2, 0.2, None)
+    assert _tracked_crop_geometry([], 1.0, fallback=(0.5, 0.5, 0.2, 0.2), max_gap_s=2.0) == (
+        0.5,
+        0.5,
+        0.2,
+        0.2,
+        None,
+    )
 
 
 def test_track_crops_tracking_gate_table(tmp_path: Path) -> None:
@@ -2515,9 +2560,7 @@ def test_track_crops_tracking_gate_table(tmp_path: Path) -> None:
         path, source_fps=30.0, sampling_interval_s=9.0, tracked_crops=True
     )
     via_stale_provider = stale_provider(stale_data)
-    assert all(
-        np.array_equal(a, b) for a, b in zip(via_stale_provider, plain_late, strict=True)
-    )
+    assert all(np.array_equal(a, b) for a, b in zip(via_stale_provider, plain_late, strict=True))
 
 
 def test_track_crops_align_on_detection_landmarks(
@@ -2762,12 +2805,8 @@ async def test_detect_asd_scores_every_angle_and_persists_frame_scores(
         (source for source in episode.sources if source.kind == "angle"),
         key=lambda source: source.key,
     )
-    first = await _face_track(
-        uow, episode, start_s=0.0, end_s=1.0, source=angles[0]
-    )
-    second = await _face_track(
-        uow, episode, start_s=0.0, end_s=2.0, source=angles[1]
-    )
+    first = await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=angles[0])
+    second = await _face_track(uow, episode, start_s=0.0, end_s=2.0, source=angles[1])
     scorer = FakeAsdScorer()
     scorer.frames = {
         (angles[0].id, 0.0): [0.1, 0.3],
@@ -2783,9 +2822,7 @@ async def test_detect_asd_scores_every_angle_and_persists_frame_scores(
     ]
     assert all(
         0.0 < end <= duration
-        for (_sid, _start, end), duration in zip(
-            scorer.calls, (1.0, 2.0), strict=True
-        )
+        for (_sid, _start, end), duration in zip(scorer.calls, (1.0, 2.0), strict=True)
     )
     assert [entry["track_id"] for entry in entries] == [
         str(first.id),
@@ -2822,9 +2859,9 @@ async def test_detect_asd_scores_every_angle_and_persists_frame_scores(
         uow,
         [("angle", "cam0", "angles/cam0.mp4"), ("mic", "mic0", "mics/mic0.flac")],
     )
-    await TrackService(
-        uow, datasets_dir=tmp_path / "datasets2", store=store2
-    ).detect_asd(episode2.id)
+    await TrackService(uow, datasets_dir=tmp_path / "datasets2", store=store2).detect_asd(
+        episode2.id
+    )
     payload2 = _asd_payload(store2, sources2[0])
     assert payload2["scores"] == []
     assert payload2["tracks"] == []
@@ -2833,9 +2870,9 @@ async def test_detect_asd_scores_every_angle_and_persists_frame_scores(
     episode3, sources3, store3 = await _episode_with_sources(
         uow, [("mic", "mic0", "mics/mic0.flac")]
     )
-    await TrackService(
-        uow, datasets_dir=tmp_path / "datasets3", store=store3
-    ).detect_asd(episode3.id)
+    await TrackService(uow, datasets_dir=tmp_path / "datasets3", store=store3).detect_asd(
+        episode3.id
+    )
     payload3 = _asd_payload(store3, sources3[0])
     assert payload3["scores"] == []
     assert payload3["tracks"] == []
@@ -2856,15 +2893,9 @@ async def test_detect_asd_fuses_max_in_turn_frame_into_speaker_turn(
     program = next(source for source in angles if source.role == "program")
     other = next(source for source in angles if source.id != program.id)
 
-    main_track = await _face_track(
-        uow, episode, start_s=10.0, end_s=13.0, source=program
-    )
-    await _face_track(
-        uow, episode, start_s=20.0, end_s=21.0, source=program
-    )
-    await _face_track(
-        uow, episode, start_s=10.0, end_s=12.0, source=other
-    )
+    main_track = await _face_track(uow, episode, start_s=10.0, end_s=13.0, source=program)
+    await _face_track(uow, episode, start_s=20.0, end_s=21.0, source=program)
+    await _face_track(uow, episode, start_s=10.0, end_s=12.0, source=other)
     monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
 
     def fake_chunk_provider_factory(_path: Any, **_kwargs: Any) -> Any:
@@ -2951,12 +2982,8 @@ async def test_detect_asd_clamps_and_zeros_empty_frame_scores(
     require_ffmpeg()
     episode, datasets, store = await _make_episode(uow, tmp_path, angles=1, mics=1)
     angle = next(source for source in episode.sources if source.kind == "angle")
-    clamped = await _face_track(
-        uow, episode, start_s=0.0, end_s=1.0, source=angle
-    )
-    empty = await _face_track(
-        uow, episode, start_s=2.0, end_s=3.0, source=angle
-    )
+    clamped = await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=angle)
+    empty = await _face_track(uow, episode, start_s=2.0, end_s=3.0, source=angle)
     turn = await uow.repo(SpeakerTurnRepository).add(
         SpeakerTurn(
             episode_id=episode.id,
@@ -2978,9 +3005,7 @@ async def test_detect_asd_clamps_and_zeros_empty_frame_scores(
         lambda message, *args: warnings.append(message % args),
     )
 
-    entries = await TrackService(uow, datasets_dir=datasets, store=store).detect_asd(
-        episode.id
-    )
+    entries = await TrackService(uow, datasets_dir=datasets, store=store).detect_asd(episode.id)
 
     assert turn.asd_score == pytest.approx(1.0)
     assert turn.face_track_id == clamped.id
@@ -2998,9 +3023,7 @@ def test_turn_asd_score_tie_breaks_by_earliest_frame() -> None:
     late = _track_ref(source_id=program, start_s=0.5)
     frames = {late.id: [0.8], early.id: [0.8]}
 
-    score, track_id = _turn_asd_score(
-        _speaker_turn(0.0, 1.0), program, [late, early], frames
-    )
+    score, track_id = _turn_asd_score(_speaker_turn(0.0, 1.0), program, [late, early], frames)
 
     assert score == pytest.approx(0.8)
     assert track_id == early.id
@@ -3012,9 +3035,7 @@ def test_turn_asd_score_tie_breaks_by_smallest_track_id() -> None:
     larger = _track_ref(track_id=UUID(int=2), source_id=program, start_s=0.0)
     frames = {larger.id: [0.9], smaller.id: [0.9]}
 
-    score, track_id = _turn_asd_score(
-        _speaker_turn(0.0, 1.0), program, [larger, smaller], frames
-    )
+    score, track_id = _turn_asd_score(_speaker_turn(0.0, 1.0), program, [larger, smaller], frames)
 
     assert score == pytest.approx(0.9)
     assert track_id == smaller.id
@@ -3031,13 +3052,12 @@ def test_turn_asd_score_returns_none_without_a_candidate() -> None:
     )
     # A track that does not overlap the turn.
     outside = _track_ref(source_id=program, start_s=2.0, end_s=3.0)
-    assert _turn_asd_score(
-        _speaker_turn(), program, [outside], {outside.id: [0.9]}
-    ) == (None, None)
+    assert _turn_asd_score(_speaker_turn(), program, [outside], {outside.id: [0.9]}) == (None, None)
     # The track overlaps, but its only frame is before the turn starts.
-    assert _turn_asd_score(
-        _speaker_turn(0.5, 1.0), program, [track], {track.id: [0.9]}
-    ) == (None, None)
+    assert _turn_asd_score(_speaker_turn(0.5, 1.0), program, [track], {track.id: [0.9]}) == (
+        None,
+        None,
+    )
 
 
 def test_aggregate_asd_scores_modes_hand_computed() -> None:
@@ -3115,9 +3135,7 @@ def test_compete_asd_scores_aligns_by_timestamp_and_leaves_solitary_frames() -> 
     # second frame (both at 0.04 s) while first's first frame stands alone.
     second = _track_ref(source_id=source, start_s=0.04)
 
-    competed = _compete_asd_scores(
-        {first.id: [0.2, 0.8], second.id: [0.4]}, [first, second]
-    )
+    competed = _compete_asd_scores({first.id: [0.2, 0.8], second.id: [0.4]}, [first, second])
 
     assert competed[first.id] == pytest.approx([0.2, 1.0])
     assert competed[second.id] == pytest.approx([0.5])
@@ -3138,9 +3156,7 @@ def test_prepare_asd_frames_applies_smoothing_before_competition() -> None:
     # competition then divides each timestamp by its max. Competing first
     # would leave second's middle frame at 0.4/1.0 smoothed to 1.0, not 1.0
     # by division, and its edges at 0.7 -- a different result.
-    prepared = _prepare_asd_frames(
-        frames, [first, second], smoothing_frames=3, competition=True
-    )
+    prepared = _prepare_asd_frames(frames, [first, second], smoothing_frames=3, competition=True)
 
     assert prepared[first.id] == pytest.approx([1.0, 0.0, 1.0])
     assert prepared[second.id] == pytest.approx([0.8, 1.0, 0.8])
@@ -3170,9 +3186,10 @@ def test_turn_asd_score_aggregation_modes_pick_their_winner() -> None:
         steady.id,
     )
     # Top quartile: spiky's top two average 0.65, beating steady's 0.5.
-    assert _turn_asd_score(
-        turn, program, tracks, frames, aggregation="top_quartile"
-    ) == (pytest.approx(0.65), spiky.id)
+    assert _turn_asd_score(turn, program, tracks, frames, aggregation="top_quartile") == (
+        pytest.approx(0.65),
+        spiky.id,
+    )
     with pytest.raises(ValueError, match="unknown ASD aggregation"):
         _turn_asd_score(turn, program, tracks, frames, aggregation="bogus")  # type: ignore[arg-type]
 
@@ -3291,8 +3308,7 @@ async def test_backfill_asd_angle_selection(
         source.role = "program" if use_program and source is angles[0] else "angle"
     await uow.commit()
     tracks = [
-        await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=source)
-        for source in angles
+        await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=source) for source in angles
     ]
     turn = await _stored_turn(uow, episode)
     await uow.commit()
@@ -3328,9 +3344,7 @@ async def test_backfill_asd_angle_selection(
     assert turn.face_track_id == tracks[0].id
 
 
-async def test_backfill_asd_requires_the_payload(
-    uow: UnitOfWork, tmp_path: Path
-) -> None:
+async def test_backfill_asd_requires_the_payload(uow: UnitOfWork, tmp_path: Path) -> None:
     episode, _angles, store = await _backfill_episode(uow, angles=1)
     turn = await _stored_turn(uow, episode, asd_score=0.5)
     await uow.commit()
@@ -3394,9 +3408,7 @@ async def test_backfill_asd_rejects_unknown_tracks_without_writing(
     episode, angles, store = await _backfill_episode(uow, angles=1)
     angle = angles[0]
     track = await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=angle)
-    turn = await _stored_turn(
-        uow, episode, asd_score=0.25, face_track_id=track.id
-    )
+    turn = await _stored_turn(uow, episode, asd_score=0.25, face_track_id=track.id)
     await uow.commit()
     _single_track_payload(store, angle, new_uuid7(), frame_scores=(0.9,))
 
@@ -3408,6 +3420,7 @@ async def test_backfill_asd_rejects_unknown_tracks_without_writing(
     await uow.session.refresh(turn)
     assert turn.asd_score == pytest.approx(0.25)
     assert turn.face_track_id == track.id
+
 
 async def test_backfill_asd_excludes_legacy_timestampless_entries(
     uow: UnitOfWork, tmp_path: Path
@@ -3473,6 +3486,7 @@ async def test_backfill_asd_uses_stored_start_origin(
     assert turn.asd_score == pytest.approx(0.9)
     assert turn.face_track_id == track.id
 
+
 def _stub_resume_chunk_provider(
     monkeypatch: pytest.MonkeyPatch,
     calls: list[float],
@@ -3488,9 +3502,7 @@ def _stub_resume_chunk_provider(
                 calls.append(float(track.start_s))
                 if failing.get("at") == float(track.start_s):
                     raise RuntimeError("simulated scoring failure")
-                yield ClusterChunk(
-                    track, float(track.start_s), [np.zeros((112, 112), np.uint8)]
-                )
+                yield ClusterChunk(track, float(track.start_s), [np.zeros((112, 112), np.uint8)])
                 yield ClusterChunk(track, float(track.start_s), None)
 
         return provider
@@ -3527,9 +3539,7 @@ async def test_detect_asd_resume_skips_completed_tracks(
     with pytest.raises(RuntimeError, match="simulated scoring failure"):
         await service.detect_asd(episode.id)
 
-    prefix = (
-        f"datasets/{_workspace_of(angle)}" if _workspace_of(angle) else "datasets"
-    )
+    prefix = f"datasets/{_workspace_of(angle)}" if _workspace_of(angle) else "datasets"
     partial_key = analysis_key(prefix, "asd.partial.json")
     partial = json.loads(store.objects[partial_key])
     assert [entry["track_id"] for entry in partial["tracks"]] == [str(tracks[0].id)]
@@ -3542,9 +3552,7 @@ async def test_detect_asd_resume_skips_completed_tracks(
     assert calls == [1.0, 2.0]
     assert [entry["score"] for entry in entries] == pytest.approx([0.1, 0.2, 0.3])
     payload = _asd_payload(store, angle)
-    assert [entry["track_id"] for entry in payload["tracks"]] == [
-        str(track.id) for track in tracks
-    ]
+    assert [entry["track_id"] for entry in payload["tracks"]] == [str(track.id) for track in tracks]
     assert payload["fingerprint"] == partial["fingerprint"]
     assert partial_key not in store.objects
 
@@ -3578,9 +3586,7 @@ async def test_detect_asd_resume_with_overlapping_cluster_tracks(
     with pytest.raises(RuntimeError, match="simulated scoring failure"):
         await service.detect_asd(episode.id)
 
-    prefix = (
-        f"datasets/{_workspace_of(angle)}" if _workspace_of(angle) else "datasets"
-    )
+    prefix = f"datasets/{_workspace_of(angle)}" if _workspace_of(angle) else "datasets"
     partial_key = analysis_key(prefix, "asd.partial.json")
     partial = json.loads(store.objects[partial_key])
     assert [entry["track_id"] for entry in partial["tracks"]] == [str(tracks[0].id)]
@@ -3594,9 +3600,7 @@ async def test_detect_asd_resume_with_overlapping_cluster_tracks(
     assert calls == [0.5, 1.0]
     assert [entry["score"] for entry in entries] == pytest.approx([0.1, 0.2, 0.3])
     payload = _asd_payload(store, angle)
-    assert [entry["track_id"] for entry in payload["tracks"]] == [
-        str(track.id) for track in tracks
-    ]
+    assert [entry["track_id"] for entry in payload["tracks"]] == [str(track.id) for track in tracks]
     assert payload["fingerprint"] == partial["fingerprint"]
     assert partial_key not in store.objects
 
@@ -3630,6 +3634,7 @@ async def test_detect_asd_fingerprint_change_invalidates_partial(
     await service.detect_asd(episode.id)
 
     assert calls == [0.0, 1.0]
+
 
 def test_asd_resume_fingerprint_covers_device_and_sampling(
     monkeypatch: pytest.MonkeyPatch,
@@ -3675,9 +3680,7 @@ async def test_detect_asd_partial_crosscheck_drops_mismatched_entries(
 
     # Corrupt the partial entry's source: cross-check must drop it, so
     # track 1 is re-scored instead of resumed with foreign frames.
-    prefix = (
-        f"datasets/{_workspace_of(angle)}" if _workspace_of(angle) else "datasets"
-    )
+    prefix = f"datasets/{_workspace_of(angle)}" if _workspace_of(angle) else "datasets"
     partial_key = analysis_key(prefix, "asd.partial.json")
     partial = json.loads(store.objects[partial_key])
     partial["tracks"][0]["source_id"] = str(new_uuid7())
@@ -3688,16 +3691,10 @@ async def test_detect_asd_partial_crosscheck_drops_mismatched_entries(
     payload_entries = await service.detect_asd(episode.id)
 
     assert calls == [0.0, 1.0]
-    assert [entry["score"] for entry in payload_entries] == pytest.approx(
-        [0.1, 0.2]
-    )
+    assert [entry["score"] for entry in payload_entries] == pytest.approx([0.1, 0.2])
 
 
-
-
-async def test_detect_asd_rejects_unknown_scope(
-    uow: UnitOfWork, tmp_path: Path
-) -> None:
+async def test_detect_asd_rejects_unknown_scope(uow: UnitOfWork, tmp_path: Path) -> None:
     service = TrackService(uow, datasets_dir=tmp_path, store=FakeObjectStore())
 
     with pytest.raises(InvalidOperationError, match="unknown ASD scope"):
@@ -3739,9 +3736,7 @@ async def test_detect_asd_program_scope_scores_and_fuses_program_only(
     )
     program = next(source for source in angles if source.role == "program")
     other = next(source for source in angles if source.id != program.id)
-    program_track = await _face_track(
-        uow, episode, start_s=0.0, end_s=1.0, source=program
-    )
+    program_track = await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=program)
     await _face_track(uow, episode, start_s=0.0, end_s=2.0, source=other)
     turn = await _stored_turn(uow, episode)
     await uow.commit()
@@ -3753,14 +3748,12 @@ async def test_detect_asd_program_scope_scores_and_fuses_program_only(
     }
     _patch_asd_front_end(monkeypatch, scorer)
 
-    entries = await TrackService(
-        uow, datasets_dir=datasets, store=store
-    ).detect_asd(episode.id, scope="program")
+    entries = await TrackService(uow, datasets_dir=datasets, store=store).detect_asd(
+        episode.id, scope="program"
+    )
 
     assert [call[0] for call in scorer.calls] == [program.id]
-    assert entries == [
-        {"track_id": str(program_track.id), "score": pytest.approx(0.5)}
-    ]
+    assert entries == [{"track_id": str(program_track.id), "score": pytest.approx(0.5)}]
     payload = _asd_payload(store, angles[0])
     assert payload["source_id"] == str(angles[0].id)
     assert payload["fps"] == 25
@@ -3778,11 +3771,7 @@ async def test_detect_asd_program_scope_scores_and_fuses_program_only(
     # Fusion ran on the program pass: max in-turn frame + linked track.
     assert turn.asd_score == pytest.approx(0.8)
     assert turn.face_track_id == program_track.id
-    prefix = (
-        f"datasets/{_workspace_of(angles[0])}"
-        if _workspace_of(angles[0])
-        else "datasets"
-    )
+    prefix = f"datasets/{_workspace_of(angles[0])}" if _workspace_of(angles[0]) else "datasets"
     assert analysis_key(prefix, "asd.program.partial.json") not in store.objects
     assert analysis_key(prefix, "asd.others.partial.json") not in store.objects
 
@@ -3800,12 +3789,8 @@ async def test_detect_asd_others_scope_merges_without_changing_fused_turns(
     )
     program = next(source for source in angles if source.role == "program")
     other = next(source for source in angles if source.id != program.id)
-    program_track = await _face_track(
-        uow, episode, start_s=0.0, end_s=1.0, source=program
-    )
-    other_track = await _face_track(
-        uow, episode, start_s=0.0, end_s=2.0, source=other
-    )
+    program_track = await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=program)
+    other_track = await _face_track(uow, episode, start_s=0.0, end_s=2.0, source=other)
     turn = await _stored_turn(uow, episode)
     await uow.commit()
     monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
@@ -3827,21 +3812,15 @@ async def test_detect_asd_others_scope_merges_without_changing_fused_turns(
     entries = await service.detect_asd(episode.id, scope="others")
 
     assert [call[0] for call in scorer.calls] == [other.id]
-    assert entries == [
-        {"track_id": str(other_track.id), "score": pytest.approx(0.4)}
-    ]
+    assert entries == [{"track_id": str(other_track.id), "score": pytest.approx(0.4)}]
     payload = _asd_payload(store, angles[0])
-    expected_order = [
-        program_track if angle.id == program.id else other_track for angle in angles
-    ]
+    expected_order = [program_track if angle.id == program.id else other_track for angle in angles]
     assert [entry["track_id"] for entry in payload["tracks"]] == [
         str(track.id) for track in expected_order
     ]
     # The program entry survives the merge byte-for-byte at payload level.
     program_entry = next(
-        entry
-        for entry in payload["tracks"]
-        if entry["track_id"] == str(program_track.id)
+        entry for entry in payload["tracks"] if entry["track_id"] == str(program_track.id)
     )
     assert program_entry == program_payload["tracks"][0]
     assert payload["source_id"] == str(angles[0].id)
@@ -3920,21 +3899,25 @@ async def test_detect_asd_scoped_partials_resume_independently(
     other = next(source for source in angles if source.id != program.id)
     program_tracks = [
         await _face_track(
-            uow, episode, start_s=float(start), end_s=float(start) + 1.0,
+            uow,
+            episode,
+            start_s=float(start),
+            end_s=float(start) + 1.0,
             source=program,
         )
         for start in (0, 1)
     ]
     other_tracks = [
         await _face_track(
-            uow, episode, start_s=float(start), end_s=float(start) + 1.0,
+            uow,
+            episode,
+            start_s=float(start),
+            end_s=float(start) + 1.0,
             source=other,
         )
         for start in (5, 6)
     ]
-    turn = await _stored_turn(
-        uow, episode, asd_score=0.7, face_track_id=program_tracks[0].id
-    )
+    turn = await _stored_turn(uow, episode, asd_score=0.7, face_track_id=program_tracks[0].id)
     await uow.commit()
     scorer = FakeAsdScorer()
     scorer.frames = {
@@ -3948,11 +3931,7 @@ async def test_detect_asd_scoped_partials_resume_independently(
     failing: dict[str, float | None] = {"at": 1.0}
     _stub_resume_chunk_provider(monkeypatch, calls, failing)
     service = TrackService(uow, datasets_dir=datasets, store=store)
-    prefix = (
-        f"datasets/{_workspace_of(angles[0])}"
-        if _workspace_of(angles[0])
-        else "datasets"
-    )
+    prefix = f"datasets/{_workspace_of(angles[0])}" if _workspace_of(angles[0]) else "datasets"
     program_partial_key = analysis_key(prefix, "asd.program.partial.json")
     others_partial_key = analysis_key(prefix, "asd.others.partial.json")
 
@@ -3961,9 +3940,7 @@ async def test_detect_asd_scoped_partials_resume_independently(
     with pytest.raises(RuntimeError, match="simulated scoring failure"):
         await service.detect_asd(episode.id, scope="program")
     partial = json.loads(store.objects[program_partial_key])
-    assert [entry["track_id"] for entry in partial["tracks"]] == [
-        str(program_tracks[0].id)
-    ]
+    assert [entry["track_id"] for entry in partial["tracks"]] == [str(program_tracks[0].id)]
     assert others_partial_key not in store.objects
     payload = _asd_payload(store, angles[0])
     assert payload["error"]["type"] == "RuntimeError"
@@ -3991,9 +3968,7 @@ async def test_detect_asd_scoped_partials_resume_independently(
     with pytest.raises(RuntimeError, match="simulated scoring failure"):
         await service.detect_asd(episode.id, scope="others")
     others_partial = json.loads(store.objects[others_partial_key])
-    assert [entry["track_id"] for entry in others_partial["tracks"]] == [
-        str(other_tracks[0].id)
-    ]
+    assert [entry["track_id"] for entry in others_partial["tracks"]] == [str(other_tracks[0].id)]
     assert program_partial_key not in store.objects
     payload = _asd_payload(store, angles[0])
     assert "error" not in payload
@@ -4177,15 +4152,11 @@ async def test_detect_asd_others_merge_reads_program_publish_landed_mid_score(
                 crops: Any = None,
                 samples: Any = None,
             ) -> list[float]:
-                self.calls.append(
-                    (face_track.source_id, face_track.start_s, face_track.end_s)
-                )
+                self.calls.append((face_track.source_id, face_track.start_s, face_track.end_s))
                 if face_track.source_id == other_source_id:
                     started.set()
                     await release.wait()
-                return list(
-                    self.frames.get((face_track.source_id, face_track.start_s), [])
-                )
+                return list(self.frames.get((face_track.source_id, face_track.start_s), []))
 
         scorer = BlockingScorer()
         scorer.frames = {
@@ -4198,9 +4169,9 @@ async def test_detect_asd_others_merge_reads_program_publish_landed_mid_score(
 
         async with maker() as session_a:
             others_task = asyncio.create_task(
-                TrackService(
-                    UnitOfWork(session_a), datasets_dir=datasets, store=store
-                ).detect_asd(episode_id, scope="others")
+                TrackService(UnitOfWork(session_a), datasets_dir=datasets, store=store).detect_asd(
+                    episode_id, scope="others"
+                )
             )
             try:
                 await asyncio.wait_for(started.wait(), timeout=10)
@@ -4214,11 +4185,10 @@ async def test_detect_asd_others_merge_reads_program_publish_landed_mid_score(
                 release.set()
             entries = await asyncio.wait_for(others_task, timeout=30)
 
-        assert entries == [
-            {"track_id": str(other_track_id), "score": pytest.approx(0.4)}
-        ]
+        assert entries == [{"track_id": str(other_track_id), "score": pytest.approx(0.4)}]
         payload = _asd_payload(
-            store, SimpleNamespace(path="angles/cam0.mp4", id=program_source_id)  # type: ignore[arg-type]
+            store,
+            SimpleNamespace(path="angles/cam0.mp4", id=program_source_id),  # type: ignore[arg-type]
         )
         assert [entry["track_id"] for entry in payload["tracks"]] == [
             str(program_track_id),
@@ -4255,12 +4225,8 @@ async def test_detect_asd_others_then_program_preserves_both_entry_sets(
     )
     program = next(source for source in angles if source.role == "program")
     other = next(source for source in angles if source.id != program.id)
-    program_track = await _face_track(
-        uow, episode, start_s=0.0, end_s=1.0, source=program
-    )
-    other_track = await _face_track(
-        uow, episode, start_s=0.0, end_s=2.0, source=other
-    )
+    program_track = await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=program)
+    other_track = await _face_track(uow, episode, start_s=0.0, end_s=2.0, source=other)
     turn = await _stored_turn(uow, episode)
     await uow.commit()
     monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
@@ -4294,9 +4260,7 @@ async def test_detect_asd_others_then_program_preserves_both_entry_sets(
     # others work survives and the joint payload claims the all fp.
     await service.detect_asd(episode.id, scope="program")
     payload = _asd_payload(store, angles[0])
-    expected_order = [
-        program_track if angle.id == program.id else other_track for angle in angles
-    ]
+    expected_order = [program_track if angle.id == program.id else other_track for angle in angles]
     assert [entry["track_id"] for entry in payload["tracks"]] == [
         str(track.id) for track in expected_order
     ]
@@ -4330,12 +4294,8 @@ async def test_detect_asd_merge_drops_entries_after_fingerprint_change(
     )
     program = next(source for source in angles if source.role == "program")
     other = next(source for source in angles if source.id != program.id)
-    program_track = await _face_track(
-        uow, episode, start_s=0.0, end_s=1.0, source=program
-    )
-    other_track = await _face_track(
-        uow, episode, start_s=0.0, end_s=2.0, source=other
-    )
+    program_track = await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=program)
+    other_track = await _face_track(uow, episode, start_s=0.0, end_s=2.0, source=other)
     turn = await _stored_turn(uow, episode)
     await uow.commit()
     monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
@@ -4395,9 +4355,7 @@ async def test_detect_asd_merge_drops_tampered_carried_entries(
     program = next(source for source in angles if source.role == "program")
     other = next(source for source in angles if source.id != program.id)
     await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=program)
-    other_track = await _face_track(
-        uow, episode, start_s=0.0, end_s=2.0, source=other
-    )
+    other_track = await _face_track(uow, episode, start_s=0.0, end_s=2.0, source=other)
     monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
     scorer = FakeAsdScorer()
     scorer.frames = {
@@ -4410,11 +4368,7 @@ async def test_detect_asd_merge_drops_tampered_carried_entries(
 
     # Tamper with the published program entry's source: fingerprint
     # still matches, but entry validation must drop it on merge.
-    prefix = (
-        f"datasets/{_workspace_of(angles[0])}"
-        if _workspace_of(angles[0])
-        else "datasets"
-    )
+    prefix = f"datasets/{_workspace_of(angles[0])}" if _workspace_of(angles[0]) else "datasets"
     key = analysis_key(prefix, "asd.json")
     tampered = json.loads(store.objects[key])
     tampered["tracks"][0]["source_id"] = str(new_uuid7())
@@ -4438,15 +4392,9 @@ async def test_detect_asd_others_after_program_failure_preserves_error(
     )
     program = next(source for source in angles if source.role == "program")
     other = next(source for source in angles if source.id != program.id)
-    program_track = await _face_track(
-        uow, episode, start_s=0.0, end_s=1.0, source=program
-    )
-    other_track = await _face_track(
-        uow, episode, start_s=0.0, end_s=2.0, source=other
-    )
-    turn = await _stored_turn(
-        uow, episode, asd_score=0.7, face_track_id=program_track.id
-    )
+    program_track = await _face_track(uow, episode, start_s=0.0, end_s=1.0, source=program)
+    other_track = await _face_track(uow, episode, start_s=0.0, end_s=2.0, source=other)
+    turn = await _stored_turn(uow, episode, asd_score=0.7, face_track_id=program_track.id)
     await uow.commit()
     monkeypatch.setattr(settings, "asd_smoothing_frames", 1)
 
@@ -4478,9 +4426,7 @@ async def test_detect_asd_others_after_program_failure_preserves_error(
     payload = _asd_payload(store, angles[0])
     assert payload["error"]["type"] == "RuntimeError"
     assert [entry["track_id"] for entry in payload["tracks"]] == [str(other_track.id)]
-    assert payload["scores"] == [
-        {"track_id": str(other_track.id), "score": pytest.approx(0.4)}
-    ]
+    assert payload["scores"] == [{"track_id": str(other_track.id), "score": pytest.approx(0.4)}]
     track_refs = [
         _TrackRef.of(track)
         for track in await uow.repo(FaceTrackRepository).list_for_episode(episode.id)
@@ -4520,7 +4466,10 @@ async def test_detect_asd_program_fuse_failure_keeps_partial_for_resume(
     angle = next(source for source in episode.sources if source.kind == "angle")
     tracks = [
         await _face_track(
-            uow, episode, start_s=float(start), end_s=float(start) + 1.0,
+            uow,
+            episode,
+            start_s=float(start),
+            end_s=float(start) + 1.0,
             source=angle,
         )
         for start in (0, 1)
@@ -4539,9 +4488,7 @@ async def test_detect_asd_program_fuse_failure_keeps_partial_for_resume(
     calls: list[float] = []
     _stub_resume_chunk_provider(monkeypatch, calls, {"at": None})
     service = TrackService(uow, datasets_dir=datasets, store=store)
-    prefix = (
-        f"datasets/{_workspace_of(angle)}" if _workspace_of(angle) else "datasets"
-    )
+    prefix = f"datasets/{_workspace_of(angle)}" if _workspace_of(angle) else "datasets"
     partial_key = analysis_key(prefix, "asd.program.partial.json")
 
     original_fuse = TrackService._fuse_asd
@@ -4637,12 +4584,8 @@ async def test_embed_voices_writes_normalised_analysis_file(
     assert await uow.repository(Voiceprint).count() == 0
 
 
-def _turn(
-    cluster: str, start_s: float, end_s: float, *, overlap: bool = False
-) -> SpeakerTurnData:
-    return SpeakerTurnData(
-        cluster=cluster, start_s=start_s, end_s=end_s, overlap=overlap
-    )
+def _turn(cluster: str, start_s: float, end_s: float, *, overlap: bool = False) -> SpeakerTurnData:
+    return SpeakerTurnData(cluster=cluster, start_s=start_s, end_s=end_s, overlap=overlap)
 
 
 def test_voice_windows_cut_flag_drop_and_spread_over_speech_timeline() -> None:
@@ -4702,9 +4645,7 @@ def test_voice_windows_join_gaps_snap_to_pauses_and_absorb_tails() -> None:
         _turn("mic:a", 2.7, 4.7),
         _turn("mic:a", 5.0, 9.5),
     ]
-    batch = _voice_windows_detailed(
-        turns, window_s=4.0, min_window_s=1.0, max_windows=24
-    )
+    batch = _voice_windows_detailed(turns, window_s=4.0, min_window_s=1.0, max_windows=24)
     assert [(w.start_s, w.end_s) for w in batch.windows] == [(0.0, 4.7), (4.7, 9.5)]
     assert [w.pause_bounded_end for w in batch.windows] == [True, True]
     assert batch.stats == {
@@ -4828,9 +4769,7 @@ async def test_speaker_audit_reuses_cached_mic_truth(
     assert calls == 0
 
     # A VAD configuration change busts the fingerprint: recompute runs.
-    monkeypatch.setattr(
-        settings, "vad_energy_margin_db", settings.vad_energy_margin_db + 1.0
-    )
+    monkeypatch.setattr(settings, "vad_energy_margin_db", settings.vad_energy_margin_db + 1.0)
     await service.audit_episode_speakers(episode.id)
     assert calls > 0
 
@@ -4864,9 +4803,7 @@ async def test_speaker_audit_aborts_on_partial_mic_failure(
 
     # Force a cache miss, then fail only mic1's decode: the audit must
     # raise and leave the previously stored rows byte-identical.
-    monkeypatch.setattr(
-        settings, "vad_energy_margin_db", settings.vad_energy_margin_db + 1.0
-    )
+    monkeypatch.setattr(settings, "vad_energy_margin_db", settings.vad_energy_margin_db + 1.0)
     mic1 = next(source for source in episode.sources if source.key == "mic1")
 
     from app.media.audio import decode_audio as real_decode
@@ -4878,10 +4815,7 @@ async def test_speaker_audit_aborts_on_partial_mic_failure(
         if (
             str(mic1.id) in str(path)
             or Path(str(path)).stem == mic1.key
-            or (
-                mic1.stream_index is not None
-                and kwargs.get("stream_index") == mic1.stream_index
-            )
+            or (mic1.stream_index is not None and kwargs.get("stream_index") == mic1.stream_index)
         ):
             raise RuntimeError("boom")
         return real_decode(path, **kwargs)  # type: ignore[arg-type]
@@ -4919,10 +4853,7 @@ async def test_speaker_audit_writes_no_rows_when_all_mics_fail(
     monkeypatch.setattr("app.services.tracks.decode_audio", always_fail)
     with pytest.raises(InvalidOperationError):
         await service.audit_episode_speakers(episode.id)
-    assert (
-        await uow.repo(EpisodeSpeakerAuditRepository).list_for_episode(episode.id)
-        == []
-    )
+    assert await uow.repo(EpisodeSpeakerAuditRepository).list_for_episode(episode.id) == []
 
 
 async def test_match_confirmation_recomputes_speaker_audit(
@@ -4938,19 +4869,13 @@ async def test_match_confirmation_recomputes_speaker_audit(
     monkeypatch.setattr("app.services.tracks.AUDIT_MIN_DETECTED_SPEECH_S", 0.5)
 
     async def recompute(episode_id: UUID) -> None:
-        await TrackService(
-            uow, datasets_dir=datasets, store=store
-        ).audit_episode_speakers(episode_id)
+        await TrackService(uow, datasets_dir=datasets, store=store).audit_episode_speakers(
+            episode_id
+        )
 
-    matches = MatchService(
-        uow, datasets_dir=datasets, store=store, audit_recomputer=recompute
-    )
-    await matches.upsert(
-        episode.id, "mic:mic0", person_id=person.id, confirmed=True
-    )
-    stored = await uow.repo(EpisodeSpeakerAuditRepository).list_for_episode(
-        episode.id
-    )
+    matches = MatchService(uow, datasets_dir=datasets, store=store, audit_recomputer=recompute)
+    await matches.upsert(episode.id, "mic:mic0", person_id=person.id, confirmed=True)
+    stored = await uow.repo(EpisodeSpeakerAuditRepository).list_for_episode(episode.id)
     row = next(item for item in stored if item.person_id == person.id)
     assert row.detected_speech_s > 0.5
     assert row.expected_speech_s > 0.5
@@ -5011,9 +4936,7 @@ def test_pool_voice_windows_quality_retains_evidence_amount() -> None:
     # evidence factor 1 / (4*4) -- far below a full cluster even though the
     # window itself is clean. The intermediate weighted-mean-only quality
     # saturated at the weighted factor regardless of evidence amount.
-    thin = _pool_voice_windows(
-        [np.array([1.0, 0.0])], [_VoiceWindow(0.0, 1.0)], window_s=4.0
-    )
+    thin = _pool_voice_windows([np.array([1.0, 0.0])], [_VoiceWindow(0.0, 1.0)], window_s=4.0)
     assert thin.quality == pytest.approx(0.015625)
     assert thin.quality < 0.05
 
@@ -5027,9 +4950,7 @@ def test_pool_voice_windows_quality_retains_evidence_amount() -> None:
     # factors at 1.0 (trimming drops the earliest tied windows, leaving
     # 72 s of surviving speech, still saturating the evidence factor).
     full_windows = [_VoiceWindow(4.0 * index, 4.0 * index + 4.0) for index in range(24)]
-    full = _pool_voice_windows(
-        [np.array([1.0, 0.0])] * 24, full_windows, window_s=4.0
-    )
+    full = _pool_voice_windows([np.array([1.0, 0.0])] * 24, full_windows, window_s=4.0)
     assert full.quality == pytest.approx(1.0)
     assert thin.quality < full.quality / 10
     assert single_full.quality < full.quality / 2
@@ -5055,9 +4976,7 @@ def test_crosstalk_gate_keeps_only_dominant_windows() -> None:
 
     # +6 dB: only the first window (own 20 dB above the other mic) survives;
     # the equal-level third window is not dominance.
-    assert _apply_crosstalk_gate(windows, own, [other], 6.0, sample_rate=rate) == [
-        windows[0]
-    ]
+    assert _apply_crosstalk_gate(windows, own, [other], 6.0, sample_rate=rate) == [windows[0]]
     # 0 dB keeps own >= loudest other, including the equal-level window.
     assert _apply_crosstalk_gate(windows, own, [other], 0.0, sample_rate=rate) == [
         windows[0],
@@ -5066,7 +4985,9 @@ def test_crosstalk_gate_keeps_only_dominant_windows() -> None:
     # A negative gate relaxes below the other mic (-20 dB window now passes).
     assert _apply_crosstalk_gate(windows, own, [other], -30.0, sample_rate=rate) == windows
     # Silence floors finite instead of -inf.
-    assert _window_dbfs(np.zeros(rate, dtype=np.float32), 0.0, 1.0, sample_rate=rate) == pytest.approx(-240.0)
+    assert _window_dbfs(
+        np.zeros(rate, dtype=np.float32), 0.0, 1.0, sample_rate=rate
+    ) == pytest.approx(-240.0)
     # No competing mic decoded: the gate cannot judge and passes everything.
     assert _apply_crosstalk_gate(windows, own, [], 6.0, sample_rate=rate) == windows
 
@@ -5114,9 +5035,7 @@ async def test_diarize_task_runs_without_the_device_lock(
         async def get(self, name: str) -> bytes | None:
             return self.values.get(name)
 
-        async def eval(
-            self, script: str, numkeys: int, *keys_and_args: str | int
-        ) -> int:
+        async def eval(self, script: str, numkeys: int, *keys_and_args: str | int) -> int:
             key = str(keys_and_args[0])
             owner = str(keys_and_args[1])
             current = self.values.get(key)
@@ -5234,9 +5153,7 @@ def _stored_transcript_payload() -> dict[str, Any]:
     }
 
 
-async def _set_transcript_generation(
-    uow: UnitOfWork, episode_id: UUID, generation: int
-) -> None:
+async def _set_transcript_generation(uow: UnitOfWork, episode_id: UUID, generation: int) -> None:
     row = await uow.repository(Episode).get(episode_id)
     assert row is not None
     row.transcript_generation = generation
@@ -5261,9 +5178,9 @@ async def test_transcript_and_captions_api_serve_published_generation(
     payload = _stored_transcript_payload()
     srt = b"1\r\n00:00:00,000 --> 00:00:01,250\r\n\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d\r\n"
     await _set_transcript_generation(uow, episode.id, 1)
-    store.objects[transcript_key(prefix, 1)] = json.dumps(
-        payload, ensure_ascii=False
-    ).encode("utf-8")
+    store.objects[transcript_key(prefix, 1)] = json.dumps(payload, ensure_ascii=False).encode(
+        "utf-8"
+    )
     store.objects[captions_key(prefix, 1)] = srt
 
     transcript = await client.get(f"/api/episodes/{episode.id}/transcript")

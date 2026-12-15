@@ -27,16 +27,10 @@ class FaceTrackRepository(BaseRepository[FaceTrack]):
         return (FaceTrack.start_s, FaceTrack.id)
 
     async def list_for_episode(self, episode_id: UUID) -> list[FaceTrack]:
-        stmt = (
-            self._select()
-            .where(FaceTrack.episode_id == episode_id)
-            .order_by(*self._order_by())
-        )
+        stmt = self._select().where(FaceTrack.episode_id == episode_id).order_by(*self._order_by())
         return list((await self._session.scalars(stmt)).all())
 
-    async def delete_for_sources(
-        self, episode_id: UUID, source_ids: Sequence[UUID]
-    ) -> None:
+    async def delete_for_sources(self, episode_id: UUID, source_ids: Sequence[UUID]) -> None:
         """Drop the previous tracks for the sources a detection run covers."""
 
         if not source_ids:
@@ -54,9 +48,7 @@ class FaceTrackRepository(BaseRepository[FaceTrack]):
         # pgvector applies the filter after the HNSW scan; iterative scans keep
         # a narrow filter from returning fewer than ``limit`` neighbours.
         await self._session.execute(text("SET LOCAL hnsw.ef_search = 100"))
-        await self._session.execute(
-            text("SET LOCAL hnsw.iterative_scan = strict_order")
-        )
+        await self._session.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
         stmt = (
             self._select()
             .where(
@@ -78,16 +70,12 @@ class SpeakerTurnRepository(BaseRepository[SpeakerTurn]):
 
     async def list_for_episode(self, episode_id: UUID) -> list[SpeakerTurn]:
         stmt = (
-            self._select()
-            .where(SpeakerTurn.episode_id == episode_id)
-            .order_by(*self._order_by())
+            self._select().where(SpeakerTurn.episode_id == episode_id).order_by(*self._order_by())
         )
         return list((await self._session.scalars(stmt)).all())
 
     async def delete_for_episode(self, episode_id: UUID) -> None:
-        await self._session.execute(
-            delete(SpeakerTurn).where(SpeakerTurn.episode_id == episode_id)
-        )
+        await self._session.execute(delete(SpeakerTurn).where(SpeakerTurn.episode_id == episode_id))
 
 
 @register_repository(FaceIdentityMatch)
@@ -106,9 +94,7 @@ class FaceIdentityMatchRepository(BaseRepository[FaceIdentityMatch]):
         return list((await self._session.scalars(stmt)).all())
 
     async def for_track(self, face_track_id: UUID) -> FaceIdentityMatch | None:
-        stmt = self._select().where(
-            FaceIdentityMatch.face_track_id == face_track_id
-        )
+        stmt = self._select().where(FaceIdentityMatch.face_track_id == face_track_id)
         return await self._session.scalar(stmt)
 
 
@@ -121,15 +107,11 @@ class PersonMatchRepository(BaseRepository[PersonMatch]):
 
     async def list_for_episode(self, episode_id: UUID) -> list[PersonMatch]:
         stmt = (
-            self._select()
-            .where(PersonMatch.episode_id == episode_id)
-            .order_by(*self._order_by())
+            self._select().where(PersonMatch.episode_id == episode_id).order_by(*self._order_by())
         )
         return list((await self._session.scalars(stmt)).all())
 
-    async def for_cluster(
-        self, episode_id: UUID, cluster: str
-    ) -> PersonMatch | None:
+    async def for_cluster(self, episode_id: UUID, cluster: str) -> PersonMatch | None:
         stmt = self._select().where(
             PersonMatch.episode_id == episode_id,
             PersonMatch.cluster == cluster,
@@ -154,9 +136,7 @@ class EpisodeSpeakerAuditRepository(BaseRepository[EpisodeSpeakerAudit]):
 
     async def delete_for_episode(self, episode_id: UUID) -> None:
         await self._session.execute(
-            delete(EpisodeSpeakerAudit).where(
-                EpisodeSpeakerAudit.episode_id == episode_id
-            )
+            delete(EpisodeSpeakerAudit).where(EpisodeSpeakerAudit.episode_id == episode_id)
         )
 
     async def list_for_episode_detailed(
@@ -189,9 +169,7 @@ class TurnSpeakerEvidenceRepository(BaseRepository[TurnSpeakerEvidence]):
         )
         return list((await self._session.scalars(stmt)).all())
 
-    async def list_for_turns(
-        self, turn_ids: Sequence[UUID]
-    ) -> list[TurnSpeakerEvidence]:
+    async def list_for_turns(self, turn_ids: Sequence[UUID]) -> list[TurnSpeakerEvidence]:
         if not turn_ids:
             return []
         stmt = (
@@ -201,9 +179,7 @@ class TurnSpeakerEvidenceRepository(BaseRepository[TurnSpeakerEvidence]):
         )
         return list((await self._session.scalars(stmt)).all())
 
-    async def manual_for_turns(
-        self, turn_ids: Sequence[UUID]
-    ) -> dict[UUID, TurnSpeakerEvidence]:
+    async def manual_for_turns(self, turn_ids: Sequence[UUID]) -> dict[UUID, TurnSpeakerEvidence]:
         """The operator-owned manual row per turn (at most one exists)."""
 
         rows = await self.list_for_turns(turn_ids)

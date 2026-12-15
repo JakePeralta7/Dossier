@@ -25,9 +25,7 @@ class PersonRepository(BaseRepository[Person]):
     def _order_by(self) -> Sequence[Any]:
         return (Person.name, Person.id)
 
-    def _filters(
-        self, show_id: UUID | None, search: str | None
-    ) -> list[ColumnElement[bool]]:
+    def _filters(self, show_id: UUID | None, search: str | None) -> list[ColumnElement[bool]]:
         filters: list[ColumnElement[bool]] = []
         if show_id is not None:
             filters.append(Person.show_id == show_id)
@@ -61,14 +59,8 @@ class PersonRepository(BaseRepository[Person]):
         )
         return list((await self._session.scalars(stmt)).all())
 
-    async def count_search(
-        self, *, show_id: UUID | None = None, search: str | None = None
-    ) -> int:
-        stmt = (
-            select(func.count())
-            .select_from(Person)
-            .where(*self._filters(show_id, search))
-        )
+    async def count_search(self, *, show_id: UUID | None = None, search: str | None = None) -> int:
+        stmt = select(func.count()).select_from(Person).where(*self._filters(show_id, search))
         return int((await self._session.scalar(stmt)) or 0)
 
     async def with_prints(self, person_id: UUID) -> Person | None:
@@ -87,11 +79,7 @@ class PersonRepository(BaseRepository[Person]):
     async def list_by_ids(self, person_ids: Collection[UUID]) -> list[Person]:
         if not person_ids:
             return []
-        stmt = (
-            self._select()
-            .where(Person.id.in_(list(person_ids)))
-            .order_by(*self._order_by())
-        )
+        stmt = self._select().where(Person.id.in_(list(person_ids))).order_by(*self._order_by())
         return list((await self._session.scalars(stmt)).all())
 
     async def list_by_show(self, show_id: UUID) -> list[Person]:
@@ -101,11 +89,7 @@ class PersonRepository(BaseRepository[Person]):
         silently drop the tail of a large ensemble.
         """
 
-        stmt = (
-            self._select()
-            .where(Person.show_id == show_id)
-            .order_by(*self._order_by())
-        )
+        stmt = self._select().where(Person.show_id == show_id).order_by(*self._order_by())
         return list((await self._session.scalars(stmt)).all())
 
 
@@ -117,16 +101,10 @@ class VoiceprintRepository(BaseRepository[Voiceprint]):
         return (Voiceprint.created_at.desc(), Voiceprint.id.desc())
 
     async def list_for_person(self, person_id: UUID) -> list[Voiceprint]:
-        stmt = (
-            self._select()
-            .where(Voiceprint.person_id == person_id)
-            .order_by(*self._order_by())
-        )
+        stmt = self._select().where(Voiceprint.person_id == person_id).order_by(*self._order_by())
         return list((await self._session.scalars(stmt)).all())
 
-    async def list_for_persons(
-        self, person_ids: Collection[UUID]
-    ) -> list[Voiceprint]:
+    async def list_for_persons(self, person_ids: Collection[UUID]) -> list[Voiceprint]:
         """Every voiceprint of a set of people, across all their episodes."""
 
         if not person_ids:
@@ -138,9 +116,7 @@ class VoiceprintRepository(BaseRepository[Voiceprint]):
         )
         return list((await self._session.scalars(stmt)).all())
 
-    async def list_for_show(
-        self, show_id: UUID, model: str
-    ) -> list[tuple[UUID, str, list[float]]]:
+    async def list_for_show(self, show_id: UUID, model: str) -> list[tuple[UUID, str, list[float]]]:
         """Every voiceprint of one show's roster in one model space.
 
         Rows are ``(person_id, person_name, embedding)`` joined to ``Person``
@@ -160,14 +136,9 @@ class VoiceprintRepository(BaseRepository[Voiceprint]):
             )
         )
         rows = (await self._session.execute(stmt)).all()
-        return [
-            (person_id, person_name, embedding)
-            for person_id, person_name, embedding in rows
-        ]
+        return [(person_id, person_name, embedding) for person_id, person_name, embedding in rows]
 
-    async def list_for_episode(
-        self, person_id: UUID, episode_id: UUID
-    ) -> list[Voiceprint]:
+    async def list_for_episode(self, person_id: UUID, episode_id: UUID) -> list[Voiceprint]:
         stmt = (
             self._select()
             .where(
@@ -197,11 +168,7 @@ class FaceprintRepository(BaseRepository[Faceprint]):
         return (Faceprint.created_at.desc(), Faceprint.id.desc())
 
     async def list_for_person(self, person_id: UUID) -> list[Faceprint]:
-        stmt = (
-            self._select()
-            .where(Faceprint.person_id == person_id)
-            .order_by(*self._order_by())
-        )
+        stmt = self._select().where(Faceprint.person_id == person_id).order_by(*self._order_by())
         return list((await self._session.scalars(stmt)).all())
 
     async def list_for_scope(
@@ -220,9 +187,7 @@ class FaceprintRepository(BaseRepository[Faceprint]):
         )
         return list((await self._session.scalars(stmt)).all())
 
-    async def list_for_show(
-        self, show_id: UUID, model: str
-    ) -> list[tuple[UUID, str, list[float]]]:
+    async def list_for_show(self, show_id: UUID, model: str) -> list[tuple[UUID, str, list[float]]]:
         """Every faceprint of one show's roster in one model space.
 
         ``(person_id, person_name, embedding)`` rows; the service aggregates
@@ -241,10 +206,7 @@ class FaceprintRepository(BaseRepository[Faceprint]):
             )
         )
         rows = (await self._session.execute(stmt)).all()
-        return [
-            (person_id, person_name, embedding)
-            for person_id, person_name, embedding in rows
-        ]
+        return [(person_id, person_name, embedding) for person_id, person_name, embedding in rows]
 
 
 @register_repository(Seat)
@@ -259,11 +221,7 @@ class SeatRepository(BaseRepository[Seat]):
 
         stmt = (
             self._select()
-            .where(
-                Seat.person_id.in_(
-                    select(Person.id).where(Person.show_id == show_id)
-                )
-            )
+            .where(Seat.person_id.in_(select(Person.id).where(Person.show_id == show_id)))
             .order_by(*self._order_by())
         )
         return list((await self._session.scalars(stmt)).all())
@@ -281,11 +239,7 @@ class MicRepository(BaseRepository[Mic]):
 
         stmt = (
             self._select()
-            .where(
-                Mic.person_id.in_(
-                    select(Person.id).where(Person.show_id == show_id)
-                )
-            )
+            .where(Mic.person_id.in_(select(Person.id).where(Person.show_id == show_id)))
             .order_by(*self._order_by())
         )
         return list((await self._session.scalars(stmt)).all())

@@ -102,9 +102,7 @@ def fake_store() -> FakeObjectStore:
 
 
 @pytest.fixture
-def service(
-    uow: UnitOfWork, datasets_dir: Path, fake_store: FakeObjectStore
-) -> EditProjectService:
+def service(uow: UnitOfWork, datasets_dir: Path, fake_store: FakeObjectStore) -> EditProjectService:
     return EditProjectService(uow, store=fake_store)
 
 
@@ -171,9 +169,7 @@ async def test_first_store_creates_the_project_and_revision_one(
         "filmcraft_version": "0.21.1",
     }
 
-    row = await store(
-        service, episode.id, content=content, manifest=manifest
-    )
+    row = await store(service, episode.id, content=content, manifest=manifest)
 
     assert row.revision == 1
     assert row.source == "worker"
@@ -185,9 +181,7 @@ async def test_first_store_creates_the_project_and_revision_one(
     assert row.created_at is not None
 
     assert object_bytes(fake_store, "analysis/edit/revisions/000001.fcproj") == content
-    stored_manifest = json.loads(
-        object_bytes(fake_store, "analysis/edit/manifests/000001.json")
-    )
+    stored_manifest = json.loads(object_bytes(fake_store, "analysis/edit/manifests/000001.json"))
     assert stored_manifest == manifest
 
 
@@ -210,9 +204,7 @@ async def test_second_store_creates_revision_two(
     assert second.base_revision == 1
     assert second.path == "analysis/edit/revisions/000002.fcproj"
     assert second.sha256 == hashlib.sha256(second_content).hexdigest()
-    assert object_bytes(fake_store, "analysis/edit/revisions/000002.fcproj") == (
-        second_content
-    )
+    assert object_bytes(fake_store, "analysis/edit/revisions/000002.fcproj") == (second_content)
     assert first.id != second.id
 
 
@@ -243,9 +235,7 @@ async def test_stale_expected_head_conflicts_without_writing(
     await store(service, episode.id, source="web", base_revision=1, expected_head=1)
 
     with pytest.raises(ConflictError):
-        await store(
-            service, episode.id, source="web", base_revision=1, expected_head=1
-        )
+        await store(service, episode.id, source="web", base_revision=1, expected_head=1)
     # A save that omits its base after a build is stale too.
     with pytest.raises(ConflictError):
         await store(service, episode.id, source="web")
@@ -265,9 +255,7 @@ async def test_concurrent_stores_take_exactly_one_revision(
     async def store_once() -> tuple[EditProjectRevision, bytes]:
         content = project_bytes(marker=uuid4().hex)
         async with factory() as session, UnitOfWork(session) as uow:
-            row = await EditProjectService(
-                uow, store=fake_store
-            ).store(
+            row = await EditProjectService(uow, store=fake_store).store(
                 committed_episode,
                 content=content,
                 source="worker",
@@ -277,9 +265,7 @@ async def test_concurrent_stores_take_exactly_one_revision(
             )
         return row, content
 
-    results = await asyncio.gather(
-        store_once(), store_once(), return_exceptions=True
-    )
+    results = await asyncio.gather(store_once(), store_once(), return_exceptions=True)
     winners = [result for result in results if isinstance(result, tuple)]
     conflicts = [result for result in results if isinstance(result, ConflictError)]
     assert len(winners) == 1
@@ -320,9 +306,7 @@ async def test_concurrent_second_saves_cannot_share_revision_two(
     async def store_once() -> tuple[EditProjectRevision, bytes]:
         content = project_bytes(marker=uuid4().hex)
         async with factory() as session, UnitOfWork(session) as uow:
-            row = await EditProjectService(
-                uow, store=fake_store
-            ).store(
+            row = await EditProjectService(uow, store=fake_store).store(
                 committed_episode,
                 content=content,
                 source="web",
@@ -332,9 +316,7 @@ async def test_concurrent_second_saves_cannot_share_revision_two(
             )
         return row, content
 
-    results = await asyncio.gather(
-        store_once(), store_once(), return_exceptions=True
-    )
+    results = await asyncio.gather(store_once(), store_once(), return_exceptions=True)
     winners = [result for result in results if isinstance(result, tuple)]
     conflicts = [result for result in results if isinstance(result, ConflictError)]
     assert len(winners) == 1
@@ -410,9 +392,7 @@ async def test_episode_without_a_workspace_is_rejected(
     service: EditProjectService, uow: UnitOfWork
 ) -> None:
     show = await uow.repository(Show).add(ShowFactory.build())
-    row = await uow.repository(Episode).add(
-        EpisodeFactory.build(show_id=show.id, workspace="")
-    )
+    row = await uow.repository(Episode).add(EpisodeFactory.build(show_id=show.id, workspace=""))
     await uow.commit()
 
     with pytest.raises(InvalidOperationError):
@@ -422,9 +402,7 @@ async def test_episode_without_a_workspace_is_rejected(
 # --------------------------------------------------------------- reads
 
 
-async def test_read_returns_the_exact_bytes(
-    service: EditProjectService, episode: Episode
-) -> None:
+async def test_read_returns_the_exact_bytes(service: EditProjectService, episode: Episode) -> None:
     first = project_bytes(marker="one")
     second = project_bytes(marker="two")
     await store(service, episode.id, content=first)
@@ -457,8 +435,8 @@ async def test_read_rejects_bytes_that_do_not_match_the_recorded_hash(
     service: EditProjectService, episode: Episode, fake_store: FakeObjectStore
 ) -> None:
     row = await store(service, episode.id)
-    fake_store.objects[object_key("analysis/edit/revisions/000001.fcproj")] = (
-        project_bytes(marker="corrupted")
+    fake_store.objects[object_key("analysis/edit/revisions/000001.fcproj")] = project_bytes(
+        marker="corrupted"
     )
 
     with pytest.raises(InvalidOperationError):
@@ -557,9 +535,7 @@ async def test_store_only_writes_under_the_edit_directory(
 
     written = sorted(fake_store.objects)
     assert written
-    assert all(
-        key.startswith(f"datasets/{WORKSPACE}/analysis/edit/") for key in written
-    )
+    assert all(key.startswith(f"datasets/{WORKSPACE}/analysis/edit/") for key in written)
     assert object_key("analysis/edit/manifests/000001.json") in fake_store.objects
     assert object_key("analysis/edit/manifests/000002.json") in fake_store.objects
 
@@ -579,9 +555,7 @@ async def test_a_failed_db_write_leaves_an_orphan_file_only(
 
     monkeypatch.setattr(revisions, "add", boom)
     with pytest.raises(RuntimeError, match="simulated database failure"):
-        await store(
-            service, episode.id, source="web", base_revision=1, expected_head=1
-        )
+        await store(service, episode.id, source="web", base_revision=1, expected_head=1)
 
     # The bytes were published before the insert failed: they are kept for a
     # future GC and no row or head update survived the rollback.

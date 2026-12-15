@@ -1,4 +1,4 @@
-﻿"""Label export: turn confirmed matches into ``labels/`` ground truth.
+"""Label export: turn confirmed matches into ``labels/`` ground truth.
 
 Only rows with ``person_match.confirmed`` reach the label files. The service
 reads through repositories, writes files off the event loop, and never creates
@@ -120,23 +120,15 @@ class LabelService(BaseService):
         super().__init__(uow)
         self._store = datasets_store(settings, injected=store)
 
-    async def export(
-        self, episode_id: UUID, progress: Progress | None = None
-    ) -> LabelExportResult:
+    async def export(self, episode_id: UUID, progress: Progress | None = None) -> LabelExportResult:
         report = progress or _noop_progress
         episode = await self._uow.repository(Episode).require(episode_id)
         sources = await self._uow.repo(SourceRepository).list_for_episode(episode_id)
-        turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(
-            episode_id
-        )
-        tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(
-            episode_id
-        )
+        turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(episode_id)
+        tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(episode_id)
         matches = [
             match
-            for match in await self._uow.repo(
-                PersonMatchRepository
-            ).list_for_episode(episode_id)
+            for match in await self._uow.repo(PersonMatchRepository).list_for_episode(episode_id)
             if match.confirmed and match.person_id is not None
         ]
         await report(0.1, "collecting confirmed matches")
@@ -144,9 +136,7 @@ class LabelService(BaseService):
         person_ids = {match.person_id for match in matches if match.person_id}
         people = await self._uow.repo(PersonRepository).list_by_ids(person_ids)
         people_by_id = {person.id: person for person in people}
-        confirmed = [
-            match for match in matches if match.person_id in people_by_id
-        ]
+        confirmed = [match for match in matches if match.person_id in people_by_id]
         _require_consent(people)
 
         # The voice gate is show-scoped: a sample from any episode of the show
@@ -154,18 +144,14 @@ class LabelService(BaseService):
         voiceprints = await self._uow.repo(VoiceprintRepository).list_for_persons(
             {person.id for person in people}
         )
-        voiceprint_person_ids = {
-            voiceprint.person_id for voiceprint in voiceprints
-        }
+        voiceprint_person_ids = {voiceprint.person_id for voiceprint in voiceprints}
         # Face identity attaches to a person separately from voice, so the
         # export reads confirmed face-cluster assignments alongside the
         # legacy per-match face track.
-        face_assignments = await self._uow.repo(
-            FaceIdentityMatchRepository
-        ).list_for_episode(episode_id)
-        clearance = _clearance_rows(
-            confirmed, voiceprint_person_ids, tracks, face_assignments
+        face_assignments = await self._uow.repo(FaceIdentityMatchRepository).list_for_episode(
+            episode_id
         )
+        clearance = _clearance_rows(confirmed, voiceprint_person_ids, tracks, face_assignments)
         roster_ids = sorted(str(person.id) for person in people)
 
         rttm_turns = _rttm_turns(episode, confirmed, turns)
@@ -242,9 +228,7 @@ class LabelService(BaseService):
                 for name in LABEL_FILES
             },
         }
-        manifest_bytes = (
-            json.dumps(payload, sort_keys=True, indent=2) + "\n"
-        ).encode("utf-8")
+        manifest_bytes = (json.dumps(payload, sort_keys=True, indent=2) + "\n").encode("utf-8")
         await store.put_stream(
             labels_manifest_key(prefix, generation),
             io.BytesIO(manifest_bytes),
@@ -265,9 +249,7 @@ class CurrentLabels:
     files: dict[str, bytes]
 
 
-async def load_current_labels(
-    store: ObjectStore, workspace_prefix: str
-) -> CurrentLabels | None:
+async def load_current_labels(store: ObjectStore, workspace_prefix: str) -> CurrentLabels | None:
     """Resolve the current labels generation through the pointer (see module).
 
     Returns None when no generation was ever published. A pointer whose
@@ -283,9 +265,7 @@ async def load_current_labels(
     generation = pointer.decode("utf-8", errors="replace").strip()
     if not generation or "/" in generation or "\\" in generation:
         raise InvalidOperationError("the labels pointer is malformed")
-    manifest_bytes = await _get_bytes(
-        store, labels_manifest_key(workspace_prefix, generation)
-    )
+    manifest_bytes = await _get_bytes(store, labels_manifest_key(workspace_prefix, generation))
     try:
         manifest = json.loads(manifest_bytes)
     except ValueError as exc:
@@ -297,15 +277,11 @@ async def load_current_labels(
         raise InvalidOperationError("the labels manifest has no file digests")
     files: dict[str, bytes] = {}
     for name in LABEL_FILES:
-        data = await _get_bytes(
-            store, labels_file_key(workspace_prefix, generation, name)
-        )
+        data = await _get_bytes(store, labels_file_key(workspace_prefix, generation, name))
         entry = entries.get(name)
         recorded = entry.get("sha256") if isinstance(entry, dict) else None
         if not isinstance(recorded, str) or hashlib.sha256(data).hexdigest() != recorded:
-            raise InvalidOperationError(
-                f"labels file {name} does not match its manifest digest"
-            )
+            raise InvalidOperationError(f"labels file {name} does not match its manifest digest")
         files[name] = data
     return CurrentLabels(generation=generation, manifest=manifest, files=files)
 
@@ -452,9 +428,7 @@ def _clearance_rows(
         if match.person_id is None or not match.confirmed:
             continue
         face_track_id = match.face_track_id
-        legacy = (
-            track_by_id.get(face_track_id) if face_track_id is not None else None
-        )
+        legacy = track_by_id.get(face_track_id) if face_track_id is not None else None
         if legacy is None or legacy.excluded:
             representative = representatives.get(match.person_id)
             face_track_id = representative.id if representative else None
@@ -462,9 +436,7 @@ def _clearance_rows(
             _ClearanceRow(
                 cluster=match.cluster,
                 person_id=str(match.person_id),
-                face_track_id=(
-                    None if face_track_id is None else str(face_track_id)
-                ),
+                face_track_id=(None if face_track_id is None else str(face_track_id)),
                 voiceprint=match.person_id in voiceprint_person_ids,
                 confirmed=True,
             )
@@ -530,9 +502,7 @@ def _faces_labels(
         if key not in seen:
             seen.add(key)
             pairs.append((match.person_id, track))
-    confirmed_person_ids = {
-        match.person_id for match in matches if match.person_id is not None
-    }
+    confirmed_person_ids = {match.person_id for match in matches if match.person_id is not None}
     for assignment in assignments:
         if (
             not assignment.confirmed
@@ -602,9 +572,7 @@ def _write_files(
             _write_if_changed(temporary / name, bodies[name])
         payload = {
             **manifest,
-            "files": {
-                name: file_digest(temporary / name) for name in LABEL_FILES
-            },
+            "files": {name: file_digest(temporary / name) for name in LABEL_FILES},
         }
         (temporary / "manifest.json").write_text(
             json.dumps(payload, sort_keys=True, indent=2) + "\n",

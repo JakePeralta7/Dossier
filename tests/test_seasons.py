@@ -23,9 +23,7 @@ from tests.fakes import FakeObjectStore
 def api_overrides(uow: UnitOfWork) -> dict[Any, Any]:
     # Uploads construct an IngestService eagerly; the fake store keeps the
     # season-validation failure ahead of any real object-store wiring.
-    return {
-        get_episode_service: lambda: EpisodeService(uow, store=FakeObjectStore())
-    }
+    return {get_episode_service: lambda: EpisodeService(uow, store=FakeObjectStore())}
 
 
 async def _show(client: AsyncClient, name: str = "Season Show") -> dict[str, object]:
@@ -37,9 +35,7 @@ async def _show(client: AsyncClient, name: str = "Season Show") -> dict[str, obj
 async def _season(
     client: AsyncClient, show_id: object, name: str = "Season 1"
 ) -> dict[str, object]:
-    response = await client.post(
-        f"/api/shows/{show_id}/seasons", json={"name": name}
-    )
+    response = await client.post(f"/api/shows/{show_id}/seasons", json={"name": name})
     assert response.status_code == 201, response.text
     return response.json()
 
@@ -55,9 +51,7 @@ async def _episode(
     return response.json()
 
 
-async def test_season_crud_counts_and_ordering(
-    client: AsyncClient, uow: UnitOfWork
-) -> None:
+async def test_season_crud_counts_and_ordering(client: AsyncClient, uow: UnitOfWork) -> None:
     show = await _show(client)
     # Names are trimmed on create.
     first = await _season(client, show["id"], "  Season 2  ")
@@ -111,30 +105,22 @@ async def test_season_crud_counts_and_ordering(
 async def test_season_name_validation_and_duplicates(client: AsyncClient) -> None:
     show = await _show(client, "Validation Show")
 
-    missing_show = await client.post(
-        f"/api/shows/{new_uuid7()}/seasons", json={"name": "Season 1"}
-    )
+    missing_show = await client.post(f"/api/shows/{new_uuid7()}/seasons", json={"name": "Season 1"})
     assert missing_show.status_code == 404
 
     missing_list = await client.get(f"/api/shows/{new_uuid7()}/seasons")
     assert missing_list.status_code == 404
 
-    empty = await client.post(
-        f"/api/shows/{show['id']}/seasons", json={"name": ""}
-    )
+    empty = await client.post(f"/api/shows/{show['id']}/seasons", json={"name": ""})
     assert empty.status_code == 422
 
-    blank = await client.post(
-        f"/api/shows/{show['id']}/seasons", json={"name": "   "}
-    )
+    blank = await client.post(f"/api/shows/{show['id']}/seasons", json={"name": "   "})
     assert blank.status_code == 422
     assert blank.json()["code"] == "InvalidOperationError"
 
     season = await _season(client, show["id"], "Season 1")
     for duplicate in ("Season 1", "season 1", "  Season 1  "):
-        response = await client.post(
-            f"/api/shows/{show['id']}/seasons", json={"name": duplicate}
-        )
+        response = await client.post(f"/api/shows/{show['id']}/seasons", json={"name": duplicate})
         assert response.status_code == 409, duplicate
         assert response.json()["code"] == "ConflictError"
 
@@ -155,9 +141,7 @@ async def test_season_name_validation_and_duplicates(client: AsyncClient) -> Non
     )
     assert blank_rename.status_code == 422
 
-    missing_name = await client.patch(
-        f"/api/shows/{show['id']}/seasons/{season['id']}", json={}
-    )
+    missing_name = await client.patch(f"/api/shows/{show['id']}/seasons/{season['id']}", json={})
     assert missing_name.status_code == 422
 
 
@@ -182,13 +166,9 @@ async def test_season_item_routes_reject_cross_show(client: AsyncClient) -> None
 
     missing = new_uuid7()
     assert (
-        await client.patch(
-            f"/api/shows/{show['id']}/seasons/{missing}", json={"name": "Nope"}
-        )
+        await client.patch(f"/api/shows/{show['id']}/seasons/{missing}", json={"name": "Nope"})
     ).status_code == 404
-    assert (
-        await client.delete(f"/api/shows/{show['id']}/seasons/{missing}")
-    ).status_code == 404
+    assert (await client.delete(f"/api/shows/{show['id']}/seasons/{missing}")).status_code == 404
 
 
 async def test_delete_season_unseasons_episodes_but_keeps_them(
@@ -229,9 +209,7 @@ async def test_episode_create_requires_a_season_of_the_show(
     season = await _season(client, show["id"], "Season 3")
     foreign = await _season(client, other["id"], "Foreign Season")
 
-    missing = await client.post(
-        f"/api/shows/{show['id']}/episodes", json={"title": "No season"}
-    )
+    missing = await client.post(f"/api/shows/{show['id']}/episodes", json={"title": "No season"})
     assert missing.status_code == 422
     assert missing.json()["fields"] is not None
     assert "season_id" in missing.json()["fields"]
@@ -328,9 +306,7 @@ async def test_move_episode_between_seasons(client: AsyncClient) -> None:
     detail = await client.get(f"/api/episodes/{episode['id']}")
     assert detail.json()["season_id"] is None
     assert (
-        await client.patch(
-            f"/api/episodes/{new_uuid7()}/season", json={"season_id": None}
-        )
+        await client.patch(f"/api/episodes/{new_uuid7()}/season", json={"season_id": None})
     ).status_code == 404
 
     # Assign again: both detail and list carry the season fields.

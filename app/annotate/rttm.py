@@ -57,20 +57,15 @@ def parse_rttm(text: str) -> list[RttmTurn]:
         fields = line.split()
         if not _MIN_FIELDS <= len(fields) <= _MAX_FIELDS or fields[0] != "SPEAKER":
             raise RttmParseError(
-                f"line {lineno}: expected a {_MIN_FIELDS}- or {_MAX_FIELDS}-field "
-                "SPEAKER record"
+                f"line {lineno}: expected a {_MIN_FIELDS}- or {_MAX_FIELDS}-field SPEAKER record"
             )
         try:
             start_s = float(fields[3])
             duration_s = float(fields[4])
         except ValueError as exc:
-            raise RttmParseError(
-                f"line {lineno}: start and duration must be numeric"
-            ) from exc
+            raise RttmParseError(f"line {lineno}: start and duration must be numeric") from exc
         if start_s < 0.0 or duration_s < 0.0:
-            raise RttmParseError(
-                f"line {lineno}: start and duration must not be negative"
-            )
+            raise RttmParseError(f"line {lineno}: start and duration must not be negative")
         turns.append(
             RttmTurn(
                 file_id=fields[1],

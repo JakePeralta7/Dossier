@@ -138,9 +138,7 @@ class Bundle:
     def suggested_title(self) -> str:
         if self.title.strip():
             return self.title.strip()
-        if not self.single_file and (
-            len(self.sources) > 1 or (self.root / SPEC_NAME).is_file()
-        ):
+        if not self.single_file and (len(self.sources) > 1 or (self.root / SPEC_NAME).is_file()):
             name = self.root.name.strip()
             if name and name not in {".", ".."}:
                 return name
@@ -158,9 +156,7 @@ class Bundle:
         return max((source.duration_s for source in self.sources), default=0.0)
 
 
-def discover(
-    source: Path | str, *, known_sha256: Mapping[Path, str] | None = None
-) -> Bundle:
+def discover(source: Path | str, *, known_sha256: Mapping[Path, str] | None = None) -> Bundle:
     """Probe a file or a bundle directory and describe how it should be ingested.
 
     ``known_sha256`` optionally carries digests the caller computed while
@@ -290,7 +286,9 @@ def _from_scan(root: Path, known_sha256: Mapping[Path, str] | None = None) -> Bu
                     )
                 )
         else:
-            sources.extend(_mic_sources(root, audio_files, warnings=warnings, known_sha256=known_sha256))
+            sources.extend(
+                _mic_sources(root, audio_files, warnings=warnings, known_sha256=known_sha256)
+            )
         return Bundle(
             root=root,
             sources=tuple(sources),
@@ -299,12 +297,12 @@ def _from_scan(root: Path, known_sha256: Mapping[Path, str] | None = None) -> Bu
         )
 
     if audio_files:
-        sources.extend(_mic_sources(root, audio_files, warnings=warnings, known_sha256=known_sha256))
+        sources.extend(
+            _mic_sources(root, audio_files, warnings=warnings, known_sha256=known_sha256)
+        )
     else:
         program_path, program_result = angle_probes[program_position]
-        video_index = (
-            program_result.video.index if program_result.video is not None else None
-        )
+        video_index = program_result.video.index if program_result.video is not None else None
         embedded = _embedded_audio_sources(
             program_path,
             root,
@@ -369,9 +367,7 @@ def _embedded_audio_sources(
     """
 
     if result.audio is None:
-        warnings.append(
-            f"{path.name} has no audio; supply the mix or the microphone files"
-        )
+        warnings.append(f"{path.name} has no audio; supply the mix or the microphone files")
         return []
 
     streams = result.audio_streams
@@ -419,7 +415,9 @@ def _embedded_audio_sources(
         )
     mics = ", ".join(source.key for source in sources if source.kind == KIND_MIC)
     if mics:
-        warnings.append(f"{len(sources) - (1 if mix_index is not None else 0)} microphone streams in {path.name}: {mics}")
+        warnings.append(
+            f"{len(sources) - (1 if mix_index is not None else 0)} microphone streams in {path.name}: {mics}"
+        )
     return sources
 
 
@@ -441,9 +439,7 @@ def _from_spec(
 
     unknown = sorted(set(data) - _SPEC_KEYS)
     if unknown:
-        raise BundleError(
-            f"{SPEC_NAME}: unknown key(s) {unknown}; known: {sorted(_SPEC_KEYS)}"
-        )
+        raise BundleError(f"{SPEC_NAME}: unknown key(s) {unknown}; known: {sorted(_SPEC_KEYS)}")
 
     angle_specs = _list(data, "angles")
     audio_specs = _list(data, "audio")
@@ -528,9 +524,7 @@ def _audio_specs(root: Path, items: list[dict[str, object]]) -> list[BundleSourc
         if raw_stream is None:
             stream_index = None
         elif isinstance(raw_stream, bool) or not isinstance(raw_stream, int):
-            raise BundleError(
-                f"{SPEC_NAME}: audio track {speaker!r} stream must be an integer"
-            )
+            raise BundleError(f"{SPEC_NAME}: audio track {speaker!r} stream must be an integer")
         else:
             stream_index = raw_stream
             indexes = {stream.index for stream in result.audio_streams}
@@ -591,9 +585,7 @@ def _program_position(probes: list[tuple[Path, ProbeResult]]) -> int:
     return chosen
 
 
-def _program_audio_indices(
-    result: ProbeResult, video_index: int | None
-) -> set[int]:
+def _program_audio_indices(result: ProbeResult, video_index: int | None) -> set[int]:
     """Audio streams that belong to the program, never to a microphone."""
 
     if result.programs:
@@ -614,9 +606,7 @@ def _program_audio_indices(
     return set()
 
 
-def _program_audio_stream(
-    result: ProbeResult, video_index: int | None
-) -> AudioInfo | None:
+def _program_audio_stream(result: ProbeResult, video_index: int | None) -> AudioInfo | None:
     indices = _program_audio_indices(result, video_index)
     for stream in result.audio_streams:
         if stream.index in indices:
@@ -686,8 +676,7 @@ def _dedupe_probes(
         first = seen.get(fingerprint)
         if first is not None:
             warnings.append(
-                f"duplicate content ignored: {_display(root, path)} "
-                f"matches {_display(root, first)}"
+                f"duplicate content ignored: {_display(root, path)} matches {_display(root, first)}"
             )
             continue
         seen[fingerprint] = path

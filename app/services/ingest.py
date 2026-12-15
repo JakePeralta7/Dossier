@@ -1,4 +1,4 @@
-﻿"""Synchronous ingest: discover, probe, hash, store and persist an episode.
+"""Synchronous ingest: discover, probe, hash, store and persist an episode.
 
 M2 calls this from an HTTP request; M3 will call the same service from a queue
 task. It is deliberately transport-neutral: no FastAPI, no HTTP errors, no
@@ -89,9 +89,7 @@ from app.storage.cache import CacheRequest, WorkingSetCache
 
 logger = logging.getLogger("dossier.ingest")
 
-_ACTIVE_STATUSES = frozenset(
-    {EpisodeStatus.PENDING.value, EpisodeStatus.FAILED.value}
-)
+_ACTIVE_STATUSES = frozenset({EpisodeStatus.PENDING.value, EpisodeStatus.FAILED.value})
 _EPISODE_FOLDERS = {KIND_ANGLE: "angles", KIND_MIC: "audio", KIND_MIXED: "audio"}
 
 
@@ -115,12 +113,8 @@ class IngestService(BaseService):
         cache: WorkingSetCache | None = None,
     ) -> None:
         super().__init__(uow)
-        self._datasets_dir = Path(
-            settings.datasets_dir if datasets_dir is None else datasets_dir
-        )
-        self._upload_dir = Path(
-            settings.upload_dir if upload_dir is None else upload_dir
-        )
+        self._datasets_dir = Path(settings.datasets_dir if datasets_dir is None else datasets_dir)
+        self._upload_dir = Path(settings.upload_dir if upload_dir is None else upload_dir)
         # Phase 4: with a datasets store, managed masters are PUT to the
         # bucket (never copied locally) and episode.toml is PUT as an object
         # beside a local mirror copy, so workspace resolution and training
@@ -174,7 +168,11 @@ class IngestService(BaseService):
             )
             bundle = await self._discover(root, known_sha256)
             return await self._create_episode(
-                show, title, bundle, move=True, season_id=season_id,
+                show,
+                title,
+                bundle,
+                move=True,
+                season_id=season_id,
                 known_sha256=known_sha256,
             )
         finally:
@@ -196,9 +194,7 @@ class IngestService(BaseService):
         episodes = self._uow.repository(Episode)
         episode = await episodes.require(episode_id)
         if episode.status == EpisodeStatus.INGESTING.value:
-            raise InvalidOperationError(
-                f"episode {episode_id} is already ingesting"
-            )
+            raise InvalidOperationError(f"episode {episode_id} is already ingesting")
         if rebuild:
             await self._refuse_unsafe_rebuild(episode_id)
         elif episode.status not in _ACTIVE_STATUSES:
@@ -264,9 +260,7 @@ class IngestService(BaseService):
         known_sha256: Mapping[Path, str] | None = None,
     ) -> tuple[Episode, bool]:
         source_hash = await self._program_hash(bundle, known_sha256)
-        existing = await self._uow.repo(EpisodeRepository).get_by_source_hash(
-            show.id, source_hash
-        )
+        existing = await self._uow.repo(EpisodeRepository).get_by_source_hash(show.id, source_hash)
         if existing is not None:
             return await self._detail(existing.id), True
 
@@ -281,7 +275,11 @@ class IngestService(BaseService):
                 )
             )
         return await self._run_into_new_directory(
-            episode, bundle, move=move, show=show, title=episode_title,
+            episode,
+            bundle,
+            move=move,
+            show=show,
+            title=episode_title,
             known_source_hash=source_hash,
         )
 
@@ -300,9 +298,7 @@ class IngestService(BaseService):
         source_hash = known_source_hash or await self._program_hash(bundle)
         episode_key = episode.id
 
-        other = await self._uow.repo(EpisodeRepository).get_by_source_hash(
-            show.id, source_hash
-        )
+        other = await self._uow.repo(EpisodeRepository).get_by_source_hash(show.id, source_hash)
         if other is not None and other.id != episode_key:
             # A concurrent or earlier ingest already owns this program source.
             await self._mark_failed(episode_key)
@@ -355,19 +351,13 @@ class IngestService(BaseService):
                 relative = stored_paths.get(source.path)
                 if relative is None:
                     folder = _EPISODE_FOLDERS[source.kind]
-                    filename = _unique_filename(
-                        source.key, source.path.suffix, folder, used
-                    )
+                    filename = _unique_filename(source.key, source.path.suffix, folder, used)
                     relative = f"{folder}/{filename}"
-                    result = await put_stream_file(
-                        store, f"{prefix}/{relative}", source.path
-                    )
+                    result = await put_stream_file(store, f"{prefix}/{relative}", source.path)
                     digests[relative] = result.sha256
                     stored_paths[source.path] = relative
                 sha = "" if source.stream_index is not None else digests[relative]
-                stored.append(
-                    _StoredSource(source=source, relative=relative, sha256=sha)
-                )
+                stored.append(_StoredSource(source=source, relative=relative, sha256=sha))
 
             toml_bytes = await anyio.to_thread.run_sync(
                 partial(
@@ -396,9 +386,7 @@ class IngestService(BaseService):
             )
         except IntegrityError:
             await self._cleanup_store(episode_key, prefix, local_dir)
-            other = await self._uow.repo(EpisodeRepository).get_by_source_hash(
-                show_id, source_hash
-            )
+            other = await self._uow.repo(EpisodeRepository).get_by_source_hash(show_id, source_hash)
             if other is not None:
                 return await self._detail(other.id), True
             raise InvalidOperationError(
@@ -429,16 +417,12 @@ class IngestService(BaseService):
             episode.show_id, source_hash
         )
         if existing is not None and existing.id != episode.id:
-            raise InvalidOperationError(
-                "another episode in this show already uses this source"
-            )
+            raise InvalidOperationError("another episode in this show already uses this source")
 
         original_status = episode.status
         bucket_manifest_failed = False
         try:
-            stored = await anyio.to_thread.run_sync(
-                partial(_hash_in_place, bundle, root)
-            )
+            stored = await anyio.to_thread.run_sync(partial(_hash_in_place, bundle, root))
             if base_relative is None:
                 base_relative = await anyio.to_thread.run_sync(
                     relative_to, self._datasets_dir, root
@@ -487,9 +471,7 @@ class IngestService(BaseService):
                 # row id preserves face analysis, matches and labels across a
                 # source rebuild. Only the audio-stream rows (and any derived
                 # mix) are re-derived.
-                preserved_angles = {
-                    row.id for row in existing_sources if row.kind == "angle"
-                }
+                preserved_angles = {row.id for row in existing_sources if row.kind == "angle"}
                 for row in existing_sources:
                     if row.id not in preserved_angles:
                         await self._uow.session.delete(row)
@@ -539,9 +521,7 @@ class IngestService(BaseService):
     ) -> None:
         async with self._uow.transaction():
             episode = await self._uow.repository(Episode).require(episode_id)
-            existing_sources = await self._uow.repo(
-                SourceRepository
-            ).list_for_episode(episode_id)
+            existing_sources = await self._uow.repo(SourceRepository).list_for_episode(episode_id)
             for row in existing_sources:
                 await self._uow.session.delete(row)
             await self._uow.session.flush()
@@ -562,9 +542,7 @@ class IngestService(BaseService):
 
     # ------------------------------------------------------------------ helpers
 
-    async def _discover(
-        self, root: Path, known_sha256: Mapping[Path, str] | None = None
-    ) -> Bundle:
+    async def _discover(self, root: Path, known_sha256: Mapping[Path, str] | None = None) -> Bundle:
         try:
             return await discover_async(root, known_sha256=known_sha256)
         except BundlePathError as exc:
@@ -619,9 +597,7 @@ class IngestService(BaseService):
         except Exception:  # noqa: BLE001 - never mask the original failure
             logger.exception("could not restore episode %s status", episode_id)
 
-    async def _cleanup_store(
-        self, episode_id: UUID, prefix: str, local_dir: Path
-    ) -> None:
+    async def _cleanup_store(self, episode_id: UUID, prefix: str, local_dir: Path) -> None:
         """List-and-delete a failed PUT prefix, remove the local mirror.
 
         Exhausts the prefix listing before deleting (a listing failure
@@ -680,9 +656,7 @@ class IngestService(BaseService):
 # --------------------------------------------------------------------------- file work
 
 
-def _staged_known_digests(
-    temp_root: Path, digests: Mapping[str, str]
-) -> dict[Path, str]:
+def _staged_known_digests(temp_root: Path, digests: Mapping[str, str]) -> dict[Path, str]:
     """Map staged digests (by upload-relative path) to staged file paths.
 
     Both the staged path and its resolved form are keyed so bundle sources

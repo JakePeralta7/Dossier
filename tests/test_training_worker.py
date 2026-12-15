@@ -84,9 +84,7 @@ def test_derive_dataset_dir_finds_the_manifest(tmp_path: Path) -> None:
     root = datasets / "shows" / "s" / "ep"
     _write_bundle(root, "")
 
-    found = train_worker.derive_dataset_dir(
-        datasets, ["shows/s/ep/angles/wide.mp4"]
-    )
+    found = train_worker.derive_dataset_dir(datasets, ["shows/s/ep/angles/wide.mp4"])
     assert found == root.resolve()
     assert train_worker.derive_dataset_dir(datasets, ["../outside/a.mp4"]) is None
     assert train_worker.derive_dataset_dir(datasets, ["shows/s/other/a.mp4"]) is None
@@ -157,8 +155,7 @@ async def test_eval_run_evaluates_and_stores_metrics(
             (uuid.UUID(person_a), show_id),
         )
         cursor.execute(
-            "INSERT INTO episode (show_id, title, status) "
-            "VALUES (%s, %s, 'ready') RETURNING id",
+            "INSERT INTO episode (show_id, title, status) VALUES (%s, %s, 'ready') RETURNING id",
             (show_id, "Held out"),
         )
         episode_id = cursor.fetchone()[0]
@@ -209,13 +206,9 @@ async def test_eval_run_evaluates_and_stores_metrics(
         assert person_b in metrics["worst_failure"]
 
         with psycopg.connect(train_worker.database_dsn()) as conn, conn.cursor() as cursor:
-            cursor.execute(
-                "SELECT metrics FROM model WHERE id = %s", (model_id,)
-            )
+            cursor.execute("SELECT metrics FROM model WHERE id = %s", (model_id,))
             stored = cursor.fetchone()[0]
-            cursor.execute(
-                "SELECT status, message FROM job WHERE id = %s", (job_id,)
-            )
+            cursor.execute("SELECT status, message FROM job WHERE id = %s", (job_id,))
             status, message = cursor.fetchone()
 
         assert stored["der"] == metrics["der"]
@@ -235,9 +228,7 @@ def test_eval_params_reject_bad_numbers() -> None:
         train_worker._eval_params({"frame_s": 0})
     with pytest.raises(train_worker.WorkerError, match="collar_s"):
         train_worker._eval_params({"collar_s": -1})
-    assert train_worker._eval_params({"keep_overlap": True})[
-        "ignore_overlap"
-    ] is False
+    assert train_worker._eval_params({"keep_overlap": True})["ignore_overlap"] is False
 
 
 @requires_database
@@ -260,14 +251,10 @@ async def test_eval_failure_marks_the_job_failed_with_the_exception() -> None:
 
     try:
         with pytest.raises(train_worker.WorkerError, match="was not found"):
-            await train_worker.eval_run(
-                {"job_id": str(job_id)}, str(new_uuid7()), None, {}
-            )
+            await train_worker.eval_run({"job_id": str(job_id)}, str(new_uuid7()), None, {})
 
         with psycopg.connect(train_worker.database_dsn()) as conn, conn.cursor() as cursor:
-            cursor.execute(
-                "SELECT status, message FROM job WHERE id = %s", (job_id,)
-            )
+            cursor.execute("SELECT status, message FROM job WHERE id = %s", (job_id,))
             status, message = cursor.fetchone()
 
         assert status == "failed"

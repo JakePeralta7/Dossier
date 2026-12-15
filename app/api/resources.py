@@ -104,9 +104,7 @@ async def update_resource(
     payload: ResourceUpdate,
     service: ResourceServiceDep,
 ) -> ResourceOut:
-    row = await service.update(
-        show_id, resource_id, name=payload.name, details=payload.metadata
-    )
+    row = await service.update(show_id, resource_id, name=payload.name, details=payload.metadata)
     return ResourceOut.from_row(row)
 
 
@@ -178,9 +176,7 @@ async def get_resource_file(
     service: ResourceServiceDep,
     request: Request,
 ) -> Response:
-    return await _serve_file(
-        request, await service.resolve_file(show_id, resource_id)
-    )
+    return await _serve_file(request, await service.resolve_file(show_id, resource_id))
 
 
 @router.head(
@@ -289,9 +285,7 @@ def _metadata(value: str | None) -> Any:
     try:
         return json.loads(value)
     except json.JSONDecodeError as exc:
-        raise HTTPException(
-            status_code=422, detail="metadata must be valid JSON"
-        ) from exc
+        raise HTTPException(status_code=422, detail="metadata must be valid JSON") from exc
 
 
 __all__ = ["router"]

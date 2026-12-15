@@ -8,9 +8,7 @@ from app.repositories.unit_of_work import UnitOfWork
 from app.services.people import PersonService
 
 
-async def test_show_detail_includes_person_mics(
-    client: AsyncClient, uow: UnitOfWork
-) -> None:
+async def test_show_detail_includes_person_mics(client: AsyncClient, uow: UnitOfWork) -> None:
     show = await client.post("/api/shows", json={"name": "Mic Show"})
     assert show.status_code == 201, show.text
     show_id = show.json()["id"]

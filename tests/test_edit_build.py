@@ -77,8 +77,6 @@ PERSON_B = UUID("01a251e0-0000-7000-8000-000000000002")
 SEQUENCE = SequenceSettings(name="Rough cut", width=640, height=360, fps=25.0, sample_rate=48_000)
 
 
-
-
 class PresignableStore(FakeObjectStore):
     """Fake store that can mint presigned GET URLs (records every mint)."""
 
@@ -272,9 +270,7 @@ class ErrorImportRunner(FakeRunner):
         timeout_s: float,
         log_path: Path | None = None,
     ) -> list[dict[str, Any]]:
-        results = await super().run_script(
-            commands, timeout_s=timeout_s, log_path=log_path
-        )
+        results = await super().run_script(commands, timeout_s=timeout_s, log_path=log_path)
         results[1]["result"] = {"errors": ["cannot read media"], "items": []}
         return results
 
@@ -292,9 +288,7 @@ class EmptyItemsRunner(FakeRunner):
         timeout_s: float,
         log_path: Path | None = None,
     ) -> list[dict[str, Any]]:
-        results = await super().run_script(
-            commands, timeout_s=timeout_s, log_path=log_path
-        )
+        results = await super().run_script(commands, timeout_s=timeout_s, log_path=log_path)
         results[1]["result"] = {"errors": [], "items": []}
         return results
 
@@ -312,9 +306,7 @@ class BadItemRunner(FakeRunner):
         timeout_s: float,
         log_path: Path | None = None,
     ) -> list[dict[str, Any]]:
-        results = await super().run_script(
-            commands, timeout_s=timeout_s, log_path=log_path
-        )
+        results = await super().run_script(commands, timeout_s=timeout_s, log_path=log_path)
         results[1]["result"] = {"errors": [], "items": ["not-an-id"]}
         return results
 
@@ -540,9 +532,7 @@ async def add_resource(
     )
 
 
-async def write_captions(
-    store: FakeObjectStore, uow: UnitOfWork, episode: Episode
-) -> bytes:
+async def write_captions(store: FakeObjectStore, uow: UnitOfWork, episode: Episode) -> bytes:
     """Publish the captions generation the build pointer resolves."""
 
     data = b"1\n00:00:00,500 --> 00:00:02,000\nHello world\n"
@@ -582,7 +572,9 @@ def install_probe(
 
 
 @pytest.fixture
-async def seeded(uow: UnitOfWork, episode: Episode, datasets_dir: Path, fake_store: FakeObjectStore) -> dict[str, Any]:
+async def seeded(
+    uow: UnitOfWork, episode: Episode, datasets_dir: Path, fake_store: FakeObjectStore
+) -> dict[str, Any]:
     dana = await add_person(uow, episode.show_id, "Dana")
     noa = await add_person(uow, episode.show_id, "Noa")
     program = await add_source(
@@ -592,7 +584,8 @@ async def seeded(uow: UnitOfWork, episode: Episode, datasets_dir: Path, fake_sto
         key="program",
         path="angles/program.mp4",
         role="program",
-        sha256="p" * 64, store=fake_store,
+        sha256="p" * 64,
+        store=fake_store,
     )
     cam1 = await add_source(
         uow,
@@ -600,7 +593,8 @@ async def seeded(uow: UnitOfWork, episode: Episode, datasets_dir: Path, fake_sto
         datasets_dir,
         key="cam-1",
         path="angles/cam-1.mp4",
-        sha256="1" * 64, store=fake_store,
+        sha256="1" * 64,
+        store=fake_store,
     )
     cam2 = await add_source(
         uow,
@@ -608,7 +602,8 @@ async def seeded(uow: UnitOfWork, episode: Episode, datasets_dir: Path, fake_sto
         datasets_dir,
         key="cam-2",
         path="angles/cam-2.mp4",
-        sha256="2" * 64, store=fake_store,
+        sha256="2" * 64,
+        store=fake_store,
     )
     mic = await add_source(
         uow,
@@ -617,7 +612,8 @@ async def seeded(uow: UnitOfWork, episode: Episode, datasets_dir: Path, fake_sto
         kind="mic",
         key="mic-1",
         path="audio/mic-1.wav",
-        sha256="m" * 64, store=fake_store,
+        sha256="m" * 64,
+        store=fake_store,
     )
     await add_seat(uow, dana.id, "cam-1")
     await add_seat(uow, noa.id, "cam-2")
@@ -695,7 +691,9 @@ async def test_service_cuts_by_seat_and_stores_one_revision(
     assert manifest["captions"]["applied"] is False
     assert manifest["qc"]["passed"] is True
     assert len(manifest["qc"]["stills"]) == 3
-    assert all(still["width"] > 0 and still["name"].endswith(".png") for still in manifest["qc"]["stills"])
+    assert all(
+        still["width"] > 0 and still["name"].endswith(".png") for still in manifest["qc"]["stills"]
+    )
     assert any("no active show resources" in warning for warning in manifest["warnings"])
     assert any("no captions transcript" in warning for warning in manifest["warnings"])
     rendered = json.dumps(manifest)
@@ -800,9 +798,7 @@ async def test_a_mic_key_that_collides_with_an_angle_is_namespaced(
     # The angle keeps its key; the colliding microphone gets a namespaced item.
     assert video["item"] == 1
     assert audio["item"] == 2
-    manifest = json.loads(
-        service._store.objects[manifest_key(PREFIX, 1)].decode("utf-8")
-    )
+    manifest = json.loads(service._store.objects[manifest_key(PREFIX, 1)].decode("utf-8"))
     assert manifest["audio_angle"] == "audio:cam-1"
 
 
@@ -874,7 +870,9 @@ async def test_service_ignores_unconfirmed_matches(
         role="program",
         store=service._store,
     )
-    await add_source(uow, episode, datasets_dir, key="cam-1", path="angles/cam-1.mp4", store=service._store)
+    await add_source(
+        uow, episode, datasets_dir, key="cam-1", path="angles/cam-1.mp4", store=service._store
+    )
     await add_seat(uow, dana.id, "cam-1")
     await add_turn(uow, episode, "S0", 0.0, 1.0)
     await add_match(uow, episode, "S0", dana.id, confirmed=False)
@@ -901,10 +899,30 @@ async def test_resources_and_captions_drive_the_finish_passes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     install_probe(monkeypatch)
-    await add_resource(uow, episode, resources_dir, kind="font", name="Sans", mime="font/ttf", details={"family": "Test Sans"}, store=service._store)
+    await add_resource(
+        uow,
+        episode,
+        resources_dir,
+        kind="font",
+        name="Sans",
+        mime="font/ttf",
+        details={"family": "Test Sans"},
+        store=service._store,
+    )
     await add_resource(uow, episode, resources_dir, kind="brand", name="Logo", store=service._store)
-    await add_resource(uow, episode, resources_dir, kind="end_card", name="End", store=service._store)
-    await add_resource(uow, episode, resources_dir, kind="sfx", name="Stinger", mime="audio/wav", details={"duration_s": 1.5}, store=service._store)
+    await add_resource(
+        uow, episode, resources_dir, kind="end_card", name="End", store=service._store
+    )
+    await add_resource(
+        uow,
+        episode,
+        resources_dir,
+        kind="sfx",
+        name="Stinger",
+        mime="audio/wav",
+        details={"duration_s": 1.5},
+        store=service._store,
+    )
     await uow.commit()
     srt = await write_captions(service._store, uow, episode)
 
@@ -930,7 +948,10 @@ async def test_resources_and_captions_drive_the_finish_passes(
     assert tracks_command["params"] == {"video": 1, "audio": 1}
 
     caption_commands = [command for command in assembly if command["id"].startswith("captions.")]
-    assert [command["id"] for command in caption_commands] == ["captions.import", "captions.setStyle"]
+    assert [command["id"] for command in caption_commands] == [
+        "captions.import",
+        "captions.setStyle",
+    ]
     # The import reads the remapped copy staged under edit/.staging, never the
     # absolute-program-time original (which the seeded plan leaves unchanged
     # in time because its cuts are contiguous from zero).
@@ -964,9 +985,7 @@ async def test_resources_and_captions_drive_the_finish_passes(
     # The brand opacity effect is fitted to frame before it is applied; the
     # image end card in this build carries no transition of its own.
     fit_clips = [
-        command["params"]["clips"]
-        for command in finish
-        if command["id"] == "clip.fitToFrame"
+        command["params"]["clips"] for command in finish if command["id"] == "clip.fitToFrame"
     ]
     assert [5] in fit_clips
 
@@ -1000,9 +1019,7 @@ async def test_captions_without_a_font_resource_use_the_bundled_fallback(
     await service.build(episode.id)
 
     style = next(
-        command["params"]
-        for command in runner.scripts[1]
-        if command["id"] == "captions.setStyle"
+        command["params"] for command in runner.scripts[1] if command["id"] == "captions.setStyle"
     )
     assert style["font"] == BUNDLED_FONT_FALLBACK
     manifest = json.loads(service._store.objects[manifest_key(PREFIX, 1)].decode("utf-8"))
@@ -1038,9 +1055,7 @@ async def test_captions_are_shifted_by_the_removed_silence(
     await service.build(episode.id)
 
     import_command = next(
-        command
-        for command in runner.scripts[1]
-        if command["id"] == "captions.import"
+        command for command in runner.scripts[1] if command["id"] == "captions.import"
     )
     remapped = Path(import_command["params"]["path"])
     assert remapped.parent == edit_dir(datasets_dir / WORKSPACE) / ".staging"
@@ -1080,9 +1095,7 @@ async def test_captions_with_no_cue_in_the_cuts_are_omitted(
 
     await service.build(episode.id)
 
-    assert not [
-        command for command in runner.scripts[1] if command["id"] == "captions.import"
-    ]
+    assert not [command for command in runner.scripts[1] if command["id"] == "captions.import"]
     manifest = json.loads(service._store.objects[manifest_key(PREFIX, 1)].decode("utf-8"))
     assert manifest["captions"] == {"applied": False}
     assert any("no cues within the rough cut" in warning for warning in manifest["warnings"])
@@ -1136,7 +1149,15 @@ async def test_a_video_end_card_places_its_audio_and_a_transition(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     install_probe(monkeypatch)  # the fake end card probes as 10 s video + audio
-    await add_resource(uow, episode, resources_dir, kind="end_card", name="End", mime="video/mp4", store=service._store)
+    await add_resource(
+        uow,
+        episode,
+        resources_dir,
+        kind="end_card",
+        name="End",
+        mime="video/mp4",
+        store=service._store,
+    )
     await uow.commit()
 
     await service.build(episode.id)
@@ -1154,7 +1175,9 @@ async def test_a_video_end_card_places_its_audio_and_a_transition(
         (False, True),
     ]
     finish = runner.scripts[2]
-    transition = next(command["params"] for command in finish if command["id"] == "sequence.applyVideoTransition")
+    transition = next(
+        command["params"] for command in finish if command["id"] == "sequence.applyVideoTransition"
+    )
     # The V1 end-card clip is the fifth placement of the assemble pass.
     assert transition["clip"] == 5
     assert transition["effect"] == "cross_dissolve"
@@ -1171,7 +1194,9 @@ async def test_a_missing_brand_file_is_a_warning_not_a_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     install_probe(monkeypatch)
-    await add_resource(uow, episode, resources_dir, kind="brand", name="Logo", write=False, store=service._store)
+    await add_resource(
+        uow, episode, resources_dir, kind="brand", name="Logo", write=False, store=service._store
+    )
     await uow.commit()
 
     outcome = await service.build(episode.id)
@@ -1183,7 +1208,9 @@ async def test_a_missing_brand_file_is_a_warning_not_a_failure(
         if command["id"] == "timeline.place" and command["params"]["track"] == "V2"
     ]
     manifest = json.loads(service._store.objects[manifest_key(PREFIX, 1)].decode("utf-8"))
-    assert any("brand resource 'Logo' has no readable file" in warning for warning in manifest["warnings"])
+    assert any(
+        "brand resource 'Logo' has no readable file" in warning for warning in manifest["warnings"]
+    )
     assert manifest["resources"] == []
 
 
@@ -1197,7 +1224,9 @@ async def test_an_unreadable_end_card_fails_the_build(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     install_probe(monkeypatch)
-    await add_resource(uow, episode, resources_dir, kind="end_card", name="End", write=False, store=service._store)
+    await add_resource(
+        uow, episode, resources_dir, kind="end_card", name="End", write=False, store=service._store
+    )
     await uow.commit()
 
     with pytest.raises(InvalidOperationError, match="end card resource has no readable file"):
@@ -1407,9 +1436,7 @@ async def test_real_cli_finishes_a_project_and_renders_qc_stills(
         check=True,
     )
     srt = tmp_path / "captions.srt"
-    srt.write_text(
-        "1\n00:00:00,500 --> 00:00:02,000\nHello world\n", encoding="utf-8"
-    )
+    srt.write_text("1\n00:00:00,500 --> 00:00:02,000\nHello world\n", encoding="utf-8")
     plan = build_plan(
         turns=[TurnSpan("S0", 0.0, 2.0), TurnSpan("S1", 3.0, 4.0)],
         matches={},
@@ -1463,6 +1490,7 @@ async def test_real_cli_finishes_a_project_and_renders_qc_stills(
     assert [still.info.width for still in qc.stills] == [640, 640]
     assert all(still.info.size_bytes > 0 for still in qc.stills)
 
+
 async def test_probe_reads_the_presigned_url_without_materialising_the_master(
     uow: UnitOfWork,
     episode: Episode,
@@ -1480,17 +1508,23 @@ async def test_probe_reads_the_presigned_url_without_materialising_the_master(
     dana = await add_person(uow, episode.show_id, "Dana")
     noa = await add_person(uow, episode.show_id, "Noa")
     await add_source(
-        uow, episode, datasets_dir, key="program", path="angles/program.mp4",
-        role="program", store=store,
+        uow,
+        episode,
+        datasets_dir,
+        key="program",
+        path="angles/program.mp4",
+        role="program",
+        store=store,
     )
+    await add_source(uow, episode, datasets_dir, key="cam-1", path="angles/cam-1.mp4", store=store)
+    await add_source(uow, episode, datasets_dir, key="cam-2", path="angles/cam-2.mp4", store=store)
     await add_source(
-        uow, episode, datasets_dir, key="cam-1", path="angles/cam-1.mp4", store=store
-    )
-    await add_source(
-        uow, episode, datasets_dir, key="cam-2", path="angles/cam-2.mp4", store=store
-    )
-    await add_source(
-        uow, episode, datasets_dir, kind="mic", key="mic-1", path="audio/mic-1.wav",
+        uow,
+        episode,
+        datasets_dir,
+        kind="mic",
+        key="mic-1",
+        path="audio/mic-1.wav",
         store=store,
     )
     await add_seat(uow, dana.id, "cam-1")

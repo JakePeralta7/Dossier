@@ -92,9 +92,7 @@ class FakeS3Client:
         page = keys[start : start + self.page_size]
         truncated = start + self.page_size < len(keys)
         result: dict[str, Any] = {
-            "Contents": [
-                {"Key": key, "Size": len(self.objects[key])} for key in page
-            ],
+            "Contents": [{"Key": key, "Size": len(self.objects[key])} for key in page],
             "IsTruncated": truncated,
         }
         if truncated:
@@ -126,9 +124,7 @@ def store(client: FakeS3Client) -> TrainingObjectStore:
     return TrainingObjectStore(client, "test-bucket")
 
 
-EPISODE_TOML = (
-    '[[angles]]\nkey = "wide"\npath = "angles/wide.mp4"\nrole = "program"\n'
-)
+EPISODE_TOML = '[[angles]]\nkey = "wide"\npath = "angles/wide.mp4"\nrole = "program"\n'
 
 
 def seed_episode(client: FakeS3Client, workspace: str = "shows/s/ep1") -> None:
@@ -222,7 +218,10 @@ def test_upload_tree_failure_then_shielded_cleanup(
 
 
 def test_resolve_training_datasets_materializes_and_cleans_up(
-    store: TrainingObjectStore, client: FakeS3Client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    store: TrainingObjectStore,
+    client: FakeS3Client,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("DOSSIER_TRAINING_SCRATCH_DIR", str(tmp_path / "scratch-base"))
     seed_episode(client)
@@ -540,7 +539,9 @@ def test_training_reader_uses_defaults_when_no_file(
     assert resolved["secret_key_file"] is None
 
 
-def test_training_reader_env_beats_persisted_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_training_reader_env_beats_persisted_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _clear_s3_env(monkeypatch)
     access = tmp_path / "s3_access_key"
     secret = tmp_path / "s3_secret_key"
@@ -721,5 +722,3 @@ def test_training_from_env_reads_persisted_file(
     assert fake_boto3["service"] == "s3"
     assert fake_boto3["endpoint_url"] == expected_endpoint
     assert fake_boto3["config"].kwargs["s3"] == {"addressing_style": "virtual"}
-
-

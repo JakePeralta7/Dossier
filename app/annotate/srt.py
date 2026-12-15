@@ -103,9 +103,7 @@ def split_text(text: str, *, max_chars: int) -> list[str]:
     if len(text) <= max_chars:
         return [text] if text else []
     candidates = [
-        (index, level)
-        for index, level in _boundaries(text[: max_chars + 1])
-        if index > 0
+        (index, level) for index, level in _boundaries(text[: max_chars + 1]) if index > 0
     ]
     roomy = [item for item in candidates if item[0] >= max_chars // 2]
     chosen = min(roomy or candidates, key=lambda item: (item[1], -item[0]), default=None)
@@ -225,8 +223,7 @@ def format_srt(cues: Iterable[Cue]) -> str:
     """Render cues as an SRT file; no cue gives an empty string."""
 
     blocks = [
-        f"{number}\n{format_timestamp(cue.start_s)} --> {format_timestamp(cue.end_s)}\n"
-        f"{cue.text}\n"
+        f"{number}\n{format_timestamp(cue.start_s)} --> {format_timestamp(cue.end_s)}\n{cue.text}\n"
         for number, cue in enumerate(cues, start=1)
     ]
     return "\n".join(blocks)
@@ -253,9 +250,7 @@ def parse_srt(text: str) -> list[Cue]:
         lines = [line for line in block.splitlines() if line.strip()]
         if not lines:
             continue
-        timing_index = next(
-            (index for index, line in enumerate(lines) if "-->" in line), None
-        )
+        timing_index = next((index for index, line in enumerate(lines) if "-->" in line), None)
         if timing_index is None:
             if len(lines) == 1 and lines[0].strip().isdigit():
                 continue

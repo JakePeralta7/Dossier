@@ -88,9 +88,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # name is still a startup failure, not a first-request surprise.
         backend_errors = validate_backends()
         if backend_errors:
-            raise RuntimeError(
-                "backend check failed: " + "; ".join(backend_errors)
-            )
+            raise RuntimeError("backend check failed: " + "; ".join(backend_errors))
     # Every env freezes dispatch after validation, including the detection and
     # embedding registries that M3c resolves from tasks.
     freeze_registries()
@@ -162,9 +160,7 @@ async def security_headers(request: Request, call_next: RequestResponseEndpoint)
         # The editor is framed by the same-origin SPA. Replicate the old
         # nginx headers exactly: this CSP and nothing else (a restrictive
         # default-src could break the wasm app), and no X-Frame-Options.
-        response.headers.setdefault(
-            "Content-Security-Policy", "frame-ancestors 'self'"
-        )
+        response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'self'")
     else:
         response.headers.setdefault("X-Frame-Options", "DENY")
         if path == "/" or path.startswith("/ui"):
@@ -213,9 +209,7 @@ def editor_redirect() -> RedirectResponse:
     return RedirectResponse("/editor/", status_code=307)
 
 
-@app.api_route(
-    "/editor/{path:path}", methods=["GET", "HEAD"], include_in_schema=False
-)
+@app.api_route("/editor/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
 def editor_app(path: str, request: Request) -> FileResponse:
     root = FILMCRAFT_UI_DIR.resolve()
     target = (FILMCRAFT_UI_DIR / path).resolve()
@@ -232,11 +226,7 @@ def editor_app(path: str, request: Request) -> FileResponse:
             headers["Cache-Control"] = "no-cache"
         media_type = _editor_media_type(target)
         gzipped = target.with_name(target.name + ".gz")
-        if (
-            suffix in {".wasm", ".js", ".html"}
-            and gzipped.is_file()
-            and _accepts_gzip(request)
-        ):
+        if suffix in {".wasm", ".js", ".html"} and gzipped.is_file() and _accepts_gzip(request):
             headers["Content-Encoding"] = "gzip"
             headers["Vary"] = "Accept-Encoding"
             return FileResponse(gzipped, media_type=media_type, headers=headers)

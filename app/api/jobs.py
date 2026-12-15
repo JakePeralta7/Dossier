@@ -84,9 +84,7 @@ async def list_jobs(
     )
 
 
-@router.get(
-    "/api/jobs/{job_id}", response_model=JobOut, responses=errors(404, 422)
-)
+@router.get("/api/jobs/{job_id}", response_model=JobOut, responses=errors(404, 422))
 async def get_job(job_id: UUID, service: JobServiceDep) -> JobOut:
     return JobOut.model_validate(await service.detail(job_id))
 
@@ -96,9 +94,7 @@ async def get_job(job_id: UUID, service: JobServiceDep) -> JobOut:
     response_model=JobOut,
     responses=errors(404, 409, 422),
 )
-async def cancel_job(
-    job_id: UUID, service: JobServiceDep, queue: JobQueueDep
-) -> JobOut:
+async def cancel_job(job_id: UUID, service: JobServiceDep, queue: JobQueueDep) -> JobOut:
     """Mark the row cancelled first, then ask arq to abort (best effort)."""
 
     job = await service.cancel(job_id, queue)

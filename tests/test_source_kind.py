@@ -23,11 +23,7 @@ WORKSPACE = "shows/test/show-episode"
 
 
 def _source(episode: Episode, kind: str, key: str) -> Source:
-    path = (
-        "analysis/audio/program-mix.wav"
-        if key == "program-mix"
-        else "angles/multi.mov"
-    )
+    path = "analysis/audio/program-mix.wav" if key == "program-mix" else "angles/multi.mov"
     return SourceFactory.build(
         episode_id=episode.id,
         kind=kind,
@@ -77,9 +73,7 @@ async def test_a_second_real_mix_is_refused(uow: UnitOfWork) -> None:
 
 
 async def test_promoting_a_mic_replaces_the_synthesized_mix(uow: UnitOfWork) -> None:
-    episode = await _seed(
-        uow, [("mic", "illor"), ("mic", "shani"), ("mixed", "program-mix")]
-    )
+    episode = await _seed(uow, [("mic", "illor"), ("mic", "shani"), ("mixed", "program-mix")])
     service = EpisodeService(uow)
     illor = (await _by_key(uow, episode.id))["illor"]
 

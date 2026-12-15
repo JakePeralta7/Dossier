@@ -230,9 +230,7 @@ async def test_concurrent_revision_stores_take_exactly_one(
         async def store_once() -> tuple[int, bytes]:
             content = project_bytes(marker=uuid4().hex)
             async with factory() as session, UnitOfWork(session) as uow:
-                row = await EditProjectService(
-                    uow, store=store
-                ).store(
+                row = await EditProjectService(uow, store=store).store(
                     episode_id,
                     content=content,
                     source="worker",
@@ -242,9 +240,7 @@ async def test_concurrent_revision_stores_take_exactly_one(
                 )
             return row.revision, content
 
-        results = await asyncio.gather(
-            store_once(), store_once(), return_exceptions=True
-        )
+        results = await asyncio.gather(store_once(), store_once(), return_exceptions=True)
         winners = [r for r in results if isinstance(r, tuple)]
         conflicts = [r for r in results if isinstance(r, ConflictError)]
         assert len(winners) == 1
@@ -276,9 +272,7 @@ class _FailManifestCopyStore(FakeObjectStore):
 async def test_failed_manifest_copy_leaves_no_readable_revision(
     uow: UnitOfWork, episode: Episode, datasets_dir: Path
 ) -> None:
-    service = EditProjectService(
-        uow, store=_FailManifestCopyStore()
-    )
+    service = EditProjectService(uow, store=_FailManifestCopyStore())
     with pytest.raises(StorageError):
         await service.store(
             episode.id,
@@ -300,9 +294,7 @@ async def test_failed_manifest_copy_leaves_no_readable_revision(
 # ------------------------------------------------------------ labels
 
 
-async def _seed_labels(
-    uow: UnitOfWork, episode: Episode
-) -> None:
+async def _seed_labels(uow: UnitOfWork, episode: Episode) -> None:
     person = await uow.repository(Person).add(
         Person(
             show_id=episode.show_id,
@@ -607,9 +599,7 @@ async def test_asd_failure_payload_and_voiceprints_via_the_store(
         EpisodeFactory.build(show_id=show.id, workspace=WORKSPACE)
     )
     source = await uow.repo(SourceRepository).add(
-        Source(
-            episode_id=episode.id, kind="angle", key="cam-1", path="angles/cam-1.mp4"
-        )
+        Source(episode_id=episode.id, kind="angle", key="cam-1", path="angles/cam-1.mp4")
     )
     turn = await uow.repo(SpeakerTurnRepository).add(
         SpeakerTurn(
@@ -660,9 +650,7 @@ async def test_thumbnail_written_to_store_and_served(
         EpisodeFactory.build(show_id=show.id, workspace=WORKSPACE)
     )
     source = await uow.repo(SourceRepository).add(
-        Source(
-            episode_id=episode.id, kind="angle", key="cam-1", path="angles/cam-1.mp4"
-        )
+        Source(episode_id=episode.id, kind="angle", key="cam-1", path="angles/cam-1.mp4")
     )
     track = await uow.repo(FaceTrackRepository).add(
         FaceTrack(
@@ -724,9 +712,7 @@ async def test_thumbnail_written_to_store_and_served(
     assert "max-age=300" in response.headers["cache-control"]
 
 
-async def _draft(
-    uow: UnitOfWork, episode: Episode, source: Source
-) -> _TrackDraft:
+async def _draft(uow: UnitOfWork, episode: Episode, source: Source) -> _TrackDraft:
     track = await uow.repo(FaceTrackRepository).add(
         FaceTrack(
             episode_id=episode.id,
@@ -768,9 +754,7 @@ async def test_thumbnail_put_failure_does_not_abort_detection(
         EpisodeFactory.build(show_id=show.id, workspace=WORKSPACE)
     )
     source = await uow.repo(SourceRepository).add(
-        Source(
-            episode_id=episode.id, kind="angle", key="cam-1", path="angles/cam-1.mp4"
-        )
+        Source(episode_id=episode.id, kind="angle", key="cam-1", path="angles/cam-1.mp4")
     )
     first = await _draft(uow, episode, source)
     second = await _draft(uow, episode, source)
@@ -785,9 +769,7 @@ async def test_thumbnail_put_failure_does_not_abort_detection(
     monkeypatch.setattr("app.services.tracks.write_thumbnail_async", fake_write)
     original_put = store.put_stream
 
-    async def flaky_put(
-        key: str, stream: BinaryIO, *, size_hint: int | None = None
-    ) -> PutResult:
+    async def flaky_put(key: str, stream: BinaryIO, *, size_hint: int | None = None) -> PutResult:
         if key == failing_key:
             raise StorageError("object storage operation failed")
         return await original_put(key, stream, size_hint=size_hint)
@@ -804,9 +786,7 @@ async def test_thumbnail_put_failure_does_not_abort_detection(
     )
 
     assert failing_key not in store.objects
-    assert store.objects[analysis_key(PREFIX, f"thumbs/{second.id}.jpg")] == (
-        b"\xff\xd8fake-jpeg"
-    )
+    assert store.objects[analysis_key(PREFIX, f"thumbs/{second.id}.jpg")] == (b"\xff\xd8fake-jpeg")
 
 
 async def test_thumbnail_range_contract(
@@ -817,9 +797,7 @@ async def test_thumbnail_range_contract(
         EpisodeFactory.build(show_id=show.id, workspace=WORKSPACE)
     )
     source = await uow.repo(SourceRepository).add(
-        Source(
-            episode_id=episode.id, kind="angle", key="cam-1", path="angles/cam-1.mp4"
-        )
+        Source(episode_id=episode.id, kind="angle", key="cam-1", path="angles/cam-1.mp4")
     )
     track = await uow.repo(FaceTrackRepository).add(
         FaceTrack(
@@ -941,9 +919,10 @@ async def test_flac_same_size_bucket_corruption_is_detected_and_repaired(
     sidecar_key = audio_cache_sidecar_key(PREFIX, source.id)
 
     local, _ = await service._audio_input(root, ref, workspace_prefix=PREFIX)  # noqa: SLF001
-    assert hashlib.sha256(local.read_bytes()).hexdigest() == hashlib.sha256(
-        store.objects[flac_key]
-    ).hexdigest()
+    assert (
+        hashlib.sha256(local.read_bytes()).hexdigest()
+        == hashlib.sha256(store.objects[flac_key]).hexdigest()
+    )
 
     def corrupt_same_size() -> bytes:
         data = bytearray(store.objects[flac_key])
@@ -1071,9 +1050,7 @@ async def test_build_finish_resolves_srt_via_pointer(
 
     # The finish pass imported the remapped copy staged on local scratch.
     assembly = runner.scripts[1]
-    caption_imports = [
-        command for command in assembly if command["id"] == "captions.import"
-    ]
+    caption_imports = [command for command in assembly if command["id"] == "captions.import"]
     assert len(caption_imports) == 1
     remapped = Path(caption_imports[0]["params"]["path"])
     assert remapped.is_file()
@@ -1129,9 +1106,7 @@ async def test_gc_aborts_all_when_datasets_store_unavailable(
         store.objects[media_key] = b"media"
         store.last_modified[marker_key] = aged
         store.last_modified[media_key] = aged
-        service = ExportGcService(
-            uow, retention_days=0, temp_grace_days=0, exports_store=store
-        )
+        service = ExportGcService(uow, retention_days=0, temp_grace_days=0, exports_store=store)
         aged_keys = (marker_key, media_key)
         with caplog.at_level(logging.WARNING, logger="dossier.gc"):
             result = await service.sweep()
@@ -1153,5 +1128,3 @@ async def test_gc_aborts_all_when_datasets_store_unavailable(
     for key in aged_keys:
         assert key in store.objects
     assert any("nothing was deleted" in w for w in result.warnings)
-
-

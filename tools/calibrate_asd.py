@@ -152,8 +152,7 @@ def build_rows(
     for track_series in series.values():
         track_series.sort()
     starts: dict[str, list[float]] = {
-        track_id: [ts for ts, _score in track_series]
-        for track_id, track_series in series.items()
+        track_id: [ts for ts, _score in track_series] for track_id, track_series in series.items()
     }
 
     rows: list[dict[str, Any]] = []
@@ -179,8 +178,7 @@ def build_rows(
             frame_width = info.get("frame_width")
             width_px = (
                 float(width) * float(frame_width)
-                if isinstance(width, (int, float))
-                and isinstance(frame_width, (int, float))
+                if isinstance(width, (int, float)) and isinstance(frame_width, (int, float))
                 else None
             )
             detections = info.get("detections")
@@ -270,11 +268,7 @@ def sweep(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         fn = total_positives - tp
         precision = tp / (tp + fp) if tp + fp else 0.0
         recall = tp / (tp + fn) if tp + fn else 0.0
-        f1 = (
-            2 * precision * recall / (precision + recall)
-            if precision + recall
-            else 0.0
-        )
+        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
         out.append(
             {
                 "floor": floor,
@@ -387,9 +381,7 @@ def calibrate(
         },
         "strata": {"width": width_strata, "visibility": visibility},
         "metadata": metadata or {},
-        "threshold_storage": (
-            "recommendation_only_no_asd_calibration_path"
-        ),
+        "threshold_storage": ("recommendation_only_no_asd_calibration_path"),
     }
 
 
@@ -424,13 +416,9 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(loaded_meta, dict):
             parser.error("--metadata must contain a JSON object")
         metadata = loaded_meta
-    report = calibrate(
-        _load_json(args.asd), turns_raw, tracks_raw, speaker_map, metadata
-    )
+    report = calibrate(_load_json(args.asd), turns_raw, tracks_raw, speaker_map, metadata)
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(
-        json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    args.out.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     counts = report["counts"]
     linkage = report["linkage"]
     print(

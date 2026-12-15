@@ -36,8 +36,7 @@ def _store_dir() -> Path:
         if (candidate / "schema.py").is_file() and (candidate / "db.py").is_file():
             return candidate
     pytest.fail(
-        f"PENSIEVE_SRC={variable!r} does not contain a pensieve/store "
-        "with schema.py and db.py"
+        f"PENSIEVE_SRC={variable!r} does not contain a pensieve/store with schema.py and db.py"
     )
 
 

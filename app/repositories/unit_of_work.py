@@ -34,9 +34,7 @@ class UnitOfWork:
         self._writes_pending = False
         event.listen(session.sync_session, "after_flush", self._note_flush)
         event.listen(session.sync_session, "after_commit", self._note_commit)
-        event.listen(
-            session.sync_session, "after_soft_rollback", self._note_rollback
-        )
+        event.listen(session.sync_session, "after_soft_rollback", self._note_rollback)
 
     def _note_flush(self, session: Session, flush_context: object) -> None:
         if session.new or session.dirty or session.deleted:
@@ -48,9 +46,7 @@ class UnitOfWork:
             return
         self._writes_pending = False
 
-    def _note_rollback(
-        self, session: Session, previous_transaction: object
-    ) -> None:
+    def _note_rollback(self, session: Session, previous_transaction: object) -> None:
         self._writes_pending = False
 
     @property

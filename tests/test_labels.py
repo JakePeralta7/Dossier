@@ -73,9 +73,7 @@ async def _setup(
     (root / "angles" / "wide.mp4").write_bytes(b"")
 
     show = await ShowService(uow).create(f"Labels {new_uuid7().hex[:8]}")
-    episode = await uow.repository(Episode).add(
-        Episode(show_id=show.id, title="Episode")
-    )
+    episode = await uow.repository(Episode).add(Episode(show_id=show.id, title="Episode"))
     sources: list[Source] = []
     sources.append(
         await uow.repo(SourceRepository).add(
@@ -104,9 +102,7 @@ async def _setup(
     store = FakeObjectStore()
     for path in sorted(datasets.rglob("*")):
         if path.is_file():
-            store.objects[f"datasets/{path.relative_to(datasets).as_posix()}"] = (
-                path.read_bytes()
-            )
+            store.objects[f"datasets/{path.relative_to(datasets).as_posix()}"] = path.read_bytes()
     return show, episode, sources, datasets, root, store
 
 
@@ -172,9 +168,9 @@ def _write_voiceprints(
     entries: list[dict[str, Any]],
 ) -> None:
     workspace = _workspace_of(root)
-    store.objects[f"datasets/{workspace}/analysis/voiceprints.json"] = json.dumps(
-        entries
-    ).encode("utf-8")
+    store.objects[f"datasets/{workspace}/analysis/voiceprints.json"] = json.dumps(entries).encode(
+        "utf-8"
+    )
 
 
 def _label_bytes(store: FakeObjectStore, root: Path, name: str) -> bytes:
@@ -244,17 +240,11 @@ async def _cleared_episode(
 
 def test_rttm_round_trip_and_rejects_bad_lines() -> None:
     turns = [
-        RttmTurn(
-            file_id="episode-1", start_s=0.5, duration_s=1.25, person_id="p1"
-        ),
-        RttmTurn(
-            file_id="episode-1", start_s=2.0, duration_s=0.75, person_id="p2"
-        ),
+        RttmTurn(file_id="episode-1", start_s=0.5, duration_s=1.25, person_id="p1"),
+        RttmTurn(file_id="episode-1", start_s=2.0, duration_s=0.75, person_id="p2"),
     ]
     text = format_rttm(turns)
-    assert text.splitlines()[0] == (
-        "SPEAKER episode-1 1 0.500 1.250 <NA> <NA> p1 <NA> <NA>"
-    )
+    assert text.splitlines()[0] == ("SPEAKER episode-1 1 0.500 1.250 <NA> <NA> p1 <NA> <NA>")
     assert parse_rttm(text) == turns
 
     # The trailing confidence field is optional: the 9-field form round-trips.
@@ -313,9 +303,7 @@ async def test_upsert_confirm_unconfirm_and_clear(uow: UnitOfWork, tmp_path: Pat
     noa = await _person(uow, show.id, "Noa")
     service = MatchService(uow, datasets_dir=tmp_path / "datasets", store=store)
 
-    confirmed = await service.upsert(
-        episode.id, "mic:mic0", person_id=dana.id, confirmed=True
-    )
+    confirmed = await service.upsert(episode.id, "mic:mic0", person_id=dana.id, confirmed=True)
     assert confirmed.confirmed is True
     assert confirmed.person_id == dana.id
     assert confirmed.method == "human"
@@ -327,9 +315,7 @@ async def test_upsert_confirm_unconfirm_and_clear(uow: UnitOfWork, tmp_path: Pat
     assert unconfirmed.confirmed is False
     assert unconfirmed.person_id == dana.id
 
-    reassigned = await service.upsert(
-        episode.id, " mic:mic0 ", person_id=noa.id, confirmed=False
-    )
+    reassigned = await service.upsert(episode.id, " mic:mic0 ", person_id=noa.id, confirmed=False)
     assert reassigned.id == confirmed.id
     assert reassigned.person_id == noa.id
     assert reassigned.confirmed is False
@@ -358,29 +344,21 @@ async def test_upsert_rejects_invalid_entities(uow: UnitOfWork, tmp_path: Path) 
     missing = new_uuid7()
 
     with pytest.raises(InvalidOperationError, match="different show"):
-        await service.upsert(
-            episode_id, "mic:mic0", person_id=outsider_id, confirmed=False
-        )
+        await service.upsert(episode_id, "mic:mic0", person_id=outsider_id, confirmed=False)
 
     with pytest.raises(InvalidOperationError, match="must name a person"):
         await service.upsert(episode_id, "mic:mic0", confirmed=True)
 
     with pytest.raises(InvalidOperationError, match="no speaker turns"):
-        await service.upsert(
-            episode_id, "does-not-exist", person_id=dana_id, confirmed=False
-        )
+        await service.upsert(episode_id, "does-not-exist", person_id=dana_id, confirmed=False)
 
     with pytest.raises(InvalidOperationError, match="must not be empty"):
         await service.upsert(episode_id, "   ", person_id=dana_id, confirmed=False)
 
     with pytest.raises(NotFoundError):
-        await service.upsert(
-            episode_id, "mic:mic0", person_id=missing, confirmed=False
-        )
+        await service.upsert(episode_id, "mic:mic0", person_id=missing, confirmed=False)
 
-    other_episode = await uow.repository(Episode).add(
-        Episode(show_id=show_id, title="Other")
-    )
+    other_episode = await uow.repository(Episode).add(Episode(show_id=show_id, title="Other"))
     other_episode_id = other_episode.id
     await _turn(uow, other_episode_id, "S0", 0.0, 1.0)
     track = await _track(uow, episode_id, source_id)
@@ -429,9 +407,7 @@ async def test_overview_merges_turns_and_matches(uow: UnitOfWork, tmp_path: Path
     assert rows["ghost"].turn_count == 0
 
 
-async def test_overview_voiceprint_is_show_scoped(
-    uow: UnitOfWork, tmp_path: Path
-) -> None:
+async def test_overview_voiceprint_is_show_scoped(uow: UnitOfWork, tmp_path: Path) -> None:
     """A sample from any episode counts; a person without one stays false."""
 
     show, episode, _, _, _, store = await _setup(uow, tmp_path)
@@ -439,9 +415,7 @@ async def test_overview_voiceprint_is_show_scoped(
     await _turn(uow, episode.id, "S1", 1.0, 2.0)
     dana = await _person(uow, show.id, "Dana")
     noa = await _person(uow, show.id, "Noa")
-    other_episode = await uow.repository(Episode).add(
-        Episode(show_id=show.id, title="Other")
-    )
+    other_episode = await uow.repository(Episode).add(Episode(show_id=show.id, title="Other"))
     await uow.repo(VoiceprintRepository).add(
         Voiceprint(
             person_id=dana.id,
@@ -575,9 +549,7 @@ async def test_export_blocks_on_consent_and_names_every_offender(
     """A withdrawn or unscoped person stops the export before any file write."""
 
     show, episode, _, datasets, root, store = await _setup(uow, tmp_path)
-    withdrawn = await _person(
-        uow, show.id, "Withdrawn", consent={"status": "withdrawn"}
-    )
+    withdrawn = await _person(uow, show.id, "Withdrawn", consent={"status": "withdrawn"})
     unscoped = await _person(
         uow, show.id, "Unscoped", consent={"granted": True, "scopes": ["pensieve"]}
     )
@@ -586,9 +558,7 @@ async def test_export_blocks_on_consent_and_names_every_offender(
     for index, person in enumerate((withdrawn, unscoped, active)):
         cluster = f"mic:mic{index}"
         await _turn(uow, episode.id, cluster, float(index), float(index) + 1.0)
-        await service.upsert(
-            episode.id, cluster, person_id=person.id, confirmed=True
-        )
+        await service.upsert(episode.id, cluster, person_id=person.id, confirmed=True)
 
     with pytest.raises(ConflictError) as raised:
         await LabelService(uow, store=store).export(episode.id)
@@ -655,9 +625,7 @@ async def test_export_manifest_matches_files_clearance_and_roster(
     noa = await _person(uow, show.id, "Noa", consent={"granted": True})
     track = await _track(uow, episode.id, sources[0].id)
     # A sample from another episode still counts: voiceprints are show-scoped.
-    other_episode = await uow.repository(Episode).add(
-        Episode(show_id=show.id, title="Other")
-    )
+    other_episode = await uow.repository(Episode).add(Episode(show_id=show.id, title="Other"))
     await uow.repo(VoiceprintRepository).add(
         Voiceprint(
             person_id=dana.id,
@@ -721,9 +689,12 @@ async def test_export_manifest_matches_files_clearance_and_roster(
 
     roster = sorted([str(dana.id), str(noa.id)])
     assert manifest["roster"]["person_ids"] == roster
-    assert manifest["roster"]["digest"] == hashlib.sha256(
-        json.dumps(roster, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
+    assert (
+        manifest["roster"]["digest"]
+        == hashlib.sha256(
+            json.dumps(roster, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+    )
 
     # The manifest is an identity snapshot, never consent evidence or biometrics.
     raw = json.dumps(manifest)
@@ -788,9 +759,7 @@ async def test_export_failure_mid_write_keeps_the_previous_set(
     await service.export(episode.id)
     workspace = _workspace_of(root)
     generation_before = store.objects[f"datasets/{workspace}/labels/current"]
-    before = {
-        name: _label_bytes(store, root, name) for name in (*LABEL_FILES, "manifest.json")
-    }
+    before = {name: _label_bytes(store, root, name) for name in (*LABEL_FILES, "manifest.json")}
 
     original_put = store.put_stream
 
@@ -806,9 +775,7 @@ async def test_export_failure_mid_write_keeps_the_previous_set(
 
     # The failed generation never became current: the previous set is intact.
     assert store.objects[f"datasets/{workspace}/labels/current"] == generation_before
-    after = {
-        name: _label_bytes(store, root, name) for name in (*LABEL_FILES, "manifest.json")
-    }
+    after = {name: _label_bytes(store, root, name) for name in (*LABEL_FILES, "manifest.json")}
     assert after == before
 
 
@@ -864,9 +831,7 @@ async def test_enroll_normalises_and_replaces_prior_episode_row(
     show, episode, _, datasets, root, store = await _setup(uow, tmp_path)
     await _turn(uow, episode.id, "mic:mic0", 0.0, 1.0)
     dana = await _person(uow, show.id, "Dana")
-    other_episode = await uow.repository(Episode).add(
-        Episode(show_id=show.id, title="Other")
-    )
+    other_episode = await uow.repository(Episode).add(Episode(show_id=show.id, title="Other"))
     voiceprints = uow.repo(VoiceprintRepository)
     stale = await voiceprints.add(
         Voiceprint(
@@ -1024,14 +989,10 @@ async def test_match_api_status_codes_and_export_enqueue(
     # they must all address the same durable job row.
     assert {entry["job_id"] for entry in queue.enqueued} == {UUID(job["id"])}
 
-    missing = await http.get(
-        "/api/episodes/01a251e0-0000-7000-8000-000000000000/matches"
-    )
+    missing = await http.get("/api/episodes/01a251e0-0000-7000-8000-000000000000/matches")
     assert missing.status_code == 404
 
-    missing_export = await http.post(
-        "/api/episodes/01a251e0-0000-7000-8000-000000000000/export"
-    )
+    missing_export = await http.post("/api/episodes/01a251e0-0000-7000-8000-000000000000/export")
     assert missing_export.status_code == 404
 
 

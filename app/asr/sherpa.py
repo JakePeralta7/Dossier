@@ -49,9 +49,7 @@ class SherpaWhisperTranscriber:
             "decoder": Path(artifacts.sherpa_decoder),
             "tokens": Path(artifacts.sherpa_tokens),
         }
-        missing = [
-            label for label, path in self._paths.items() if not path.is_file()
-        ]
+        missing = [label for label, path in self._paths.items() if not path.is_file()]
         if missing:
             raise AsrBackendError(
                 "the sherpa-onnx whisper model is incomplete: "
@@ -90,9 +88,7 @@ class SherpaWhisperTranscriber:
                 provider=self._provider,
             )
         except Exception as exc:  # noqa: BLE001 - the runtime raises many types
-            raise AsrBackendError(
-                failure("load", self.model, exc, *self._paths.values())
-            ) from None
+            raise AsrBackendError(failure("load", self.model, exc, *self._paths.values())) from None
         self._recognizers[language] = cached
         return cached
 
@@ -113,9 +109,7 @@ class SherpaWhisperTranscriber:
             return Transcript(language=language, duration_s=0.0, segments=())
 
         duration_s = samples.size / sample_rate
-        pieces = speech_chunks(
-            samples, sample_rate=sample_rate, max_chunk_s=MAX_CHUNK_S
-        )
+        pieces = speech_chunks(samples, sample_rate=sample_rate, max_chunk_s=MAX_CHUNK_S)
         segments: list[TranscriptSegment] = []
         with self._lock:
             streams: list[tuple[float, float, Any]] = []
@@ -133,15 +127,11 @@ class SherpaWhisperTranscriber:
                     for _, _, stream in streams
                 ]
             except Exception as exc:  # noqa: BLE001 - the runtime raises many types
-                raise AsrBackendError(
-                    failure("transcribe", self.model, exc, audio)
-                ) from None
+                raise AsrBackendError(failure("transcribe", self.model, exc, audio)) from None
         for (start_s, end_s, _stream), text in zip(streams, texts, strict=True):
             if text:
                 segments.append(TranscriptSegment(start_s=start_s, end_s=end_s, text=text))
-        return Transcript(
-            language=language, duration_s=duration_s, segments=tuple(segments)
-        )
+        return Transcript(language=language, duration_s=duration_s, segments=tuple(segments))
 
 
 def speech_chunks(

@@ -30,9 +30,7 @@ from tests.fakes import FakeObjectStore
 MISSING_ID = "01a251e0-0000-7000-8000-000000000000"
 
 
-def assert_error(
-    response: Response, status: int, code: str | None = None
-) -> ErrorOut:
+def assert_error(response: Response, status: int, code: str | None = None) -> ErrorOut:
     """Assert the status and that the body validates against the one schema."""
 
     assert response.status_code == status, response.text
@@ -57,9 +55,7 @@ def fake_store() -> FakeObjectStore:
 
 
 @pytest.fixture
-def api_overrides(
-    uow: UnitOfWork, fake_store: FakeObjectStore
-) -> dict[Any, Any]:
+def api_overrides(uow: UnitOfWork, fake_store: FakeObjectStore) -> dict[Any, Any]:
     return {
         get_match_service: lambda: MatchService(uow, store=fake_store),
         get_media_service: lambda: MediaService(uow, store=fake_store),
@@ -162,8 +158,8 @@ async def test_person_and_episode_routes(client: AsyncClient) -> None:
 async def test_storage_roots_routes_are_gone(client: AsyncClient) -> None:
     # Storage-root ingest was removed (feat(storage)!): no roots list or
     # browse endpoint — a re-added route answering 200 must fail here.
-    assert (await client.get('/api/storage/roots')).status_code == 404
-    assert (await client.get('/api/storage/roots/podcasts/browse')).status_code == 404
+    assert (await client.get("/api/storage/roots")).status_code == 404
+    assert (await client.get("/api/storage/roots/podcasts/browse")).status_code == 404
 
 
 async def test_create_and_ingest_reject_removed_path_fields(
@@ -211,9 +207,7 @@ async def test_create_and_ingest_reject_removed_path_fields(
 async def test_split_route(client: AsyncClient, uow: UnitOfWork) -> None:
     show = await ShowService(uow).create("Split API Show")
     season, _count = await SeasonService(uow).create(show.id, "Season 1")
-    episode = await EpisodeService(uow).create(
-        show.id, "Split API Episode", season_id=season.id
-    )
+    episode = await EpisodeService(uow).create(show.id, "Split API Episode", season_id=season.id)
     first = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=0.0, end_s=1.0)
     second = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=1.0, end_s=2.0)
     third = SpeakerTurn(episode_id=episode.id, cluster="S0", start_s=2.0, end_s=3.0)
@@ -400,9 +394,7 @@ def test_error_responses_are_documented() -> None:
 
     # The raw-bytes project PUT must document its binary request body (the
     # generated web types need it; FastAPI cannot infer a body here).
-    put_body = schema["paths"]["/api/episodes/{episode_id}/edit/project"]["put"][
-        "requestBody"
-    ]
+    put_body = schema["paths"]["/api/episodes/{episode_id}/edit/project"]["put"]["requestBody"]
     assert put_body["required"] is True
     assert put_body["content"]["application/octet-stream"]["schema"] == {
         "type": "string",
@@ -419,9 +411,7 @@ def test_error_responses_are_documented() -> None:
             if method == "parameters":
                 continue
             for status, response in operation.get("responses", {}).items():
-                if status.startswith("2") or (
-                    path in {"/readyz"} and status == "503"
-                ):
+                if status.startswith("2") or (path in {"/readyz"} and status == "503"):
                     continue
                 for media, content in (response.get("content") or {}).items():
                     expected_ref = structured.get(

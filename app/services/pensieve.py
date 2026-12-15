@@ -181,8 +181,7 @@ FRAMING_MIN_TRACK_SUPPORT = 0.25
 no knob for it (yet)."""
 
 _INSERT_PERSON = (
-    "INSERT INTO person (id, name, role, aliases_json, created_at) "
-    "VALUES (?, ?, ?, ?, ?)"
+    "INSERT INTO person (id, name, role, aliases_json, created_at) VALUES (?, ?, ?, ?, ?)"
 )
 _INSERT_SEAT = (
     "INSERT INTO seat "
@@ -241,14 +240,10 @@ class PensieveExportService(BaseService):
         models_store: ObjectStore | None = None,
     ) -> None:
         super().__init__(uow)
-        self._exports_dir = Path(
-            settings.exports_dir if exports_dir is None else exports_dir
-        )
+        self._exports_dir = Path(settings.exports_dir if exports_dir is None else exports_dir)
         self._exports_store_injected = exports_store
         self._exports_store_cache: ObjectStore | None = None
-        self._models_dir = Path(
-            settings.models_dir if models_dir is None else models_dir
-        )
+        self._models_dir = Path(settings.models_dir if models_dir is None else models_dir)
         self._models_store_injected = models_store
         self._models_store_cache: ObjectStore | None = None
         # Bucket weights downloaded to scratch for one export (deleted after).
@@ -367,13 +362,9 @@ class PensieveExportService(BaseService):
             await report(0.85, "publishing export")
             generation = uuid4().hex
             await self._publish_to_store(temporary, target.name, generation)
-            await anyio.to_thread.run_sync(
-                partial(shutil.rmtree, temporary, ignore_errors=True)
-            )
+            await anyio.to_thread.run_sync(partial(shutil.rmtree, temporary, ignore_errors=True))
         except BaseException:
-            await anyio.to_thread.run_sync(
-                partial(shutil.rmtree, temporary, True)
-            )
+            await anyio.to_thread.run_sync(partial(shutil.rmtree, temporary, True))
             raise
         finally:
             self._cleanup_temp_models()
@@ -414,9 +405,7 @@ class PensieveExportService(BaseService):
             generation=generation,
         )
 
-    async def _publish_to_store(
-        self, temporary: Path, slug: str, generation: str
-    ) -> None:
+    async def _publish_to_store(self, temporary: Path, slug: str, generation: str) -> None:
         """PUT the built tree to one generation; manifest, then pointer, last."""
 
         store = self._exports_store
@@ -430,9 +419,7 @@ class PensieveExportService(BaseService):
             relative = path.relative_to(temporary).as_posix()
             if relative == MANIFEST_NAME:
                 continue
-            await put_stream_file(
-                store, pensieve_file_key(slug, generation, relative), path
-            )
+            await put_stream_file(store, pensieve_file_key(slug, generation, relative), path)
         manifest_path = temporary / MANIFEST_NAME
         await put_stream_file(
             store, pensieve_file_key(slug, generation, MANIFEST_NAME), manifest_path
@@ -444,9 +431,7 @@ class PensieveExportService(BaseService):
 
     # ------------------------------------------------------------------ internals
 
-    async def _thresholds(
-        self, voice_model_id: UUID | None
-    ) -> tuple[float, float, str]:
+    async def _thresholds(self, voice_model_id: UUID | None) -> tuple[float, float, str]:
         """Measured thresholds from the voice model, else the app settings."""
 
         return await resolve_match_thresholds(self._uow, voice_model_id)
@@ -506,9 +491,7 @@ class PensieveExportService(BaseService):
         if explicit_id is not None:
             model = await self._uow.repository(Model).require(explicit_id)
             if model.kind != kind:
-                raise InvalidOperationError(
-                    f"model {explicit_id} is {model.kind!r}, not {kind!r}"
-                )
+                raise InvalidOperationError(f"model {explicit_id} is {model.kind!r}, not {kind!r}")
             return model, await self._resolve_model_file(model)
 
         for candidate in await self._uow.repo(ModelRepository).list_by_kind(kind):
@@ -541,19 +524,15 @@ class PensieveExportService(BaseService):
         except StorageError:
             return None
         try:
-            cache = shared_model_cache(
-                self._models_dir, settings.storage_cache_max_bytes
-            )
+            cache = shared_model_cache(self._models_dir, settings.storage_cache_max_bytes)
             return await cache.materialize_file(
                 self._models_store, relative, expect_sha256=expect_sha256
             )
-        except (StorageError, OSError):
+        except StorageError, OSError:
             pass  # scratch-download fallback below
         return await self._download_model_temp(key, expect_sha256=expect_sha256)
 
-    async def _download_model_temp(
-        self, key: str, *, expect_sha256: str | None
-    ) -> Path | None:
+    async def _download_model_temp(self, key: str, *, expect_sha256: str | None) -> Path | None:
         """Download one bucket weight to scratch (deleted after the export)."""
 
         store = self._models_store
@@ -581,9 +560,7 @@ class PensieveExportService(BaseService):
             return None
         finally:
             with anyio.CancelScope(shield=True):
-                await anyio.to_thread.run_sync(
-                    partial(_close_stream_quietly, streamed.stream)
-                )
+                await anyio.to_thread.run_sync(partial(_close_stream_quietly, streamed.stream))
         if expect_sha256 is not None and digest.hexdigest() != expect_sha256:
             return None
         return path
@@ -862,9 +839,7 @@ def _write_tree(
     )
     (root / "thresholds.toml").write_text(thresholds, encoding="utf-8", newline="\n")
     (root / "README.md").write_text(readme, encoding="utf-8", newline="\n")
-    (root / THIRD_PARTY_NOTICES).write_text(
-        _render_notices(), encoding="utf-8", newline="\n"
-    )
+    (root / THIRD_PARTY_NOTICES).write_text(_render_notices(), encoding="utf-8", newline="\n")
 
     weights_dir = root / "weights"
     weights_dir.mkdir()
@@ -965,9 +940,7 @@ def _write_profile_metadata(
         "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
         (
             "dossier",
-            json.dumps(
-                {"version": version, "exported_at": exported_at}, sort_keys=True
-            ),
+            json.dumps({"version": version, "exported_at": exported_at}, sort_keys=True),
         ),
     )
 

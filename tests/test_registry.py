@@ -81,6 +81,5 @@ def test_model_directory_is_scanned() -> None:
     assert validate_registries() == []
     assert MODEL_REGISTRY
     assert all(
-        model.__module__.startswith("app.models.")
-        for _name, model in MODEL_REGISTRY.items()
+        model.__module__.startswith("app.models.") for _name, model in MODEL_REGISTRY.items()
     )

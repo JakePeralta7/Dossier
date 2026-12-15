@@ -69,10 +69,7 @@ def test_non_mapping_consent_is_invalid() -> None:
 
 def test_naive_timestamps_are_read_as_utc() -> None:
     assert (
-        consent_state(
-            {"granted": True, "expires_at": "2026-06-01T12:00:00"}, now=NOW
-        )
-        == "expired"
+        consent_state({"granted": True, "expires_at": "2026-06-01T12:00:00"}, now=NOW) == "expired"
     )
     assert (
         consent_state(
@@ -209,9 +206,10 @@ def test_minimal_export_shape_is_derived_not_trusted() -> None:
         "granted": False,
         "status": "withdrawn",
     }
-    assert minimal_consent(
-        {"granted": True, "expires_at": "2020-01-01T00:00:00Z"}
-    ) == {"granted": False, "status": "expired"}
+    assert minimal_consent({"granted": True, "expires_at": "2020-01-01T00:00:00Z"}) == {
+        "granted": False,
+        "status": "expired",
+    }
 
 
 def test_minimal_export_keeps_only_sorted_scopes() -> None:

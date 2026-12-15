@@ -53,9 +53,7 @@ def sha256_file(path: Path | str, *, chunk_size: int = CHUNK_SIZE) -> str:
 
 
 async def sha256_file_async(path: Path | str, *, chunk_size: int = CHUNK_SIZE) -> str:
-    return await anyio.to_thread.run_sync(
-        partial(sha256_file, Path(path), chunk_size=chunk_size)
-    )
+    return await anyio.to_thread.run_sync(partial(sha256_file, Path(path), chunk_size=chunk_size))
 
 
 def slugify(value: str, *, fallback: str = "episode", max_length: int = 80) -> str:
@@ -213,9 +211,7 @@ def stage_uploads_with_digests(
     if not items:
         raise ValueError("no files were uploaded")
     if len(items) > max_files:
-        raise ValueError(
-            f"too many files: {len(items)} exceeds the {max_files}-file upload quota"
-        )
+        raise ValueError(f"too many files: {len(items)} exceeds the {max_files}-file upload quota")
     upload_dir.mkdir(parents=True, exist_ok=True)
     temp_root = Path(tempfile.mkdtemp(prefix="dossier-upload-", dir=upload_dir))
 
@@ -250,9 +246,7 @@ def stage_uploads_with_digests(
                 while chunk := item.stream.read(CHUNK_SIZE):
                     total_bytes += len(chunk)
                     if total_bytes > max_bytes:
-                        raise ValueError(
-                            f"upload exceeds the {max_bytes}-byte quota"
-                        )
+                        raise ValueError(f"upload exceeds the {max_bytes}-byte quota")
                     digest.update(chunk)
                     handle.write(chunk)
             digests[relative.as_posix()] = digest.hexdigest()

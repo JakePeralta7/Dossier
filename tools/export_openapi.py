@@ -48,8 +48,7 @@ def check_types(rendered: str) -> int:
     node = _node_command()
     if node is None or not TYPES_GENERATOR.is_file():
         print(
-            "--check-types needs Node and the codegen workspace; "
-            "run `npm install` in web/codegen",
+            "--check-types needs Node and the codegen workspace; run `npm install` in web/codegen",
             file=sys.stderr,
         )
         return 1

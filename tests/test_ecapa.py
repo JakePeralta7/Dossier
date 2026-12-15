@@ -44,16 +44,8 @@ def _tiny_ecapa_onnx(
     graph = helper.make_graph(
         nodes,
         "synthetic-ecapa",
-        [
-            helper.make_tensor_value_info(
-                "feature", TensorProto.FLOAT, [batch_dim, frames, 80]
-            )
-        ],
-        [
-            helper.make_tensor_value_info(
-                "embedding", TensorProto.FLOAT, [batch_dim, output_dim]
-            )
-        ],
+        [helper.make_tensor_value_info("feature", TensorProto.FLOAT, [batch_dim, frames, 80])],
+        [helper.make_tensor_value_info("embedding", TensorProto.FLOAT, [batch_dim, output_dim])],
         initializer=[
             numpy_helper.from_array(weight, name="weight"),
             numpy_helper.from_array(
@@ -188,17 +180,13 @@ def test_ecapa_onnx_batched_embedding_matches_per_sample(tmp_path: Path) -> None
         for amp, freq in [(0.2, 220), (0.1, 330), (0.3, 440)]
     ]
     batched = [np.asarray(vector) for vector in embedder.embed_blocking(samples)]
-    singles = [
-        np.asarray(embedder.embed_blocking([sample])[0]) for sample in samples
-    ]
+    singles = [np.asarray(embedder.embed_blocking([sample])[0]) for sample in samples]
     assert len(batched) == len(samples)
     for batched_vector, single_vector in zip(batched, singles, strict=True):
         assert np.allclose(batched_vector, single_vector, rtol=1e-5, atol=1e-6)
 
 
-def _tiny_ecapa_files(
-    tmp_path: Path, *, embedding_size: int = 192
-) -> tuple[Path, Path]:
+def _tiny_ecapa_files(tmp_path: Path, *, embedding_size: int = 192) -> tuple[Path, Path]:
     import torch
 
     from dossier_training.voice.ecapa import EcapaExportConfig, _build_embedding_model
@@ -254,9 +242,7 @@ def test_ecapa_export_round_trips_through_the_app_backend(tmp_path: Path) -> Non
     from app.embed.voice import EcapaOnnxEmbedder
 
     embedder = EcapaOnnxEmbedder(result.onnx)
-    vector = np.asarray(
-        embedder.embed_blocking([np.zeros(16_000, dtype=np.float32)])[0]
-    )
+    vector = np.asarray(embedder.embed_blocking([np.zeros(16_000, dtype=np.float32)])[0])
     assert vector.shape == (192,)
     assert np.linalg.norm(vector) == pytest.approx(1.0, abs=1e-5)
 
@@ -374,10 +360,7 @@ def test_speechbrain_frontend_parity_with_genuine_speechbrain() -> None:
         mine = speechbrain_fbank(sample, sample_rate=16_000, n_mels=80)
         assert mine.shape == reference.shape
         assert float(np.abs(mine - reference).max()) <= SB_FEATURE_TOLERANCE
-        assert (
-            float(np.abs(mean_normalise(mine) - reference_normed).max())
-            <= SB_FEATURE_TOLERANCE
-        )
+        assert float(np.abs(mean_normalise(mine) - reference_normed).max()) <= SB_FEATURE_TOLERANCE
 
 
 def test_speechbrain_and_vendored_ecapa_agree_on_same_weights() -> None:
@@ -391,13 +374,9 @@ def test_speechbrain_and_vendored_ecapa_agree_on_same_weights() -> None:
 
     torch.manual_seed(0)
     channels = [32, 32, 32, 32, 96]
-    genuine = SpeechBrainEcapa(
-        input_size=80, channels=channels, lin_neurons=192
-    ).eval()
+    genuine = SpeechBrainEcapa(input_size=80, channels=channels, lin_neurons=192).eval()
     vendored = _build_embedding_model(
-        EcapaExportConfig(
-            checkpoint=Path("unused.ckpt"), channels=tuple(channels)
-        )
+        EcapaExportConfig(checkpoint=Path("unused.ckpt"), channels=tuple(channels))
     ).eval()
     vendored.load_state_dict(genuine.state_dict())
 
@@ -405,17 +384,15 @@ def test_speechbrain_and_vendored_ecapa_agree_on_same_weights() -> None:
     with torch.no_grad():
         expected = genuine(features, torch.ones(1)).reshape(-1)
         actual = vendored(features).reshape(-1)
-    cosine = float(
-        torch.nn.functional.cosine_similarity(expected, actual, dim=0).item()
-    )
+    cosine = float(torch.nn.functional.cosine_similarity(expected, actual, dim=0).item())
     assert cosine >= 0.99999
 
 
 def test_bundled_ecapa_graph_metadata_declares_speechbrain_frontend_192() -> None:
-    onnx = pytest.importorskip('onnx', reason='onnx metadata reader is not in the base env')
+    onnx = pytest.importorskip("onnx", reason="onnx metadata reader is not in the base env")
     from app.services.model_download import BUNDLED_MODEL_ASSETS_DIR
 
-    bundled = BUNDLED_MODEL_ASSETS_DIR / 'ecapa.onnx'
+    bundled = BUNDLED_MODEL_ASSETS_DIR / "ecapa.onnx"
     assert bundled.is_file()
 
     model = onnx.load(str(bundled), load_external_data=False)
@@ -423,5 +400,5 @@ def test_bundled_ecapa_graph_metadata_declares_speechbrain_frontend_192() -> Non
 
     # A re-pin that drops the SpeechBrain front end or changes the output
     # width must fail here, before any backend loads the graph.
-    assert metadata['frontend'] == 'speechbrain-fbank'
-    assert metadata['output_dim'] == '192'
+    assert metadata["frontend"] == "speechbrain-fbank"
+    assert metadata["output_dim"] == "192"

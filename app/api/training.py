@@ -61,9 +61,7 @@ async def create_training_run(
     )
 
 
-@router.get(
-    "/api/training/runs", response_model=Page[ModelOut], responses=errors(422)
-)
+@router.get("/api/training/runs", response_model=Page[ModelOut], responses=errors(422))
 async def list_training_runs(
     service: TrainingRunServiceDep,
     kind: Annotated[ModelKind | None, Query()] = None,

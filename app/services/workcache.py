@@ -215,9 +215,7 @@ async def pinned_source_paths(
 ) -> AsyncIterator[dict[UUID, Path]]:
     """``pin_sources`` scoped to a ``with`` block, unpinned shielded."""
 
-    paths, pinned = await pin_sources(
-        store, cache, sources, digest_sources=digest_sources
-    )
+    paths, pinned = await pin_sources(store, cache, sources, digest_sources=digest_sources)
     try:
         yield paths
     finally:
@@ -238,9 +236,7 @@ async def pinned_source_path(
 ) -> AsyncIterator[Path]:
     """One source's pinned local path (``sources`` supplies sibling digests)."""
 
-    async with pinned_source_paths(
-        store, cache, sources, digest_sources=digest_sources
-    ) as paths:
+    async with pinned_source_paths(store, cache, sources, digest_sources=digest_sources) as paths:
         yield paths[source_id]
 
 
@@ -284,9 +280,7 @@ async def pin_resources(
             key = by_id_key.get(record.id)
             if key is None:
                 continue
-            index = next(
-                i for i, request in enumerate(requests) if request.key == key
-            )
+            index = next(i for i, request in enumerate(requests) if request.key == key)
             path = materialized[index]
             resolved[record.id] = path
             if key not in seen_keys:

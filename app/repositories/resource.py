@@ -52,11 +52,7 @@ class ResourceRepository(BaseRepository[ShowResource]):
     ) -> list[ShowResource]:
         stmt = (
             self._select()
-            .where(
-                *self._filters(
-                    show_id, kind=kind, include_archived=include_archived
-                )
-            )
+            .where(*self._filters(show_id, kind=kind, include_archived=include_archived))
             .order_by(*self._order_by())
             .limit(limit)
             .offset(offset)
@@ -78,17 +74,11 @@ class ResourceRepository(BaseRepository[ShowResource]):
         stmt = (
             select(func.count())
             .select_from(ShowResource)
-            .where(
-                *self._filters(
-                    show_id, kind=kind, include_archived=include_archived
-                )
-            )
+            .where(*self._filters(show_id, kind=kind, include_archived=include_archived))
         )
         return int((await self._session.scalar(stmt)) or 0)
 
-    async def find_active(
-        self, show_id: UUID, kind: str, name: str
-    ) -> ShowResource | None:
+    async def find_active(self, show_id: UUID, kind: str, name: str) -> ShowResource | None:
         """The active row with this name, compared case-insensitively by CITEXT."""
 
         stmt = self._select().where(
@@ -110,9 +100,7 @@ class ResourceRepository(BaseRepository[ShowResource]):
         )
         return int((await self._session.scalar(stmt)) or 0)
 
-    async def require_in_show(
-        self, show_id: UUID, resource_id: UUID
-    ) -> ShowResource:
+    async def require_in_show(self, show_id: UUID, resource_id: UUID) -> ShowResource:
         """One resource scoped to its show; another show's id is a 404."""
 
         stmt = self._select().where(

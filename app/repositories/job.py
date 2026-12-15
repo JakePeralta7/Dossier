@@ -26,9 +26,7 @@ class JobRepository(BaseRepository[Job]):
 
     async def active(self) -> list[Job]:
         stmt = (
-            self._select()
-            .where(Job.status.in_(("queued", "running")))
-            .order_by(*self._order_by())
+            self._select().where(Job.status.in_(("queued", "running"))).order_by(*self._order_by())
         )
         return list((await self._session.scalars(stmt)).all())
 
@@ -44,9 +42,7 @@ class JobRepository(BaseRepository[Job]):
         )
         return list((await self._session.scalars(stmt)).all())
 
-    async def by_input(
-        self, episode_id: UUID | None, kind: str, input_hash: str
-    ) -> Job | None:
+    async def by_input(self, episode_id: UUID | None, kind: str, input_hash: str) -> Job | None:
         """The job for one (episode, kind, config) input, if it exists.
 
         ``Job.episode_id.is_(None)`` is explicit: the partial unique index cannot
@@ -54,9 +50,7 @@ class JobRepository(BaseRepository[Job]):
         """
 
         episode_filter = (
-            Job.episode_id.is_(None)
-            if episode_id is None
-            else Job.episode_id == episode_id
+            Job.episode_id.is_(None) if episode_id is None else Job.episode_id == episode_id
         )
         stmt = (
             self._select()

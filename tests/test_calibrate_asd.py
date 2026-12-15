@@ -67,9 +67,7 @@ def _fixture() -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any
 
 def test_calibrate_separable_fixture() -> None:
     asd, turns, tracks = _fixture()
-    report = cal.calibrate(
-        asd, turns, tracks, {"mic:alice": "Alice", "mic:bob": "Bob"}
-    )
+    report = cal.calibrate(asd, turns, tracks, {"mic:alice": "Alice", "mic:bob": "Bob"})
 
     assert report["legacy_entries_excluded"] == 1
     assert report["counts"]["turns_scored"] == 2
@@ -149,20 +147,13 @@ def test_build_rows_matches_brute_force_reference() -> None:
     expected = {}
     for turn_index, turn in enumerate(turns):
         for track_id, points in series.items():
-            in_turn = [
-                score
-                for ts, score in points
-                if turn["start_s"] <= ts <= turn["end_s"]
-            ]
+            in_turn = [score for ts, score in points if turn["start_s"] <= ts <= turn["end_s"]]
             if in_turn:
                 expected[(turn_index, track_id)] = (
                     max(in_turn),
                     1 if persons[track_id] == turn["person"] else 0,
                 )
-    got = {
-        (row["turn_index"], row["track_id"]): (row["score"], row["label"])
-        for row in rows
-    }
+    got = {(row["turn_index"], row["track_id"]): (row["score"], row["label"]) for row in rows}
     assert counts["rows"] == len(expected) == len(got)
     for key, (score, label) in expected.items():
         got_score, got_label = got[key]

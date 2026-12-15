@@ -15,6 +15,7 @@ Auto-assign policy, in one place:
   the margin gate, and a cluster far below the floor can never be assigned
   by corroboration alone. ``decide`` below is the whole rule.
 """
+
 from __future__ import annotations
 
 import bisect
@@ -55,9 +56,7 @@ def centroid(embeddings: Sequence[Sequence[float] | None]) -> tuple[float, ...] 
     return unit_vector(mean)
 
 
-def cosine(
-    left: Sequence[float] | None, right: Sequence[float] | None
-) -> float | None:
+def cosine(left: Sequence[float] | None, right: Sequence[float] | None) -> float | None:
     """Cosine of two vectors (unit-normalised copies), or ``None``."""
     a = unit_vector(left)
     b = unit_vector(right)
@@ -79,8 +78,7 @@ def rank_persons(
         scored.append((score, name, person_id))
     scored.sort(key=lambda item: (-item[0], item[1], str(item[2])))
     return [
-        RankedPerson(person_id=pid, person_name=name, score=score)
-        for score, name, pid in scored
+        RankedPerson(person_id=pid, person_name=name, score=score) for score, name, pid in scored
     ]
 
 
@@ -103,7 +101,9 @@ def _inside(ts: float, merged: Sequence[tuple[float, float]], starts: Sequence[f
     return index >= 0 and merged[index][0] <= ts < merged[index][1]
 
 
-def presence_rate(samples: Sequence[float], intervals: Sequence[tuple[float, float]]) -> float | None:
+def presence_rate(
+    samples: Sequence[float], intervals: Sequence[tuple[float, float]]
+) -> float | None:
     """Fraction of detection timestamps falling inside the mic intervals."""
     if not samples:
         return None
@@ -175,7 +175,9 @@ def asd_vote_counts(
     return votes, linked, linked > 0
 
 
-def corroboration_boosts(mic_lift_value: float | None, asd_votes: int) -> tuple[float, float, float]:
+def corroboration_boosts(
+    mic_lift_value: float | None, asd_votes: int
+) -> tuple[float, float, float]:
     """Bounded floor relief from corroboration: (mic, asd, total), each >= 0."""
     mic_boost = 0.0
     if mic_lift_value is not None and mic_lift_value > 0.0:
@@ -254,6 +256,7 @@ def precision_recall_at_gate(
     recall = tp / len(pairs) if pairs else 0.0
     separable = bool(pairs) and fp == 0 and tp == len(pairs)
     return precision, recall, separable
+
 
 __all__ = [
     "ASD_CORROBORATION_FLOOR",

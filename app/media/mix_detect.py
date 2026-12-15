@@ -147,8 +147,7 @@ def classify_mix_streams(
         and min(score.coefficients) >= MIN_COEFFICIENT
         and score.occupancy
         >= max(occupancy[other] for other in indexes if other != index) - OCCUPANCY_SLACK
-        and score.std
-        >= MIN_STD_RATIO * max(std[other] for other in indexes if other != index)
+        and score.std >= MIN_STD_RATIO * max(std[other] for other in indexes if other != index)
     ]
     if not qualified:
         return MixVerdict(

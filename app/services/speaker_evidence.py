@@ -122,9 +122,7 @@ def _clip01(value: float) -> float:
     return min(1.0, max(0.0, float(value)))
 
 
-def cosine(
-    left: Sequence[float] | None, right: Sequence[float] | None
-) -> float | None:
+def cosine(left: Sequence[float] | None, right: Sequence[float] | None) -> float | None:
     """Cosine similarity, or None for missing/mismatched/non-finite inputs."""
 
     a = unit_vector(left)
@@ -293,9 +291,7 @@ def face_voice_assessment(
     scored.sort(key=lambda item: (-item[2], item[1], str(item[0])))
     top_id, top_name, top_score = scored[0]
     runner = scored[1] if len(scored) > 1 else None
-    accepted = top_score >= FACE_VOICE_MIN_FRACTION and (
-        runner is None or top_score > runner[2]
-    )
+    accepted = top_score >= FACE_VOICE_MIN_FRACTION and (runner is None or top_score > runner[2])
     detail: dict[str, Any] = {
         "outcome": "accepted"
         if accepted
@@ -426,9 +422,7 @@ def decide_turn(
     )
 
 
-def _overlap_s(
-    seg_start: float, seg_end: float, turn: ResolvedTurnRef
-) -> float:
+def _overlap_s(seg_start: float, seg_end: float, turn: ResolvedTurnRef) -> float:
     if seg_end > seg_start:
         return max(
             0.0,
@@ -522,9 +516,7 @@ def segment_attribution(
         key: sum(end - start for start, end in merge_intervals(intervals))
         for key, intervals in per_person_intervals.items()
     }
-    unattributed_mass = sum(
-        end - start for start, end in merge_intervals(unattributed_intervals)
-    )
+    unattributed_mass = sum(end - start for start, end in merge_intervals(unattributed_intervals))
     fallback = stored_speaker or (best_cluster[2] if best_cluster else None) or UNKNOWN_SPEAKER
     if not per_person:
         return SegmentAttribution(None, None, None, None, fallback, False)
@@ -544,9 +536,9 @@ def segment_attribution(
     covers = winner_overlap > 0 if duration <= 0 else winner_overlap >= SEGMENT_COVERAGE * duration
     if not covers:
         return SegmentAttribution(None, None, None, None, fallback, tie)
-    mean_confidence = weighted_conf[(winner_id, winner_name)] / per_person_sum[
-        (winner_id, winner_name)
-    ]
+    mean_confidence = (
+        weighted_conf[(winner_id, winner_name)] / per_person_sum[(winner_id, winner_name)]
+    )
     competing_mass = sum(per_person.values()) + unattributed_mass
     ambiguity = winner_overlap / competing_mass if competing_mass > 0 else 1.0
     confidence = _clip01(mean_confidence * ambiguity)
@@ -560,6 +552,7 @@ def segment_attribution(
         speaker_label=winner_name,
         tie=tie,
     )
+
 
 def _cluster_ranks_before(
     candidate: tuple[float, float, str], best: tuple[float, float, str]

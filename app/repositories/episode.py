@@ -58,11 +58,7 @@ class EpisodeRepository(BaseRepository[Episode]):
         return list((await self._session.scalars(stmt)).all())
 
     async def count_for_show(self, show_id: UUID) -> int:
-        stmt = (
-            select(func.count())
-            .select_from(Episode)
-            .where(Episode.show_id == show_id)
-        )
+        stmt = select(func.count()).select_from(Episode).where(Episode.show_id == show_id)
         return int((await self._session.scalar(stmt)) or 0)
 
     async def list_all_with_sources(self) -> list[Episode]:
@@ -81,12 +77,8 @@ class EpisodeRepository(BaseRepository[Episode]):
         )
         return list((await self._session.scalars(stmt)).unique().all())
 
-    async def get_by_source_hash(
-        self, show_id: UUID, source_hash: str
-    ) -> Episode | None:
-        stmt = self._select().where(
-            Episode.show_id == show_id, Episode.source_hash == source_hash
-        )
+    async def get_by_source_hash(self, show_id: UUID, source_hash: str) -> Episode | None:
+        stmt = self._select().where(Episode.show_id == show_id, Episode.source_hash == source_hash)
         return await self._session.scalar(stmt)
 
     async def lock(self, episode_id: UUID) -> Episode:
@@ -123,9 +115,5 @@ class SourceRepository(BaseRepository[Source]):
         return (Source.kind, Source.key, Source.id)
 
     async def list_for_episode(self, episode_id: UUID) -> list[Source]:
-        stmt = (
-            self._select()
-            .where(Source.episode_id == episode_id)
-            .order_by(*self._order_by())
-        )
+        stmt = self._select().where(Source.episode_id == episode_id).order_by(*self._order_by())
         return list((await self._session.scalars(stmt)).all())

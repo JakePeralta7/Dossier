@@ -132,7 +132,7 @@ def _split(token: str) -> tuple[bytes, bytes]:
         raise _invalid()
     try:
         raw = _decode(token)
-    except (ValueError, binascii.Error):
+    except ValueError, binascii.Error:
         raise _invalid() from None
     if len(raw) <= _MAC_BYTES:
         raise _invalid()
@@ -161,11 +161,9 @@ def _parse(payload: bytes) -> EditToken:
         raise _invalid()
     try:
         expires_at = datetime.fromtimestamp(int(expiry_text), UTC)
-    except (OverflowError, OSError, ValueError):
+    except OverflowError, OSError, ValueError:
         raise _invalid() from None
-    return EditToken(
-        value="", episode_id=parsed_id, expires_at=expires_at, nonce=nonce
-    )
+    return EditToken(value="", episode_id=parsed_id, expires_at=expires_at, nonce=nonce)
 
 
 def _encode(raw: bytes) -> str:

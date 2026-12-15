@@ -115,7 +115,6 @@ async def test_probe_async_passes_url_verbatim(monkeypatch: pytest.MonkeyPatch) 
     assert "X-Amz-Signature" not in formatted
 
 
-
 def test_probe_url_describe_error_never_leaks_signature_or_cause(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -160,6 +159,7 @@ def test_probe_url_describe_error_never_leaks_signature_or_cause(
     formatted = "".join(traceback.format_exception(caught.value))
     assert "SIGNATURESECRET" not in formatted
     assert "X-Amz-Signature" not in formatted
+
 
 def _ffmpeg(argv: list[str]) -> None:
     subprocess.run(argv, check=True, capture_output=True)
@@ -317,9 +317,7 @@ def test_probe_ignores_attached_picture_cover_art(tmp_path: Path) -> None:
     assert result.audio.codec == "mp3"
 
 
-def test_probe_times_out_on_a_hanging_open(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_probe_times_out_on_a_hanging_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     clip = make_video(tmp_path / "clip.mp4", audio=True)
 
     def hanging_open(*_args: object, **_kwargs: object) -> None:
@@ -436,8 +434,7 @@ def test_unknown_toml_key_is_rejected(tmp_path: Path) -> None:
     root = tmp_path / "bundle"
     make_video(root / "angles" / "wide.mp4")
     (root / "episode.toml").write_text(
-        'kind = "program"\nbogus = 1\n\n[[angles]]\n'
-        'key = "wide"\npath = "angles/wide.mp4"\n',
+        'kind = "program"\nbogus = 1\n\n[[angles]]\nkey = "wide"\npath = "angles/wide.mp4"\n',
         encoding="utf-8",
     )
 
@@ -494,12 +491,8 @@ def _three_stream_result(path: Path, *, titles: tuple[str, ...]) -> ProbeResult:
             disposition=frozenset({"default"}),
         ),
         extra_audio_streams=(
-            AudioInfo(
-                index=2, codec="pcm_s24le", sample_rate=48000, channels=1, title=titles[1]
-            ),
-            AudioInfo(
-                index=3, codec="pcm_s24le", sample_rate=48000, channels=1, title=titles[2]
-            ),
+            AudioInfo(index=2, codec="pcm_s24le", sample_rate=48000, channels=1, title=titles[1]),
+            AudioInfo(index=3, codec="pcm_s24le", sample_rate=48000, channels=1, title=titles[2]),
         ),
         programs=(
             ProgramInfo(
@@ -532,9 +525,7 @@ def test_discover_splits_streams_by_the_content_verdict(
     bundle = discover(path)
 
     assert [
-        (source.kind, source.stream_index)
-        for source in bundle.sources
-        if source.kind != "angle"
+        (source.kind, source.stream_index) for source in bundle.sources if source.kind != "angle"
     ] == [("mixed", 1), ("mic", 2), ("mic", 3)]
     assert [source.key for source in bundle.mics] == ["illor", "vered"]
     assert any("reconstructs the others" in warning for warning in bundle.warnings)
@@ -563,9 +554,11 @@ def test_discover_keeps_every_stream_when_no_mix_is_detected(
 
     bundle = discover(path)
 
-    assert [
-        source.kind for source in bundle.sources if source.kind != "angle"
-    ] == ["mic", "mic", "mic"]
+    assert [source.kind for source in bundle.sources if source.kind != "angle"] == [
+        "mic",
+        "mic",
+        "mic",
+    ]
     assert [source.stream_index for source in bundle.mics] == [1, 2, 3]
     assert [source.key for source in bundle.mics] == ["illor", "vered", "shani"]
     assert bundle.mixed == ()
@@ -591,9 +584,11 @@ def test_discover_falls_back_to_all_mics_when_comparison_fails(
 
     bundle = discover(path)
 
-    assert [
-        source.kind for source in bundle.sources if source.kind != "angle"
-    ] == ["mic", "mic", "mic"]
+    assert [source.kind for source in bundle.sources if source.kind != "angle"] == [
+        "mic",
+        "mic",
+        "mic",
+    ]
     assert any("could not compare the audio tracks" in warning for warning in bundle.warnings)
 
 
@@ -652,9 +647,7 @@ def test_discover_uses_the_verdict_for_a_titled_mix(
     bundle = discover(path)
 
     assert [
-        (source.kind, source.stream_index)
-        for source in bundle.sources
-        if source.kind != "angle"
+        (source.kind, source.stream_index) for source in bundle.sources if source.kind != "angle"
     ] == [("mixed", 1), ("mic", 2), ("mic", 3)]
     assert [source.key for source in bundle.mixed] == ["program-mix"]
 
@@ -702,6 +695,7 @@ def test_a_single_audio_stream_is_the_mixed_source(
     # scan path names the program stream it selected.
     expected = [None] if layout == "file" else [1]
     assert [source.stream_index for source in bundle.mixed] == expected
+
 
 def test_error_reason_strips_query_tail() -> None:
     from app.media.probe import _error_reason

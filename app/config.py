@@ -1,4 +1,4 @@
-﻿"""Environment-driven settings plus the persisted operator-settings layer.
+"""Environment-driven settings plus the persisted operator-settings layer.
 
 Precedence for every field is **init kwargs > environment > persisted file >
 code defaults**. Environment *variables* (``DOSSIER_`` prefix) are still read;
@@ -73,9 +73,7 @@ YUNET_MODEL_FILENAME = "face_detection_yunet_2023mar.onnx"
 # OpenCV Zoo's SFace recognizer (Apache-2.0): 128-d output, stored zero-padded.
 SFACE_MODEL_FILENAME = "face_recognition_sface_2021dec.onnx"
 DIARIZATION_SEGMENTATION_FILENAME = "sherpa-onnx-pyannote-segmentation-3-0/model.onnx"
-DIARIZATION_EMBEDDING_FILENAME = (
-    "3dspeaker_speech_eres2net_sv_zh-cn_16k-common.onnx"
-)
+DIARIZATION_EMBEDDING_FILENAME = "3dspeaker_speech_eres2net_sv_zh-cn_16k-common.onnx"
 # The upstream *base* artifact is 512-d; the plan's vector(192) column and the
 # startup dimension check require this 192-d ERes2Net variant.
 ASD_MODEL_FILENAME = "asd.onnx"
@@ -159,17 +157,13 @@ def read_persisted_settings_file(
     except FileNotFoundError:
         return None
     except OSError as exc:
-        raise _persisted_error(
-            path, f"cannot be read ({exc.strerror or 'os error'})"
-        ) from None
+        raise _persisted_error(path, f"cannot be read ({exc.strerror or 'os error'})") from None
     if not path.is_file():
         raise _persisted_error(path, "is not a regular file")
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
-        raise _persisted_error(
-            path, f"cannot be read ({exc.strerror or 'os error'})"
-        ) from None
+        raise _persisted_error(path, f"cannot be read ({exc.strerror or 'os error'})") from None
     except UnicodeDecodeError:
         raise _persisted_error(path, "is not valid UTF-8") from None
     try:
@@ -194,9 +188,7 @@ def read_persisted_settings_file(
     marker = raw.get("setup_completed_at")
     if marker is not None and not isinstance(marker, str):
         raise _persisted_error(path, "setup_completed_at must be a string or null")
-    values = {
-        name: raw[name] for name in sorted(PERSISTED_FIELDS) if name in raw
-    }
+    values = {name: raw[name] for name in sorted(PERSISTED_FIELDS) if name in raw}
     return PersistedSettingsFile(
         path=path,
         schema_version=version,
@@ -245,9 +237,7 @@ class PersistedSettingsProvider:
                 return self._cached
             parsed = read_persisted_settings_file(self._config_dir)
             self._cached = parsed
-            self._signature = (
-                (parsed.mtime_ns, parsed.size_bytes) if parsed is not None else None
-            )
+            self._signature = (parsed.mtime_ns, parsed.size_bytes) if parsed is not None else None
             self._loaded = True
             return self._cached
 
@@ -298,8 +288,7 @@ def write_persisted_settings(
     unknown = sorted(set(values) - PERSISTED_FIELDS)
     if unknown:
         raise ValueError(
-            "persisted settings may only carry operator fields; refused: "
-            + ", ".join(unknown)
+            "persisted settings may only carry operator fields; refused: " + ", ".join(unknown)
         )
     payload: dict[str, Any] = {
         "schema_version": PERSISTED_SETTINGS_SCHEMA_VERSION,
@@ -345,9 +334,7 @@ class PersistedSettingsSource(PydanticBaseSettingsSource):
     so construction never proceeds on corrupt persisted state.
     """
 
-    def __init__(
-        self, settings_cls: type[BaseSettings], config_dir: Path | str
-    ) -> None:
+    def __init__(self, settings_cls: type[BaseSettings], config_dir: Path | str) -> None:
         super().__init__(settings_cls)
         self.config_dir = Path(config_dir)
         self.parsed: PersistedSettingsFile | None
@@ -356,9 +343,7 @@ class PersistedSettingsSource(PydanticBaseSettingsSource):
         except ValueError:
             self.parsed = None
 
-    def get_field_value(
-        self, field: FieldInfo, field_name: str
-    ) -> tuple[Any, str, bool]:
+    def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
         if self.parsed is not None and field_name in PERSISTED_FIELDS:
             return self.parsed.values.get(field_name), field_name, False
         return None, field_name, False
@@ -383,9 +368,7 @@ class _BlankAsAbsentEnvSource(EnvSettingsSource):
     and code defaults apply only when the persisted file lacks the field.
     """
 
-    def get_field_value(
-        self, field: FieldInfo, field_name: str
-    ) -> tuple[Any, str, bool]:
+    def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
         value, key, is_complex = super().get_field_value(field, field_name)
         if (
             field_name in _BLANK_AS_ABSENT_ENV_FIELDS
@@ -459,9 +442,7 @@ class Settings(BaseSettings):
         # Provenance for the live re-read seam in app.storage: fields the
         # caller set explicitly must not be overridden by a later wizard
         # write, while env/file-sourced fields may be re-resolved live.
-        self._explicit_init_fields = frozenset(
-            name for name in values if not name.startswith("_")
-        )
+        self._explicit_init_fields = frozenset(name for name in values if not name.startswith("_"))
 
     env: Literal["dev", "prod"] = "dev"
 
@@ -629,9 +610,7 @@ class Settings(BaseSettings):
     def queue_name_set(self) -> frozenset[str]:
         """The configured queue names, parsed from the comma-separated value."""
 
-        return frozenset(
-            name.strip() for name in self.queue_names.split(",") if name.strip()
-        )
+        return frozenset(name.strip() for name in self.queue_names.split(",") if name.strip())
 
     @property
     def persisted_settings_file(self) -> Path:
@@ -758,17 +737,11 @@ class Settings(BaseSettings):
     # explicit DOSSIER_*_MODEL_PATH wins. SFace is bundled; ArcFace is opt-in
     # (non-commercial), so its path has no default.
     face_model_path: Path = Path("/data/models") / YUNET_MODEL_FILENAME
-    diarization_segmentation_model: Path = (
-        Path("/data/models") / DIARIZATION_SEGMENTATION_FILENAME
-    )
-    diarization_embedding_model: Path = (
-        Path("/data/models") / DIARIZATION_EMBEDDING_FILENAME
-    )
+    diarization_segmentation_model: Path = Path("/data/models") / DIARIZATION_SEGMENTATION_FILENAME
+    diarization_embedding_model: Path = Path("/data/models") / DIARIZATION_EMBEDDING_FILENAME
     voice_model_path: Path = Path("/data/models") / DIARIZATION_EMBEDDING_FILENAME
     asd_model_path: Path = Path("/data/models") / ASD_MODEL_FILENAME
-    face_embed_model_path: Path | None = (
-        Path("/data/models") / SFACE_MODEL_FILENAME
-    )
+    face_embed_model_path: Path | None = Path("/data/models") / SFACE_MODEL_FILENAME
     # No default artifact: without it the VAD falls back to the energy gate.
     vad_model_path: Path | None = None
     # Local speech recognition (the ``transcribe`` task). ``faster-whisper`` is
@@ -861,8 +834,7 @@ class Settings(BaseSettings):
             password = self.database_password_file.read_text(encoding="utf-8").strip()
         except OSError as exc:
             raise ValueError(
-                f"cannot read DOSSIER_DATABASE_PASSWORD_FILE "
-                f"({self.database_password_file}): {exc}"
+                f"cannot read DOSSIER_DATABASE_PASSWORD_FILE ({self.database_password_file}): {exc}"
             ) from exc
         if not password:
             raise ValueError(
@@ -876,9 +848,7 @@ class Settings(BaseSettings):
             parsed = make_url(url_text)
             if parsed.password is not None:
                 return url_text
-            return parsed.set(password=password).render_as_string(
-                hide_password=False
-            )
+            return parsed.set(password=password).render_as_string(hide_password=False)
 
         self.database_url = complete(self.database_url)
         if self.migration_database_url is not None:

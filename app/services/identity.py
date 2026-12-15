@@ -147,14 +147,10 @@ class IdentityService(BaseService):
         """
 
         episode: Episode = await self._uow.repository(Episode).require(episode_id)
-        turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(
-            episode_id
-        )
-        floor, margin, threshold_source = await resolve_match_thresholds(
+        turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(episode_id)
+        floor, margin, threshold_source = await resolve_match_thresholds(self._uow, None)
+        face_floor, face_margin, face_threshold_source = await resolve_face_thresholds(
             self._uow, None
-        )
-        face_floor, face_margin, face_threshold_source = (
-            await resolve_face_thresholds(self._uow, None)
         )
         skipped: list[str] = []
 
@@ -162,9 +158,7 @@ class IdentityService(BaseService):
         if not clusters_present:
             skipped.append(SKIP_NO_TURNS)
 
-        sources = await self._uow.repo(SourceRepository).list_for_episode(
-            episode_id
-        )
+        sources = await self._uow.repo(SourceRepository).list_for_episode(episode_id)
         # No resolvable workspace reads the same as a missing artifact: a
         # skip reason, never an error.
         try:
@@ -191,8 +185,7 @@ class IdentityService(BaseService):
         if settings.voice_asnorm:
             samples = _samples_by_person(voice_rows)
             asnorm_cohorts = {
-                person_id: _cohort_excluding(samples, person_id)
-                for person_id in voice_centroids
+                person_id: _cohort_excluding(samples, person_id) for person_id in voice_centroids
             }
         if not voice_centroids:
             skipped.append(SKIP_NO_SHOW_VOICEPRINTS)
@@ -208,9 +201,7 @@ class IdentityService(BaseService):
             )
             if not face_prints:
                 skipped.append(SKIP_NO_FACEPRINTS)
-            tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(
-                episode_id
-            )
+            tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(episode_id)
         face_centroids = _centroids(face_prints)
 
         by_cluster: dict[str, dict[str, Any]] = {}
@@ -237,24 +228,19 @@ class IdentityService(BaseService):
             expected = expected_embedding_dimension("voice")
             if not isinstance(dimension, int) or dimension != expected:
                 skipped.append(
-                    f"cluster {cluster!r}: voiceprint dimension {dimension!r} "
-                    f"is not {expected}"
+                    f"cluster {cluster!r}: voiceprint dimension {dimension!r} is not {expected}"
                 )
                 continue
             query = _unit(entry.get("vector"), expected)
             if query is None:
-                skipped.append(
-                    f"cluster {cluster!r}: voiceprint has no usable vector"
-                )
+                skipped.append(f"cluster {cluster!r}: voiceprint has no usable vector")
                 continue
             query_quality = _quality(entry.get("quality"))
             # QMF-lite: a low-quality query must clear a higher gate. The
             # reported top-level ``match_floor`` stays the resolved floor;
             # this effective floor only gates this cluster's voice verdict.
             # With the default ``voice_qmf_k = 0`` it is the floor itself.
-            effective_floor = _effective_floor(
-                floor, query_quality, float(settings.voice_qmf_k)
-            )
+            effective_floor = _effective_floor(floor, query_quality, float(settings.voice_qmf_k))
             suggestions.append(
                 ClusterSuggestion(
                     cluster=cluster,
@@ -268,9 +254,7 @@ class IdentityService(BaseService):
                         asnorm_cohorts=asnorm_cohorts,
                     ),
                     face_suggestions=_face_suggestions(
-                        turns=[
-                            turn for turn in turns if turn.cluster == cluster
-                        ],
+                        turns=[turn for turn in turns if turn.cluster == cluster],
                         tracks=tracks,
                         centroids=face_centroids,
                         face_floor=face_floor,
@@ -356,9 +340,7 @@ def _face_suggestions(
                 candidates=_rank(query, centroids, face_floor, face_margin, "face"),
             )
         )
-    suggestions.sort(
-        key=lambda suggestion: (suggestion.start_s, str(suggestion.face_track_id))
-    )
+    suggestions.sort(key=lambda suggestion: (suggestion.start_s, str(suggestion.face_track_id)))
     return suggestions
 
 
@@ -404,9 +386,10 @@ def _face_provenance_accepted(
 
 
 def _overlaps(track: FaceTrack, turn: SpeakerTurn) -> bool:
-    return track.start_s <= float(cast(Any, turn.end_s)) and float(
-        cast(Any, turn.start_s)
-    ) <= track.end_s
+    return (
+        track.start_s <= float(cast(Any, turn.end_s))
+        and float(cast(Any, turn.start_s)) <= track.end_s
+    )
 
 
 def _centroids(
@@ -496,11 +479,7 @@ def _as_norm_score(
     sigma_q = float(np.std(query_scores))
     mu_e = float(np.mean(enrollment_scores))
     sigma_e = float(np.std(enrollment_scores))
-    if (
-        sigma_q <= 0.0
-        or sigma_e <= 0.0
-        or not np.isfinite([mu_q, sigma_q, mu_e, sigma_e]).all()
-    ):
+    if sigma_q <= 0.0 or sigma_e <= 0.0 or not np.isfinite([mu_q, sigma_q, mu_e, sigma_e]).all():
         return score
     return 0.5 * ((score - mu_q) / sigma_q + (score - mu_e) / sigma_e)
 
@@ -581,7 +560,7 @@ def _unit(raw: Any, dimension: int | None = None) -> np.ndarray | None:
         return None
     try:
         vector = np.asarray(raw, dtype=np.float64)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
     if vector.ndim != 1 or vector.size == 0:
         return None

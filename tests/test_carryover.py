@@ -46,9 +46,7 @@ async def _person(
     return await PersonService(uow).create(show_id, name, aliases=aliases or [])
 
 
-async def _episode(
-    uow: UnitOfWork, show_id: UUID, title: str, *, day: int
-) -> Episode:
+async def _episode(uow: UnitOfWork, show_id: UUID, title: str, *, day: int) -> Episode:
     when = _T0 + timedelta(days=day)
     return await uow.repository(Episode).add(
         Episode(show_id=show_id, title=title, created_at=when, updated_at=when)
@@ -135,7 +133,6 @@ async def _tier_scenario(uow: UnitOfWork) -> dict[str, Any]:
         await _source(uow, current.id, key, index, "angles/ep11_all.mov")
         await _turn(uow, current.id, f"mic:{key}")
 
-
     await _turn(uow, current.id, "mic:dana", start_s=20.0, end_s=32.0)
     await _turn(uow, current.id, "S0")
     # Release the fixture savepoint so a later refused write's rollback
@@ -156,9 +153,7 @@ def _by_cluster(preview: Any) -> dict[str, Any]:
 
 async def test_preview_tiers(uow: UnitOfWork) -> None:
     env = await _tier_scenario(uow)
-    preview = await MatchService(uow, store=FakeObjectStore()).preview_carryover(
-        env["current"].id
-    )
+    preview = await MatchService(uow, store=FakeObjectStore()).preview_carryover(env["current"].id)
     assert preview.template_episode_id == env["template"].id
     assert preview.template_episode_title == "Episode 10"
     rows = _by_cluster(preview)
@@ -224,9 +219,7 @@ async def test_preview_generic_agree_is_never_prechecked(uow: UnitOfWork) -> Non
     await _source(uow, current.id, "audio1", 1, "angles/ep11_all.mov")
     await _turn(uow, current.id, "mic:audio1")
 
-    preview = await MatchService(uow, store=FakeObjectStore()).preview_carryover(
-        current.id
-    )
+    preview = await MatchService(uow, store=FakeObjectStore()).preview_carryover(current.id)
     row = preview.rows[0]
     # Template and title both name Dana, but the key is the audio1 slot.
     assert row.template_person_id == dana.id
@@ -262,9 +255,7 @@ async def test_preview_abstains_without_template_or_for_s_clusters(
 async def test_preview_skips_already_confirmed_clusters(uow: UnitOfWork) -> None:
     env = await _tier_scenario(uow)
     service = MatchService(uow, store=FakeObjectStore())
-    await service.upsert(
-        env["current"].id, "mic:dana", person_id=env["dana"].id, confirmed=True
-    )
+    await service.upsert(env["current"].id, "mic:dana", person_id=env["dana"].id, confirmed=True)
     preview = await service.preview_carryover(env["current"].id)
     assert "mic:dana" not in _by_cluster(preview)
 
@@ -290,9 +281,7 @@ async def test_preview_excludes_foreign_template_person(uow: UnitOfWork) -> None
     await _source(uow, current.id, "dana", 1, "angles/ep11_all.mov")
     await _turn(uow, current.id, "mic:dana")
 
-    preview = await MatchService(uow, store=FakeObjectStore()).preview_carryover(
-        current.id
-    )
+    preview = await MatchService(uow, store=FakeObjectStore()).preview_carryover(current.id)
     row = preview.rows[0]
     # The foreign template person is excluded; the title proposal stands.
     assert row.template_person_id is None
@@ -328,10 +317,9 @@ async def test_preview_never_consults_voiceprint_scores(uow: UnitOfWork) -> None
         )
     )
     after = await service.preview_carryover(env["current"].id)
+
     def shape(p: Any) -> list[tuple[str, str, Any, bool]]:
-        return [
-            (r.cluster, r.tier, r.proposed_person_id, r.precheckable) for r in p.rows
-        ]
+        return [(r.cluster, r.tier, r.proposed_person_id, r.precheckable) for r in p.rows]
 
     assert shape(after) == shape(before)
     assert _by_cluster(after)["mic:dana"].tier == "agree"
@@ -445,9 +433,7 @@ async def test_confirm_carryover_refusals_are_atomic(uow: UnitOfWork) -> None:
     async def _assert_untouched(expected_matches: int = 0) -> None:
         assert len(await _current_matches(uow, current_id)) == expected_matches
         carry_events = [
-            e
-            for e in await _current_events(uow, current_id)
-            if "carryover_from" in e.payload
+            e for e in await _current_events(uow, current_id) if "carryover_from" in e.payload
         ]
         assert carry_events == []
 
@@ -523,9 +509,7 @@ async def test_confirm_carryover_refuses_already_confirmed(uow: UnitOfWork) -> N
     dana_id = env["dana_id"]
     noa_id = env["noa_id"]
     service = MatchService(uow, store=FakeObjectStore())
-    stamped = await service.upsert(
-        current_id, "mic:dana", person_id=dana_id, confirmed=True
-    )
+    stamped = await service.upsert(current_id, "mic:dana", person_id=dana_id, confirmed=True)
     stamped_id = stamped.id
 
     with pytest.raises(InvalidOperationError, match="already confirmed"):
@@ -551,9 +535,7 @@ async def test_carryover_api_routes(uow: UnitOfWork, client: AsyncClient) -> Non
     dana_id = env["dana_id"]
     noa_id = env["noa_id"]
 
-    preview_resp = await client.get(
-        f"/api/episodes/{current_id}/matches/carryover-preview"
-    )
+    preview_resp = await client.get(f"/api/episodes/{current_id}/matches/carryover-preview")
     assert preview_resp.status_code == 200
     body = preview_resp.json()
     assert body["episode_id"] == str(current_id)
@@ -562,9 +544,7 @@ async def test_carryover_api_routes(uow: UnitOfWork, client: AsyncClient) -> Non
     tiers = {row["cluster"]: row["tier"] for row in body["rows"]}
     assert tiers == {"mic:dana": "agree", "mic:noa": "agree"}
 
-    missing = await client.get(
-        f"/api/episodes/{new_uuid7()}/matches/carryover-preview"
-    )
+    missing = await client.get(f"/api/episodes/{new_uuid7()}/matches/carryover-preview")
     assert missing.status_code == 404
     assert missing.json()["code"] == "NotFoundError"
 
@@ -608,6 +588,7 @@ async def test_carryover_api_routes(uow: UnitOfWork, client: AsyncClient) -> Non
         },
     )
     assert missing_post.status_code == 404
+
 
 async def test_confirm_carryover_materialises_mic_resolution_e2e(
     uow: UnitOfWork,
@@ -660,9 +641,7 @@ async def test_confirm_carryover_materialises_mic_resolution_e2e(
     assert noa_turn.resolution_kind == "mic"
     assert noa_turn.resolved_person_id == env["noa_id"]
 
-    evidence = await uow.repo(TurnSpeakerEvidenceRepository).list_for_episode(
-        env["current_id"]
-    )
+    evidence = await uow.repo(TurnSpeakerEvidenceRepository).list_for_episode(env["current_id"])
     mic_rows = [row for row in evidence if row.kind == "mic"]
     assert {row.turn_id for row in mic_rows} == {dana_turn.id, noa_turn.id}
     assert {row.turn_id: row.person_id for row in mic_rows} == {

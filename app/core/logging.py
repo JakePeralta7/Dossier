@@ -67,8 +67,7 @@ class TokenRedactionFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.args, tuple):
             record.args = tuple(
-                redact_token(arg) if isinstance(arg, str) else arg
-                for arg in record.args
+                redact_token(arg) if isinstance(arg, str) else arg for arg in record.args
             )
         elif isinstance(record.args, dict):
             record.args = {

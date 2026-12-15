@@ -117,9 +117,7 @@ if __name__ == "__main__":
 class FakeCliRunner(FilmCraftRunner):
     """The real runner with the generated fake CLI as the child."""
 
-    def __init__(
-        self, script: Path, *, env: Mapping[str, str] | None = None
-    ) -> None:
+    def __init__(self, script: Path, *, env: Mapping[str, str] | None = None) -> None:
         super().__init__(sys.executable, env=env)
         self.script = str(script)
 
@@ -182,7 +180,7 @@ def _pid_alive(pid: int) -> bool:
         stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
         state = stat[stat.rindex(")") + 2 :].split(" ", 1)[0]
         return state != "Z"
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return True
 
 
@@ -233,9 +231,7 @@ async def test_run_script_names_the_failing_line_and_stderr(fake_cli: Path) -> N
     runner = FakeCliRunner(fake_cli, env={"FAKE_FAIL_AT": "2"})
 
     with pytest.raises(FilmCraftCommandError) as caught:
-        await runner.run_script(
-            [{"id": "first"}, {"id": "second"}, {"id": "third"}], timeout_s=30
-        )
+        await runner.run_script([{"id": "first"}, {"id": "second"}, {"id": "third"}], timeout_s=30)
 
     error = caught.value
     assert error.line == 2
@@ -267,9 +263,7 @@ async def test_nonzero_exit_is_returned_not_raised(fake_cli: Path) -> None:
 async def test_arguments_are_passed_literally(fake_cli: Path) -> None:
     literal = ["a;b", "two words", "quote'and\"double"]
 
-    result = await FakeCliRunner(fake_cli).run(
-        ["argv", *literal], timeout_s=30
-    )
+    result = await FakeCliRunner(fake_cli).run(["argv", *literal], timeout_s=30)
 
     assert result.exit_code == 0
     assert json.loads(result.stdout) == literal
@@ -278,9 +272,7 @@ async def test_arguments_are_passed_literally(fake_cli: Path) -> None:
 async def test_timeout_kills_the_child(fake_cli: Path, tmp_path: Path) -> None:
     pidfile = tmp_path / "timeout.pid"
     runner = FakeCliRunner(fake_cli)
-    task = asyncio.create_task(
-        runner.run(["sleep", "60", str(pidfile)], timeout_s=2.0)
-    )
+    task = asyncio.create_task(runner.run(["sleep", "60", str(pidfile)], timeout_s=2.0))
     pid = await _wait_for_pid(pidfile)
     started = time.monotonic()
 
@@ -307,9 +299,7 @@ async def test_cancellation_kills_the_child(fake_cli: Path, tmp_path: Path) -> N
 
 async def test_timeout_kills_the_grandchild(fake_cli: Path, tmp_path: Path) -> None:
     pidfile = tmp_path / "grandchild-timeout.pid"
-    task = asyncio.create_task(
-        FakeCliRunner(fake_cli).run(["spawn", str(pidfile)], timeout_s=2.0)
-    )
+    task = asyncio.create_task(FakeCliRunner(fake_cli).run(["spawn", str(pidfile)], timeout_s=2.0))
     grandchild = await _wait_for_pid(pidfile)
 
     with pytest.raises(FilmCraftTimeout):
@@ -318,13 +308,9 @@ async def test_timeout_kills_the_grandchild(fake_cli: Path, tmp_path: Path) -> N
     await _wait_pid_gone(grandchild)
 
 
-async def test_cancellation_kills_the_grandchild(
-    fake_cli: Path, tmp_path: Path
-) -> None:
+async def test_cancellation_kills_the_grandchild(fake_cli: Path, tmp_path: Path) -> None:
     pidfile = tmp_path / "grandchild-cancel.pid"
-    task = asyncio.create_task(
-        FakeCliRunner(fake_cli).run(["spawn", str(pidfile)], timeout_s=60)
-    )
+    task = asyncio.create_task(FakeCliRunner(fake_cli).run(["spawn", str(pidfile)], timeout_s=60))
     grandchild = await _wait_for_pid(pidfile)
 
     task.cancel()
@@ -336,9 +322,7 @@ async def test_cancellation_kills_the_grandchild(
 
 async def test_log_file_receives_both_streams(fake_cli: Path, tmp_path: Path) -> None:
     log_path = tmp_path / "logs" / "filmcraft.log"
-    runner = FakeCliRunner(
-        fake_cli, env={"FAKE_STDOUT": "hello out", "FAKE_STDERR": "hello err"}
-    )
+    runner = FakeCliRunner(fake_cli, env={"FAKE_STDOUT": "hello out", "FAKE_STDERR": "hello err"})
 
     await runner.run(["emit"], timeout_s=30, log_path=log_path)
 
@@ -401,6 +385,3 @@ async def test_run_script_writes_utf8_jsonl(fake_cli: Path, tmp_path: Path) -> N
     assert results == [{"id": "a", "line": 1, "ok": True, "result": {}}]
     raw = script_log.read_bytes().decode("utf-8")
     assert raw == json.dumps(commands[0], ensure_ascii=False) + "\n"
-
-
-

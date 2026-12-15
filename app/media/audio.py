@@ -90,9 +90,7 @@ def _open_input(path: Path, timeout_s: float, prefix: str) -> Any:
         raise MediaError(f"{prefix}: {_failure_reason(exc, path)}") from exc
 
 
-def _select_audio_stream(
-    container: Any, stream_index: int | None
-) -> tuple[Any | None, str | None]:
+def _select_audio_stream(container: Any, stream_index: int | None) -> tuple[Any | None, str | None]:
     """Resolve ``stream_index`` to an audio stream, or explain why not.
 
     An explicit index must name an audio stream (the per-speaker tracks in a
@@ -235,9 +233,7 @@ class _StreamEncoder:
         )
         self.stream.time_base = Fraction(1, sample_rate)
         self.sample_rate = sample_rate
-        self.resampler: Any = av.AudioResampler(
-            format="s16", layout="mono", rate=sample_rate
-        )
+        self.resampler: Any = av.AudioResampler(format="s16", layout="mono", rate=sample_rate)
         self.fifo: Any = av.AudioFifo()
         self.samples = 0
 
@@ -324,11 +320,7 @@ def _extract_selected(
                     break
                 _check_deadline(deadline, action)
                 packet_stream = packet.stream
-                index = (
-                    packet_stream.index
-                    if packet_stream is not None
-                    else packet.stream_index
-                )
+                index = packet_stream.index if packet_stream is not None else packet.stream_index
                 encoder = encoders.get(index) if index is not None else None
                 if encoder is None or index is None:
                     continue

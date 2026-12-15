@@ -56,9 +56,7 @@ class Source(UUIDPrimaryKeyMixin, Base):
     stream_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # ``program`` for the editorial angle, otherwise the bundle role.
     role: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
-    sha256: Mapped[str] = mapped_column(
-        Text, nullable=False, server_default=text("''")
-    )
+    sha256: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
     width: Mapped[int | None] = mapped_column(Integer, nullable=True)
     height: Mapped[int | None] = mapped_column(Integer, nullable=True)
     fps: Mapped[float | None] = mapped_column(Double, nullable=True)

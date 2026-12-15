@@ -28,9 +28,7 @@ END_CARD_MAX_S = 10.0
 END_CARD_TRANSITION_FRAMES = 12
 
 
-def brand_place_commands(
-    *, item: int, start_s: float, duration_s: float
-) -> list[Command]:
+def brand_place_commands(*, item: int, start_s: float, duration_s: float) -> list[Command]:
     """Place the imported brand asset on V2 over the program."""
 
     return [

@@ -153,11 +153,7 @@ def project_bytes(**overrides: Any) -> bytes:
             "project": {
                 "items": {
                     "1": {
-                        "kind": {
-                            "Media": {
-                                "media": {"File": {"path": "never/a/host/path.mp4"}}
-                            }
-                        }
+                        "kind": {"Media": {"media": {"File": {"path": "never/a/host/path.mp4"}}}}
                     },
                     "4": {
                         "kind": {
@@ -211,9 +207,7 @@ def store() -> FakeObjectStore:
 async def episode(uow: UnitOfWork) -> Episode:
     show = await uow.repository(Show).add(ShowFactory.build(name="Test Show"))
     row = await uow.repository(Episode).add(
-        EpisodeFactory.build(
-            show_id=show.id, workspace=WORKSPACE, title="Episode One"
-        )
+        EpisodeFactory.build(show_id=show.id, workspace=WORKSPACE, title="Episode One")
     )
     await uow.commit()
     uow.session.expunge(show)
@@ -229,9 +223,7 @@ async def store_revision(
     *,
     content: bytes | None = None,
 ) -> int:
-    service = EditProjectService(
-        uow, store=fake, exports_store=fake
-    )
+    service = EditProjectService(uow, store=fake, exports_store=fake)
     head = await service.head(episode.id)
     row = await service.store(
         episode.id,
@@ -295,7 +287,6 @@ async def add_source(
     return source
 
 
-
 # ------------------------------------------------------------------ exports
 
 
@@ -320,9 +311,7 @@ async def test_export_marker_last_publish_and_resolution(
     assert marker["sha256"] == outcome.sha256
     assert marker["size_bytes"] == len(b"export-bytes")
 
-    projects = EditProjectService(
-        uow, store=store, exports_store=store
-    )
+    projects = EditProjectService(uow, store=store, exports_store=store)
     resolved = await projects.resolve_export(episode.id, revision, "movie.mp4")
     assert resolved.key == media_key
     assert resolved.size_bytes == len(b"export-bytes")
@@ -335,9 +324,7 @@ async def test_export_marker_last_publish_and_resolution(
     with pytest.raises(NotFoundError):
         await projects.resolve_export(episode.id, revision, "missing.mp4")
     store.objects[marker_key] = saved
-    assert (await projects.resolve_export(episode.id, revision, "movie.mp4")).key == (
-        media_key
-    )
+    assert (await projects.resolve_export(episode.id, revision, "movie.mp4")).key == (media_key)
 
 
 async def test_export_second_publish_conflicts_and_winner_intact(
@@ -402,21 +389,15 @@ async def test_concurrent_export_conditional_put_exactly_one_winner(
         assert len(conflicts) == 1
 
         winner = outcomes[0]
-        marker = json.loads(
-            fake.objects[export_marker_key(episode_id, 1, "race.mp4")]
-        )
-        media = fake.objects[
-            export_media_key(episode_id, 1, "race.mp4", marker["generation"])
-        ]
+        marker = json.loads(fake.objects[export_marker_key(episode_id, 1, "race.mp4")])
+        media = fake.objects[export_media_key(episode_id, 1, "race.mp4", marker["generation"])]
         assert marker["sha256"] == winner.sha256
         assert hashlib.sha256(media).hexdigest() == winner.sha256
         # The loser's generation was cleaned up, never left to be resolved.
         generations = [
             key for key in fake.objects if "/generations/" in key and key.endswith("race.mp4")
         ]
-        assert generations == [
-            export_media_key(episode_id, 1, "race.mp4", marker["generation"])
-        ]
+        assert generations == [export_media_key(episode_id, 1, "race.mp4", marker["generation"])]
     finally:
         async with factory() as session:
             stored = await session.get(Show, show_id)
@@ -443,9 +424,7 @@ async def test_export_marker_landing_then_failure_leaves_nothing_downloadable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     revision = await store_revision(uow, episode, datasets_dir, store)
-    service = export_service(
-        uow, datasets_dir, exports_dir, store, ProbeStub(probe_result())
-    )
+    service = export_service(uow, datasets_dir, exports_dir, store, ProbeStub(probe_result()))
     original_put = store.put_conditional
 
     async def land_then_fail(
@@ -462,12 +441,9 @@ async def test_export_marker_landing_then_failure_leaves_nothing_downloadable(
     marker_key = export_marker_key(episode.id, revision, "movie.mp4")
     assert marker_key not in store.objects
     assert not [key for key in store.objects if "/generations/" in key]
-    projects = EditProjectService(
-        uow, store=store, exports_store=store
-    )
+    projects = EditProjectService(uow, store=store, exports_store=store)
     with pytest.raises(NotFoundError):
         await projects.resolve_export(episode.id, revision, "movie.mp4")
-
 
 
 # ------------------------------------------------------------------ QC stills
@@ -481,24 +457,15 @@ async def test_render_publishes_qc_generation_on_the_store(
     store: FakeObjectStore,
 ) -> None:
     revision = await store_revision(uow, episode, datasets_dir, store)
-    service = export_service(
-        uow, datasets_dir, exports_dir, store, ProbeStub(probe_result())
-    )
+    service = export_service(uow, datasets_dir, exports_dir, store, ProbeStub(probe_result()))
 
-    outcome = await service.render(
-        episode.id, revision, seconds=[0.5], name="qc-check"
-    )
+    outcome = await service.render(episode.id, revision, seconds=[0.5], name="qc-check")
 
     assert outcome.directory == "analysis/edit/qc/000001/qc-check"
     assert outcome.generation is not None
     generation = outcome.generation
-    assert (
-        store.objects[qc_current_key(PREFIX, revision, "qc-check")].decode()
-        == generation
-    )
-    manifest = json.loads(
-        store.objects[qc_manifest_key(PREFIX, revision, "qc-check", generation)]
-    )
+    assert store.objects[qc_current_key(PREFIX, revision, "qc-check")].decode() == generation
+    manifest = json.loads(store.objects[qc_manifest_key(PREFIX, revision, "qc-check", generation)])
     assert manifest["generation"] == generation
     for name, entry in manifest["files"].items():
         body = store.objects[qc_file_key(PREFIX, revision, "qc-check", generation, name)]
@@ -535,9 +502,7 @@ async def test_build_qc_publish_to_store_is_best_effort(
     failing = EditBuildService(
         uow, datasets_dir=tmp_path / "ds", store=CountingStore(fail_put_at=1)
     )
-    with _enabled_logger("dossier.edit"), caplog.at_level(
-        logging.WARNING, logger="dossier.edit"
-    ):
+    with _enabled_logger("dossier.edit"), caplog.at_level(logging.WARNING, logger="dossier.edit"):
         await failing._publish_qc_to_store(broken, PREFIX, 8)  # noqa: SLF001
     # Best effort: logged redacted, local temp still cleaned, nothing raised.
     assert "cannot publish QC stills" in caplog.text
@@ -554,9 +519,7 @@ async def test_pensieve_generation_invisible_until_marker(
     show = await ShowService(uow).create(f"Pensieve {uuid4().hex[:8]}")
     from app.services.people import PersonService
 
-    await PersonService(uow).create(
-        show.id, "Dana", role="host", consent={"granted": True}
-    )
+    await PersonService(uow).create(show.id, "Dana", role="host", consent={"granted": True})
     exports = tmp_path / "exports"
     service = PensieveExportService(uow, exports_dir=exports, exports_store=store)
 
@@ -566,9 +529,7 @@ async def test_pensieve_generation_invisible_until_marker(
     generation = manifest.generation
     slug = export_directory(exports, show.name).name
     assert store.objects[pensieve_current_key(slug)].decode() == generation
-    payload = json.loads(
-        store.objects[pensieve_file_key(slug, generation, "manifest.json")]
-    )
+    payload = json.loads(store.objects[pensieve_file_key(slug, generation, "manifest.json")])
     for relative, entry in payload["files"].items():
         body = store.objects[pensieve_file_key(slug, generation, relative)]
         assert hashlib.sha256(body).hexdigest() == entry["sha256"]
@@ -625,9 +586,7 @@ async def test_gc_exports_s3_skips_with_warning(
         retention_days=30,
         exports_store=store,
     )
-    with _enabled_logger("dossier.gc"), caplog.at_level(
-        logging.WARNING, logger="dossier.gc"
-    ):
+    with _enabled_logger("dossier.gc"), caplog.at_level(logging.WARNING, logger="dossier.gc"):
         result = await service.sweep()
 
     assert result.counts() == {
@@ -736,22 +695,16 @@ async def test_editor_session_media_and_resources_from_the_store(
             "project": {"items": {}},
         }
     ).encode("utf-8")
-    revision = await store_revision(
-        uow, episode, datasets_dir, store, content=empty_project
-    )
+    revision = await store_revision(uow, episode, datasets_dir, store, content=empty_project)
     await add_source(uow, episode, datasets_dir, content=b"master-bytes", fake=store)
 
     font = make_font(tmp_path / "uploads" / "Headline.ttf")
-    resources = ResourceService(
-        uow, resources_dir=tmp_path / "resources", store=store
-    )
+    resources = ResourceService(uow, resources_dir=tmp_path / "resources", store=store)
     await resources.create(
         episode.show_id,
         kind="font",
         name="Headline",
-        upload=UploadItem(
-            filename="Headline.ttf", stream=io.BytesIO(font.read_bytes())
-        ),
+        upload=UploadItem(filename="Headline.ttf", stream=io.BytesIO(font.read_bytes())),
     )
     await uow.commit()
 
@@ -818,9 +771,7 @@ async def test_editor_session_media_and_resources_from_the_store(
     assert resource.status_code == 200, resource.text
     assert resource.content == font.read_bytes()
 
-    resource_range = await client.get(
-        resource_url, headers={**headers, "Range": "bytes=0-9"}
-    )
+    resource_range = await client.get(resource_url, headers={**headers, "Range": "bytes=0-9"})
     assert resource_range.status_code == 206
     assert resource_range.content == font.read_bytes()[:10]
 
@@ -886,9 +837,7 @@ async def test_export_download_serving_contract_from_the_store(
     marker_key = export_marker_key(episode.id, revision, "movie.mp4")
     saved = store.objects.pop(marker_key)
     missing_marker = await client.get(url)
-    unknown = await client.get(
-        f"/api/episodes/{episode.id}/edit/exports/99/movie.mp4"
-    )
+    unknown = await client.get(f"/api/episodes/{episode.id}/edit/exports/99/movie.mp4")
     assert missing_marker.status_code == 404
     assert unknown.status_code == 404
     assert missing_marker.json()["code"] == unknown.json()["code"]

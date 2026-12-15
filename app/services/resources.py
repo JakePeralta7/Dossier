@@ -165,9 +165,7 @@ class ResourceService(BaseService):
         resources = self._uow.repo(ResourceRepository)
         await self._check_quota(show_id)
         if await resources.find_active(show_id, kind, name) is not None:
-            raise ConflictError(
-                f"resource {name!r} already exists for this show and kind"
-            )
+            raise ConflictError(f"resource {name!r} already exists for this show and kind")
         # Release the read transaction before the (possibly large) file work:
         # no pooled connection may stay pinned while the upload is staged.
         await self._uow.rollback_if_idle()
@@ -182,9 +180,7 @@ class ResourceService(BaseService):
                 # future gc_resources sweep, never deletes a dedupe target.
                 await self._check_quota(show_id)
                 if await resources.find_active(show_id, kind, name) is not None:
-                    raise ConflictError(
-                        f"resource {name!r} already exists for this show and kind"
-                    )
+                    raise ConflictError(f"resource {name!r} already exists for this show and kind")
                 row = await resources.add(
                     ShowResource(
                         show_id=show_id,
@@ -199,9 +195,7 @@ class ResourceService(BaseService):
                     )
                 )
         except IntegrityError as exc:
-            raise ConflictError(
-                f"resource {name!r} already exists for this show and kind"
-            ) from exc
+            raise ConflictError(f"resource {name!r} already exists for this show and kind") from exc
         finally:
             await discard_staging(staged)
         return row
@@ -221,9 +215,7 @@ class ResourceService(BaseService):
             # A file swap keeps the caller's earlier tags/licence/attribution;
             # the validator refreshes the facts it proves from the new file.
             payload = {
-                key: value
-                for key, value in old.details.items()
-                if key not in VALIDATED_DETAIL_KEYS
+                key: value for key, value in old.details.items() if key not in VALIDATED_DETAIL_KEYS
             }
         else:
             payload = _validate_details(details)
@@ -239,9 +231,7 @@ class ResourceService(BaseService):
                 # archived or deleted while the upload was staged.
                 current = await resources.require_in_show(show_id, resource_id)
                 if current.archived_at is not None:
-                    raise ConflictError(
-                        f"resource {name!r} was archived by another request"
-                    )
+                    raise ConflictError(f"resource {name!r} was archived by another request")
                 # Archive first: the partial unique index allows one active
                 # row per (show, kind, name), so the update must be flushed
                 # before the replacement insert.
@@ -260,9 +250,7 @@ class ResourceService(BaseService):
                     )
                 )
         except IntegrityError as exc:
-            raise ConflictError(
-                f"resource {name!r} already exists for this show and kind"
-            ) from exc
+            raise ConflictError(f"resource {name!r} already exists for this show and kind") from exc
         finally:
             await discard_staging(staged)
         return row
@@ -282,9 +270,7 @@ class ResourceService(BaseService):
         if name is not None and new_name != resource.name:
             existing = await resources.find_active(show_id, resource.kind, new_name)
             if existing is not None and existing.id != resource.id:
-                raise ConflictError(
-                    f"resource {new_name!r} already exists for this show and kind"
-                )
+                raise ConflictError(f"resource {new_name!r} already exists for this show and kind")
         merged: dict[str, Any] | None = None
         if details is not None:
             payload = _validate_details(details)
@@ -330,9 +316,7 @@ class ResourceService(BaseService):
         kind = resource.kind
         existing = await resources.find_active(show_id, kind, name)
         if existing is not None and existing.id != resource_id:
-            raise ConflictError(
-                f"resource {name!r} already exists for this show and kind"
-            )
+            raise ConflictError(f"resource {name!r} already exists for this show and kind")
         await self._check_quota(show_id)
         await self._uow.rollback_if_idle()
         try:
@@ -344,26 +328,19 @@ class ResourceService(BaseService):
                     active = await resources.find_active(show_id, kind, name)
                     if active is not None and active.id != resource_id:
                         raise ConflictError(
-                            f"resource {name!r} already exists for this show "
-                            "and kind"
+                            f"resource {name!r} already exists for this show and kind"
                         )
                     await self._check_quota(show_id)
                     await resources.set_archived(current, None)
                     await self._uow.session.refresh(current)
         except IntegrityError as exc:
-            raise ConflictError(
-                f"resource {name!r} already exists for this show and kind"
-            ) from exc
+            raise ConflictError(f"resource {name!r} already exists for this show and kind") from exc
         return current
 
-    async def resolve_file(
-        self, show_id: UUID, resource_id: UUID
-    ) -> ResourceFile:
+    async def resolve_file(self, show_id: UUID, resource_id: UUID) -> ResourceFile:
         """The blob behind a resource; archived revisions still resolve."""
 
-        resource = await self._uow.repo(ResourceRepository).require_in_show(
-            show_id, resource_id
-        )
+        resource = await self._uow.repo(ResourceRepository).require_in_show(show_id, resource_id)
         archived = resource.archived_at is not None
         return await self._resolve_store_file(resource, resource_id, archived)
 
@@ -374,9 +351,7 @@ class ResourceService(BaseService):
         try:
             validate_object_key(key)
         except StorageError as exc:
-            raise InvalidOperationError(
-                "the stored resource path is invalid"
-            ) from exc
+            raise InvalidOperationError("the stored resource path is invalid") from exc
         try:
             head = await self._store.head(key)
         except StorageNotFoundError:
@@ -462,9 +437,7 @@ class ResourceService(BaseService):
             raise
         return staged, validated
 
-    async def _promote(
-        self, show_id: UUID, kind: str, staged: StagedResource
-    ) -> PromotedResource:
+    async def _promote(self, show_id: UUID, kind: str, staged: StagedResource) -> PromotedResource:
         try:
             return await promote_resource(
                 staged,
@@ -481,8 +454,7 @@ def _require_kind(kind: str) -> str:
     value = str(kind).strip()
     if value not in RESOURCE_KINDS:
         raise InvalidOperationError(
-            f"unknown resource kind {kind!r}; expected one of "
-            f"{', '.join(RESOURCE_KINDS)}"
+            f"unknown resource kind {kind!r}; expected one of {', '.join(RESOURCE_KINDS)}"
         )
     return value
 
@@ -492,13 +464,9 @@ def _validate_name(name: str) -> str:
     if not value:
         raise InvalidOperationError("resource name must not be empty")
     if len(value) > 200:
-        raise InvalidOperationError(
-            "resource name is too long (max 200 characters)"
-        )
+        raise InvalidOperationError("resource name is too long (max 200 characters)")
     if any(ord(char) < 32 or ord(char) == 127 for char in value):
-        raise InvalidOperationError(
-            "resource name must not contain control characters"
-        )
+        raise InvalidOperationError("resource name must not contain control characters")
     return value
 
 
@@ -519,13 +487,10 @@ def _check_details(value: object) -> None:
             normalized = item_key.strip().casefold()
             if normalized in _FORBIDDEN_DETAIL_KEYS:
                 raise InvalidOperationError(
-                    "details may not carry a filesystem path or biometric "
-                    f"data ({item_key!r})"
+                    f"details may not carry a filesystem path or biometric data ({item_key!r})"
                 )
             if normalized in VALIDATED_DETAIL_KEYS:
-                raise InvalidOperationError(
-                    f"details key {item_key!r} is reserved"
-                )
+                raise InvalidOperationError(f"details key {item_key!r} is reserved")
             _check_details(item)
     elif isinstance(value, list):
         for item in value:
@@ -538,8 +503,7 @@ def _check_details(value: object) -> None:
             raise InvalidOperationError("details numbers must be finite")
     elif value is not None and not isinstance(value, (bool, int)):
         raise InvalidOperationError(
-            f"details values must be JSON scalars, arrays or objects "
-            f"(got {type(value).__name__})"
+            f"details values must be JSON scalars, arrays or objects (got {type(value).__name__})"
         )
 
 

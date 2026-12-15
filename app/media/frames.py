@@ -38,9 +38,7 @@ _FALLBACK_FPS = 25.0
 def _is_url(value: object) -> bool:
     """True for http(s) URL strings (presigned object-store URLs)."""
 
-    return isinstance(value, str) and value.lower().startswith(
-        ("http://", "https://")
-    )
+    return isinstance(value, str) and value.lower().startswith(("http://", "https://"))
 
 
 def _display_name(source: Path | str) -> str:
@@ -85,8 +83,7 @@ def iter_frames(
         import cv2
     except ImportError as exc:
         raise RuntimeError(
-            "OpenCV is not installed; install the Dossier worker extra "
-            "(`uv sync --extra worker`)"
+            "OpenCV is not installed; install the Dossier worker extra (`uv sync --extra worker`)"
         ) from exc
 
     capture = cv2.VideoCapture(source_text)

@@ -66,9 +66,7 @@ async def episode(uow: UnitOfWork, show: Show) -> Episode:
     return row
 
 
-async def add_resource_row(
-    uow: UnitOfWork, show: Show, *, sha: str, storage_path: str
-) -> None:
+async def add_resource_row(uow: UnitOfWork, show: Show, *, sha: str, storage_path: str) -> None:
     row = ShowResource(
         show_id=show.id,
         kind="font",
@@ -89,7 +87,6 @@ def resource_service(uow: UnitOfWork, store: FakeObjectStore) -> ResourceGcServi
     return ResourceGcService(
         uow,
         grace_days=7,
-
         resources_store=store,
         datasets_store=store,
     )
@@ -235,13 +232,9 @@ async def test_s3_resources_rehead_mismatch_keeps_candidate(
 async def test_s3_resources_unresolved_episode_aborts_all(
     uow: UnitOfWork, show: Show, store: FakeObjectStore
 ) -> None:
-    legacy = await uow.repository(Episode).add(
-        EpisodeFactory.build(show_id=show.id, workspace="")
-    )
+    legacy = await uow.repository(Episode).add(EpisodeFactory.build(show_id=show.id, workspace=""))
     await uow.repository(Source).add(
-        SourceFactory.build(
-            episode_id=legacy.id, path="shows/gone/episode/angles/a.mp4"
-        )
+        SourceFactory.build(episode_id=legacy.id, path="shows/gone/episode/angles/a.mp4")
     )
     await uow.commit()
     key = f"{uuid4()}/font/{'7' * 64}/old.ttf"
@@ -305,12 +298,8 @@ async def test_s3_resources_multipart_scoped_and_deduped(
         MultipartUploadEntry(
             key="exports/whatever/big.mp4", upload_id="exp-old", initiated=aged(3)
         ),
-        MultipartUploadEntry(
-            key="models/voice.onnx", upload_id="models-old", initiated=aged(3)
-        ),
-        MultipartUploadEntry(
-            key="runs/asd/r/big.pt", upload_id="runs-old", initiated=aged(3)
-        ),
+        MultipartUploadEntry(key="models/voice.onnx", upload_id="models-old", initiated=aged(3)),
+        MultipartUploadEntry(key="runs/asd/r/big.pt", upload_id="runs-old", initiated=aged(3)),
     ]
     put_manifest(store, [])
 
@@ -391,7 +380,6 @@ def export_service(uow: UnitOfWork, store: FakeObjectStore, **overrides: object)
         uow,
         retention_days=int(overrides.get("retention_days", 30)),  # type: ignore[arg-type]
         temp_grace_days=1,
-
         exports_store=store,
         datasets_store=store,
     )
@@ -485,8 +473,6 @@ async def test_s3_exports_orphan_media_sweep_by_temp_age(
     assert stale not in store.objects
     assert fresh in store.objects
     assert result.deleted == 1
-
-
 
 
 async def test_s3_exports_marker_read_failure_deletes_nothing(

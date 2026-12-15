@@ -97,9 +97,7 @@ async def list_speaker_audit(
     response_model=SpeakerResolutionOut,
     responses=errors(404, 422),
 )
-async def resolve_speakers(
-    episode_id: UUID, service: TrackServiceDep
-) -> SpeakerResolutionOut:
+async def resolve_speakers(episode_id: UUID, service: TrackServiceDep) -> SpeakerResolutionOut:
     outcome = await service.resolve_speaker_turns(episode_id)
     return SpeakerResolutionOut(
         episode_id=episode_id,
@@ -122,9 +120,7 @@ async def list_unattributed_turns(
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> Page[UnattributedTurnOut]:
-    result = await service.list_unattributed_turns(
-        episode_id, limit=limit, offset=offset
-    )
+    result = await service.list_unattributed_turns(episode_id, limit=limit, offset=offset)
     return Page(
         items=[
             UnattributedTurnOut(
@@ -133,10 +129,7 @@ async def list_unattributed_turns(
                 start_s=item["start_s"],
                 end_s=item["end_s"],
                 snippet=item["snippet"],
-                candidates=[
-                    EvidenceCandidateOut(**candidate)
-                    for candidate in item["candidates"]
-                ],
+                candidates=[EvidenceCandidateOut(**candidate) for candidate in item["candidates"]],
             )
             for item in result.items
         ],
@@ -168,14 +161,13 @@ async def override_turn_speaker(
         resolved_at=outcome.resolved_at,
     )
 
+
 @router.get(
     "/api/episodes/{episode_id}/transcript",
     response_model=TranscriptOut,
     responses=errors(404, 422),
 )
-async def get_transcript(
-    episode_id: UUID, service: TrackServiceDep
-) -> TranscriptOut:
+async def get_transcript(episode_id: UUID, service: TrackServiceDep) -> TranscriptOut:
     # Passthrough of the stored producer payload; the service maps a
     # missing, malformed or mis-shaped artifact to a domain error.
     return TranscriptOut.model_validate(await service.get_transcript(episode_id))
@@ -192,9 +184,7 @@ async def get_captions(episode_id: UUID, service: TrackServiceDep) -> Response:
         content=data,
         media_type="text/plain; charset=utf-8",
         headers={
-            "Content-Disposition": (
-                f'attachment; filename="episode-{episode_id}-captions.srt"'
-            )
+            "Content-Disposition": (f'attachment; filename="episode-{episode_id}-captions.srt"')
         },
     )
 
@@ -204,9 +194,7 @@ async def get_captions(episode_id: UUID, service: TrackServiceDep) -> Response:
     response_class=FileResponse,
     responses={200: {"content": {"image/jpeg": {}}}, **errors(404, 422)},
 )
-async def face_track_thumb(
-    track_id: UUID, service: TrackServiceDep, request: Request
-) -> Response:
+async def face_track_thumb(track_id: UUID, service: TrackServiceDep, request: Request) -> Response:
     handle = await service.thumbnail_handle(track_id)
     if handle.path is None and handle.store is not None and handle.key is not None:
         return await store_file_response(

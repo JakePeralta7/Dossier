@@ -115,9 +115,7 @@ async def get_edit_project(
 
     supplied = _edit_token(request, token)
     if browser:
-        revision, content = await translations.browser_project(
-            episode_id, token=supplied
-        )
+        revision, content = await translations.browser_project(episode_id, token=supplied)
         return _project_response(revision, content)
     if supplied is not None:
         sessions.authorize(episode_id, supplied)
@@ -135,9 +133,7 @@ async def get_edit_project(
         "requestBody": {
             "required": True,
             "content": {
-                "application/octet-stream": {
-                    "schema": {"type": "string", "format": "binary"}
-                }
+                "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}
             },
         }
     },
@@ -283,9 +279,7 @@ async def download_edit_export(
     else:
         drop_implausible_range(request)
         assert resolved.path is not None  # noqa: S101 - store handles returned above
-        response = file_response(
-            resolved.path, _PROJECT_MEDIA_TYPE, cache_control=_NO_STORE
-        )
+        response = file_response(resolved.path, _PROJECT_MEDIA_TYPE, cache_control=_NO_STORE)
     response.headers["Content-Disposition"] = _attachment(name)
     return response
 
@@ -334,9 +328,7 @@ async def build_edit_project(
     """
 
     await episodes.detail(episode_id)
-    job = await jobs.create(
-        "filmcraft_build", episode_id=episode_id, rerun_succeeded=True
-    )
+    job = await jobs.create("filmcraft_build", episode_id=episode_id, rerun_succeeded=True)
     job = await jobs.enqueue(job, queue)
     return JobOut.model_validate(job)
 
@@ -376,9 +368,7 @@ async def get_edit_media(
     401/404, so file existence never leaks.
     """
 
-    served = await sessions.media(
-        episode_id, name, token=_edit_token(request, token)
-    )
+    served = await sessions.media(episode_id, name, token=_edit_token(request, token))
     return await _serve_session_file(request, served)
 
 
@@ -396,9 +386,7 @@ async def head_edit_media(
 ) -> Response:
     """The GET headers for one media name, without a body or range handling."""
 
-    served = await sessions.media(
-        episode_id, name, token=_edit_token(request, token)
-    )
+    served = await sessions.media(episode_id, name, token=_edit_token(request, token))
     return await _serve_session_file(request, served, header_only=True)
 
 
@@ -422,9 +410,7 @@ async def get_edit_resource(
 ) -> Response:
     """Serve one active show resource under its session virtual name."""
 
-    served = await sessions.resource(
-        episode_id, name, token=_edit_token(request, token)
-    )
+    served = await sessions.resource(episode_id, name, token=_edit_token(request, token))
     return await _serve_session_file(request, served)
 
 
@@ -442,9 +428,7 @@ async def head_edit_resource(
 ) -> Response:
     """The GET headers for one resource name, without a body or range handling."""
 
-    served = await sessions.resource(
-        episode_id, name, token=_edit_token(request, token)
-    )
+    served = await sessions.resource(episode_id, name, token=_edit_token(request, token))
     return await _serve_session_file(request, served, header_only=True)
 
 
@@ -623,10 +607,7 @@ def _attachment(name: str) -> str:
         char if char.isascii() and char.isprintable() and char not in '"\\' else "_"
         for char in name
     )
-    return (
-        f'attachment; filename="{fallback}"; '
-        f"filename*=utf-8''{quote(name, safe='')}"
-    )
+    return f"attachment; filename=\"{fallback}\"; filename*=utf-8''{quote(name, safe='')}"
 
 
 def _base_revision(request: Request) -> int | None:
@@ -678,27 +659,17 @@ async def _read_bounded(request: Request, limit: int) -> bytes:
 
     declared = request.headers.get("content-length")
     if declared is not None:
-        if (
-            not declared.isascii()
-            or not declared.isdigit()
-            or len(declared) > _MAX_DIGITS
-        ):
-            raise PayloadTooLargeError(
-                "the project body length is not a valid byte count"
-            )
+        if not declared.isascii() or not declared.isdigit() or len(declared) > _MAX_DIGITS:
+            raise PayloadTooLargeError("the project body length is not a valid byte count")
         if int(declared) > limit:
-            raise PayloadTooLargeError(
-                f"the project is {declared} bytes; the limit is {limit}"
-            )
+            raise PayloadTooLargeError(f"the project is {declared} bytes; the limit is {limit}")
     chunks: list[bytes] = []
     total = 0
     try:
         async for chunk in request.stream():
             total += len(chunk)
             if total > limit:
-                raise PayloadTooLargeError(
-                    f"the project exceeds the {limit}-byte limit"
-                )
+                raise PayloadTooLargeError(f"the project exceeds the {limit}-byte limit")
             chunks.append(chunk)
     except ClientDisconnect as exc:
         raise HTTPException(

@@ -372,9 +372,7 @@ def test_cut_framing_skips_missing_non_finite_and_clamps() -> None:
 
     assert cut_framing(plan, {}) == {}
     assert cut_framing(plan, {(PERSON_A, "cam-1"): (float("inf"), 0.5)}) == {}
-    assert cut_framing(plan, {(PERSON_A, "cam-1"): (-1.0, 2.0)}) == {
-        0: FrameTarget(cx=0.0, cy=1.0)
-    }
+    assert cut_framing(plan, {(PERSON_A, "cam-1"): (-1.0, 2.0)}) == {0: FrameTarget(cx=0.0, cy=1.0)}
 
 
 def test_cut_framing_ignores_program_fallback_cuts() -> None:

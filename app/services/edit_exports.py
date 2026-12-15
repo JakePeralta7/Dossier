@@ -215,9 +215,7 @@ class EditExportService(BaseService):
         cache: WorkingSetCache | None = None,
     ) -> None:
         super().__init__(uow)
-        self._datasets_dir = Path(
-            settings.datasets_dir if datasets_dir is None else datasets_dir
-        )
+        self._datasets_dir = Path(settings.datasets_dir if datasets_dir is None else datasets_dir)
         self._resources_dir = Path(
             settings.resources_dir if resources_dir is None else resources_dir
         )
@@ -233,9 +231,7 @@ class EditExportService(BaseService):
         self._resources_store_cache: ObjectStore | None = None
         # Stored revisions embed cache paths for bucket masters/resources;
         # render/export re-materialize that pin set before opening them.
-        self._cache = working_set_cache(
-            self._store, cache
-        )
+        self._cache = working_set_cache(self._store, cache)
 
     @property
     def _exports_store(self) -> ObjectStore:
@@ -285,9 +281,7 @@ class EditExportService(BaseService):
             times = (
                 default_times(stored.facts, max_stills=settings.render_max_stills)
                 if seconds is None
-                else requested_times(
-                    seconds, stored.facts, max_stills=settings.render_max_stills
-                )
+                else requested_times(seconds, stored.facts, max_stills=settings.render_max_stills)
             )
         except ValueError as exc:
             raise InvalidOperationError(f"invalid render times: {exc}") from exc
@@ -295,14 +289,10 @@ class EditExportService(BaseService):
         staging = edit_dir(stored.root) / ".staging" / f"{uuid4().hex}.fcproj"
         target = qc_dir(stored.root, revision) / label
         temporary = qc_dir(stored.root, revision) / f".tmp-{uuid4().hex}"
-        log_path = (
-            job_dir(stored.root, job_id) / "filmcraft.log" if job_id else None
-        )
+        log_path = job_dir(stored.root, job_id) / "filmcraft.log" if job_id else None
         pinned, created_exact = await self._pin_revision_media(stored)
         try:
-            await anyio.to_thread.run_sync(
-                partial(_stage_project, staging, stored.content)
-            )
+            await anyio.to_thread.run_sync(partial(_stage_project, staging, stored.content))
             runner = self._runner or FilmCraftRunner(settings.filmcraft_cli_path)
             await _report(progress, 0.10, f"rendering {len(times)} still(s)")
             try:
@@ -315,9 +305,7 @@ class EditExportService(BaseService):
                     log_path=log_path,
                 )
             except QcError as exc:
-                raise InvalidOperationError(
-                    f"the FilmCraft render failed: {exc}"
-                ) from exc
+                raise InvalidOperationError(f"the FilmCraft render failed: {exc}") from exc
             except FilmCraftError as exc:
                 raise InvalidOperationError("the FilmCraft render failed") from exc
             await _report(progress, 0.90, "publishing the stills")
@@ -365,9 +353,7 @@ class EditExportService(BaseService):
 
         await _report(progress, 0.02, "loading the stored revision")
         stored = await self._revision(episode_id, revision)
-        chosen = (
-            _default_export_name(stored.title, revision) if name is None else name
-        )
+        chosen = _default_export_name(stored.title, revision) if name is None else name
         _require_export_name(chosen)
 
         # Only the chosen name's stem/suffix are ever used: the temp media
@@ -379,26 +365,18 @@ class EditExportService(BaseService):
         # Keep the media extension: FilmCraft chooses its muxer from the suffix.
         # Assigned before the try so the finally cleanup always has a path.
         temporary = staging.parent / f".{stem}.tmp-{uuid4().hex}{suffix}"
-        log_path = (
-            job_dir(stored.root, job_id) / "filmcraft.log" if job_id else None
-        )
+        log_path = job_dir(stored.root, job_id) / "filmcraft.log" if job_id else None
         pinned, created_exact = await self._pin_revision_media(stored)
         try:
             # Fast-fail on an existing marker, then stage on local scratch:
             # the temp media file lives beside the staged project, never
             # under the exports root (see module doc).
             if (
-                await self._exports_store.head(
-                    export_marker_key(episode_id, revision, chosen)
-                )
+                await self._exports_store.head(export_marker_key(episode_id, revision, chosen))
                 is not None
             ):
-                raise ConflictError(
-                    f"an export named {chosen!r} already exists for this revision"
-                )
-            await anyio.to_thread.run_sync(
-                partial(_stage_project, staging, stored.content)
-            )
+                raise ConflictError(f"an export named {chosen!r} already exists for this revision")
+            await anyio.to_thread.run_sync(partial(_stage_project, staging, stored.content))
             runner = self._runner or FilmCraftRunner(settings.filmcraft_cli_path)
             await _report(progress, 0.10, "exporting the sequence")
             try:
@@ -481,9 +459,7 @@ class EditExportService(BaseService):
         media_key = export_media_key(episode_id, revision, name, generation)
         marker_key = export_marker_key(episode_id, revision, name)
         marker = _manifest_bytes({**dict(manifest), "generation": generation})
-        conflict = ConflictError(
-            f"an export named {name!r} already exists for this revision"
-        )
+        conflict = ConflictError(f"an export named {name!r} already exists for this revision")
         # Any failure after the media PUT must leave nothing downloadable:
         # the generation media is always deleted shielded, and the marker
         # is deleted only when this call attempted its PUT and the bytes
@@ -497,9 +473,7 @@ class EditExportService(BaseService):
                 raise StorageError("object storage operation failed")
             try:
                 marker_attempted = True
-                await store.put_conditional(
-                    marker_key, io.BytesIO(marker), size_hint=len(marker)
-                )
+                await store.put_conditional(marker_key, io.BytesIO(marker), size_hint=len(marker))
             except StorageAlreadyExistsError:
                 raise conflict from None
         except ConflictError:
@@ -546,9 +520,7 @@ class EditExportService(BaseService):
             # Parsing a project of up to 64 MiB must not block the event loop.
             facts = await anyio.to_thread.run_sync(read_sequence, content)
         except ExportError as exc:
-            raise InvalidOperationError(
-                f"the stored revision is not exportable: {exc}"
-            ) from exc
+            raise InvalidOperationError(f"the stored revision is not exportable: {exc}") from exc
         return _Revision(
             root=root,
             title=title,
@@ -560,9 +532,7 @@ class EditExportService(BaseService):
             resource_refs=resource_refs,
         )
 
-    async def _pin_revision_media(
-        self, stored: _Revision
-    ) -> tuple[list[Path], list[Path]]:
+    async def _pin_revision_media(self, stored: _Revision) -> tuple[list[Path], list[Path]]:
         """Derive, preflight and pin the exact media set a revision opens.
 
         Derivation rule: the effective ``File.path`` of every media item in
@@ -592,9 +562,7 @@ class EditExportService(BaseService):
                 materialized = await self._cache.pin_and_materialize(requests)
                 pinned = list(dict.fromkeys(materialized))
             requested = [d for d in derived if d.request is not None]
-            for derived_media, cache_path in zip(
-                requested, materialized, strict=True
-            ):
+            for derived_media, cache_path in zip(requested, materialized, strict=True):
                 exact = derived_media.exact_path
                 if exact is not None and not exact.is_file():
                     copied = await anyio.to_thread.run_sync(
@@ -602,17 +570,10 @@ class EditExportService(BaseService):
                     )
                     if copied:
                         created.append(exact)
-            missing = await anyio.to_thread.run_sync(
-                partial(_missing_embedded, embedded)
-            )
+            missing = await anyio.to_thread.run_sync(partial(_missing_embedded, embedded))
             if missing:
                 names = ", ".join(
-                    sorted(
-                        {
-                            PurePosixPath(item.replace("\\", "/")).name
-                            for item in missing
-                        }
-                    )[:3]
+                    sorted({PurePosixPath(item.replace("\\", "/")).name for item in missing})[:3]
                 )
                 raise InvalidOperationError(
                     f"the stored revision references {len(missing)} media "
@@ -625,9 +586,7 @@ class EditExportService(BaseService):
             raise
         return pinned, created
 
-    def _derive_embedded(
-        self, stored: _Revision, embedded: Sequence[str]
-    ) -> list[_DerivedMedia]:
+    def _derive_embedded(self, stored: _Revision, embedded: Sequence[str]) -> list[_DerivedMedia]:
         """Map embedded paths to bucket pin requests (see derivation rule)."""
 
         sha_by_source: dict[str, str] = {}
@@ -635,9 +594,7 @@ class EditExportService(BaseService):
             if ref.sha256 and ref.path not in sha_by_source:
                 sha_by_source[ref.path] = ref.sha256
         sha_by_storage = {
-            ref.storage_path: ref.sha256
-            for ref in stored.resource_refs
-            if ref.sha256
+            ref.storage_path: ref.sha256 for ref in stored.resource_refs if ref.sha256
         }
         cache_norm = _posix(self._cache.root)
         datasets_norm = _posix(self._datasets_dir)
@@ -654,8 +611,7 @@ class EditExportService(BaseService):
                 request = CacheRequest(
                     self._store,
                     rel_cache,
-                    expect_sha256=sha_by_source.get(rel_cache[len("datasets/") :])
-                    or None,
+                    expect_sha256=sha_by_source.get(rel_cache[len("datasets/") :]) or None,
                 )
             elif rel_cache is not None and rel_cache.startswith("resources/"):
                 storage_key = rel_cache[len("resources/") :]
@@ -694,14 +650,10 @@ class EditExportService(BaseService):
                     expect_sha256=sha_by_storage.get(tail) or None,
                     cache_relpath=f"resources/{tail}",
                 )
-            derived.append(
-                _DerivedMedia(embedded=raw, request=request, exact_path=exact_path)
-            )
+            derived.append(_DerivedMedia(embedded=raw, request=request, exact_path=exact_path))
         return derived
 
-    async def _release_pins(
-        self, pinned: list[Path], created_exact: Sequence[Path] = ()
-    ) -> None:
+    async def _release_pins(self, pinned: list[Path], created_exact: Sequence[Path] = ()) -> None:
         """Unpin shielded, remove exact-path copies, then evict (job-end)."""
 
         if pinned:
@@ -745,9 +697,7 @@ def _require_export_name(name: str) -> None:
             f"the export name must end with one of {sorted(_EXPORT_SUFFIXES)}"
         )
     if len(name) > _MAX_NAME_LENGTH:
-        raise InvalidOperationError(
-            f"the export name is longer than {_MAX_NAME_LENGTH} characters"
-        )
+        raise InvalidOperationError(f"the export name is longer than {_MAX_NAME_LENGTH} characters")
 
 
 def _require_component(name: str) -> str:
@@ -760,9 +710,7 @@ def _require_component(name: str) -> str:
     if relative.parent != Path(".") or relative.name.startswith("."):
         raise InvalidOperationError("the render name must be one plain name")
     if len(name) > _MAX_NAME_LENGTH:
-        raise InvalidOperationError(
-            f"the render name is longer than {_MAX_NAME_LENGTH} characters"
-        )
+        raise InvalidOperationError(f"the render name is longer than {_MAX_NAME_LENGTH} characters")
     return relative.name
 
 
@@ -833,18 +781,14 @@ def _rel_under(value_norm: str, root_norm: str) -> str | None:
 
 
 def _is_absolute_embedded(norm: str) -> bool:
-    return norm.startswith("/") or (
-        len(norm) >= 3 and norm[1] == ":" and norm[2] == "/"
-    )
+    return norm.startswith("/") or (len(norm) >= 3 and norm[1] == ":" and norm[2] == "/")
 
 
 def _missing_embedded(paths: Sequence[str]) -> list[str]:
     """Embedded absolute paths with no file on this worker (sync helper)."""
 
     return [
-        path
-        for path in paths
-        if _is_absolute_embedded(_posix(path)) and not Path(path).is_file()
+        path for path in paths if _is_absolute_embedded(_posix(path)) and not Path(path).is_file()
     ]
 
 
@@ -997,10 +941,9 @@ def _remove(*paths: Path) -> None:
 def _manifest_bytes(document: Mapping[str, Any]) -> bytes:
     """Stable UTF-8 JSON for a sidecar (sorted keys, trailing newline)."""
 
-    return (
-        json.dumps(dict(document), sort_keys=True, indent=2, ensure_ascii=False)
-        + "\n"
-    ).encode("utf-8")
+    return (json.dumps(dict(document), sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode(
+        "utf-8"
+    )
 
 
 def _export_manifest(
@@ -1052,9 +995,7 @@ def _export_manifest(
     }
 
 
-async def _report(
-    progress: Progress | None, value: float, message: str
-) -> None:
+async def _report(progress: Progress | None, value: float, message: str) -> None:
     if progress is not None:
         await progress(value, message)
 

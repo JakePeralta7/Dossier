@@ -49,22 +49,12 @@ class PersonMatch(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
     face_track_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("face_track.id", ondelete="SET NULL"), nullable=True
     )
-    score: Mapped[float] = mapped_column(
-        REAL, nullable=False, server_default=text("0")
-    )
-    margin: Mapped[float] = mapped_column(
-        REAL, nullable=False, server_default=text("0")
-    )
-    method: Mapped[str] = mapped_column(
-        Text, nullable=False, server_default=text("''")
-    )
-    confirmed: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, server_default=text("false")
-    )
+    score: Mapped[float] = mapped_column(REAL, nullable=False, server_default=text("0"))
+    margin: Mapped[float] = mapped_column(REAL, nullable=False, server_default=text("0"))
+    method: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
+    confirmed: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
 
-    episode: Mapped[Episode] = relationship(
-        back_populates="person_matches", lazy="raise_on_sql"
-    )
+    episode: Mapped[Episode] = relationship(back_populates="person_matches", lazy="raise_on_sql")
     person: Mapped[Person | None] = relationship(
         back_populates="person_matches", lazy="raise_on_sql"
     )

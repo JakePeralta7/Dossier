@@ -120,9 +120,7 @@ def test_discover_mixed_program_and_mics(tmp_path: Path) -> None:
 
 def test_generic_track_title_falls_back_to_the_stream_index(tmp_path: Path) -> None:
     folder = tmp_path / "E10"
-    make_multitrack_video(
-        folder / "all.mp4", speakers=("Mix", "track 2", "Shani")
-    )
+    make_multitrack_video(folder / "all.mp4", speakers=("Mix", "track 2", "Shani"))
 
     bundle = discover(folder)
 
@@ -183,9 +181,7 @@ def test_duplicate_angle_files_collapse_with_a_warning(tmp_path: Path) -> None:
 
 
 def test_extract_stream_to_local_cache(tmp_path: Path) -> None:
-    video = make_multitrack_video(
-        tmp_path / "all.mp4", speakers=("Illor", "Vered"), duration=1.0
-    )
+    video = make_multitrack_video(tmp_path / "all.mp4", speakers=("Illor", "Vered"), duration=1.0)
     cache = tmp_path / "analysis" / "audio" / "speaker.flac"
     other = tmp_path / "analysis" / "audio" / "other.flac"
 
@@ -197,6 +193,7 @@ def test_extract_stream_to_local_cache(tmp_path: Path) -> None:
     assert probe(cache).audio is not None
     samples = decode_audio(cache)
     assert samples.size > 0
+
     # Speakers in make_multitrack_video are 300/340/380 Hz tones: stream 1
     # (Illor, extracted above) dominates at ~300 Hz, stream 2 at ~340 Hz.
     def dominant_hz(values: np.ndarray) -> float:

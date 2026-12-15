@@ -155,9 +155,7 @@ class ResourceGcService(BaseService):
         datasets_store: ObjectStore | None = None,
     ) -> None:
         super().__init__(uow)
-        self._grace_days = (
-            settings.resources_gc_grace_days if grace_days is None else grace_days
-        )
+        self._grace_days = settings.resources_gc_grace_days if grace_days is None else grace_days
         self._resources_store = resources_store
         self._datasets_store = datasets_store
 
@@ -179,9 +177,10 @@ class ResourceGcService(BaseService):
             except StorageError:
                 resources_store = None
             if resources_store is None:
-                return None, None, (
-                    "the resources object store is unavailable; "
-                    "nothing was deleted"
+                return (
+                    None,
+                    None,
+                    ("the resources object store is unavailable; nothing was deleted"),
                 )
         datasets_store = self._datasets_store
         if datasets_store is None:
@@ -190,10 +189,7 @@ class ResourceGcService(BaseService):
             except StorageError:
                 datasets_store = None
             if datasets_store is None:
-                return None, None, (
-                    "the datasets object store is unavailable; "
-                    "nothing was deleted"
-                )
+                return None, None, ("the datasets object store is unavailable; nothing was deleted")
         return resources_store, datasets_store, None
 
     async def _refresh_references(
@@ -216,16 +212,12 @@ class ResourceGcService(BaseService):
         await self._uow.end_read_transaction()
         if unresolved:
             return None
-        manifest_shas, failures = await _manifest_references_store(
-            datasets_store, prefixes
-        )
+        manifest_shas, failures = await _manifest_references_store(datasets_store, prefixes)
         if failures:
             return None
         return row_shas, row_paths, prefixes, frozenset(manifest_shas)
 
-    async def sweep(
-        self, *, progress: Progress | None = None
-    ) -> ResourceGcResult:
+    async def sweep(self, *, progress: Progress | None = None) -> ResourceGcResult:
         """Collect every reference, then sweep the bucket listing."""
 
         resources_store, datasets_store, unavailable = self._resolve_stores()
@@ -247,8 +239,7 @@ class ResourceGcService(BaseService):
         await self._uow.end_read_transaction()
         if unresolved:
             warning = (
-                f"{unresolved} episode workspace(s) could not be resolved; "
-                "nothing was deleted"
+                f"{unresolved} episode workspace(s) could not be resolved; nothing was deleted"
             )
             logger.warning("gc_resources: %s", warning)
             await _report(progress, 1.0, "resource sweep aborted")
@@ -259,8 +250,7 @@ class ResourceGcService(BaseService):
         )
         if manifest_failures:
             warning = (
-                f"skipped {manifest_failures} unreadable revision "
-                "manifest(s); nothing was deleted"
+                f"skipped {manifest_failures} unreadable revision manifest(s); nothing was deleted"
             )
             logger.warning("gc_resources: %s", warning)
             await _report(progress, 1.0, "resource sweep aborted")
@@ -273,9 +263,7 @@ class ResourceGcService(BaseService):
         await _report(progress, 0.10, "listing the resources prefix")
         try:
             entries = await _list_all(resources_store, "")
-            datasets_entries = await _list_all(
-                datasets_store, f"{DATASETS_KEY_PREFIX}/"
-            )
+            datasets_entries = await _list_all(datasets_store, f"{DATASETS_KEY_PREFIX}/")
             multipart = await _list_multipart_all(
                 resources_store, datasets_store, "", f"{DATASETS_KEY_PREFIX}/"
             )
@@ -360,9 +348,7 @@ class ExportGcService(BaseService):
     ) -> None:
         super().__init__(uow)
         self._retention_days = (
-            settings.exports_retention_days
-            if retention_days is None
-            else retention_days
+            settings.exports_retention_days if retention_days is None else retention_days
         )
         self._temp_grace_days = temp_grace_days
         self._exports_store = exports_store
@@ -392,17 +378,12 @@ class ExportGcService(BaseService):
         except StorageError:
             return None
 
-    async def sweep(
-        self, *, progress: Progress | None = None
-    ) -> ExportGcResult:
+    async def sweep(self, *, progress: Progress | None = None) -> ExportGcResult:
         """Sweep exports and edit temp files over exhaustive bucket listings."""
 
         exports_store = self._resolve_exports_store()
         if exports_store is None:
-            warning = (
-                "the exports object store is unavailable; "
-                "nothing was deleted"
-            )
+            warning = "the exports object store is unavailable; nothing was deleted"
             logger.warning("gc_exports: %s", warning)
             await _report(progress, 1.0, "export sweep skipped (store unavailable)")
             return ExportGcResult(warnings=(warning,))
@@ -423,25 +404,16 @@ class ExportGcService(BaseService):
         if datasets_store is None:
             # Zero-delete abort, mirroring the resources sweep: never
             # delete exports while the datasets bucket is unseen.
-            warning = (
-                "the datasets object store is unavailable; "
-                "nothing was deleted"
-            )
+            warning = "the datasets object store is unavailable; nothing was deleted"
             logger.warning("gc_exports: %s", warning)
             await _report(progress, 1.0, "export sweep aborted")
             return ExportGcResult(warnings=(warning,))
         await _report(progress, 0.10, "listing the exports prefix")
         try:
             entries = await _list_all(exports_store, f"{EXPORTS_KEY_PREFIX}/")
-            exports_multipart = await _collect_multipart(
-                exports_store, f"{EXPORTS_KEY_PREFIX}/"
-            )
-            datasets_entries = await _list_all(
-                datasets_store, f"{DATASETS_KEY_PREFIX}/"
-            )
-            datasets_multipart = await _collect_multipart(
-                datasets_store, f"{DATASETS_KEY_PREFIX}/"
-            )
+            exports_multipart = await _collect_multipart(exports_store, f"{EXPORTS_KEY_PREFIX}/")
+            datasets_entries = await _list_all(datasets_store, f"{DATASETS_KEY_PREFIX}/")
+            datasets_multipart = await _collect_multipart(datasets_store, f"{DATASETS_KEY_PREFIX}/")
         except StorageError:
             warning = "a listing could not be completed; nothing was deleted"
             logger.warning("gc_exports: %s", warning)
@@ -452,10 +424,7 @@ class ExportGcService(BaseService):
         await _report(progress, 0.40, "reading export markers")
         markers, media, failures = await _read_export_markers(exports_store, entries)
         if failures:
-            warning = (
-                f"{failures} export marker(s) could not be read; "
-                "nothing was deleted"
-            )
+            warning = f"{failures} export marker(s) could not be read; nothing was deleted"
             logger.warning("gc_exports: %s", warning)
             await _report(progress, 1.0, "export sweep aborted")
             return ExportGcResult(warnings=(warning,))
@@ -468,9 +437,7 @@ class ExportGcService(BaseService):
             markers=markers,
             media=media,
             retention_cutoff=(
-                now - timedelta(days=self._retention_days)
-                if self._retention_days > 0
-                else None
+                now - timedelta(days=self._retention_days) if self._retention_days > 0 else None
             ),
             temp_cutoff=temp_cutoff,
             outcome=outcome,
@@ -483,16 +450,12 @@ class ExportGcService(BaseService):
         )
         if aborted:
             outcome.warnings.append(
-                f"aborted {aborted} incomplete multipart upload(s) "
-                "older than the temp grace window"
+                f"aborted {aborted} incomplete multipart upload(s) older than the temp grace window"
             )
-        aborted = await _abort_stale_multipart(
-            exports_store, exports_multipart, cutoff=temp_cutoff
-        )
+        aborted = await _abort_stale_multipart(exports_store, exports_multipart, cutoff=temp_cutoff)
         if aborted:
             outcome.warnings.append(
-                f"aborted {aborted} incomplete multipart upload(s) "
-                "older than the temp grace window"
+                f"aborted {aborted} incomplete multipart upload(s) older than the temp grace window"
             )
         for warning in outcome.warnings:
             logger.warning("gc_exports: %s", warning)
@@ -568,9 +531,7 @@ async def _list_all(store: ObjectStore, prefix: str) -> list[ObjectEntry]:
     return [entry async for entry in store.list_objects(prefix)]
 
 
-async def _collect_multipart(
-    store: ObjectStore, prefix: str
-) -> list[MultipartUploadEntry]:
+async def _collect_multipart(store: ObjectStore, prefix: str) -> list[MultipartUploadEntry]:
     """Exhaust one multipart listing fully."""
 
     return [upload async for upload in store.list_multipart_uploads(prefix)]
@@ -607,9 +568,7 @@ async def _read_object_bytes(store: ObjectStore, key: str) -> bytes:
 
     streamed = await store.get_stream(key)
     try:
-        return await anyio.to_thread.run_sync(
-            partial(_read_stream_capped, streamed.stream)
-        )
+        return await anyio.to_thread.run_sync(partial(_read_stream_capped, streamed.stream))
     finally:
         with anyio.CancelScope(shield=True), suppress(Exception):
             await anyio.to_thread.run_sync(streamed.stream.close)
@@ -661,9 +620,7 @@ async def _delete_if_unchanged(store: ObjectStore, entry: ObjectEntry) -> int:
     return head.size_bytes
 
 
-async def _workspace_refs(
-    uow: UnitOfWork, datasets_store: ObjectStore
-) -> tuple[set[str], int]:
+async def _workspace_refs(uow: UnitOfWork, datasets_store: ObjectStore) -> tuple[set[str], int]:
     """Live workspace prefixes via the bucket HEAD walk.
 
     Returns ``(prefixes, unresolved)``; an episode whose workspace cannot
@@ -676,10 +633,8 @@ async def _workspace_refs(
     unresolved = 0
     for episode in episodes:
         try:
-            prefix = await resolve_workspace_prefix(
-                datasets_store, episode, episode.sources
-            )
-        except (InvalidOperationError, StorageError):
+            prefix = await resolve_workspace_prefix(datasets_store, episode, episode.sources)
+        except InvalidOperationError, StorageError:
             unresolved += 1
             continue
         prefixes.add(prefix)
@@ -709,10 +664,8 @@ async def _manifest_references_store(
             if entry.is_prefix or not entry.key.endswith(".json"):
                 continue
             try:
-                document = json.loads(
-                    (await _read_object_bytes(store, entry.key)).decode("utf-8")
-                )
-            except (StorageError, ValueError, UnicodeDecodeError):
+                document = json.loads((await _read_object_bytes(store, entry.key)).decode("utf-8"))
+            except StorageError, ValueError, UnicodeDecodeError:
                 failures += 1
                 continue
             if not isinstance(document, dict):
@@ -809,8 +762,7 @@ async def _sweep_datasets_orphans(
         if entry.is_prefix:
             continue
         if any(
-            entry.key == prefix or entry.key.startswith(f"{prefix}/")
-            for prefix in live_prefixes
+            entry.key == prefix or entry.key.startswith(f"{prefix}/") for prefix in live_prefixes
         ):
             continue
         if len(entry.key.split("/")) < 3:
@@ -830,8 +782,7 @@ async def _listed_delete(
         freed = await _delete_if_unchanged(store, entry)
     except StorageError:
         outcome.warnings.append(
-            "a listed object could not be deleted; remaining deletions "
-            "were stopped"
+            "a listed object could not be deleted; remaining deletions were stopped"
         )
         return False
     if freed or await store.head(entry.key) is None:
@@ -924,10 +875,8 @@ async def _read_export_markers(
         if export_match is None:
             continue
         try:
-            document = json.loads(
-                (await _read_object_bytes(store, entry.key)).decode("utf-8")
-            )
-        except (StorageError, ValueError, UnicodeDecodeError):
+            document = json.loads((await _read_object_bytes(store, entry.key)).decode("utf-8"))
+        except StorageError, ValueError, UnicodeDecodeError:
             failures += 1
             continue
         generation = document.get("generation") if isinstance(document, dict) else None
@@ -1033,10 +982,8 @@ async def _marker_now_references(store: ObjectStore, media_key: str) -> bool:
     try:
         if await store.head(marker_key) is None:
             return False
-        document = json.loads(
-            (await _read_object_bytes(store, marker_key)).decode("utf-8")
-        )
-    except (StorageError, ValueError, UnicodeDecodeError):
+        document = json.loads((await _read_object_bytes(store, marker_key)).decode("utf-8"))
+    except StorageError, ValueError, UnicodeDecodeError:
         return True
     if not isinstance(document, dict):
         return True
@@ -1055,8 +1002,7 @@ async def _listed_delete_export(
         freed = await _delete_if_unchanged(store, entry)
     except StorageError:
         outcome.warnings.append(
-            "a listed object could not be deleted; remaining deletions "
-            "were stopped"
+            "a listed object could not be deleted; remaining deletions were stopped"
         )
         return False
     if freed or await store.head(entry.key) is None:
@@ -1088,9 +1034,9 @@ async def _sweep_datasets_temps(
         if not in_staging and not in_edit_root:
             continue
         basename = entry.key.rsplit("/", 1)[-1]
-        if (
-            in_staging or _is_temp_name(basename, allow_visible_marker=True)
-        ) and _is_aged(entry, cutoff):
+        if (in_staging or _is_temp_name(basename, allow_visible_marker=True)) and _is_aged(
+            entry, cutoff
+        ):
             if await _listed_delete_export(store, entry, outcome):
                 continue
             if outcome.warnings:

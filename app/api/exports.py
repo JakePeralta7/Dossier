@@ -80,14 +80,8 @@ async def export_show_pensieve(
     request = payload or PensieveExportRequest()
     params = {
         "show_id": str(show_id),
-        "voice_model_id": (
-            None
-            if request.voice_model_id is None
-            else str(request.voice_model_id)
-        ),
-        "asd_model_id": (
-            None if request.asd_model_id is None else str(request.asd_model_id)
-        ),
+        "voice_model_id": (None if request.voice_model_id is None else str(request.voice_model_id)),
+        "asd_model_id": (None if request.asd_model_id is None else str(request.asd_model_id)),
         "include_weights": request.include_weights,
     }
     job = await jobs.create("export_pensieve", params=params, rerun_succeeded=True)

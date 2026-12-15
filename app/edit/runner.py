@@ -44,9 +44,7 @@ _KILL_GRACE_S = 5.0
 _DRAIN_TIMEOUT_S = 10.0
 _STDERR_TAIL_CHARS = 2000
 _READ_CHUNK = 65536
-_VERSION_RE = re.compile(
-    r"^filmcraft-cli\s+v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)$"
-)
+_VERSION_RE = re.compile(r"^filmcraft-cli\s+v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)$")
 
 logger = logging.getLogger("dossier.edit")
 
@@ -88,7 +86,7 @@ def _drain(stream: IO[bytes] | None, chunks: list[bytes]) -> None:
             if not chunk:
                 break
             chunks.append(chunk)
-    except (OSError, ValueError):  # the pipe was closed under us
+    except OSError, ValueError:  # the pipe was closed under us
         pass
     finally:
         with contextlib.suppress(OSError, ValueError):
@@ -103,7 +101,7 @@ def _feed(stream: IO[bytes] | None, text: str) -> None:
     try:
         stream.write(text.encode("utf-8"))
         stream.flush()
-    except (BrokenPipeError, OSError, ValueError):
+    except BrokenPipeError, OSError, ValueError:
         pass
     finally:
         with contextlib.suppress(BrokenPipeError, OSError):
@@ -172,9 +170,7 @@ def _append_log(path: Path | None, stdout: str, stderr: str) -> None:
 class FilmCraftRunner:
     """Run the FilmCraft CLI as a cancellable, bounded subprocess."""
 
-    def __init__(
-        self, binary: Path | str, *, env: Mapping[str, str] | None = None
-    ) -> None:
+    def __init__(self, binary: Path | str, *, env: Mapping[str, str] | None = None) -> None:
         self.binary = Path(binary)
         self.env = None if env is None else dict(env)
 
@@ -185,28 +181,20 @@ class FilmCraftRunner:
         merged.update(self.env)
         return merged
 
-    def _spawn(
-        self, args: Sequence[str], stdin_text: str | None
-    ) -> subprocess.Popen[bytes]:
+    def _spawn(self, args: Sequence[str], stdin_text: str | None) -> subprocess.Popen[bytes]:
         argv = [str(self.binary), *args]
         try:
             return subprocess.Popen(
                 argv,
-                stdin=(
-                    subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL
-                ),
+                stdin=(subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 start_new_session=not _IS_WINDOWS,
-                creationflags=(
-                    subprocess.CREATE_NEW_PROCESS_GROUP if _IS_WINDOWS else 0
-                ),
+                creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP if _IS_WINDOWS else 0),
                 env=self._environment(),
             )
         except OSError as exc:
-            raise FilmCraftError(
-                f"cannot start FilmCraft CLI {self.binary}: {exc}"
-            ) from exc
+            raise FilmCraftError(f"cannot start FilmCraft CLI {self.binary}: {exc}") from exc
 
     def _kill(self, process: subprocess.Popen[bytes]) -> None:
         """Stop the whole tree, even when the direct child already exited.
@@ -299,19 +287,13 @@ class FilmCraftRunner:
         out_chunks: list[bytes] = []
         err_chunks: list[bytes] = []
         readers = [
-            threading.Thread(
-                target=_drain, args=(process.stdout, out_chunks), daemon=True
-            ),
-            threading.Thread(
-                target=_drain, args=(process.stderr, err_chunks), daemon=True
-            ),
+            threading.Thread(target=_drain, args=(process.stdout, out_chunks), daemon=True),
+            threading.Thread(target=_drain, args=(process.stderr, err_chunks), daemon=True),
         ]
         for thread in readers:
             thread.start()
         if stdin_text is not None:
-            threading.Thread(
-                target=_feed, args=(process.stdin, stdin_text), daemon=True
-            ).start()
+            threading.Thread(target=_feed, args=(process.stdin, stdin_text), daemon=True).start()
 
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_s
@@ -328,8 +310,7 @@ class FilmCraftRunner:
                         log_path,
                     )
                     raise FilmCraftTimeout(
-                        f"FilmCraft CLI did not finish within {timeout_s:g}s: "
-                        f"{_describe(args)}"
+                        f"FilmCraft CLI did not finish within {timeout_s:g}s: {_describe(args)}"
                     )
                 await asyncio.sleep(_POLL_INTERVAL_S)
         except asyncio.CancelledError:
@@ -347,9 +328,7 @@ class FilmCraftRunner:
             )
             raise
 
-        exit_code, stdout, stderr = self._finish(
-            process, readers, out_chunks, err_chunks, log_path
-        )
+        exit_code, stdout, stderr = self._finish(process, readers, out_chunks, err_chunks, log_path)
         return FilmCraftResult(
             exit_code=exit_code,
             stdout=stdout,
@@ -368,16 +347,14 @@ class FilmCraftRunner:
             ) from exc
         if result.exit_code != 0:
             raise FilmCraftVersionError(
-                f"FilmCraft CLI --version exited {result.exit_code}: "
-                f"{result.stderr.strip()[:500]}"
+                f"FilmCraft CLI --version exited {result.exit_code}: {result.stderr.strip()[:500]}"
             )
         for line in result.stdout.splitlines():
             match = _VERSION_RE.match(line.strip())
             if match:
                 return match.group(1)
         raise FilmCraftVersionError(
-            "cannot parse the FilmCraft CLI version from "
-            f"{result.stdout.strip()!r}"
+            f"cannot parse the FilmCraft CLI version from {result.stdout.strip()!r}"
         )
 
     async def ensure_version(self, expected: str) -> None:
@@ -406,8 +383,7 @@ class FilmCraftRunner:
 
         script_commands = [dict(command) for command in commands]
         script = "".join(
-            json.dumps(command, ensure_ascii=False) + "\n"
-            for command in script_commands
+            json.dumps(command, ensure_ascii=False) + "\n" for command in script_commands
         )
         result = await self.run(
             ["run", "-"], timeout_s=timeout_s, log_path=log_path, stdin_text=script
@@ -438,16 +414,13 @@ class FilmCraftRunner:
         if result.exit_code != 0:
             failing = len(lines) + 1
             identifier = (
-                script_commands[failing - 1].get("id")
-                if failing <= len(script_commands)
-                else None
+                script_commands[failing - 1].get("id") if failing <= len(script_commands) else None
             )
             label = f"filmcraft command {failing}"
             if identifier is not None:
                 label += f" ({identifier})"
             raise FilmCraftCommandError(
-                f"{label} failed with exit code {result.exit_code}: "
-                f"{_stderr_tail(result.stderr)}",
+                f"{label} failed with exit code {result.exit_code}: {_stderr_tail(result.stderr)}",
                 line=failing,
                 exit_code=result.exit_code,
                 stderr_tail=_stderr_tail(result.stderr),

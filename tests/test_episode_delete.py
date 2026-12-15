@@ -200,9 +200,7 @@ async def test_delete_cascades_detaches_and_cleans_the_bucket(uow) -> None:  # t
         EditProject,
     ):
         assert await _count(uow, model, episode_id=episode.id) == 0, model.__name__
-    assert (
-        await _count(uow, EditProjectRevision, project_id=seeded["project"].id) == 0
-    )
+    assert await _count(uow, EditProjectRevision, project_id=seeded["project"].id) == 0
 
     # Show-level prints survive with the episode link nulled.
     voiceprint = await uow.repository(Voiceprint).require(seeded["voiceprint"].id)
@@ -272,9 +270,7 @@ async def test_object_failure_keeps_the_row_and_retry_succeeds(uow) -> None:  # 
 async def test_delete_without_workspace_or_sources_touches_no_objects(uow) -> None:  # type: ignore[no-untyped-def]
     show = await ShowService(uow).create("Bare Show")
     season, _count = await SeasonService(uow).create(show.id, "Season 1")
-    episode = await EpisodeService(uow).create(
-        show.id, "Bare Episode", season_id=season.id
-    )
+    episode = await EpisodeService(uow).create(show.id, "Bare Episode", season_id=season.id)
     assert episode.workspace == ""
 
     # A plain fake store proves non-consultation by state: an unrelated
@@ -284,9 +280,7 @@ async def test_delete_without_workspace_or_sources_touches_no_objects(uow) -> No
 
     await EpisodeService(uow, store=store).delete(episode.id)
     assert await uow.repository(Episode).get(episode.id) is None
-    assert store.objects == {
-        "datasets/shows/other/episode/angles/cam9.mp4": b"keep me"
-    }
+    assert store.objects == {"datasets/shows/other/episode/angles/cam9.mp4": b"keep me"}
     assert store.aborted == []
 
 
@@ -328,9 +322,7 @@ async def test_delete_route_hard_deletes_and_aborts(
     from app.storage.base import MultipartUploadEntry
 
     fake_store.uploads.append(
-        MultipartUploadEntry(
-            key=f"datasets/{WORKSPACE}/angles/big.mp4", upload_id="route-upload"
-        )
+        MultipartUploadEntry(key=f"datasets/{WORKSPACE}/angles/big.mp4", upload_id="route-upload")
     )
 
     # The router threads the lifespan pool (app.state.arq_pool) into the
@@ -348,9 +340,7 @@ async def test_delete_route_hard_deletes_and_aborts(
     assert deleted.status_code == 204, deleted.text
     assert (await client.get(f"/api/episodes/{episode.id}")).status_code == 404
     assert fake_store.objects == {}
-    assert fake_store.aborted == [
-        (f"datasets/{WORKSPACE}/angles/big.mp4", "route-upload")
-    ]
+    assert fake_store.aborted == [(f"datasets/{WORKSPACE}/angles/big.mp4", "route-upload")]
     assert [job_id for job_id, _queue in aborted] == [job.id]
 
     await uow.session.refresh(job)  # see the DB-level SET NULL, not stale attrs

@@ -63,9 +63,7 @@ class PersonService(BaseService):
     ) -> PageResult[Person]:
         people = self._uow.repo(PersonRepository)
         return PageResult(
-            items=await people.search(
-                show_id=show_id, search=search, limit=limit, offset=offset
-            ),
+            items=await people.search(show_id=show_id, search=search, limit=limit, offset=offset),
             total=await people.count_search(show_id=show_id, search=search),
         )
 
@@ -97,7 +95,12 @@ class PersonService(BaseService):
                     person.aliases = aliases
                 if record is not None:
                     person.consent = record
-                if name is not None or role is not None or aliases is not None or record is not None:
+                if (
+                    name is not None
+                    or role is not None
+                    or aliases is not None
+                    or record is not None
+                ):
                     await self._uow.session.flush()
                     await self._uow.session.refresh(person)
                 await self._uow.session.refresh(person, attribute_names=["mics"])
@@ -151,9 +154,7 @@ class PersonService(BaseService):
                 await self._uow.session.flush()
         return seat
 
-    async def add_mic(
-        self, person_id: UUID, track_title: str, gain_db: float | None = None
-    ) -> Mic:
+    async def add_mic(self, person_id: UUID, track_title: str, gain_db: float | None = None) -> Mic:
         await self._uow.repository(Person).require(person_id)
         mics = self._uow.repo(MicRepository)
         try:
@@ -166,9 +167,7 @@ class PersonService(BaseService):
                     )
                 )
         except IntegrityError as exc:
-            raise ConflictError(
-                f"mic {track_title!r} already exists for this person"
-            ) from exc
+            raise ConflictError(f"mic {track_title!r} already exists for this person") from exc
         return mic
 
     async def voiceprints(self, person_id: UUID) -> builtins.list[Voiceprint]:
@@ -189,4 +188,3 @@ def _consent_or_422(consent: dict[str, Any] | None) -> dict[str, Any]:
         return normalize_consent(consent)
     except ConsentError as exc:
         raise InvalidOperationError(str(exc)) from exc
-

@@ -96,8 +96,7 @@ def _track_row(
         detections: list[dict[str, Any]] = [{"ts": value, "cx": 0.5, "cy": 0.5} for value in ts]
     else:
         detections = [
-            {"ts": stamp, "cx": cx, "cy": cy}
-            for stamp, (cx, cy) in zip(ts, centres, strict=True)
+            {"ts": stamp, "cx": cx, "cy": cy} for stamp, (cx, cy) in zip(ts, centres, strict=True)
         ]
     return FaceTrack(
         episode_id=episode_id,
@@ -121,9 +120,7 @@ def _track_row(
 async def _world(uow: UnitOfWork):  # type: ignore[no-untyped-def]
     show = await ShowService(uow).create(f"Auto Show {new_uuid7().hex[:8]}")
     season, _count = await SeasonService(uow).create(show.id, "Season 1")
-    episode = await EpisodeService(uow).create(
-        show.id, "Auto Episode", season_id=season.id
-    )
+    episode = await EpisodeService(uow).create(show.id, "Auto Episode", season_id=season.id)
     sources = {}
     for key in ("wide", "close"):
         sources[key] = await uow.repo(SourceRepository).add(
@@ -133,25 +130,46 @@ async def _world(uow: UnitOfWork):  # type: ignore[no-untyped-def]
     person_b = await PersonService(uow).create(show.id, "Vera")
     tracks = {
         "a_wide": _track_row(
-            episode.id, sources["wide"].id, "wide:c1", _emb((0, 1.0), (1, 0.02)),
-            operator="op-a", ts=(1.0, 2.0, 3.0),
+            episode.id,
+            sources["wide"].id,
+            "wide:c1",
+            _emb((0, 1.0), (1, 0.02)),
+            operator="op-a",
+            ts=(1.0, 2.0, 3.0),
             centres=[(0.30, 0.40), (0.32, 0.42), (0.28, 0.38)],
         ),
         "b_wide": _track_row(
-            episode.id, sources["wide"].id, "wide:c2", _emb((1, 1.0)),
-            operator="op-b", ts=(100.0, 101.0),
+            episode.id,
+            sources["wide"].id,
+            "wide:c2",
+            _emb((1, 1.0)),
+            operator="op-b",
+            ts=(100.0, 101.0),
         ),
         "a_close": _track_row(
-            episode.id, sources["close"].id, "close:c1", _emb((0, 1.0), (1, 0.08)),
-            operator="op-a2", ts=(1.0, 2.0), centres=[(0.70, 0.50), (0.70, 0.50)],
+            episode.id,
+            sources["close"].id,
+            "close:c1",
+            _emb((0, 1.0), (1, 0.08)),
+            operator="op-a2",
+            ts=(1.0, 2.0),
+            centres=[(0.70, 0.50), (0.70, 0.50)],
         ),
         "u_close": _track_row(
-            episode.id, sources["close"].id, "close:c2", _emb((0, 1.0), (1, 0.05)),
-            operator="op-u", ts=(1.0, 2.0, 3.0),
+            episode.id,
+            sources["close"].id,
+            "close:c2",
+            _emb((0, 1.0), (1, 0.05)),
+            operator="op-u",
+            ts=(1.0, 2.0, 3.0),
         ),
         "u_wide": _track_row(
-            episode.id, sources["wide"].id, "wide:c3", _emb((2, 1.0)),
-            operator="op-u2", ts=(1.0, 2.0),
+            episode.id,
+            sources["wide"].id,
+            "wide:c3",
+            _emb((2, 1.0)),
+            operator="op-u2",
+            ts=(1.0, 2.0),
         ),
     }
     async with uow.transaction():
@@ -172,7 +190,9 @@ async def _key_for(service: MatchService, episode_id: UUID, track_id: UUID) -> s
     return next(c.key for c in overview.clusters if track_id in c.track_ids)
 
 
-async def _enrol_ab(uow: UnitOfWork, episode_id: UUID, tracks: dict[str, FaceTrack], a: UUID, b: UUID) -> MatchService:  # type: ignore[override]
+async def _enrol_ab(
+    uow: UnitOfWork, episode_id: UUID, tracks: dict[str, FaceTrack], a: UUID, b: UUID
+) -> MatchService:  # type: ignore[override]
     service = MatchService(uow, store=FakeObjectStore())
     await service.enrol_face_exemplar(
         episode_id, await _key_for(service, episode_id, tracks["a_wide"].id), person_id=a
@@ -224,9 +244,7 @@ def test_precision_recall_at_gate_counts() -> None:
     assert precision == pytest.approx(2 / 3)
     assert recall == pytest.approx(1.0)
     assert separable is False
-    precision, recall, separable = precision_recall_at_gate(
-        [0.9], [0.4], [0.5], 0.65, 0.15
-    )
+    precision, recall, separable = precision_recall_at_gate([0.9], [0.4], [0.5], 0.65, 0.15)
     assert (precision, recall, separable) == (1.0, 1.0, True)
 
 
@@ -264,9 +282,7 @@ async def test_enrol_exemplar_is_idempotent(uow: UnitOfWork) -> None:
 
 async def test_enrol_without_embedding_names_embed_faces(uow: UnitOfWork) -> None:
     _show, episode, sources, person_a, _person_b, _tracks = await _world(uow)
-    bare = _track_row(
-        episode.id, sources["close"].id, "close:bare", None, operator="op-bare"
-    )
+    bare = _track_row(episode.id, sources["close"].id, "close:bare", None, operator="op-bare")
     async with uow.transaction():
         uow.session.add(bare)
         await uow.session.flush()
@@ -352,9 +368,7 @@ async def test_auto_assign_at_bar_queues_rest_and_revokes(uow: UnitOfWork) -> No
     assert all(r.face_track_id != tracks["u_wide"].id for r in rows)
 
     events = await uow.repo(MatchEventRepository).list_for_episode(episode.id)
-    auto_events = [
-        e for e in events if (e.payload or {}).get("provenance") == "auto"
-    ]
+    auto_events = [e for e in events if (e.payload or {}).get("provenance") == "auto"]
     assert len(auto_events) == 1
     assert auto_events[0].action == "face_confirm"
     assert auto_events[0].payload["score"] == pytest.approx(routes[u_key].score)
@@ -381,9 +395,7 @@ async def test_enrol_and_exclude_refresh_speaker_resolution(uow: UnitOfWork) -> 
     async def _resolve(episode_id: UUID) -> None:
         await TrackService(uow, store=store).resolve_speaker_turns(episode_id)
 
-    wired = MatchService(
-        uow, store=store, resolution_recomputer=_resolve
-    )
+    wired = MatchService(uow, store=store, resolution_recomputer=_resolve)
     episode.workspace = f"shows/auto-{episode.id}/episode"
     await uow.commit()
     await _resolve(episode.id)
@@ -403,6 +415,7 @@ async def test_enrol_and_exclude_refresh_speaker_resolution(uow: UnitOfWork) -> 
     assert refreshed is not None
     assert refreshed.resolution_kind == "unattributed"
     assert refreshed.resolved_person_id is None
+
 
 async def test_auto_assign_kill_switch_is_suggest_only(uow: UnitOfWork) -> None:
     _show, episode, _sources, person_a, person_b, tracks = await _world(uow)
@@ -445,9 +458,7 @@ async def test_absent_flag_resolves_disabled_and_suggests_only(uow: UnitOfWork) 
                 name="sface",
                 version="absent-flag-test",
                 path="",
-                metrics={
-                    "thresholds": {"face_floor": 0.65, "face_margin": 0.06}
-                },
+                metrics={"thresholds": {"face_floor": 0.65, "face_margin": 0.06}},
             )
         )
     resolved = await resolve_auto_assign_thresholds(uow, None)
@@ -478,7 +489,6 @@ async def test_derive_seats_median_and_builder_reads(uow: UnitOfWork) -> None:
     assert by_camera["close"].cx == pytest.approx(0.70)
     again = await service.derive_seats(episode.id)
     assert all(not s.created for s in again.seats)
-
 
     # What the rough-cut builder reads (EditBuildService seat_map construction).
     seats = await uow.repo(SeatRepository).list_for_show(show.id)
@@ -553,15 +563,9 @@ async def test_fit_overlap_disables_and_reports_precision(uow: UnitOfWork) -> No
 
     _show, episode, sources, person_a, person_b, _tracks = await _world(uow)
     extra = {
-        "a1": _track_row(
-            episode.id, sources["wide"].id, "wide:x1", vec(0.0), operator="op-x1"
-        ),
-        "a2": _track_row(
-            episode.id, sources["close"].id, "close:x2", vec(0.9), operator="op-x2"
-        ),
-        "b1": _track_row(
-            episode.id, sources["wide"].id, "wide:x3", vec(0.7), operator="op-x3"
-        ),
+        "a1": _track_row(episode.id, sources["wide"].id, "wide:x1", vec(0.0), operator="op-x1"),
+        "a2": _track_row(episode.id, sources["close"].id, "close:x2", vec(0.9), operator="op-x2"),
+        "b1": _track_row(episode.id, sources["wide"].id, "wide:x3", vec(0.7), operator="op-x3"),
     }
     async with uow.transaction():
         for track in extra.values():
@@ -636,17 +640,15 @@ async def test_manual_seat_survives_rederivation_and_revoke(
     await service.assign_face_cluster(episode.id, a_wide_key, person_id=None)
     seat = await repo.get(person_a.id, "wide")
     assert seat is not None and seat.cx == pytest.approx(0.11)
+
+
 async def test_seat_cascade_is_show_wide_across_episodes(uow: UnitOfWork) -> None:
     show, episode_a, _sources, person_a, _person_b, tracks = await _world(uow)
     service = await _enrol_ab(uow, episode_a.id, tracks, person_a.id, _person_b.id)
     season_b, _count = await SeasonService(uow).create(show.id, "Season 2")
-    episode_b = await EpisodeService(uow).create(
-        show.id, "B Episode", season_id=season_b.id
-    )
+    episode_b = await EpisodeService(uow).create(show.id, "B Episode", season_id=season_b.id)
     source_b = await uow.repo(SourceRepository).add(
-        Source(
-            episode_id=episode_b.id, kind="angle", key="close-b", path="close-b/file"
-        )
+        Source(episode_id=episode_b.id, kind="angle", key="close-b", path="close-b/file")
     )
     track_b = _track_row(
         episode_b.id,
@@ -661,9 +663,7 @@ async def test_seat_cascade_is_show_wide_across_episodes(uow: UnitOfWork) -> Non
         await uow.session.flush()
     repo = uow.repo(SeatRepository)
     key_b = await _key_for(service, episode_b.id, track_b.id)
-    await service.assign_face_cluster(
-        episode_b.id, key_b, person_id=person_a.id, confirmed=True
-    )
+    await service.assign_face_cluster(episode_b.id, key_b, person_id=person_a.id, confirmed=True)
     seat_b = await repo.get(person_a.id, "close-b")
     assert seat_b is not None and seat_b.origin == "derived"
     # A cascade in episode A must not delete episode B's derived seat.
@@ -675,9 +675,7 @@ async def test_seat_cascade_is_show_wide_across_episodes(uow: UnitOfWork) -> Non
     await service.assign_face_cluster(episode_b.id, key_b, person_id=None)
     assert await repo.get(person_a.id, "close-b") is None
     # A manual seat in the touched set survives the same revoke path.
-    await service.assign_face_cluster(
-        episode_b.id, key_b, person_id=person_a.id, confirmed=True
-    )
+    await service.assign_face_cluster(episode_b.id, key_b, person_id=person_a.id, confirmed=True)
     assert await repo.get(person_a.id, "close-b") is not None
     await PersonService(uow).set_seat(person_a.id, "close-b", 0.11, 0.22, 0.5)
     await service.assign_face_cluster(episode_b.id, key_b, person_id=None)
@@ -711,6 +709,8 @@ async def test_fit_excludes_auto_assigned_clusters_from_labels(
     calibration = models[0].metrics["thresholds"]["calibration"]
     assert calibration["auto_clusters_excluded_n"] == 1
     assert calibration["operator_labelled_only"] is True
+
+
 async def test_seat_union_paginates_beyond_first_page(
     uow: UnitOfWork,
 ) -> None:
@@ -722,9 +722,7 @@ async def test_seat_union_paginates_beyond_first_page(
     assert old_seat is not None and old_seat.cx == pytest.approx(0.30)
     # Newest episode derives the same (person, camera) seat at a new centre.
     season_b, _count = await SeasonService(uow).create(show.id, "Season 2")
-    episode_new = await EpisodeService(uow).create(
-        show.id, "New Episode", season_id=season_b.id
-    )
+    episode_new = await EpisodeService(uow).create(show.id, "New Episode", season_id=season_b.id)
     source_new = await uow.repo(SourceRepository).add(
         Source(episode_id=episode_new.id, kind="angle", key="wide", path="wide/new")
     )
@@ -748,9 +746,7 @@ async def test_seat_union_paginates_beyond_first_page(
     # 99 filler episodes: the old episode is now beyond the first page
     # (repository order is created_at desc, id desc; 101 episodes total).
     for index in range(99):
-        await EpisodeService(uow).create(
-            show.id, f"Filler {index}", season_id=season_b.id
-        )
+        await EpisodeService(uow).create(show.id, f"Filler {index}", season_id=season_b.id)
     # Revoking in the newest episode must consult the oldest episode too:
     # the seat survives and falls back to the old episode's centre.
     await service.assign_face_cluster(episode_new.id, key_new, person_id=None)
@@ -770,33 +766,24 @@ async def test_show_episode_pagination_cap_is_loud(
     monkeypatch.setattr(matches_module, "_SHOW_EPISODE_MAX_PAGES", 2)
 
     async def endless(self, show_id, *, limit=100, offset=0):  # type: ignore[no-untyped-def]
-        return [
-            type("Ep", (), {"id": new_uuid7()})() for _ in range(limit)
-        ]
+        return [type("Ep", (), {"id": new_uuid7()})() for _ in range(limit)]
 
     monkeypatch.setattr(EpisodeRepository, "list_for_show", endless)
     service = MatchService(uow, store=FakeObjectStore())
     with pytest.raises(InvalidOperationError, match="cap"):
         await service._all_show_episodes(episode.show_id)
 
-async def test_api_enrol_fit_auto_assign_seats(
-    client: AsyncClient, uow: UnitOfWork
-) -> None:
+
+async def test_api_enrol_fit_auto_assign_seats(client: AsyncClient, uow: UnitOfWork) -> None:
     _show, episode, _sources, person_a, person_b, tracks = await _world(uow)
     track_rows = await uow.repo(FaceTrackRepository).list_for_episode(episode.id)
     assert {t.id for t in track_rows}
     listing = await client.get(f"/api/episodes/{episode.id}/face-clusters")
     assert listing.status_code == 200, listing.text
-    keys = {
-        track_id: c["key"]
-        for c in listing.json()["clusters"]
-        for track_id in c["track_ids"]
-    }
+    keys = {track_id: c["key"] for c in listing.json()["clusters"] for track_id in c["track_ids"]}
     a_key = keys[str(tracks["a_wide"].id)]
     b_key = keys[str(tracks["b_wide"].id)]
-    proposals = await client.get(
-        f"/api/episodes/{episode.id}/face-clusters/seed-proposals"
-    )
+    proposals = await client.get(f"/api/episodes/{episode.id}/face-clusters/seed-proposals")
     assert proposals.status_code == 200, proposals.text
     assert proposals.json()["proposals"]
 
@@ -824,9 +811,7 @@ async def test_api_enrol_fit_auto_assign_seats(
     )
     assert assigned.status_code == 200, assigned.text
 
-    fit = await client.post(
-        f"/api/episodes/{episode.id}/face-clusters/auto-assign/fit", json={}
-    )
+    fit = await client.post(f"/api/episodes/{episode.id}/face-clusters/auto-assign/fit", json={})
     assert fit.status_code == 200, fit.text
     assert fit.json()["genuine_n"] >= 1
     assert fit.json()["genuine_distinct_n"] >= 1
@@ -835,9 +820,7 @@ async def test_api_enrol_fit_auto_assign_seats(
     assert "golden" in fit.json()["caveat"]
     await _enable_auto_assign(uow)
 
-    run = await client.post(
-        f"/api/episodes/{episode.id}/face-clusters/auto-assign", json={}
-    )
+    run = await client.post(f"/api/episodes/{episode.id}/face-clusters/auto-assign", json={})
     assert run.status_code == 200, run.text
     routes = {r["cluster_key"]: r["route"] for r in run.json()["results"]}
     assert routes[keys[str(tracks["u_close"].id)]] == "auto_assigned"
@@ -845,9 +828,7 @@ async def test_api_enrol_fit_auto_assign_seats(
 
     seats = await client.post(f"/api/episodes/{episode.id}/seats/derive", json={})
     assert seats.status_code == 200, seats.text
-    person_seats = [
-        s for s in seats.json()["seats"] if s["person_id"] == str(person_a.id)
-    ]
+    person_seats = [s for s in seats.json()["seats"] if s["person_id"] == str(person_a.id)]
     assert {s["camera_key"] for s in person_seats} == {"wide", "close"}
 
     adjusted = await client.put(

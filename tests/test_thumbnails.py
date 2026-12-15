@@ -37,9 +37,7 @@ def _jpeg_size_and_pixels(path: Path) -> tuple[tuple[int, int], np.ndarray]:
 
 def _clip(tmp_path: Path) -> Path:
     require_ffmpeg()
-    return make_video(
-        tmp_path / "clip.mp4", audio=False, duration=3.0, size=(160, 120), fps=10
-    )
+    return make_video(tmp_path / "clip.mp4", audio=False, duration=3.0, size=(160, 120), fps=10)
 
 
 # ------------------------------------------------------------------ geometry
@@ -63,8 +61,15 @@ def test_write_thumbnail_writes_the_crop_at_the_seeked_frame(tmp_path: Path) -> 
     target = tmp_path / "thumb.jpg"
 
     write_thumbnail(
-        clip, target, timestamp_s=1.0, width=160, height=120,
-        cx=0.5, cy=0.5, w=0.5, h=0.5,
+        clip,
+        target,
+        timestamp_s=1.0,
+        width=160,
+        height=120,
+        cx=0.5,
+        cy=0.5,
+        w=0.5,
+        h=0.5,
     )
 
     assert target.read_bytes()[:2] == b"\xff\xd8"
@@ -93,8 +98,15 @@ def test_thumbnail_frame_content_changes_with_the_timestamp(tmp_path: Path) -> N
     late = tmp_path / "late.jpg"
     for target, stamp in ((early, 0.0), (late, 2.0)):
         write_thumbnail(
-            clip, target, timestamp_s=stamp, width=160, height=120,
-            cx=0.5, cy=0.5, w=0.5, h=0.5,
+            clip,
+            target,
+            timestamp_s=stamp,
+            width=160,
+            height=120,
+            cx=0.5,
+            cy=0.5,
+            w=0.5,
+            h=0.5,
         )
 
     _size, early_pixels = _jpeg_size_and_pixels(early)
@@ -108,8 +120,15 @@ async def test_write_thumbnail_async_writes_the_same_crop(tmp_path: Path) -> Non
     target = tmp_path / "async.jpg"
 
     await write_thumbnail_async(
-        clip, target, timestamp_s=0.5, width=160, height=120,
-        cx=0.5, cy=0.5, w=0.25, h=0.25,
+        clip,
+        target,
+        timestamp_s=0.5,
+        width=160,
+        height=120,
+        cx=0.5,
+        cy=0.5,
+        w=0.25,
+        h=0.25,
     )
 
     (width, height), _pixels = _jpeg_size_and_pixels(target)
@@ -121,8 +140,15 @@ def test_write_thumbnail_missing_source_has_no_host_path(tmp_path: Path) -> None
 
     with pytest.raises(ThumbnailError, match="source file is missing") as caught:
         write_thumbnail(
-            missing, tmp_path / "x.jpg", timestamp_s=0.0, width=100, height=100,
-            cx=0.5, cy=0.5, w=0.5, h=0.5,
+            missing,
+            tmp_path / "x.jpg",
+            timestamp_s=0.0,
+            width=100,
+            height=100,
+            cx=0.5,
+            cy=0.5,
+            w=0.5,
+            h=0.5,
         )
 
     assert str(tmp_path) not in str(caught.value)
@@ -131,12 +157,17 @@ def test_write_thumbnail_missing_source_has_no_host_path(tmp_path: Path) -> None
 def test_write_thumbnail_beyond_the_end_fails_without_a_path(tmp_path: Path) -> None:
     clip = _clip(tmp_path)
 
-    with pytest.raises(
-        ThumbnailError, match="no frame at the requested timestamp"
-    ) as caught:
+    with pytest.raises(ThumbnailError, match="no frame at the requested timestamp") as caught:
         write_thumbnail(
-            clip, tmp_path / "x.jpg", timestamp_s=99.0, width=160, height=120,
-            cx=0.5, cy=0.5, w=0.5, h=0.5,
+            clip,
+            tmp_path / "x.jpg",
+            timestamp_s=99.0,
+            width=160,
+            height=120,
+            cx=0.5,
+            cy=0.5,
+            w=0.5,
+            h=0.5,
         )
 
     assert str(tmp_path) not in str(caught.value)
@@ -148,8 +179,15 @@ def test_write_thumbnail_corrupt_source_fails_without_a_path(tmp_path: Path) -> 
 
     with pytest.raises(ThumbnailError) as caught:
         write_thumbnail(
-            bad, tmp_path / "x.jpg", timestamp_s=0.0, width=100, height=100,
-            cx=0.5, cy=0.5, w=0.5, h=0.5,
+            bad,
+            tmp_path / "x.jpg",
+            timestamp_s=0.0,
+            width=100,
+            height=100,
+            cx=0.5,
+            cy=0.5,
+            w=0.5,
+            h=0.5,
         )
 
     assert str(tmp_path) not in str(caught.value)
@@ -160,8 +198,15 @@ def test_write_thumbnail_rejects_a_frame_smaller_than_reported(tmp_path: Path) -
 
     with pytest.raises(ThumbnailError, match="does not match"):
         write_thumbnail(
-            clip, tmp_path / "x.jpg", timestamp_s=0.0, width=320, height=240,
-            cx=0.95, cy=0.95, w=0.5, h=0.5,
+            clip,
+            tmp_path / "x.jpg",
+            timestamp_s=0.0,
+            width=320,
+            height=240,
+            cx=0.95,
+            cy=0.95,
+            w=0.5,
+            h=0.5,
         )
 
 
@@ -206,8 +251,15 @@ def test_write_thumbnail_accepts_url_without_missing_source_check(
 
     with pytest.raises(ThumbnailError) as caught:
         write_thumbnail(
-            url, tmp_path / "x.jpg", timestamp_s=0.0, width=100, height=100,
-            cx=0.5, cy=0.5, w=0.5, h=0.5,
+            url,
+            tmp_path / "x.jpg",
+            timestamp_s=0.0,
+            width=100,
+            height=100,
+            cx=0.5,
+            cy=0.5,
+            w=0.5,
+            h=0.5,
         )
 
     message = str(caught.value)
@@ -316,8 +368,15 @@ def test_write_thumbnail_url_decode_failure_never_chains_cause(
 
     with pytest.raises(ThumbnailError) as caught:
         write_thumbnail(
-            url, tmp_path / "x.jpg", timestamp_s=0.0, width=100, height=100,
-            cx=0.5, cy=0.5, w=0.5, h=0.5,
+            url,
+            tmp_path / "x.jpg",
+            timestamp_s=0.0,
+            width=100,
+            height=100,
+            cx=0.5,
+            cy=0.5,
+            w=0.5,
+            h=0.5,
         )
 
     assert "SIGNATURESECRET" not in str(caught.value)
@@ -368,13 +427,9 @@ def test_resource_thumbnail_failure_mapping(tmp_path: Path) -> None:
     bad = tmp_path / "bad.png"
     bad.write_bytes(b"not an image")
 
-    with pytest.raises(
-        resources_module.ThumbnailError, match="could not be decoded"
-    ):
+    with pytest.raises(resources_module.ThumbnailError, match="could not be decoded"):
         resources_module._write_resource_thumbnail(root, bad, "d" * 64)  # noqa: SLF001
-    with pytest.raises(
-        resources_module.ThumbnailError, match="the resource file is missing"
-    ):
+    with pytest.raises(resources_module.ThumbnailError, match="the resource file is missing"):
         resources_module._write_resource_thumbnail(  # noqa: SLF001
             root, tmp_path / "gone.png", "e" * 64
         )
@@ -387,9 +442,7 @@ def test_resource_thumbnail_timeout_mapping(
     clip = _clip(tmp_path)
     monkeypatch.setattr(resources_module, "_THUMBNAIL_TIMEOUT_S", 0.0)
 
-    with pytest.raises(
-        resources_module.ThumbnailError, match="took too long to build"
-    ):
+    with pytest.raises(resources_module.ThumbnailError, match="took too long to build"):
         resources_module._write_resource_thumbnail(  # noqa: SLF001
             tmp_path / "resources", clip, "f" * 64
         )

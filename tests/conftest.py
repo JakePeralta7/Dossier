@@ -38,11 +38,13 @@ if TYPE_CHECKING:
 
 
 def pytest_asyncio_loop_factories(
-    config: object, item: object  # noqa: ARG001
+    config: object,
+    item: object,  # noqa: ARG001
 ) -> dict[str, Any] | None:
     if sys.platform == "win32":
         return {"selector": asyncio.SelectorEventLoop}
     return {"default": asyncio.new_event_loop}
+
 
 ROOT = Path(__file__).resolve().parents[1]
 # The training package is deliberately not installed into the app environment;
@@ -156,9 +158,7 @@ def api_overrides() -> dict[Any, Any]:
 
 
 @pytest.fixture
-async def client(
-    uow: UnitOfWork, api_overrides: dict[Any, Any]
-) -> AsyncIterator[AsyncClient]:
+async def client(uow: UnitOfWork, api_overrides: dict[Any, Any]) -> AsyncIterator[AsyncClient]:
     """ASGI client sharing the test UoW (the API service sees the rows)."""
     from httpx import ASGITransport, AsyncClient
 

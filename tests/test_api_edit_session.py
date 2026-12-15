@@ -139,12 +139,8 @@ async def store_project(client: AsyncClient, episode_id: object) -> None:
     await store_project_bytes(client, episode_id, project_bytes())
 
 
-async def store_project_bytes(
-    client: AsyncClient, episode_id: object, body: bytes
-) -> None:
-    response = await client.put(
-        f"/api/episodes/{episode_id}/edit/project", content=body
-    )
+async def store_project_bytes(client: AsyncClient, episode_id: object, body: bytes) -> None:
+    response = await client.put(f"/api/episodes/{episode_id}/edit/project", content=body)
     assert response.status_code == 200, response.text
 
 
@@ -200,9 +196,7 @@ def assert_error(response: Response, status: int, code: str | None = None) -> Er
     return error
 
 
-async def create_session(
-    client: AsyncClient, episode_id: object
-) -> dict[str, Any]:
+async def create_session(client: AsyncClient, episode_id: object) -> dict[str, Any]:
     response = await client.post(session_url(episode_id))
     assert response.status_code == 200, response.text
     return response.json()
@@ -211,22 +205,19 @@ async def create_session(
 # ------------------------------------------------------------------ session
 
 
-async def test_unknown_episode_is_404(client: AsyncClient,
+async def test_unknown_episode_is_404(
+    client: AsyncClient,
     fake_store: FakeObjectStore,
 ) -> None:
-    assert_error(
-        await client.post(session_url(new_uuid7())), 404, "NotFoundError"
-    )
+    assert_error(await client.post(session_url(new_uuid7())), 404, "NotFoundError")
 
 
 async def test_no_project_head_is_404(
-    client: AsyncClient, episode: Episode
-,
+    client: AsyncClient,
+    episode: Episode,
     fake_store: FakeObjectStore,
 ) -> None:
-    assert_error(
-        await client.post(session_url(episode.id)), 404, "NotFoundError"
-    )
+    assert_error(await client.post(session_url(episode.id)), 404, "NotFoundError")
 
 
 async def test_build_enqueues_filmcraft_build_job(
@@ -258,7 +249,6 @@ async def test_session_payload_names_media_and_resources(
     datasets_dir: Path,
     resources_dir: Path,
     tmp_path: Path,
-
     fake_store: FakeObjectStore,
 ) -> None:
     await store_project(client, episode.id)
@@ -292,9 +282,7 @@ async def test_session_payload_names_media_and_resources(
     resource = payload["resources"][0]
     assert resource["kind"] == "font"
     assert resource["id"] == created.json()["id"]
-    assert resource["url"] == (
-        f"/api/episodes/{episode.id}/edit/resources/{resource['name']}"
-    )
+    assert resource["url"] == (f"/api/episodes/{episode.id}/edit/resources/{resource['name']}")
     # No host path (or token) is ever spelled in the payload.
     assert str(datasets_dir) not in json.dumps(payload)
     assert str(resources_dir) not in json.dumps(payload)
@@ -305,7 +293,6 @@ async def test_virtual_media_names_never_carry_a_host_path(
     uow: UnitOfWork,
     episode: Episode,
     datasets_dir: Path,
-
     fake_store: FakeObjectStore,
 ) -> None:
     await store_project(client, episode.id)
@@ -335,14 +322,12 @@ async def test_virtual_media_names_never_carry_a_host_path(
 
 
 async def test_base_revision_follows_the_project_head(
-    client: AsyncClient, episode: Episode
-,
+    client: AsyncClient,
+    episode: Episode,
     fake_store: FakeObjectStore,
 ) -> None:
     await store_project(client, episode.id)
-    head = (await client.get(f"/api/episodes/{episode.id}/edit/project")).headers[
-        "etag"
-    ]
+    head = (await client.get(f"/api/episodes/{episode.id}/edit/project")).headers["etag"]
     saved = await client.put(
         f"/api/episodes/{episode.id}/edit/project",
         content=project_bytes(project={"items": {}, "name": "two"}),
@@ -360,7 +345,6 @@ async def test_a_newer_session_invalidates_the_older_token(
     uow: UnitOfWork,
     episode: Episode,
     datasets_dir: Path,
-
     fake_store: FakeObjectStore,
 ) -> None:
     await store_project(client, episode.id)
@@ -371,13 +355,9 @@ async def test_a_newer_session_invalidates_the_older_token(
     assert first["token"] != second["token"]
     assert first["media"][0]["name"] != second["media"][0]["name"]
 
-    stale = await client.get(
-        first["media"][0]["url"], headers=token_headers(first["token"])
-    )
+    stale = await client.get(first["media"][0]["url"], headers=token_headers(first["token"]))
     assert_error(stale, 401, "UnauthorizedError")
-    fresh = await client.get(
-        second["media"][0]["url"], headers=token_headers(second["token"])
-    )
+    fresh = await client.get(second["media"][0]["url"], headers=token_headers(second["token"]))
     assert fresh.status_code == 200
 
     # The project route accepts the same capability.
@@ -398,8 +378,8 @@ async def test_a_newer_session_invalidates_the_older_token(
 
 
 async def test_an_empty_episode_session_has_no_media(
-    client: AsyncClient, episode: Episode
-,
+    client: AsyncClient,
+    episode: Episode,
     fake_store: FakeObjectStore,
 ) -> None:
     await store_project(client, episode.id)
@@ -428,7 +408,6 @@ async def test_media_serves_the_master_with_range_and_head(
     client: AsyncClient,
     ready_media: tuple[dict[str, Any], Source, UUID],
     datasets_dir: Path,
-
     fake_store: FakeObjectStore,
 ) -> None:
     session, _, _ = ready_media
@@ -467,7 +446,6 @@ async def test_media_requires_a_valid_token(
     client: AsyncClient,
     ready_media: tuple[dict[str, Any], Source, UUID],
     headers: dict[str, str],
-
     fake_store: FakeObjectStore,
 ) -> None:
     session, _, _ = ready_media
@@ -476,22 +454,20 @@ async def test_media_requires_a_valid_token(
 
 
 async def test_media_accepts_the_query_token(
-    client: AsyncClient, ready_media: tuple[dict[str, Any], Source, UUID]
-,
+    client: AsyncClient,
+    ready_media: tuple[dict[str, Any], Source, UUID],
     fake_store: FakeObjectStore,
 ) -> None:
     session, _, _ = ready_media
     url = session["media"][0]["url"]
-    response = await client.get(
-        url, params={"token": session["token"]}
-    )
+    response = await client.get(url, params={"token": session["token"]})
     assert response.status_code == 200
     assert response.content == b"master-bytes"
 
 
 async def test_two_different_token_values_are_rejected(
-    client: AsyncClient, ready_media: tuple[dict[str, Any], Source, UUID]
-,
+    client: AsyncClient,
+    ready_media: tuple[dict[str, Any], Source, UUID],
     fake_store: FakeObjectStore,
 ) -> None:
     session, _, _ = ready_media
@@ -511,7 +487,6 @@ async def test_an_expired_session_is_rejected(
     episode: Episode,
     datasets_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
-
     fake_store: FakeObjectStore,
 ) -> None:
     """Both capability surfaces reject a session minted already expired."""
@@ -552,7 +527,6 @@ async def test_media_token_is_bound_to_its_episode(
     uow: UnitOfWork,
     episode: Episode,
     datasets_dir: Path,
-
     fake_store: FakeObjectStore,
 ) -> None:
     await store_project(client, episode.id)
@@ -588,7 +562,6 @@ async def test_unknown_or_traversing_media_names_are_404(
     ready_media: tuple[dict[str, Any], Source, UUID],
     datasets_dir: Path,
     name: str,
-
     fake_store: FakeObjectStore,
 ) -> None:
     session, _, episode_id = ready_media
@@ -634,8 +607,8 @@ async def ready_resource(
 
 
 async def test_resource_serves_active_bytes_range_and_head(
-    client: AsyncClient, ready_resource: tuple[dict[str, Any], dict[str, Any], bytes]
-,
+    client: AsyncClient,
+    ready_resource: tuple[dict[str, Any], dict[str, Any], bytes],
     fake_store: FakeObjectStore,
 ) -> None:
     session, _, body = ready_resource
@@ -661,13 +634,10 @@ async def test_archived_resources_are_not_in_a_new_session(
     client: AsyncClient,
     ready_resource: tuple[dict[str, Any], dict[str, Any], bytes],
     episode: Episode,
-
     fake_store: FakeObjectStore,
 ) -> None:
     session, row, _ = ready_resource
-    archived = await client.post(
-        f"/api/shows/{episode.show_id}/resources/{row['id']}/archive"
-    )
+    archived = await client.post(f"/api/shows/{episode.show_id}/resources/{row['id']}/archive")
     assert archived.status_code == 200, archived.text
 
     fresh = await create_session(client, episode.id)
@@ -782,7 +752,6 @@ async def test_browser_get_translates_and_hides_host_paths(
     episode: Episode,
     browser_ready: tuple[dict[str, Any], Source, Path],
     datasets_dir: Path,
-
     fake_store: FakeObjectStore,
 ) -> None:
     session, _, master = browser_ready
@@ -820,10 +789,7 @@ async def test_browser_get_translates_and_hides_host_paths(
     canonical = await client.get(project_url(episode.id))
     assert canonical.headers["etag"] == '"rev-1"'
     stored = canonical.json()
-    assert (
-        stored["project"]["items"]["1"]["kind"]["Media"]["media"]["File"]["path"]
-        == str(master)
-    )
+    assert stored["project"]["items"]["1"]["kind"]["Media"]["media"]["File"]["path"] == str(master)
 
 
 async def test_browser_save_round_trips_and_stores_a_web_revision(
@@ -831,7 +797,6 @@ async def test_browser_save_round_trips_and_stores_a_web_revision(
     episode: Episode,
     browser_ready: tuple[dict[str, Any], Source, Path],
     datasets_dir: Path,
-
     fake_store: FakeObjectStore,
 ) -> None:
     session, _, master = browser_ready
@@ -873,7 +838,6 @@ async def test_browser_save_requires_if_match(
     client: AsyncClient,
     episode: Episode,
     browser_ready: tuple[dict[str, Any], Source, Path],
-
     fake_store: FakeObjectStore,
 ) -> None:
     session, _, _ = browser_ready
@@ -892,7 +856,6 @@ async def test_a_stale_session_cannot_read_or_write(
     client: AsyncClient,
     episode: Episode,
     browser_ready: tuple[dict[str, Any], Source, Path],
-
     fake_store: FakeObjectStore,
 ) -> None:
     session, _, _ = browser_ready
@@ -916,9 +879,7 @@ async def test_a_stale_session_cannot_read_or_write(
         content=project_bytes(),
     )
     assert_error(save, 409, "ConflictError")
-    listed = await client.get(
-        f"/api/episodes/{episode.id}/edit/revisions"
-    )
+    listed = await client.get(f"/api/episodes/{episode.id}/edit/revisions")
     assert listed.json()["total"] == 2
 
 
@@ -927,16 +888,13 @@ async def test_browser_tokens_are_required_and_episode_bound(
     uow: UnitOfWork,
     episode: Episode,
     browser_ready: tuple[dict[str, Any], Source, Path],
-
     fake_store: FakeObjectStore,
 ) -> None:
     session, _, _ = browser_ready
 
     missing = await client.get(project_url(episode.id), params={"browser": 1})
     assert_error(missing, 401, "UnauthorizedError")
-    tampered = await client.get(
-        project_url(episode.id), params={"browser": 1, "token": "tampered"}
-    )
+    tampered = await client.get(project_url(episode.id), params={"browser": 1, "token": "tampered"})
     assert_error(tampered, 401, "UnauthorizedError")
 
     other = await uow.repository(Episode).add(
@@ -954,7 +912,6 @@ async def test_a_media_name_from_another_session_is_rejected(
     client: AsyncClient,
     episode: Episode,
     browser_ready: tuple[dict[str, Any], Source, Path],
-
     fake_store: FakeObjectStore,
 ) -> None:
     first, _, _ = browser_ready
@@ -962,9 +919,9 @@ async def test_a_media_name_from_another_session_is_rejected(
     assert first["media"][0]["name"] != second["media"][0]["name"]
 
     document = await browser_project(client, episode, second)
-    document["project"]["items"]["1"]["kind"]["Media"]["media"]["File"][
-        "path"
-    ] = f"/files/{first['media'][0]['name']}"
+    document["project"]["items"]["1"]["kind"]["Media"]["media"]["File"]["path"] = (
+        f"/files/{first['media'][0]['name']}"
+    )
     response = await client.put(
         project_url(episode.id),
         params={"browser": 1, "token": second["token"]},
@@ -980,7 +937,6 @@ async def test_the_translated_project_is_capped(
     episode: Episode,
     browser_ready: tuple[dict[str, Any], Source, Path],
     monkeypatch: pytest.MonkeyPatch,
-
     fake_store: FakeObjectStore,
 ) -> None:
     session, _, _ = browser_ready
@@ -1001,7 +957,6 @@ async def test_a_resource_backed_media_item_translates(
     datasets_dir: Path,
     resources_dir: Path,
     tmp_path: Path,
-
     fake_store: FakeObjectStore,
 ) -> None:
     """Brand/end-card/SFX media come from show resources, not sources."""
@@ -1015,9 +970,7 @@ async def test_a_resource_backed_media_item_translates(
     await store_project_bytes(
         client,
         episode.id,
-        canonical_browser_project(
-            [master, resource_path], workspace=datasets_dir / WORKSPACE
-        ),
+        canonical_browser_project([master, resource_path], workspace=datasets_dir / WORKSPACE),
     )
 
     session = await create_session(client, episode.id)
@@ -1055,28 +1008,22 @@ async def test_two_resources_sharing_one_blob_still_prepare_a_session(
     datasets_dir: Path,
     resources_dir: Path,
     tmp_path: Path,
-
     fake_store: FakeObjectStore,
 ) -> None:
     """Identical uploads under two names reuse one blob; that is not fatal."""
 
     font = make_font(tmp_path / "uploads" / "Headline.ttf")
     first = await upload_font(client, episode.show_id, font, name="Headline")
-    second = await upload_font(
-        client, episode.show_id, font, name="Headline Copy"
-    )
+    second = await upload_font(client, episode.show_id, font, name="Headline Copy")
     rows = [
-        await uow.repository(ShowResource).require(UUID(entry["id"]))
-        for entry in (first, second)
+        await uow.repository(ShowResource).require(UUID(entry["id"])) for entry in (first, second)
     ]
     assert rows[0].storage_path == rows[1].storage_path
     resource_path = resolve_under(resources_dir, rows[0].storage_path)
     await store_project_bytes(
         client,
         episode.id,
-        canonical_browser_project(
-            [resource_path], workspace=datasets_dir / WORKSPACE
-        ),
+        canonical_browser_project([resource_path], workspace=datasets_dir / WORKSPACE),
     )
 
     session = await create_session(client, episode.id)
@@ -1115,14 +1062,11 @@ async def test_source_and_resource_names_share_one_namespace(
     episode: Episode,
     datasets_dir: Path,
     tmp_path: Path,
-
     fake_store: FakeObjectStore,
 ) -> None:
     """A source and a resource with the same stem/suffix stay distinct."""
 
-    await add_source(
-        uow, datasets_dir, episode, key="Headline", suffix=".ttf", fake=fake_store
-    )
+    await add_source(uow, datasets_dir, episode, key="Headline", suffix=".ttf", fake=fake_store)
     font = make_font(tmp_path / "uploads" / "Headline.ttf")
     created = await client.post(
         f"/api/shows/{episode.show_id}/resources",
@@ -1143,9 +1087,7 @@ async def test_source_and_resource_names_share_one_namespace(
     # Both names stay routable under the one session token.
     headers = token_headers(session["token"])
     assert (await client.get(session["media"][0]["url"], headers=headers)).status_code == 200
-    assert (
-        await client.get(session["resources"][0]["url"], headers=headers)
-    ).status_code == 200
+    assert (await client.get(session["resources"][0]["url"], headers=headers)).status_code == 200
 
 
 # ------------------------------------------------------------- master media
@@ -1157,7 +1099,6 @@ async def test_a_session_lists_each_master_and_never_queues_a_job(
     episode: Episode,
     datasets_dir: Path,
     queue: FakeJobQueue,
-
     fake_store: FakeObjectStore,
 ) -> None:
     """Opening the editor streams the master; no encode is ever queued."""
@@ -1187,7 +1128,6 @@ async def test_a_missing_master_is_a_404_not_a_job(
     episode: Episode,
     datasets_dir: Path,
     queue: FakeJobQueue,
-
     fake_store: FakeObjectStore,
 ) -> None:
     """A master that is gone cannot be fixed by encoding: no 409, no job."""
@@ -1208,14 +1148,11 @@ async def test_one_entry_per_physical_master_with_its_mics_bound_to_it(
     episode: Episode,
     datasets_dir: Path,
     queue: FakeJobQueue,
-
     fake_store: FakeObjectStore,
 ) -> None:
     """The mic rows inside one container share its master: listed once."""
 
-    angle = await add_source(
-        uow, datasets_dir, episode, key="cam0", fake=fake_store
-    )
+    angle = await add_source(uow, datasets_dir, episode, key="cam0", fake=fake_store)
     # Three microphone "sources" embedded in the same MOV: each is its own
     # row and stream, but the physical file is the angle's.
     for stream_index, key in enumerate(("mic1", "mic2", "mic3"), start=2):
@@ -1258,15 +1195,12 @@ async def test_media_names_follow_the_master_file(
     uow: UnitOfWork,
     episode: Episode,
     datasets_dir: Path,
-
     fake_store: FakeObjectStore,
 ) -> None:
     """The virtual name carries the master's own stem and suffix."""
 
     await store_project(client, episode.id)
-    await add_source(
-        uow, datasets_dir, episode, key="cam0", suffix=".mov", fake=fake_store
-    )
+    await add_source(uow, datasets_dir, episode, key="cam0", suffix=".mov", fake=fake_store)
 
     payload = await create_session(client, episode.id)
 
@@ -1302,9 +1236,7 @@ async def bundle_ready(
     await store_project_bytes(
         client,
         episode.id,
-        canonical_browser_project(
-            [master, resource_path], workspace=datasets_dir / WORKSPACE
-        ),
+        canonical_browser_project([master, resource_path], workspace=datasets_dir / WORKSPACE),
     )
     session = await create_session(client, episode.id)
     return session, episode, b"master-bytes", font.read_bytes()
@@ -1346,9 +1278,7 @@ async def test_a_desktop_bundle_states_its_size_then_serves_the_archive(
     archive = zipfile.ZipFile(io.BytesIO(download.content))
     assert archive.testzip() is None
     # What the operator was told is exactly what the archive holds.
-    assert bundle["size_bytes"] == sum(
-        member.file_size for member in archive.infolist()
-    )
+    assert bundle["size_bytes"] == sum(member.file_size for member in archive.infolist())
 
 
 async def test_the_bundle_layout_matches_the_session_files(
@@ -1416,9 +1346,7 @@ async def test_the_bundle_leaves_out_a_master_the_project_never_opens(
     session = await create_session(client, episode.id)
     assert len(session["media"]) == 2
 
-    info = await client.get(
-        bundle_url(episode.id), headers=token_headers(session["token"])
-    )
+    info = await client.get(bundle_url(episode.id), headers=token_headers(session["token"]))
     assert info.status_code == 200, info.text
     assert info.json()["files"] == 1
 
@@ -1486,9 +1414,7 @@ async def test_the_bundle_accepts_the_query_token(
 ) -> None:
     session, episode, _, _ = bundle_ready
 
-    response = await client.get(
-        bundle_download_url(episode.id), params={"token": session["token"]}
-    )
+    response = await client.get(bundle_download_url(episode.id), params={"token": session["token"]})
 
     assert response.status_code == 200
     assert zipfile.ZipFile(io.BytesIO(response.content)).testzip() is None
@@ -1571,21 +1497,14 @@ async def test_the_bundle_project_round_trips_through_the_save_route(
     assert row["source"] == "web"
 
     # The canonical store holds the host paths again, restored from the base.
-    base = json.loads(
-        (
-            await client.get(
-                f"/api/episodes/{episode.id}/edit/revisions/1"
-            )
-        ).content
-    )
+    base = json.loads((await client.get(f"/api/episodes/{episode.id}/edit/revisions/1")).content)
     canonical = (await client.get(project_url(episode.id))).json()
     assert canonical["project"]["name"] == "Edited on the desktop"
-    assert canonical["project"]["saved_media_paths"] == (
-        base["project"]["saved_media_paths"]
-    )
+    assert canonical["project"]["saved_media_paths"] == (base["project"]["saved_media_paths"])
     for key in ("1", "2"):
-        assert canonical["project"]["items"][key]["kind"]["Media"]["media"] == (
-            base["project"]["items"][key]["kind"]["Media"]["media"]
+        assert (
+            canonical["project"]["items"][key]["kind"]["Media"]["media"]
+            == (base["project"]["items"][key]["kind"]["Media"]["media"])
         )
 
     # A session opened on the new revision resolves every item again, so the
@@ -1603,9 +1522,7 @@ async def test_the_bundle_project_round_trips_through_the_save_route(
         "2": f"/files/{fresh['resources'][0]['name']}",
     }
     for key, path in expected.items():
-        assert reopened["project"]["items"][key]["kind"]["Media"]["media"]["File"][
-            "path"
-        ] == path
+        assert reopened["project"]["items"][key]["kind"]["Media"]["media"]["File"]["path"] == path
 
 
 async def test_a_desktop_reupload_after_the_session_is_gone_says_to_reopen(

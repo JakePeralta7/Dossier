@@ -26,9 +26,7 @@ def test_password_file_completes_the_dsn(tmp_path: Path) -> None:
 
     settings = Settings(database_url=PASSWORDLESS, database_password_file=secret)
 
-    assert settings.database_url == (
-        "postgresql+psycopg://dossier:s3cret@postgres:5432/dossier"
-    )
+    assert settings.database_url == ("postgresql+psycopg://dossier:s3cret@postgres:5432/dossier")
 
 
 def test_password_file_preserves_embedded_password_per_url(tmp_path: Path) -> None:
@@ -75,8 +73,7 @@ def test_password_file_is_url_encoded(tmp_path: Path) -> None:
     settings = Settings(database_url=PASSWORDLESS, database_password_file=secret)
 
     assert settings.database_url == (
-        "postgresql+psycopg://dossier:p%40ss%3Aword%2Fwith spaces"
-        "@postgres:5432/dossier"
+        "postgresql+psycopg://dossier:p%40ss%3Aword%2Fwith spaces@postgres:5432/dossier"
     )
 
 
@@ -103,9 +100,7 @@ def test_password_file_must_exist(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("value", ["", "   "])
-def test_blank_face_embed_backend_is_unset(
-    monkeypatch: pytest.MonkeyPatch, value: str
-) -> None:
+def test_blank_face_embed_backend_is_unset(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     # Blank means unset whether it arrives as a kwarg or via the environment
     # (compose forwards blank as ${VAR:-}); it never shadows the default.
     assert Settings(face_embed_backend=value).face_embed_backend is None
@@ -164,9 +159,7 @@ def test_model_paths_rebase_on_models_dir(tmp_path: Path) -> None:
     assert rebased.asd_model_path == tmp_path / ASD_MODEL_FILENAME
 
     explicit_face = tmp_path / "custom" / "sface.onnx"
-    kept_face = Settings(
-        _env_file=None, models_dir=tmp_path, face_embed_model_path=explicit_face
-    )
+    kept_face = Settings(_env_file=None, models_dir=tmp_path, face_embed_model_path=explicit_face)
     assert kept_face.face_embed_model_path == explicit_face
 
     explicit_asd = tmp_path / "custom" / "asd.onnx"
@@ -198,6 +191,8 @@ def test_upload_and_cache_size_defaults_are_64_gib() -> None:
     defaults = Settings(_env_file=None)
     assert defaults.upload_max_bytes == 64 * 1024**3
     assert defaults.storage_cache_max_bytes == 64 * 1024**3
+
+
 def test_voice_asnorm_and_qmf_settings_default_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -219,9 +214,7 @@ def test_voice_asnorm_and_qmf_settings_default_off(
     assert from_env.voice_qmf_k == pytest.approx(0.25)
 
 
-def test_asd_env_overrides(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_asd_env_overrides(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("DOSSIER_ASD_MODEL_PATH", str(tmp_path / "env.onnx"))
     monkeypatch.setenv("DOSSIER_INCLUDE_ASD", "false")
     monkeypatch.setenv("DOSSIER_ASD_DEVICE", "cuda:0")
@@ -240,9 +233,7 @@ def test_validate_backends_accepts_a_blank_face_embed_backend(
 
     monkeypatch.setattr(config, "settings", Settings(face_embed_backend=""))
 
-    assert [
-        error for error in checks.validate_backends() if error.startswith("face-embed")
-    ] == []
+    assert [error for error in checks.validate_backends() if error.startswith("face-embed")] == []
 
 
 def test_edit_project_size_cap_env_override(
@@ -282,7 +273,9 @@ def _key_files(tmp_path: Path) -> tuple[Path, Path]:
     return access, secret
 
 
-def test_missing_persisted_file_uses_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_missing_persisted_file_uses_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _clear_operator_env(monkeypatch)
 
     settings = Settings(config_dir=tmp_path)
@@ -392,7 +385,9 @@ def test_env_overrides_persisted_file(tmp_path: Path, monkeypatch: pytest.Monkey
     assert settings.s3_addressing_style == "auto"
 
 
-def test_init_kwargs_override_env_and_persisted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_init_kwargs_override_env_and_persisted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _clear_operator_env(monkeypatch)
     _write_persisted(tmp_path, {"schema_version": 1, "s3_bucket": "file-bucket"})
     monkeypatch.setenv("DOSSIER_S3_BUCKET", "env-bucket")
@@ -402,7 +397,9 @@ def test_init_kwargs_override_env_and_persisted(tmp_path: Path, monkeypatch: pyt
     assert settings.s3_bucket == "init-bucket"
 
 
-def test_config_dir_env_locates_the_persisted_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_config_dir_env_locates_the_persisted_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _clear_operator_env(monkeypatch)
     _write_persisted(tmp_path, {"schema_version": 1, "s3_bucket": "file-bucket"})
     monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(tmp_path))
@@ -592,9 +589,7 @@ def test_migration_password_file_completes_the_migration_dsn(tmp_path: Path) -> 
         database_password_file=secret,
     )
 
-    assert settings.database_url == (
-        "postgresql+psycopg://dossier:s3cret@postgres:5432/dossier"
-    )
+    assert settings.database_url == ("postgresql+psycopg://dossier:s3cret@postgres:5432/dossier")
     assert settings.migration_database_url == (
         "postgresql+psycopg://migrate:s3cret@postgres:5432/dossier"
     )

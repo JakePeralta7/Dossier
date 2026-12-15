@@ -82,9 +82,8 @@ def sha(data: bytes) -> str:
 
 
 async def list_keys(store: CountingStore, prefix: str) -> list[str]:
-    return sorted(
-        [entry.key async for entry in store.list_objects(prefix) if not entry.is_prefix]
-    )
+    return sorted([entry.key async for entry in store.list_objects(prefix) if not entry.is_prefix])
+
 
 _PRESIGN_CAPS = StorageCapabilities(
     conditional_put=True,
@@ -176,17 +175,13 @@ async def test_materialize_fills_verifies_and_hits(
 ) -> None:
     digest = await put_bytes(bucket, "datasets/x/angles/cam.mp4", b"master-bytes")
 
-    path = await cache.materialize(
-        bucket, "datasets/x/angles/cam.mp4", expect_sha256=digest
-    )
+    path = await cache.materialize(bucket, "datasets/x/angles/cam.mp4", expect_sha256=digest)
 
     assert path == cache.path_for("datasets/x/angles/cam.mp4")
     assert path.read_bytes() == b"master-bytes"
     assert bucket.get_count == 1
 
-    again = await cache.materialize(
-        bucket, "datasets/x/angles/cam.mp4", expect_sha256=digest
-    )
+    again = await cache.materialize(bucket, "datasets/x/angles/cam.mp4", expect_sha256=digest)
     assert again == path
     assert bucket.get_count == 1  # HEAD+SHA hit: no refetch
 
@@ -198,9 +193,7 @@ async def test_corrupt_cache_is_refetched(
     original = b"master-bytes!" if mode == "same_size" else b"master-bytes"
     digest = await put_bytes(bucket, "datasets/x/cam.mp4", original)
     expect_sha = digest if mode == "same_size" else None
-    path = await cache.materialize(
-        bucket, "datasets/x/cam.mp4", expect_sha256=expect_sha
-    )
+    path = await cache.materialize(bucket, "datasets/x/cam.mp4", expect_sha256=expect_sha)
 
     if mode == "same_size":
         corrupted = bytearray(path.read_bytes())
@@ -210,9 +203,7 @@ async def test_corrupt_cache_is_refetched(
     else:
         path.write_bytes(b"short")
 
-    repaired = await cache.materialize(
-        bucket, "datasets/x/cam.mp4", expect_sha256=expect_sha
-    )
+    repaired = await cache.materialize(bucket, "datasets/x/cam.mp4", expect_sha256=expect_sha)
     assert repaired.read_bytes() == original
     if mode == "same_size":
         assert bucket.get_count == 2
@@ -318,9 +309,7 @@ async def test_concurrent_pins_sum_against_capacity(
     await put_bytes(bucket, "datasets/b.mp4", b"b" * 100)
     limited = WorkingSetCache(cache.root, max_bytes=150)
 
-    paths = await limited.pin_and_materialize(
-        [CacheRequest(bucket, "datasets/a.mp4")]
-    )
+    paths = await limited.pin_and_materialize([CacheRequest(bucket, "datasets/a.mp4")])
     assert limited.pinned_paths() == frozenset(paths)
     with pytest.raises(InvalidOperationError, match="working-set cache limit"):
         await limited.pin_and_materialize([CacheRequest(bucket, "datasets/b.mp4")])
@@ -351,9 +340,7 @@ async def test_unpin_on_cancellation(bucket: CountingStore, cache: WorkingSetCac
 
 
 async def _season_id(uow: UnitOfWork, show_id: Any) -> Any:
-    season, _count = await SeasonService(uow).create(
-        show_id, f"Season {uuid4().hex[:8]}"
-    )
+    season, _count = await SeasonService(uow).create(show_id, f"Season {uuid4().hex[:8]}")
     return season.id
 
 
@@ -683,49 +670,47 @@ def _sequence_project_bytes(media_path: str | None = None) -> bytes:
     rate = rate_fraction(30.0)
     items: dict[str, Any] = {}
     if media_path is not None:
-        items['1'] = {
-            'kind': {'Media': {'media': {'File': {'path': media_path}}}}
-        }
-    items['4'] = {
-        'kind': {
-            'Sequence': {
-                'settings': {
-                    'width': 640,
-                    'height': 360,
-                    'frame_rate': {
-                        'num': rate.numerator,
-                        'den': rate.denominator,
+        items["1"] = {"kind": {"Media": {"media": {"File": {"path": media_path}}}}}
+    items["4"] = {
+        "kind": {
+            "Sequence": {
+                "settings": {
+                    "width": 640,
+                    "height": 360,
+                    "frame_rate": {
+                        "num": rate.numerator,
+                        "den": rate.denominator,
                     },
-                    'sample_rate': 48_000,
+                    "sample_rate": 48_000,
                 },
-                'video_tracks': [
+                "video_tracks": [
                     {
-                        'items': [
+                        "items": [
                             {
-                                'start': seconds_to_ticks(0.0),
-                                'duration': seconds_to_ticks(3.0),
+                                "start": seconds_to_ticks(0.0),
+                                "duration": seconds_to_ticks(3.0),
                             }
                         ]
                     }
                 ],
-                'audio_tracks': [
+                "audio_tracks": [
                     {
-                        'items': [
+                        "items": [
                             {
-                                'start': 0,
-                                'duration': seconds_to_ticks(3.0),
+                                "start": 0,
+                                "duration": seconds_to_ticks(3.0),
                             }
                         ]
                     }
                 ],
-                'caption_tracks': [],
+                "caption_tracks": [],
             }
         }
     }
     document = {
-        'format': 'filmcraft.project',
-        'schema_version': 19,
-        'project': {'items': items},
+        "format": "filmcraft.project",
+        "schema_version": 19,
+        "project": {"items": items},
     }
     return json.dumps(document).encode()
 
@@ -737,9 +722,7 @@ async def test_export_repins_revision_media_before_cli(
     cache: WorkingSetCache,
 ) -> None:
     episode, _brand = await _build_episode(uow, bucket=bucket)
-    projects = EditProjectService(
-        uow, store=bucket
-    )
+    projects = EditProjectService(uow, store=bucket)
     await projects.store(
         episode.id,
         content=_sequence_project_bytes(
@@ -814,9 +797,7 @@ async def test_flac_extraction_reads_bucket_master_from_cache(
     )
     await uow.commit()
     uow.session.expunge(source)
-    service = TrackService(
-        uow, datasets_dir=datasets_dir, store=bucket, cache=cache
-    )
+    service = TrackService(uow, datasets_dir=datasets_dir, store=bucket, cache=cache)
     prefix = workspace_prefix_for(WORKSPACE)
 
     local, stream_index = await service._audio_input(  # noqa: SLF001
@@ -881,9 +862,7 @@ async def test_media_streams_bucket_master_and_prefers_flac(
     await put_bytes(
         bucket,
         audio_cache_sidecar_key(prefix, flac_source.id),
-        (
-            json.dumps({"sha256": sha(flac_data), "size_bytes": len(flac_data)}) + "\n"
-        ).encode(),
+        (json.dumps({"sha256": sha(flac_data), "size_bytes": len(flac_data)}) + "\n").encode(),
     )
     preferred = await service.resolve(episode.id, flac_source.id)
     assert preferred.key == audio_cache_key(prefix, flac_source.id)
@@ -1006,9 +985,7 @@ async def _fake_export_probe(path: Path | str) -> ProbeResult:
         format_name="mp4",
         duration_s=3.0,
         size_bytes=11,
-        video=VideoInfo(
-            index=0, codec="h264", width=640, height=360, fps=30.0, pix_fmt="yuv420p"
-        ),
+        video=VideoInfo(index=0, codec="h264", width=640, height=360, fps=30.0, pix_fmt="yuv420p"),
         audio=AudioInfo(index=1, codec="aac", sample_rate=48_000, channels=2),
     )
 
@@ -1016,9 +993,7 @@ async def _fake_export_probe(path: Path | str) -> ProbeResult:
 async def _store_export_revision(
     uow: UnitOfWork, tmp_path: Path, bucket: CountingStore, episode: Episode, content: bytes
 ) -> None:
-    projects = EditProjectService(
-        uow, store=bucket
-    )
+    projects = EditProjectService(uow, store=bucket)
     await projects.store(
         episode.id,
         content=content,
@@ -1067,9 +1042,7 @@ async def test_default_cache_is_process_singleton(
 
     await put_bytes(bucket, "datasets/a.mp4", b"a" * 100)
     await put_bytes(bucket, "datasets/b.mp4", b"b" * 100)
-    pinned = await first._cache.pin_and_materialize(
-        [CacheRequest(bucket, "datasets/a.mp4")]
-    )
+    pinned = await first._cache.pin_and_materialize([CacheRequest(bucket, "datasets/a.mp4")])
     # The second job's preflight sees the first job's pins (100 + 100 > 150).
     with pytest.raises(InvalidOperationError, match="working-set cache limit"):
         await second._cache.ensure_capacity([CacheRequest(bucket, "datasets/b.mp4")])
@@ -1092,9 +1065,7 @@ async def test_cross_container_lease_protects_and_expires(
         root, max_bytes=1024 * 1024, lease_ttl_s=30.0, lease_heartbeat_s=10.0
     )
     await put_bytes(bucket, "datasets/x.mp4", b"leased-data")
-    pinned = await container_b.pin_and_materialize(
-        [CacheRequest(bucket, "datasets/x.mp4")]
-    )
+    pinned = await container_b.pin_and_materialize([CacheRequest(bucket, "datasets/x.mp4")])
 
     container_a.evict(max_bytes=0)
     assert pinned[0].is_file()
@@ -1161,12 +1132,8 @@ async def test_tracks_corrupt_cache_rejected_by_sha(
     """I3: tracks _SourceRef digests reject a same-size corrupt cache file."""
 
     data = b"master-bytes-for-tracks"
-    angle, stream, _filled = await _angle_stream_corrupt_setup(
-        uow, bucket, cache, data
-    )
-    service = TrackService(
-        uow, datasets_dir=tmp_path / "datasets", store=bucket, cache=cache
-    )
+    angle, stream, _filled = await _angle_stream_corrupt_setup(uow, bucket, cache, data)
+    service = TrackService(uow, datasets_dir=tmp_path / "datasets", store=bucket, cache=cache)
     angle_ref = _SourceRef.of(angle)
     stream_ref = _SourceRef.of(stream)
     assert angle_ref.sha256 == sha(data)
@@ -1182,7 +1149,10 @@ async def test_tracks_corrupt_cache_rejected_by_sha(
     from app.services.workcache import pinned_source_path
 
     async with pinned_source_path(
-        bucket, cache, [stream_ref], stream.id,
+        bucket,
+        cache,
+        [stream_ref],
+        stream.id,
         digest_sources=[angle_ref, stream_ref],
     ) as pinned_path:
         assert pinned_path.read_bytes() == data
@@ -1197,9 +1167,7 @@ async def test_export_pins_only_embedded_subset(
     # Inflate the unused angle far beyond the cap.
     await put_bytes(bucket, f"datasets/{WORKSPACE}/angles/cam-1.mp4", b"c" * 5000)
     small = WorkingSetCache(tmp_path / "small-cache", max_bytes=200)
-    program_cache_path = str(
-        small.path_for(f"datasets/{WORKSPACE}/angles/program.mp4")
-    )
+    program_cache_path = str(small.path_for(f"datasets/{WORKSPACE}/angles/program.mp4"))
     await _store_export_revision(
         uow,
         tmp_path,
@@ -1256,9 +1224,7 @@ async def test_export_missing_embedded_media_fails_before_cli(
         tmp_path,
         bucket,
         episode,
-        _sequence_project_bytes(
-            "/other-cache-root/datasets/episodes/ep-one/angles/program.mp4"
-        ),
+        _sequence_project_bytes("/other-cache-root/datasets/episodes/ep-one/angles/program.mp4"),
     )
     runner = FakeRunner(export_bytes=b"fake-export")
     service = _export_service(uow, tmp_path, bucket, cache, runner)
@@ -1279,12 +1245,8 @@ async def test_bulk_flac_extraction_rejects_corrupt_cache_by_sibling_sha(
     datasets_dir = tmp_path / "datasets"
     master_file = make_video(tmp_path / "master.mp4", audio=True, duration=1.0)
     data = master_file.read_bytes()
-    angle, stream, cached = await _angle_stream_corrupt_setup(
-        uow, bucket, cache, data
-    )
-    service = TrackService(
-        uow, datasets_dir=datasets_dir, store=bucket, cache=cache
-    )
+    angle, stream, cached = await _angle_stream_corrupt_setup(uow, bucket, cache, data)
+    service = TrackService(uow, datasets_dir=datasets_dir, store=bucket, cache=cache)
     angle_ref = _SourceRef.of(angle)
     stream_ref = _SourceRef.of(stream)
     assert stream_ref.sha256 == ""
@@ -1322,13 +1284,9 @@ async def test_pin_subset_verifies_via_sibling_digest(
     require_ffmpeg()
     master_file = make_video(tmp_path / "master.mp4", audio=True, duration=1.0)
     data = master_file.read_bytes()
-    angle, stream, cached = await _angle_stream_corrupt_setup(
-        uow, bucket, cache, data
-    )
+    angle, stream, cached = await _angle_stream_corrupt_setup(uow, bucket, cache, data)
 
-    _paths, pinned = await pin_sources(
-        bucket, cache, [stream], digest_sources=[angle, stream]
-    )
+    _paths, pinned = await pin_sources(bucket, cache, [stream], digest_sources=[angle, stream])
     try:
         assert cached.read_bytes() == data
     finally:
@@ -1377,7 +1335,5 @@ async def test_build_pins_only_selected_resources(
     outcome = await service.build(episode.id)
 
     assert outcome.revision == 1
-    assert not small.path_for(
-        zeta_key, cache_relpath=f"resources/{zeta_key}"
-    ).exists()
+    assert not small.path_for(zeta_key, cache_relpath=f"resources/{zeta_key}").exists()
     assert small.pinned_paths() == frozenset()

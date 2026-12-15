@@ -204,15 +204,12 @@ class TrainingRunService(BaseService):
     def _task_for(task: str, kind: str) -> str:
         kinds = _TASK_KINDS.get(task)
         if kinds is None:
-            raise InvalidOperationError(
-                f"unknown run task {task!r}; expected eval or train"
-            )
+            raise InvalidOperationError(f"unknown run task {task!r}; expected eval or train")
         job_kind = kinds.get(kind)
         if job_kind is None:
             supported = ", ".join(sorted(kinds))
             raise InvalidOperationError(
-                f"{task} runs do not support kind {kind!r}; expected one of "
-                f"{supported}"
+                f"{task} runs do not support kind {kind!r}; expected one of {supported}"
             )
         return job_kind
 
@@ -223,8 +220,7 @@ class TrainingRunService(BaseService):
     ) -> PageResult[Model]:
         if kind is not None and kind not in RUN_KINDS:
             raise InvalidOperationError(
-                f"unknown model kind {kind!r}; expected one of "
-                f"{', '.join(RUN_KINDS)}"
+                f"unknown model kind {kind!r}; expected one of {', '.join(RUN_KINDS)}"
             )
         models = self._uow.repo(ModelRepository)
         return PageResult(

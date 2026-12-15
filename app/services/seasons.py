@@ -29,18 +29,14 @@ class SeasonService(BaseService):
             async with self._uow.transaction():
                 season = await seasons.add(Season(show_id=show_id, name=trimmed))
         except IntegrityError as exc:
-            raise ConflictError(
-                f"season {trimmed!r} already exists on this show"
-            ) from exc
+            raise ConflictError(f"season {trimmed!r} already exists on this show") from exc
         return season, 0
 
     async def list_for_show(self, show_id: UUID) -> list[tuple[Season, int]]:
         await self._uow.repository(Show).require(show_id)
         return await self._uow.repo(SeasonRepository).list_for_show(show_id)
 
-    async def rename(
-        self, show_id: UUID, season_id: UUID, name: str
-    ) -> tuple[Season, int]:
+    async def rename(self, show_id: UUID, season_id: UUID, name: str) -> tuple[Season, int]:
         trimmed = _trimmed_name(name)
         seasons = self._uow.repo(SeasonRepository)
         try:
@@ -51,9 +47,7 @@ class SeasonService(BaseService):
                 await self._uow.session.refresh(season)
                 episode_count = await seasons.count_episodes(season.id)
         except IntegrityError as exc:
-            raise ConflictError(
-                f"season {trimmed!r} already exists on this show"
-            ) from exc
+            raise ConflictError(f"season {trimmed!r} already exists on this show") from exc
         return season, episode_count
 
     async def delete(self, show_id: UUID, season_id: UUID) -> None:
@@ -75,7 +69,5 @@ class SeasonService(BaseService):
         if season is None:
             raise NotFoundError("season", season_id)
         if season.show_id != show_id:
-            raise InvalidOperationError(
-                f"season {season_id} does not belong to show {show_id}"
-            )
+            raise InvalidOperationError(f"season {season_id} does not belong to show {show_id}")
         return season

@@ -48,8 +48,6 @@ class ShowService(BaseService):
         await self._uow.repository(Show).require(show_id)
         people = self._uow.repo(PersonRepository)
         return PageResult(
-            items=await people.search(
-                show_id=show_id, search=search, limit=limit, offset=offset
-            ),
+            items=await people.search(show_id=show_id, search=search, limit=limit, offset=offset),
             total=await people.count_search(show_id=show_id, search=search),
         )

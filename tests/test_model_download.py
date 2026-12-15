@@ -184,17 +184,13 @@ async def test_manual_asd_without_bundled_copy_fails_with_hint(
     )
 
     with pytest.raises(ModelDownloadError, match="export-asd") as caught:
-        await download_and_upload_models(
-            store, tmp_path / "models", artifacts=(artifact,)
-        )
+        await download_and_upload_models(store, tmp_path / "models", artifacts=(artifact,))
 
     assert caught.value.code == "verify_failed"
     assert store.objects == {}
 
 
-async def test_pin_verify_failure_code(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_pin_verify_failure_code(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store = FakeObjectStore()
     artifact = _artifact("Plain file", "plain.bin", b"expected-bytes")
 
@@ -205,17 +201,13 @@ async def test_pin_verify_failure_code(
     monkeypatch.setattr(model_download, "_download", fake_download)
 
     with pytest.raises(ModelDownloadError) as caught:
-        await download_and_upload_models(
-            store, tmp_path / "models", artifacts=(artifact,)
-        )
+        await download_and_upload_models(store, tmp_path / "models", artifacts=(artifact,))
 
     assert caught.value.code == "verify_failed"
     assert store.objects == {}
 
 
-async def test_download_failure_code(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_download_failure_code(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store = FakeObjectStore()
     artifact = _artifact("Plain file", "plain.bin", b"plain-bytes")
 
@@ -225,9 +217,7 @@ async def test_download_failure_code(
     monkeypatch.setattr(model_download, "_download", failing_download)
 
     with pytest.raises(ModelDownloadError) as caught:
-        await download_and_upload_models(
-            store, tmp_path / "models", artifacts=(artifact,)
-        )
+        await download_and_upload_models(store, tmp_path / "models", artifacts=(artifact,))
 
     assert caught.value.code == "download_failed"
     assert store.objects == {}
@@ -241,9 +231,7 @@ async def test_download_failure_code(
         ("missing_store", "not_configured"),
     ],
 )
-async def test_upload_error_taxonomy(
-    tmp_path: Path, scenario: str, expected_code: str
-) -> None:
+async def test_upload_error_taxonomy(tmp_path: Path, scenario: str, expected_code: str) -> None:
     models_dir = tmp_path / "models"
     models_dir.mkdir(parents=True)
     (models_dir / "plain.bin").write_bytes(b"plain-bytes")
@@ -280,9 +268,9 @@ def test_every_url_artifact_in_catalog_is_pinned() -> None:
     url_artifacts = [artifact for artifact in ARTIFACTS if artifact.url is not None]
     assert url_artifacts, "catalog lost its URL artifacts"
     for artifact in url_artifacts:
-        assert artifact.sha256 is not None and re.fullmatch(
-            r"[0-9a-f]{64}", artifact.sha256
-        ), f"{artifact.name}: URL artifact without a sha256 pin"
+        assert artifact.sha256 is not None and re.fullmatch(r"[0-9a-f]{64}", artifact.sha256), (
+            f"{artifact.name}: URL artifact without a sha256 pin"
+        )
         assert artifact.size_bytes is not None and artifact.size_bytes > 0, (
             f"{artifact.name}: URL artifact without a size pin"
         )
@@ -290,9 +278,9 @@ def test_every_url_artifact_in_catalog_is_pinned() -> None:
             assert artifact.archive_sha256 is not None and re.fullmatch(
                 r"[0-9a-f]{64}", artifact.archive_sha256
             ), f"{artifact.name}: archive artifact without an archive sha256 pin"
-            assert (
-                artifact.archive_size_bytes is not None and artifact.archive_size_bytes > 0
-            ), f"{artifact.name}: archive artifact without an archive size pin"
+            assert artifact.archive_size_bytes is not None and artifact.archive_size_bytes > 0, (
+                f"{artifact.name}: archive artifact without an archive size pin"
+            )
 
 
 def _tar_bz2(members: dict[str, bytes]) -> bytes:

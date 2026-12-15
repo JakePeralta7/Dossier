@@ -43,9 +43,7 @@ KIND_EXTENSIONS: dict[str, frozenset[str]] = {
     "font": frozenset({".ttf", ".otf", ".ttc"}),
     "end_card": frozenset({".png", ".jpg", ".jpeg", ".webp", ".mp4", ".mov", ".webm"}),
     "brand": frozenset({".png", ".jpg", ".jpeg", ".webp"}),
-    "sfx": frozenset(
-        {".wav", ".flac", ".mp3", ".ogg", ".m4a", ".aif", ".aiff", ".opus"}
-    ),
+    "sfx": frozenset({".wav", ".flac", ".mp3", ".ogg", ".m4a", ".aif", ".aiff", ".opus"}),
 }
 
 EXTENSION_MIME: dict[str, str] = {
@@ -113,8 +111,7 @@ _FORMAT_TOKENS: dict[str, tuple[str, ...]] = {
 # Keys the validator writes into ``details``. Caller-supplied details may not
 # use them, and an update keeps them when replacing the caller's metadata.
 VALIDATED_DETAIL_KEYS: frozenset[str] = frozenset(
-    {"family", "subfamily", "version", "duration_s", "width", "height",
-     "sample_rate", "channels"}
+    {"family", "subfamily", "version", "duration_s", "width", "height", "sample_rate", "channels"}
 )
 
 _RESERVED_NAMES = frozenset(
@@ -214,9 +211,7 @@ def display_filename(filename: str) -> str:
     """The row's display name: the basename, without control characters."""
 
     base = str(filename).replace("\\", "/").rsplit("/", 1)[-1].strip()
-    cleaned = "".join(
-        char for char in base if ord(char) >= 32 and ord(char) != 127
-    )
+    cleaned = "".join(char for char in base if ord(char) >= 32 and ord(char) != 127)
     return cleaned[:255] or "resource"
 
 
@@ -243,9 +238,7 @@ def safe_resource_filename(filename: str, *, fallback: str = "resource") -> str:
     return name
 
 
-def storage_relative_path(
-    show_id: UUID, kind: str, sha256: str, filename: str
-) -> str:
+def storage_relative_path(show_id: UUID, kind: str, sha256: str, filename: str) -> str:
     """The POSIX-relative blob path stored on the row."""
 
     return f"{show_id}/{kind}/{sha256}/{filename}"
@@ -266,9 +259,7 @@ async def stage_resource(
     )
 
 
-def _stage_resource(
-    resources_dir: Path, upload: UploadItem, *, max_bytes: int
-) -> StagedResource:
+def _stage_resource(resources_dir: Path, upload: UploadItem, *, max_bytes: int) -> StagedResource:
     root = resources_dir.resolve()
     root.mkdir(parents=True, exist_ok=True)
     staging_root = resolve_under(root, ".staging")
@@ -285,9 +276,7 @@ def _stage_resource(
             while chunk := upload.stream.read(CHUNK_SIZE):
                 size += len(chunk)
                 if size > max_bytes:
-                    raise ResourceTooLargeError(
-                        f"resource exceeds the {max_bytes}-byte limit"
-                    )
+                    raise ResourceTooLargeError(f"resource exceeds the {max_bytes}-byte limit")
                 digest.update(chunk)
                 handle.write(chunk)
         if size == 0:
@@ -336,9 +325,7 @@ def _validate_resource(
         raise InvalidResourceError(f"unknown resource kind {kind!r}")
     if extension not in allowed:
         label = extension or "a file without an extension"
-        raise UnsupportedResourceError(
-            f"{label} is not accepted for a {kind} resource"
-        )
+        raise UnsupportedResourceError(f"{label} is not accepted for a {kind} resource")
 
     merged = dict(details)
     family = EXTENSION_FAMILY[extension]
@@ -356,9 +343,7 @@ def _probe(path: Path, extension: str) -> ProbeResult:
         raise UnsupportedResourceError(str(exc)) from exc
 
     if not any(token in result.format_name for token in _FORMAT_TOKENS[extension]):
-        raise UnsupportedResourceError(
-            f"the file content does not match a {extension} document"
-        )
+        raise UnsupportedResourceError(f"the file content does not match a {extension} document")
 
     family = EXTENSION_FAMILY[extension]
     if family in {"image", "video"} and result.video is None:
@@ -395,9 +380,7 @@ def _font_details(path: Path) -> dict[str, Any]:
         try:
             font = TTFont(handle, fontNumber=_font_number(path), lazy=True)
         except Exception as exc:  # noqa: BLE001 - fontTools raises many types
-            raise UnsupportedResourceError(
-                f"the font could not be parsed: {exc}"
-            ) from exc
+            raise UnsupportedResourceError(f"the font could not be parsed: {exc}") from exc
         try:
             name_table = font["name"]
             details = {
@@ -406,9 +389,7 @@ def _font_details(path: Path) -> dict[str, Any]:
                 "version": name_table.getDebugName(5) or "",
             }
         except Exception as exc:  # noqa: BLE001 - missing/invalid name table
-            raise UnsupportedResourceError(
-                f"the font has no readable name table: {exc}"
-            ) from exc
+            raise UnsupportedResourceError(f"the font has no readable name table: {exc}") from exc
         finally:
             font.close()
     return {key: value for key, value in details.items() if value}
@@ -436,9 +417,7 @@ async def promote_resource(
     for an existing file under another name.
     """
 
-    return await _promote_resource_to_store(
-        store, staged, show_id=show_id, kind=kind
-    )
+    return await _promote_resource_to_store(store, staged, show_id=show_id, kind=kind)
 
 
 async def _promote_resource_to_store(
@@ -465,9 +444,7 @@ async def _promote_resource_to_store(
             storage_path=existing[0],
         )
     with staged.path.open("rb") as handle:
-        result = await store.put_stream(
-            canonical_key, handle, size_hint=staged.size_bytes
-        )
+        result = await store.put_stream(canonical_key, handle, size_hint=staged.size_bytes)
     if (
         result.key != canonical_key
         or result.sha256 != staged.sha256
@@ -490,9 +467,7 @@ def _discard_staging(staged: StagedResource) -> None:
     shutil.rmtree(staged.directory, ignore_errors=True)
 
 
-async def discard_blob(
-    promoted: PromotedResource, *, store: ObjectStore
-) -> None:
+async def discard_blob(promoted: PromotedResource, *, store: ObjectStore) -> None:
     """Delete a promoted blob that no row references (the store deletes the key).
 
     The never-delete-a-referenced-blob rule stays with the caller in the
@@ -508,9 +483,7 @@ def thumbnail_path(resources_dir: Path, sha256: str) -> Path:
     return resolve_under(Path(resources_dir), f"{THUMBNAIL_DIR}/{sha256}.jpg")
 
 
-def _write_resource_thumbnail(
-    resources_dir: Path, source: Path, sha256: str
-) -> Path:
+def _write_resource_thumbnail(resources_dir: Path, source: Path, sha256: str) -> Path:
     target = thumbnail_path(resources_dir, sha256)
     if target.is_file() and target.stat().st_size > 0:
         return target
@@ -528,9 +501,7 @@ def _write_resource_thumbnail(
         except ThumbnailTimeoutError as exc:
             raise ThumbnailError("the preview took too long to build") from exc
         except Exception as exc:
-            raise ThumbnailError(
-                "the resource could not be decoded into a preview"
-            ) from exc
+            raise ThumbnailError("the resource could not be decoded into a preview") from exc
         if not temporary.is_file() or temporary.stat().st_size == 0:
             raise ThumbnailError("the resource could not be decoded into a preview")
         os.replace(temporary, target)
@@ -599,9 +570,7 @@ async def write_store_resource_thumbnail(
         )
     finally:
         with anyio.CancelScope(shield=True):
-            await anyio.to_thread.run_sync(
-                partial(shutil.rmtree, workdir, ignore_errors=True)
-            )
+            await anyio.to_thread.run_sync(partial(shutil.rmtree, workdir, ignore_errors=True))
 
 
 def _download_stream_to_path(stream: BinaryIO, destination: Path) -> None:

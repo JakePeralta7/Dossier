@@ -85,9 +85,7 @@ class SherpaDiarizer:
                     model=str(self.segmentation_model)
                 )
             ),
-            embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(
-                model=str(self.embedding_model)
-            ),
+            embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(self.embedding_model)),
             clustering=sherpa_onnx.FastClusteringConfig(
                 num_clusters=-1 if speakers is None else int(speakers),
                 threshold=self.threshold,
@@ -104,14 +102,10 @@ class SherpaDiarizer:
         self._diarizers[speakers] = diarizer
         return diarizer
 
-    async def turns(
-        self, audio: Path, *, speakers: int | None = None
-    ) -> list[SpeakerTurnData]:
+    async def turns(self, audio: Path, *, speakers: int | None = None) -> list[SpeakerTurnData]:
         return await anyio.to_thread.run_sync(self.turns_blocking, Path(audio), speakers)
 
-    def turns_blocking(
-        self, audio: Path, speakers: int | None = None
-    ) -> list[SpeakerTurnData]:
+    def turns_blocking(self, audio: Path, speakers: int | None = None) -> list[SpeakerTurnData]:
         """Decode and diarize on the calling thread."""
 
         if speakers is not None and speakers < 1:

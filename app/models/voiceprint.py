@@ -38,16 +38,12 @@ class Voiceprint(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     )
     model: Mapped[str] = mapped_column(Text, nullable=False)
     embedding: Mapped[list[float]] = mapped_column(Vector(192), nullable=False)
-    quality: Mapped[float] = mapped_column(
-        REAL, nullable=False, server_default=text("0")
-    )
+    quality: Mapped[float] = mapped_column(REAL, nullable=False, server_default=text("0"))
     episode_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("episode.id", ondelete="SET NULL"), nullable=True
     )
 
-    person: Mapped[Person] = relationship(
-        back_populates="voiceprints", lazy="raise_on_sql"
-    )
+    person: Mapped[Person] = relationship(back_populates="voiceprints", lazy="raise_on_sql")
     episode: Mapped[Episode | None] = relationship(
         back_populates="voiceprints", lazy="raise_on_sql"
     )

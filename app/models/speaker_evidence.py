@@ -38,18 +38,14 @@ if TYPE_CHECKING:
     from app.models.person import Person
     from app.models.speaker_turn import SpeakerTurn
 
-EVIDENCE_KIND_SQL = (
-    "'mic','voiceprint','face_voice','asd','manual','unattributed'"
-)
+EVIDENCE_KIND_SQL = "'mic','voiceprint','face_voice','asd','manual','unattributed'"
 
 
 @register_model("turn_speaker_evidence")
 class TurnSpeakerEvidence(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "turn_speaker_evidence"
     __table_args__ = (
-        CheckConstraint(
-            f"kind IN ({EVIDENCE_KIND_SQL})", name="ck_turn_speaker_evidence_kind"
-        ),
+        CheckConstraint(f"kind IN ({EVIDENCE_KIND_SQL})", name="ck_turn_speaker_evidence_kind"),
         Index("ix_turn_speaker_evidence_turn_id", "turn_id"),
         Index("ix_turn_speaker_evidence_episode_id", "episode_id"),
         Index("ix_turn_speaker_evidence_person_id", "person_id"),
@@ -81,8 +77,6 @@ class TurnSpeakerEvidence(UUIDPrimaryKeyMixin, Base):
         DateTime(timezone=True), nullable=False, server_default=text("now()")
     )
 
-    turn: Mapped[SpeakerTurn] = relationship(
-        back_populates="speaker_evidence", lazy="raise_on_sql"
-    )
+    turn: Mapped[SpeakerTurn] = relationship(back_populates="speaker_evidence", lazy="raise_on_sql")
     episode: Mapped[Episode] = relationship(lazy="raise_on_sql")
     person: Mapped[Person | None] = relationship(lazy="raise_on_sql")

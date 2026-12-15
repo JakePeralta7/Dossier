@@ -83,6 +83,7 @@ class TurnSpeakerOverrideOut(APIModel):
     confidence: float
     resolved_at: datetime
 
+
 class SpeakerAuditOut(APIModel):
     person_id: UUID
     person_name: str

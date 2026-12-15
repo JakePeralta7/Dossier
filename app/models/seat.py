@@ -29,9 +29,7 @@ class Seat(CreatedAtMixin, UpdatedAtMixin, Base):
     camera_key: Mapped[str] = mapped_column(Text, primary_key=True)
     cx: Mapped[float] = mapped_column(REAL, nullable=False)
     cy: Mapped[float] = mapped_column(REAL, nullable=False)
-    confidence: Mapped[float] = mapped_column(
-        REAL, nullable=False, server_default=text("0")
-    )
+    confidence: Mapped[float] = mapped_column(REAL, nullable=False, server_default=text("0"))
     # Who wrote this row: cluster derivation ('derived') or an operator
     # adjustment ('manual'). Derivation never deletes or overwrites a
     # manual seat; confidence cannot carry this (it is exported as a

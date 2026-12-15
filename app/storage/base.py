@@ -169,7 +169,7 @@ def stream_remaining(stream: BinaryIO) -> int | None:
         stream.seek(0, io.SEEK_END)
         end = stream.tell()
         stream.seek(position, io.SEEK_SET)
-    except (OSError, ValueError, AttributeError):
+    except OSError, ValueError, AttributeError:
         return None
     return max(end - position, 0)
 
@@ -188,9 +188,7 @@ class ObjectStore(Protocol):
         """The whole object as a readable stream the caller must close."""
         ...
 
-    async def get_range(
-        self, key: str, start: int, end: int | None = None
-    ) -> StreamedObject:
+    async def get_range(self, key: str, start: int, end: int | None = None) -> StreamedObject:
         """Bytes ``start..end`` (inclusive, clamped to the object)."""
         ...
 
@@ -223,9 +221,7 @@ class ObjectStore(Protocol):
         """Yield entries under ``prefix`` exhausting every page."""
         ...
 
-    def list_multipart_uploads(
-        self, prefix: str = ""
-    ) -> AsyncIterator[MultipartUploadEntry]:
+    def list_multipart_uploads(self, prefix: str = "") -> AsyncIterator[MultipartUploadEntry]:
         """Yield in-progress multipart uploads under ``prefix``, exhausting
         every page. A backend with no multipart concept yields nothing."""
         ...

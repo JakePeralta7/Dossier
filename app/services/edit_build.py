@@ -299,9 +299,7 @@ class EditBuildService(BaseService):
                 )
             )
             if selection.missing_end_card:
-                raise InvalidOperationError(
-                    "the active end card resource has no readable file"
-                )
+                raise InvalidOperationError("the active end card resource has no readable file")
             warnings = list(selection.warnings)
 
             program = select_program(source_refs)
@@ -339,7 +337,9 @@ class EditBuildService(BaseService):
             )
             duration = probe.duration_s if probe.duration_s > 0 else (duration_hint or 0.0)
             if duration <= 0:
-                raise InvalidMediaError(f"the program source {program.path} has no readable duration")
+                raise InvalidMediaError(
+                    f"the program source {program.path} has no readable duration"
+                )
 
             await _report(progress, 0.25, "planning the rough cut")
             try:
@@ -353,7 +353,9 @@ class EditBuildService(BaseService):
                     fps=fps,
                 )
             except FrameRateError as exc:
-                raise InvalidOperationError(f"cannot plan the rough cut at {fps} fps: {exc}") from exc
+                raise InvalidOperationError(
+                    f"cannot plan the rough cut at {fps} fps: {exc}"
+                ) from exc
             if not plan.cuts:
                 raise InvalidOperationError("no speaker turn produced a usable rough-cut clip")
 
@@ -412,7 +414,9 @@ class EditBuildService(BaseService):
             )
             project_name = title.strip() or "Rough cut"
 
-            await anyio.to_thread.run_sync(partial(staging.parent.mkdir, parents=True, exist_ok=True))
+            await anyio.to_thread.run_sync(
+                partial(staging.parent.mkdir, parents=True, exist_ok=True)
+            )
             projects = EditProjectService(self._uow, store=self._store)
             qc_tmp = edit_dir(root) / "qc" / f".tmp-{uuid4().hex}"
             published: EditProjectRevision | None = None
@@ -430,9 +434,7 @@ class EditBuildService(BaseService):
                 times = qc_times(
                     program_duration_s=program_duration,
                     last_cut_start_s=plan.cuts[-1].start_seconds,
-                    end_card_start_s=(
-                        program_duration if selection.end_card is not None else None
-                    ),
+                    end_card_start_s=(program_duration if selection.end_card is not None else None),
                 )
                 qc_result = await render_stills(
                     runner,
@@ -472,8 +474,7 @@ class EditBuildService(BaseService):
                 raise InvalidOperationError(f"the QC still gate failed: {exc}") from exc
             except FilmCraftError as exc:
                 raise InvalidOperationError(
-                    f"the FilmCraft build failed: "
-                    f"{redact_paths(str(exc), staging, *pinned)}"
+                    f"the FilmCraft build failed: {redact_paths(str(exc), staging, *pinned)}"
                 ) from exc
             finally:
                 await anyio.to_thread.run_sync(partial(staging.unlink, missing_ok=True))
@@ -498,9 +499,7 @@ class EditBuildService(BaseService):
                 with anyio.CancelScope(shield=True), suppress(Exception):
                     await anyio.to_thread.run_sync(self._cache.evict)
 
-    async def _publish_qc_to_store(
-        self, source: Path, prefix: str, revision: int
-    ) -> None:
+    async def _publish_qc_to_store(self, source: Path, prefix: str, revision: int) -> None:
         """Publish the build-gate stills as a QC generation, best effort.
 
         Mirrors :func:`_publish_qc`'s posture: the revision is already
@@ -516,9 +515,7 @@ class EditBuildService(BaseService):
                 "cannot publish QC stills next to a stored revision: %s",
                 redact_paths(str(exc), source),
             )
-        await anyio.to_thread.run_sync(
-            partial(shutil.rmtree, source, ignore_errors=True)
-        )
+        await anyio.to_thread.run_sync(partial(shutil.rmtree, source, ignore_errors=True))
 
     async def _finish(
         self,
@@ -595,18 +592,13 @@ class EditBuildService(BaseService):
                 break
             media = _resource_import(selected)
             imports.append(media)
-            duration = (
-                _positive(selected.record.details.get("duration_s"))
-                or sfx.SFX_DEFAULT_S
-            )
+            duration = _positive(selected.record.details.get("duration_s")) or sfx.SFX_DEFAULT_S
             if index + 1 < len(cue_times):
                 gap = cue_times[index + 1] - cue_times[index]
             else:
                 gap = program_duration + end_card_duration - cue_times[index]
             duration = max(sfx.SFX_MIN_S, min(duration, max(sfx.SFX_MIN_S, gap)))
-            sfx_cues.append(
-                SfxCue(media=media, start_s=cue_times[index], duration_s=duration)
-            )
+            sfx_cues.append(SfxCue(media=media, start_s=cue_times[index], duration_s=duration))
 
         # Resolve the SRT text in this backend's mode: the fixed local file, or
         # the generation object the episode pointer names (SHA-verified). The
@@ -660,8 +652,7 @@ class EditBuildService(BaseService):
                 }
             else:
                 warnings.append(
-                    "captions transcript has no cues within the rough cut; "
-                    "captions omitted"
+                    "captions transcript has no cues within the rough cut; captions omitted"
                 )
         else:
             warnings.append("no captions transcript; captions omitted")
@@ -763,14 +754,13 @@ class EditBuildService(BaseService):
             imports.append((key, entry))
         return tuple(imports), audio_key
 
+
 def _resource_candidates(
     records: Sequence[ResourceRecord],
 ) -> list[ResourceRecord]:
     """The rows selection may pick, in selection order (see build())."""
 
-    active: dict[str, list[ResourceRecord]] = {
-        kind: [] for kind in RESOURCE_KINDS
-    }
+    active: dict[str, list[ResourceRecord]] = {kind: [] for kind in RESOURCE_KINDS}
     for record in records:
         if not record.archived and record.kind in active:
             active[record.kind].append(record)
@@ -805,7 +795,7 @@ def _resource_import(resource: SelectedResource) -> MediaImport:
 def _positive(value: object) -> float:
     try:
         number = float(cast(Any, value))
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return 0.0
     return number if math.isfinite(number) and number > 0 else 0.0
 

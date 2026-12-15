@@ -140,9 +140,7 @@ class FinishRequest:
         """The deterministic finish inputs, with no host path."""
 
         return {
-            "brand": _media_record(
-                self.brand, opacity=self.brand_opacity
-            ),
+            "brand": _media_record(self.brand, opacity=self.brand_opacity),
             "end_card": _media_record(
                 self.end_card,
                 duration_s=self.end_card_duration_s,
@@ -276,9 +274,7 @@ class RoughCutBuilder:
             if finish is not None:
                 finish_pass = Pass(
                     name="finish",
-                    commands=tuple(
-                        self._finish_commands(placed, finish, sequence=sequence)
-                    ),
+                    commands=tuple(self._finish_commands(placed, finish, sequence=sequence)),
                     input_digest=inputs.digest(finish.record()),
                 )
                 passes = (*passes, finish_pass)
@@ -297,12 +293,8 @@ class RoughCutBuilder:
             command_digest = command_hash(passes)
             content = await anyio.to_thread.run_sync(self._read_staged)
         finally:
-            await anyio.to_thread.run_sync(
-                partial(import_path.unlink, missing_ok=True)
-            )
-            await anyio.to_thread.run_sync(
-                partial(assembly_path.unlink, missing_ok=True)
-            )
+            await anyio.to_thread.run_sync(partial(import_path.unlink, missing_ok=True))
+            await anyio.to_thread.run_sync(partial(assembly_path.unlink, missing_ok=True))
         return BuiltProject(
             content=content,
             command_hash=command_digest,
@@ -315,9 +307,7 @@ class RoughCutBuilder:
     def _sidecar(self, label: str) -> Path:
         """An intermediate save next to the final staging file."""
 
-        return self._staging.with_name(
-            f"{self._staging.stem}.{label}{self._staging.suffix}"
-        )
+        return self._staging.with_name(f"{self._staging.stem}.{label}{self._staging.suffix}")
 
     def _save_command(self, path: Path) -> Command:
         return Command(id="file.saveAs", params={"path": str(path)})
@@ -472,9 +462,7 @@ class RoughCutBuilder:
             clip = placed.cuts[cut_index]
             target = finish.framing.get(cut_index)
             if target is None:
-                commands.append(
-                    Command(id="clip.fitToFrame", params={"clips": [clip]})
-                )
+                commands.append(Command(id="clip.fitToFrame", params={"clips": [clip]}))
                 continue
             scale = framing_scale(target)
             commands.extend(
@@ -501,18 +489,12 @@ class RoughCutBuilder:
             )
         if placed.brand is not None:
             commands.extend(
-                graphics.brand_effect_commands(
-                    clip=placed.brand, opacity=finish.brand_opacity
-                )
+                graphics.brand_effect_commands(clip=placed.brand, opacity=finish.brand_opacity)
             )
         if placed.end_card is not None and finish.end_card_transition:
-            commands.extend(
-                graphics.end_card_transition_commands(clip=placed.end_card)
-            )
+            commands.extend(graphics.end_card_transition_commands(clip=placed.end_card))
         for index, clip in enumerate(placed.sfx):
-            commands.extend(
-                sfx.sfx_gain_commands(clip=clip, gain_db=finish.sfx[index].gain_db)
-            )
+            commands.extend(sfx.sfx_gain_commands(clip=clip, gain_db=finish.sfx[index].gain_db))
         return commands
 
     # ------------------------------------------------------------------ results
@@ -558,8 +540,7 @@ class RoughCutBuilder:
                 ids[media.key] = int(raw)
             except (TypeError, ValueError) as exc:
                 raise FilmCraftError(
-                    f"importing {media.path} returned a non-integer item id "
-                    f"{raw!r}"
+                    f"importing {media.path} returned a non-integer item id {raw!r}"
                 ) from exc
         return ids
 
@@ -587,9 +568,7 @@ class RoughCutBuilder:
                 end_card = clip
             elif kind == "sfx":
                 sfx_ids.append(clip)
-        return _Placed(
-            cuts=cuts, brand=brand, end_card=end_card, sfx=tuple(sfx_ids)
-        )
+        return _Placed(cuts=cuts, brand=brand, end_card=end_card, sfx=tuple(sfx_ids))
 
     def _read_staged(self) -> bytes:
         """Read the saved project and require the v19 shape before publishing."""
@@ -645,14 +624,10 @@ def framing_scale(target: FrameTarget) -> float:
     """A bounded push-in: more when the subject is farther from the centre."""
 
     distance = max(abs(target.cx - 0.5), abs(target.cy - 0.5))
-    return round(
-        min(_MAX_FRAMING_SCALE, max(_MIN_FRAMING_SCALE, 100.0 + 50.0 * distance)), 3
-    )
+    return round(min(_MAX_FRAMING_SCALE, max(_MIN_FRAMING_SCALE, 100.0 + 50.0 * distance)), 3)
 
 
-def framing_position(
-    target: FrameTarget, sequence: SequenceSettings, scale: float
-) -> list[float]:
+def framing_position(target: FrameTarget, sequence: SequenceSettings, scale: float) -> list[float]:
     """The Motion position that brings the subject to the frame centre.
 
     FilmCraft's Motion position is an absolute point in sequence coordinates

@@ -62,9 +62,7 @@ def _duration(start: str | None, end: str | None) -> float | None:
     if not start or not end:
         return None
     try:
-        return (
-            datetime.fromisoformat(end) - datetime.fromisoformat(start)
-        ).total_seconds()
+        return (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds()
     except ValueError:
         return None
 
@@ -98,7 +96,7 @@ def _docker(*args: str) -> str:
             timeout=60,
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError, subprocess.TimeoutExpired:
         return ""
     return proc.stdout or ""
 
@@ -139,8 +137,11 @@ class StatsSampler:
         rows: list[dict[str, Any]] = []
         for name in wanted:
             output = _docker(
-                "stats", "--no-stream", "--format",
-                "{{.MemUsage}}|{{.CPUPerc}}", name,
+                "stats",
+                "--no-stream",
+                "--format",
+                "{{.MemUsage}}|{{.CPUPerc}}",
+                name,
             ).strip()
             if not output:
                 continue
@@ -180,14 +181,9 @@ def _list_episode_jobs(client: httpx.Client, episode_id: str) -> list[dict[str, 
     return list(response.json()["items"])
 
 
-def _wait_idle(
-    client: httpx.Client, episode_id: str, deadline: float, poll_s: float
-) -> bool:
+def _wait_idle(client: httpx.Client, episode_id: str, deadline: float, poll_s: float) -> bool:
     while time.monotonic() < deadline:
-        active = [
-            job for job in _list_episode_jobs(client, episode_id)
-            if job["status"] in ACTIVE
-        ]
+        active = [job for job in _list_episode_jobs(client, episode_id) if job["status"] in ACTIVE]
         if not active:
             return True
         time.sleep(poll_s)
@@ -251,14 +247,14 @@ def _enqueue_workload(
         time.sleep(gap_s)
     for kind in short_kinds if short_kinds is not None else list(SHORT_KINDS):
         created.append(
-            {**_enqueue(client, episode_id, kind, episode_scoped=SHORT_KINDS[kind]),
-             "requested_kind": kind}
+            {
+                **_enqueue(client, episode_id, kind, episode_scoped=SHORT_KINDS[kind]),
+                "requested_kind": kind,
+            }
         )
         time.sleep(gap_s)
     if asr:
-        created.append(
-            {**_enqueue(client, episode_id, ASR_KIND), "requested_kind": ASR_KIND}
-        )
+        created.append({**_enqueue(client, episode_id, ASR_KIND), "requested_kind": ASR_KIND})
     return created
 
 
@@ -306,20 +302,19 @@ def _summarise(
         return None if waited is None else max(0.0, waited)
 
     short_waits = [
-        wait for job in jobs
-        if job["requested_kind"] in SHORT_KINDS
-        and (wait := wait_from_request(job)) is not None
+        wait
+        for job in jobs
+        if job["requested_kind"] in SHORT_KINDS and (wait := wait_from_request(job)) is not None
     ]
     heavy_runs = [
-        run for job in jobs
+        run
+        for job in jobs
         if job["requested_kind"] in {*SHORT_KINDS, ASR_KIND, "analyze_episode"}
         and (run := _duration(job.get("started_at"), job.get("finished_at"))) is not None
     ]
     finished = [job["finished_at"] for job in jobs if job.get("finished_at")]
     requested = [job["requested_at"] for job in jobs if job.get("requested_at")]
-    makespan = (
-        _duration(min(requested), max(finished)) if requested and finished else None
-    )
+    makespan = _duration(min(requested), max(finished)) if requested and finished else None
     return {
         "arm": arm,
         "rep": rep,
@@ -337,11 +332,13 @@ def _summarise(
         },
         "failures": [
             {"kind": job["requested_kind"], "message": job.get("message", "")}
-            for job in jobs if job.get("status") == "failed"
+            for job in jobs
+            if job.get("status") == "failed"
         ],
         "stranded": [
             {"kind": job["requested_kind"], "status": job.get("status")}
-            for job in jobs if job.get("status") not in TERMINAL
+            for job in jobs
+            if job.get("status") not in TERMINAL
         ],
         "peaks": peaks,
         "lock_incidents": logs,
@@ -373,8 +370,7 @@ def _print_summary(summary: dict[str, Any]) -> None:
     )
     for container, peak in summary["peaks"].items():
         print(
-            f"  {container}: peak {peak['peak_mem_mib']:.0f} MiB / "
-            f"{peak['peak_cpu_pct']:.0f}% cpu"
+            f"  {container}: peak {peak['peak_mem_mib']:.0f} MiB / {peak['peak_cpu_pct']:.0f}% cpu"
         )
     for container, counts in summary["lock_incidents"].items():
         print(f"  {container}: lost_lock={counts['lost_lock']} gpu_busy={counts['gpu_busy']}")
@@ -395,16 +391,20 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--media", type=Path)
     parser.add_argument("--title", default="Worker experiment")
     parser.add_argument(
-        "--occupiers", default=DEFAULT_OCCUPIERS,
+        "--occupiers",
+        default=DEFAULT_OCCUPIERS,
         help="comma-separated lane-occupier kinds enqueued first",
     )
     parser.add_argument("--containers", default="", help="comma-separated container names")
     parser.add_argument(
-        "--short-kinds", default=",".join(SHORT_KINDS),
+        "--short-kinds",
+        default=",".join(SHORT_KINDS),
         help="comma-separated short CPU kinds to enqueue",
     )
     parser.add_argument(
-        "--no-asr", action="store_false", dest="asr",
+        "--no-asr",
+        action="store_false",
+        dest="asr",
         help="skip the transcribe job (it is the slowest part of an arm)",
     )
     parser.add_argument("--gap-s", type=float, default=0.5)
@@ -412,7 +412,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--stats-interval-s", type=float, default=5.0)
     parser.add_argument("--timeout-s", type=float, default=4 * 3600)
     parser.add_argument(
-        "--no-wait-idle", action="store_false", dest="wait_idle",
+        "--no-wait-idle",
+        action="store_false",
+        dest="wait_idle",
         help="start the workload without waiting for setup jobs to finish",
     )
     parser.add_argument("--delete-episode", action="store_true")
@@ -452,9 +454,7 @@ def main(argv: list[str] | None = None) -> int:
         rows = _wait_jobs(client, created, deadline, args.poll_s)
         sampler.stop()
 
-        logs = {
-            name: _log_counts(name, started_at.isoformat()) for name in containers
-        }
+        logs = {name: _log_counts(name, started_at.isoformat()) for name in containers}
         summary = _summarise(
             arm=args.arm,
             rep=args.rep,

@@ -16,9 +16,7 @@ from app.repositories.base import BaseRepository
 
 RepoType = TypeVar("RepoType", bound=BaseRepository[Any])
 
-REPOSITORY_REGISTRY: Registry[type[Base], type[BaseRepository[Any]]] = Registry(
-    "repositories"
-)
+REPOSITORY_REGISTRY: Registry[type[Base], type[BaseRepository[Any]]] = Registry("repositories")
 
 
 def register_repository(

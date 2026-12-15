@@ -41,9 +41,7 @@ from tests.media_fixtures import make_bundle, make_video
 
 
 async def _season_id(uow, show_id: UUID) -> UUID:  # type: ignore[no-untyped-def]
-    season, _count = await SeasonService(uow).create(
-        show_id, f"Season {uuid4().hex[:8]}"
-    )
+    season, _count = await SeasonService(uow).create(show_id, f"Season {uuid4().hex[:8]}")
     return season.id
 
 
@@ -101,9 +99,7 @@ async def test_ingest_bundle_creates_ready_episode(uow, tmp_path) -> None:  # ty
         assert f"datasets/{item.path}" in fake_store.objects
         assert len(item.sha256) == 64
 
-    program = next(
-        item for item in episode.sources if item.kind == "angle" and item.key == "cam0"
-    )
+    program = next(item for item in episode.sources if item.kind == "angle" and item.key == "cam0")
     assert program.sha256 == episode.source_hash
 
     manifest = datasets / episode.workspace / "episode.toml"
@@ -162,17 +158,13 @@ async def test_concurrent_duplicate_upload_exactly_one_wins(engine: Any, tmp_pat
     factory = async_sessionmaker(engine, expire_on_commit=False)
     state: dict[str, Any] = {"arrivals": 0, "synced": False, "event": asyncio.Event()}
     datasets = tmp_path / "datasets"
-    sources = [
-        make_bundle(datasets / f"incoming{i}" / "bundle", spec=True) for i in range(2)
-    ]
+    sources = [make_bundle(datasets / f"incoming{i}" / "bundle", spec=True) for i in range(2)]
     async with factory() as session:
         show = Show(name=f"Race Show {uuid4().hex[:8]}")
         session.add(show)
         await session.flush()
         show_id = show.id
-        season, _count = await SeasonService(UnitOfWork(session)).create(
-            show_id, "Season 1"
-        )
+        season, _count = await SeasonService(UnitOfWork(session)).create(show_id, "Season 1")
         season_id = season.id
         await session.commit()
 
@@ -201,6 +193,7 @@ async def test_concurrent_duplicate_upload_exactly_one_wins(engine: Any, tmp_pat
             if stored is not None:
                 await session.delete(stored)
                 await session.commit()
+
 
 async def test_failure_marks_failed_and_can_be_reingested(
     uow,  # type: ignore[no-untyped-def]
@@ -393,9 +386,7 @@ async def test_rebuild_sources_preserves_angles_and_operator_labels(uow, tmp_pat
     episode, _dup = await service.create_from_upload(
         show.id, "Episode 15", _upload_items(source), season_id=await _season_id(uow, show.id)
     )
-    angles_before = {
-        row.id for row in episode.sources if row.kind == "angle"
-    }
+    angles_before = {row.id for row in episode.sources if row.kind == "angle"}
 
     async with uow.transaction():
         await uow.repo(LabelRepository).add(
@@ -459,8 +450,7 @@ async def test_rebuild_manifest_put_failure_leaves_episode_unchanged(uow, tmp_pa
     assert after is not None
     assert after.status == "ready"
     assert {
-        (row.id, row.kind, row.key, row.path, row.stream_index, row.sha256)
-        for row in after.sources
+        (row.id, row.kind, row.key, row.path, row.stream_index, row.sha256) for row in after.sources
     } == sources_before
     assert after.source_hash == episode.source_hash
     assert after.duration_s == episode.duration_s
@@ -521,8 +511,7 @@ async def test_rebuild_mirror_write_failure_marks_failed(
     assert after is not None
     assert after.status == "failed"
     assert {
-        (row.id, row.kind, row.key, row.path, row.stream_index, row.sha256)
-        for row in after.sources
+        (row.id, row.kind, row.key, row.path, row.stream_index, row.sha256) for row in after.sources
     } == sources_before
     assert after.source_hash == episode.source_hash
     assert after.duration_s == episode.duration_s
@@ -574,9 +563,7 @@ async def test_reingest_missing_bucket_object_is_invalid_operation(uow, tmp_path
         ("angles/cam0.mp4", Path("angles/cam0.mp4")),
     ],
 )
-def test_safe_relative_path_accept_reject_table(
-    name: str, expected: Path | None
-) -> None:
+def test_safe_relative_path_accept_reject_table(name: str, expected: Path | None) -> None:
     if expected is None:
         with pytest.raises(ValueError):
             safe_relative_path(name)

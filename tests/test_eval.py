@@ -108,16 +108,12 @@ def test_ignore_overlap_removes_overlap_from_the_denominator() -> None:
     reference = [seg(0.0, 1.0, "A"), seg(0.4, 0.6, "B")]
     hypothesis = [seg(0.4, 0.6, "B")]
 
-    ignored = compute_der(
-        reference, hypothesis, frame_s=FRAME_S, collar_s=0.0, ignore_overlap=True
-    )
+    ignored = compute_der(reference, hypothesis, frame_s=FRAME_S, collar_s=0.0, ignore_overlap=True)
     assert ignored.total_reference_s == pytest.approx(0.8)
     assert ignored.miss_s == pytest.approx(0.8)
     assert ignored.der == pytest.approx(1.0)
 
-    scored = compute_der(
-        reference, hypothesis, frame_s=FRAME_S, collar_s=0.0, ignore_overlap=False
-    )
+    scored = compute_der(reference, hypothesis, frame_s=FRAME_S, collar_s=0.0, ignore_overlap=False)
     assert scored.total_reference_s == pytest.approx(1.0)
     assert scored.correct_s == pytest.approx(0.2)
     assert scored.miss_s == pytest.approx(0.8)
@@ -149,9 +145,7 @@ def test_identification_jaccard_error_rate() -> None:
     # A is over-predicted by half a second, B is under-predicted by half.
     reference = [seg(0.0, 1.0, "A"), seg(1.0, 2.0, "B")]
     hypothesis = [seg(0.0, 1.5, "c1"), seg(1.5, 2.0, "c2")]
-    result = compute_identification(
-        reference, hypothesis, {"c1": "A", "c2": "B"}, frame_s=FRAME_S
-    )
+    result = compute_identification(reference, hypothesis, {"c1": "A", "c2": "B"}, frame_s=FRAME_S)
     # A: 1 / (1 + 1.5 - 1) = 2/3; B: 0.5 / (1 + 0.5 - 0.5) = 0.5.
     assert result.jer == pytest.approx(1.0 - (2.0 / 3.0 + 0.5) / 2.0)
     assert "jer" in result.as_dict()
@@ -183,9 +177,7 @@ def test_asd_per_video_ap_and_auc() -> None:
 def test_identification_perfect_predictions() -> None:
     reference = [seg(0.0, 1.0, "A")]
     hypothesis = [seg(0.0, 1.0, "c1")]
-    result = compute_identification(
-        reference, hypothesis, {"c1": "A"}, frame_s=FRAME_S
-    )
+    result = compute_identification(reference, hypothesis, {"c1": "A"}, frame_s=FRAME_S)
     assert result.micro.precision == pytest.approx(1.0)
     assert result.micro.recall == pytest.approx(1.0)
     assert result.micro.f1 == pytest.approx(1.0)
@@ -201,9 +193,7 @@ def test_identification_perfect_predictions() -> None:
 def test_unknown_predictions_lower_recall_and_raise_unknown_rate() -> None:
     reference = [seg(0.0, 1.0, "A")]
     hypothesis = [seg(0.0, 1.0, "c1")]
-    result = compute_identification(
-        reference, hypothesis, {"c1": None}, frame_s=FRAME_S
-    )
+    result = compute_identification(reference, hypothesis, {"c1": None}, frame_s=FRAME_S)
     assert result.micro.recall == 0.0
     assert result.micro.f1 == 0.0
     assert result.unknown_rate == pytest.approx(1.0)
@@ -245,9 +235,7 @@ def test_known_confusion_names_cluster_and_person_in_worst_failure() -> None:
     hypothesis = [seg(0.0, 1.0, "c3")]
     mapping = {"c3": "B"}
 
-    identification = compute_identification(
-        reference, hypothesis, mapping, frame_s=FRAME_S
-    )
+    identification = compute_identification(reference, hypothesis, mapping, frame_s=FRAME_S)
     assert identification.micro.precision == 0.0
     assert identification.micro.recall == 0.0
     assert identification.wrong_name_s == pytest.approx(1.0)
@@ -256,9 +244,7 @@ def test_known_confusion_names_cluster_and_person_in_worst_failure() -> None:
     assert identification.worst_confusion.predicted_person == "B"
     assert identification.worst_confusion.reference_person == "A"
 
-    report = build_report(
-        reference, hypothesis, mapping, frame_s=FRAME_S, collar_s=0.0
-    )
+    report = build_report(reference, hypothesis, mapping, frame_s=FRAME_S, collar_s=0.0)
     assert report["worst_failure"] == "cluster c3 confused with person A (1.0 s)"
 
 
@@ -295,11 +281,7 @@ def test_asd_f1_average_precision_and_best_threshold() -> None:
 
 
 def test_rttm_and_mapping_parsers() -> None:
-    text = (
-        "# exported turns\n"
-        "\n"
-        "SPEAKER ep 1 0.000000 1.500000 <NA> <NA> person_1 <NA> <NA>\n"
-    )
+    text = "# exported turns\n\nSPEAKER ep 1 0.000000 1.500000 <NA> <NA> person_1 <NA> <NA>\n"
     segments = parse_rttm(text)
     assert segments == [Segment(0.0, 1.5, "person_1")]
     assert parse_mapping('{"c1": "person_1", "c2": null}') == {

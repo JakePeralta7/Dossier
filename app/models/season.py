@@ -25,9 +25,7 @@ class Season(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
         Index("ix_season_show_id", "show_id"),
     )
 
-    show_id: Mapped[UUID] = mapped_column(
-        ForeignKey("show.id", ondelete="CASCADE"), nullable=False
-    )
+    show_id: Mapped[UUID] = mapped_column(ForeignKey("show.id", ondelete="CASCADE"), nullable=False)
     name: Mapped[str] = mapped_column(CITEXT, nullable=False)
 
     show: Mapped[Show] = relationship(back_populates="seasons", lazy="raise_on_sql")

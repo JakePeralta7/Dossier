@@ -186,9 +186,7 @@ class EditSessionStore:
 
     def _prune(self) -> None:
         now = datetime.now(UTC)
-        for episode_id in [
-            key for key, value in self._sessions.items() if value.expires_at <= now
-        ]:
+        for episode_id in [key for key, value in self._sessions.items() if value.expires_at <= now]:
             self._sessions.pop(episode_id, None)
 
 
@@ -208,9 +206,7 @@ class EditSessionService(BaseService):
         resources_store: ObjectStore | None = None,
     ) -> None:
         super().__init__(uow)
-        self._datasets_dir = Path(
-            settings.datasets_dir if datasets_dir is None else datasets_dir
-        )
+        self._datasets_dir = Path(settings.datasets_dir if datasets_dir is None else datasets_dir)
         self._resources_dir = Path(
             settings.resources_dir if resources_dir is None else resources_dir
         )
@@ -321,9 +317,7 @@ class EditSessionService(BaseService):
             # cannot be served and is refused here (never named "None").
             bucket_key = ref.bucket_key
             if bucket_key is None:
-                raise InvalidOperationError(
-                    "the source master is not in the object store"
-                )
+                raise InvalidOperationError("the source master is not in the object store")
             name = _media_name(
                 minted.nonce,
                 len(media) + 1,
@@ -434,15 +428,11 @@ class EditSessionService(BaseService):
             raise _unauthorized()
         # Compare as bytes: compare_digest is constant-time and never raises on
         # a non-ASCII client value the way the str form would.
-        if not secrets.compare_digest(
-            session.token.encode("utf-8"), token.encode("utf-8")
-        ):
+        if not secrets.compare_digest(session.token.encode("utf-8"), token.encode("utf-8")):
             raise _unauthorized()
         return session
 
-    async def media(
-        self, episode_id: UUID, name: str, *, token: str | None
-    ) -> ServedFile:
+    async def media(self, episode_id: UUID, name: str, *, token: str | None) -> ServedFile:
         """One allowlisted media blob: the source master itself.
 
         The object is resolved fresh at authorize time, so the bytes cannot be
@@ -455,9 +445,7 @@ class EditSessionService(BaseService):
             raise NotFoundError("edit media", name)
         return await self._master_from_store(entry, name)
 
-    async def _master_from_store(
-        self, entry: SessionMedia, name: str
-    ) -> ServedFile:
+    async def _master_from_store(self, entry: SessionMedia, name: str) -> ServedFile:
         """The bucket master, resolved fresh; a missing object is the media 404.
 
         Tier 2: the API never materializes a master, it streams the object (the
@@ -496,9 +484,7 @@ class EditSessionService(BaseService):
             raise NotFoundError("edit media", name)
         return head.size_bytes
 
-    async def resource(
-        self, episode_id: UUID, name: str, *, token: str | None
-    ) -> ServedFile:
+    async def resource(self, episode_id: UUID, name: str, *, token: str | None) -> ServedFile:
         """One allowlisted active resource blob (store-resolved when applicable)."""
 
         session = self.authorize(episode_id, token)
@@ -529,14 +515,8 @@ class EditSessionService(BaseService):
 
         key = managed_source_key(stored_path)
         if key is None:
-            return str(
-                settings.storage_cache_dir.joinpath(
-                    *PurePosixPath(stored_path).parts
-                )
-            )
-        return str(
-            settings.storage_cache_dir.joinpath(*PurePosixPath(key).parts)
-        )
+            return str(settings.storage_cache_dir.joinpath(*PurePosixPath(stored_path).parts))
+        return str(settings.storage_cache_dir.joinpath(*PurePosixPath(key).parts))
 
     async def _resource_files(
         self, show_id: UUID
@@ -568,9 +548,7 @@ class EditSessionService(BaseService):
             resources_dir=self._resources_dir,
             store=self._resources_store,
         )
-        listed = await service.list(
-            show_id, limit=settings.resources_max_per_show
-        )
+        listed = await service.list(show_id, limit=settings.resources_max_per_show)
         files: list[
             tuple[
                 UUID,
@@ -589,16 +567,14 @@ class EditSessionService(BaseService):
         for row in listed.items:
             try:
                 handle = await service.resolve_file(show_id, row.id)
-            except (InvalidOperationError, NotFoundError):
+            except InvalidOperationError, NotFoundError:
                 # A row whose blob is gone or unresolvable simply has no
                 # session URL; the file route would 404 for it anyway.
                 continue
             aliases: tuple[str, ...] = ()
             served_path: Path | None = None
             if handle.key is not None:
-                canonical = self._resources_dir.joinpath(
-                    *PurePosixPath(handle.key).parts
-                )
+                canonical = self._resources_dir.joinpath(*PurePosixPath(handle.key).parts)
                 # A Tier 2 build embeds the working-set cache spelling.
                 aliases = (
                     str(
@@ -646,10 +622,7 @@ class _SourceRef:
 def _media_name(session_id: str, number: int, key: str, master: Path) -> str:
     """``ds-<session>-<n>-<safe>``: stable for the session, no host path."""
 
-    return (
-        f"ds-{session_id}-{number}-"
-        f"{_safe_stem(key, fallback='media')}{_safe_suffix(master)}"
-    )
+    return f"ds-{session_id}-{number}-{_safe_stem(key, fallback='media')}{_safe_suffix(master)}"
 
 
 def _resource_name(session_id: str, number: int, filename: str) -> str:
@@ -657,8 +630,7 @@ def _resource_name(session_id: str, number: int, filename: str) -> str:
 
     path = Path(filename)
     return (
-        f"ds-{session_id}-{number}-"
-        f"{_safe_stem(path.stem, fallback='resource')}{_safe_suffix(path)}"
+        f"ds-{session_id}-{number}-{_safe_stem(path.stem, fallback='resource')}{_safe_suffix(path)}"
     )
 
 

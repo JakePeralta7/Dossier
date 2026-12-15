@@ -54,15 +54,11 @@ class EditTranslationService(BaseService):
         object_store: ObjectStore | None = None,
     ) -> None:
         super().__init__(uow)
-        self._datasets_dir = Path(
-            settings.datasets_dir if datasets_dir is None else datasets_dir
-        )
+        self._datasets_dir = Path(settings.datasets_dir if datasets_dir is None else datasets_dir)
         self._resources_dir = Path(
             settings.resources_dir if resources_dir is None else resources_dir
         )
-        self._exports_dir = Path(
-            settings.exports_dir if exports_dir is None else exports_dir
-        )
+        self._exports_dir = Path(settings.exports_dir if exports_dir is None else exports_dir)
         self._store = SESSIONS if store is None else store
         # Threaded to both children (Phase 3): an injected datasets store
         # reaches the project reads/stores instead of settings resolution.
@@ -76,9 +72,7 @@ class EditTranslationService(BaseService):
             exports_store=resolved,
             resources_store=resolved,
         )
-        self._projects = EditProjectService(
-            uow, store=resolved, exports_store=resolved
-        )
+        self._projects = EditProjectService(uow, store=resolved, exports_store=resolved)
 
     # -------------------------------------------------------------- browser GET
 
@@ -101,22 +95,14 @@ class EditTranslationService(BaseService):
 
         session = self._sessions.authorize(episode_id, token)
         canonical = await self._pinned_base(episode_id, session)
-        content = translate(
-            canonical, session.bindings, host_roots=self._host_roots()
-        )
+        content = translate(canonical, session.bindings, host_roots=self._host_roots())
         if len(content) > settings.edit_max_project_bytes:
-            raise PayloadTooLargeError(
-                "the translated project exceeds the size limit"
-            )
+            raise PayloadTooLargeError("the translated project exceeds the size limit")
         if session.token and session.token.encode("ascii", "ignore") in content:
-            raise TranslationError(
-                "the translated project would carry the editor token"
-            )
+            raise TranslationError("the translated project would carry the editor token")
         return session, content
 
-    async def browser_project(
-        self, episode_id: UUID, *, token: str | None
-    ) -> tuple[int, bytes]:
+    async def browser_project(self, episode_id: UUID, *, token: str | None) -> tuple[int, bytes]:
         """The translated project bytes plus the base revision they belong to."""
 
         session, content = await self.session_project(episode_id, token=token)
@@ -142,9 +128,7 @@ class EditTranslationService(BaseService):
 
         session = self._sessions.authorize(episode_id, token)
         if base_revision != session.base_revision:
-            raise ConflictError(
-                "the editor session base revision is stale; open a new session"
-            )
+            raise ConflictError("the editor session base revision is stale; open a new session")
         canonical = await self._pinned_base(episode_id, session)
         translated = reverse_project(
             content, session.bindings, canonical, host_roots=self._host_roots()
@@ -170,8 +154,7 @@ class EditTranslationService(BaseService):
             raise NotFoundError("edit project", episode_id)
         if head.head_revision != session.base_revision:
             raise ConflictError(
-                "the edit project moved since this editor session was opened; "
-                "open a new session"
+                "the edit project moved since this editor session was opened; open a new session"
             )
         return await self._projects.read(episode_id, session.base_revision)
 

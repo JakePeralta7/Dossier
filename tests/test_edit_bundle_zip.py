@@ -58,9 +58,7 @@ class FakeStore:
         data = self.objects[key]
         stream = RecordingStream(data)
         self.streams[key] = stream
-        return StreamedObject(
-            stream=stream, size_bytes=len(data), total_size=len(data)
-        )
+        return StreamedObject(stream=stream, size_bytes=len(data), total_size=len(data))
 
 
 async def read_archive(chunks: AsyncIterator[bytes]) -> bytes:
@@ -73,18 +71,14 @@ def local_header_at(archive: bytes, offset: int) -> tuple[int, ...]:
 
 
 async def test_the_archive_holds_the_project_and_each_entry_verbatim() -> None:
-    store = FakeStore(
-        {"masters/cam.mov": b"a" * 10, "resources/Headline.ttf": b"font-bytes"}
-    )
+    store = FakeStore({"masters/cam.mov": b"a" * 10, "resources/Headline.ttf": b"font-bytes"})
     entries = [
         ZipEntry("files/ds-abc-1-cam.mov", 10, store, "masters/cam.mov"),
         ZipEntry("files/ds-abc-2-Headline.ttf", 10, store, "resources/Headline.ttf"),
     ]
 
     archive = zipfile.ZipFile(
-        io.BytesIO(
-            await read_archive(zip_archive("episode-r3.fcproj", PROJECT, entries))
-        )
+        io.BytesIO(await read_archive(zip_archive("episode-r3.fcproj", PROJECT, entries)))
     )
 
     assert archive.namelist() == [
@@ -97,9 +91,7 @@ async def test_the_archive_holds_the_project_and_each_entry_verbatim() -> None:
     assert archive.read("files/ds-abc-1-cam.mov") == b"a" * 10
     assert archive.read("files/ds-abc-2-Headline.ttf") == b"font-bytes"
     # Stored, not compressed: masters are already encoded video.
-    assert {info.compress_type for info in archive.infolist()} == {
-        zipfile.ZIP_STORED
-    }
+    assert {info.compress_type for info in archive.infolist()} == {zipfile.ZIP_STORED}
 
 
 async def test_a_small_entry_uses_32_bit_records() -> None:
@@ -206,9 +198,7 @@ async def test_a_source_streams_in_bounded_chunks_instead_of_buffering() -> None
     chunk_bytes = 1024 * 1024
 
     chunks: list[bytes] = []
-    generator = zip_archive(
-        "cut.fcproj", PROJECT, entries, chunk_bytes=chunk_bytes
-    )
+    generator = zip_archive("cut.fcproj", PROJECT, entries, chunk_bytes=chunk_bytes)
     async for chunk in generator:
         chunks.append(chunk)
         stream = store.streams.get("masters/cam.mov")
@@ -234,6 +224,7 @@ async def test_a_source_that_disagrees_with_the_plan_fails_the_stream() -> None:
         await read_archive(zip_archive("cut.fcproj", PROJECT, entries))
 
     assert store.streams["masters/cam.mov"].closed
+
 
 async def test_a_non_ascii_name_is_flagged_utf8() -> None:
     store = FakeStore({"masters/cam.mov": b"master"})

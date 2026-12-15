@@ -18,9 +18,7 @@ SAMPLE_RATE = 16_000
 
 def test_energy_vad_finds_two_tones() -> None:
     silence = np.zeros(SAMPLE_RATE, dtype=np.float32)
-    tone = (0.5 * np.sin(2 * np.pi * 440 * np.arange(SAMPLE_RATE) / SAMPLE_RATE)).astype(
-        np.float32
-    )
+    tone = (0.5 * np.sin(2 * np.pi * 440 * np.arange(SAMPLE_RATE) / SAMPLE_RATE)).astype(np.float32)
     samples = np.concatenate([silence, tone, silence, tone])
 
     intervals = energy_vad(samples, min_speech_s=0.1, min_gap_s=0.1)
@@ -107,9 +105,7 @@ def test_decode_no_audio_stream_raises(tmp_path: Path) -> None:
     require_ffmpeg()
     source = make_video(tmp_path / "silent.mp4", audio=False, duration=1.0)
 
-    with pytest.raises(
-        MediaError, match="could not decode audio from silent.mp4: no audio stream"
-    ):
+    with pytest.raises(MediaError, match="could not decode audio from silent.mp4: no audio stream"):
         decode_audio(source)
 
 
@@ -314,9 +310,7 @@ def _install_fake_cv2(
             self.reads += 1
             if fail_on_read is not None and self.reads >= fail_on_read:
                 return False, None
-            image = np.full(
-                (12, 16, 3), self.position % 256, dtype=np.uint8
-            )
+            image = np.full((12, 16, 3), self.position % 256, dtype=np.uint8)
             return True, image
 
         def release(self) -> None:
@@ -354,9 +348,7 @@ def test_frames_fps_fallback_is_25_when_capture_reports_zero(
 ) -> None:
     _install_fake_cv2(monkeypatch, fps=0.0)
 
-    frames = sample_frames(
-        _fake_source(tmp_path), sample_every_s=2.0, max_frames=3
-    )
+    frames = sample_frames(_fake_source(tmp_path), sample_every_s=2.0, max_frames=3)
 
     # The 25 fps fallback sets the step (50 frames per 2 s sample) and the
     # nominal timestamps derived from absolute positions.
@@ -369,9 +361,7 @@ def test_frames_stop_at_first_failed_read_without_raising(
 ) -> None:
     _install_fake_cv2(monkeypatch, fail_on_read=2)
 
-    frames = sample_frames(
-        _fake_source(tmp_path), sample_every_s=1.0, max_frames=10
-    )
+    frames = sample_frames(_fake_source(tmp_path), sample_every_s=1.0, max_frames=10)
 
     assert [frame.timestamp_s for frame in frames] == [0.0]
     assert [frame.index for frame in frames] == [0]

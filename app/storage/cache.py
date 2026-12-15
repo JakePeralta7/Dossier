@@ -343,23 +343,15 @@ class WorkingSetCache:
             heads[item_target(self, item)] = head
             total += head.size_bytes
         with self._lock:
-            others = sum(
-                size
-                for path, size in self._pin_bytes.items()
-                if path not in heads
-            )
+            others = sum(size for path, size in self._pin_bytes.items() if path not in heads)
         if total + others > self._max_bytes:
             raise InvalidOperationError(
                 f"the working set needs {total} bytes, which exceeds the "
                 f"{self._max_bytes}-byte working-set cache limit"
             )
         await anyio.to_thread.run_sync(partial(self._root.mkdir, parents=True, exist_ok=True))
-        missing = await anyio.to_thread.run_sync(
-            partial(self._missing_bytes, heads)
-        )
-        free = await anyio.to_thread.run_sync(
-            partial(shutil.disk_usage, self._root)
-        )
+        missing = await anyio.to_thread.run_sync(partial(self._missing_bytes, heads))
+        free = await anyio.to_thread.run_sync(partial(shutil.disk_usage, self._root))
         if missing > free.free:
             raise InvalidOperationError(
                 f"the working set needs {missing} uncached bytes, more than "
@@ -398,9 +390,7 @@ class WorkingSetCache:
             raise StorageNotFoundError("object was not found in object storage")
         if expect_size is not None and head.size_bytes != expect_size:
             raise StorageError("cached working-set object failed verification")
-        if await anyio.to_thread.run_sync(
-            partial(self._valid_hit, target, head, expect_sha256)
-        ):
+        if await anyio.to_thread.run_sync(partial(self._valid_hit, target, head, expect_sha256)):
             await anyio.to_thread.run_sync(partial(_touch, target))
             return target
 
@@ -417,21 +407,13 @@ class WorkingSetCache:
             with anyio.CancelScope(shield=True), suppress(Exception):
                 await anyio.to_thread.run_sync(streamed.stream.close)
         assert temporary is not None  # narrowed by _download_to_temp
-        if size != head.size_bytes or (
-            expect_sha256 is not None and digest != expect_sha256
-        ):
-            await anyio.to_thread.run_sync(
-                partial(Path.unlink, temporary, missing_ok=True)
-            )
+        if size != head.size_bytes or (expect_sha256 is not None and digest != expect_sha256):
+            await anyio.to_thread.run_sync(partial(Path.unlink, temporary, missing_ok=True))
             raise StorageError("cached working-set object failed verification")
-        await anyio.to_thread.run_sync(
-            partial(_publish_temp, temporary, target, key, head, digest)
-        )
+        await anyio.to_thread.run_sync(partial(_publish_temp, temporary, target, key, head, digest))
         return target
 
-    async def pin_and_materialize(
-        self, requests: Sequence[CacheRequest]
-    ) -> list[Path]:
+    async def pin_and_materialize(self, requests: Sequence[CacheRequest]) -> list[Path]:
         """Preflight, pin (before filling), then materialize every request.
 
         The returned paths are pinned by this call; the caller owns one
@@ -471,9 +453,7 @@ class WorkingSetCache:
                 self._pin_bytes[Path(pinned).resolve()] = size
 
     @asynccontextmanager
-    async def pinned(
-        self, requests: Sequence[CacheRequest]
-    ) -> AsyncIterator[list[Path]]:
+    async def pinned(self, requests: Sequence[CacheRequest]) -> AsyncIterator[list[Path]]:
         """Pin + materialize a job's working set; unpin shielded on exit."""
 
         paths = await self.pin_and_materialize(requests)
@@ -597,9 +577,7 @@ def item_target(cache: WorkingSetCache, item: CacheRequest) -> Path:
     return cache.path_for(item.key, cache_relpath=item.cache_relpath)
 
 
-def _distinct(
-    requests: Sequence[CacheRequest], cache: WorkingSetCache
-) -> list[CacheRequest]:
+def _distinct(requests: Sequence[CacheRequest], cache: WorkingSetCache) -> list[CacheRequest]:
     seen: dict[Path, CacheRequest] = {}
     for item in requests:
         seen.setdefault(item_target(cache, item), item)
@@ -614,7 +592,7 @@ def _touch(path: Path) -> None:
 def _read_meta(target: Path) -> dict[str, Any] | None:
     try:
         payload = json.loads(_meta_path(target).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
     return payload if isinstance(payload, dict) else None
 
@@ -637,9 +615,7 @@ def _download_to_temp(stream: BinaryIO, target: Path) -> tuple[str, int, Path]:
     return digest.hexdigest(), size, temporary
 
 
-def _publish_temp(
-    temporary: Path, target: Path, key: str, head: ObjectHead, digest: str
-) -> None:
+def _publish_temp(temporary: Path, target: Path, key: str, head: ObjectHead, digest: str) -> None:
     os.replace(temporary, target)
     _fsync_directory(target.parent)
     meta = {
@@ -654,9 +630,7 @@ def _publish_temp(
         "sha256": digest,
     }
     body = (json.dumps(meta, sort_keys=True) + "\n").encode("utf-8")
-    meta_temporary = _meta_path(target).with_name(
-        f".{_meta_path(target).name}.tmp-{uuid4().hex}"
-    )
+    meta_temporary = _meta_path(target).with_name(f".{_meta_path(target).name}.tmp-{uuid4().hex}")
     with meta_temporary.open("wb") as handle:
         handle.write(body)
         _fsync_file(handle)

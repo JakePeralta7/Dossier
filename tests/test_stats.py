@@ -202,9 +202,7 @@ def _turn(
     )
 
 
-def _track(
-    episode_id: UUID, source_id: UUID, start_s: float, end_s: float
-) -> FaceTrack:
+def _track(episode_id: UUID, source_id: UUID, start_s: float, end_s: float) -> FaceTrack:
     return FaceTrack(
         episode_id=episode_id,
         source_id=source_id,
@@ -222,17 +220,13 @@ def _track(
 async def _world(uow: UnitOfWork, store: FakeObjectStore) -> dict[str, Any]:
     show = await ShowService(uow).create("Stats Show")
     season, _count = await SeasonService(uow).create(show.id, "Season 1")
-    episode = await EpisodeService(uow).create(
-        show.id, "Stats Episode", season_id=season.id
-    )
+    episode = await EpisodeService(uow).create(show.id, "Stats Episode", season_id=season.id)
     episode.duration_s = 100.0
     episode.workspace = "shows/stats/episode"
     people = {}
     for name in ("Ada", "Ben", "Cid"):
         people[name] = await PersonService(uow).create(show.id, name)
-    source = Source(
-        episode_id=episode.id, kind="angle", key="cam0", path="cam0.mp4"
-    )
+    source = Source(episode_id=episode.id, kind="angle", key="cam0", path="cam0.mp4")
     uow.session.add(source)
     await uow.commit()
     prefix = workspace_prefix_for(episode.workspace or "")
@@ -364,9 +358,7 @@ async def _second_episode(uow: UnitOfWork, world: dict[str, Any]) -> Any:
 
 
 def _override_stats(uow: UnitOfWork, store: FakeObjectStore) -> None:
-    app.dependency_overrides[get_stats_service] = lambda: StatsService(
-        uow, store=store
-    )
+    app.dependency_overrides[get_stats_service] = lambda: StatsService(uow, store=store)
 
 
 # --------------------------------------------------------------- endpoints
@@ -445,9 +437,7 @@ async def test_episode_stats_person_overlap_and_coverage(
     assert body["median_response_latency_s"] == pytest.approx(2.0)
     assert body["response_latency_count"] == 1
 
-    pairs = {
-        (p["person_name"], p["other_person_name"]): p for p in body["pairwise"]
-    }
+    pairs = {(p["person_name"], p["other_person_name"]): p for p in body["pairwise"]}
     assert pairs[("Ben", "Ada")]["overlap_s"] == pytest.approx(4.5)
     assert pairs[("Ben", "Ada")]["events"] == 2  # onsets at 12 and 61
     assert pairs[("Ada", "Ben")]["events"] == 1  # onset at 40
@@ -472,9 +462,7 @@ async def test_episode_stats_person_overlap_and_coverage(
     assert coverage["mean_speaker_confidence"] is not None
 
 
-async def test_rollups_recompute_shares_and_pool(
-    client: AsyncClient, uow: UnitOfWork
-) -> None:
+async def test_rollups_recompute_shares_and_pool(client: AsyncClient, uow: UnitOfWork) -> None:
     store = FakeObjectStore()
     world = await _world(uow, store)
     await _second_episode(uow, world)
@@ -513,9 +501,7 @@ async def test_rollups_recompute_shares_and_pool(
     assert ada["speaking_s"] == pytest.approx(47.5)
     assert ben["speaking_s"] == pytest.approx(35.0)
     assert ada["speaking_share_pct"] == pytest.approx(100 * 47.5 / 82.5)
-    averaged = (
-        ep_by_name["Ada"]["speaking_share_pct"] + 75.0
-    ) / 2
+    averaged = (ep_by_name["Ada"]["speaking_share_pct"] + 75.0) / 2
     assert not math.isclose(ada["speaking_share_pct"], averaged, abs_tol=0.05)
     assert ada["appearances_speaking"] == 2
     assert ada["appearances_visible"] == 1
@@ -523,9 +509,7 @@ async def test_rollups_recompute_shares_and_pool(
     assert ada["turn_count"] == 5
     assert ada["cleared"] is None
     # Show scope sees the same two episodes here.
-    assert show_body["total_speaking_s"] == pytest.approx(
-        season_body["total_speaking_s"]
-    )
+    assert show_body["total_speaking_s"] == pytest.approx(season_body["total_speaking_s"])
     coverage = season_body["coverage"]
     assert coverage["segments_total"] == 3
     assert coverage["turns_total"] == 10
@@ -534,9 +518,7 @@ async def test_rollups_recompute_shares_and_pool(
     assert coverage["asd_legacy_entries"] == 1
 
 
-async def test_empty_episode_stats_are_honest_zeros(
-    client: AsyncClient, uow: UnitOfWork
-) -> None:
+async def test_empty_episode_stats_are_honest_zeros(client: AsyncClient, uow: UnitOfWork) -> None:
     store = FakeObjectStore()
     world = await _world(uow, store)
     empty = await EpisodeService(uow).create(
@@ -563,15 +545,11 @@ async def test_empty_episode_stats_are_honest_zeros(
     assert body["coverage"]["asd_available"] is False
 
 
-async def test_stats_not_found_errors(
-    client: AsyncClient, uow: UnitOfWork
-) -> None:
+async def test_stats_not_found_errors(client: AsyncClient, uow: UnitOfWork) -> None:
     store = FakeObjectStore()
     world = await _world(uow, store)
     other_show = await ShowService(uow).create("Other Show")
-    other_season, _count = await SeasonService(uow).create(
-        other_show.id, "Other Season"
-    )
+    other_season, _count = await SeasonService(uow).create(other_show.id, "Other Season")
     _override_stats(uow, store)
     try:
         missing_episode = await client.get(f"/api/episodes/{new_uuid7()}/stats")
@@ -585,6 +563,7 @@ async def test_stats_not_found_errors(
         assert wrong_scope.status_code == 404
     finally:
         app.dependency_overrides.pop(get_stats_service, None)
+
 
 class _CountingAsdStore(FakeObjectStore):
     """Counts HEAD/GET calls against the asd.json object only."""

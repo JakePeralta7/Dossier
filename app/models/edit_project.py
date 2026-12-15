@@ -36,9 +36,7 @@ class EditProject(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
         ForeignKey("episode.id", ondelete="CASCADE"), nullable=False
     )
     # The newest published revision; 0 until the first store commits.
-    head_revision: Mapped[int] = mapped_column(
-        Integer, nullable=False, server_default=text("0")
-    )
+    head_revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
 
 
 @register_model("edit_project_revision")

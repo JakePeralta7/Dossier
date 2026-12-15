@@ -18,9 +18,7 @@ router = APIRouter(tags=["stats"])
     response_model=EpisodeStatsOut,
     responses=errors(404, 422),
 )
-async def get_episode_stats(
-    episode_id: UUID, service: StatsServiceDep
-) -> EpisodeStatsOut:
+async def get_episode_stats(episode_id: UUID, service: StatsServiceDep) -> EpisodeStatsOut:
     return EpisodeStatsOut.model_validate(await service.episode_stats(episode_id))
 
 
@@ -32,9 +30,7 @@ async def get_episode_stats(
 async def get_season_stats(
     show_id: UUID, season_id: UUID, service: StatsServiceDep
 ) -> RollupStatsOut:
-    return RollupStatsOut.model_validate(
-        await service.season_stats(show_id, season_id)
-    )
+    return RollupStatsOut.model_validate(await service.season_stats(show_id, season_id))
 
 
 @router.get(
@@ -42,7 +38,5 @@ async def get_season_stats(
     response_model=RollupStatsOut,
     responses=errors(404, 422),
 )
-async def get_show_stats(
-    show_id: UUID, service: StatsServiceDep
-) -> RollupStatsOut:
+async def get_show_stats(show_id: UUID, service: StatsServiceDep) -> RollupStatsOut:
     return RollupStatsOut.model_validate(await service.show_stats(show_id))

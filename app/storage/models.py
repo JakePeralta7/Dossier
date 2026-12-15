@@ -118,9 +118,7 @@ class ModelDownloadCache:
         does not load. A missing sidecar is fine (embedded weights).
         """
 
-        path = await self._materialize_one(
-            store, relative_path, expect_sha256=expect_sha256
-        )
+        path = await self._materialize_one(store, relative_path, expect_sha256=expect_sha256)
         if relative_path.endswith(".onnx"):
             with suppress(StorageNotFoundError):
                 await self._materialize_one(store, f"{relative_path}.data")
@@ -140,9 +138,7 @@ class ModelDownloadCache:
             cache_relpath=relative_path,
         )
 
-    async def materialize_tree(
-        self, store: ObjectStore, relative_dir: str
-    ) -> list[Path]:
+    async def materialize_tree(self, store: ObjectStore, relative_dir: str) -> list[Path]:
         """Fill a whole snapshot directory from an exhaustive prefix listing."""
 
         prefix = f"{model_key(relative_dir)}/"
@@ -156,9 +152,7 @@ class ModelDownloadCache:
             paths.append(await self.materialize_file(store, relative))
         return paths
 
-    async def ensure_configured(
-        self, store: ObjectStore, config: Settings
-    ) -> list[Path]:
+    async def ensure_configured(self, store: ObjectStore, config: Settings) -> list[Path]:
         """Materialize every configured model file and snapshot tree."""
 
         files, trees = configured_model_relatives(config)
@@ -198,9 +192,7 @@ async def ensure_configured_models(
 ) -> list[Path]:
     """Materialize the configured models for ``config`` (worker startup)."""
 
-    resolved = cache or shared_model_cache(
-        config.models_dir, config.storage_cache_max_bytes
-    )
+    resolved = cache or shared_model_cache(config.models_dir, config.storage_cache_max_bytes)
     return await resolved.ensure_configured(store, config)
 
 

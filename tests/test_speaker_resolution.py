@@ -109,16 +109,12 @@ def test_voiceprint_margin_and_floor_abstain() -> None:
 def test_face_voice_tie_and_fraction_abstain() -> None:
     ada, ben = _pid(), _pid()
     names = {ada: "Ada", ben: "Ben"}
-    tied = face_voice_assessment(
-        {ada: {"cam0": 1.0}, ben: {"cam0": 1.0}}, names
-    )
+    tied = face_voice_assessment({ada: {"cam0": 1.0}, ben: {"cam0": 1.0}}, names)
     assert tied is not None and not tied.accepted and tied.detail["outcome"] == "tie"
     partial = face_voice_assessment({ada: {"cam0": 0.25}}, names)
     assert partial is not None and not partial.accepted
     assert partial.detail["outcome"] == "below_fraction"
-    unique = face_voice_assessment(
-        {ada: {"cam0": 0.9}, ben: {"cam0": 0.2}}, names
-    )
+    unique = face_voice_assessment({ada: {"cam0": 0.9}, ben: {"cam0": 0.2}}, names)
     assert unique is not None and unique.accepted and unique.person_id == ada
 
 
@@ -183,7 +179,6 @@ def test_segment_attribution_majority_tie_and_coverage() -> None:
     assert bare.person_id is None and bare.speaker_label == "Unknown speaker"
 
 
-
 def test_segment_confidence_five_way_bleed_dilutes_to_plurality_share() -> None:
     ids = [_pid() for _ in range(5)]
     names = ["Ada", "Ben", "Cid", "Dee", "Eli"]
@@ -237,22 +232,20 @@ def test_segment_gate_uses_winner_union_coverage() -> None:
     result = segment_attribution(0.0, 10.0, turns, stored_speaker="mic:ada")
     assert result.person_id is None
     assert result.speaker_label == "mic:ada"
+
+
 # --------------------------------------------------------------- service
 
 
 async def _world(uow: UnitOfWork):  # type: ignore[no-untyped-def]
     show = await ShowService(uow).create("Resolution Show")
     season, _count = await SeasonService(uow).create(show.id, "Season 1")
-    episode = await EpisodeService(uow).create(
-        show.id, "Resolution Episode", season_id=season.id
-    )
+    episode = await EpisodeService(uow).create(show.id, "Resolution Episode", season_id=season.id)
     people = {}
     for name in ("Ada", "Ben", "Cid"):
         people[name] = await PersonService(uow).create(show.id, name)
     episode.workspace = "shows/resolution/episode"
-    source = Source(
-        episode_id=episode.id, kind="angle", key="cam0", path="cam0.mp4"
-    )
+    source = Source(episode_id=episode.id, kind="angle", key="cam0", path="cam0.mp4")
     uow.session.add(source)
     await uow.commit()
     return show, episode, people, source
@@ -286,12 +279,18 @@ def _face_track(episode_id: UUID, source_id: UUID, start_s: float, end_s: float)
     )
 
 
-async def _seed_voice_world(uow: UnitOfWork, episode: Any, people: dict[str, Any], store: FakeObjectStore) -> None:
+async def _seed_voice_world(
+    uow: UnitOfWork, episode: Any, people: dict[str, Any], store: FakeObjectStore
+) -> None:
     prefix = workspace_prefix_for(episode.workspace or "")
     uow.session.add_all(
         [
-            Voiceprint(person_id=people["Ada"].id, model="eres2net", embedding=_vec(1.0), quality=1.0),
-            Voiceprint(person_id=people["Ben"].id, model="eres2net", embedding=_vec(0.0, 1.0), quality=1.0),
+            Voiceprint(
+                person_id=people["Ada"].id, model="eres2net", embedding=_vec(1.0), quality=1.0
+            ),
+            Voiceprint(
+                person_id=people["Ben"].id, model="eres2net", embedding=_vec(0.0, 1.0), quality=1.0
+            ),
         ]
     )
     entries = [
@@ -346,9 +345,21 @@ async def test_resolution_precedence_and_unattributed(
             _turn(episode.id, "S0", 20.0, 28.0),
             _turn(episode.id, "S1", 40.0, 48.0, asd_score=0.9, face_track_id=ben_track.id),
             _turn(episode.id, "S2", 60.0, 68.0),
-            PersonMatch(episode_id=episode.id, cluster="mic:ada", person_id=people["Ada"].id, confirmed=True),
-            FaceIdentityMatch(episode_id=episode.id, face_track_id=ada_track.id, person_id=people["Ada"].id, confirmed=True),
-            FaceIdentityMatch(episode_id=episode.id, face_track_id=ben_track.id, person_id=people["Ben"].id, confirmed=True),
+            PersonMatch(
+                episode_id=episode.id, cluster="mic:ada", person_id=people["Ada"].id, confirmed=True
+            ),
+            FaceIdentityMatch(
+                episode_id=episode.id,
+                face_track_id=ada_track.id,
+                person_id=people["Ada"].id,
+                confirmed=True,
+            ),
+            FaceIdentityMatch(
+                episode_id=episode.id,
+                face_track_id=ben_track.id,
+                person_id=people["Ben"].id,
+                confirmed=True,
+            ),
         ]
     )
     await uow.commit()
@@ -436,7 +447,9 @@ async def test_manual_override_survives_reresolution(
         [
             _turn(episode.id, "mic:ada", 0.0, 10.0),
             _turn(episode.id, "S9", 20.0, 28.0),
-            PersonMatch(episode_id=episode.id, cluster="mic:ada", person_id=people["Ada"].id, confirmed=True),
+            PersonMatch(
+                episode_id=episode.id, cluster="mic:ada", person_id=people["Ada"].id, confirmed=True
+            ),
         ]
     )
     await uow.commit()
@@ -451,10 +464,14 @@ async def test_manual_override_survives_reresolution(
     assert override.kind == "manual" and override.person_name == "Ben"
     refreshed = await uow.repo(SpeakerTurnRepository).get(by_cluster["mic:ada"].id)
     assert refreshed is not None and refreshed.resolved_person_id == people["Ben"].id
-    manual_before = await uow.repo(TurnSpeakerEvidenceRepository).manual_for_turns([by_cluster["mic:ada"].id])
+    manual_before = await uow.repo(TurnSpeakerEvidenceRepository).manual_for_turns(
+        [by_cluster["mic:ada"].id]
+    )
     manual_id = manual_before[by_cluster["mic:ada"].id].id
     await service.resolve_speaker_turns(episode.id)
-    manual_after = await uow.repo(TurnSpeakerEvidenceRepository).manual_for_turns([by_cluster["mic:ada"].id])
+    manual_after = await uow.repo(TurnSpeakerEvidenceRepository).manual_for_turns(
+        [by_cluster["mic:ada"].id]
+    )
     assert manual_after[by_cluster["mic:ada"].id].id == manual_id
     final = await uow.repo(SpeakerTurnRepository).get(by_cluster["mic:ada"].id)
     assert final is not None and final.resolved_person_id == people["Ben"].id
@@ -531,7 +548,9 @@ async def test_list_turns_carries_person_and_summary(
     uow.session.add_all(
         [
             _turn(episode.id, "mic:ada", 0.0, 10.0),
-            PersonMatch(episode_id=episode.id, cluster="mic:ada", person_id=people["Ada"].id, confirmed=True),
+            PersonMatch(
+                episode_id=episode.id, cluster="mic:ada", person_id=people["Ada"].id, confirmed=True
+            ),
         ]
     )
     await uow.commit()
@@ -548,6 +567,7 @@ async def test_list_turns_carries_person_and_summary(
     finally:
         app.dependency_overrides.pop(get_track_service, None)
 
+
 async def test_refresh_after_embed_and_asd_updates_stale_turns(
     uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -560,8 +580,12 @@ async def test_refresh_after_embed_and_asd_updates_stale_turns(
     prefix = workspace_prefix_for(episode.workspace or "")
     uow.session.add_all(
         [
-            Voiceprint(person_id=people["Ada"].id, model="eres2net", embedding=_vec(1.0), quality=1.0),
-            Voiceprint(person_id=people["Ben"].id, model="eres2net", embedding=_vec(0.0, 1.0), quality=1.0),
+            Voiceprint(
+                person_id=people["Ada"].id, model="eres2net", embedding=_vec(1.0), quality=1.0
+            ),
+            Voiceprint(
+                person_id=people["Ben"].id, model="eres2net", embedding=_vec(0.0, 1.0), quality=1.0
+            ),
         ]
     )
     ada_track = _face_track(episode.id, source.id, 40.0, 100.0)
@@ -572,8 +596,18 @@ async def test_refresh_after_embed_and_asd_updates_stale_turns(
         [
             _turn(episode.id, "S0", 20.0, 28.0),
             _turn(episode.id, "S2", 60.0, 68.0),
-            FaceIdentityMatch(episode_id=episode.id, face_track_id=ada_track.id, person_id=people["Ada"].id, confirmed=True),
-            FaceIdentityMatch(episode_id=episode.id, face_track_id=ben_track.id, person_id=people["Ben"].id, confirmed=True),
+            FaceIdentityMatch(
+                episode_id=episode.id,
+                face_track_id=ada_track.id,
+                person_id=people["Ada"].id,
+                confirmed=True,
+            ),
+            FaceIdentityMatch(
+                episode_id=episode.id,
+                face_track_id=ben_track.id,
+                person_id=people["Ben"].id,
+                confirmed=True,
+            ),
         ]
     )
     await uow.commit()
@@ -590,9 +624,7 @@ async def test_refresh_after_embed_and_asd_updates_stale_turns(
             {
                 "cluster": "S0",
                 "model": "eres2net",
-                "windows": [
-                    {"start_s": 20.0, "end_s": 24.0, "quality": 1.0, "vector": _vec(1.0)}
-                ],
+                "windows": [{"start_s": 20.0, "end_s": 24.0, "quality": 1.0, "vector": _vec(1.0)}],
             }
         ]
     ).encode()
@@ -634,6 +666,4 @@ async def test_refresh_speaker_resolution_swallows_failures(
 
     monkeypatch.setattr(TrackService, "resolve_speaker_turns", failing_resolve)
     # Must not raise: the tail boundary keeps prior materialised rows.
-    await TrackService(uow, store=FakeObjectStore()).refresh_speaker_resolution(
-        episode.id
-    )
+    await TrackService(uow, store=FakeObjectStore()).refresh_speaker_resolution(episode.id)

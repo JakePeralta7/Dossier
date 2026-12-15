@@ -32,9 +32,7 @@ async def list_people(
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> Page[PersonOut]:
-    result = await service.list(
-        show_id=show_id, search=search, limit=limit, offset=offset
-    )
+    result = await service.list(show_id=show_id, search=search, limit=limit, offset=offset)
     return Page(
         items=[PersonOut.model_validate(person) for person in result.items],
         total=result.total,
@@ -65,9 +63,7 @@ async def create_person(payload: PersonCreate, service: PersonServiceDep) -> Per
     response_model=PersonDetailOut,
     responses=errors(404, 422),
 )
-async def get_person(
-    person_id: UUID, service: PersonServiceDep
-) -> PersonDetailOut:
+async def get_person(person_id: UUID, service: PersonServiceDep) -> PersonDetailOut:
     person = await service.detail(person_id)
     return PersonDetailOut.model_validate(person)
 
@@ -89,9 +85,7 @@ async def update_person(
     response_model=list[VoiceprintOut],
     responses=errors(404, 422),
 )
-async def list_voiceprints(
-    person_id: UUID, service: PersonServiceDep
-) -> list[VoiceprintOut]:
+async def list_voiceprints(person_id: UUID, service: PersonServiceDep) -> list[VoiceprintOut]:
     prints = await service.voiceprints(person_id)
     return [VoiceprintOut.model_validate(item) for item in prints]
 
@@ -135,6 +129,7 @@ async def set_person_seat(
         cy=float(seat.cy),
         confidence=float(seat.confidence),
     )
+
 
 @router.post(
     "/api/people/{person_id}/enroll",

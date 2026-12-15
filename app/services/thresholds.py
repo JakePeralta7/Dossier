@@ -72,9 +72,7 @@ async def resolve_face_thresholds(
     face_floor = settings.face_match_floor
     face_margin = settings.face_match_margin
     floor = float(face_floor) if face_floor is not None else float(settings.match_floor)
-    margin = (
-        float(face_margin) if face_margin is not None else float(settings.match_margin)
-    )
+    margin = float(face_margin) if face_margin is not None else float(settings.match_margin)
     if face_floor is None and face_margin is None:
         source = "settings (no calibrated face model thresholds on record)"
     elif face_floor is not None and face_margin is not None:
@@ -95,27 +93,20 @@ async def resolve_face_thresholds(
     return floor, margin, source
 
 
-async def _model_for_kind(
-    uow: UnitOfWork, kind: str, model_id: UUID | None
-) -> Model | None:
+async def _model_for_kind(uow: UnitOfWork, kind: str, model_id: UUID | None) -> Model | None:
     """The requested model, else the newest registered model of ``kind``."""
 
     if model_id is not None:
         model = await uow.repository(Model).require(model_id)
         if model.kind != kind:
-            raise InvalidOperationError(
-                f"model {model_id} is {model.kind!r}, not a {kind} model"
-            )
+            raise InvalidOperationError(f"model {model_id} is {model.kind!r}, not a {kind} model")
         return model
     candidates = await uow.repo(ModelRepository).list_by_kind(kind)
     return candidates[0] if candidates else None
 
 
 def _model_source(model: Model) -> str:
-    return (
-        f'model {model.name!r} version {model.version!r} '
-        '(metrics["thresholds"])'
-    )
+    return f'model {model.name!r} version {model.version!r} (metrics["thresholds"])'
 
 
 def _measured_thresholds(model: Model | None) -> tuple[float, float] | None:
@@ -131,7 +122,6 @@ def _measured_thresholds(model: Model | None) -> tuple[float, float] | None:
     if not isinstance(floor, (int, float)) or not isinstance(margin, (int, float)):
         return None
     return float(floor), float(margin)
-
 
 
 @dataclass(frozen=True, slots=True)

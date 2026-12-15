@@ -25,12 +25,9 @@ ROOT = Path(__file__).resolve().parents[1]
 API_DOCKERFILE = ROOT / "docker" / "api.Dockerfile"
 
 FILMCRAFT_WEB_URL = (
-    "https://github.com/storytold/filmcraft/releases/download/"
-    "v0.21.1/filmcraft-web-0.21.1.zip"
+    "https://github.com/storytold/filmcraft/releases/download/v0.21.1/filmcraft-web-0.21.1.zip"
 )
-FILMCRAFT_WEB_SHA256 = (
-    "76ac2218397c3a1452dd3b9c7f434be1040820e9d4eff0d6c25f272276200854"
-)
+FILMCRAFT_WEB_SHA256 = "76ac2218397c3a1452dd3b9c7f434be1040820e9d4eff0d6c25f272276200854"
 
 # Feature-extraction settings whose Compose forwarding is pinned by the
 # rendered-config test below: env var name -> Settings field name.
@@ -121,8 +118,17 @@ def test_compose_config_renders_feature_extraction_env() -> None:
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not installed")
 def test_compose_config_renders_without_filmcraft_web() -> None:
     result = subprocess.run(
-        ["docker", "compose", "-f", "compose.yaml", "-f", "compose.dev.yaml",
-         "config", "--format", "json"],
+        [
+            "docker",
+            "compose",
+            "-f",
+            "compose.yaml",
+            "-f",
+            "compose.dev.yaml",
+            "config",
+            "--format",
+            "json",
+        ],
         cwd=ROOT,
         capture_output=True,
         text=True,

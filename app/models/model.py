@@ -25,9 +25,7 @@ class Model(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     version: Mapped[str] = mapped_column(Text, nullable=False)
     path: Mapped[str] = mapped_column(Text, nullable=False)
     dim: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    normalized: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, server_default=text("true")
-    )
+    normalized: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
     metrics: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, server_default=text("'{}'::jsonb")
     )

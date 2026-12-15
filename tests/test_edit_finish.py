@@ -28,9 +28,7 @@ from app.edit.qc import QcError, qc_times, read_still, render_stills
 from app.edit.resources import ResourceRecord, select_resources
 from tests.filmcraft_fakes import FakeRunner, png_bytes
 
-SEQUENCE = SequenceSettings(
-    name="Test", width=640, height=360, fps=25.0, sample_rate=48_000
-)
+SEQUENCE = SequenceSettings(name="Test", width=640, height=360, fps=25.0, sample_rate=48_000)
 PERSON = UUID("01a251e0-0000-7000-8000-000000000001")
 
 
@@ -107,7 +105,9 @@ def test_selection_skips_a_resource_whose_file_is_missing(tmp_path: Path) -> Non
 
     assert selection.brand is None
     assert [item.record.name for item in selection.sfx] == ["Stinger"]
-    assert any("brand resource 'Logo' has no readable file" in warning for warning in selection.warnings)
+    assert any(
+        "brand resource 'Logo' has no readable file" in warning for warning in selection.warnings
+    )
 
 
 def test_selection_flags_an_unreadable_end_card(tmp_path: Path) -> None:
@@ -226,9 +226,7 @@ def test_remap_splits_a_cue_at_cut_boundaries() -> None:
 def test_remap_clamps_cue_ends_to_the_cut_end() -> None:
     plan = two_cut_plan()
 
-    assert captions.remap_cues([Cue(3.5, 9.0, "long")], plan.cuts) == [
-        Cue(2.5, 3.0, "long")
-    ]
+    assert captions.remap_cues([Cue(3.5, 9.0, "long")], plan.cuts) == [Cue(2.5, 3.0, "long")]
 
 
 def test_remap_output_is_chronological_when_cuts_overlap_in_source() -> None:
@@ -311,7 +309,9 @@ def test_framing_is_bounded_and_recentres_the_subject() -> None:
     for cx in (0.0, 0.2, 0.5, 0.9, 1.0):
         scale = framing_scale(FrameTarget(cx, cx))
         assert 100.0 <= scale <= 125.0
-        assert all(abs(value) < 10_000 for value in framing_position(FrameTarget(cx, cx), SEQUENCE, scale))
+        assert all(
+            abs(value) < 10_000 for value in framing_position(FrameTarget(cx, cx), SEQUENCE, scale)
+        )
 
 
 # ------------------------------------------------------------------ builder
@@ -329,9 +329,7 @@ def rough_plan_with_cuts() -> RoughCutPlan:
     )
 
 
-PROGRAM = MediaImport(
-    key="program", path="angles/program.mp4", media_path=Path("program.mp4")
-)
+PROGRAM = MediaImport(key="program", path="angles/program.mp4", media_path=Path("program.mp4"))
 
 
 async def test_finish_targets_the_right_clip_ids(tmp_path: Path) -> None:
@@ -360,9 +358,7 @@ async def test_finish_targets_the_right_clip_ids(tmp_path: Path) -> None:
         framing={0: FrameTarget(0.25, 0.5)},
     )
 
-    built = await RoughCutBuilder(
-        runner, staging=tmp_path / "stage.fcproj", timeout_s=5
-    ).build(
+    built = await RoughCutBuilder(runner, staging=tmp_path / "stage.fcproj", timeout_s=5).build(
         plan,
         imports=(PROGRAM, brand, end_card, stinger),
         audio_key="",
@@ -406,9 +402,7 @@ async def test_finish_targets_the_right_clip_ids(tmp_path: Path) -> None:
         if command["id"] == "sequence.applyVideoTransition"
     )
     assert transition["clip"] == 4
-    gain = next(
-        command["params"] for command in finish_script if command["id"] == "clip.audioGain"
-    )
+    gain = next(command["params"] for command in finish_script if command["id"] == "clip.audioGain")
     assert gain["clips"] == [6]
 
     assert built.passes[-1].name == "finish"
@@ -418,9 +412,7 @@ async def test_finish_targets_the_right_clip_ids(tmp_path: Path) -> None:
 async def test_an_empty_finish_request_adds_no_media_or_captions(tmp_path: Path) -> None:
     runner = FakeRunner()
 
-    await RoughCutBuilder(
-        runner, staging=tmp_path / "stage.fcproj", timeout_s=5
-    ).build(
+    await RoughCutBuilder(runner, staging=tmp_path / "stage.fcproj", timeout_s=5).build(
         rough_plan_with_cuts(),
         imports=(PROGRAM,),
         audio_key="",
@@ -441,9 +433,12 @@ async def test_an_empty_finish_request_adds_no_media_or_captions(tmp_path: Path)
 
 
 def test_qc_times_are_deterministic_and_deduplicated() -> None:
-    assert qc_times(
-        program_duration_s=10.0, last_cut_start_s=8.0, end_card_start_s=10.0
-    ) == (0.0, 5.0, 8.0, 10.0)
+    assert qc_times(program_duration_s=10.0, last_cut_start_s=8.0, end_card_start_s=10.0) == (
+        0.0,
+        5.0,
+        8.0,
+        10.0,
+    )
     # A one-cut program renders 0 and its middle once.
     assert qc_times(program_duration_s=0.5, last_cut_start_s=0.0) == (0.0, 0.25)
 
@@ -517,4 +512,3 @@ async def test_render_stills_fails_on_an_empty_still(tmp_path: Path) -> None:
             times=(0.0, 1.5),
             directory=tmp_path / "qc",
         )
-

@@ -29,9 +29,7 @@ def fake_store() -> FakeObjectStore:
 
 
 @pytest.fixture
-def api_overrides(
-    uow: UnitOfWork, fake_store: FakeObjectStore
-) -> dict[Any, Any]:
+def api_overrides(uow: UnitOfWork, fake_store: FakeObjectStore) -> dict[Any, Any]:
     return {get_resource_service: lambda: ResourceService(uow, store=fake_store)}
 
 
@@ -72,9 +70,7 @@ async def _create(
 ) -> Response:
     data: dict[str, str] = {"kind": kind, "name": name}
     if metadata is not None:
-        data["metadata"] = (
-            metadata if isinstance(metadata, str) else json.dumps(metadata)
-        )
+        data["metadata"] = metadata if isinstance(metadata, str) else json.dumps(metadata)
     return await client.post(
         f"/api/shows/{show_id}/resources",
         data=data,
@@ -92,9 +88,7 @@ async def _replace(
 ) -> Response:
     data: dict[str, str] = {}
     if metadata is not None:
-        data["metadata"] = (
-            metadata if isinstance(metadata, str) else json.dumps(metadata)
-        )
+        data["metadata"] = metadata if isinstance(metadata, str) else json.dumps(metadata)
     return await client.post(
         f"/api/shows/{show_id}/resources/{resource_id}/replace",
         data=data,
@@ -196,26 +190,18 @@ async def test_resource_list_filters_and_unknown_show(
     font_row = (await _create(client, show["id"], kind="font", name="F1", path=font)).json()
     await _create(client, show["id"], kind="brand", name="B1", path=image)
 
-    fonts = await client.get(
-        f"/api/shows/{show['id']}/resources", params={"kind": "font"}
-    )
+    fonts = await client.get(f"/api/shows/{show['id']}/resources", params={"kind": "font"})
     assert fonts.status_code == 200
     assert fonts.json()["total"] == 1
     assert fonts.json()["items"][0]["id"] == font_row["id"]
 
-    unknown_kind = await client.get(
-        f"/api/shows/{show['id']}/resources", params={"kind": "nope"}
-    )
+    unknown_kind = await client.get(f"/api/shows/{show['id']}/resources", params={"kind": "nope"})
     assert_error(unknown_kind, 422, "InvalidOperationError")
 
-    missing_show = await client.get(
-        f"/api/shows/{new_uuid7()}/resources"
-    )
+    missing_show = await client.get(f"/api/shows/{new_uuid7()}/resources")
     assert_error(missing_show, 404, "NotFoundError")
 
-    paged = await client.get(
-        f"/api/shows/{show['id']}/resources", params={"limit": 1, "offset": 1}
-    )
+    paged = await client.get(f"/api/shows/{show['id']}/resources", params={"limit": 1, "offset": 1})
     assert paged.status_code == 200
     assert paged.json()["total"] == 2
     assert len(paged.json()["items"]) == 1
@@ -227,9 +213,7 @@ async def test_cross_show_resource_ids_are_404(
     owner = await _show(client, "Owner Show")
     other = await _show(client, "Other Show")
     image = make_image(tmp_path / "uploads" / "logo.png")
-    row = (
-        await _create(client, owner["id"], kind="brand", name="Logo", path=image)
-    ).json()
+    row = (await _create(client, owner["id"], kind="brand", name="Logo", path=image)).json()
 
     url = _resource_url(other["id"], row["id"])
     assert_error(await client.patch(url, json={"name": "Stolen"}), 404, "NotFoundError")
@@ -270,9 +254,7 @@ async def test_upload_rejections_use_the_error_contract(
     )
     assert_error(path_key, 422, "InvalidOperationError")
 
-    unknown_kind = await _create(
-        client, show["id"], kind="nope", name="Bad", path=font
-    )
+    unknown_kind = await _create(client, show["id"], kind="nope", name="Bad", path=font)
     assert_error(unknown_kind, 422, "InvalidOperationError")
 
     wrong_extension = await _create(
@@ -286,9 +268,7 @@ async def test_upload_rejections_use_the_error_contract(
     )
     assert_error(probe_mismatch, 415, "UnsupportedMediaTypeError")
 
-    missing_show = await _create(
-        client, new_uuid7(), kind="font", name="Bad", path=font
-    )
+    missing_show = await _create(client, new_uuid7(), kind="font", name="Bad", path=font)
     assert_error(missing_show, 404, "NotFoundError")
 
 
@@ -325,13 +305,9 @@ async def test_rename_collision_is_409(
     show = await _show(client, "Rename Show")
     font = make_font(tmp_path / "uploads" / "a.ttf")
     await _create(client, show["id"], kind="font", name="One", path=font)
-    two = (
-        await _create(client, show["id"], kind="font", name="Two", path=font)
-    ).json()
+    two = (await _create(client, show["id"], kind="font", name="Two", path=font)).json()
 
-    collision = await client.patch(
-        _resource_url(show["id"], two["id"]), json={"name": "ONE"}
-    )
+    collision = await client.patch(_resource_url(show["id"], two["id"]), json={"name": "ONE"})
     assert_error(collision, 409, "ConflictError")
 
 
@@ -341,9 +317,7 @@ async def test_resource_file_bytes_validator_and_range(
     show = await _show(client, "File Show")
     image = make_image(tmp_path / "uploads" / "logo.png")
     body = image.read_bytes()
-    row = (
-        await _create(client, show["id"], kind="brand", name="Logo", path=image)
-    ).json()
+    row = (await _create(client, show["id"], kind="brand", name="Logo", path=image)).json()
     url = _resource_url(show["id"], row["id"], "/file")
 
     full = await client.get(url)
@@ -364,9 +338,7 @@ async def test_resource_file_bytes_validator_and_range(
     star = await client.get(url, headers={"If-None-Match": "*"})
     assert star.status_code == 304
 
-    weak = await client.get(
-        url, headers={"If-None-Match": f'W/{full.headers["etag"]}'}
-    )
+    weak = await client.get(url, headers={"If-None-Match": f"W/{full.headers['etag']}"})
     assert weak.status_code == 304
 
     stale = await client.get(url, headers={"If-None-Match": '"stale"'})
@@ -424,14 +396,10 @@ async def test_resource_file_bytes_validator_and_range(
     assert head_ranged.headers["content-length"] == full.headers["content-length"]
 
 
-async def test_resource_thumbnails(
-    client: AsyncClient, resources: Path, tmp_path: Path
-) -> None:
+async def test_resource_thumbnails(client: AsyncClient, resources: Path, tmp_path: Path) -> None:
     show = await _show(client, "Thumb Show")
     image = make_image(tmp_path / "uploads" / "logo.png")
-    image_row = (
-        await _create(client, show["id"], kind="brand", name="Logo", path=image)
-    ).json()
+    image_row = (await _create(client, show["id"], kind="brand", name="Logo", path=image)).json()
     thumb_url = _resource_url(show["id"], image_row["id"], "/thumb")
 
     thumb = await client.get(thumb_url)
@@ -461,17 +429,13 @@ async def test_resource_thumbnails(
     assert video_thumb.content[:2] == b"\xff\xd8"
 
     audio = make_audio(tmp_path / "uploads" / "boop.wav")
-    audio_row = (
-        await _create(client, show["id"], kind="sfx", name="Boop", path=audio)
-    ).json()
+    audio_row = (await _create(client, show["id"], kind="sfx", name="Boop", path=audio)).json()
     assert (
         await client.get(_resource_url(show["id"], audio_row["id"], "/thumb"))
     ).status_code == 404
 
     font = make_font(tmp_path / "uploads" / "a.ttf")
-    font_row = (
-        await _create(client, show["id"], kind="font", name="Headline", path=font)
-    ).json()
+    font_row = (await _create(client, show["id"], kind="font", name="Headline", path=font)).json()
     assert_error(
         await client.get(_resource_url(show["id"], font_row["id"], "/thumb")),
         404,
@@ -485,10 +449,10 @@ async def test_thumbnail_missing_or_undecodable_source(
     show = await _show(client, "Broken Thumb Show")
 
     gone = make_image(tmp_path / "uploads" / "gone.png", size=(160, 120))
-    gone_row = (
-        await _create(client, show["id"], kind="brand", name="Gone", path=gone)
-    ).json()
-    for key in [k for k in fake_store.objects if k.endswith(f"/{gone_row['sha256']}/{gone_row['filename']}")]:
+    gone_row = (await _create(client, show["id"], kind="brand", name="Gone", path=gone)).json()
+    for key in [
+        k for k in fake_store.objects if k.endswith(f"/{gone_row['sha256']}/{gone_row['filename']}")
+    ]:
         fake_store.objects.pop(key)
     assert_error(
         await client.get(_resource_url(show["id"], gone_row["id"], "/thumb")),
@@ -501,13 +465,13 @@ async def test_thumbnail_missing_or_undecodable_source(
         await _create(client, show["id"], kind="brand", name="Broken", path=broken)
     ).json()
     blobs = [
-        key for key in fake_store.objects if key.endswith(f"/{broken_row['sha256']}/{broken_row['filename']}")
+        key
+        for key in fake_store.objects
+        if key.endswith(f"/{broken_row['sha256']}/{broken_row['filename']}")
     ]
     assert len(blobs) == 1
     fake_store.objects[blobs[0]] = b"not an image"
-    broken_thumb = await client.get(
-        _resource_url(show["id"], broken_row["id"], "/thumb")
-    )
+    broken_thumb = await client.get(_resource_url(show["id"], broken_row["id"], "/thumb"))
     error = assert_error(broken_thumb, 415, "UnsupportedMediaTypeError")
     # The response must not leak where the blob lives.
     assert str(tmp_path) not in broken_thumb.text

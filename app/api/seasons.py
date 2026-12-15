@@ -31,9 +31,7 @@ async def create_season(
     response_model=list[SeasonOut],
     responses=errors(404, 422),
 )
-async def list_seasons(
-    show_id: UUID, service: SeasonServiceDep
-) -> list[SeasonOut]:
+async def list_seasons(show_id: UUID, service: SeasonServiceDep) -> list[SeasonOut]:
     seasons = await service.list_for_show(show_id)
     return [SeasonOut.from_row(season, count) for season, count in seasons]
 
@@ -59,9 +57,7 @@ async def rename_season(
     response_class=Response,
     responses=errors(404, 422),
 )
-async def delete_season(
-    show_id: UUID, season_id: UUID, service: SeasonServiceDep
-) -> Response:
+async def delete_season(show_id: UUID, season_id: UUID, service: SeasonServiceDep) -> Response:
     """Delete a season; its episodes become unseasoned, never deleted."""
 
     await service.delete(show_id, season_id)

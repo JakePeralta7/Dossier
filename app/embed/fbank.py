@@ -115,9 +115,7 @@ def fit_frames(features: np.ndarray, frames: int) -> np.ndarray:
         raise ValueError("features must be a 2-D array")
     if values.shape[0] >= frames:
         return values[:frames].copy()
-    padding = np.zeros(
-        (frames - values.shape[0], values.shape[1]), dtype=np.float32
-    )
+    padding = np.zeros((frames - values.shape[0], values.shape[1]), dtype=np.float32)
     return np.concatenate((values, padding), axis=0)
 
 
@@ -173,13 +171,9 @@ def _mel_filterbank(
         right = min(max(right, centre + 1), bins - 1)
         left = min(max(left, 0), centre - 1)
         if centre > left:
-            banks[index, left:centre] = np.linspace(
-                0.0, 1.0, centre - left, endpoint=False
-            )
+            banks[index, left:centre] = np.linspace(0.0, 1.0, centre - left, endpoint=False)
         if right > centre:
-            banks[index, centre:right] = np.linspace(
-                1.0, 0.0, right - centre, endpoint=False
-            )
+            banks[index, centre:right] = np.linspace(1.0, 0.0, right - centre, endpoint=False)
     return banks
 
 

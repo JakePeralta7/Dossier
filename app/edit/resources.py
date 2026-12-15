@@ -75,9 +75,7 @@ class ResourceSelection:
         """Every selected resource as id/kind/name/sha256, in a stable order."""
 
         selected: list[SelectedResource] = [
-            resource
-            for resource in (self.font, self.end_card, self.brand)
-            if resource is not None
+            resource for resource in (self.font, self.end_card, self.brand) if resource is not None
         ]
         selected.extend(self.sfx)
         return [resource.manifest_record() for resource in selected]
@@ -126,9 +124,7 @@ def select_resources(
                     sfx.append(selected)
             continue
         if len(rows) > 1:
-            warnings.append(
-                f"multiple active {kind} resources; using {rows[0].name!r}"
-            )
+            warnings.append(f"multiple active {kind} resources; using {rows[0].name!r}")
         selected = _resolve(rows[0], resources_dir, resolved_paths, warnings)
         if selected is not None:
             chosen[kind] = selected
@@ -158,22 +154,16 @@ def _resolve(
     if resolved_paths is not None:
         path = resolved_paths.get(record.id)
         if path is None or not path.is_file():
-            warnings.append(
-                f"the {record.kind} resource {record.name!r} has no readable file"
-            )
+            warnings.append(f"the {record.kind} resource {record.name!r} has no readable file")
             return None
         return SelectedResource(record=record, path=path)
     try:
         path = resolve_under(resources_dir, record.storage_path)
     except ValueError:
-        warnings.append(
-            f"the stored path of the {record.kind} resource {record.name!r} is invalid"
-        )
+        warnings.append(f"the stored path of the {record.kind} resource {record.name!r} is invalid")
         return None
     if not path.is_file():
-        warnings.append(
-            f"the {record.kind} resource {record.name!r} has no readable file"
-        )
+        warnings.append(f"the {record.kind} resource {record.name!r} has no readable file")
         return None
     return SelectedResource(record=record, path=path)
 

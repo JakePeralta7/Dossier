@@ -96,9 +96,7 @@ class FaceDetector(Protocol):
 
 
 class Diarizer(Protocol):
-    async def turns(
-        self, audio: Path, *, speakers: int | None = None
-    ) -> list[SpeakerTurnData]: ...
+    async def turns(self, audio: Path, *, speakers: int | None = None) -> list[SpeakerTurnData]: ...
 
 
 class ActiveSpeakerDetector(Protocol):

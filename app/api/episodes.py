@@ -73,9 +73,7 @@ async def create_episode(
     jobs: JobServiceDep,
     request: Request,
 ) -> EpisodeDetailOut:
-    episode = await service.create(
-        show_id, payload.title, season_id=payload.season_id
-    )
+    episode = await service.create(show_id, payload.title, season_id=payload.season_id)
     await _enqueue_analysis(request, jobs, episode)
     return EpisodeDetailOut.from_row(episode)
 
@@ -126,9 +124,7 @@ async def upload_episode(
     response_model=EpisodeDetailOut,
     responses=errors(404, 422),
 )
-async def get_episode(
-    episode_id: UUID, service: EpisodeServiceDep
-) -> EpisodeDetailOut:
+async def get_episode(episode_id: UUID, service: EpisodeServiceDep) -> EpisodeDetailOut:
     episode = await service.detail(episode_id)
     return EpisodeDetailOut.from_row(episode)
 
@@ -299,9 +295,7 @@ async def _enqueue_analysis(
     pool = getattr(request.app.state, "arq_pool", None)
     if pool is None:
         if required:
-            raise HTTPException(
-                status_code=503, detail="the job queue is not available"
-            )
+            raise HTTPException(status_code=503, detail="the job queue is not available")
         return None
     # The root row is durable-only; create_analysis_chain enqueues stage
     # one and returns the root, so the 202 body is the root as before.
@@ -315,12 +309,8 @@ def _relative_paths(paths: str | None, files: list[UploadFile]) -> list[str]:
         decoded = json.loads(paths)
     except json.JSONDecodeError as exc:
         raise HTTPException(status_code=422, detail="paths must be a JSON array") from exc
-    if not isinstance(decoded, list) or not all(
-        isinstance(item, str) for item in decoded
-    ):
+    if not isinstance(decoded, list) or not all(isinstance(item, str) for item in decoded):
         raise HTTPException(status_code=422, detail="paths must be a JSON array")
     if len(decoded) != len(files):
-        raise HTTPException(
-            status_code=422, detail="paths must match files one-for-one"
-        )
+        raise HTTPException(status_code=422, detail="paths must match files one-for-one")
     return decoded

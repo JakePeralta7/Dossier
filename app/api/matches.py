@@ -53,12 +53,9 @@ router = APIRouter(tags=["matches"])
     response_model=list[MatchOverviewOut],
     responses=errors(404, 422),
 )
-async def list_matches(
-    episode_id: UUID, service: MatchServiceDep
-) -> list[MatchOverviewOut]:
+async def list_matches(episode_id: UUID, service: MatchServiceDep) -> list[MatchOverviewOut]:
     rows = await service.overview(episode_id)
     return [MatchOverviewOut.model_validate(row) for row in rows]
-
 
 
 @router.get(
@@ -66,9 +63,7 @@ async def list_matches(
     response_model=CarryoverPreviewOut,
     responses=errors(404, 422),
 )
-async def carryover_preview(
-    episode_id: UUID, service: MatchServiceDep
-) -> CarryoverPreviewOut:
+async def carryover_preview(episode_id: UUID, service: MatchServiceDep) -> CarryoverPreviewOut:
     """Preview mic carry-over from the latest prior episode; never writes."""
 
     return CarryoverPreviewOut.model_validate(await service.preview_carryover(episode_id))
@@ -106,9 +101,7 @@ def _face_clusters_out(overview: FaceClustersOverview) -> FaceClustersOut:
             }
             for item in overview.suggestions
         ],
-        conflicts=[
-            FaceConflictOut(track_ids=list(pair)) for pair in overview.conflicts
-        ],
+        conflicts=[FaceConflictOut(track_ids=list(pair)) for pair in overview.conflicts],
         excluded_track_ids=list(overview.excluded_track_ids),
     )
 
@@ -118,9 +111,7 @@ def _face_clusters_out(overview: FaceClustersOverview) -> FaceClustersOut:
     response_model=FaceClustersOut,
     responses=errors(404, 422),
 )
-async def list_face_clusters(
-    episode_id: UUID, service: MatchServiceDep
-) -> FaceClustersOut:
+async def list_face_clusters(episode_id: UUID, service: MatchServiceDep) -> FaceClustersOut:
     """Cross-camera face identity clusters with person assignments."""
 
     return _face_clusters_out(await service.face_clusters(episode_id))
@@ -136,9 +127,7 @@ async def merge_face_clusters(
 ) -> FaceClusterOut:
     """Must-link two face clusters; grouping only, never assigns a person."""
 
-    row = await service.merge_face_clusters(
-        episode_id, payload.from_key, payload.into_key
-    )
+    row = await service.merge_face_clusters(episode_id, payload.from_key, payload.into_key)
     return _face_cluster_out(row)
 
 
@@ -152,9 +141,7 @@ async def split_face_cluster(
 ) -> FaceClusterOut:
     """Split selected tracks out of a face cluster into their own group."""
 
-    row = await service.split_face_cluster(
-        episode_id, payload.cluster_key, payload.track_ids
-    )
+    row = await service.split_face_cluster(episode_id, payload.cluster_key, payload.track_ids)
     return _face_cluster_out(row)
 
 
@@ -194,9 +181,7 @@ async def exclude_face_track(
     """Exclude a phantom face track from clustering, or re-include it."""
 
     return _face_clusters_out(
-        await service.set_face_track_excluded(
-            episode_id, track_id, payload.excluded
-        )
+        await service.set_face_track_excluded(episode_id, track_id, payload.excluded)
     )
 
 
@@ -208,9 +193,7 @@ async def exclude_face_track(
 async def merge_clusters(
     episode_id: UUID, payload: MatchMerge, service: MatchServiceDep
 ) -> MatchMergeOut:
-    moved = await service.merge_clusters(
-        episode_id, payload.from_cluster, payload.into_cluster
-    )
+    moved = await service.merge_clusters(episode_id, payload.from_cluster, payload.into_cluster)
     return MatchMergeOut(
         from_cluster=payload.from_cluster,
         into_cluster=payload.into_cluster,
@@ -223,14 +206,10 @@ async def merge_clusters(
     response_model=IdentitySuggestionsOut,
     responses=errors(404, 422),
 )
-async def suggest_matches(
-    episode_id: UUID, service: IdentityServiceDep
-) -> IdentitySuggestionsOut:
+async def suggest_matches(episode_id: UUID, service: IdentityServiceDep) -> IdentitySuggestionsOut:
     """Advisory voice/face candidates; never writes or clears a match."""
 
-    return IdentitySuggestionsOut.model_validate(
-        await service.suggest(episode_id)
-    )
+    return IdentitySuggestionsOut.model_validate(await service.suggest(episode_id))
 
 
 @router.post(
@@ -246,9 +225,7 @@ async def split_cluster(
 ) -> MatchSplitOut:
     """Move selected turns out of ``cluster`` into a new cluster."""
 
-    result = await service.split_cluster(
-        episode_id, cluster, payload.turn_ids, payload.new_cluster
-    )
+    result = await service.split_cluster(episode_id, cluster, payload.turn_ids, payload.new_cluster)
     return MatchSplitOut(cluster=result.cluster, moved=result.moved)
 
 
@@ -268,7 +245,6 @@ async def upsert_match(
         confirmed=payload.confirmed,
     )
     return MatchOut.model_validate(match)
-
 
 
 @router.post(
@@ -301,9 +277,7 @@ async def carryover_confirm(
     response_model=SeedProposalsOut,
     responses=errors(404, 422),
 )
-async def seed_proposals(
-    episode_id: UUID, service: MatchServiceDep
-) -> SeedProposalsOut:
+async def seed_proposals(episode_id: UUID, service: MatchServiceDep) -> SeedProposalsOut:
     """Ranked exemplar (seed) clusters per person, by mic-timing lift."""
 
     proposals = await service.seed_proposals(episode_id)
@@ -343,9 +317,7 @@ async def enrol_face_exemplar(
 ) -> FaceClusterEnrolOut:
     """Enrol a cluster as the person's face exemplar; idempotent."""
 
-    result = await service.enrol_face_exemplar(
-        episode_id, cluster_key, person_id=payload.person_id
-    )
+    result = await service.enrol_face_exemplar(episode_id, cluster_key, person_id=payload.person_id)
     return FaceClusterEnrolOut(
         cluster=_face_cluster_out(result.cluster),
         faceprint_id=result.faceprint_id,
@@ -359,9 +331,7 @@ async def enrol_face_exemplar(
     response_model=AutoAssignFitOut,
     responses=errors(404, 409, 422),
 )
-async def fit_auto_assign(
-    episode_id: UUID, service: MatchServiceDep
-) -> AutoAssignFitOut:
+async def fit_auto_assign(episode_id: UUID, service: MatchServiceDep) -> AutoAssignFitOut:
     """Fit floor+margin on labelled clusters; store on the face model."""
 
     fit = await service.fit_auto_assign_thresholds(episode_id)
@@ -382,8 +352,7 @@ async def fit_auto_assign(
         preliminary=True,
         enabled=fit.enabled,
         caveat=(
-            "preliminary same-episode fit; precision unmeasured until an "
-            "independent golden check"
+            "preliminary same-episode fit; precision unmeasured until an independent golden check"
         ),
     )
 
@@ -393,9 +362,7 @@ async def fit_auto_assign(
     response_model=AutoAssignRunOut,
     responses=errors(404, 409, 422),
 )
-async def auto_assign_faces(
-    episode_id: UUID, service: MatchServiceDep
-) -> AutoAssignRunOut:
+async def auto_assign_faces(episode_id: UUID, service: MatchServiceDep) -> AutoAssignRunOut:
     """Assign unassigned clusters at the fitted bar; the rest stay queued."""
 
     run = await service.auto_assign_faces(episode_id)
@@ -432,9 +399,7 @@ async def auto_assign_faces(
     response_model=DeriveSeatsOut,
     responses=errors(404, 409, 422),
 )
-async def derive_seats(
-    episode_id: UUID, service: MatchServiceDep
-) -> DeriveSeatsOut:
+async def derive_seats(episode_id: UUID, service: MatchServiceDep) -> DeriveSeatsOut:
     """Derive seat rows per (person, camera) from confirmed clusters."""
 
     result = await service.derive_seats(episode_id)
@@ -462,5 +427,6 @@ async def derive_seats(
             for seat in result.removed
         ],
     )
+
 
 __all__ = ["router"]

@@ -32,9 +32,7 @@ class JobCreate(APIModel):
             if not key.isidentifier():
                 raise ValueError(f"params key {key!r} is not an identifier")
             if key.startswith("_"):
-                raise ValueError(
-                    f"params key {key!r} is reserved by arq; do not start with '_'"
-                )
+                raise ValueError(f"params key {key!r} is reserved by arq; do not start with '_'")
         return value
 
 

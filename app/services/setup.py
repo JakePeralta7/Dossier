@@ -171,9 +171,7 @@ def setup_token_matches(provided: str | None) -> bool:
         return False
     # Compare on encoded bytes: compare_digest rejects non-ASCII str,
     # so a non-ASCII header must be a plain mismatch (403), never a 500.
-    return secrets.compare_digest(
-        provided.strip().encode("utf-8"), stored.encode("utf-8")
-    )
+    return secrets.compare_digest(provided.strip().encode("utf-8"), stored.encode("utf-8"))
 
 
 def invalidate_setup_token() -> None:
@@ -244,9 +242,7 @@ def _read_secret_value(path: Path | None) -> str | None:
     return value or None
 
 
-def _stored_secret(
-    config: Settings, *, access: bool
-) -> tuple[str | None, Path | None]:
+def _stored_secret(config: Settings, *, access: bool) -> tuple[str | None, Path | None]:
     """The stored secret value and where it came from.
 
     The wizard-owned volume file wins; otherwise the file the live resolver
@@ -266,9 +262,7 @@ def _stored_secret(
     return None, resolved_path
 
 
-def _effective_secret(
-    config: Settings, submitted: str, *, access: bool
-) -> tuple[str, Path | None]:
+def _effective_secret(config: Settings, submitted: str, *, access: bool) -> tuple[str, Path | None]:
     """Submitted value if non-blank, else the stored one (blank = unchanged)."""
 
     if submitted:
@@ -302,9 +296,7 @@ def write_secret_file(path: Path, value: str) -> None:
 # ``partial`` is a derived-only status (bucket probe found some but not all
 # artifacts while this process has not run a download); the in-memory run
 # state itself only ever holds the other four.
-ModelDownloadStatus = Literal[
-    "not_started", "downloading", "complete", "failed", "partial"
-]
+ModelDownloadStatus = Literal["not_started", "downloading", "complete", "failed", "partial"]
 
 
 @dataclass
@@ -373,9 +365,7 @@ async def _run_model_download() -> None:
 
     resolved = resolve_s3_config(live_settings)
     if not resolved.configured:
-        raise ModelDownloadError(
-            "not_configured", "object storage is not configured"
-        )
+        raise ModelDownloadError("not_configured", "object storage is not configured")
     try:
         store = create_s3_object_store(
             endpoint_url=resolved.endpoint_url,
@@ -386,9 +376,7 @@ async def _run_model_download() -> None:
             secret_key_file=resolved.secret_key_file,
         )
     except StorageError:
-        raise ModelDownloadError(
-            "not_configured", "object storage is not configured"
-        ) from None
+        raise ModelDownloadError("not_configured", "object storage is not configured") from None
     await download_and_upload_models(
         store, live_settings.models_dir, progress=_record_model_progress
     )
@@ -422,9 +410,7 @@ async def run_model_download() -> dict[str, Any]:
             except Exception:  # noqa: BLE001 - mapped secret-free
                 state.status = "failed"
                 state.error_code = "download_failed"
-                raise ModelDownloadError(
-                    "download_failed", "model download failed"
-                ) from None
+                raise ModelDownloadError("download_failed", "model download failed") from None
             state.status = "complete"
             if state.total:
                 state.done = state.total
@@ -545,14 +531,10 @@ def build_operator_facts(config: Settings) -> dict[str, Any]:
     """
 
     face_floor = (
-        config.face_match_floor
-        if config.face_match_floor is not None
-        else config.match_floor
+        config.face_match_floor if config.face_match_floor is not None else config.match_floor
     )
     face_margin = (
-        config.face_match_margin
-        if config.face_match_margin is not None
-        else config.match_margin
+        config.face_match_margin if config.face_match_margin is not None else config.match_margin
     )
     return {
         "asr_backend": config.asr_backend,
@@ -646,9 +628,7 @@ def classify_s3_error(exc: BaseException) -> str:
         if isinstance(error, dict) and error.get("Code") is not None:
             code = str(error["Code"]).strip() or None
         metadata = response.get("ResponseMetadata") or {}
-        if isinstance(metadata, dict) and isinstance(
-            metadata.get("HTTPStatusCode"), int
-        ):
+        if isinstance(metadata, dict) and isinstance(metadata.get("HTTPStatusCode"), int):
             status = metadata["HTTPStatusCode"]
     if code is not None:
         if code in _BUCKET_NOT_FOUND_CODES:
@@ -717,12 +697,7 @@ def probe_s3_bucket(
     Persists nothing and never surfaces provider message text.
     """
 
-    if (
-        not endpoint_url.strip()
-        or not bucket.strip()
-        or not access_key
-        or not secret_key
-    ):
+    if not endpoint_url.strip() or not bucket.strip() or not access_key or not secret_key:
         return "not_configured"
     try:
         client = build_s3_client(
@@ -859,12 +834,8 @@ async def complete_setup_async(
     """
 
     async with _COMPLETE_FLOW_LOCK:
-        effective_access, access_source = _effective_secret(
-            config, access_key, access=True
-        )
-        effective_secret, secret_source = _effective_secret(
-            config, secret_key, access=False
-        )
+        effective_access, access_source = _effective_secret(config, access_key, access=True)
+        effective_secret, secret_source = _effective_secret(config, secret_key, access=False)
 
         missing: dict[str, str] = {}
         if not effective_access:
@@ -897,9 +868,7 @@ async def complete_setup_async(
                     422,
                     f"S3 connection test failed ({error_code})",
                     error_code=error_code,
-                    fields={
-                        "s3_endpoint_url": f"S3 connection test failed ({error_code})"
-                    },
+                    fields={"s3_endpoint_url": f"S3 connection test failed ({error_code})"},
                 )
 
         values = _persist_without_marker(
@@ -973,9 +942,7 @@ def complete_setup(
     def _run() -> None:
         try:
             with _COMPLETE_WRITE_LOCK:
-                outcome["value"] = asyncio.run(
-                    complete_setup_async(config, **kwargs)
-                )
+                outcome["value"] = asyncio.run(complete_setup_async(config, **kwargs))
         except BaseException as exc:  # noqa: BLE001 - re-raised on the loop
             outcome["error"] = exc
 
@@ -1004,8 +971,7 @@ def ensure_token_when_incomplete(config: Settings) -> str | None:
             return get_or_create_setup_token()
     except ValueError:
         logger.warning(
-            "setup token not minted: setup state under config dir %s is "
-            "unavailable",
+            "setup token not minted: setup state under config dir %s is unavailable",
             getattr(config, "config_dir", "<unknown>"),
         )
     return None

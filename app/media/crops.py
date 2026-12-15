@@ -49,8 +49,7 @@ def _cv2() -> Any:
         import cv2
     except ImportError as exc:  # pragma: no cover - depends on the image
         raise RuntimeError(
-            "OpenCV is not installed; install the Dossier worker extra "
-            "(`uv sync --extra worker`)"
+            "OpenCV is not installed; install the Dossier worker extra (`uv sync --extra worker`)"
         ) from exc
     return cv2
 
@@ -73,7 +72,7 @@ def _has_five_finite(
         return False
     try:
         points = np.asarray(landmarks, dtype=np.float32)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return False
     return points.shape == (5, 2) and bool(np.isfinite(points).all())
 
@@ -90,9 +89,7 @@ def _face_affine(
 
     cv2 = _cv2()
     src = _landmark_array(landmarks)
-    scale = np.array(
-        [size[0] / FACE_SIZE[0], size[1] / FACE_SIZE[1]], dtype=np.float32
-    )
+    scale = np.array([size[0] / FACE_SIZE[0], size[1] / FACE_SIZE[1]], dtype=np.float32)
     dst = ARCFACE_TEMPLATE * scale
     matrix, _inliers = cv2.estimateAffinePartial2D(
         np.float32(src), np.float32(dst), method=cv2.LMEDS
@@ -209,9 +206,7 @@ def _target_count(start_s: float, end_s: float, *, fps: float) -> int:
     return max(1, math.ceil((end - start) * fps - 1e-9))
 
 
-def _target_times(
-    start_s: float, end_s: float, *, fps: float, max_frames: int
-) -> list[float]:
+def _target_times(start_s: float, end_s: float, *, fps: float, max_frames: int) -> list[float]:
     """Target timestamps on the ``fps`` grid inside ``[start_s, end_s)``.
 
     Frame ``i`` sits at ``start_s + i / fps``. A target at or past the track end
@@ -342,11 +337,7 @@ def _nearest_tracked_detection(
     after = tracked[index] if index < len(tracked) else None
     nearest: _TrackedDetection | None
     if before is not None and after is not None:
-        nearest = (
-            before
-            if timestamp_s - before.ts <= after.ts - timestamp_s
-            else after
-        )
+        nearest = before if timestamp_s - before.ts <= after.ts - timestamp_s else after
     else:
         nearest = before if before is not None else after
     if nearest is None or abs(nearest.ts - timestamp_s) > max_gap_s + 1e-9:
@@ -369,9 +360,7 @@ def _tracked_crop_geometry(
     behaviour.
     """
 
-    detection = _nearest_tracked_detection(
-        tracked, timestamp_s, max_gap_s=max_gap_s
-    )
+    detection = _nearest_tracked_detection(tracked, timestamp_s, max_gap_s=max_gap_s)
     if detection is None:
         return (*fallback, None)
     return (
@@ -415,7 +404,7 @@ def _crop_for_target(
                 [(x * width, y * height) for x, y in landmarks],
                 size=size,
             )
-        except (RuntimeError, ValueError):
+        except RuntimeError, ValueError:
             # Degenerate landmarks: the detection's box crop below is
             # still the tracked crop for this target.
             crop = None
@@ -469,18 +458,14 @@ def _iter_track_crop_chunks(
         raise ValueError("chunk_frames must be at least 1")
     enabled = bool(tracked_crops if asd_tracked_crops is None else asd_tracked_crops)
     max_gap_s = (
-        DEFAULT_MAX_DETECTION_GAP_S
-        if max_detection_gap_s is None
-        else float(max_detection_gap_s)
+        DEFAULT_MAX_DETECTION_GAP_S if max_detection_gap_s is None else float(max_detection_gap_s)
     )
     if not math.isfinite(max_gap_s) or max_gap_s < 0:
         raise ValueError("max_detection_gap_s must be finite and non-negative")
     if enabled:
         max_gap_s = min(max_gap_s, MAX_TRACKED_DETECTION_GAP_S)
         tracked = _tracked_detections(
-            detections
-            if detections is not None
-            else getattr(track, "detections", None)
+            detections if detections is not None else getattr(track, "detections", None)
         )
     else:
         tracked = []
@@ -513,16 +498,11 @@ def _iter_track_crop_chunks(
             if not ok or image is None:
                 break
             position_s = float(capture.get(cv2.CAP_PROP_POS_MSEC) or 0.0) / 1000.0
-            frame_start = (
-                position_s - frame_duration if position_s > 0.0 else targets[0]
-            )
+            frame_start = position_s - frame_duration if position_s > 0.0 else targets[0]
             if frame_start > track.end_s + 1e-6:
                 break
             frame_end = frame_start + frame_duration
-            while (
-                next_target < len(targets)
-                and targets[next_target] < frame_end - 1e-9
-            ):
+            while next_target < len(targets) and targets[next_target] < frame_end - 1e-9:
                 crop = _crop_for_target(
                     image,
                     tracked,
@@ -886,9 +866,7 @@ def _iter_cluster_crop_chunks(
         raise ValueError("chunk_frames must be at least 1")
     enabled = bool(tracked_crops if asd_tracked_crops is None else asd_tracked_crops)
     max_gap_s = (
-        DEFAULT_MAX_DETECTION_GAP_S
-        if max_detection_gap_s is None
-        else float(max_detection_gap_s)
+        DEFAULT_MAX_DETECTION_GAP_S if max_detection_gap_s is None else float(max_detection_gap_s)
     )
     if not math.isfinite(max_gap_s) or max_gap_s < 0:
         raise ValueError("max_detection_gap_s must be finite and non-negative")
@@ -896,9 +874,7 @@ def _iter_cluster_crop_chunks(
         max_gap_s = min(max_gap_s, MAX_TRACKED_DETECTION_GAP_S)
     states: list[_ClusterTrackState] = []
     for track in tracks:
-        tracked = (
-            _tracked_detections(getattr(track, "detections", None)) if enabled else []
-        )
+        tracked = _tracked_detections(getattr(track, "detections", None)) if enabled else []
         targets = _target_times(
             track.start_s,
             track.end_s,
@@ -974,15 +950,9 @@ def _iter_cluster_crop_chunks(
                 continue
             if pending_first_image is not None:
                 for state in states:
-                    if (
-                        state.finished
-                        or state.landed
-                        or state.seek_target >= position_s / 2.0
-                    ):
+                    if state.finished or state.landed or state.seek_target >= position_s / 2.0:
                         continue
-                    if _seek_lands_on_first_frame(
-                        path, state.seek_target, pending_first_image
-                    ):
+                    if _seek_lands_on_first_frame(path, state.seek_target, pending_first_image):
                         state.landed = True
                         yield from _process_cluster_frame(
                             state,
@@ -999,9 +969,7 @@ def _iter_cluster_crop_chunks(
             # The POS_MSEC == 0 fallback belongs to the cluster seek
             # alone (see the first-frame branch above).
             frame_start = (
-                position_s - frame_duration
-                if position_s > 0.0
-                else max(0.0, cluster_start)
+                position_s - frame_duration if position_s > 0.0 else max(0.0, cluster_start)
             )
             for state in states:
                 if state.finished:
@@ -1023,9 +991,7 @@ def _iter_cluster_crop_chunks(
             for state in states:
                 if state.finished or state.landed:
                     continue
-                if _seek_lands_on_first_frame(
-                    path, state.seek_target, pending_first_image
-                ):
+                if _seek_lands_on_first_frame(path, state.seek_target, pending_first_image):
                     state.landed = True
                     yield from _process_cluster_frame(
                         state,

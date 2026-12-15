@@ -50,12 +50,7 @@ class BaseRepository[ModelT: Base]:
         return (await self._session.scalars(stmt)).first()
 
     async def list(self, *, limit: int = 100, offset: int = 0) -> list[ModelT]:
-        stmt = (
-            self._select()
-            .order_by(*self._order_by())
-            .limit(limit)
-            .offset(offset)
-        )
+        stmt = self._select().order_by(*self._order_by()).limit(limit).offset(offset)
         return list((await self._session.scalars(stmt)).all())
 
     async def exists(self, *pk: Any) -> bool:

@@ -46,12 +46,8 @@ class EpisodeSpeakerAudit(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, B
             "person_id",
             name="uq_episode_speaker_audit_episode_id_person_id",
         ),
-        CheckConstraint(
-            "expected_speech_s >= 0", name="ck_episode_speaker_audit_expected_nonneg"
-        ),
-        CheckConstraint(
-            "detected_speech_s >= 0", name="ck_episode_speaker_audit_detected_nonneg"
-        ),
+        CheckConstraint("expected_speech_s >= 0", name="ck_episode_speaker_audit_expected_nonneg"),
+        CheckConstraint("detected_speech_s >= 0", name="ck_episode_speaker_audit_detected_nonneg"),
         CheckConstraint(
             "reason IN ('ok','lost','low_activity','no_speech')",
             name="ck_episode_speaker_audit_reason",
@@ -68,9 +64,7 @@ class EpisodeSpeakerAudit(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, B
     )
     expected_speech_s: Mapped[float] = mapped_column(Double, nullable=False)
     detected_speech_s: Mapped[float] = mapped_column(Double, nullable=False)
-    detected: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, server_default=text("false")
-    )
+    detected: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     reason: Mapped[str] = mapped_column(Text, nullable=False)
 
     episode: Mapped[Episode] = relationship(lazy="raise_on_sql")

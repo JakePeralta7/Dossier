@@ -58,6 +58,7 @@ _USER_AGENT = "dossier-fetch-models/0.1"
 #: external-data sidecar). Tests monkeypatch this to a tmp directory.
 BUNDLED_MODEL_ASSETS_DIR: Path = Path(__file__).resolve().parent.parent / "model_assets"
 
+
 class ModelDownloadError(DomainError):
     """Secret-free model download/upload failure with a closed code set."""
 
@@ -302,9 +303,7 @@ ARTIFACTS: tuple[ModelArtifact, ...] = (
 
 def missing_artifacts(models_dir: Path) -> list[ModelArtifact]:
     return [
-        artifact
-        for artifact in ARTIFACTS
-        if not (models_dir / artifact.relative_path).is_file()
+        artifact for artifact in ARTIFACTS if not (models_dir / artifact.relative_path).is_file()
     ]
 
 
@@ -319,8 +318,7 @@ def _sha256(path: Path) -> str:
 def _verify(artifact: ModelArtifact, path: Path) -> None:
     if artifact.size_bytes is not None and path.stat().st_size != artifact.size_bytes:
         raise RuntimeError(
-            f"{artifact.name}: expected {artifact.size_bytes} bytes, "
-            f"got {path.stat().st_size}"
+            f"{artifact.name}: expected {artifact.size_bytes} bytes, got {path.stat().st_size}"
         )
     if artifact.sha256 is not None and _sha256(path) != artifact.sha256:
         raise RuntimeError(f"{artifact.name}: sha256 does not match the pinned value")
@@ -372,8 +370,7 @@ def _extract_member(archive: Path, destination: Path, suffix: str) -> None:
         ]
         if len(members) != 1:
             raise RuntimeError(
-                f"expected exactly one *{suffix} member in {archive.name}, "
-                f"found {len(members)}"
+                f"expected exactly one *{suffix} member in {archive.name}, found {len(members)}"
             )
         source = bundle.extractfile(members[0])
         if source is None:
@@ -474,9 +471,7 @@ def _download_to_destination(
     """
 
     if artifact.url is None:  # caller checked; defensive for direct reuse
-        raise RuntimeError(
-            f"{artifact.name} is a local/manual artifact and is never downloaded"
-        )
+        raise RuntimeError(f"{artifact.name} is a local/manual artifact and is never downloaded")
     with tempfile.TemporaryDirectory(prefix="dossier-model-") as tmp:
         partial = _download(artifact.url, Path(tmp) / destination.name, timeout_s=timeout_s)
         if artifact.archive_member_suffix is not None:
@@ -497,9 +492,7 @@ def fetch(
     """Ensure one artifact exists. Returns ``present`` or ``downloaded``."""
 
     if artifact.url is None:
-        raise RuntimeError(
-            f"{artifact.name} is a local/manual artifact and is never downloaded"
-        )
+        raise RuntimeError(f"{artifact.name} is a local/manual artifact and is never downloaded")
     destination = models_dir / artifact.relative_path
     if destination.is_file() and not force:
         _verify(artifact, destination)
@@ -510,9 +503,7 @@ def fetch(
     return "downloaded"
 
 
-def _copy_bundled(
-    artifact: ModelArtifact, destination: Path, bundled_dir: Path
-) -> bool:
+def _copy_bundled(artifact: ModelArtifact, destination: Path, bundled_dir: Path) -> bool:
     """Copy a manual artifact (and its ``.data`` sidecar) from the bundle."""
 
     source = bundled_dir / artifact.relative_path
@@ -522,9 +513,7 @@ def _copy_bundled(
     shutil.copyfile(source, destination)
     bundled_sidecar = source.with_name(source.name + ".data")
     if bundled_sidecar.is_file():
-        shutil.copyfile(
-            bundled_sidecar, destination.with_name(destination.name + ".data")
-        )
+        shutil.copyfile(bundled_sidecar, destination.with_name(destination.name + ".data"))
     return True
 
 
@@ -565,9 +554,7 @@ def _ensure_local(
                         _verify(artifact, destination)
                         return "copied"
                     except RuntimeError as exc:
-                        raise ModelDownloadError(
-                            "verify_failed", str(exc)
-                        ) from None
+                        raise ModelDownloadError("verify_failed", str(exc)) from None
                 raise _manual_missing_error(artifact) from None
 
     if artifact.url is None:
@@ -584,9 +571,7 @@ def _ensure_local(
     except ModelDownloadError:
         raise
     except Exception:  # noqa: BLE001 - mapped secret-free below
-        raise ModelDownloadError(
-            "download_failed", f"{artifact.name}: download failed"
-        ) from None
+        raise ModelDownloadError("download_failed", f"{artifact.name}: download failed") from None
     try:
         _verify(artifact, destination)
     except RuntimeError as exc:
@@ -606,9 +591,7 @@ class DownloadResult:
     skipped_existing: int = 0
 
 
-async def _put_unless_present(
-    store: ObjectStore, path: Path, key: str, label: str
-) -> bool:
+async def _put_unless_present(store: ObjectStore, path: Path, key: str, label: str) -> bool:
     """PUT ``path`` unless the bucket already holds an equal-size object.
 
     Returns True when the file was uploaded. HEAD/PUT storage failures are
@@ -623,16 +606,12 @@ async def _put_unless_present(
             "upload_failed", f"{label}: object storage operation failed"
         ) from None
     except OSError:
-        raise ModelDownloadError(
-            "upload_failed", f"{label}: local read failed"
-        ) from None
+        raise ModelDownloadError("upload_failed", f"{label}: local read failed") from None
     if head is not None and head.size_bytes == size:
         return False
     ok, reason = await _upload_one(store, path, key)
     if not ok:
-        raise ModelDownloadError(
-            "upload_failed", f"{label}: upload failed ({reason})"
-        ) from None
+        raise ModelDownloadError("upload_failed", f"{label}: upload failed ({reason})") from None
     return True
 
 
@@ -690,9 +669,7 @@ async def download_and_upload_models(
         if destination.suffix == ".onnx":
             sidecar = destination.with_name(destination.name + ".data")
             if sidecar.is_file():
-                if await _put_unless_present(
-                    store, sidecar, f"{key}.data", artifact.name
-                ):
+                if await _put_unless_present(store, sidecar, f"{key}.data", artifact.name):
                     result.uploaded += 1
                 else:
                     result.skipped_existing += 1

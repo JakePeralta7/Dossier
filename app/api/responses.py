@@ -76,9 +76,7 @@ class MediaFileResponse(FileResponse):
             ).encode()
             headers["content-type"] = "application/json"
             headers["content-length"] = str(len(body))
-            await send(
-                {"type": "http.response.start", "status": 416, "headers": headers.raw}
-            )
+            await send({"type": "http.response.start", "status": 416, "headers": headers.raw})
             await send({"type": "http.response.body", "body": body, "more_body": False})
             held = None
 
@@ -171,27 +169,18 @@ async def store_file_response(
     if byte_range is not None:
         range_start, range_end = byte_range
         mismatch = mismatch or (
-            streamed.size_bytes is not None
-            and streamed.size_bytes != range_end - range_start + 1
+            streamed.size_bytes is not None and streamed.size_bytes != range_end - range_start + 1
         )
     if mismatch:
         with anyio.CancelScope(shield=True):
-            await anyio.to_thread.run_sync(
-                partial(_close_quietly, streamed.stream)
-            )
+            await anyio.to_thread.run_sync(partial(_close_quietly, streamed.stream))
         raise StorageError("object storage operation failed")
 
     if byte_range is None:
-        length = (
-            streamed.size_bytes if streamed.size_bytes is not None else size_bytes
-        )
+        length = streamed.size_bytes if streamed.size_bytes is not None else size_bytes
     else:
         start, end = byte_range
-        length = (
-            streamed.size_bytes
-            if streamed.size_bytes is not None
-            else end - start + 1
-        )
+        length = streamed.size_bytes if streamed.size_bytes is not None else end - start + 1
         headers["Content-Range"] = f"bytes {start}-{start + length - 1}/{size_bytes}"
     headers["Content-Length"] = str(length)
     return StreamingResponse(
@@ -288,9 +277,7 @@ def _scope_header(request: Request, name: bytes) -> str | None:
     return None
 
 
-def _if_range_matches(
-    value: str, etag: str | None, last_modified: datetime | None
-) -> bool:
+def _if_range_matches(value: str, etag: str | None, last_modified: datetime | None) -> bool:
     candidate = value.strip()
     if etag is not None and candidate == etag:
         return True
@@ -300,7 +287,7 @@ def _if_range_matches(
         return False
     try:
         parsed = parsedate_to_datetime(candidate)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return False
     if parsed is None:
         return False
@@ -317,9 +304,7 @@ def _if_range_matches(
 async def _stream_chunks(stream: BinaryIO) -> AsyncIterator[bytes]:
     try:
         while True:
-            chunk = await anyio.to_thread.run_sync(
-                partial(stream.read, _STREAM_CHUNK_BYTES)
-            )
+            chunk = await anyio.to_thread.run_sync(partial(stream.read, _STREAM_CHUNK_BYTES))
             if not chunk:
                 break
             yield chunk
@@ -342,9 +327,7 @@ def drop_range(request: Request) -> None:
     """
 
     request.scope["headers"] = [
-        (name, header)
-        for name, header in request.scope["headers"]
-        if name.lower() != b"range"
+        (name, header) for name, header in request.scope["headers"] if name.lower() != b"range"
     ]
 
 

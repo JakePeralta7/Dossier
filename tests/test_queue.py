@@ -83,9 +83,7 @@ def test_transcribe_spec_uses_the_gpu_queue() -> None:
 def _routing_settings(monkeypatch: pytest.MonkeyPatch, **overrides: object) -> None:
     from app.services import jobs as jobs_module
 
-    monkeypatch.setattr(
-        jobs_module, "settings", Settings(_env_file=None, **overrides)
-    )
+    monkeypatch.setattr(jobs_module, "settings", Settings(_env_file=None, **overrides))
 
 
 def test_queue_for_uses_the_spec_queue_by_default(
@@ -124,9 +122,7 @@ def test_queue_for_transcribe_keeps_sherpa_on_cpu(
 ) -> None:
     # Sherpa's CUDA provider is unverified; it stays on the cpu queue even
     # with a CUDA device configured.
-    _routing_settings(
-        monkeypatch, route_by_device=False, asr_backend="sherpa", asr_device="cuda"
-    )
+    _routing_settings(monkeypatch, route_by_device=False, asr_backend="sherpa", asr_device="cuda")
     assert JobService.queue_for("transcribe") == "cpu"
 
 
@@ -140,9 +136,7 @@ def test_queue_for_detect_asd_routes_by_device_unconditionally(
 ) -> None:
     # ASD routing is device-aware regardless of the route_by_device
     # experiment: a cpu device must not serialize behind the gpu:0 worker.
-    _routing_settings(
-        monkeypatch, route_by_device=route_by_device, asd_device=asd_device
-    )
+    _routing_settings(monkeypatch, route_by_device=route_by_device, asd_device=asd_device)
     assert JobService.queue_for("detect_asd") == expected
 
 
@@ -151,16 +145,12 @@ def test_queue_for_detect_asd_routing_leaves_route_by_device_paths_untouched(
 ) -> None:
     # With the experiment off, every other kind still follows its spec queue
     # (analyze_episode keeps gpu:0 even with a cpu ASD device).
-    _routing_settings(
-        monkeypatch, route_by_device=False, asd_device="cpu", asr_device="cpu"
-    )
+    _routing_settings(monkeypatch, route_by_device=False, asd_device="cpu", asr_device="cpu")
     assert JobService.queue_for("analyze_episode") == "gpu:0"
     assert JobService.queue_for("transcribe") == "cpu"
     assert JobService.queue_for("filmcraft_build") == "edit"
     # With the experiment on, its analyze_episode demotion is unchanged.
-    _routing_settings(
-        monkeypatch, route_by_device=True, asd_device="cpu", asr_device="cpu"
-    )
+    _routing_settings(monkeypatch, route_by_device=True, asd_device="cpu", asr_device="cpu")
     assert JobService.queue_for("analyze_episode") == "cpu"
 
 
@@ -353,12 +343,8 @@ async def test_detect_asd_task_takes_gpu_lock_only_for_non_cpu_device(
 
     # Non-cpu ASD device: the gpu_lock is the fail-fast backstop on the
     # gpu:0 worker, and the post-scoring refresh still runs inside it.
-    monkeypatch.setattr(
-        task_module, "settings", Settings(_env_file=None, asd_device="0")
-    )
-    result = await task_module.detect_asd(
-        {"job_id": "job-1"}, episode_id=str(episode_id)
-    )
+    monkeypatch.setattr(task_module, "settings", Settings(_env_file=None, asd_device="0"))
+    result = await task_module.detect_asd({"job_id": "job-1"}, episode_id=str(episode_id))
     assert locked == ["0"]
     assert result["scored_count"] == 0
     assert seen["episode"] == episode_id
@@ -368,9 +354,7 @@ async def test_detect_asd_task_takes_gpu_lock_only_for_non_cpu_device(
     # cpu device: queue_for routes the job to the cpu queue and the task
     # must not take (or wait on) the GPU lock at all.
     locked.clear()
-    monkeypatch.setattr(
-        task_module, "settings", Settings(_env_file=None, asd_device="cpu")
-    )
+    monkeypatch.setattr(task_module, "settings", Settings(_env_file=None, asd_device="cpu"))
     await task_module.detect_asd({"job_id": "job-2"}, episode_id=str(episode_id))
     assert locked == []
 
@@ -386,9 +370,7 @@ async def test_detect_asd_task_takes_gpu_lock_only_for_non_cpu_device(
         return BusyLock()
 
     monkeypatch.setattr(task_module, "gpu_lock", busy_gpu_lock)
-    monkeypatch.setattr(
-        task_module, "settings", Settings(_env_file=None, asd_device="cuda")
-    )
+    monkeypatch.setattr(task_module, "settings", Settings(_env_file=None, asd_device="cuda"))
     with pytest.raises(GpuBusyError, match="busy"):
         await task_module.detect_asd({"job_id": "job-3"}, episode_id=str(episode_id))
 
@@ -406,9 +388,7 @@ def test_queue_for_asd_scope_kinds_route_by_device_unconditionally(
 ) -> None:
     # The scoped ASD kinds follow detect_asd's unconditional device
     # routing; they are chain-internal and stay out of the rerun set.
-    _routing_settings(
-        monkeypatch, route_by_device=route_by_device, asd_device=asd_device
-    )
+    _routing_settings(monkeypatch, route_by_device=route_by_device, asd_device=asd_device)
     assert JobService.queue_for("detect_asd_program") == expected
     assert JobService.queue_for("detect_asd_others") == expected
     assert "detect_asd_program" not in RERUN_SUCCEEDED_KINDS
@@ -448,12 +428,8 @@ async def test_asd_scope_tasks_pass_scope_and_refresh_only_after_program(
     monkeypatch.setattr(task_module, "gpu_lock", fake_gpu_lock)
 
     # cpu device: no lock; program forwards its scope and refreshes.
-    monkeypatch.setattr(
-        task_module, "settings", Settings(_env_file=None, asd_device="cpu")
-    )
-    result = await task_module.detect_asd_program(
-        {"job_id": "job-p"}, episode_id=str(episode_id)
-    )
+    monkeypatch.setattr(task_module, "settings", Settings(_env_file=None, asd_device="cpu"))
+    result = await task_module.detect_asd_program({"job_id": "job-p"}, episode_id=str(episode_id))
     assert result["scored_count"] == 1
     assert seen["scope"] == "program"
     assert seen["refreshed"] == episode_id
@@ -462,30 +438,20 @@ async def test_asd_scope_tasks_pass_scope_and_refresh_only_after_program(
     # Others: forwards its scope and never refreshes (fusion already
     # published the final turn values in the program pass).
     seen.pop("refreshed", None)
-    result = await task_module.detect_asd_others(
-        {"job_id": "job-o"}, episode_id=str(episode_id)
-    )
+    result = await task_module.detect_asd_others({"job_id": "job-o"}, episode_id=str(episode_id))
     assert result["scored_count"] == 1
     assert seen["scope"] == "others"
     assert "refreshed" not in seen
     assert locked == []
 
     # Non-cpu device: both scoped tasks take the fail-fast GPU lock.
-    monkeypatch.setattr(
-        task_module, "settings", Settings(_env_file=None, asd_device="0")
-    )
-    await task_module.detect_asd_program(
-        {"job_id": "job-p2"}, episode_id=str(episode_id)
-    )
-    await task_module.detect_asd_others(
-        {"job_id": "job-o2"}, episode_id=str(episode_id)
-    )
+    monkeypatch.setattr(task_module, "settings", Settings(_env_file=None, asd_device="0"))
+    await task_module.detect_asd_program({"job_id": "job-p2"}, episode_id=str(episode_id))
+    await task_module.detect_asd_others({"job_id": "job-o2"}, episode_id=str(episode_id))
     assert locked == ["0", "0"]
 
 
-@pytest.mark.parametrize(
-    "kind", ["filmcraft_render", "filmcraft_export"]
-)
+@pytest.mark.parametrize("kind", ["filmcraft_render", "filmcraft_export"])
 def test_filmcraft_media_tasks_use_the_edit_queue(kind: str) -> None:
     assert TASK_REGISTRY.get(kind).queue == "edit"
 
@@ -497,9 +463,7 @@ async def test_filmcraft_media_task_params_are_persisted(
 
     service = JobService(patched_uow)
     show = await patched_uow.repository(Show).add(ShowFactory.build())
-    episode = await patched_uow.repository(Episode).add(
-        EpisodeFactory.build(show_id=show.id)
-    )
+    episode = await patched_uow.repository(Episode).add(EpisodeFactory.build(show_id=show.id))
     await patched_uow.commit()
     episode_id = episode.id
 
@@ -573,8 +537,6 @@ async def test_filmcraft_export_task_forwards_params_and_reports_result(
     assert result["video_codec"] == "h264"
 
 
-
-
 async def test_filmcraft_build_forwards_the_episode_and_reports_counts(
     monkeypatch: pytest.MonkeyPatch, patched_uow: UnitOfWork
 ) -> None:
@@ -594,15 +556,11 @@ async def test_filmcraft_build_forwards_the_episode_and_reports_counts(
             seen["job_id"] = job_id
             if progress is not None:
                 await progress(1.0, "done")
-            return BuildOutcome(
-                revision=4, sha256="ab" * 32, cut_count=7, skipped_count=2
-            )
+            return BuildOutcome(revision=4, sha256="ab" * 32, cut_count=7, skipped_count=2)
 
     monkeypatch.setattr(task_module, "EditBuildService", FakeService)
 
-    result = await task_module.filmcraft_build(
-        {"job_id": str(job_id)}, episode_id=str(episode_id)
-    )
+    result = await task_module.filmcraft_build({"job_id": str(job_id)}, episode_id=str(episode_id))
 
     assert seen["episode"] == episode_id
     assert seen["job_id"] == job_id
@@ -767,7 +725,9 @@ async def test_params_are_persisted(patched_uow: UnitOfWork) -> None:
 
     await patched_uow.session.refresh(job)
     assert job.params == {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}
-    assert (await service.detail(job.id)).params == {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}
+    assert (await service.detail(job.id)).params == {
+        "episode_id": "01a251e0-0000-7000-8000-0000000000aa"
+    }
 
 
 async def test_params_are_part_of_the_input_key(patched_uow: UnitOfWork) -> None:
@@ -835,9 +795,7 @@ async def test_params_heal_across_row_lifecycle(patched_uow: UnitOfWork) -> None
     snapshot = await service.create("detect_faces", params=params)
     assert snapshot.status == "succeeded"  # succeeded is final without opt-in
     assert snapshot.params == params  # ... but the params are still healed
-    forced = await service.create(
-        "detect_faces", params=params, rerun_succeeded=True
-    )
+    forced = await service.create("detect_faces", params=params, rerun_succeeded=True)
     assert forced.id == job.id
     assert forced.status == "queued"
     assert forced.params == params
@@ -874,9 +832,7 @@ def test_non_json_params_rejected_without_a_signature() -> None:
     spec = TaskSpec(func=42, queue="cpu")  # type: ignore[arg-type]
     with pytest.raises(InvalidOperationError, match="JSON values"):
         _validate_task_params("weird", spec, {"bad": object()}, episode_id=None)
-    assert _validate_task_params("weird", spec, {"ok": 1}, episode_id=None) == {
-        "ok": 1
-    }
+    assert _validate_task_params("weird", spec, {"ok": 1}, episode_id=None) == {"ok": 1}
 
 
 async def test_scalar_annotations_reject_bools_as_ints(
@@ -991,9 +947,7 @@ async def test_wrapper_marks_failed_with_exception_text(
     async def failing(_ctx: dict[str, Any]) -> None:
         raise RuntimeError("detector exploded")
 
-    wrapper = wrap_task(
-        "failing", TaskSpec(func=failing, queue="cpu", timeout_s=10, max_tries=1)
-    )
+    wrapper = wrap_task("failing", TaskSpec(func=failing, queue="cpu", timeout_s=10, max_tries=1))
     with pytest.raises(RuntimeError, match="detector exploded"):
         await wrapper({"job_id": str(job.id)})
 
@@ -1018,9 +972,7 @@ async def test_wrapper_failure_message_and_retry_warning_carry_no_host_path(
     async def always(_ctx: dict[str, Any]) -> None:
         raise RuntimeError(f"cannot load model artifact {leak}")
 
-    wrapper = wrap_task(
-        "always", TaskSpec(func=always, queue="cpu", timeout_s=10, max_tries=2)
-    )
+    wrapper = wrap_task("always", TaskSpec(func=always, queue="cpu", timeout_s=10, max_tries=2))
     # Alembic's fileConfig (run by the migration fixture) disables loggers
     # that existed before it; re-enable this one just for the test.
     monkeypatch.setattr(logging.getLogger("dossier.worker"), "disabled", False)
@@ -1057,9 +1009,7 @@ async def test_wrapper_retry_leaves_row_running_then_succeeds(
             raise RuntimeError("transient")
         return "ok"
 
-    wrapper = wrap_task(
-        "flaky", TaskSpec(func=flaky, queue="cpu", timeout_s=10, max_tries=2)
-    )
+    wrapper = wrap_task("flaky", TaskSpec(func=flaky, queue="cpu", timeout_s=10, max_tries=2))
     with pytest.raises(RuntimeError, match="transient"):
         await wrapper({"job_id": str(job.id), "job_try": 1})
 
@@ -1083,9 +1033,7 @@ async def test_wrapper_final_attempt_marks_failed(patched_uow: UnitOfWork) -> No
     async def always(_ctx: dict[str, Any]) -> None:
         raise RuntimeError("still broken")
 
-    wrapper = wrap_task(
-        "always", TaskSpec(func=always, queue="cpu", timeout_s=10, max_tries=2)
-    )
+    wrapper = wrap_task("always", TaskSpec(func=always, queue="cpu", timeout_s=10, max_tries=2))
     with pytest.raises(RuntimeError, match="still broken"):
         await wrapper({"job_id": str(job.id), "job_try": 2})
 
@@ -1202,7 +1150,9 @@ async def test_enqueue_kwargs_defaults_to_stored_params(
     )
 
     assert service.enqueue_kwargs(job) == {"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}
-    assert service.enqueue_kwargs(job, {"episode_id": "01a251e0-0000-7000-8000-0000000000bb"}) == {"episode_id": "01a251e0-0000-7000-8000-0000000000bb"}
+    assert service.enqueue_kwargs(job, {"episode_id": "01a251e0-0000-7000-8000-0000000000bb"}) == {
+        "episode_id": "01a251e0-0000-7000-8000-0000000000bb"
+    }
 
 
 @pytest.mark.parametrize(
@@ -1451,6 +1401,7 @@ async def test_reconciler_leaves_fresh_running(patched_uow: UnitOfWork) -> None:
     await patched_uow.session.refresh(job)
     assert job.status == "running"
 
+
 @pytest.mark.parametrize("kind", ["gc_resources", "gc_exports"])
 def test_gc_tasks_use_the_cpu_queue(kind: str) -> None:
     assert TASK_REGISTRY.get(kind).queue == "cpu"
@@ -1631,9 +1582,7 @@ class FakeLockClient:
     async def get(self, name: str) -> bytes | None:
         return self.values.get(name)
 
-    async def eval(
-        self, script: str, numkeys: int, *keys_and_args: str | int
-    ) -> int:
+    async def eval(self, script: str, numkeys: int, *keys_and_args: str | int) -> int:
         """Emulate the two compare-and-* scripts closely enough to prove intent."""
 
         self.evals.append((script, numkeys, keys_and_args))
@@ -1736,24 +1685,19 @@ async def test_gpu_lock_fails_fast_when_busy() -> None:
 
     assert await GpuLock(client, "0").holder() is None
 
+
 # ------------------------------------------------------------- analysis chain
 
 
-async def _chain_episode(
-    uow: UnitOfWork, *, angles: bool = True
-) -> UUID:
+async def _chain_episode(uow: UnitOfWork, *, angles: bool = True) -> UUID:
     """An episode (optionally with one angle source) for chain tests."""
 
     show = await uow.repository(Show).add(ShowFactory.build())
-    episode = await uow.repository(Episode).add(
-        EpisodeFactory.build(show_id=show.id)
-    )
+    episode = await uow.repository(Episode).add(EpisodeFactory.build(show_id=show.id))
     if angles:
         from app.models.source import Source
 
-        uow.session.add(
-            Source(episode_id=episode.id, kind="angle", key="cam0", path="cam0.mp4")
-        )
+        uow.session.add(Source(episode_id=episode.id, kind="angle", key="cam0", path="cam0.mp4"))
     await uow.commit()
     return episode.id
 
@@ -1774,9 +1718,7 @@ async def _stage_by_kind(uow: UnitOfWork, root_id: UUID, kind: str) -> Job:
     return row
 
 
-async def _succeed_stage(
-    service: JobService, uow: UnitOfWork, stage: Job
-) -> Job:
+async def _succeed_stage(service: JobService, uow: UnitOfWork, stage: Job) -> Job:
     assert await service.mark_running(stage.id)
     assert await service.mark_succeeded(stage.id)
     await uow.session.refresh(stage)
@@ -2011,9 +1953,7 @@ async def test_chain_best_effort_failure_continues_with_suffix(
     root = await service.advance_chain(queue, root=root, finished=detect)
     embed = await _stage_by_kind(patched_uow, root.id, "embed_faces")
 
-    root = await service.advance_chain(
-        queue, root=root, finished=embed, failed=True, error="boom"
-    )
+    root = await service.advance_chain(queue, root=root, finished=embed, failed=True, error="boom")
 
     assert root.status == "running"
     assert "embed_faces failed: boom (continuing)" in root.message
@@ -2173,9 +2113,7 @@ async def test_pump_cancels_child_of_cancelled_root(
     # bypassing the cancel cascade, leaving a queued child behind.
     jobs = patched_uow.repo(JobRepository)
     async with patched_uow.transaction():
-        assert await jobs.transition(
-            root.id, from_statuses=("running",), status="cancelled"
-        )
+        assert await jobs.transition(root.id, from_statuses=("running",), status="cancelled")
 
     queue = FakeJobQueue()
     counts = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
@@ -2257,9 +2195,7 @@ async def test_embed_faces_task_in_chain_best_effort_continues(
             raise RuntimeError(f"SFace model file is missing: {leak}")
 
     monkeypatch.setattr(task_module, "TrackService", FailingEmbedTracks)
-    wrapper = wrap_task(
-        "embed_faces", TASK_REGISTRY.get("embed_faces")
-    )
+    wrapper = wrap_task("embed_faces", TASK_REGISTRY.get("embed_faces"))
 
     with pytest.raises(RuntimeError, match="SFace model file is missing"):
         await wrapper(
@@ -2352,18 +2288,14 @@ async def test_detect_asd_program_task_best_effort_and_no_double_record(
         async def _record_asd_failure(self, ep_id: UUID, **_kwargs: object):
             recorded.append(ep_id)
 
-        async def detect_asd(
-            self, _ep: UUID, progress: object = None, scope: str = "all"
-        ):
+        async def detect_asd(self, _ep: UUID, progress: object = None, scope: str = "all"):
             raise RuntimeError("cannot load ASD model")
 
         async def refresh_speaker_resolution(self, _ep: UUID):
             pass
 
     monkeypatch.setattr(task_module, "TrackService", FailingAsdTracks)
-    wrapper = wrap_task(
-        "detect_asd_program", TASK_REGISTRY.get("detect_asd_program")
-    )
+    wrapper = wrap_task("detect_asd_program", TASK_REGISTRY.get("detect_asd_program"))
 
     with pytest.raises(RuntimeError, match="cannot load ASD model"):
         await wrapper(
@@ -2379,7 +2311,10 @@ async def test_detect_asd_program_task_best_effort_and_no_double_record(
     assert program.status == "failed"
     await patched_uow.session.refresh(root)
     assert root.status == "running"
-    assert "detect_asd_program failed: RuntimeError: cannot load ASD model (continuing)" in root.message
+    assert (
+        "detect_asd_program failed: RuntimeError: cannot load ASD model (continuing)"
+        in root.message
+    )
     others = await _stage_by_kind(patched_uow, root.id, "detect_asd_others")
     assert others.status == "queued"
     assert others.enqueued_at is not None
@@ -2410,6 +2345,7 @@ async def test_analyze_episode_shim_materializes_chain(
     assert root.params["include_asd"] is False
     assert [e["kind"] for e in queue.enqueued] == ["detect_faces"]
 
+
 async def test_chain_detect_asd_others_failure_is_fatal(
     patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2436,6 +2372,7 @@ async def test_chain_detect_asd_others_failure_is_fatal(
     stages = root.params["chain_stages"]
     label = stages.index("detect_asd_others") + 1
     assert f"stage {label}/{len(stages)} detect_asd_others failed: merge exploded" in root.message
+
 
 async def test_repost_pumps_stalled_chain_and_root_carries_hint(
     patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
@@ -2479,9 +2416,7 @@ async def _fail_stage(service: JobService, stage: Job, message: str) -> Job:
     return stage
 
 
-async def _walk_chain(
-    service: JobService, uow: UnitOfWork, queue: FakeJobQueue, root: Job
-) -> Job:
+async def _walk_chain(service: JobService, uow: UnitOfWork, queue: FakeJobQueue, root: Job) -> Job:
     for kind in list(root.params["chain_stages"]):
         stage = await _stage_by_kind(uow, root.id, kind)
         await _succeed_stage(service, uow, stage)
@@ -2799,18 +2734,15 @@ async def test_create_analysis_chain_concurrent_creators_converge(
             episode = Episode(show_id=show.id, title="Chain race")
             setup.add(episode)
             await setup.flush()
-            setup.add(
-                Source(
-                    episode_id=episode.id, kind="angle", key="cam0", path="cam0.mp4"
-                )
-            )
+            setup.add(Source(episode_id=episode.id, kind="angle", key="cam0", path="cam0.mp4"))
             await setup.commit()
             show_id, episode_id = show.id, episode.id
 
         async def create(queue: FakeJobQueue) -> Job:
             async with maker() as session:
                 return await JobService(UnitOfWork(session)).create_analysis_chain(
-                    queue, episode_id  # type: ignore[arg-type]
+                    queue,
+                    episode_id,  # type: ignore[arg-type]
                 )
 
         task_a = asyncio.create_task(create(queue_a))
@@ -2841,12 +2773,8 @@ async def test_create_analysis_chain_concurrent_creators_converge(
         release.set()
         if episode_id is not None:
             async with maker() as cleanup:
-                await cleanup.execute(
-                    delete(JobRow).where(JobRow.episode_id == episode_id)
-                )
-                await cleanup.execute(
-                    delete(Source).where(Source.episode_id == episode_id)
-                )
+                await cleanup.execute(delete(JobRow).where(JobRow.episode_id == episode_id))
+                await cleanup.execute(delete(Source).where(Source.episode_id == episode_id))
                 await cleanup.execute(delete(Episode).where(Episode.id == episode_id))
                 await cleanup.execute(delete(Show).where(Show.id == show_id))
                 await cleanup.commit()

@@ -31,9 +31,7 @@ class Show(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
     )
 
     name: Mapped[str] = mapped_column(CITEXT, nullable=False)
-    language: Mapped[str] = mapped_column(
-        Text, nullable=False, server_default=text("'he'")
-    )
+    language: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'he'"))
 
     episodes: Mapped[list[Episode]] = relationship(
         back_populates="show",

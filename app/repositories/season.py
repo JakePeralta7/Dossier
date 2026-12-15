@@ -36,9 +36,7 @@ class SeasonRepository(BaseRepository[Season]):
         return [(season, int(count)) for season, count in rows]
 
     async def get_for_show(self, show_id: UUID, season_id: UUID) -> Season | None:
-        stmt = self._select().where(
-            Season.id == season_id, Season.show_id == show_id
-        )
+        stmt = self._select().where(Season.id == season_id, Season.show_id == show_id)
         return await self._session.scalar(stmt)
 
     async def require_for_show(self, show_id: UUID, season_id: UUID) -> Season:
@@ -54,9 +52,5 @@ class SeasonRepository(BaseRepository[Season]):
         return season
 
     async def count_episodes(self, season_id: UUID) -> int:
-        stmt = (
-            select(func.count())
-            .select_from(Episode)
-            .where(Episode.season_id == season_id)
-        )
+        stmt = select(func.count()).select_from(Episode).where(Episode.season_id == season_id)
         return int((await self._session.scalar(stmt)) or 0)

@@ -124,9 +124,7 @@ def reset_token_attempt_budget():
 async def client(config_dir: Path) -> AsyncIterator[AsyncClient]:
     # base_url host is localhost, so setup routes see a loopback Host.
     transport = ASGITransport(app=app)
-    async with AsyncClient(
-        transport=transport, base_url="http://localhost"
-    ) as http_client:
+    async with AsyncClient(transport=transport, base_url="http://localhost") as http_client:
         yield http_client
 
 
@@ -138,13 +136,9 @@ def _token() -> str:
     return token
 
 
-def _stub_probe(
-    monkeypatch: pytest.MonkeyPatch, error: BaseException | None
-) -> FakeS3Client:
+def _stub_probe(monkeypatch: pytest.MonkeyPatch, error: BaseException | None) -> FakeS3Client:
     fake = FakeS3Client(error)
-    monkeypatch.setattr(
-        setup_service, "build_s3_client", lambda **kwargs: fake
-    )
+    monkeypatch.setattr(setup_service, "build_s3_client", lambda **kwargs: fake)
     return fake
 
 
@@ -154,9 +148,7 @@ def _assert_secret_free(*texts: str) -> None:
         assert SECRET_SENTINEL not in text
 
 
-async def _complete(
-    client: AsyncClient, config_dir: Path, **overrides: Any
-) -> Any:
+async def _complete(client: AsyncClient, config_dir: Path, **overrides: Any) -> Any:
     payload = {**PAYLOAD, **overrides}
     return await client.post(
         "/setup/complete",
@@ -232,9 +224,7 @@ async def test_status_requires_loopback_host_while_incomplete(
 ) -> None:
     monkeypatch.setattr(settings, "trusted_hosts", ["nas.local"])
 
-    response = await client.get(
-        "/setup/status", headers={"Host": "nas.local:8000"}
-    )
+    response = await client.get("/setup/status", headers={"Host": "nas.local:8000"})
 
     assert response.status_code == 403
 
@@ -262,9 +252,7 @@ def test_setup_token_mints_on_first_need_logged_once_no_file(
         setup_logger.disabled = was_disabled
 
     assert token
-    mint_logs = [
-        r.getMessage() for r in caplog.records if "setup_token=" in r.getMessage()
-    ]
+    mint_logs = [r.getMessage() for r in caplog.records if "setup_token=" in r.getMessage()]
     assert mint_logs == [f"setup_token={token}"]
     assert setup_service.setup_token_matches(token) is True
     assert not (tmp_path / "setup.token").exists()
@@ -583,12 +571,8 @@ async def test_test_s3_blank_fields_fall_back_to_stored_volume_secrets(
 ) -> None:
     secrets_dir = config_dir / "secrets"
     secrets_dir.mkdir()
-    (secrets_dir / "s3_access_key").write_text(
-        "stored-access\n", encoding="utf-8"
-    )
-    (secrets_dir / "s3_secret_key").write_text(
-        "stored-secret\n", encoding="utf-8"
-    )
+    (secrets_dir / "s3_access_key").write_text("stored-access\n", encoding="utf-8")
+    (secrets_dir / "s3_secret_key").write_text("stored-secret\n", encoding="utf-8")
     captured: dict[str, Any] = {}
 
     def builder(**kwargs: Any) -> FakeS3Client:
@@ -705,12 +689,8 @@ async def test_complete_blank_secret_keeps_stored_and_submitted_replaces(
 ) -> None:
     secrets_dir = config_dir / "secrets"
     secrets_dir.mkdir()
-    (secrets_dir / "s3_access_key").write_text(
-        "stored-access\n", encoding="utf-8"
-    )
-    (secrets_dir / "s3_secret_key").write_text(
-        "stored-secret\n", encoding="utf-8"
-    )
+    (secrets_dir / "s3_access_key").write_text("stored-access\n", encoding="utf-8")
+    (secrets_dir / "s3_secret_key").write_text("stored-secret\n", encoding="utf-8")
     _stub_probe(monkeypatch, None)
 
     response = await _complete(
@@ -725,18 +705,14 @@ async def test_complete_blank_secret_keeps_stored_and_submitted_replaces(
         encoding="utf-8"
     ).strip() == "replacement-access"
     # Blank kept the stored secret untouched.
-    assert (
-        secrets_dir / "s3_secret_key"
-    ).read_text(encoding="utf-8").strip() == "stored-secret"
+    assert (secrets_dir / "s3_secret_key").read_text(encoding="utf-8").strip() == "stored-secret"
     _assert_secret_free(response.text)
 
 
 async def test_complete_blank_secret_without_stored_is_error(
     client: AsyncClient, config_dir: Path
 ) -> None:
-    response = await _complete(
-        client, config_dir, s3_access_key="", s3_secret_key="", force=True
-    )
+    response = await _complete(client, config_dir, s3_access_key="", s3_secret_key="", force=True)
 
     assert response.status_code == 422, response.text
     fields = response.json()["fields"]
@@ -745,9 +721,7 @@ async def test_complete_blank_secret_without_stored_is_error(
     assert not (config_dir / "settings.json").exists()
 
 
-async def test_complete_validation_errors(
-    client: AsyncClient, config_dir: Path
-) -> None:
+async def test_complete_validation_errors(client: AsyncClient, config_dir: Path) -> None:
     token = _token()
 
     bad_scheme = await client.post(
@@ -819,9 +793,7 @@ async def test_complete_normalizes_schemesless_endpoint_to_http(
 async def test_test_s3_rejects_unknown_keys(client: AsyncClient) -> None:
     # ``force`` belongs to complete only; unknown keys are rejected (422)
     # instead of being silently dropped.
-    response = await client.post(
-        "/setup/test-s3", json={**PAYLOAD, "force": True}
-    )
+    response = await client.post("/setup/test-s3", json={**PAYLOAD, "force": True})
 
     assert response.status_code == 422, response.text
     _assert_secret_free(response.text)
@@ -881,12 +853,8 @@ def test_concurrent_completes_keep_bucket_and_secrets_consistent(
 
     assert errors == [], errors
     document = json.loads((config_dir / "settings.json").read_text(encoding="utf-8"))
-    written_secret = (
-        (config_dir / "secrets" / "s3_secret_key").read_text(encoding="utf-8").strip()
-    )
-    written_access = (
-        (config_dir / "secrets" / "s3_access_key").read_text(encoding="utf-8").strip()
-    )
+    written_secret = (config_dir / "secrets" / "s3_secret_key").read_text(encoding="utf-8").strip()
+    written_access = (config_dir / "secrets" / "s3_access_key").read_text(encoding="utf-8").strip()
     pairs = {
         "bucket-a": ("access-for-bucket-a", "secret-a-value"),
         "bucket-b": ("access-for-bucket-b", "secret-b-value"),
@@ -898,9 +866,7 @@ def test_concurrent_completes_keep_bucket_and_secrets_consistent(
     assert setup_service.setup_token_matches(token) is False
 
 
-async def test_post_complete_setup_routes_return_404(
-    client: AsyncClient, config_dir: Path
-) -> None:
+async def test_post_complete_setup_routes_return_404(client: AsyncClient, config_dir: Path) -> None:
     completed = await _complete(client, config_dir, force=True)
     assert completed.status_code == 200, completed.text
 
@@ -912,9 +878,7 @@ async def test_post_complete_setup_routes_return_404(
     _assert_secret_free(status.text, test_s3.text, complete.text)
 
 
-async def test_settings_s3_facts_after_completion(
-    client: AsyncClient, config_dir: Path
-) -> None:
+async def test_settings_s3_facts_after_completion(client: AsyncClient, config_dir: Path) -> None:
     await _complete(client, config_dir, force=True)
 
     response = await client.get("/api/settings/s3")
@@ -929,9 +893,7 @@ async def test_settings_s3_facts_after_completion(
     _assert_secret_free(response.text)
 
 
-async def test_pre_setup_gating_allowlist(
-    client: AsyncClient, config_dir: Path
-) -> None:
+async def test_pre_setup_gating_allowlist(client: AsyncClient, config_dir: Path) -> None:
     gated = await client.get("/api/shows")
     assert gated.status_code == 503, gated.text
     assert gated.json()["code"] == "setup_required"
@@ -1024,9 +986,7 @@ async def test_trusted_host_rejects_rebinding_style_host_post_setup(
 ) -> None:
     await _complete(client, config_dir, force=True)
 
-    rebinding = await client.get(
-        "/health", headers={"Host": "evil.example.com"}
-    )
+    rebinding = await client.get("/health", headers={"Host": "evil.example.com"})
     assert rebinding.status_code == 400
     _assert_secret_free(rebinding.text)
 
@@ -1472,9 +1432,7 @@ async def test_operator_endpoint_face_specific_overrides_legacy(
     _assert_secret_free(response.text)
 
 
-async def test_operator_endpoint_gated_pre_setup(
-    client: AsyncClient, config_dir: Path
-) -> None:
+async def test_operator_endpoint_gated_pre_setup(client: AsyncClient, config_dir: Path) -> None:
     response = await client.get("/api/settings/operator")
 
     assert response.status_code == 503, response.text

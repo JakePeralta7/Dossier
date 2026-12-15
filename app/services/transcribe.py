@@ -319,7 +319,6 @@ class TranscribeService(BaseService):
         temp_transcript = scratch / f"dossier-transcript-{token}.json.tmp"
         temp_srt = scratch / f"dossier-captions-{token}.srt.tmp"
         try:
-
             await _report(progress, 0.30, "extracting the program audio")
             async with pinned_source_path(
                 self._store,
@@ -496,9 +495,7 @@ class TranscribeService(BaseService):
                         "the published transcript was kept"
                     )
                 generation = snapshot_generation + 1
-                await store.copy(
-                    staging_transcript, transcript_key(prefix, generation)
-                )
+                await store.copy(staging_transcript, transcript_key(prefix, generation))
                 await store.copy(staging_srt, captions_key(prefix, generation))
                 episode.transcript_generation = generation
                 episode.transcript_sha256 = transcript_result.sha256
@@ -521,19 +518,13 @@ def _label_segments(
             continue
         start_s = max(0.0, float(segment.start_s))
         end_s = max(start_s, float(segment.end_s))
-        speaker = speaker_for(
-            TranscriptSegment(start_s=start_s, end_s=end_s, text=text), turns
-        )
-        labelled.append(
-            _LabelledSegment(start_s=start_s, end_s=end_s, text=text, speaker=speaker)
-        )
+        speaker = speaker_for(TranscriptSegment(start_s=start_s, end_s=end_s, text=text), turns)
+        labelled.append(_LabelledSegment(start_s=start_s, end_s=end_s, text=text, speaker=speaker))
     labelled.sort(key=lambda item: (item.start_s, item.end_s))
     return labelled
 
 
-def _duration(
-    transcript: Transcript, hint: float, segments: Sequence[_LabelledSegment]
-) -> float:
+def _duration(transcript: Transcript, hint: float, segments: Sequence[_LabelledSegment]) -> float:
     if transcript.duration_s > 0:
         return float(transcript.duration_s)
     if hint > 0:

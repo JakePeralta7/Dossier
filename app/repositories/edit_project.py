@@ -66,9 +66,7 @@ class EditProjectRepository(BaseRepository[EditProject]):
         )
         return list((await self._session.scalars(stmt)).all())
 
-    async def revision(
-        self, project_id: UUID, revision: int
-    ) -> EditProjectRevision | None:
+    async def revision(self, project_id: UUID, revision: int) -> EditProjectRevision | None:
         stmt = select(EditProjectRevision).where(
             EditProjectRevision.project_id == project_id,
             EditProjectRevision.revision == revision,

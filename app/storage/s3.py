@@ -255,9 +255,7 @@ class S3ObjectStore:
             if isinstance(error, dict) and error.get("Code") is not None:
                 code = str(error["Code"]).strip() or None
             metadata = response.get("ResponseMetadata") or {}
-            if isinstance(metadata, dict) and isinstance(
-                metadata.get("HTTPStatusCode"), int
-            ):
+            if isinstance(metadata, dict) and isinstance(metadata.get("HTTPStatusCode"), int):
                 status = metadata["HTTPStatusCode"]
         if code is not None:
             if code in _UNSUPPORTED_CODES:
@@ -269,13 +267,9 @@ class S3ObjectStore:
             if code in _CONFLICT_CODES:
                 return StorageError("object storage operation failed")
             if code in _ALREADY_EXISTS_CODES:
-                return StorageAlreadyExistsError(
-                    "object already exists in object storage"
-                )
+                return StorageAlreadyExistsError("object already exists in object storage")
             if code in _RANGE_CODES:
-                return StorageRangeNotSatisfiableError(
-                    "requested byte range not satisfiable"
-                )
+                return StorageRangeNotSatisfiableError("requested byte range not satisfiable")
             return StorageError("object storage operation failed")
         if status == 501:
             return StorageUnsupportedError(
@@ -288,9 +282,7 @@ class S3ObjectStore:
         if status == 412:
             return StorageAlreadyExistsError("object already exists in object storage")
         if status == 416:
-            return StorageRangeNotSatisfiableError(
-                "requested byte range not satisfiable"
-            )
+            return StorageRangeNotSatisfiableError("requested byte range not satisfiable")
         return StorageError("object storage operation failed")
 
     async def _call(self, func: Any, *args: Any, **kwargs: Any) -> Any:
@@ -308,9 +300,7 @@ class S3ObjectStore:
     async def head(self, key: str) -> ObjectHead | None:
         validate_object_key(key)
         try:
-            response = await self._call(
-                self._client.head_object, Bucket=self._bucket, Key=key
-            )
+            response = await self._call(self._client.head_object, Bucket=self._bucket, Key=key)
         except StorageNotFoundError:
             return None
         size = response.get("ContentLength") if isinstance(response, dict) else None
@@ -326,14 +316,10 @@ class S3ObjectStore:
 
     async def get_stream(self, key: str) -> StreamedObject:
         validate_object_key(key)
-        response = await self._call(
-            self._client.get_object, Bucket=self._bucket, Key=key
-        )
+        response = await self._call(self._client.get_object, Bucket=self._bucket, Key=key)
         return self._streamed(response)
 
-    async def get_range(
-        self, key: str, start: int, end: int | None = None
-    ) -> StreamedObject:
+    async def get_range(self, key: str, start: int, end: int | None = None) -> StreamedObject:
         validate_object_key(key)
         if start < 0 or (end is not None and end < start):
             raise StorageRangeNotSatisfiableError("requested byte range not satisfiable")
@@ -346,9 +332,7 @@ class S3ObjectStore:
 
     async def presigned_get_url(self, key: str, *, expires_s: int) -> str:
         validate_object_key(key)
-        clamped = max(
-            _PRESIGNED_MIN_EXPIRES_S, min(_PRESIGNED_MAX_EXPIRES_S, int(expires_s))
-        )
+        clamped = max(_PRESIGNED_MIN_EXPIRES_S, min(_PRESIGNED_MAX_EXPIRES_S, int(expires_s)))
         url = await self._call(
             self._client.generate_presigned_url,
             "get_object",
@@ -359,9 +343,7 @@ class S3ObjectStore:
             raise StorageError("object storage operation failed")
         return url
 
-    def _validate_range_response(
-        self, response: Any, start: int, end: int | None
-    ) -> None:
+    def _validate_range_response(self, response: Any, start: int, end: int | None) -> None:
         """Require the provider's range shape to match the request exactly.
 
         The endpoint is unverified: a provider that ignores ``Range``
@@ -384,9 +366,7 @@ class S3ObjectStore:
         content_range = response.get("ContentRange")
         if content_range is None:
             reject(
-                StorageUnsupportedError(
-                    "object storage operation is not supported by this backend"
-                )
+                StorageUnsupportedError("object storage operation is not supported by this backend")
             )
         match = (
             _CONTENT_RANGE_RE.match(content_range.strip())
@@ -484,9 +464,7 @@ class S3ObjectStore:
         chunks: list[bytes] = []
         size = 0
         while True:
-            chunk = await anyio.to_thread.run_sync(
-                partial(read_up_to, stream, CHUNK_SIZE)
-            )
+            chunk = await anyio.to_thread.run_sync(partial(read_up_to, stream, CHUNK_SIZE))
             if not chunk:
                 break
             digest.update(chunk)
@@ -522,9 +500,7 @@ class S3ObjectStore:
         buffered: list[bytes] = []
         total = 0
         while total <= self._multipart_threshold:
-            chunk = await anyio.to_thread.run_sync(
-                partial(read_up_to, stream, self._part_size)
-            )
+            chunk = await anyio.to_thread.run_sync(partial(read_up_to, stream, self._part_size))
             if not chunk:
                 data = b"".join(buffered)
                 await self._call(
@@ -573,9 +549,7 @@ class S3ObjectStore:
             part_number = 0
             for buffered in initial_parts:
                 part_number += 1
-                etags[part_number] = await self._upload_part(
-                    key, upload_id, part_number, buffered
-                )
+                etags[part_number] = await self._upload_part(key, upload_id, part_number, buffered)
             if self._upload_concurrency <= 1:
                 while True:
                     part = await anyio.to_thread.run_sync(
@@ -586,9 +560,7 @@ class S3ObjectStore:
                     digest.update(part)
                     size += len(part)
                     part_number += 1
-                    etags[part_number] = await self._upload_part(
-                        key, upload_id, part_number, part
-                    )
+                    etags[part_number] = await self._upload_part(key, upload_id, part_number, part)
             else:
                 size += await self._upload_parts_concurrently(
                     key,
@@ -598,10 +570,7 @@ class S3ObjectStore:
                     digest=digest,
                     etags=etags,
                 )
-            parts = [
-                {"PartNumber": number, "ETag": etags[number]}
-                for number in sorted(etags)
-            ]
+            parts = [{"PartNumber": number, "ETag": etags[number]} for number in sorted(etags)]
             if not parts:
                 # A misleading size hint over an empty stream: publish empty.
                 await self._abort_quietly(key, upload_id)
@@ -652,9 +621,9 @@ class S3ObjectStore:
         caller's shielded abort runs exactly as on the serial path.
         """
 
-        send_stream, receive_stream = anyio.create_memory_object_stream[
-            tuple[int, bytes]
-        ](max_buffer_size=self._upload_concurrency)
+        send_stream, receive_stream = anyio.create_memory_object_stream[tuple[int, bytes]](
+            max_buffer_size=self._upload_concurrency
+        )
         bytes_read = 0
 
         async def reader() -> None:
@@ -681,9 +650,7 @@ class S3ObjectStore:
                     part_number, part = await receive_stream.receive()
                 except anyio.EndOfStream:
                     return
-                etags[part_number] = await self._upload_part(
-                    key, upload_id, part_number, part
-                )
+                etags[part_number] = await self._upload_part(key, upload_id, part_number, part)
 
         try:
             async with anyio.create_task_group() as task_group:
@@ -701,9 +668,7 @@ class S3ObjectStore:
             raise
         return bytes_read
 
-    async def _upload_part(
-        self, key: str, upload_id: str, part_number: int, body: bytes
-    ) -> str:
+    async def _upload_part(self, key: str, upload_id: str, part_number: int, body: bytes) -> str:
         response = await self._call(
             self._client.upload_part,
             Bucket=self._bucket,
@@ -775,9 +740,7 @@ class S3ObjectStore:
 
     # --------------------------------------------------- multipart listing
 
-    async def list_multipart_uploads(
-        self, prefix: str = ""
-    ) -> AsyncIterator[MultipartUploadEntry]:
+    async def list_multipart_uploads(self, prefix: str = "") -> AsyncIterator[MultipartUploadEntry]:
         """Exhaust every ``ListMultipartUploads`` page under ``prefix``.
 
         A truncated page without markers can never be exhausted, so it
@@ -798,8 +761,11 @@ class S3ObjectStore:
                 raise StorageError("object storage operation failed")
             entries: list[MultipartUploadEntry] = []
             for item in page.get("Uploads") or []:
-                if not isinstance(item, dict) or item.get("Key") is None \
-                        or item.get("UploadId") is None:
+                if (
+                    not isinstance(item, dict)
+                    or item.get("Key") is None
+                    or item.get("UploadId") is None
+                ):
                     raise StorageError("object storage operation failed")
                 entries.append(
                     MultipartUploadEntry(
@@ -808,7 +774,9 @@ class S3ObjectStore:
                         initiated=as_utc(item.get("Initiated")),
                     )
                 )
-            for entry in sorted(entries, key=lambda candidate: (candidate.key, candidate.upload_id)):
+            for entry in sorted(
+                entries, key=lambda candidate: (candidate.key, candidate.upload_id)
+            ):
                 yield entry
             if not page.get("IsTruncated"):
                 return
@@ -843,9 +811,7 @@ class S3ObjectStore:
     async def delete(self, key: str) -> None:
         validate_object_key(key)
         try:
-            await self._call(
-                self._client.delete_object, Bucket=self._bucket, Key=key
-            )
+            await self._call(self._client.delete_object, Bucket=self._bucket, Key=key)
         except StorageNotFoundError:
             # Unverified providers may error on a missing key DELETE; the
             # protocol is idempotent either way.

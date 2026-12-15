@@ -97,8 +97,7 @@ def read_sequence(content: bytes) -> SequenceFacts:
             found.append((str(key), sequence))
     if len(found) != 1:
         raise ExportError(
-            "the stored project must contain exactly one sequence, "
-            f"found {len(found)}"
+            f"the stored project must contain exactly one sequence, found {len(found)}"
         )
     key, sequence = found[0]
     try:
@@ -169,9 +168,7 @@ def _timeline(
         for track in caption_tracks:
             for clip in _clips(track):
                 end = max(end, _int(clip.get("start")) + _int(clip.get("duration")))
-    cut_starts = tuple(
-        sorted({round(ticks_to_seconds(start), 3) for start in starts})
-    )
+    cut_starts = tuple(sorted({round(ticks_to_seconds(start), 3) for start in starts}))
     return end, cut_starts, has_audio
 
 
@@ -187,9 +184,7 @@ def _clips(track: object) -> list[dict[str, Any]]:
 # ------------------------------------------------------------------ command
 
 
-def export_commands(
-    facts: SequenceFacts, *, project: Path, target: Path
-) -> list[dict[str, Any]]:
+def export_commands(facts: SequenceFacts, *, project: Path, target: Path) -> list[dict[str, Any]]:
     """The JSONL commands of one export: open the revision, render it."""
 
     return [
@@ -237,21 +232,15 @@ async def run_export(
     """
 
     commands = export_commands(facts, project=project, target=target)
-    results = await runner.run_script(
-        commands, timeout_s=timeout_s, log_path=log_path
-    )
+    results = await runner.run_script(commands, timeout_s=timeout_s, log_path=log_path)
     if len(results) != len(commands):
-        raise ExportError(
-            f"FilmCraft returned {len(results)} results for {len(commands)} commands"
-        )
+        raise ExportError(f"FilmCraft returned {len(results)} results for {len(commands)} commands")
     payload = results[-1].get("result")
     payload = payload if isinstance(payload, dict) else {}
     offline = payload.get("offlineMedia")
     if offline:
         count = len(offline) if isinstance(offline, list) else 1
-        raise ExportError(
-            f"FilmCraft could not read {count} media item(s) during the export"
-        )
+        raise ExportError(f"FilmCraft could not read {count} media item(s) during the export")
     written = payload.get("result")
     if (
         isinstance(written, dict)
@@ -285,9 +274,7 @@ async def validate_export(
     if size <= 0:
         raise ExportError("the exported file is empty")
     if size > max_bytes:
-        raise ExportError(
-            f"the exported file is {size} bytes; the limit is {max_bytes}"
-        )
+        raise ExportError(f"the exported file is {size} bytes; the limit is {max_bytes}")
     try:
         result = await probe(path)
     except MediaError as exc:
@@ -295,9 +282,7 @@ async def validate_export(
 
     videos = result.video_streams
     if len(videos) != 1:
-        raise ExportError(
-            f"the export must have exactly one video stream, found {len(videos)}"
-        )
+        raise ExportError(f"the export must have exactly one video stream, found {len(videos)}")
     video = videos[0]
     if video.codec != "h264":
         raise ExportError(f"the export video codec is {video.codec!r}, expected h264")
@@ -320,9 +305,7 @@ async def validate_export(
         if result.audio is None:
             raise ExportError("the export has no audio stream")
         if result.audio.codec != "aac":
-            raise ExportError(
-                f"the export audio codec is {result.audio.codec!r}, expected aac"
-            )
+            raise ExportError(f"the export audio codec is {result.audio.codec!r}, expected aac")
     return result
 
 

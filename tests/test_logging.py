@@ -27,9 +27,7 @@ TOKEN = "ZXBpc29kZQ.1735689600.1a2b3c"
         ),
         (
             "/api/episodes/e/edit/media/name.mp4?token=" + TOKEN + "&range=1",
-            "/api/episodes/e/edit/media/name.mp4?token="
-            + REDACTED
-            + "&range=1",
+            "/api/episodes/e/edit/media/name.mp4?token=" + REDACTED + "&range=1",
         ),
         (
             "/api/episodes/e/edit/project?browser=1&token=" + TOKEN,
@@ -37,10 +35,7 @@ TOKEN = "ZXBpc29kZQ.1735689600.1a2b3c"
         ),
         (
             "/api/episodes/e/edit/project?token=" + TOKEN + "&token=" + TOKEN,
-            "/api/episodes/e/edit/project?token="
-            + REDACTED
-            + "&token="
-            + REDACTED,
+            "/api/episodes/e/edit/project?token=" + REDACTED + "&token=" + REDACTED,
         ),
         ("/api/episodes/e/edit/project?browser=1", "/api/episodes/e/edit/project?browser=1"),
         # A malformed value is still redacted, not echoed.
@@ -68,16 +63,14 @@ def test_redact_token_rewrites_only_the_query_value(text: str, expected: str) ->
             ),
             (
                 '127.0.0.1:1234 - "GET '
-                f"/api/episodes/e/edit/media/name.mp4?token={REDACTED} HTTP/1.1\" 206"
+                f'/api/episodes/e/edit/media/name.mp4?token={REDACTED} HTTP/1.1" 206'
             ),
         ),
         ("/edit/media?token=" + TOKEN, None, "/edit/media?token=" + REDACTED),
     ],
 )
 def test_the_filter_redacts_record_shapes(message, args, expected) -> None:  # type: ignore[no-untyped-def]
-    record = logging.LogRecord(
-        ACCESS_LOGGER, logging.INFO, __file__, 0, message, args, None
-    )
+    record = logging.LogRecord(ACCESS_LOGGER, logging.INFO, __file__, 0, message, args, None)
 
     assert TokenRedactionFilter().filter(record) is True
     rendered = record.getMessage()
@@ -106,9 +99,7 @@ def test_installing_is_idempotent_and_reaches_the_access_logger() -> None:
     install_access_log_redaction()
     install_access_log_redaction()
     logger = logging.getLogger(ACCESS_LOGGER)
-    filters = [
-        item for item in logger.filters if isinstance(item, TokenRedactionFilter)
-    ]
+    filters = [item for item in logger.filters if isinstance(item, TokenRedactionFilter)]
     assert len(filters) == 1
 
 
@@ -141,4 +132,3 @@ def test_a_real_access_log_record_is_redacted() -> None:
     rendered = stream.getvalue()
     assert TOKEN not in rendered
     assert f"token={REDACTED}" in rendered
-

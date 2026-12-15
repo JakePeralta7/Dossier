@@ -249,9 +249,7 @@ def join_segments(intervals: list[Interval], gap_s: float) -> list[Interval]:
     return merged
 
 
-def intersection_intervals(
-    left: list[Interval], right: list[Interval]
-) -> list[Interval]:
+def intersection_intervals(left: list[Interval], right: list[Interval]) -> list[Interval]:
     """Merged intersections of two sorted disjoint interval lists."""
 
     result: list[Interval] = []
@@ -277,9 +275,7 @@ def intersection_seconds(left: list[Interval], right: list[Interval]) -> float:
 
     return sum(
         end - start
-        for start, end in intersection_intervals(
-            merge_intervals(left), merge_intervals(right)
-        )
+        for start, end in intersection_intervals(merge_intervals(left), merge_intervals(right))
     )
 
 
@@ -318,11 +314,7 @@ def overlapped_seconds(unions_by_person: dict[UUID, list[Interval]]) -> float:
             active += events[index][1]
             index += 1
         previous = moment
-    return sum(
-        end - start
-        for start, end in stretches
-        if end - start >= MIN_OVERLAP_EVENT_S
-    )
+    return sum(end - start for start, end in stretches if end - start >= MIN_OVERLAP_EVENT_S)
 
 
 def pairwise_overlap(
@@ -369,9 +361,7 @@ def pairwise_overlap(
     return result
 
 
-def _covering(
-    segments: list[Interval], starts: list[float], moment: float
-) -> Interval | None:
+def _covering(segments: list[Interval], starts: list[float], moment: float) -> Interval | None:
     """The segment covering moment (start <= moment < end), if any."""
 
     index = bisect.bisect_right(starts, moment) - 1
@@ -396,13 +386,8 @@ def interruption_counts(
     continues at least INTERRUPT_MIN_CONTINUE_S past A's end.
     """
 
-    starts = {
-        pid: [start for start, _end in segs]
-        for pid, segs in segments_by_person.items()
-    }
-    counts: dict[UUID, tuple[int, int]] = {
-        pid: (0, 0) for pid in segments_by_person
-    }
+    starts = {pid: [start for start, _end in segs] for pid, segs in segments_by_person.items()}
+    counts: dict[UUID, tuple[int, int]] = {pid: (0, 0) for pid in segments_by_person}
     for interrupter, own in segments_by_person.items():
         attempts = 0
         successes = 0
@@ -435,10 +420,7 @@ def backchannel_counts(
     its end (the other speaker keeps the floor throughout).
     """
 
-    starts = {
-        pid: [start for start, _end in segs]
-        for pid, segs in segments_by_person.items()
-    }
+    starts = {pid: [start for start, _end in segs] for pid, segs in segments_by_person.items()}
     counts: dict[UUID, int] = {pid: 0 for pid in segments_by_person}
     for pid, own in segments_by_person.items():
         total = 0
@@ -482,9 +464,7 @@ def longest_pause(merged_union: list[Interval]) -> float:
     """Largest internal gap of a merged speech union (0 when none)."""
 
     longest = 0.0
-    for (_s1, end1), (start2, _e2) in zip(
-        merged_union, merged_union[1:], strict=False
-    ):
+    for (_s1, end1), (start2, _e2) in zip(merged_union, merged_union[1:], strict=False):
         longest = max(longest, start2 - end1)
     return longest
 
@@ -573,9 +553,7 @@ class StatsService(BaseService):
             overlapped_s=data.overlapped_s,
             overlapped_pct_runtime=_pct(data.overlapped_s, data.runtime_s),
             silence_s=data.silence_s,
-            silence_ratio=(data.silence_s / data.runtime_s)
-            if data.runtime_s > 0
-            else 0.0,
+            silence_ratio=(data.silence_s / data.runtime_s) if data.runtime_s > 0 else 0.0,
             pairwise=_pair_rows(data.pairwise, _names(data.persons)),
             median_response_latency_s=(
                 float(statistics.median(data.latencies)) if data.latencies else None
@@ -588,19 +566,13 @@ class StatsService(BaseService):
 
     async def season_stats(self, show_id: UUID, season_id: UUID) -> RollupStats:
         await self._uow.repository(Show).require(show_id)
-        season = await self._uow.repo(SeasonRepository).require_for_show(
-            show_id, season_id
-        )
-        episodes = await self._uow.repo(EpisodeRepository).list_all_for_rollup(
-            show_id, season_id
-        )
+        season = await self._uow.repo(SeasonRepository).require_for_show(show_id, season_id)
+        episodes = await self._uow.repo(EpisodeRepository).list_all_for_rollup(show_id, season_id)
         return await self._rollup(episodes, "season", show_id, season.id)
 
     async def show_stats(self, show_id: UUID) -> RollupStats:
         await self._uow.repository(Show).require(show_id)
-        episodes = await self._uow.repo(EpisodeRepository).list_all_for_rollup(
-            show_id
-        )
+        episodes = await self._uow.repo(EpisodeRepository).list_all_for_rollup(show_id)
         return await self._rollup(episodes, "show", show_id, None)
 
     async def _rollup(
@@ -616,9 +588,7 @@ class StatsService(BaseService):
             for pid, person in data.persons.items():
                 row = pooled.get(pid)
                 if row is None:
-                    row = _PersonIntermediate(
-                        person_id=pid, person_name=person.person_name
-                    )
+                    row = _PersonIntermediate(person_id=pid, person_name=person.person_name)
                     pooled[pid] = row
                 row.speaking_s += person.speaking_s
                 row.turn_durations.extend(person.turn_durations)
@@ -639,18 +609,14 @@ class StatsService(BaseService):
         overlapped = sum(d.overlapped_s for d in intermediates)
         silence = sum(d.silence_s for d in intermediates)
         latencies = [gap for d in intermediates for gap in d.latencies]
-        pairwise: dict[tuple[UUID, UUID], tuple[float, int]] = defaultdict(
-            lambda: (0.0, 0)
-        )
+        pairwise: dict[tuple[UUID, UUID], tuple[float, int]] = defaultdict(lambda: (0.0, 0))
         for data in intermediates:
             for pair, (seconds, events) in data.pairwise.items():
                 prev_s, prev_e = pairwise[pair]
                 pairwise[pair] = (prev_s + seconds, prev_e + events)
         names = {pid: row.person_name for pid, row in pooled.items()}
         coverage = _rollup_coverage(intermediates)
-        pseudo = _TotalsView(
-            runtime_s=runtime, total_speaking_s=total_speaking
-        )
+        pseudo = _TotalsView(runtime_s=runtime, total_speaking_s=total_speaking)
         cast_sizes = [d.cast_size for d in intermediates]
         return RollupStats(
             scope=scope,
@@ -659,9 +625,7 @@ class StatsService(BaseService):
             episode_count=len(intermediates),
             runtime_s=runtime,
             cast_sizes=cast_sizes,
-            cast_size_mean=(
-                statistics.fmean(cast_sizes) if cast_sizes else 0.0
-            ),
+            cast_size_mean=(statistics.fmean(cast_sizes) if cast_sizes else 0.0),
             total_speaking_s=total_speaking,
             speech_s=speech,
             overlapped_s=overlapped,
@@ -669,33 +633,21 @@ class StatsService(BaseService):
             silence_s=silence,
             silence_ratio=(silence / runtime) if runtime > 0 else 0.0,
             pairwise=_pair_rows(dict(pairwise), names),
-            median_response_latency_s=(
-                float(statistics.median(latencies)) if latencies else None
-            ),
+            median_response_latency_s=(float(statistics.median(latencies)) if latencies else None),
             response_latency_count=len(latencies),
-            longest_pause_s=max(
-                (d.longest_pause_s for d in intermediates), default=0.0
-            ),
-            audit_flag_episodes=sum(
-                1 for d in intermediates if d.audit_flagged
-            ),
+            longest_pause_s=max((d.longest_pause_s for d in intermediates), default=0.0),
+            audit_flag_episodes=sum(1 for d in intermediates if d.audit_flagged),
             persons=_person_rows(list(pooled.values()), pseudo),
             coverage=coverage,
         )
 
     async def _episode_intermediate(self, episode: Episode) -> _EpisodeIntermediate:
-        turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(
-            episode.id
-        )
-        people = await self._uow.repo(PersonRepository).list_by_show(
-            episode.show_id
-        )
+        turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(episode.id)
+        people = await self._uow.repo(PersonRepository).list_by_show(episode.show_id)
         names: dict[UUID, str] = {person.id: str(person.name) for person in people}
 
         raw_runtime = float(cast(Any, episode.duration_s)) if episode.duration_s else 0.0
-        last_end = max(
-            (float(cast(Any, t.end_s)) for t in turns), default=0.0
-        )
+        last_end = max((float(cast(Any, t.end_s)) for t in turns), default=0.0)
         runtime = raw_runtime if raw_runtime > 0 else last_end
 
         def clipped(intervals: list[Interval]) -> list[Interval]:
@@ -725,9 +677,7 @@ class StatsService(BaseService):
         def person_row(pid: UUID) -> _PersonIntermediate:
             row = persons.get(pid)
             if row is None:
-                row = _PersonIntermediate(
-                    person_id=pid, person_name=names.get(pid, "Unknown")
-                )
+                row = _PersonIntermediate(person_id=pid, person_name=names.get(pid, "Unknown"))
                 persons[pid] = row
             return row
 
@@ -741,18 +691,14 @@ class StatsService(BaseService):
             row.speaking_s = sum(e - s for s, e in union)
             row.turn_durations = durations.get(pid, [])
             row.appearances_speaking = 1 if row.speaking_s > 0 else 0
-            segments_by_person[pid] = join_segments(
-                clipped(intervals), SEGMENT_JOIN_GAP_S
-            )
+            segments_by_person[pid] = join_segments(clipped(intervals), SEGMENT_JOIN_GAP_S)
 
         speech_union = merge_intervals(clipped(all_intervals))
         speech_s = sum(e - s for s, e in speech_union)
         silence_s = max(0.0, runtime - speech_s) if runtime > 0 else 0.0
 
         # Transcript: reuse the enriched read (Task 5 segment rule).
-        segments_raw, transcript_available = await self._transcript_segments(
-            episode.id
-        )
+        segments_raw, transcript_available = await self._transcript_segments(episode.id)
         seg_total = len(segments_raw)
         seg_attributed = 0
         seg_duration = 0.0
@@ -766,7 +712,7 @@ class StatsService(BaseService):
             try:
                 s_start = float(seg.get("start_s", 0.0))
                 s_end = float(seg.get("end_s", 0.0))
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 continue
             duration = max(0.0, s_end - s_start)
             seg_duration += duration
@@ -787,21 +733,15 @@ class StatsService(BaseService):
             row.segment_s += duration
             attributed_sequence.append((s_start, s_end, pid))
             confidence = seg.get("speaker_confidence")
-            if isinstance(confidence, (int, float)) and not isinstance(
-                confidence, bool
-            ):
+            if isinstance(confidence, (int, float)) and not isinstance(confidence, bool):
                 confidence_sum += float(confidence)
                 confidence_count += 1
         attributed_sequence.sort()
         latencies = response_latencies(attributed_sequence)
 
         # Screen: union of confirmed-assigned, non-excluded face tracks.
-        tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(
-            episode.id
-        )
-        assignments = await self._uow.repo(
-            FaceIdentityMatchRepository
-        ).list_for_episode(episode.id)
+        tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(episode.id)
+        assignments = await self._uow.repo(FaceIdentityMatchRepository).list_for_episode(episode.id)
         track_by_id = {track.id: track for track in tracks}
         screen_intervals: dict[UUID, list[Interval]] = defaultdict(list)
         for assignment in assignments:
@@ -820,9 +760,7 @@ class StatsService(BaseService):
             row.appearances_visible = 1 if row.screen_s > 0 else 0
 
         for _pid, row in persons.items():
-            row.speaking_visible_s = intersection_seconds(
-                row.speaking_union, row.screen_union
-            )
+            row.speaking_visible_s = intersection_seconds(row.speaking_union, row.screen_union)
 
         # Conversation events on gap-joined segments.
         pair_data = pairwise_overlap(speaking_unions, segments_by_person)
@@ -835,9 +773,9 @@ class StatsService(BaseService):
             row.backchannels = backchannels.get(pid, 0)
 
         # Audit flags (Task 4 rows, joined verbatim).
-        audit_rows = await self._uow.repo(
-            EpisodeSpeakerAuditRepository
-        ).list_for_episode_detailed(episode.id)
+        audit_rows = await self._uow.repo(EpisodeSpeakerAuditRepository).list_for_episode_detailed(
+            episode.id
+        )
         audit_flagged = False
         for audit_row, _name in audit_rows:
             row = person_row(audit_row.person_id)
@@ -875,35 +813,29 @@ class StatsService(BaseService):
                     cleared_count += 1
                 missing_seen.update(missing)
             row.clusters_cleared = cleared_count
-            row.cleared = (
-                cleared_count == row.clusters_total and row.clusters_total > 0
-            )
-            row.clearance_missing = [
-                item for item in canonical_missing if item in missing_seen
-            ]
+            row.cleared = cleared_count == row.clusters_total and row.clusters_total > 0
+            row.clearance_missing = [item for item in canonical_missing if item in missing_seen]
         for _pid, row in persons.items():
             if row.clusters_total == 0:
                 # Speaking/visible/audited person with no matched speaker
                 # cluster: not cleared, and the reason is the review
                 # vocabulary for a missing match row.
                 row.cleared = False
-                row.clearance_missing = ["no match"] if (
-                    row.speaking_s > 0 or row.screen_s > 0 or row.audit is not None
-                ) else row.clearance_missing
+                row.clearance_missing = (
+                    ["no match"]
+                    if (row.speaking_s > 0 or row.screen_s > 0 or row.audit is not None)
+                    else row.clearance_missing
+                )
 
         face_overview = await match_service.face_clusters(episode.id)
         unassigned_clusters = sum(
             1 for cluster in face_overview.clusters if cluster.person_id is None
         )
 
-        asd_available, chunked, legacy, frame_intervals = await self._asd_coverage(
-            episode
-        )
+        asd_available, chunked, legacy, frame_intervals = await self._asd_coverage(episode)
         frame_union = merge_intervals(clipped(frame_intervals))
         asd_frame_s = sum(e - s for s, e in frame_union)
-        asd_covered = (
-            intersection_seconds(speech_union, frame_union) if frame_union else 0.0
-        )
+        asd_covered = intersection_seconds(speech_union, frame_union) if frame_union else 0.0
 
         turns_attributed = sum(1 for t in turns if t.resolved_person_id is not None)
         coverage = CoverageStats(
@@ -912,18 +844,12 @@ class StatsService(BaseService):
             segments_attributed_pct=_pct(float(seg_attributed), float(seg_total)),
             segment_duration_s=seg_duration,
             segment_duration_attributed_s=seg_duration_attributed,
-            segment_duration_attributed_pct=_pct(
-                seg_duration_attributed, seg_duration
-            ),
+            segment_duration_attributed_pct=_pct(seg_duration_attributed, seg_duration),
             turns_total=len(turns),
             turns_attributed=turns_attributed,
-            turns_attributed_pct=_pct(
-                float(turns_attributed), float(len(turns))
-            ),
+            turns_attributed_pct=_pct(float(turns_attributed), float(len(turns))),
             unattributed_s=union_seconds(clipped(unattributed_intervals)),
-            unattributed_segment_s=max(
-                0.0, seg_duration - seg_duration_attributed
-            ),
+            unattributed_segment_s=max(0.0, seg_duration - seg_duration_attributed),
             asd_available=asd_available,
             asd_scored_share_pct=_pct(asd_covered, speech_s),
             asd_chunked_entries=chunked,
@@ -957,23 +883,17 @@ class StatsService(BaseService):
             audit_flagged=audit_flagged,
         )
 
-    async def _transcript_segments(
-        self, episode_id: UUID
-    ) -> tuple[list[Any], bool]:
+    async def _transcript_segments(self, episode_id: UUID) -> tuple[list[Any], bool]:
         try:
-            payload = await TrackService(
-                self._uow, store=self._store
-            ).get_transcript(episode_id)
-        except (NotFoundError, InvalidOperationError):
+            payload = await TrackService(self._uow, store=self._store).get_transcript(episode_id)
+        except NotFoundError, InvalidOperationError:
             return [], False
         segments = payload.get("segments")
         if not isinstance(segments, list):
             return [], True
         return list(segments), True
 
-    async def _asd_coverage(
-        self, episode: Episode
-    ) -> tuple[bool, int, int, list[Interval]]:
+    async def _asd_coverage(self, episode: Episode) -> tuple[bool, int, int, list[Interval]]:
         """Chunked-entry frame intervals from analysis/asd.json (best effort).
 
         Entries carrying a numeric start_s are chunked scoring output;
@@ -983,9 +903,7 @@ class StatsService(BaseService):
         """
 
         try:
-            sources = await self._uow.repo(SourceRepository).list_for_episode(
-                episode.id
-            )
+            sources = await self._uow.repo(SourceRepository).list_for_episode(episode.id)
             prefix = await resolve_workspace_prefix(self._store, episode, sources)
             key = analysis_key(prefix, "asd.json")
             head = await self._store.head(key)
@@ -1079,19 +997,13 @@ def _person_rows(
                 mean_turn_s=_mean(row.turn_durations),
                 median_turn_s=_median(row.turn_durations),
                 words=row.words,
-                words_per_minute=(
-                    row.words / (row.segment_s / 60.0) if row.segment_s > 0 else 0.0
-                ),
+                words_per_minute=(row.words / (row.segment_s / 60.0) if row.segment_s > 0 else 0.0),
                 segment_s=row.segment_s,
-                longest_monologue_s=(
-                    max(row.turn_durations) if row.turn_durations else 0.0
-                ),
+                longest_monologue_s=(max(row.turn_durations) if row.turn_durations else 0.0),
                 screen_s=row.screen_s,
                 screen_pct_runtime=_pct(row.screen_s, runtime),
                 speaking_visible_s=row.speaking_visible_s,
-                speaking_visible_share_pct=_pct(
-                    row.speaking_visible_s, row.speaking_s
-                ),
+                speaking_visible_share_pct=_pct(row.speaking_visible_s, row.speaking_s),
                 interruptions=row.interruptions,
                 interruption_attempts=row.interruption_attempts,
                 successful_interruption_rate=(

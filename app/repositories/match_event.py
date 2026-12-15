@@ -19,9 +19,5 @@ class MatchEventRepository(BaseRepository[MatchEvent]):
         return (MatchEvent.created_at, MatchEvent.id)
 
     async def list_for_episode(self, episode_id: UUID) -> list[MatchEvent]:
-        stmt = (
-            self._select()
-            .where(MatchEvent.episode_id == episode_id)
-            .order_by(*self._order_by())
-        )
+        stmt = self._select().where(MatchEvent.episode_id == episode_id).order_by(*self._order_by())
         return list((await self._session.scalars(stmt)).all())

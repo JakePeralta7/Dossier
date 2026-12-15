@@ -87,9 +87,7 @@ class FasterWhisperTranscriber:
             self.requested_device.strip().lower() == "auto"
         )
         cuda_count = _cuda_device_count() if probe else 0
-        self.device, self.compute_type = resolve_asr_device(
-            self.requested_device, cuda_count
-        )
+        self.device, self.compute_type = resolve_asr_device(self.requested_device, cuda_count)
         if probe and self.device == "cpu":
             logger.warning(
                 "ASR device fallback: requested device %r but no CUDA device "
@@ -106,9 +104,7 @@ class FasterWhisperTranscriber:
                 self.compute_type,
             )
 
-        missing = [
-            name for name in SNAPSHOT_FILES if not (self.model_path / name).is_file()
-        ]
+        missing = [name for name in SNAPSHOT_FILES if not (self.model_path / name).is_file()]
         if missing:
             raise AsrBackendError(
                 "the faster-whisper model snapshot is incomplete: "
@@ -133,9 +129,7 @@ class FasterWhisperTranscriber:
         except Exception as exc:  # noqa: BLE001 - the runtime raises many types
             # ``from None``: the original message quotes the model path, and the
             # worker logs the exception chain.
-            raise AsrBackendError(
-                failure("load", self.model, exc, self.model_path)
-            ) from None
+            raise AsrBackendError(failure("load", self.model, exc, self.model_path)) from None
 
     def transcribe(self, audio: Path, *, language: str | None) -> Transcript:
         """Transcribe the whole file; faster-whisper segments and timestamps it."""

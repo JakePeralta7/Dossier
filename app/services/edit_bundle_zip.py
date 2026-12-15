@@ -104,9 +104,7 @@ async def zip_archive(
     local = _local_header(project_name.encode("utf-8"), len(project_bytes), limit)
     crc = zlib.crc32(project_bytes)
     directory.append(
-        _central_record(
-            project_name.encode("utf-8"), crc, len(project_bytes), offset, limit
-        )
+        _central_record(project_name.encode("utf-8"), crc, len(project_bytes), offset, limit)
     )
     offset += len(local)
     yield local
@@ -128,9 +126,7 @@ async def zip_archive(
         streamed = await entry.store.get_stream(entry.key)
         try:
             while True:
-                chunk = await anyio.to_thread.run_sync(
-                    partial(streamed.stream.read, chunk_bytes)
-                )
+                chunk = await anyio.to_thread.run_sync(partial(streamed.stream.read, chunk_bytes))
                 if not chunk:
                     break
                 crc = zlib.crc32(chunk, crc)
@@ -139,19 +135,13 @@ async def zip_archive(
                 yield chunk
         finally:
             with anyio.CancelScope(shield=True):
-                await anyio.to_thread.run_sync(
-                    partial(_close_quietly, streamed.stream)
-                )
+                await anyio.to_thread.run_sync(partial(_close_quietly, streamed.stream))
         if written != entry.size_bytes:
-            raise StorageError(
-                "the stored object size changed while it was streaming"
-            )
+            raise StorageError("the stored object size changed while it was streaming")
         descriptor = _descriptor(crc, written, limit)
         offset += len(descriptor)
         yield descriptor
-        directory.append(
-            _central_record(name, crc, written, header_offset, limit)
-        )
+        directory.append(_central_record(name, crc, written, header_offset, limit))
 
     start = offset
     central = b"".join(directory)
@@ -167,11 +157,7 @@ def _local_header(name: bytes, size_bytes: int, limit: int) -> bytes:
     """One local file header; zip64 (sizes in the extra field) when required."""
 
     zip64 = _is_zip64(size_bytes, limit)
-    extra = (
-        struct.pack("<HHQQ", _ZIP64_EXTRA_ID, 16, size_bytes, size_bytes)
-        if zip64
-        else b""
-    )
+    extra = struct.pack("<HHQQ", _ZIP64_EXTRA_ID, 16, size_bytes, size_bytes) if zip64 else b""
     sentinel = 0xFFFFFFFF if zip64 else 0
     return (
         _LOCAL.pack(
@@ -217,25 +203,29 @@ def _central_record(
         if fields
         else b""
     )
-    return _CENTRAL.pack(
-        _CENTRAL_SIGNATURE,
-        _ZIP64_VERSION if extra else _VERSION,
-        _ZIP64_VERSION if extra else _VERSION,
-        _name_flags(name),
-        _STORED,
-        _DOS_TIME,
-        _DOS_DATE,
-        crc,
-        0xFFFFFFFF if zip64 else size_bytes,
-        0xFFFFFFFF if zip64 else size_bytes,
-        len(name),
-        len(extra),
-        0,
-        0,
-        0,
-        0o600 << 16,
-        0xFFFFFFFF if overflowed_offset else header_offset,
-    ) + name + extra
+    return (
+        _CENTRAL.pack(
+            _CENTRAL_SIGNATURE,
+            _ZIP64_VERSION if extra else _VERSION,
+            _ZIP64_VERSION if extra else _VERSION,
+            _name_flags(name),
+            _STORED,
+            _DOS_TIME,
+            _DOS_DATE,
+            crc,
+            0xFFFFFFFF if zip64 else size_bytes,
+            0xFFFFFFFF if zip64 else size_bytes,
+            len(name),
+            len(extra),
+            0,
+            0,
+            0,
+            0o600 << 16,
+            0xFFFFFFFF if overflowed_offset else header_offset,
+        )
+        + name
+        + extra
+    )
 
 
 def _end_record(
@@ -244,9 +234,7 @@ def _end_record(
     """The end record, in its zip64 form when any 32-bit field would overflow."""
 
     if count < _SENTINEL_16 and central_size < limit and central_offset < limit:
-        return _END.pack(
-            _END_SIGNATURE, 0, 0, count, count, central_size, central_offset, 0
-        )
+        return _END.pack(_END_SIGNATURE, 0, 0, count, count, central_size, central_offset, 0)
     return (
         _ZIP64_END.pack(
             _ZIP64_END_SIGNATURE,

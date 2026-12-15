@@ -125,7 +125,6 @@ def test_tar_at_far_respects_trial_granularity() -> None:
     assert tar_at_far(target, non_target, 1e-4) == pytest.approx(2 / 3)
 
 
-
 def test_tar_at_far_degenerate_and_invalid() -> None:
     assert tar_at_far([], [0.1], 0.1) is None
     assert tar_at_far([0.9], [], 0.1) is None

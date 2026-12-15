@@ -143,11 +143,7 @@ def read_still(path: Path) -> StillInfo:
             header = handle.read(_HEADER_BYTES)
     except OSError as exc:
         raise QcError(f"the QC still {path.name} cannot be read") from exc
-    if (
-        len(header) < _HEADER_BYTES
-        or header[:8] != PNG_SIGNATURE
-        or header[12:16] != b"IHDR"
-    ):
+    if len(header) < _HEADER_BYTES or header[:8] != PNG_SIGNATURE or header[12:16] != b"IHDR":
         raise QcError(f"the QC still {path.name} is not a readable PNG")
     width = int.from_bytes(header[16:20])
     height = int.from_bytes(header[20:24])

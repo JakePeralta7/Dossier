@@ -63,9 +63,7 @@ def fake_store() -> FakeObjectStore:
 
 
 @pytest.fixture
-def service(
-    uow: UnitOfWork, resources_dir: Path, fake_store: FakeObjectStore
-) -> ResourceService:
+def service(uow: UnitOfWork, resources_dir: Path, fake_store: FakeObjectStore) -> ResourceService:
     return ResourceService(uow, resources_dir=resources_dir, store=fake_store)
 
 
@@ -241,9 +239,7 @@ async def test_resource_file_and_thumb_served_from_the_store(
     assert full.headers["cache-control"] == PRIVATE_REVALIDATE
     assert full.headers["content-length"] == str(len(body))
 
-    cached = await client.get(
-        url, headers={"If-None-Match": full.headers["etag"]}
-    )
+    cached = await client.get(url, headers={"If-None-Match": full.headers["etag"]})
     assert cached.status_code == 304
     assert cached.content == b""
 
@@ -262,9 +258,7 @@ async def test_resource_file_and_thumb_served_from_the_store(
         assert ignored.status_code == 200, header
         assert ignored.content == body
 
-    unsatisfiable = await client.get(
-        url, headers={"Range": f"bytes={len(body)}-"}
-    )
+    unsatisfiable = await client.get(url, headers={"Range": f"bytes={len(body)}-"})
     assert unsatisfiable.status_code == 416
     assert unsatisfiable.headers["content-range"] == f"bytes */{len(body)}"
     assert unsatisfiable.headers["content-type"] == "application/json"
@@ -299,11 +293,9 @@ async def test_resource_file_and_thumb_served_from_the_store(
     assert thumb.headers["content-type"] == "image/jpeg"
     assert thumb.headers["etag"] == f'"thumb-{row["sha256"]}"'
     assert thumb.content[:2] == b"\xff\xd8"
-    assert fake_store.objects[f'.thumbs/{row["sha256"]}.jpg'] == thumb.content
+    assert fake_store.objects[f".thumbs/{row['sha256']}.jpg"] == thumb.content
 
-    thumb_cached = await client.get(
-        thumb_url, headers={"If-None-Match": thumb.headers["etag"]}
-    )
+    thumb_cached = await client.get(thumb_url, headers={"If-None-Match": thumb.headers["etag"]})
     assert thumb_cached.status_code == 304
 
 
@@ -312,9 +304,7 @@ async def test_store_file_response_rejects_wrong_slice_from_store() -> None:
     must fail closed at the API helper instead of emitting a corrupt 206."""
 
     class FullBodyRangeStore(FakeObjectStore):
-        async def get_range(
-            self, key: str, start: int, end: int | None = None
-        ) -> StreamedObject:
+        async def get_range(self, key: str, start: int, end: int | None = None) -> StreamedObject:
             data = self.objects[key]
             return StreamedObject(
                 stream=io.BytesIO(data),

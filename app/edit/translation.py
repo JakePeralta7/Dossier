@@ -81,9 +81,7 @@ class _DuplicateKey(Exception):
 # --------------------------------------------------------------------- manifest
 
 
-def bind_media(
-    canonical: bytes, catalog: Mapping[str, tuple[str, str]]
-) -> dict[str, MediaBinding]:
+def bind_media(canonical: bytes, catalog: Mapping[str, tuple[str, str]]) -> dict[str, MediaBinding]:
     """Record one binding per canonical media item, keyed by virtual name.
 
     ``catalog`` maps a canonical media path to ``(virtual name, kind)`` for
@@ -113,8 +111,7 @@ def bind_media(
         entry = by_path.get(_normalize(effective))
         if entry is None:
             raise TranslationError(
-                "the canonical project references media that is not in the "
-                "editor session"
+                "the canonical project references media that is not in the editor session"
             )
         name, kind = entry
         if name in bindings:
@@ -163,8 +160,7 @@ def forward_project(
         binding = by_path.get(_normalize(effective))
         if binding is None:
             raise TranslationError(
-                "the canonical project references media that is not in the "
-                "editor session"
+                "the canonical project references media that is not in the editor session"
             )
         file = media.get("File")
         assert isinstance(file, dict)
@@ -215,9 +211,7 @@ def desktop_project(
     starts with ``/files/`` - is the browser's.
     """
 
-    document = _loads(
-        forward_project(canonical, bindings, host_roots=host_roots), canonical=False
-    )
+    document = _loads(forward_project(canonical, bindings, host_roots=host_roots), canonical=False)
     project = document["project"]
     assert isinstance(project, dict)
     for _, item in _items(project.get("items"), canonical=False):
@@ -290,12 +284,8 @@ def reverse_project(
         base_item = base_items.get(str(key))
         base_media = _media_payload(base_item) if base_item is not None else None
         if not isinstance(base_item, dict) or base_media is None:
-            raise _invalid(
-                "the project has a media item the canonical project does not"
-            )
-        base_effective = _saved_media_path(
-            base_saved, key
-        ) or _canonical_file_path(base_media)
+            raise _invalid("the project has a media item the canonical project does not")
+        base_effective = _saved_media_path(base_saved, key) or _canonical_file_path(base_media)
         if _normalize(base_effective) != _normalize(binding.canonical_path):
             raise _invalid("the project media does not match the canonical item")
         file = media.get("File")
@@ -331,7 +321,7 @@ def _loads(content: bytes, *, canonical: bool) -> dict[str, Any]:
         )
     except _DuplicateKey:
         raise error("the project has duplicate object keys") from None
-    except (UnicodeDecodeError, ValueError, RecursionError):
+    except UnicodeDecodeError, ValueError, RecursionError:
         raise error("the project is not valid JSON") from None
     if not isinstance(parsed, dict):
         raise error("the project must be a JSON object")
@@ -346,9 +336,7 @@ def _parse_canonical(content: bytes) -> dict[str, Any]:
     return document
 
 
-def _require_document(
-    document: Mapping[str, Any], *, schema: int, canonical: bool
-) -> None:
+def _require_document(document: Mapping[str, Any], *, schema: int, canonical: bool) -> None:
     """Reject unknown/missing top-level keys, a wrong format or schema."""
 
     error = _untranslatable if canonical else _invalid
@@ -380,9 +368,9 @@ def _reject_constant(value: str) -> Any:
 
 
 def _dump(document: Mapping[str, Any]) -> bytes:
-    return json.dumps(
-        document, ensure_ascii=False, separators=(",", ":"), allow_nan=False
-    ).encode("utf-8")
+    return json.dumps(document, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode(
+        "utf-8"
+    )
 
 
 # ---------------------------------------------------------------------- shape
@@ -555,19 +543,13 @@ def _clear_paths(
     """Rewrite known media paths and clear every other host path to null."""
 
     if isinstance(value, dict):
-        return {
-            key: _clear_paths(item, by_path, host_roots)
-            for key, item in value.items()
-        }
+        return {key: _clear_paths(item, by_path, host_roots) for key, item in value.items()}
     if isinstance(value, list):
         return [_clear_paths(item, by_path, host_roots) for item in value]
     if (
         isinstance(value, str)
         and not value.startswith(FILES_PREFIX)
-        and (
-            _is_absolute_path(value)
-            or _contains_host_root(value, host_roots)
-        )
+        and (_is_absolute_path(value) or _contains_host_root(value, host_roots))
     ):
         binding = by_path.get(_normalize(value))
         return FILES_PREFIX + binding.name if binding is not None else None
@@ -587,9 +569,7 @@ def _strings(value: Any) -> Iterable[str]:
             yield from _strings(item)
 
 
-def _reject_host_paths(
-    document: Mapping[str, Any], host_roots: Sequence[str]
-) -> None:
+def _reject_host_paths(document: Mapping[str, Any], host_roots: Sequence[str]) -> None:
     """Defense in depth: never return bytes that carry a real host root."""
 
     for value in _strings(document):
@@ -599,9 +579,7 @@ def _reject_host_paths(
             )
 
 
-def _reject_browser_paths(
-    document: Mapping[str, Any], host_roots: Sequence[str]
-) -> None:
+def _reject_browser_paths(document: Mapping[str, Any], host_roots: Sequence[str]) -> None:
     """Reject real host roots anywhere and host paths in path-typed fields.
 
     User text is not a path: a caption ``/sighs`` or a label ``C:\\take 2`` is
@@ -657,9 +635,7 @@ def _reject_name_strings(value: Any) -> None:
 # ------------------------------------------------------------------ restoring
 
 
-def _restore_canonical_fields(
-    project: dict[str, Any], base_project: Mapping[str, Any]
-) -> None:
+def _restore_canonical_fields(project: dict[str, Any], base_project: Mapping[str, Any]) -> None:
     """Put the stripped project fields back exactly as the base had them."""
 
     for key in ("root", "saved_media_paths"):

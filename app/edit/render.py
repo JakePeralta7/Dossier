@@ -44,9 +44,7 @@ class RenderOutcome:
     stills: tuple[RenderedStill, ...]
 
 
-def default_times(
-    facts: SequenceFacts, *, max_stills: int = MAX_STILLS
-) -> tuple[float, ...]:
+def default_times(facts: SequenceFacts, *, max_stills: int = MAX_STILLS) -> tuple[float, ...]:
     """Cut boundaries plus evenly spaced frames, bounded and deduplicated.
 
     One still per cut start would explode on a long episode, so the cuts are
@@ -61,10 +59,7 @@ def default_times(
     # Reserve one slot for 0.0 and up to three for evenly spaced frames; the
     # rest goes to (evenly sampled) cut boundaries.
     evenly_count = min(3, max(0, max_stills - 1))
-    evenly = [
-        duration * (index + 0.5) / max(1, evenly_count)
-        for index in range(evenly_count)
-    ]
+    evenly = [duration * (index + 0.5) / max(1, evenly_count) for index in range(evenly_count)]
     cuts = [start for start in facts.cut_starts if 0.0 <= start <= duration]
     room = max(0, max_stills - 1 - evenly_count)
     if room:
@@ -94,27 +89,16 @@ def requested_times(
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError("render times must be numbers")
         if not math.isfinite(value) or value < 0 or value > duration:
-            raise ValueError(
-                f"render time {value!r} is outside the sequence (0..{duration:g}s)"
-            )
+            raise ValueError(f"render time {value!r} is outside the sequence (0..{duration:g}s)")
     return _normalized(seconds, duration=duration, max_stills=max_stills)
 
 
-def _normalized(
-    values: Sequence[float], *, duration: float, max_stills: int
-) -> tuple[float, ...]:
-    times = sorted(
-        {
-            round(min(max(0.0, float(value)), duration), 3)
-            for value in values
-        }
-    )
+def _normalized(values: Sequence[float], *, duration: float, max_stills: int) -> tuple[float, ...]:
+    times = sorted({round(min(max(0.0, float(value)), duration), 3) for value in values})
     if not times:
         return (0.0,)
     if len(times) > max_stills:
-        raise ValueError(
-            f"{len(times)} stills were requested; at most {max_stills} fit one render"
-        )
+        raise ValueError(f"{len(times)} stills were requested; at most {max_stills} fit one render")
     return tuple(times)
 
 

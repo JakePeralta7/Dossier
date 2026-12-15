@@ -17,9 +17,7 @@ SFX_DEFAULT_S = 1.0
 SFX_MIN_S = 0.25
 
 
-def sfx_place_commands(
-    *, item: int, start_s: float, duration_s: float
-) -> list[Command]:
+def sfx_place_commands(*, item: int, start_s: float, duration_s: float) -> list[Command]:
     """Place one imported SFX asset on A2 at its cue."""
 
     return [

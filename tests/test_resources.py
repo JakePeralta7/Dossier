@@ -216,9 +216,7 @@ async def test_hostile_filenames_stay_inside_resources(
     hostile: str,
 ) -> None:
     with upload(font_path, hostile) as item:
-        row = await service.create(
-            show.id, kind="font", name=f"Hostile {hostile!r}", upload=item
-        )
+        row = await service.create(show.id, kind="font", name=f"Hostile {hostile!r}", upload=item)
 
     # The hostile name never escapes the content-addressed bucket key.
     assert ".." not in Path(row.storage_path).parts
@@ -552,9 +550,7 @@ async def test_list_filters_archived_and_kind(
 async def test_cross_show_ids_are_404(
     service: ResourceService, show: Show, uow: UnitOfWork, font_path: Path
 ) -> None:
-    other = await uow.repository(Show).add(
-        ShowFactory.build(name=f"Other {new_uuid7().hex}")
-    )
+    other = await uow.repository(Show).add(ShowFactory.build(name=f"Other {new_uuid7().hex}"))
     other_id = other.id
     await uow.commit()
     with upload(font_path, "a.ttf") as item:
@@ -582,6 +578,7 @@ async def test_duplicate_name_on_create_is_409(
 
 
 # --- details -----------------------------------------------------------------
+
 
 @pytest.mark.parametrize(
     "details",

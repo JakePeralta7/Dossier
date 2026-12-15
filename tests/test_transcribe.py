@@ -107,11 +107,7 @@ def install_probe(
         duration_s=duration,
         size_bytes=1,
         video=VideoInfo(index=0, codec="h264", width=640, height=360, fps=25.0),
-        audio=(
-            AudioInfo(index=1, codec="aac", sample_rate=48_000, channels=2)
-            if audio
-            else None
-        ),
+        audio=(AudioInfo(index=1, codec="aac", sample_rate=48_000, channels=2) if audio else None),
     )
 
     async def fake_probe(path: Path | str) -> ProbeResult:
@@ -132,7 +128,6 @@ def install_extract(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Path, Path, d
 
     monkeypatch.setattr(transcribe_module, "extract_wav", fake_extract)
     return calls
-
 
 
 class PresignableStore(FakeObjectStore):
@@ -460,11 +455,7 @@ async def test_a_backend_failure_leaves_no_outputs_or_temp_audio(
         ).transcribe(episode.id)
 
     assert str(datasets_dir) not in str(excinfo.value)
-    assert not [
-        key
-        for key in store.objects
-        if "/transcript/" in key or "/captions/" in key
-    ]
+    assert not [key for key in store.objects if "/transcript/" in key or "/captions/" in key]
 
 
 async def test_a_cancelled_run_leaves_no_outputs_or_temp_audio(
@@ -500,11 +491,7 @@ async def test_a_cancelled_run_leaves_no_outputs_or_temp_audio(
     finally:
         release.set()
 
-    assert not [
-        key
-        for key in store.objects
-        if "/transcript/" in key or "/captions/" in key
-    ]
+    assert not [key for key in store.objects if "/transcript/" in key or "/captions/" in key]
 
 
 async def test_an_episode_without_audio_is_a_domain_error(
@@ -675,9 +662,7 @@ def test_resolve_language(
     # Folded in: the whisper snapshot follows the same Hebrew detection.
     monkeypatch.setattr(settings, "asr_model_path", Path("/models/default"))
     monkeypatch.setattr(settings, "asr_hebrew_model_path", Path("/models/hebrew"))
-    expected_path = (
-        Path("/models/hebrew") if expected == "he" else Path("/models/default")
-    )
+    expected_path = Path("/models/hebrew") if expected == "he" else Path("/models/default")
     assert resolve_whisper_path(show_language) == expected_path
 
 
@@ -739,7 +724,6 @@ def test_speaker_for_labels_by_turn_overlap(
     segment: TranscriptSegment, turns: Sequence[_TurnRef], expected: str | None
 ) -> None:
     assert speaker_for(segment, turns) == expected
-
 
 
 async def test_probe_reads_the_presigned_url_without_materialising_the_master(

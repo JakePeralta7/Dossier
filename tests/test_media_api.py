@@ -27,9 +27,7 @@ def fake_store() -> FakeObjectStore:
 
 
 @pytest.fixture
-def api_overrides(
-    uow: UnitOfWork, fake_store: FakeObjectStore
-) -> dict[Any, Any]:
+def api_overrides(uow: UnitOfWork, fake_store: FakeObjectStore) -> dict[Any, Any]:
     return {
         get_episode_service: lambda: EpisodeService(uow, store=fake_store),
         get_media_service: lambda: MediaService(uow, store=fake_store),
@@ -59,17 +57,13 @@ async def _season_id(client: AsyncClient, show_id: object) -> str:
     return response.json()["id"]
 
 
-async def _ingest(
-    client: AsyncClient, show_id: object, source: Path
-) -> dict[str, object]:
+async def _ingest(client: AsyncClient, show_id: object, source: Path) -> dict[str, object]:
     files: list[tuple[str, tuple[str, bytes, str]]] = []
     paths: list[str] = []
     for path in sorted(source.rglob("*")):
         if path.is_file():
             paths.append(path.relative_to(source).as_posix())
-            files.append(
-                ("files", (path.name, path.read_bytes(), "application/octet-stream"))
-            )
+            files.append(("files", (path.name, path.read_bytes(), "application/octet-stream")))
     response = await client.post(
         f"/api/shows/{show_id}/episodes/upload",
         data={
@@ -97,8 +91,8 @@ async def _media_target(
 
 
 async def test_media_full_and_ranged_playback(
-    client: AsyncClient, datasets: Path
-,
+    client: AsyncClient,
+    datasets: Path,
     fake_store: FakeObjectStore,
 ) -> None:
     source_dir = make_bundle(datasets / "incoming" / "bundle", spec=True)
@@ -155,8 +149,8 @@ async def test_duplicate_upload_returns_existing_episode_flagged(
 
 
 async def test_media_head_returns_get_headers_without_a_body(
-    client: AsyncClient, datasets: Path
-,
+    client: AsyncClient,
+    datasets: Path,
     fake_store: FakeObjectStore,
 ) -> None:
     url, _ = await _media_target(client, datasets, fake_store)
@@ -183,7 +177,9 @@ async def test_media_head_returns_get_headers_without_a_body(
 )
 async def test_media_if_range_uses_the_validator(
     stale: str,
-    client: AsyncClient, datasets: Path, fake_store: FakeObjectStore,
+    client: AsyncClient,
+    datasets: Path,
+    fake_store: FakeObjectStore,
 ) -> None:
     url, body = await _media_target(client, datasets, fake_store)
     initial = await client.get(url)
@@ -191,22 +187,18 @@ async def test_media_if_range_uses_the_validator(
     assert "etag" not in initial.headers
     last_modified = initial.headers["last-modified"]
 
-    matching = await client.get(
-        url, headers={"Range": "bytes=0-3", "If-Range": last_modified}
-    )
+    matching = await client.get(url, headers={"Range": "bytes=0-3", "If-Range": last_modified})
     assert matching.status_code == 206
     assert matching.content == body[:4]
 
-    stale_response = await client.get(
-        url, headers={"Range": "bytes=0-3", "If-Range": stale}
-    )
+    stale_response = await client.get(url, headers={"Range": "bytes=0-3", "If-Range": stale})
     assert stale_response.status_code == 200
     assert stale_response.content == body
 
 
 async def test_media_multi_range_returns_the_full_body(
-    client: AsyncClient, datasets: Path
-,
+    client: AsyncClient,
+    datasets: Path,
     fake_store: FakeObjectStore,
 ) -> None:
     url, body = await _media_target(client, datasets, fake_store)
@@ -216,16 +208,14 @@ async def test_media_multi_range_returns_the_full_body(
     assert valid.headers["content-length"] == str(len(body))
     assert valid.content == body
 
-    partially_unsatisfiable = await client.get(
-        url, headers={"Range": "bytes=0-1,999999999-"}
-    )
+    partially_unsatisfiable = await client.get(url, headers={"Range": "bytes=0-1,999999999-"})
     assert partially_unsatisfiable.status_code == 200
     assert partially_unsatisfiable.content == body
 
 
 async def test_media_oversized_range_digits_return_the_full_body(
-    client: AsyncClient, datasets: Path
-,
+    client: AsyncClient,
+    datasets: Path,
     fake_store: FakeObjectStore,
 ) -> None:
     """A 5000-digit Range must not reach int() (Python's digit cap -> 500)."""
@@ -244,8 +234,8 @@ async def test_media_oversized_range_digits_return_the_full_body(
 
 
 async def test_media_rejects_wrong_episode_and_missing_source(
-    client: AsyncClient, datasets: Path
-,
+    client: AsyncClient,
+    datasets: Path,
     fake_store: FakeObjectStore,
 ) -> None:
     source_dir = make_bundle(datasets / "incoming" / "bundle", spec=True)
@@ -263,20 +253,17 @@ async def test_media_rejects_wrong_episode_and_missing_source(
         )
     ).json()
 
-    wrong_episode = await client.get(
-        f"/api/episodes/{other['id']}/media/{source_id}"
-    )
+    wrong_episode = await client.get(f"/api/episodes/{other['id']}/media/{source_id}")
     assert wrong_episode.status_code == 404
 
-    missing = await client.get(
-        f"/api/episodes/{episode['id']}/media/{new_uuid7()}"
-    )
+    missing = await client.get(f"/api/episodes/{episode['id']}/media/{new_uuid7()}")
     assert missing.status_code == 404
 
 
 async def test_media_rejects_traversal(
-    client: AsyncClient, uow: UnitOfWork, datasets: Path
-,
+    client: AsyncClient,
+    uow: UnitOfWork,
+    datasets: Path,
     fake_store: FakeObjectStore,
 ) -> None:
     source_dir = make_bundle(datasets / "incoming" / "bundle", spec=True)
@@ -293,14 +280,14 @@ async def test_media_rejects_traversal(
         )
     )
 
-    response = await client.get(
-        f"/api/episodes/{episode['id']}/media/{evil.id}"
-    )
+    response = await client.get(f"/api/episodes/{episode['id']}/media/{evil.id}")
     assert response.status_code == 422
     assert response.json()["code"] == "InvalidOperationError"
 
 
-async def test_multipart_upload_route(client: AsyncClient, datasets: Path,
+async def test_multipart_upload_route(
+    client: AsyncClient,
+    datasets: Path,
     fake_store: FakeObjectStore,
 ) -> None:
     source_dir = make_bundle(datasets / "incoming" / "bundle", spec=True)
@@ -313,9 +300,7 @@ async def test_multipart_upload_route(client: AsyncClient, datasets: Path,
             continue
         relative = path.relative_to(source_dir).as_posix()
         relatives.append(relative)
-        files.append(
-            ("files", (relative, path.read_bytes(), "application/octet-stream"))
-        )
+        files.append(("files", (relative, path.read_bytes(), "application/octet-stream")))
 
     response = await client.post(
         f"/api/shows/{show['id']}/episodes/upload",
@@ -337,8 +322,8 @@ async def test_multipart_upload_route(client: AsyncClient, datasets: Path,
 
 
 async def test_multipart_upload_rejects_path_escape(
-    client: AsyncClient, datasets: Path
-,
+    client: AsyncClient,
+    datasets: Path,
     fake_store: FakeObjectStore,
 ) -> None:
     show = await _show(client, "Upload Escape Show")
@@ -358,8 +343,8 @@ async def test_multipart_upload_rejects_path_escape(
 
 
 async def test_ingest_route_rejects_source_path_for_managed_episode(
-    client: AsyncClient, datasets: Path
-,
+    client: AsyncClient,
+    datasets: Path,
     fake_store: FakeObjectStore,
 ) -> None:
     show = await _show(client, "Reingest Show")
@@ -378,8 +363,5 @@ async def test_ingest_route_rejects_source_path_for_managed_episode(
 
     # An empty ingest body is rejected (the removed source_path key is
     # covered by the API contract test).
-    missing_path = await client.post(
-        f"/api/episodes/{pending['id']}/ingest", json={}
-    )
+    missing_path = await client.post(f"/api/episodes/{pending['id']}/ingest", json={})
     assert missing_path.status_code == 422
-

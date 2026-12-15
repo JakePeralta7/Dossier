@@ -85,9 +85,7 @@ def test_editor_index_headers(
     assert response.headers["referrer-policy"] == "no-referrer"
 
 
-def test_editor_head_shows_headers_without_body(
-    client: TestClient, editor_ui: Path
-) -> None:
+def test_editor_head_shows_headers_without_body(client: TestClient, editor_ui: Path) -> None:
     # curl -sI verification relies on HEAD, as the old nginx static did.
     response = client.head("/editor/")
 
@@ -97,12 +95,8 @@ def test_editor_head_shows_headers_without_body(
     assert response.headers["content-security-policy"] == "frame-ancestors 'self'"
 
 
-def test_editor_wasm_gzip_and_immutable_cache(
-    client: TestClient, editor_ui: Path
-) -> None:
-    response = client.get(
-        "/editor/filmcraft_web_bg.wasm", headers={"Accept-Encoding": "gzip"}
-    )
+def test_editor_wasm_gzip_and_immutable_cache(client: TestClient, editor_ui: Path) -> None:
+    response = client.get("/editor/filmcraft_web_bg.wasm", headers={"Accept-Encoding": "gzip"})
 
     assert response.status_code == 200
     # httpx transparently decodes the gzip body; the header stays visible.
@@ -113,12 +107,8 @@ def test_editor_wasm_gzip_and_immutable_cache(
     assert response.content == WASM
 
 
-def test_editor_wasm_without_gzip_accept(
-    client: TestClient, editor_ui: Path
-) -> None:
-    response = client.get(
-        "/editor/filmcraft_web_bg.wasm", headers={"Accept-Encoding": "identity"}
-    )
+def test_editor_wasm_without_gzip_accept(client: TestClient, editor_ui: Path) -> None:
+    response = client.get("/editor/filmcraft_web_bg.wasm", headers={"Accept-Encoding": "identity"})
 
     assert response.status_code == 200
     assert "content-encoding" not in response.headers
@@ -128,9 +118,7 @@ def test_editor_wasm_without_gzip_accept(
 
 
 def test_editor_js_is_immutable(client: TestClient, editor_ui: Path) -> None:
-    response = client.get(
-        "/editor/filmcraft_web.js", headers={"Accept-Encoding": "gzip"}
-    )
+    response = client.get("/editor/filmcraft_web.js", headers={"Accept-Encoding": "gzip"})
 
     assert response.status_code == 200
     assert response.headers["cache-control"] == IMMUTABLE
@@ -141,9 +129,7 @@ def test_editor_js_is_immutable(client: TestClient, editor_ui: Path) -> None:
 def test_editor_other_assets_revalidate(client: TestClient, editor_ui: Path) -> None:
     # Old nginx map parity: every non-js/wasm path under /editor/ is no-cache,
     # not just .html. A .gz sibling exists but css is never gzip-served.
-    response = client.get(
-        "/editor/styles.css", headers={"Accept-Encoding": "gzip"}
-    )
+    response = client.get("/editor/styles.css", headers={"Accept-Encoding": "gzip"})
 
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-cache"
@@ -202,9 +188,7 @@ def test_host_redirects_valid_episode(client: TestClient, editor_ui: Path) -> No
         "/host/?other=123",
     ],
 )
-def test_host_without_valid_episode_404(
-    client: TestClient, editor_ui: Path, url: str
-) -> None:
+def test_host_without_valid_episode_404(client: TestClient, editor_ui: Path, url: str) -> None:
     assert client.get(url).status_code == 404
 
 

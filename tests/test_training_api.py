@@ -27,9 +27,7 @@ def api_overrides(queue: FakeJobQueue) -> dict[Any, Any]:
 
 async def _episode(uow: UnitOfWork) -> Episode:
     show = await ShowService(uow).create(f"Training {new_uuid7().hex[:8]}")
-    return await uow.repository(Episode).add(
-        Episode(show_id=show.id, title="Held out")
-    )
+    return await uow.repository(Episode).add(Episode(show_id=show.id, title="Held out"))
 
 
 def _payload(episode_id: UUID, **overrides: Any) -> dict[str, Any]:
@@ -89,15 +87,11 @@ async def test_create_rejects_dead_local_dir_params(
     assert await uow.repository(Job).count() == 0
 
 
-async def test_repeating_the_run_reuses_model_and_job(
-    client: AsyncClient, uow: UnitOfWork
-) -> None:
+async def test_repeating_the_run_reuses_model_and_job(client: AsyncClient, uow: UnitOfWork) -> None:
     episode = await _episode(uow)
 
     first = (await client.post("/api/training/runs", json=_payload(episode.id))).json()
-    second = (
-        await client.post("/api/training/runs", json=_payload(episode.id))
-    ).json()
+    second = (await client.post("/api/training/runs", json=_payload(episode.id))).json()
 
     assert second["model"]["id"] == first["model"]["id"]
     assert second["job"]["id"] == first["job"]["id"]
@@ -124,9 +118,7 @@ async def test_different_params_create_a_second_job_for_the_same_model(
     assert await uow.repository(Job).count() == 2
 
 
-async def test_train_faces_is_422_and_writes_nothing(
-    client: AsyncClient, uow: UnitOfWork
-) -> None:
+async def test_train_faces_is_422_and_writes_nothing(client: AsyncClient, uow: UnitOfWork) -> None:
     episode = await _episode(uow)
 
     response = await client.post(
@@ -140,9 +132,7 @@ async def test_train_faces_is_422_and_writes_nothing(
 
 
 async def test_unknown_episode_is_404(client: AsyncClient, uow: UnitOfWork) -> None:
-    response = await client.post(
-        "/api/training/runs", json=_payload(new_uuid7())
-    )
+    response = await client.post("/api/training/runs", json=_payload(new_uuid7()))
     assert response.status_code == 404
     assert await uow.repository(Model).count() == 0
 
@@ -176,23 +166,17 @@ async def test_registered_identity_rejects_a_second_train_run(
     )
 
     # Eval runs may still be repeated against an existing identity.
-    repeat = await client.post(
-        "/api/training/runs", json=_payload(episode.id, task="eval")
-    )
+    repeat = await client.post("/api/training/runs", json=_payload(episode.id, task="eval"))
     assert repeat.status_code == 202
 
-    conflict = await client.post(
-        "/api/training/runs", json=_payload(episode.id, task="train")
-    )
+    conflict = await client.post("/api/training/runs", json=_payload(episode.id, task="train"))
     assert conflict.status_code == 409
     assert conflict.json()["code"] == "ConflictError"
 
 
 async def test_list_and_detail(client: AsyncClient, uow: UnitOfWork) -> None:
     episode = await _episode(uow)
-    voice = (
-        await client.post("/api/training/runs", json=_payload(episode.id))
-    ).json()
+    voice = (await client.post("/api/training/runs", json=_payload(episode.id))).json()
     face = (
         await client.post(
             "/api/training/runs",
@@ -208,17 +192,13 @@ async def test_list_and_detail(client: AsyncClient, uow: UnitOfWork) -> None:
     assert voices.json()["total"] == 1
     assert voices.json()["items"][0]["id"] == voice["model"]["id"]
 
-    assert (
-        await client.get("/api/training/runs", params={"kind": "bogus"})
-    ).status_code == 422
+    assert (await client.get("/api/training/runs", params={"kind": "bogus"})).status_code == 422
 
     detail = await client.get(f"/api/training/runs/{face['model']['id']}")
     assert detail.status_code == 200
     assert detail.json()["kind"] == "face"
 
-    missing = await client.get(
-        "/api/training/runs/01a251e0-0000-7000-8000-000000000000"
-    )
+    missing = await client.get("/api/training/runs/01a251e0-0000-7000-8000-000000000000")
     assert missing.status_code == 404
 
 
@@ -241,4 +221,3 @@ async def test_train_task_stub_fails_loudly_in_an_app_worker() -> None:
     spec = TASK_REGISTRY.get("eval_run")
     with pytest.raises(RuntimeError, match="train profile"):
         await spec.func({}, model_id=str(new_uuid7()))
-

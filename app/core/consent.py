@@ -43,9 +43,7 @@ class ConsentError(ValueError):
     """A consent record is malformed or does not permit the requested purpose."""
 
 
-def consent_state(
-    raw: Mapping[str, Any] | None, *, now: datetime | None = None
-) -> str:
+def consent_state(raw: Mapping[str, Any] | None, *, now: datetime | None = None) -> str:
     """One of ``missing``, ``active``, ``withdrawn``, ``expired`` or ``invalid``."""
 
     if raw is None:
@@ -95,9 +93,7 @@ def require_active(
     scopes = raw.get("scopes") if isinstance(raw, Mapping) else None
     if scopes is None:
         return
-    if not isinstance(scopes, list) or not all(
-        isinstance(scope, str) for scope in scopes
-    ):
+    if not isinstance(scopes, list) or not all(isinstance(scope, str) for scope in scopes):
         raise ConsentError("consent scopes must be a list of strings")
     if purpose not in scopes:
         raise ConsentError(f"consent does not cover purpose {purpose!r}")
@@ -115,25 +111,19 @@ def normalize_consent(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     if not isinstance(raw, Mapping):
         raise ConsentError("consent must be an object")
 
-    normalized: dict[str, Any] = {
-        key: raw[key] for key in KNOWN_CONSENT_KEYS if key in raw
-    }
+    normalized: dict[str, Any] = {key: raw[key] for key in KNOWN_CONSENT_KEYS if key in raw}
 
     granted = normalized.get("granted")
     if "granted" in normalized and not isinstance(granted, bool):
         raise ConsentError("consent granted must be a boolean")
 
     status = normalized.get("status")
-    if "status" in normalized and (
-        not isinstance(status, str) or not status.strip()
-    ):
+    if "status" in normalized and (not isinstance(status, str) or not status.strip()):
         raise ConsentError("consent status must be a non-empty string")
 
     if "scopes" in normalized:
         scopes = normalized["scopes"]
-        if not isinstance(scopes, list) or not all(
-            isinstance(scope, str) for scope in scopes
-        ):
+        if not isinstance(scopes, list) or not all(isinstance(scope, str) for scope in scopes):
             raise ConsentError("consent scopes must be a list of strings")
         normalized["scopes"] = sorted(set(scopes))
 
@@ -142,9 +132,7 @@ def normalize_consent(raw: Mapping[str, Any] | None) -> dict[str, Any]:
             continue
         value = normalized[key]
         if _as_datetime(value) is None:
-            raise ConsentError(
-                f"consent {key} must be an ISO 8601 date or datetime"
-            )
+            raise ConsentError(f"consent {key} must be an ISO 8601 date or datetime")
         if isinstance(value, datetime):
             normalized[key] = value.isoformat()
 
@@ -152,9 +140,7 @@ def normalize_consent(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     if granted is True and withdrawn:
         raise ConsentError("consent cannot be granted and withdrawn together")
     if granted is True and status in _INACTIVE_STATUSES:
-        raise ConsentError(
-            f"consent cannot be granted while its status is {status!r}"
-        )
+        raise ConsentError(f"consent cannot be granted while its status is {status!r}")
     if granted is False and status == "granted":
         raise ConsentError("consent cannot be refused while status is 'granted'")
     if withdrawn and status == "granted":
@@ -181,8 +167,7 @@ def minimal_consent(raw: Mapping[str, Any] | None) -> dict[str, Any]:
         scopes = raw.get("scopes")
         payload["scopes"] = (
             sorted(set(scopes))
-            if isinstance(scopes, list)
-            and all(isinstance(scope, str) for scope in scopes)
+            if isinstance(scopes, list) and all(isinstance(scope, str) for scope in scopes)
             else []
         )
     return payload

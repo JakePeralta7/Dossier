@@ -91,7 +91,9 @@ class StubS3Client:
         if error is not None:
             raise error
 
-    def put_object(self, *, Bucket: str, Key: str, Body: Any = b"", IfNoneMatch: str | None = None, **_: Any) -> dict[str, Any]:
+    def put_object(
+        self, *, Bucket: str, Key: str, Body: Any = b"", IfNoneMatch: str | None = None, **_: Any
+    ) -> dict[str, Any]:
         self.calls.append("put_object")
         self.put_if_none_match.append((Key, IfNoneMatch))
         self._maybe_error("put_object")
@@ -102,7 +104,9 @@ class StubS3Client:
         self.objects[Key] = _data(Body)
         return {"ETag": '"opaque-etag"'}
 
-    def get_object(self, *, Bucket: str, Key: str, Range: str | None = None, **_: Any) -> dict[str, Any]:
+    def get_object(
+        self, *, Bucket: str, Key: str, Range: str | None = None, **_: Any
+    ) -> dict[str, Any]:
         self.calls.append("get_object")
         self._maybe_error("get_object")
         data = self.objects.get(Key)
@@ -131,7 +135,9 @@ class StubS3Client:
         body = data[start : end + 1]
         header_start = start if self.range_start_override is None else self.range_start_override
         header_end = end if self.range_end_override is None else self.range_end_override
-        header_total = str(len(data)) if self.range_total_override is None else self.range_total_override
+        header_total = (
+            str(len(data)) if self.range_total_override is None else self.range_total_override
+        )
         return {
             "Body": io.BytesIO(body),
             "ContentLength": len(body),
@@ -173,7 +179,9 @@ class StubS3Client:
         self.objects.pop(Key, None)
         return {}
 
-    def copy_object(self, *, Bucket: str, Key: str, CopySource: dict[str, Any], **_: Any) -> dict[str, Any]:
+    def copy_object(
+        self, *, Bucket: str, Key: str, CopySource: dict[str, Any], **_: Any
+    ) -> dict[str, Any]:
         self.calls.append("copy_object")
         self._maybe_error("copy_object")
         source = self.objects.get(str(CopySource["Key"]))
@@ -190,7 +198,9 @@ class StubS3Client:
         self.uploads[upload_id] = {"Key": Key, "parts": {}}
         return {"UploadId": upload_id}
 
-    def upload_part(self, *, Bucket: str, Key: str, UploadId: str, PartNumber: int, Body: Any, **_: Any) -> dict[str, Any]:
+    def upload_part(
+        self, *, Bucket: str, Key: str, UploadId: str, PartNumber: int, Body: Any, **_: Any
+    ) -> dict[str, Any]:
         self.calls.append("upload_part")
         if self.block_part == PartNumber:
             self.part_entered.set()
@@ -205,7 +215,16 @@ class StubS3Client:
             upload["parts"][PartNumber] = data
         return {"ETag": f'"part-{PartNumber}"'}
 
-    def complete_multipart_upload(self, *, Bucket: str, Key: str, UploadId: str, MultipartUpload: dict[str, Any], IfNoneMatch: str | None = None, **_: Any) -> dict[str, Any]:
+    def complete_multipart_upload(
+        self,
+        *,
+        Bucket: str,
+        Key: str,
+        UploadId: str,
+        MultipartUpload: dict[str, Any],
+        IfNoneMatch: str | None = None,
+        **_: Any,
+    ) -> dict[str, Any]:
         self.calls.append("complete_multipart_upload")
         self.complete_if_none_match.append((Key, IfNoneMatch))
         self._maybe_error("complete_multipart_upload")
@@ -220,13 +239,23 @@ class StubS3Client:
         self.objects[Key] = b"".join(upload["parts"][part["PartNumber"]] for part in ordered)
         return {"ETag": '"opaque-multipart"'}
 
-    def abort_multipart_upload(self, *, Bucket: str, Key: str, UploadId: str, **_: Any) -> dict[str, Any]:
+    def abort_multipart_upload(
+        self, *, Bucket: str, Key: str, UploadId: str, **_: Any
+    ) -> dict[str, Any]:
         self.calls.append("abort_multipart_upload")
         self.abort_calls.append((Key, UploadId))
         self.uploads.pop(UploadId, None)
         return {}
 
-    def list_objects_v2(self, *, Bucket: str, Prefix: str = "", Delimiter: str | None = None, ContinuationToken: str | None = None, **_: Any) -> dict[str, Any]:
+    def list_objects_v2(
+        self,
+        *,
+        Bucket: str,
+        Prefix: str = "",
+        Delimiter: str | None = None,
+        ContinuationToken: str | None = None,
+        **_: Any,
+    ) -> dict[str, Any]:
         self.calls.append("list_objects_v2")
         self._maybe_error("list_objects_v2")
         descriptors: list[dict[str, Any]] = []
@@ -404,9 +433,7 @@ async def test_multipart_cancel_aborts_in_shielded_cleanup(
     store: S3ObjectStore, stub: StubS3Client
 ) -> None:
     stub.block_part = 1
-    task = asyncio.create_task(
-        store.put_stream("big.bin", io.BytesIO(b"z" * 1500))
-    )
+    task = asyncio.create_task(store.put_stream("big.bin", io.BytesIO(b"z" * 1500)))
 
     entered = await asyncio.to_thread(stub.part_entered.wait, 10)
     assert entered
@@ -527,9 +554,7 @@ async def test_conditional_put_empty_stream_over_large_hint_still_conditional(
 ) -> None:
     """A misleading size hint routes multipart, then falls back to one PUT."""
 
-    result = await store.put_conditional(
-        "empty.bin", io.BytesIO(b""), size_hint=10_000
-    )
+    result = await store.put_conditional("empty.bin", io.BytesIO(b""), size_hint=10_000)
 
     assert result.size_bytes == 0
     assert stub.objects == {"empty.bin": b""}
@@ -591,9 +616,7 @@ async def test_head_missing_is_none_but_other_errors_raise_and_redact(
 ) -> None:
     assert await store.head("missing.bin") is None
 
-    stub.errors["head_object"] = StubClientError(
-        "AccessDenied", 403, f"denied for {_SECRET}"
-    )
+    stub.errors["head_object"] = StubClientError("AccessDenied", 403, f"denied for {_SECRET}")
     with pytest.raises(StorageError) as caught:
         await store.head("a.bin")
     assert _SECRET not in str(caught.value)
@@ -774,9 +797,7 @@ async def test_repeating_multipart_markers_fail_closed(
     assert calls == 2
 
 
-async def test_copy_head_verifies_destination(
-    store: S3ObjectStore, stub: StubS3Client
-) -> None:
+async def test_copy_head_verifies_destination(store: S3ObjectStore, stub: StubS3Client) -> None:
     stub.objects["src.bin"] = b"source-bytes"
 
     head = await store.copy("src.bin", "dst.bin")
@@ -844,9 +865,7 @@ class _FakeBotocoreConfig:
         self.kwargs = kwargs
 
 
-def _install_fake_boto3(
-    monkeypatch: pytest.MonkeyPatch, captured: dict[str, Any]
-) -> None:
+def _install_fake_boto3(monkeypatch: pytest.MonkeyPatch, captured: dict[str, Any]) -> None:
     boto3 = types.ModuleType("boto3")
 
     def client(service: str, **kwargs: Any) -> StubS3Client:
@@ -976,9 +995,7 @@ def test_resolve_s3_config_blank_env_falls_through_to_persisted(
     document = json.loads((config_dir / "settings.json").read_text(encoding="utf-8"))
     document["s3_region"] = "eu-file-1"
     document["s3_addressing_style"] = "virtual"
-    (config_dir / "settings.json").write_text(
-        json.dumps(document), encoding="utf-8"
-    )
+    (config_dir / "settings.json").write_text(json.dumps(document), encoding="utf-8")
     assert access.is_file() and secret.is_file()
     parsed = Settings(_env_file=None, config_dir=config_dir)
 
@@ -1023,9 +1040,7 @@ def test_from_config_wires_addressing_style_into_boto3_config(
         assert captured["config"].kwargs["s3"] == expected_s3
 
 
-@pytest.mark.parametrize(
-    "raw", ["s3.example.test:9000", "//s3.example.test:9000"]
-)
+@pytest.mark.parametrize("raw", ["s3.example.test:9000", "//s3.example.test:9000"])
 def test_from_config_defaults_schemesless_endpoint_to_http(
     monkeypatch: pytest.MonkeyPatch, raw: str
 ) -> None:
@@ -1057,7 +1072,6 @@ def test_from_config_rejects_unknown_addressing_style(
             addressing_style="bogus",
         )
     assert "client" not in captured
-
 
 
 def test_s3_settings_accept_complete_file_configuration(
@@ -1131,14 +1145,10 @@ async def test_real_s3_object_store_round_trip() -> None:
         # Conditional create against the real endpoint: first PUT wins, the
         # second is already-exists with the winner's bytes preserved.
         assert store.capabilities.conditional_put is True
-        created = await store.put_conditional(
-            conditional_key, io.BytesIO(b"winner"), size_hint=6
-        )
+        created = await store.put_conditional(conditional_key, io.BytesIO(b"winner"), size_hint=6)
         assert created.sha256 == hashlib.sha256(b"winner").hexdigest()
         with pytest.raises(StorageAlreadyExistsError):
-            await store.put_conditional(
-                conditional_key, io.BytesIO(b"loser"), size_hint=5
-            )
+            await store.put_conditional(conditional_key, io.BytesIO(b"loser"), size_hint=5)
         streamed = await store.get_stream(conditional_key)
         try:
             assert streamed.stream.read() == b"winner"
@@ -1169,22 +1179,20 @@ async def test_real_s3_conditional_multipart_conflict_preserves_original() -> No
     config = load_config()
     part = 5 * 1024 * 1024
     store = S3ObjectStore(
-        create_client(config), config.bucket,
-        multipart_threshold=part, part_size=part,
+        create_client(config),
+        config.bucket,
+        multipart_threshold=part,
+        part_size=part,
     )
     key = f"object-store-test-{uuid.uuid4().hex}/conditional-multipart.bin"
     winner = b"w" * part + b"tail-winner"
     loser = b"l" * part + b"tail-loser"
     try:
-        created = await store.put_conditional(
-            key, io.BytesIO(winner), size_hint=len(winner)
-        )
+        created = await store.put_conditional(key, io.BytesIO(winner), size_hint=len(winner))
         assert created.sha256 == hashlib.sha256(winner).hexdigest()
         assert created.size_bytes == len(winner)
         with pytest.raises(StorageAlreadyExistsError):
-            await store.put_conditional(
-                key, io.BytesIO(loser), size_hint=len(loser)
-            )
+            await store.put_conditional(key, io.BytesIO(loser), size_hint=len(loser))
         streamed = await store.get_stream(key)
         try:
             assert streamed.stream.read() == winner

@@ -46,9 +46,7 @@ EXPECTED_MODEL_TREES = (
 )
 
 
-def _seed_models(
-    store: FakeObjectStore, files: tuple[str, ...], trees: tuple[str, ...]
-) -> None:
+def _seed_models(store: FakeObjectStore, files: tuple[str, ...], trees: tuple[str, ...]) -> None:
     for relative in files:
         store.put(f"models/{relative}", f"bytes:{relative}".encode())
     for relative in trees:
@@ -171,7 +169,9 @@ async def test_fetch_upload_round_trip_with_hash_verification(
     assert result.failed == 1
     key = f"models/{yunet.relative_path.as_posix()}"
     assert store.objects[key] == b"yunet-bytes"
-    assert result.failures == [(f"models/{sface.relative_path.as_posix()}", "local verification failed")]
+    assert result.failures == [
+        (f"models/{sface.relative_path.as_posix()}", "local verification failed")
+    ]
 
 
 async def test_fetch_upload_includes_onnx_external_data_sidecar(
@@ -179,9 +179,7 @@ async def test_fetch_upload_includes_onnx_external_data_sidecar(
 ) -> None:
     from tools.fetch_models import ModelArtifact, upload_artifacts
 
-    fake = ModelArtifact(
-        name="Fake ONNX", url=None, relative_path=Path("fake.onnx")
-    )
+    fake = ModelArtifact(name="Fake ONNX", url=None, relative_path=Path("fake.onnx"))
     models_dir = tmp_path / "models"
     models_dir.mkdir(parents=True)
     (models_dir / "fake.onnx").write_bytes(b"graph-bytes")
@@ -261,9 +259,7 @@ async def test_pensieve_absolute_legacy_row_still_resolves_locally(
     host_file = tmp_path / "host" / "voice.onnx"
     host_file.parent.mkdir(parents=True)
     host_file.write_bytes(b"host-weight-bytes")
-    await _model(
-        uow, "voice", name=f"host-voice-{uuid4().hex[:8]}", path=str(host_file)
-    )
+    await _model(uow, "voice", name=f"host-voice-{uuid4().hex[:8]}", path=str(host_file))
     # Bucket is empty: an absolute row must never be looked up there.
     service = PensieveExportService(
         uow,

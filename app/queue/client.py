@@ -82,15 +82,14 @@ class JobQueue:
         """
 
         try:
-            return await Job(
-                str(job_id), self._pool, _queue_name=queue
-            ).abort(timeout=settings.job_cancel_timeout_s)
-        except (TimeoutError, ResultNotFound):
+            return await Job(str(job_id), self._pool, _queue_name=queue).abort(
+                timeout=settings.job_cancel_timeout_s
+            )
+        except TimeoutError, ResultNotFound:
             return False
         except Exception:  # noqa: BLE001 - cancel is durable; abort is best effort
             logger.warning("arq abort failed for job %s", job_id, exc_info=True)
             return False
-
 
     async def discard(self, *, job_id: UUID, queue: str) -> None:
         """Forget every arq trace of one job id on one queue.

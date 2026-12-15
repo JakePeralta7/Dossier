@@ -21,11 +21,7 @@ class ModelRepository(BaseRepository[Model]):
         return (Model.created_at.desc(), Model.kind, Model.name, Model.version)
 
     async def list_by_kind(self, kind: str) -> list[Model]:
-        stmt = (
-            self._select()
-            .where(Model.kind == kind)
-            .order_by(*self._order_by())
-        )
+        stmt = self._select().where(Model.kind == kind).order_by(*self._order_by())
         return list((await self._session.scalars(stmt)).all())
 
     async def by_identity(self, kind: str, name: str, version: str) -> Model | None:
@@ -45,16 +41,9 @@ class ModelRepository(BaseRepository[Model]):
     async def filtered(
         self, *, kind: str | None = None, limit: int = 100, offset: int = 0
     ) -> list[Model]:
-        stmt = (
-            self._filtered(kind=kind)
-            .order_by(*self._order_by())
-            .limit(limit)
-            .offset(offset)
-        )
+        stmt = self._filtered(kind=kind).order_by(*self._order_by()).limit(limit).offset(offset)
         return list((await self._session.scalars(stmt)).all())
 
     async def count_filtered(self, *, kind: str | None = None) -> int:
-        stmt = select(func.count()).select_from(
-            self._filtered(kind=kind).subquery()
-        )
+        stmt = select(func.count()).select_from(self._filtered(kind=kind).subquery())
         return int((await self._session.scalar(stmt)) or 0)

@@ -34,9 +34,7 @@ from app.services.uow import open_uow
 logger = logging.getLogger("dossier.tasks")
 
 
-async def report_progress(
-    ctx: dict[str, Any], progress: float, message: str = ""
-) -> None:
+async def report_progress(ctx: dict[str, Any], progress: float, message: str = "") -> None:
     """Write progress through the service layer.
 
     A failed progress write must not kill an otherwise healthy long task, so it
@@ -62,10 +60,9 @@ def _reporter(
 
     return report
 
+
 _CHAIN_STAGE_KINDS = {kind for kind, _best, _end in ANALYSIS_STAGES}
-_CHAIN_BEST_EFFORT_KINDS = {
-    kind for kind, best, _end in ANALYSIS_STAGES if best
-}
+_CHAIN_BEST_EFFORT_KINDS = {kind for kind, best, _end in ANALYSIS_STAGES if best}
 
 
 def _stage_error_detail(kind: str, exc: Exception) -> str:
@@ -84,9 +81,7 @@ def _stage_error_detail(kind: str, exc: Exception) -> str:
     return f"{type(exc).__name__}: {detail}"
 
 
-async def _chain_terminal_abort(
-    ctx: dict[str, Any], chain_job_id: str | None, kind: str
-) -> bool:
+async def _chain_terminal_abort(ctx: dict[str, Any], chain_job_id: str | None, kind: str) -> bool:
     """Start-of-stage root check: a terminal root means do no work.
 
     The stage row is CAS-cancelled here; the wrapper's later succeeded
@@ -115,14 +110,10 @@ async def _chain_terminal_abort(
             )
             return True
     except NotFoundError:
-        logger.warning(
-            "stage %s aborted: chain root %s not found", kind, chain_job_id
-        )
+        logger.warning("stage %s aborted: chain root %s not found", kind, chain_job_id)
         return True
     except Exception:  # noqa: BLE001 - advance hooks still guard the root
-        logger.warning(
-            "could not check chain root for stage %s; proceeding", kind, exc_info=True
-        )
+        logger.warning("could not check chain root for stage %s; proceeding", kind, exc_info=True)
         return False
 
 
@@ -131,9 +122,7 @@ def _chain_queue(ctx: dict[str, Any]) -> JobQueue | None:
     return JobQueue(pool) if pool is not None else None
 
 
-async def _chain_finished_row(
-    service: JobService, ctx: dict[str, Any], kind: str
-) -> Job:
+async def _chain_finished_row(service: JobService, ctx: dict[str, Any], kind: str) -> Job:
     """The stage row for epilogues; a transient row when ctx has no job id."""
 
     raw_job = ctx.get("job_id")
@@ -145,9 +134,7 @@ async def _chain_finished_row(
     return Job(kind=kind, status="running")
 
 
-async def _chain_advance(
-    ctx: dict[str, Any], chain_job_id: str | None, kind: str
-) -> None:
+async def _chain_advance(ctx: dict[str, Any], chain_job_id: str | None, kind: str) -> None:
     """Success epilogue: advance the chain, logging (not raising) failures.
 
     A worker that dies or errors here leaves the chain for the reconciler
@@ -170,9 +157,7 @@ async def _chain_advance(
             finished = await _chain_finished_row(service, ctx, kind)
             await service.advance_chain(queue, root=root, finished=finished)
     except Exception:  # noqa: BLE001 - the pump repairs a missed advance
-        logger.warning(
-            "chain advance failed after %s; pump will repair", kind, exc_info=True
-        )
+        logger.warning("chain advance failed after %s; pump will repair", kind, exc_info=True)
 
 
 async def _chain_failure(
@@ -199,8 +184,7 @@ async def _chain_failure(
                 queue = _chain_queue(ctx)
                 if queue is None:
                     logger.warning(
-                        "best-effort %s failed (%s); no arq pool to advance, "
-                        "pump will repair",
+                        "best-effort %s failed (%s); no arq pool to advance, pump will repair",
                         kind,
                         detail,
                     )
@@ -211,9 +195,8 @@ async def _chain_failure(
             else:
                 await service.fail_chain(root, kind, detail)
     except Exception:  # noqa: BLE001 - the pump repairs a missed fail/advance
-        logger.warning(
-            "chain failure hook failed for %s; pump will repair", kind, exc_info=True
-        )
+        logger.warning("chain failure hook failed for %s; pump will repair", kind, exc_info=True)
+
 
 @register_task("detect_faces", queue="cpu", timeout_s=3600, max_tries=1)
 async def detect_faces(
@@ -264,9 +247,7 @@ async def diarize_episode(
     await report_progress(ctx, 0.01, "diarization started")
     try:
         async with open_uow() as uow:
-            turns = await TrackService(uow).diarize(
-                UUID(str(episode_id)), progress=_reporter(ctx)
-            )
+            turns = await TrackService(uow).diarize(UUID(str(episode_id)), progress=_reporter(ctx))
             result: dict[str, object] = {
                 "episode_id": str(episode_id),
                 "turn_count": len(turns),
@@ -292,9 +273,7 @@ async def embed_voices(
     try:
         async with open_uow() as uow:
             service = TrackService(uow)
-            entries = await service.embed_voices(
-                UUID(str(episode_id)), progress=_reporter(ctx)
-            )
+            entries = await service.embed_voices(UUID(str(episode_id)), progress=_reporter(ctx))
             # B1 made structural: resolution is refreshed here, inside the
             # embed_voices stage task, so publication always precedes the
             # ASD stages - the chain epilogue below cannot run before it.
@@ -437,9 +416,7 @@ async def _run_detect_asd(
 
 
 @register_task("backfill_asd_tracks", queue="cpu", timeout_s=600, max_tries=1)
-async def backfill_asd_tracks(
-    ctx: dict[str, Any], episode_id: str
-) -> dict[str, object]:
+async def backfill_asd_tracks(ctx: dict[str, Any], episode_id: str) -> dict[str, object]:
     """Re-link turns to face tracks from the stored ASD frame scores (CPU only)."""
 
     await report_progress(ctx, 0.01, "ASD backfill started")
@@ -511,9 +488,7 @@ async def analyze_episode(
 
 
 @register_task("filmcraft_build", queue="edit", timeout_s=15 * 60, max_tries=1)
-async def filmcraft_build(
-    ctx: dict[str, Any], episode_id: str
-) -> dict[str, object]:
+async def filmcraft_build(ctx: dict[str, Any], episode_id: str) -> dict[str, object]:
     """Build, finish and publish the canonical FilmCraft project for one episode."""
 
     await report_progress(ctx, 0.01, "FilmCraft build started")
@@ -681,12 +656,8 @@ async def export_pensieve(
     async with open_uow() as uow:
         manifest = await PensieveExportService(uow).export(
             UUID(str(show_id)),
-            voice_model_id=(
-                None if voice_model_id is None else UUID(str(voice_model_id))
-            ),
-            asd_model_id=(
-                None if asd_model_id is None else UUID(str(asd_model_id))
-            ),
+            voice_model_id=(None if voice_model_id is None else UUID(str(voice_model_id))),
+            asd_model_id=(None if asd_model_id is None else UUID(str(asd_model_id))),
             include_weights=include_weights,
             progress=_reporter(ctx),
         )

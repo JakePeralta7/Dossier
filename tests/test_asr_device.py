@@ -50,9 +50,7 @@ def test_cuda_requested(device: str, expected: bool) -> None:
         ("", 1, ("cpu", "int8")),
     ],
 )
-def test_resolve_asr_device(
-    requested: str, cuda_count: int, expected: tuple[str, str]
-) -> None:
+def test_resolve_asr_device(requested: str, cuda_count: int, expected: tuple[str, str]) -> None:
     assert resolve_asr_device(requested, cuda_count) == expected
 
 

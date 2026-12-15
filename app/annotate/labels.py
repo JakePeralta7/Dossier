@@ -121,9 +121,7 @@ def parse_faces(text: str) -> list[FaceLabel]:
 
 
 def _dump(payload: Any) -> str:
-    return json.dumps(
-        payload, indent=2, ensure_ascii=False, sort_keys=True
-    ) + "\n"
+    return json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
 
 
 def _load_list(text: str, name: str) -> list[Any]:
@@ -142,27 +140,21 @@ def _record(item: Any, name: str, index: int) -> dict[str, Any]:
     return item
 
 
-def _required_str(
-    record: Mapping[str, Any], key: str, name: str, index: int
-) -> str:
+def _required_str(record: Mapping[str, Any], key: str, name: str, index: int) -> str:
     value = record.get(key)
     if not isinstance(value, str) or not value:
         raise LabelParseError(f"{name}[{index}].{key} must be a non-empty string")
     return value
 
 
-def _optional_str(
-    record: Mapping[str, Any], key: str, name: str, index: int
-) -> str:
+def _optional_str(record: Mapping[str, Any], key: str, name: str, index: int) -> str:
     value = record.get(key, "")
     if not isinstance(value, str):
         raise LabelParseError(f"{name}[{index}].{key} must be a string")
     return value
 
 
-def _required_float(
-    record: Mapping[str, Any], key: str, name: str, index: int
-) -> float:
+def _required_float(record: Mapping[str, Any], key: str, name: str, index: int) -> float:
     return _number(record, key, f"{name}[{index}].{key}")
 
 
@@ -173,20 +165,14 @@ def _number(record: Mapping[str, Any], key: str, label: str) -> float:
     return float(value)
 
 
-def _string_list(
-    record: Mapping[str, Any], key: str, name: str, index: int
-) -> list[str]:
+def _string_list(record: Mapping[str, Any], key: str, name: str, index: int) -> list[str]:
     value = record.get(key, [])
-    if not isinstance(value, list) or not all(
-        isinstance(item, str) for item in value
-    ):
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         raise LabelParseError(f"{name}[{index}].{key} must be a list of strings")
     return value
 
 
-def _consent(
-    record: Mapping[str, Any], name: str, index: int
-) -> dict[str, Any]:
+def _consent(record: Mapping[str, Any], name: str, index: int) -> dict[str, Any]:
     value = record.get("consent", {})
     if not isinstance(value, dict):
         raise LabelParseError(f"{name}[{index}].consent must be an object")

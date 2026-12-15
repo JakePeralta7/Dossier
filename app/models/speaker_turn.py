@@ -32,9 +32,7 @@ class SpeakerTurn(UUIDPrimaryKeyMixin, Base):
     __table_args__ = (
         CheckConstraint("end_s >= start_s", name="ck_speaker_turn_interval"),
         CheckConstraint("origin IN ('model','human')", name="ck_speaker_turn_origin"),
-        CheckConstraint(
-            "confidence >= 0 AND confidence <= 1", name="ck_speaker_turn_confidence"
-        ),
+        CheckConstraint("confidence >= 0 AND confidence <= 1", name="ck_speaker_turn_confidence"),
         Index("ix_speaker_turn_episode_id_start_s", "episode_id", "start_s"),
         Index("ix_speaker_turn_episode_id_cluster", "episode_id", "cluster"),
         Index("ix_speaker_turn_face_track_id", "face_track_id"),
@@ -52,12 +50,8 @@ class SpeakerTurn(UUIDPrimaryKeyMixin, Base):
     cluster: Mapped[str] = mapped_column(Text, nullable=False)
     start_s: Mapped[Double] = mapped_column(Double, nullable=False)
     end_s: Mapped[Double] = mapped_column(Double, nullable=False)
-    origin: Mapped[str] = mapped_column(
-        Text, nullable=False, server_default=text("'model'")
-    )
-    confidence: Mapped[Double] = mapped_column(
-        REAL, nullable=False, server_default=text("0")
-    )
+    origin: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'model'"))
+    confidence: Mapped[Double] = mapped_column(REAL, nullable=False, server_default=text("0"))
     # True when another cluster spoke over this turn. Nullable because rows
     # written before overlap detection (and human edits) may not know.
     overlap: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
@@ -76,14 +70,10 @@ class SpeakerTurn(UUIDPrimaryKeyMixin, Base):
     resolved_person_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("person.id", ondelete="SET NULL"), nullable=True
     )
-    resolution_confidence: Mapped[float | None] = mapped_column(
-        Double, nullable=True
-    )
+    resolution_confidence: Mapped[float | None] = mapped_column(Double, nullable=True)
     resolution_kind: Mapped[str | None] = mapped_column(Text, nullable=True)
 
-    episode: Mapped[Episode] = relationship(
-        back_populates="speaker_turns", lazy="raise_on_sql"
-    )
+    episode: Mapped[Episode] = relationship(back_populates="speaker_turns", lazy="raise_on_sql")
     resolved_person: Mapped[Person | None] = relationship(lazy="raise_on_sql")
     speaker_evidence: Mapped[list[TurnSpeakerEvidence]] = relationship(
         back_populates="turn", lazy="raise_on_sql", passive_deletes=True

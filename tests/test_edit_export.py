@@ -126,9 +126,7 @@ def service(
 async def episode(uow: UnitOfWork) -> Episode:
     show = await uow.repository(Show).add(ShowFactory.build(name="Test Show"))
     row = await uow.repository(Episode).add(
-        EpisodeFactory.build(
-            show_id=show.id, workspace=WORKSPACE, title="Episode One"
-        )
+        EpisodeFactory.build(show_id=show.id, workspace=WORKSPACE, title="Episode One")
     )
     await uow.commit()
     uow.session.expunge(show)
@@ -157,23 +155,13 @@ def project_document(
         }
         for start, end in itertools.pairwise(boundaries)
     ]
-    audio_items = (
-        [{"start": 0, "duration": seconds_to_ticks(duration_s)}]
-        if has_audio
-        else []
-    )
+    audio_items = [{"start": 0, "duration": seconds_to_ticks(duration_s)}] if has_audio else []
     return {
         "format": "filmcraft.project",
         "schema_version": 19,
         "project": {
             "items": {
-                "1": {
-                    "kind": {
-                        "Media": {
-                            "media": {"File": {"path": "never/a/host/path.mp4"}}
-                        }
-                    }
-                },
+                "1": {"kind": {"Media": {"media": {"File": {"path": "never/a/host/path.mp4"}}}}},
                 sequence_id: {
                     "kind": {
                         "Sequence": {
@@ -187,9 +175,7 @@ def project_document(
                                 "sample_rate": 48_000,
                             },
                             "video_tracks": [{"items": video_items}],
-                            "audio_tracks": (
-                                [{"items": audio_items}] if has_audio else []
-                            ),
+                            "audio_tracks": ([{"items": audio_items}] if has_audio else []),
                             "caption_tracks": [],
                         }
                     }
@@ -211,9 +197,7 @@ async def store_revision(
     *,
     content: bytes | None = None,
 ) -> int:
-    service = EditProjectService(
-        uow, store=fake, exports_store=fake
-    )
+    service = EditProjectService(uow, store=fake, exports_store=fake)
     head = await service.head(episode.id)
     row = await service.store(
         episode.id,
@@ -259,11 +243,7 @@ def probe_result(
             start_s=start_s,
             pix_fmt=pix_fmt,
         ),
-        audio=(
-            AudioInfo(index=1, codec="aac", sample_rate=48_000, channels=2)
-            if audio
-            else None
-        ),
+        audio=(AudioInfo(index=1, codec="aac", sample_rate=48_000, channels=2) if audio else None),
         extra_video_streams=tuple(
             VideoInfo(index=index + 2, codec="h264", width=width, height=height, fps=fps)
             for index in range(extra_videos)
@@ -428,9 +408,7 @@ async def test_validate_export_rejects_a_bad_stream(
     facts = read_sequence(project_bytes())
 
     with pytest.raises(ExportError, match=message):
-        await validate_export(
-            path, facts, max_bytes=10, probe=ProbeStub(canned)
-        )
+        await validate_export(path, facts, max_bytes=10, probe=ProbeStub(canned))
 
 
 async def test_validate_export_rejects_an_empty_file(tmp_path: Path) -> None:
@@ -530,9 +508,7 @@ async def test_export_publishes_the_media_and_its_manifest(
     assert (outcome.width, outcome.height, outcome.fps) == (640, 360, 30.0)
     assert (outcome.video_codec, outcome.audio_codec) == ("h264", "aac")
 
-    manifest = json.loads(
-        fake_store.objects[export_marker_key(episode.id, 1, "episode-one-1.mp4")]
-    )
+    manifest = json.loads(fake_store.objects[export_marker_key(episode.id, 1, "episode-one-1.mp4")])
     media_key = f"exports/{episode.id}/1/generations/{manifest['generation']}/episode-one-1.mp4"
     assert fake_store.objects[media_key] == b"fake-export"
     assert manifest["name"] == "episode-one-1.mp4"
@@ -659,7 +635,9 @@ async def test_a_failed_export_validation_publishes_nothing(
         await service.export(episode.id, revision)
 
     assert not [
-        key for key in service._store.objects if key.startswith(f"exports/{episode.id}/")  # noqa: SLF001
+        key
+        for key in service._store.objects
+        if key.startswith(f"exports/{episode.id}/")  # noqa: SLF001
     ]
     assert list((edit_dir(datasets_dir / WORKSPACE) / ".staging").glob("*")) == []
 
@@ -678,7 +656,9 @@ async def test_a_failed_export_command_publishes_nothing(
         await service.export(episode.id, revision)
 
     assert not [
-        key for key in service._store.objects if key.startswith(f"exports/{episode.id}/")  # noqa: SLF001
+        key
+        for key in service._store.objects
+        if key.startswith(f"exports/{episode.id}/")  # noqa: SLF001
     ]
     assert list((edit_dir(datasets_dir / WORKSPACE) / ".staging").glob("*")) == []
 
@@ -736,7 +716,9 @@ async def test_cancelling_an_export_leaves_nothing(
         await task
 
     assert not [
-        key for key in service._store.objects if key.startswith(f"exports/{episode.id}/")  # noqa: SLF001
+        key
+        for key in service._store.objects
+        if key.startswith(f"exports/{episode.id}/")  # noqa: SLF001
     ]
     assert list((edit_dir(datasets_dir / WORKSPACE) / ".staging").glob("*")) == []
 
@@ -751,9 +733,7 @@ async def test_render_publishes_validated_stills(
     datasets_dir: Path,
     runner: FakeRunner,
 ) -> None:
-    outcome = await service.render(
-        episode.id, revision, seconds=[0.5, 1.5], name="qc-check"
-    )
+    outcome = await service.render(episode.id, revision, seconds=[0.5, 1.5], name="qc-check")
 
     assert outcome.revision == 1
     assert outcome.directory == "analysis/edit/qc/000001/qc-check"
@@ -894,9 +874,7 @@ async def test_cancelling_a_render_removes_partial_stills(
 # ------------------------------------------------------------------ real media
 
 REAL_CLI = shutil.which("filmcraft-cli") or (
-    str(settings.filmcraft_cli_path)
-    if Path(settings.filmcraft_cli_path).is_file()
-    else None
+    str(settings.filmcraft_cli_path) if Path(settings.filmcraft_cli_path).is_file() else None
 )
 
 
@@ -967,9 +945,7 @@ async def test_real_cli_exports_a_stored_revision_that_the_endpoint_serves(
     staging = tmp_path / "staging" / "real.fcproj"
     staging.parent.mkdir()
     assert REAL_CLI is not None
-    built = await RoughCutBuilder(
-        FilmCraftRunner(REAL_CLI), staging=staging, timeout_s=120
-    ).build(
+    built = await RoughCutBuilder(FilmCraftRunner(REAL_CLI), staging=staging, timeout_s=120).build(
         plan,
         imports=(MediaImport(key="program", path="clip.mp4", media_path=clip),),
         audio_key="program",
@@ -979,8 +955,9 @@ async def test_real_cli_exports_a_stored_revision_that_the_endpoint_serves(
         project_name="Real export test",
     )
     projects = EditProjectService(
-        uow,  
-        store=fake_store, exports_store=fake_store,
+        uow,
+        store=fake_store,
+        exports_store=fake_store,
     )
     stored = await projects.store(
         episode.id,
@@ -1014,8 +991,9 @@ async def test_real_cli_exports_a_stored_revision_that_the_endpoint_serves(
     from app.api.deps import get_edit_project_service
 
     app.dependency_overrides[get_edit_project_service] = lambda: EditProjectService(
-        uow,  
-        store=fake_store, exports_store=fake_store,
+        uow,
+        store=fake_store,
+        exports_store=fake_store,
     )
     # The Task 12 endpoint range-serves exactly the published bytes.
     response = await client.get(
@@ -1027,5 +1005,3 @@ async def test_real_cli_exports_a_stored_revision_that_the_endpoint_serves(
     assert response.headers["accept-ranges"] == "bytes"
     assert response.headers["content-range"].startswith("bytes 0-15/")
     assert str(exports_dir) not in response.text
-
-

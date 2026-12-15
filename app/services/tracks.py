@@ -377,9 +377,7 @@ class TrackService(BaseService):
         cache: WorkingSetCache | None = None,
     ) -> None:
         super().__init__(uow)
-        self._datasets_dir = Path(
-            settings.datasets_dir if datasets_dir is None else datasets_dir
-        )
+        self._datasets_dir = Path(settings.datasets_dir if datasets_dir is None else datasets_dir)
         # Analysis JSON, thumbnails and the FLAC cache live in the bucket;
         # managed masters materialize into the working-set cache for
         # OpenCV/ffmpeg, and the FLAC decode still reads a validated local
@@ -437,9 +435,7 @@ class TrackService(BaseService):
             )
         try:
             async with self._uow.transaction():
-                turns = await self._uow.repo(
-                    SpeakerTurnRepository
-                ).list_for_episode(episode_id)
+                turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(episode_id)
                 for turn in turns:
                     turn.asd_score = None
                     turn.face_track_id = None
@@ -536,9 +532,7 @@ class TrackService(BaseService):
                     logger.warning("no frames sampled from %s", source.path)
                     continue
                 detections = await detector.detect(frames)
-                drafts.extend(
-                    self._cluster_source(source, frames, detections, every_s=every_s)
-                )
+                drafts.extend(self._cluster_source(source, frames, detections, every_s=every_s))
                 await report(
                     0.05 + 0.7 * (index + 1) / len(target_refs),
                     f"detected {source.key}",
@@ -580,9 +574,7 @@ class TrackService(BaseService):
         rows: list[FaceTrack] = []
         tracks = self._uow.repo(FaceTrackRepository)
         async with self._uow.transaction():
-            await tracks.delete_for_sources(
-                episode_key, [source.id for source in target_refs]
-            )
+            await tracks.delete_for_sources(episode_key, [source.id for source in target_refs])
             for draft in drafts:
                 row = FaceTrack(
                     id=draft.id,
@@ -707,9 +699,7 @@ class TrackService(BaseService):
 
         store = self._store
         temp_dir = Path(
-            await anyio.to_thread.run_sync(
-                partial(tempfile.mkdtemp, prefix="dossier-thumbs-")
-            )
+            await anyio.to_thread.run_sync(partial(tempfile.mkdtemp, prefix="dossier-thumbs-"))
         )
         try:
             for draft in drafts:
@@ -740,7 +730,7 @@ class TrackService(BaseService):
                         io.BytesIO(data),
                         size_hint=len(data),
                     )
-                except (ThumbnailError, OSError, StorageError):
+                except ThumbnailError, OSError, StorageError:
                     # Detection remains useful without a thumbnail, exactly
                     # like a failed local write (the API 404s that track).
                     logger.warning(
@@ -749,9 +739,7 @@ class TrackService(BaseService):
                     continue
         finally:
             with anyio.CancelScope(shield=True):
-                await anyio.to_thread.run_sync(
-                    partial(shutil.rmtree, temp_dir, ignore_errors=True)
-                )
+                await anyio.to_thread.run_sync(partial(shutil.rmtree, temp_dir, ignore_errors=True))
 
     # ------------------------------------------------------------------ diarization
 
@@ -824,9 +812,7 @@ class TrackService(BaseService):
                 source.id,
                 digest_sources=source_refs,
             ) as path:
-                turns = list(
-                    await diarizer.turns(path, speakers=len(mics) if mics else None)
-                )
+                turns = list(await diarizer.turns(path, speakers=len(mics) if mics else None))
             await report(0.9, "diarization finished")
 
         rows: list[SpeakerTurn] = []
@@ -855,9 +841,7 @@ class TrackService(BaseService):
             # Turns are already committed above; an audit failure (e.g. a
             # mic that no longer decodes) must not fail the diarization
             # job. The next confirmation/diarize trigger recomputes.
-            logger.exception(
-                "speaker audit failed after diarization of episode %s", episode_key
-            )
+            logger.exception("speaker audit failed after diarization of episode %s", episode_key)
         await self.refresh_speaker_resolution(episode_key)
         return rows
 
@@ -894,15 +878,9 @@ class TrackService(BaseService):
 
         episode = await self._episode(episode_id)
         sources = await self._sources(episode.id)
-        turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(
-            episode.id
-        )
-        matches = await self._uow.repo(PersonMatchRepository).list_for_episode(
-            episode.id
-        )
-        persons = await self._uow.repo(PersonRepository).list_by_show(
-            episode.show_id
-        )
+        turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(episode.id)
+        matches = await self._uow.repo(PersonMatchRepository).list_for_episode(episode.id)
+        persons = await self._uow.repo(PersonRepository).list_by_show(episode.show_id)
         mic_rows = await self._uow.repo(MicRepository).list_for_show(episode.show_id)
         cluster_person: dict[str, UUID] = {
             match.cluster: match.person_id
@@ -1017,9 +995,7 @@ class TrackService(BaseService):
         """
 
         try:
-            handle = await self._store.get_stream(
-                self._mic_truth_cache_key(prefix, source_id)
-            )
+            handle = await self._store.get_stream(self._mic_truth_cache_key(prefix, source_id))
             payload = json.loads(handle.stream.read())
             if not isinstance(payload, dict) or payload.get("fingerprint") != fingerprint:
                 return None
@@ -1120,10 +1096,7 @@ class TrackService(BaseService):
                 samples = await anyio.to_thread.run_sync(
                     partial(decode_audio, stream_index=stream_index), path
                 )
-            return [
-                (float(start_s), float(end_s))
-                for start_s, end_s in speech_intervals(samples)
-            ]
+            return [(float(start_s), float(end_s)) for start_s, end_s in speech_intervals(samples)]
         except Exception as exc:
             raise InvalidOperationError(
                 f"speaker audit: mic truth failed for mic {source.key}: {exc}"
@@ -1175,15 +1148,11 @@ class TrackService(BaseService):
                 digest_sources=source_refs,
             )
             for source, identity in pending:
-                intervals = await self._compute_mic_intervals(
-                    root, prefix, source, source_refs
-                )
+                intervals = await self._compute_mic_intervals(root, prefix, source, source_refs)
                 truth[source.key] = intervals
                 store_identity = identity
                 if store_identity is None:
-                    store_identity = await self._mic_identity(
-                        prefix, source, source_refs
-                    )
+                    store_identity = await self._mic_identity(prefix, source, source_refs)
                 if store_identity is not None:
                     try:
                         await self._write_mic_truth_cache(
@@ -1199,15 +1168,16 @@ class TrackService(BaseService):
                             exc_info=True,
                         )
         return truth
+
     async def list_speaker_audit(
         self, episode_id: UUID, *, limit: int = 100, offset: int = 0
     ) -> PageResult[dict[str, Any]]:
         """Stored audit rows for one episode, person name attached."""
 
         episode = await self._episode(episode_id)
-        detailed = await self._uow.repo(
-            EpisodeSpeakerAuditRepository
-        ).list_for_episode_detailed(episode.id)
+        detailed = await self._uow.repo(EpisodeSpeakerAuditRepository).list_for_episode_detailed(
+            episode.id
+        )
         items = [
             {
                 "person_id": row.person_id,
@@ -1220,6 +1190,7 @@ class TrackService(BaseService):
             for row, name in detailed[offset : offset + limit]
         ]
         return PageResult(items=items, total=len(detailed))
+
     # ------------------------------------------------------------------ program mix
 
     async def ensure_program_mix(self, episode_id: UUID) -> Source | None:
@@ -1236,9 +1207,7 @@ class TrackService(BaseService):
 
         episode = await self._episode(episode_id)
         sources = await self._sources(episode.id)
-        existing_mix = next(
-            (source for source in sources if source.kind == "mixed"), None
-        )
+        existing_mix = next((source for source in sources if source.kind == "mixed"), None)
         if existing_mix is not None:
             # The row is written only after a successful PUT, but an object can
             # still disappear (a partial failure, an operator deleting the key,
@@ -1290,9 +1259,7 @@ class TrackService(BaseService):
         local = root / relative
         await anyio.to_thread.run_sync(partial(_write_wav, local, mixed, rate))
         size = await anyio.to_thread.run_sync(partial(_file_size, local))
-        handle = cast(
-            BinaryIO, await anyio.to_thread.run_sync(partial(local.open, "rb"))
-        )
+        handle = cast(BinaryIO, await anyio.to_thread.run_sync(partial(local.open, "rb")))
         try:
             # The row records the workspace-relative path; the object key needs
             # the datasets prefix on top, exactly like every other source read.
@@ -1322,9 +1289,7 @@ class TrackService(BaseService):
             # A concurrent analysis/transcription won the insert; its row is
             # the same artifact.
             existing = await self._sources(episode.id)
-            return next(
-                (source for source in existing if source.kind == "mixed"), None
-            )
+            return next((source for source in existing if source.kind == "mixed"), None)
         return row
 
     # ------------------------------------------------------------------ voiceprints
@@ -1405,9 +1370,7 @@ class TrackService(BaseService):
         decoded: dict[UUID, np.ndarray] = {}
         failed_sources: set[UUID] = set()
 
-        async def decode_source(
-            source: _SourceRef, cluster: str
-        ) -> np.ndarray | None:
+        async def decode_source(source: _SourceRef, cluster: str) -> np.ndarray | None:
             cached = decoded.get(source.id)
             if cached is not None:
                 return cached
@@ -1436,9 +1399,7 @@ class TrackService(BaseService):
             return samples
 
         gate_db = settings.voice_crosstalk_gate_db
-        mic_source_ids = {
-            ref.id for ref in source_refs if ref.kind == "mic"
-        }
+        mic_source_ids = {ref.id for ref in source_refs if ref.kind == "mic"}
         if gate_db is not None:
             # Pre-decode every cluster-owning mic source so each mic
             # cluster is gated against all other decoded mics, regardless
@@ -1478,9 +1439,7 @@ class TrackService(BaseService):
                     if source_id != source.id and source_id in mic_source_ids
                 ]
                 if others:
-                    kept_windows = _apply_crosstalk_gate(
-                        windows, samples, others, gate_db
-                    )
+                    kept_windows = _apply_crosstalk_gate(windows, samples, others, gate_db)
                     logger.info(
                         "voice crosstalk gate for cluster %s: kept %d of %d windows",
                         cluster,
@@ -1494,12 +1453,8 @@ class TrackService(BaseService):
             utterances: list[np.ndarray] = []
             sliced_windows: list[_VoiceWindow] = []
             for window in windows:
-                start_index = max(
-                    0, int(round(window.start_s * DEFAULT_SAMPLE_RATE))
-                )
-                end_index = min(
-                    samples.size, int(round(window.end_s * DEFAULT_SAMPLE_RATE))
-                )
+                start_index = max(0, int(round(window.start_s * DEFAULT_SAMPLE_RATE)))
+                end_index = min(samples.size, int(round(window.end_s * DEFAULT_SAMPLE_RATE)))
                 # One sample of slack absorbs index rounding at the minimum.
                 if end_index - start_index < max(
                     1,
@@ -1519,23 +1474,21 @@ class TrackService(BaseService):
                 )
                 continue
 
-            vectors = [np.asarray(vector, dtype=np.float32) for vector in await embedder.embed(utterances)]
+            vectors = [
+                np.asarray(vector, dtype=np.float32) for vector in await embedder.embed(utterances)
+            ]
             if any(vector.size != dimension for vector in vectors):
                 raise InvalidOperationError(
                     f"{model} returned vectors that do not match dimension {dimension}"
                 )
-            pooled = _pool_voice_windows(
-                vectors, sliced_windows, window_s=settings.voice_window_s
-            )
+            pooled = _pool_voice_windows(vectors, sliced_windows, window_s=settings.voice_window_s)
             window_entries = [
                 {
                     "start_s": round(sliced_windows[index].start_s, 4),
                     "end_s": round(sliced_windows[index].end_s, 4),
                     "duration_s": round(sliced_windows[index].duration_s, 4),
                     "quality": round(
-                        _voice_window_quality(
-                            sliced_windows[index], settings.voice_window_s
-                        ),
+                        _voice_window_quality(sliced_windows[index], settings.voice_window_s),
                         4,
                     ),
                     "vector": pooled.unit_vectors[index].tolist(),
@@ -1559,9 +1512,7 @@ class TrackService(BaseService):
             )
 
         entries.sort(key=lambda entry: str(entry["cluster"]))
-        await self._write_analysis(
-            "voiceprints.json", entries, root=root, workspace_prefix=prefix
-        )
+        await self._write_analysis("voiceprints.json", entries, root=root, workspace_prefix=prefix)
         return entries
 
     # ------------------------------------------------------------------ active speaker
@@ -1605,7 +1556,7 @@ class TrackService(BaseService):
                 try:
                     score_id = UUID(str(item["track_id"]))
                     value = float(item["score"])
-                except (KeyError, TypeError, ValueError):
+                except KeyError, TypeError, ValueError:
                     continue
                 if math.isfinite(value):
                     scores[score_id] = value
@@ -1629,18 +1580,15 @@ class TrackService(BaseService):
             try:
                 track_id = UUID(str(entry["track_id"]))
                 source_id = UUID(str(entry["source_id"]))
-            except (KeyError, TypeError, ValueError):
+            except KeyError, TypeError, ValueError:
                 continue
             track_ref = by_id.get(track_id)
             if track_ref is None or track_id in done:
                 continue
-            if (
-                source_id != track_ref.source_id
-                or not (
-                    track_ref.start_s - ASD_TIME_EPSILON
-                    <= float(start_raw)
-                    <= track_ref.end_s + ASD_TIME_EPSILON
-                )
+            if source_id != track_ref.source_id or not (
+                track_ref.start_s - ASD_TIME_EPSILON
+                <= float(start_raw)
+                <= track_ref.end_s + ASD_TIME_EPSILON
             ):
                 logger.warning(
                     "dropping ASD partial entry for track %s: does not "
@@ -1677,9 +1625,7 @@ class TrackService(BaseService):
                 "fps": 25,
                 "frame_scores": values,
             }
-            scores.setdefault(
-                track_id, float(np.mean(values)) if values else 0.0
-            )
+            scores.setdefault(track_id, float(np.mean(values)) if values else 0.0)
         return done, scores
 
     async def _score_asd_scope(
@@ -1711,9 +1657,7 @@ class TrackService(BaseService):
         scored_angles = [source for source in scoped_angles if by_source.get(source.id)]
         frames_by_track: dict[UUID, list[float]] = {}
         scoped_tracks = [
-            track
-            for source in scoped_angles
-            for track in by_source.get(source.id, [])
+            track for source in scoped_angles for track in by_source.get(source.id, [])
         ]
         # Incremental persistence: after each track, the completed entries
         # are rewritten to this scope's partial file under its resume
@@ -1740,9 +1684,7 @@ class TrackService(BaseService):
                 workspace_prefix=prefix,
             )
 
-        async with pinned_source_paths(
-            self._store, self._cache, scored_angles
-        ) as paths:
+        async with pinned_source_paths(self._store, self._cache, scored_angles) as paths:
             providers: dict[
                 UUID,
                 Callable[[Sequence[FaceTrackData]], Iterable[ClusterChunk]],
@@ -1780,14 +1722,12 @@ class TrackService(BaseService):
                 for track in source_tracks:
                     if track.id in done:
                         frames_by_track[track.id] = [
-                            float(score)
-                            for score in done[track.id]["frame_scores"]
+                            float(score) for score in done[track.id]["frame_scores"]
                         ]
                         completed_count += 1
                         await report(
                             0.1 + 0.8 * completed_count / total_tracks,
-                            f"active-speaker track {completed_count}/"
-                            f"{total_tracks} (resumed)",
+                            f"active-speaker track {completed_count}/{total_tracks} (resumed)",
                         )
                         continue
                     pending.append(
@@ -1812,20 +1752,12 @@ class TrackService(BaseService):
                     scorer = self._make_asd_scorer(providers)
                 # Decode the angle's audio once for its pending tracks: an
                 # angle whose tracks all resumed needs no decode at all.
-                samples = await decode_audio_async(
-                    path, sample_rate=DEFAULT_SAMPLE_RATE
-                )
-                pending_scores: dict[UUID, list[float]] = {
-                    track.id: [] for track, _data in pending
-                }
-                by_identity: dict[int, _TrackRef] = {
-                    id(data): track for track, data in pending
-                }
+                samples = await decode_audio_async(path, sample_rate=DEFAULT_SAMPLE_RATE)
+                pending_scores: dict[UUID, list[float]] = {track.id: [] for track, _data in pending}
+                by_identity: dict[int, _TrackRef] = {id(data): track for track, data in pending}
                 finished_ids: set[UUID] = set()
 
-                async def finish_track(
-                    track: _TrackRef, frame_scores: list[float]
-                ) -> None:
+                async def finish_track(track: _TrackRef, frame_scores: list[float]) -> None:
                     nonlocal completed_count
                     frames_by_track[track.id] = frame_scores
                     done[track.id] = {
@@ -1840,8 +1772,7 @@ class TrackService(BaseService):
                         done_scores[track.id] = float(np.mean(frame_scores))
                     else:
                         logger.warning(
-                            "active speaker backend returned no frame scores for "
-                            "track %s",
+                            "active speaker backend returned no frame scores for track %s",
                             track.id,
                         )
                         done_scores[track.id] = 0.0
@@ -1892,8 +1823,7 @@ class TrackService(BaseService):
                     ref = resolve_track(event.track)
                     if ref is None:
                         logger.warning(
-                            "ignoring ASD chunk for unknown track (source %s, "
-                            "start %s)",
+                            "ignoring ASD chunk for unknown track (source %s, start %s)",
                             event.track.source_id,
                             event.track.start_s,
                         )
@@ -1917,9 +1847,7 @@ class TrackService(BaseService):
                     chunk_scores = await scorer.frame_scores(
                         chunk_data, path, crops=event.crops, samples=samples
                     )
-                    pending_scores[ref.id].extend(
-                        float(score) for score in chunk_scores
-                    )
+                    pending_scores[ref.id].extend(float(score) for score in chunk_scores)
                 # The cluster provider finishes every pending track; this
                 # only guards a provider that ends early.
                 for track, _data in pending:
@@ -1964,8 +1892,7 @@ class TrackService(BaseService):
 
         if scope not in ("program", "others", "all"):
             raise InvalidOperationError(
-                f"unknown ASD scope {scope!r}; "
-                "expected 'program', 'others' or 'all'"
+                f"unknown ASD scope {scope!r}; expected 'program', 'others' or 'all'"
             )
         report = progress or _noop_progress
         episode = await self._episode(episode_id)
@@ -2011,13 +1938,9 @@ class TrackService(BaseService):
         else:
             scoped_angles = angles
         scoped_ids = {source.id for source in scoped_angles}
-        scoped_tracks = [
-            track for track in track_refs if track.source_id in scoped_ids
-        ]
+        scoped_tracks = [track for track in track_refs if track.source_id in scoped_ids]
         ordered_ids = [
-            track.id
-            for source in scoped_angles
-            for track in by_source.get(source.id, [])
+            track.id for source in scoped_angles for track in by_source.get(source.id, [])
         ]
         fingerprint = _asd_resume_fingerprint(
             scoped_tracks, duration_s=episode.duration_s, scope=scope
@@ -2054,11 +1977,7 @@ class TrackService(BaseService):
                     program_id=program.id,
                     track_refs=track_refs,
                     new_frame_entries=frame_entries,
-                    new_scores={
-                        str(tid): done_scores[tid]
-                        for tid in ordered_ids
-                        if tid in done
-                    },
+                    new_scores={str(tid): done_scores[tid] for tid in ordered_ids if tid in done},
                     writer_scope="others",
                     writer_fingerprint=fingerprint,
                     duration_s=episode.duration_s,
@@ -2073,24 +1992,14 @@ class TrackService(BaseService):
                     program_id=program.id,
                     track_refs=track_refs,
                     new_frame_entries=frame_entries,
-                    new_scores={
-                        str(tid): done_scores[tid]
-                        for tid in ordered_ids
-                        if tid in done
-                    },
+                    new_scores={str(tid): done_scores[tid] for tid in ordered_ids if tid in done},
                     writer_scope=scope,
                     writer_fingerprint=fingerprint,
                     duration_s=episode.duration_s,
                     partial_filename=partial_filename,
                     fuse_frames=frames_by_track,
-                    fuse_tracks=[
-                        track
-                        for track in track_refs
-                        if track.source_id == program.id
-                    ],
-                    fuse_origins={
-                        track.id: float(track.start_s) for track in track_refs
-                    },
+                    fuse_tracks=[track for track in track_refs if track.source_id == program.id],
+                    fuse_origins={track.id: float(track.start_s) for track in track_refs},
                 )
         except Exception as exc:
             if scope == "program":
@@ -2147,21 +2056,15 @@ class TrackService(BaseService):
             "program": _asd_resume_fingerprint(
                 program_refs, duration_s=duration_s, scope="program"
             ),
-            "others": _asd_resume_fingerprint(
-                other_refs, duration_s=duration_s, scope="others"
-            ),
-            "all": _asd_resume_fingerprint(
-                track_refs, duration_s=duration_s, scope="all"
-            ),
+            "others": _asd_resume_fingerprint(other_refs, duration_s=duration_s, scope="others"),
+            "all": _asd_resume_fingerprint(track_refs, duration_s=duration_s, scope="all"),
         }
         if await self._store.head(key) is None:
             return {}, {}, None, expected
         try:
             existing = json.loads(await _get_store_text(self._store, key))
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            logger.warning(
-                "ignoring malformed asd.json while publishing ASD: %s", exc
-            )
+            logger.warning("ignoring malformed asd.json while publishing ASD: %s", exc)
             return {}, {}, None, expected
         if not isinstance(existing, dict):
             logger.warning("ignoring non-object asd.json while publishing ASD")
@@ -2223,19 +2126,16 @@ class TrackService(BaseService):
                 try:
                     track_id = UUID(str(raw["track_id"]))
                     source_id = UUID(str(raw["source_id"]))
-                except (KeyError, TypeError, ValueError):
+                except KeyError, TypeError, ValueError:
                     continue
                 track_ref = by_id.get(track_id)
                 track_key = str(track_id)
                 if track_ref is None or track_key in frame_by_id:
                     continue
-                if (
-                    source_id != track_ref.source_id
-                    or not (
-                        track_ref.start_s - ASD_TIME_EPSILON
-                        <= float(start_raw)
-                        <= track_ref.end_s + ASD_TIME_EPSILON
-                    )
+                if source_id != track_ref.source_id or not (
+                    track_ref.start_s - ASD_TIME_EPSILON
+                    <= float(start_raw)
+                    <= track_ref.end_s + ASD_TIME_EPSILON
                 ):
                     logger.warning(
                         "dropping carried ASD entry for track %s: does not "
@@ -2256,9 +2156,7 @@ class TrackService(BaseService):
                     values.append(float(value))
                 if not valid:
                     continue
-                scope_name = (
-                    "program" if track_ref.source_id == program_id else "others"
-                )
+                scope_name = "program" if track_ref.source_id == program_id else "others"
                 if scope_name not in trusted:
                     continue
                 end_raw = raw.get("end_s")
@@ -2325,20 +2223,19 @@ class TrackService(BaseService):
         by_source: dict[UUID, list[_TrackRef]] = defaultdict(list)
         for track in track_refs:
             by_source[track.source_id].append(track)
-        ordered_ids = [
-            track.id
-            for source in angles
-            for track in by_source.get(source.id, [])
-        ]
+        ordered_ids = [track.id for source in angles for track in by_source.get(source.id, [])]
         async with self._uow.transaction():
             await self._uow.repo(EpisodeRepository).lock(episode_id)
-            carried_frame, carried_scores, preserved_error, expected = (
-                await self._read_gated_asd_entries(
-                    prefix=prefix,
-                    track_refs=track_refs,
-                    program_id=program_id,
-                    duration_s=duration_s,
-                )
+            (
+                carried_frame,
+                carried_scores,
+                preserved_error,
+                expected,
+            ) = await self._read_gated_asd_entries(
+                prefix=prefix,
+                track_refs=track_refs,
+                program_id=program_id,
+                duration_s=duration_s,
             )
             if writer_scope != "others":
                 preserved_error = None
@@ -2356,15 +2253,9 @@ class TrackService(BaseService):
                 if merged_entry is None:
                     continue
                 frame_entries.append(merged_entry)
-                entries.append(
-                    {"track_id": track_key, "score": score_by_id.get(track_key, 0.0)}
-                )
-            has_program = any(
-                entry.get("source_id") == str(program_id) for entry in frame_entries
-            )
-            has_others = any(
-                entry.get("source_id") != str(program_id) for entry in frame_entries
-            )
+                entries.append({"track_id": track_key, "score": score_by_id.get(track_key, 0.0)})
+            has_program = any(entry.get("source_id") == str(program_id) for entry in frame_entries)
+            has_others = any(entry.get("source_id") != str(program_id) for entry in frame_entries)
             if writer_scope == "all":
                 fingerprint = writer_fingerprint
             elif has_program and has_others:
@@ -2375,14 +2266,10 @@ class TrackService(BaseService):
                 fingerprint = expected["others"]
             else:
                 fingerprint = writer_fingerprint
-            payload = _asd_payload(
-                str(angles[0].id), fingerprint, frame_entries, entries
-            )
+            payload = _asd_payload(str(angles[0].id), fingerprint, frame_entries, entries)
             if preserved_error is not None:
                 payload = {"error": preserved_error, **payload}
-            await self._write_analysis(
-                "asd.json", payload, root=root, workspace_prefix=prefix
-            )
+            await self._write_analysis("asd.json", payload, root=root, workspace_prefix=prefix)
             if fuse_frames is not None:
                 await self._fuse_asd(
                     episode_id,
@@ -2428,9 +2315,7 @@ class TrackService(BaseService):
         aggregation = settings.asd_aggregation
         linked = 0
         async with self._uow.transaction():
-            turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(
-                episode_id
-            )
+            turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(episode_id)
             for turn in turns:
                 score, track_id = _turn_asd_score(
                     turn,
@@ -2462,27 +2347,17 @@ class TrackService(BaseService):
             key=lambda source: source.key,
         )
         if not angles:
-            raise InvalidOperationError(
-                "the episode has no angle sources to backfill"
-            )
-        program = next(
-            (source for source in angles if source.role == "program"), angles[0]
-        )
+            raise InvalidOperationError("the episode has no angle sources to backfill")
+        program = next((source for source in angles if source.role == "program"), angles[0])
         root, prefix = await self._workspace_ref(episode, sources)
-        tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(
-            episode.id
-        )
-        program_tracks = [
-            _TrackRef.of(track) for track in tracks if track.source_id == program.id
-        ]
+        tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(episode.id)
+        program_tracks = [_TrackRef.of(track) for track in tracks if track.source_id == program.id]
         episode_key = episode.id
         await self._uow.end_read_transaction()
 
         key = analysis_key(prefix, "asd.json")
         if await self._store.head(key) is None:
-            raise InvalidOperationError(
-                "analysis/asd.json is missing; run detect_asd first"
-            )
+            raise InvalidOperationError("analysis/asd.json is missing; run detect_asd first")
         text = await _get_store_text(self._store, key)
         try:
             payload = json.loads(text)
@@ -2503,9 +2378,7 @@ class TrackService(BaseService):
 
     # ------------------------------------------------------------------ optional face identity
 
-    async def embed_faces(
-        self, episode_id: UUID, progress: Progress | None = None
-    ) -> list[UUID]:
+    async def embed_faces(self, episode_id: UUID, progress: Progress | None = None) -> list[UUID]:
         """Populate ``face_track.embedding`` from quality-gated crops.
 
         Each track is sampled at up to ``settings.face_embed_samples``
@@ -2546,9 +2419,7 @@ class TrackService(BaseService):
         total = max(1, len(track_refs))
 
         updates: list[tuple[UUID, list[float], str, int]] = []
-        async with pinned_source_paths(
-            self._store, self._cache, source_refs
-        ) as source_paths:
+        async with pinned_source_paths(self._store, self._cache, source_refs) as source_paths:
             for index, track in enumerate(track_refs):
                 path = source_paths.get(track.source_id)
                 if path is None:
@@ -2563,9 +2434,7 @@ class TrackService(BaseService):
                 qualities: list[float] = []
                 detected = 0
                 for timestamp_s in timestamps:
-                    image = await anyio.to_thread.run_sync(
-                        partial(_read_frame, path, timestamp_s)
-                    )
+                    image = await anyio.to_thread.run_sync(partial(_read_frame, path, timestamp_s))
                     if image is None:
                         continue
                     frame = Frame(
@@ -2580,12 +2449,8 @@ class TrackService(BaseService):
                     best = _best_detection(detections, track, image)
                     if best is None or best.score < settings.face_score_floor:
                         continue
-                    crop = await anyio.to_thread.run_sync(
-                        partial(_face_crop, image, best)
-                    )
-                    variance = await anyio.to_thread.run_sync(
-                        partial(laplacian_variance, crop)
-                    )
+                    crop = await anyio.to_thread.run_sync(partial(_face_crop, image, best))
+                    variance = await anyio.to_thread.run_sync(partial(laplacian_variance, crop))
                     if variance < settings.face_blur_min_variance:
                         continue
                     crops.append(crop)
@@ -2621,9 +2486,7 @@ class TrackService(BaseService):
                     # Raw width before any storage padding, as exposed by
                     # the embedder (128 SFace / 512 ArcFace); embedders
                     # that only report the storage width fall back to it.
-                    raw_dimension = int(
-                        getattr(embedder, "output_dimension", 0) or dimension
-                    )
+                    raw_dimension = int(getattr(embedder, "output_dimension", 0) or dimension)
                     updates.append(
                         (
                             track.id,
@@ -2680,13 +2543,9 @@ class TrackService(BaseService):
         try:
             await self.resolve_speaker_turns(episode_id)
         except Exception:
-            logger.exception(
-                "speaker resolution refresh failed for episode %s", episode_id
-            )
+            logger.exception("speaker resolution refresh failed for episode %s", episode_id)
 
-    async def resolve_speaker_turns(
-        self, episode_id: UUID
-    ) -> SpeakerResolutionOutcome:
+    async def resolve_speaker_turns(self, episode_id: UUID) -> SpeakerResolutionOutcome:
         """Resolve every turn of an episode to a person, with evidence.
 
         Precedence per turn (app.services.speaker_evidence.decide_turn):
@@ -2707,34 +2566,24 @@ class TrackService(BaseService):
             return SpeakerResolutionOutcome(
                 run_id=run_id, total_turns=0, by_kind={}, unattributed=0
             )
-        floor, margin_bar, threshold_source = await resolve_match_thresholds(
-            self._uow, None
-        )
-        people = await self._uow.repo(PersonRepository).search(
-            show_id=episode.show_id, limit=500
-        )
+        floor, margin_bar, threshold_source = await resolve_match_thresholds(self._uow, None)
+        people = await self._uow.repo(PersonRepository).search(show_id=episode.show_id, limit=500)
         names = {person.id: person.name for person in people}
-        matches = await self._uow.repo(PersonMatchRepository).list_for_episode(
-            episode.id
-        )
+        matches = await self._uow.repo(PersonMatchRepository).list_for_episode(episode.id)
         confirmed_mic: dict[str, UUID] = {
             match.cluster: match.person_id
             for match in matches
-            if match.confirmed
-            and match.person_id is not None
-            and match.cluster.startswith("mic:")
+            if match.confirmed and match.person_id is not None and match.cluster.startswith("mic:")
         }
-        face_matches = await self._uow.repo(
-            FaceIdentityMatchRepository
-        ).list_for_episode(episode.id)
+        face_matches = await self._uow.repo(FaceIdentityMatchRepository).list_for_episode(
+            episode.id
+        )
         track_person: dict[UUID, UUID] = {
             row.face_track_id: row.person_id
             for row in face_matches
             if row.confirmed and row.person_id is not None
         }
-        face_tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(
-            episode.id
-        )
+        face_tracks = await self._uow.repo(FaceTrackRepository).list_for_episode(episode.id)
         source_keys = {source.id: source.key for source in sources}
         assigned_tracks: list[tuple[UUID, str, float, float]] = [
             (
@@ -2759,14 +2608,10 @@ class TrackService(BaseService):
                 return
             voice_state["loaded"] = True
             try:
-                entries = await load_voiceprint_entries_from_store(
-                    self._store, prefix
-                )
+                entries = await load_voiceprint_entries_from_store(self._store, prefix)
             except InvalidOperationError as exc:
                 voice_state["error"] = str(exc)
-                logger.warning(
-                    "voiceprint artifact unreadable for episode %s: %s", episode.id, exc
-                )
+                logger.warning("voiceprint artifact unreadable for episode %s: %s", episode.id, exc)
                 return
             if not entries:
                 voice_state["error"] = "voiceprints artifact missing"
@@ -2825,9 +2670,7 @@ class TrackService(BaseService):
             if manual_row is not None and manual_row.person_id is not None:
                 manual_person = manual_row.person_id
                 decision = decide_turn(
-                    manual=manual_assessment(
-                        manual_person, names.get(manual_person)
-                    )
+                    manual=manual_assessment(manual_person, names.get(manual_person))
                 )
                 decisions.append((turn, decision, {}, {}))
                 by_kind[decision.kind] += 1
@@ -2850,9 +2693,7 @@ class TrackService(BaseService):
                     absent["voiceprint"] = "artifact_unavailable"
                 window_vectors = [
                     (vector, quality)
-                    for w_start, w_end, vector, quality in windows_by_cluster.get(
-                        turn.cluster, []
-                    )
+                    for w_start, w_end, vector, quality in windows_by_cluster.get(turn.cluster, [])
                     if _window_covers_turn(w_start, w_end, start_s, end_s)
                 ]
                 voiceprint = voiceprint_assessment(
@@ -2864,9 +2705,7 @@ class TrackService(BaseService):
                 )
                 if voiceprint is None:
                     absent["voiceprint"] = (
-                        "no_enrolled_voiceprints"
-                        if not enrolled
-                        else "no_stored_windows_in_turn"
+                        "no_enrolled_voiceprints" if not enrolled else "no_stored_windows_in_turn"
                     )
             else:
                 voiceprint = None
@@ -2882,15 +2721,9 @@ class TrackService(BaseService):
                 and (voiceprint is None or not voiceprint.accepted)
                 and (face_voice is None or not face_voice.accepted)
             ):
-                asd_score = (
-                    float(cast(Any, turn.asd_score))
-                    if turn.asd_score is not None
-                    else None
-                )
+                asd_score = float(cast(Any, turn.asd_score)) if turn.asd_score is not None else None
                 asd_person_id = (
-                    track_person.get(turn.face_track_id)
-                    if turn.face_track_id is not None
-                    else None
+                    track_person.get(turn.face_track_id) if turn.face_track_id is not None else None
                 )
                 asd = asd_assessment(
                     asd_score,
@@ -2899,9 +2732,7 @@ class TrackService(BaseService):
                 )
                 if asd is None:
                     absent["asd"] = "no_materialised_asd_score"
-            decision = decide_turn(
-                mic=mic, voiceprint=voiceprint, face_voice=face_voice, asd=asd
-            )
+            decision = decide_turn(mic=mic, voiceprint=voiceprint, face_voice=face_voice, asd=asd)
             fingerprints = {
                 "mic": f"mic-confirm:{turn.cluster}",
                 "voiceprint": (
@@ -2995,9 +2826,7 @@ class TrackService(BaseService):
             raise NotFoundError("SpeakerTurn", turn_id)
         person = await self._uow.repo(PersonRepository).require(person_id)
         if person.show_id != episode.show_id:
-            raise InvalidOperationError(
-                "the person does not belong to this episode's show"
-            )
+            raise InvalidOperationError("the person does not belong to this episode's show")
         evidence_repo = self._uow.repo(TurnSpeakerEvidenceRepository)
         async with self._uow.transaction():
             await evidence_repo.delete_manual_for_turn(turn.id)
@@ -3045,21 +2874,18 @@ class TrackService(BaseService):
         pending = [
             turn
             for turn in turns
-            if turn.resolution_kind == UNATTRIBUTED_KIND
-            and turn.resolved_person_id is None
+            if turn.resolution_kind == UNATTRIBUTED_KIND and turn.resolved_person_id is None
         ]
         page = pending[offset : offset + limit]
-        evidence = await self._uow.repo(
-            TurnSpeakerEvidenceRepository
-        ).list_for_turns([turn.id for turn in page])
-        people = await self._uow.repo(PersonRepository).search(
-            show_id=episode.show_id, limit=500
+        evidence = await self._uow.repo(TurnSpeakerEvidenceRepository).list_for_turns(
+            [turn.id for turn in page]
         )
+        people = await self._uow.repo(PersonRepository).search(show_id=episode.show_id, limit=500)
         names = {person.id: person.name for person in people}
         try:
             payload = await self._stored_transcript_payload(episode)
             segments = payload.get("segments") or []
-        except (NotFoundError, InvalidOperationError):
+        except NotFoundError, InvalidOperationError:
             segments = []
         items: list[dict[str, Any]] = []
         for turn in page:
@@ -3075,9 +2901,7 @@ class TrackService(BaseService):
                 ):
                     continue
                 current = best_by_person.get(row.person_id)
-                score_value: float | None = (
-                    float(row.score) if row.score is not None else None
-                )
+                score_value: float | None = float(row.score) if row.score is not None else None
                 candidate = {
                     "person_id": row.person_id,
                     "person_name": names[row.person_id],
@@ -3102,8 +2926,7 @@ class TrackService(BaseService):
                 if isinstance(segment, dict)
                 and _is_number(segment.get("start_s"))
                 and _is_number(segment.get("end_s"))
-                and min(float(segment["end_s"]), end_s)
-                > max(float(segment["start_s"]), start_s)
+                and min(float(segment["end_s"]), end_s) > max(float(segment["start_s"]), start_s)
             ).strip()[:200]
             items.append(
                 {
@@ -3132,9 +2955,9 @@ class TrackService(BaseService):
         names = await self._person_names(
             episode, {turn.resolved_person_id for turn in page if turn.resolved_person_id}
         )
-        evidence = await self._uow.repo(
-            TurnSpeakerEvidenceRepository
-        ).list_for_turns([turn.id for turn in page])
+        evidence = await self._uow.repo(TurnSpeakerEvidenceRepository).list_for_turns(
+            [turn.id for turn in page]
+        )
         items = [
             {
                 "id": turn.id,
@@ -3146,9 +2969,7 @@ class TrackService(BaseService):
                 "confidence": float(cast(Any, turn.confidence)),
                 "overlap": turn.overlap,
                 "asd_score": (
-                    float(cast(Any, turn.asd_score))
-                    if turn.asd_score is not None
-                    else None
+                    float(cast(Any, turn.asd_score)) if turn.asd_score is not None else None
                 ),
                 "face_track_id": turn.face_track_id,
                 "person_id": turn.resolved_person_id,
@@ -3165,14 +2986,10 @@ class TrackService(BaseService):
         ]
         return PageResult(items=items, total=len(turns))
 
-    async def _person_names(
-        self, episode: Episode, person_ids: set[UUID]
-    ) -> dict[UUID, str]:
+    async def _person_names(self, episode: Episode, person_ids: set[UUID]) -> dict[UUID, str]:
         if not person_ids:
             return {}
-        people = await self._uow.repo(PersonRepository).search(
-            show_id=episode.show_id, limit=500
-        )
+        people = await self._uow.repo(PersonRepository).search(show_id=episode.show_id, limit=500)
         return {person.id: person.name for person in people if person.id in person_ids}
 
     async def _resolved_turn_refs(
@@ -3227,18 +3044,13 @@ class TrackService(BaseService):
                 for segment in segments
             ],
             refs,
-            [
-                segment.get("speaker") if isinstance(segment, dict) else None
-                for segment in segments
-            ],
+            [segment.get("speaker") if isinstance(segment, dict) else None for segment in segments],
         )
         enriched: list[dict[str, Any]] = []
         for segment, attribution in zip(segments, attributions, strict=True):
             record = dict(segment) if isinstance(segment, dict) else {}
             record["speaker"] = attribution.speaker_label
-            record["person_id"] = (
-                str(attribution.person_id) if attribution.person_id else None
-            )
+            record["person_id"] = str(attribution.person_id) if attribution.person_id else None
             record["person_name"] = attribution.person_name
             record["speaker_confidence"] = attribution.confidence
             record["resolution_kind"] = attribution.kind
@@ -3256,15 +3068,11 @@ class TrackService(BaseService):
         except StorageNotFoundError as exc:
             raise NotFoundError("transcript", episode.id) from exc
         except UnicodeDecodeError as exc:
-            raise InvalidOperationError(
-                "the stored transcript is not valid JSON"
-            ) from exc
+            raise InvalidOperationError("the stored transcript is not valid JSON") from exc
         try:
             payload = json.loads(text)
         except json.JSONDecodeError as exc:
-            raise InvalidOperationError(
-                "the stored transcript is not valid JSON"
-            ) from exc
+            raise InvalidOperationError("the stored transcript is not valid JSON") from exc
         return _validate_transcript_payload(payload)
 
     async def get_captions(self, episode_id: UUID) -> bytes:
@@ -3285,7 +3093,7 @@ class TrackService(BaseService):
                 isinstance(segment, dict) and "speaker_confidence" in segment
                 for segment in segments
             )
-        except (NotFoundError, InvalidOperationError):
+        except NotFoundError, InvalidOperationError:
             enriched = False
             payload = {}
             segments = []
@@ -3294,8 +3102,7 @@ class TrackService(BaseService):
                 _CaptionSegment(
                     start_s=float(segment.get("start_s", 0.0)),
                     end_s=float(segment.get("end_s", 0.0)),
-                    text=f"{segment.get('speaker') or UNKNOWN_SPEAKER}: "
-                    f"{segment.get('text', '')}",
+                    text=f"{segment.get('speaker') or UNKNOWN_SPEAKER}: {segment.get('text', '')}",
                 )
                 for segment in segments
                 if isinstance(segment, dict)
@@ -3315,6 +3122,7 @@ class TrackService(BaseService):
             return await _get_store_bytes(self._store, key)
         except StorageNotFoundError as exc:
             raise NotFoundError("captions", episode_id) from exc
+
     async def thumbnail_handle(self, track_id: UUID) -> ThumbnailHandle:
         """Resolve a thumbnail from the bucket; missing is the same 404."""
 
@@ -3340,13 +3148,9 @@ class TrackService(BaseService):
         return await self._uow.repository(Episode).require(episode_id)
 
     async def _sources(self, episode_id: UUID) -> list[Source]:
-        return list(
-            await self._uow.repo(SourceRepository).list_for_episode(episode_id)
-        )
+        return list(await self._uow.repo(SourceRepository).list_for_episode(episode_id))
 
-    async def _workspace_ref(
-        self, episode: Episode, sources: Sequence[Source]
-    ) -> tuple[Path, str]:
+    async def _workspace_ref(self, episode: Episode, sources: Sequence[Source]) -> tuple[Path, str]:
         """The (scratch path, bucket prefix) for an episode workspace.
 
         The returned path is only local scratch (ffmpeg temps, build
@@ -3375,9 +3179,7 @@ class TrackService(BaseService):
 
         if workspace_prefix is None:
             raise InvalidOperationError("the episode has no workspace prefix")
-        body = (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode(
-            "utf-8"
-        )
+        body = (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         await self._store.put_stream(
             analysis_key(workspace_prefix, name), io.BytesIO(body), size_hint=len(body)
         )
@@ -3431,9 +3233,7 @@ class TrackService(BaseService):
             if source.stream_index is None:
                 continue
             local = audio_cache_file(root, source.id)
-            sidecar = await self._flac_sidecar_if_bucket_valid(
-                workspace_prefix, source.id
-            )
+            sidecar = await self._flac_sidecar_if_bucket_valid(workspace_prefix, source.id)
             if sidecar is not None:
                 if await self._local_flac_matches(local, sidecar["sha256"]):
                     continue
@@ -3442,9 +3242,7 @@ class TrackService(BaseService):
             extract_refs.append((source, local))
         for source_ref, expected_sha256 in downloads:
             local = audio_cache_file(root, source_ref.id)
-            if await self._download_flac(
-                workspace_prefix, source_ref.id, local, expected_sha256
-            ):
+            if await self._download_flac(workspace_prefix, source_ref.id, local, expected_sha256):
                 continue
             extract_refs.append((source_ref, local))
         if not extract_refs:
@@ -3466,13 +3264,9 @@ class TrackService(BaseService):
                 pending[resolved[source.id]][stream_index] = local
                 pending_source[local] = source.id
             for path, destinations in pending.items():
-                await anyio.to_thread.run_sync(
-                    partial(extract_audio_streams, path, destinations)
-                )
+                await anyio.to_thread.run_sync(partial(extract_audio_streams, path, destinations))
                 for local in destinations.values():
-                    await self._put_flac(
-                        workspace_prefix, pending_source[local], local
-                    )
+                    await self._put_flac(workspace_prefix, pending_source[local], local)
 
     async def _audio_input(
         self,
@@ -3494,20 +3288,14 @@ class TrackService(BaseService):
         extraction only, and the returned FLAC scratch copy stays valid.
         """
 
-        path = (
-            master_path
-            if master_path is not None
-            else await self._master_for_extraction(source)
-        )
+        path = master_path if master_path is not None else await self._master_for_extraction(source)
         if source.stream_index is None:
             return path, None
         if not settings.audio_cache:
             return path, source.stream_index
         if workspace_prefix is None:
             raise InvalidOperationError("the episode has no workspace prefix")
-        local = await self._materialize_flac(
-            workspace_prefix, source, root, master_path=path
-        )
+        local = await self._materialize_flac(workspace_prefix, source, root, master_path=path)
         return local, None
 
     async def _master_for_extraction(self, source: _SourceRef) -> Path:
@@ -3558,15 +3346,11 @@ class TrackService(BaseService):
         if sidecar is not None:
             if await self._local_flac_matches(local, sidecar["sha256"]):
                 return local
-            if await self._download_flac(
-                workspace_prefix, source.id, local, sidecar["sha256"]
-            ):
+            if await self._download_flac(workspace_prefix, source.id, local, sidecar["sha256"]):
                 return local
             # Same-size corrupt bucket object: fall through to re-extract.
         media_path = (
-            master_path
-            if master_path is not None
-            else await self._master_for_extraction(source)
+            master_path if master_path is not None else await self._master_for_extraction(source)
         )
         await anyio.to_thread.run_sync(
             partial(
@@ -3659,16 +3443,12 @@ class TrackService(BaseService):
                 await anyio.to_thread.run_sync(streamed.stream.close)
         if downloaded_sha != expected_sha256:
             with anyio.CancelScope(shield=True), suppress(Exception):
-                await anyio.to_thread.run_sync(
-                    partial(Path.unlink, local, missing_ok=True)
-                )
+                await anyio.to_thread.run_sync(partial(Path.unlink, local, missing_ok=True))
             return False
         return True
 
     @staticmethod
-    def _angle_targets(
-        sources: Sequence[Source], source_id: UUID | None
-    ) -> list[Source]:
+    def _angle_targets(sources: Sequence[Source], source_id: UUID | None) -> list[Source]:
         angles = [source for source in sources if source.kind == "angle"]
         if source_id is None:
             return angles
@@ -3695,9 +3475,7 @@ class TrackService(BaseService):
         raise InvalidOperationError("the episode has no source media to diarize")
 
     @staticmethod
-    def _source_for_cluster(
-        sources: Sequence[_SourceRef], cluster: str
-    ) -> _SourceRef | None:
+    def _source_for_cluster(sources: Sequence[_SourceRef], cluster: str) -> _SourceRef | None:
         if cluster.startswith("mic:"):
             key = cluster.removeprefix("mic:")
             for source in sources:
@@ -3782,9 +3560,9 @@ def _vad_fingerprint() -> dict[str, Any]:
 def _mic_truth_fingerprint(identity: str, vad_fingerprint: dict[str, Any]) -> str:
     """Cache key for one mic source: content identity plus VAD config."""
 
-    payload = json.dumps(
-        {"identity": identity, "vad": vad_fingerprint}, sort_keys=True
-    ).encode("utf-8")
+    payload = json.dumps({"identity": identity, "vad": vad_fingerprint}, sort_keys=True).encode(
+        "utf-8"
+    )
     return hashlib.sha256(payload).hexdigest()
 
 
@@ -3829,9 +3607,7 @@ def _mark_overlaps(turns: Sequence[SpeakerTurnData]) -> list[SpeakerTurnData]:
             first, second = turns[left], turns[right]
             if first.cluster == second.cluster:
                 continue
-            shared = min(first.end_s, second.end_s) - max(
-                first.start_s, second.start_s
-            )
+            shared = min(first.end_s, second.end_s) - max(first.start_s, second.start_s)
             if shared > OVERLAP_MIN_S:
                 flags[left] = True
                 flags[right] = True
@@ -3981,8 +3757,7 @@ def _segment_window_spans(
             (
                 point
                 for point in boundaries
-                if point > cursor + min_window_s
-                and abs(point - target) <= VOICE_WINDOW_SNAP_S
+                if point > cursor + min_window_s and abs(point - target) <= VOICE_WINDOW_SNAP_S
             ),
             key=lambda point: (abs(point - target), point),
             default=None,
@@ -4050,8 +3825,7 @@ def _voice_windows_detailed(
                 for turn in segment.turns
             ) or any(
                 other.cluster != segment.turns[0].cluster
-                and min(end_s, other.end_s) - max(start_s, other.start_s)
-                > OVERLAP_MIN_S
+                and min(end_s, other.end_s) - max(start_s, other.start_s) > OVERLAP_MIN_S
                 for other in other_turns
             )
             candidates.append(
@@ -4072,9 +3846,7 @@ def _voice_windows_detailed(
             for window in candidates
             if window.duration_s < window_s - 1e-9 and not window.pause_bounded_end
         ),
-        "pause_bounded_ends": sum(
-            1 for window in candidates if window.pause_bounded_end
-        ),
+        "pause_bounded_ends": sum(1 for window in candidates if window.pause_bounded_end),
         "selected": 0,
     }
     if len(candidates) <= max_windows:
@@ -4121,9 +3893,9 @@ def _voice_windows(
         other_turns=other_turns,
         join_gap_s=join_gap_s,
     ).windows
-def _window_dbfs(
-    samples: np.ndarray, start_s: float, end_s: float, *, sample_rate: int
-) -> float:
+
+
+def _window_dbfs(samples: np.ndarray, start_s: float, end_s: float, *, sample_rate: int) -> float:
     """RMS level of one window in dBFS (silence floors at 1e-12 RMS)."""
 
     wave = np.asarray(samples).reshape(-1)
@@ -4160,9 +3932,7 @@ def _apply_crosstalk_gate(
         return list(windows)
     kept: list[_VoiceWindow] = []
     for window in windows:
-        own_dbfs = _window_dbfs(
-            own_samples, window.start_s, window.end_s, sample_rate=sample_rate
-        )
+        own_dbfs = _window_dbfs(own_samples, window.start_s, window.end_s, sample_rate=sample_rate)
         max_other_dbfs = max(
             _window_dbfs(other, window.start_s, window.end_s, sample_rate=sample_rate)
             for other in others
@@ -4227,34 +3997,24 @@ def _pool_voice_windows(
             median_unit = median / median_norm
             cosines = [float(unit @ median_unit) for unit in units]
             drop_count = len(units) // 4
-            lowest = sorted(range(len(units)), key=lambda i: (cosines[i], i))[
-                :drop_count
-            ]
+            lowest = sorted(range(len(units)), key=lambda i: (cosines[i], i))[:drop_count]
             kept = [index for index in kept if index not in set(lowest)]
     total_weight = sum(weights[index] for index in kept)
     if total_weight <= 0.0:
         # Every kept window scored 0 (e.g. zero-duration at a 0 minimum);
         # fall back to a plain mean so the centroid stays defined.
-        mean = np.asarray(
-            np.mean([units[index] for index in kept], axis=0), dtype=np.float32
-        )
+        mean = np.asarray(np.mean([units[index] for index in kept], axis=0), dtype=np.float32)
         weighted_quality = 0.0
     else:
         mean = np.asarray(
             sum(weights[index] * units[index] for index in kept) / total_weight,
             dtype=np.float32,
         )
-        weighted_quality = (
-            sum(weights[index] * weights[index] for index in kept) / total_weight
-        )
+        weighted_quality = sum(weights[index] * weights[index] for index in kept) / total_weight
     # Evidence amount: how much speech survived, saturating at four full
     # windows. The centroid/weights above are untouched by this factor.
-    surviving_speech_s = sum(
-        max(0.0, windows[index].duration_s) for index in kept
-    )
-    quality = weighted_quality * _voice_evidence_factor(
-        surviving_speech_s, window_s
-    )
+    surviving_speech_s = sum(max(0.0, windows[index].duration_s) for index in kept)
+    quality = weighted_quality * _voice_evidence_factor(surviving_speech_s, window_s)
     mean = (mean / _norm(mean)).astype(np.float32)
     return _PooledVoice(
         vector=mean,
@@ -4280,9 +4040,7 @@ _ASD_AGGREGATIONS: tuple[AsdAggregation, ...] = (
 )
 
 
-def _aggregate_asd_scores(
-    frame_scores: Sequence[float], mode: AsdAggregation
-) -> float:
+def _aggregate_asd_scores(frame_scores: Sequence[float], mode: AsdAggregation) -> float:
     """Reduce one track's frame scores to a single score.
 
     ``max`` is the historical fusion; ``mean`` and ``median`` are the plain
@@ -4356,9 +4114,7 @@ def _compete_asd_scores(
         by_track.setdefault(track.id, track)
     groups: dict[tuple[UUID, float], list[tuple[UUID, int]]] = defaultdict(list)
     for track_id, track in by_track.items():
-        origin = (
-            track.start_s if origins is None else origins.get(track_id, track.start_s)
-        )
+        origin = track.start_s if origins is None else origins.get(track_id, track.start_s)
         for index in range(len(result.get(track_id, []))):
             timestamp_s = origin + index / ASD_FPS
             groups[(track.source_id, round(timestamp_s, 6))].append((track_id, index))
@@ -4448,17 +4204,11 @@ def _turn_asd_score(
         frame_scores = frames.get(track.id)
         if not frame_scores:
             continue
-        origin = (
-            track.start_s if origins is None else origins.get(track.id, track.start_s)
-        )
+        origin = track.start_s if origins is None else origins.get(track.id, track.start_s)
         in_turn: list[tuple[float, float]] = []
         for index, score in enumerate(frame_scores):
             timestamp_s = origin + index / ASD_FPS
-            if not (
-                turn_start - ASD_TIME_EPSILON
-                <= timestamp_s
-                <= turn_end + ASD_TIME_EPSILON
-            ):
+            if not (turn_start - ASD_TIME_EPSILON <= timestamp_s <= turn_end + ASD_TIME_EPSILON):
                 continue
             in_turn.append((timestamp_s, min(1.0, max(0.0, float(score)))))
         if not in_turn:
@@ -4513,9 +4263,7 @@ _ASD_PARTIAL_FILENAMES: dict[str, str] = {
 def _resolve_program_angle(angles: Sequence[_SourceRef]) -> _SourceRef:
     """The program angle: role ``"program"`` if present, else ``angles[0]``."""
 
-    return next(
-        (source for source in angles if source.role == "program"), angles[0]
-    )
+    return next((source for source in angles if source.role == "program"), angles[0])
 
 
 def _asd_payload(
@@ -4572,12 +4320,8 @@ def _asd_resume_fingerprint(
             identity = str(model_path)
         digest.update(identity.encode("utf-8"))
     digest.update(settings.asd_backend.encode("utf-8"))
-    digest.update(
-        b"device:" + str(settings.asd_device).encode("utf-8")
-    )
-    digest.update(
-        b"tracked:" + str(bool(settings.asd_tracked_crops)).encode("utf-8")
-    )
+    digest.update(b"device:" + str(settings.asd_device).encode("utf-8"))
+    digest.update(b"tracked:" + str(bool(settings.asd_tracked_crops)).encode("utf-8"))
     if settings.asd_tracked_crops:
         # _face_sampling inputs steer the crop gap cap; changing them
         # changes tracked crops, hence scores.
@@ -4601,11 +4345,7 @@ def _asd_resume_fingerprint(
         ):
             digest.update(repr(float(value)).encode("utf-8"))
         if track.detections:
-            digest.update(
-                json.dumps(track.detections, sort_keys=True, default=str).encode(
-                    "utf-8"
-                )
-            )
+            digest.update(json.dumps(track.detections, sort_keys=True, default=str).encode("utf-8"))
         else:
             digest.update(b"none")
     return digest.hexdigest()
@@ -4644,9 +4384,7 @@ def _program_frame_scores(
         )
     entries = payload.get("tracks")
     if not isinstance(entries, list):
-        raise InvalidOperationError(
-            "analysis/asd.json has no tracks list; run detect_asd first"
-        )
+        raise InvalidOperationError("analysis/asd.json has no tracks list; run detect_asd first")
     known = {track.id for track in tracks}
     frames: dict[UUID, list[float]] = {}
     origins: dict[UUID, float] = {}
@@ -4660,14 +4398,12 @@ def _program_frame_scores(
             track_id = UUID(str(entry["track_id"]))
         except (KeyError, ValueError, TypeError) as exc:
             raise InvalidOperationError(
-                "analysis/asd.json has a track entry without valid ids; "
-                "run detect_asd first"
+                "analysis/asd.json has a track entry without valid ids; run detect_asd first"
             ) from exc
         raw_scores = entry.get("frame_scores")
         if not isinstance(raw_scores, list):
             raise InvalidOperationError(
-                f"analysis/asd.json track {track_id} has no frame_scores list; "
-                "run detect_asd first"
+                f"analysis/asd.json track {track_id} has no frame_scores list; run detect_asd first"
             )
         scores: list[float] = []
         for value in raw_scores:
@@ -4703,8 +4439,7 @@ def _program_frame_scores(
             or not math.isfinite(float(raw_origin))
         ):
             raise InvalidOperationError(
-                f"analysis/asd.json track {track_id} has an invalid "
-                "start_s; run detect_asd first"
+                f"analysis/asd.json track {track_id} has an invalid start_s; run detect_asd first"
             )
         if track_id not in known:
             raise InvalidOperationError(
@@ -4713,8 +4448,7 @@ def _program_frame_scores(
             )
         if track_id in frames:
             raise InvalidOperationError(
-                f"analysis/asd.json repeats face track {track_id}; "
-                "re-run detect_asd"
+                f"analysis/asd.json repeats face track {track_id}; re-run detect_asd"
             )
         frames[track_id] = scores
         origins[track_id] = float(raw_origin)
@@ -4759,9 +4493,7 @@ def _normalise_detections(
                     score=detection.score,
                     frame_width=width,
                     frame_height=height,
-                    landmarks=_normalise_landmarks(
-                        detection.landmarks, width, height
-                    ),
+                    landmarks=_normalise_landmarks(detection.landmarks, width, height),
                 )
             )
     return normalised
@@ -4804,17 +4536,13 @@ def _associate_tracklets(
                     best_key = key
                     best_tracklet = tracklet
             if best_tracklet is None:
-                tracklets.append(
-                    _Tracklet(index=len(tracklets), detections=[detection])
-                )
+                tracklets.append(_Tracklet(index=len(tracklets), detections=[detection]))
             else:
                 best_tracklet.detections.append(detection)
     return tracklets
 
 
-def _association_cost(
-    first: _NormalisedDetection, second: _NormalisedDetection
-) -> float:
+def _association_cost(first: _NormalisedDetection, second: _NormalisedDetection) -> float:
     """Weighted IoU and centre-distance cost between two normalised boxes."""
 
     iou = _iou(first.box, second.box)
@@ -4851,11 +4579,7 @@ def _agglomerate(tracklets: Sequence[_Tracklet]) -> list[list[_Tracklet]]:
                 if best_key is None or key < best_key:
                     best_key = key
                     best_pair = (left, right)
-        if (
-            best_key is None
-            or best_pair is None
-            or best_key[0] >= AGGLOMERATION_MAX_DISTANCE
-        ):
+        if best_key is None or best_pair is None or best_key[0] >= AGGLOMERATION_MAX_DISTANCE:
             break
         left, right = best_pair
         clusters[left] = clusters[left] + clusters[right]
@@ -4863,9 +4587,7 @@ def _agglomerate(tracklets: Sequence[_Tracklet]) -> list[list[_Tracklet]]:
     return clusters
 
 
-def _clusters_overlap(
-    first: Sequence[_Tracklet], second: Sequence[_Tracklet]
-) -> bool:
+def _clusters_overlap(first: Sequence[_Tracklet], second: Sequence[_Tracklet]) -> bool:
     """Whether any tracklet of one cluster shares a timestamp with one of the other.
 
     Bounds are inclusive: a tracklet ending at ``t`` and one starting at ``t``
@@ -4874,14 +4596,10 @@ def _clusters_overlap(
     inclusive bounds do not prevent re-joining separate appearances.
     """
 
-    return any(
-        a.start_s <= b.end_s and b.start_s <= a.end_s for a in first for b in second
-    )
+    return any(a.start_s <= b.end_s and b.start_s <= a.end_s for a in first for b in second)
 
 
-def _average_linkage(
-    first: Sequence[_Tracklet], second: Sequence[_Tracklet]
-) -> float:
+def _average_linkage(first: Sequence[_Tracklet], second: Sequence[_Tracklet]) -> float:
     """Mean pairwise tracklet distance between two clusters."""
 
     return statistics.fmean(_tracklet_distance(a, b) for a in first for b in second)
@@ -4940,15 +4658,11 @@ def _face_sample_quality(
     else:
         blur_factor = 1.0 if math.isfinite(float(laplacian)) else 0.0
     short_side = min(float(width_px), float(height_px))
-    size_factor = (
-        _clamped(short_side / min(FACE_SIZE)) if math.isfinite(short_side) else 0.0
-    )
+    size_factor = _clamped(short_side / min(FACE_SIZE)) if math.isfinite(short_side) else 0.0
     return _clamped(score_factor * blur_factor * size_factor)
 
 
-def _pool_face_vectors(
-    vectors: Sequence[np.ndarray], qualities: Sequence[float]
-) -> np.ndarray:
+def _pool_face_vectors(vectors: Sequence[np.ndarray], qualities: Sequence[float]) -> np.ndarray:
     """Robust trimmed quality-weighted mean of per-sample unit vectors.
 
     Mirrors :func:`_pool_voice_windows`: each vector is unit-normalised
@@ -4964,10 +4678,7 @@ def _pool_face_vectors(
     if len(vectors) != len(qualities) or not vectors:
         raise ValueError("vectors and qualities must be non-empty and aligned")
     units = tuple(_unit_array(vector) for vector in vectors)
-    weights = [
-        min(1.0, max(0.0, float(q))) if math.isfinite(float(q)) else 0.0
-        for q in qualities
-    ]
+    weights = [min(1.0, max(0.0, float(q))) if math.isfinite(float(q)) else 0.0 for q in qualities]
     kept = list(range(len(units)))
     if len(units) >= 4:
         median = np.asarray(np.median(np.stack(units), axis=0), dtype=np.float64)
@@ -4976,15 +4687,11 @@ def _pool_face_vectors(
             median_unit = median / median_norm
             cosines = [float(unit @ median_unit) for unit in units]
             drop_count = len(units) // 4
-            lowest = sorted(range(len(units)), key=lambda i: (cosines[i], i))[
-                :drop_count
-            ]
+            lowest = sorted(range(len(units)), key=lambda i: (cosines[i], i))[:drop_count]
             kept = [index for index in kept if index not in set(lowest)]
     total_weight = sum(weights[index] for index in kept)
     if total_weight <= 0.0:
-        mean = np.asarray(
-            np.mean([units[index] for index in kept], axis=0), dtype=np.float32
-        )
+        mean = np.asarray(np.mean([units[index] for index in kept], axis=0), dtype=np.float32)
     else:
         mean = np.asarray(
             sum(weights[index] * units[index] for index in kept) / total_weight,
@@ -4993,9 +4700,7 @@ def _pool_face_vectors(
     return (mean / _norm(mean)).astype(np.float32)
 
 
-def _sample_timestamps(
-    start_s: float, end_s: float, count: int
-) -> list[float]:
+def _sample_timestamps(start_s: float, end_s: float, count: int) -> list[float]:
     """Evenly spaced timestamps across a track, clamped to >= 0.
 
     ``np.linspace`` repeats the same value for a zero-length interval;
@@ -5004,8 +4709,7 @@ def _sample_timestamps(
 
     return list(
         dict.fromkeys(
-            max(0.0, float(value))
-            for value in np.linspace(float(start_s), float(end_s), count)
+            max(0.0, float(value)) for value in np.linspace(float(start_s), float(end_s), count)
         )
     )
 
@@ -5104,9 +4808,7 @@ def _norm(vector: np.ndarray) -> float:
 async def _write_json(root: Path, name: str, payload: Any) -> Path:
     target = analysis_file(root, name)
     body = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
-    return await anyio.to_thread.run_sync(
-        partial(_write_text, target, body)
-    )
+    return await anyio.to_thread.run_sync(partial(_write_text, target, body))
 
 
 def _read_text(path: Path) -> str:
@@ -5138,24 +4840,18 @@ def _window_covers_turn(
     return overlap >= 0.5 * duration
 
 
-def _attempt_summary(
-    decision: TurnDecision, absent: dict[str, str]
-) -> list[dict[str, Any]]:
+def _attempt_summary(decision: TurnDecision, absent: dict[str, str]) -> list[dict[str, Any]]:
     """Every precedence kind's outcome, for the deciding row's detail."""
 
     summary: list[dict[str, Any]] = []
     for kind in ("mic", "voiceprint", "face_voice", "asd"):
-        attempt = next(
-            (item for item in decision.attempts if item.kind == kind), None
-        )
+        attempt = next((item for item in decision.attempts if item.kind == kind), None)
         if attempt is not None:
             summary.append(
                 {
                     "kind": kind,
                     "outcome": attempt.detail.get("outcome"),
-                    "person_id": str(attempt.person_id)
-                    if attempt.person_id is not None
-                    else None,
+                    "person_id": str(attempt.person_id) if attempt.person_id is not None else None,
                     "person_name": attempt.person_name,
                     "score": attempt.score,
                 }
@@ -5200,6 +4896,7 @@ def _evidence_summary(
         summary.update(deciding.detail)
     return summary
 
+
 async def _get_store_text(store: ObjectStore, key: str) -> str:
     """Read one small object as UTF-8 text (streams closed shielded)."""
 
@@ -5238,9 +4935,7 @@ def _validate_transcript_payload(payload: Any) -> dict[str, Any]:
     """
 
     def malformed() -> InvalidOperationError:
-        return InvalidOperationError(
-            "the stored transcript does not match the transcript format"
-        )
+        return InvalidOperationError("the stored transcript does not match the transcript format")
 
     if not isinstance(payload, dict):
         raise malformed()
@@ -5263,9 +4958,7 @@ def _validate_transcript_payload(payload: Any) -> dict[str, Any]:
     for segment in segments:
         if not isinstance(segment, dict):
             raise malformed()
-        if not _is_number(segment.get("start_s")) or not _is_number(
-            segment.get("end_s")
-        ):
+        if not _is_number(segment.get("start_s")) or not _is_number(segment.get("end_s")):
             raise malformed()
         if not isinstance(segment.get("text"), str):
             raise malformed()
@@ -5284,7 +4977,7 @@ async def _read_flac_sidecar(
     try:
         text = await _get_store_text(store, key)
         payload = json.loads(text)
-    except (StorageNotFoundError, ValueError, UnicodeDecodeError):
+    except StorageNotFoundError, ValueError, UnicodeDecodeError:
         return None
     if not isinstance(payload, dict):
         return None

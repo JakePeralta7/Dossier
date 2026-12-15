@@ -34,9 +34,7 @@ def test_audit_reason_branches() -> None:
 async def _audit_world(uow: UnitOfWork):  # type: ignore[no-untyped-def]
     show = await ShowService(uow).create("Audit Show")
     season, _count = await SeasonService(uow).create(show.id, "Season 1")
-    episode = await EpisodeService(uow).create(
-        show.id, "Audit Episode", season_id=season.id
-    )
+    episode = await EpisodeService(uow).create(show.id, "Audit Episode", season_id=season.id)
     people = {}
     for name in ("Ada", "Ben", "Cid", "Fay", "Gus"):
         people[name] = await PersonService(uow).create(show.id, name)
@@ -113,9 +111,7 @@ async def test_audit_episode_speakers_rows_and_reasons(
 
     rows = await TrackService(uow, store=FakeObjectStore()).audit_episode_speakers(episode.id)
     row_by_person = {row.person_id: row for row in rows}
-    by_name = {
-        name: row_by_person[person.id] for name, person in people.items()
-    }
+    by_name = {name: row_by_person[person.id] for name, person in people.items()}
     assert set(by_name) == {"Ada", "Ben", "Cid", "Fay", "Gus"}
 
     ada = by_name["Ada"]
@@ -146,9 +142,7 @@ async def test_audit_episode_speakers_rows_and_reasons(
 
     # Recompute is replace-in-place: still one row per roster person.
     await TrackService(uow, store=FakeObjectStore()).audit_episode_speakers(episode.id)
-    stored = await uow.repo(EpisodeSpeakerAuditRepository).list_for_episode(
-        episode.id
-    )
+    stored = await uow.repo(EpisodeSpeakerAuditRepository).list_for_episode(episode.id)
     assert len(stored) == 5
 
 
@@ -167,9 +161,7 @@ async def test_speaker_audit_endpoint_returns_stored_rows(
     # No mic sources on this episode: mic truth is {} without audio work.
     await TrackService(uow, store=FakeObjectStore()).audit_episode_speakers(episode.id)
 
-    app.dependency_overrides[get_track_service] = lambda: TrackService(
-        uow, store=FakeObjectStore()
-    )
+    app.dependency_overrides[get_track_service] = lambda: TrackService(uow, store=FakeObjectStore())
     response = await client.get(f"/api/episodes/{episode.id}/speaker-audit")
     assert response.status_code == 200
     body = response.json()
@@ -198,14 +190,10 @@ async def test_mic_truth_cache_corrupt_entry_is_a_miss(uow: UnitOfWork) -> None:
         [[5.0, 1.0]],
         [[0.0, 1.0], ["x", 2.0]],
     ):
-        store.objects[key] = _json.dumps(
-            {"fingerprint": "fp", "intervals": intervals}
-        ).encode()
+        store.objects[key] = _json.dumps({"fingerprint": "fp", "intervals": intervals}).encode()
         assert await service._read_mic_truth_cache("ws", source_id, "fp") is None
     # A well-formed entry still hits.
-    store.objects[key] = _json.dumps(
-        {"fingerprint": "fp", "intervals": [[0.0, 1.5]]}
-    ).encode()
+    store.objects[key] = _json.dumps({"fingerprint": "fp", "intervals": [[0.0, 1.5]]}).encode()
     assert await service._read_mic_truth_cache("ws", source_id, "fp") == [(0.0, 1.5)]
 
 

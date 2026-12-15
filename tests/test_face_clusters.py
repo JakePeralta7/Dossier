@@ -140,9 +140,7 @@ def test_three_cameras_of_one_person_merge_despite_tighter_pairs() -> None:
     three = _track(source_key="cam-c", embedding=vec(-0.08))
     other = _track(source_key="cam-d", embedding=_emb((0, 0.0), (1, 1.0)))
 
-    result = compute_face_clusters(
-        [one, two, three, other], t_avg=0.8, t_min=0.65, margin=0.06
-    )
+    result = compute_face_clusters([one, two, three, other], t_avg=0.8, t_min=0.65, margin=0.06)
 
     groups = _groups(result)
     assert {one.id, two.id, three.id} in groups
@@ -152,11 +150,15 @@ def test_three_cameras_of_one_person_merge_despite_tighter_pairs() -> None:
 def test_operator_chunklet_merges_and_label_separation_blocks() -> None:
     one = _track(source_key="a", embedding=_emb((0, 1.0)), operator_cluster="op-1")
     two = _track(
-        source_key="b", embedding=_emb((1, 1.0)), operator_cluster="op-1",
+        source_key="b",
+        embedding=_emb((1, 1.0)),
+        operator_cluster="op-1",
         timestamps=frozenset({9.0}),
     )
     three = _track(
-        source_key="c", embedding=_emb((0, 1.0)), operator_cluster="op-2",
+        source_key="c",
+        embedding=_emb((0, 1.0)),
+        operator_cluster="op-2",
         timestamps=frozenset({9.0}),
     )
     result = compute_face_clusters([one, two, three], t_avg=0.8, t_min=0.65, margin=0.06)
@@ -166,9 +168,7 @@ def test_operator_chunklet_merges_and_label_separation_blocks() -> None:
 
 def test_operator_chunklet_conflict_is_surfaced_not_merged() -> None:
     first = _track(embedding=_emb((0, 1.0)), operator_cluster="op-1")
-    second = _track(
-        embedding=_emb((0, 1.0)), operator_cluster="op-1", start_s=1.0, end_s=11.0
-    )
+    second = _track(embedding=_emb((0, 1.0)), operator_cluster="op-1", start_s=1.0, end_s=11.0)
     second = FaceClusterTrack(
         id=second.id,
         source_id=first.source_id,
@@ -207,9 +207,7 @@ def test_min_pair_guard_blocks_average_only_merge() -> None:
 async def _world(uow):  # type: ignore[no-untyped-def]
     show = await ShowService(uow).create(f"Face Show {new_uuid7().hex[:8]}")
     season, _count = await SeasonService(uow).create(show.id, "Season 1")
-    episode = await EpisodeService(uow).create(
-        show.id, "Face Episode", season_id=season.id
-    )
+    episode = await EpisodeService(uow).create(show.id, "Face Episode", season_id=season.id)
     sources = {}
     for kind, key in (("angle", "wide"), ("angle", "close"), ("mic", "moran")):
         sources[key] = await uow.repo(SourceRepository).add(
@@ -239,9 +237,7 @@ def _face_track(episode_id, source_id, cluster, embedding, ts=(0.0, 2.0), qualit
 
 
 async def _seed_faces(uow, episode, sources):  # type: ignore[no-untyped-def]
-    wide_a = _face_track(
-        episode.id, sources["wide"].id, "wide:c1", _emb((0, 1.0), (1, 0.02))
-    )
+    wide_a = _face_track(episode.id, sources["wide"].id, "wide:c1", _emb((0, 1.0), (1, 0.02)))
     close_a = _face_track(
         episode.id,
         sources["close"].id,
@@ -250,9 +246,7 @@ async def _seed_faces(uow, episode, sources):  # type: ignore[no-untyped-def]
         ts=(5.0,),
         quality=0.8,
     )
-    wide_b = _face_track(
-        episode.id, sources["wide"].id, "wide:c2", _emb((1, 1.0)), quality=0.85
-    )
+    wide_b = _face_track(episode.id, sources["wide"].id, "wide:c2", _emb((1, 1.0)), quality=0.85)
     async with uow.transaction():
         for track in (wide_a, close_a, wide_b):
             uow.session.add(track)
@@ -290,9 +284,7 @@ async def test_face_clusters_group_assign_and_clear_separately(uow) -> None:  # 
             )
         )
         await uow.session.flush()
-    await service.upsert(
-        episode.id, "mic:moran", person_id=person.id, confirmed=True
-    )
+    await service.upsert(episode.id, "mic:moran", person_id=person.id, confirmed=True)
     row = (await service.overview(episode.id))[0]
     assert row.mic_key == "moran"
     assert row.face is False
@@ -335,9 +327,7 @@ async def test_face_cluster_merge_split_and_exclude(uow) -> None:  # type: ignor
         if set(cluster.track_ids) == {wide_a_id, close_a_id}
     )
     key_b = next(
-        cluster.key
-        for cluster in overview.clusters
-        if set(cluster.track_ids) == {wide_b_id}
+        cluster.key for cluster in overview.clusters if set(cluster.track_ids) == {wide_b_id}
     )
 
     # wide_b is co-visible with wide_a in the wide angle: cannot merge.
@@ -354,14 +344,10 @@ async def test_face_cluster_merge_split_and_exclude(uow) -> None:  # type: ignor
 
     # Operator merge across sources is allowed even below the cosine bar.
     key_close = next(
-        cluster.key
-        for cluster in overview.clusters
-        if set(cluster.track_ids) == {close_a_id}
+        cluster.key for cluster in overview.clusters if set(cluster.track_ids) == {close_a_id}
     )
     key_wide = next(
-        cluster.key
-        for cluster in overview.clusters
-        if set(cluster.track_ids) == {wide_a_id}
+        cluster.key for cluster in overview.clusters if set(cluster.track_ids) == {wide_a_id}
     )
     merged = await service.merge_face_clusters(episode_id, key_close, key_wide)
     assert {wide_a_id, close_a_id} <= set(merged.track_ids)
@@ -385,9 +371,7 @@ async def test_face_cluster_assign_requires_same_show_person(uow) -> None:  # ty
     outsider_id = outsider.id
     key = (await service.face_clusters(episode_id)).clusters[0].key
     with pytest.raises(InvalidOperationError, match="different show"):
-        await service.assign_face_cluster(
-            episode_id, key, person_id=outsider_id, confirmed=True
-        )
+        await service.assign_face_cluster(episode_id, key, person_id=outsider_id, confirmed=True)
     with pytest.raises(InvalidOperationError, match="must name a person"):
         await service.assign_face_cluster(episode_id, key, confirmed=True)
 
@@ -437,9 +421,7 @@ async def test_excluded_legacy_face_track_no_longer_clears(uow) -> None:  # type
     # The export omits the phantom from face labels and clearance rows.
     matches = await uow.repo(PersonMatchRepository).list_for_episode(episode_id)
     tracks = await uow.repo(FaceTrackRepository).list_for_episode(episode_id)
-    assignments = await uow.repo(FaceIdentityMatchRepository).list_for_episode(
-        episode_id
-    )
+    assignments = await uow.repo(FaceIdentityMatchRepository).list_for_episode(episode_id)
     source_rows = await uow.repo(SourceRepository).list_for_episode(episode_id)
     assert _faces_labels(matches, tracks, source_rows, assignments) == []
     clearance = _clearance_rows(matches, {person_id}, tracks, assignments)
@@ -484,9 +466,7 @@ def test_faces_labels_include_separately_attached_face_cluster() -> None:
         confirmed=True,
     )
     labels = _faces_labels([match], [track], [source], [assignment])
-    assert [(row.person_id, row.track_id) for row in labels] == [
-        (str(person_id), str(track.id))
-    ]
+    assert [(row.person_id, row.track_id) for row in labels] == [(str(person_id), str(track.id))]
     rows = _clearance_rows([match], set(), [track], [assignment])
     assert rows[0].face_track_id == str(track.id)
 

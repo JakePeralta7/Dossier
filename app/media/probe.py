@@ -164,9 +164,7 @@ class ProbeResult:
 def _is_url(value: object) -> bool:
     """True for http(s) URL strings (presigned object-store URLs)."""
 
-    return isinstance(value, str) and value.lower().startswith(
-        ("http://", "https://")
-    )
+    return isinstance(value, str) and value.lower().startswith(("http://", "https://"))
 
 
 def _display_name(source: Path | str) -> str:
@@ -363,9 +361,7 @@ def _video(stream: Any, disposition: frozenset[str]) -> VideoInfo:
 def _audio(stream: Any) -> AudioInfo:
     codec_context = _safe_attr(stream, "codec_context")
     metadata = _metadata(stream)
-    title = (
-        str(metadata.get("handler_name") or metadata.get("title") or "").strip() or None
-    )
+    title = str(metadata.get("handler_name") or metadata.get("title") or "").strip() or None
     channels = _int_value(_safe_attr(codec_context, "channels"))
     if not channels:
         layout = _safe_attr(codec_context, "layout")
@@ -403,9 +399,7 @@ def _disposition(stream: Any) -> frozenset[str]:
     if isinstance(value, Mapping):
         return frozenset(str(name) for name, flag in value.items() if flag)
     if type(value) is int:
-        return frozenset(
-            name for bit, name in _DISPOSITION_BITS if value & bit
-        )
+        return frozenset(name for bit, name in _DISPOSITION_BITS if value & bit)
     try:
         names = frozenset(
             str(member if isinstance(member, str) else member.name)
@@ -462,7 +456,7 @@ def _timestamps_s(stream: Any, attribute: str) -> float:
         return 0.0
     try:
         value = float(cast(Any, ticks)) * float(cast(Any, time_base))
-    except (TypeError, ValueError, OverflowError):
+    except TypeError, ValueError, OverflowError:
         return 0.0
     return round(value, 6)
 
@@ -487,7 +481,7 @@ def _int_value(value: Any) -> int:
         return int(value)
     try:
         return int(value)  # Fraction and other integral-ish values
-    except (TypeError, ValueError, OverflowError):
+    except TypeError, ValueError, OverflowError:
         pass
     if isinstance(value, str):
         try:
@@ -512,7 +506,7 @@ def _float_value(value: Any) -> float:
         return top / bottom if bottom else 0.0
     try:
         return float(value)  # Fraction
-    except (TypeError, ValueError, OverflowError):
+    except TypeError, ValueError, OverflowError:
         return 0.0
 
 
@@ -617,9 +611,7 @@ def _mpegts_programs(
         _check_complete(pid)
 
         if needed_pids is None and 0 in completed:
-            needed_pids = {
-                pid for _program, pid in _parse_pat(completed[0])
-            }
+            needed_pids = {pid for _program, pid in _parse_pat(completed[0])}
         if needed_pids is not None and needed_pids <= completed.keys():
             break
 

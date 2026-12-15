@@ -77,7 +77,6 @@ class MatchSplitOut(APIModel):
     moved: int
 
 
-
 class CarryoverPreviewRowOut(APIModel):
     """One unconfirmed dedicated-mic cluster and its carry-over proposal.
 
@@ -252,8 +251,6 @@ class IdentitySuggestionsOut(APIModel):
     skipped: list[str]
 
 
-
-
 class FaceClusterEnrol(APIModel):
     """Enrol one face cluster as ``person_id``'s exemplar (seed)."""
 
@@ -347,8 +344,7 @@ class AutoAssignFitOut(APIModel):
     preliminary: bool = True
     enabled: bool = True
     caveat: str = (
-        "preliminary same-episode fit; precision unmeasured until an "
-        "independent golden check"
+        "preliminary same-episode fit; precision unmeasured until an independent golden check"
     )
 
 
@@ -373,6 +369,7 @@ class DeriveSeatsOut(APIModel):
     episode_id: UUID
     seats: list[DerivedSeatOut]
     removed: list[DerivedSeatRemovedOut] = []
+
 
 __all__ = [
     "AutoAssignFitOut",

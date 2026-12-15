@@ -115,9 +115,7 @@ def resolve_s3_config(config: Settings) -> ResolvedS3Config:
         config_dir_value: Path = Path(dir_text)
     else:
         env_dir = (os.environ.get("DOSSIER_CONFIG_DIR") or "").strip()
-        config_dir_value = (
-            Path(env_dir) if env_dir and env_dir != "." else DEFAULT_CONFIG_DIR
-        )
+        config_dir_value = Path(env_dir) if env_dir and env_dir != "." else DEFAULT_CONFIG_DIR
     parsed = live_persisted_settings(config_dir_value)
     persisted: dict[str, Any] = parsed.values if parsed is not None else {}
 
@@ -138,9 +136,7 @@ def resolve_s3_config(config: Settings) -> ResolvedS3Config:
         endpoint_url=str(pick("s3_endpoint_url", "") or "").strip(),
         bucket=str(pick("s3_bucket", "") or "").strip(),
         region=str(pick("s3_region", "us-east-1") or "").strip() or "us-east-1",
-        addressing_style=(
-            str(pick("s3_addressing_style", "path") or "").strip().lower() or "path"
-        ),
+        addressing_style=(str(pick("s3_addressing_style", "path") or "").strip().lower() or "path"),
         access_key_file=_path_or_none(pick("s3_access_key_file", None)),
         secret_key_file=_path_or_none(pick("s3_secret_key_file", None)),
     )
@@ -198,9 +194,7 @@ def object_store_for_resources(config: Settings) -> ObjectStore:
     return _s3_store(config)
 
 
-def resources_store(
-    config: Settings, *, injected: ObjectStore | None = None
-) -> ObjectStore:
+def resources_store(config: Settings, *, injected: ObjectStore | None = None) -> ObjectStore:
     """The resources store a service writes through: injected wins, else S3."""
 
     if injected is not None:
@@ -214,9 +208,7 @@ def object_store_for_datasets(config: Settings) -> ObjectStore:
     return _s3_store(config)
 
 
-def datasets_store(
-    config: Settings, *, injected: ObjectStore | None = None
-) -> ObjectStore:
+def datasets_store(config: Settings, *, injected: ObjectStore | None = None) -> ObjectStore:
     """The datasets store: an injected store wins, else the live S3 adapter.
 
     Unconfigured (setup incomplete) raises a secret-free ``StorageError``
@@ -234,9 +226,7 @@ def object_store_for_exports(config: Settings) -> ObjectStore:
     return _s3_store(config)
 
 
-def exports_store(
-    config: Settings, *, injected: ObjectStore | None = None
-) -> ObjectStore:
+def exports_store(config: Settings, *, injected: ObjectStore | None = None) -> ObjectStore:
     """The exports store: an injected store wins, else the live S3 adapter."""
 
     if injected is not None:
@@ -250,9 +240,7 @@ def object_store_for_models(config: Settings) -> ObjectStore:
     return _s3_store(config)
 
 
-def models_store(
-    config: Settings, *, injected: ObjectStore | None = None
-) -> ObjectStore:
+def models_store(config: Settings, *, injected: ObjectStore | None = None) -> ObjectStore:
     """The models store: an injected store wins, else the live S3 adapter."""
 
     if injected is not None:
@@ -266,9 +254,7 @@ def object_store_for_runs(config: Settings) -> ObjectStore:
     return _s3_store(config)
 
 
-def runs_store(
-    config: Settings, *, injected: ObjectStore | None = None
-) -> ObjectStore:
+def runs_store(config: Settings, *, injected: ObjectStore | None = None) -> ObjectStore:
     """The runs store: an injected store wins, else the live S3 adapter."""
 
     if injected is not None:

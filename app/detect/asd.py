@@ -209,9 +209,7 @@ class LightAsdScorer:
                 ) from exc
             available = onnxruntime.get_available_providers()
             providers = _onnx_providers(device, available)
-            cuda_requested = bool(
-                device and device.strip().lower() not in {"", "cpu"}
-            )
+            cuda_requested = bool(device and device.strip().lower() not in {"", "cpu"})
             if cuda_requested and "CUDAExecutionProvider" not in available:
                 # Loud failure, not silent CPU fallback: a cuda request
                 # reaching a CPU-only build is a deployment error the
@@ -224,12 +222,8 @@ class LightAsdScorer:
                     "the worker-gpu image (onnxruntime-gpu) or set "
                     "asd_device=cpu"
                 )
-            self._session = onnxruntime.InferenceSession(
-                str(self.model_path), providers=providers
-            )
-            if cuda_requested and (
-                "CUDAExecutionProvider" not in self._session.get_providers()
-            ):
+            self._session = onnxruntime.InferenceSession(str(self.model_path), providers=providers)
+            if cuda_requested and ("CUDAExecutionProvider" not in self._session.get_providers()):
                 raise RuntimeError(
                     f"Light-ASD device {device!r} requested but the "
                     f"CUDA execution provider did not bind (session "
@@ -245,9 +239,7 @@ class LightAsdScorer:
                     "torch is not installed; install the training extra or "
                     "export the ASD artifact to ONNX"
                 ) from exc
-            self._module = torch.jit.load(
-                str(self.model_path), map_location=_torch_device(device)
-            )
+            self._module = torch.jit.load(str(self.model_path), map_location=_torch_device(device))
             self._module.eval()
         else:
             raise RuntimeError(
@@ -325,9 +317,7 @@ class LightAsdScorer:
         if samples is None:
             samples = await decode_audio_async(audio, sample_rate=DEFAULT_SAMPLE_RATE)
         segment = _slice_audio(samples, face_track.start_s, face_track.end_s)
-        scores = await anyio.to_thread.run_sync(
-            self.frame_scores_blocking, track_crops, segment
-        )
+        scores = await anyio.to_thread.run_sync(self.frame_scores_blocking, track_crops, segment)
         return [float(score) for score in scores]
 
     def scores_blocking(
@@ -384,22 +374,15 @@ class LightAsdScorer:
             batch = crop_list[offset : offset + _MAX_CROPS_PER_RUN]
             video = np.stack([_prepare_crop(crop) for crop in batch], axis=0)
             audio_batch = features[
-                offset * _AUDIO_PER_VIDEO : (offset + len(batch))
-                * _AUDIO_PER_VIDEO
+                offset * _AUDIO_PER_VIDEO : (offset + len(batch)) * _AUDIO_PER_VIDEO
             ]
             with self._lock:
                 if self._session is not None:
                     batch_scores = self._run_onnx(video, audio_batch)
                 else:
                     batch_scores = self._run_torch(video, audio_batch)
-            collected.append(
-                np.asarray(batch_scores, dtype=np.float32).reshape(-1)
-            )
-        scores = (
-            np.concatenate(collected)
-            if len(collected) > 1
-            else collected[0]
-        )
+            collected.append(np.asarray(batch_scores, dtype=np.float32).reshape(-1))
+        scores = np.concatenate(collected) if len(collected) > 1 else collected[0]
         return np.clip(scores, 0.0, 1.0)
 
     def _run_onnx(self, video: np.ndarray, audio: np.ndarray) -> np.ndarray:
@@ -432,7 +415,7 @@ class LightAsdScorer:
         with torch.no_grad():
             try:
                 output = self._module(audio_tensor, video_tensor)
-            except (TypeError, RuntimeError):
+            except TypeError, RuntimeError:
                 output = self._module(video_tensor, audio_tensor)
         return _normalise_scores(output.detach().cpu().numpy())
 

@@ -104,13 +104,9 @@ class FakeObjectStore:
         data = self.objects.get(key)
         if data is None:
             raise StorageNotFoundError("object was not found in object storage")
-        return StreamedObject(
-            stream=io.BytesIO(data), size_bytes=len(data), total_size=len(data)
-        )
+        return StreamedObject(stream=io.BytesIO(data), size_bytes=len(data), total_size=len(data))
 
-    async def get_range(
-        self, key: str, start: int, end: int | None = None
-    ) -> StreamedObject:
+    async def get_range(self, key: str, start: int, end: int | None = None) -> StreamedObject:
         data = self.objects.get(key)
         if data is None:
             raise StorageNotFoundError("object was not found in object storage")
@@ -126,9 +122,7 @@ class FakeObjectStore:
         )
 
     async def presigned_get_url(self, key: str, *, expires_s: int) -> str:
-        raise StorageUnsupportedError(
-            "object storage operation is not supported by this backend"
-        )
+        raise StorageUnsupportedError("object storage operation is not supported by this backend")
 
     async def put_stream(
         self, key: str, stream: BinaryIO, *, size_hint: int | None = None
@@ -137,9 +131,7 @@ class FakeObjectStore:
         if isinstance(data, str):
             data = data.encode()
         self.put(key, data)
-        return PutResult(
-            key=key, sha256=hashlib.sha256(data).hexdigest(), size_bytes=len(data)
-        )
+        return PutResult(key=key, sha256=hashlib.sha256(data).hexdigest(), size_bytes=len(data))
 
     async def put_conditional(
         self, key: str, stream: BinaryIO, *, size_hint: int | None = None
@@ -178,9 +170,7 @@ class FakeObjectStore:
                 raise StorageError("object storage operation failed")
             yield entries[key]
 
-    async def list_multipart_uploads(
-        self, prefix: str = ""
-    ) -> AsyncIterator[MultipartUploadEntry]:
+    async def list_multipart_uploads(self, prefix: str = "") -> AsyncIterator[MultipartUploadEntry]:
         for upload in list(self.uploads):
             if upload.key.startswith(prefix):
                 yield upload
@@ -253,9 +243,7 @@ class FakeJobQueue:
         job_id: UUID,
         params: dict[str, Any] | None = None,
     ) -> bool:
-        self.enqueued.append(
-            {"kind": kind, "queue": queue, "job_id": job_id, "params": params}
-        )
+        self.enqueued.append({"kind": kind, "queue": queue, "job_id": job_id, "params": params})
         self.params.append(dict(params) if params is not None else None)
         result = self.enqueue_results.pop(0) if self.enqueue_results else self.enqueue_result
         if result:

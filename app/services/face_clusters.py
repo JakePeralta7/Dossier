@@ -90,9 +90,7 @@ def cannot_link(left: FaceClusterTrack, right: FaceClusterTrack) -> bool:
     return left.start_s <= right.end_s and right.start_s <= left.end_s
 
 
-def _cosine(
-    left: tuple[float, ...], right: tuple[float, ...]
-) -> float | None:
+def _cosine(left: tuple[float, ...], right: tuple[float, ...]) -> float | None:
     if len(left) != len(right):
         return None
     return sum(a * b for a, b in zip(left, right, strict=True))

@@ -161,22 +161,10 @@ TrackServiceDep = Annotated[TrackService, Depends(get_track_service)]
 StatsServiceDep = Annotated[StatsService, Depends(get_stats_service)]
 MatchServiceDep = Annotated[MatchService, Depends(get_match_service)]
 IdentityServiceDep = Annotated[IdentityService, Depends(get_identity_service)]
-TrainingRunServiceDep = Annotated[
-    TrainingRunService, Depends(get_training_run_service)
-]
-PensieveExportServiceDep = Annotated[
-    PensieveExportService, Depends(get_pensieve_export_service)
-]
+TrainingRunServiceDep = Annotated[TrainingRunService, Depends(get_training_run_service)]
+PensieveExportServiceDep = Annotated[PensieveExportService, Depends(get_pensieve_export_service)]
 ResourceServiceDep = Annotated[ResourceService, Depends(get_resource_service)]
-EditProjectServiceDep = Annotated[
-    EditProjectService, Depends(get_edit_project_service)
-]
-EditSessionServiceDep = Annotated[
-    EditSessionService, Depends(get_edit_session_service)
-]
-EditTranslationServiceDep = Annotated[
-    EditTranslationService, Depends(get_edit_translation_service)
-]
-EditBundleServiceDep = Annotated[
-    EditBundleService, Depends(get_edit_bundle_service)
-]
+EditProjectServiceDep = Annotated[EditProjectService, Depends(get_edit_project_service)]
+EditSessionServiceDep = Annotated[EditSessionService, Depends(get_edit_session_service)]
+EditTranslationServiceDep = Annotated[EditTranslationService, Depends(get_edit_translation_service)]
+EditBundleServiceDep = Annotated[EditBundleService, Depends(get_edit_bundle_service)]

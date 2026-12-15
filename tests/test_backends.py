@@ -1,4 +1,4 @@
-﻿"""Backend import surfaces, registries, filters and startup resolution."""
+"""Backend import surfaces, registries, filters and startup resolution."""
 
 from __future__ import annotations
 
@@ -236,9 +236,7 @@ _LANDMARK_ROW = [
 ]
 
 
-def _yunet_with_rows(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rows: list[list[float]]
-):
+def _yunet_with_rows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rows: list[list[float]]):
     from types import SimpleNamespace
 
     from app.detect.faces import YuNetDetector
@@ -253,9 +251,7 @@ def _yunet_with_rows(
     monkeypatch.setitem(
         sys.modules,
         "cv2",
-        SimpleNamespace(
-            FaceDetectorYN_create=lambda *_args, **_kwargs: FakeDetector()
-        ),
+        SimpleNamespace(FaceDetectorYN_create=lambda *_args, **_kwargs: FakeDetector()),
     )
     model = tmp_path / "yunet.onnx"
     model.write_bytes(b"fake model")
@@ -302,9 +298,7 @@ def test_face_affine_maps_landmarks_onto_the_arcface_template() -> None:
     from app.media.crops import ARCFACE_TEMPLATE, _face_affine
 
     # A pure similarity transform of the template must be recovered exactly.
-    source = ARCFACE_TEMPLATE * np.float32(1.75) + np.array(
-        [12.0, -20.0], dtype=np.float32
-    )
+    source = ARCFACE_TEMPLATE * np.float32(1.75) + np.array([12.0, -20.0], dtype=np.float32)
     matrix = _face_affine(source, (112, 112))
 
     assert matrix.shape == (2, 3)
@@ -431,9 +425,7 @@ def test_light_asd_cuda_requested_but_absent_fails_loudly(
     model.write_bytes(b"fake")
 
     # CUDA requested but absent from this build: hard failure, no session.
-    monkeypatch.setitem(
-        sys.modules, "onnxruntime", fake_module(["CPUExecutionProvider"], False)
-    )
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake_module(["CPUExecutionProvider"], False))
     with pytest.raises(RuntimeError, match="CUDA execution provider is unavailable"):
         LightAsdScorer(model, device="cuda")
     # The cpu/default configuration on the same build still constructs.
@@ -677,18 +669,14 @@ def test_sface_pads_128_to_512_preserving_cosine(
     assert np.asarray(vector[:128]) == pytest.approx(unit, rel=1e-6)
     assert np.linalg.norm(vector) == pytest.approx(1.0)
     padded = np.pad(raw, (0, 384))
-    cosine = np.dot(vector, padded) / (
-        np.linalg.norm(vector) * np.linalg.norm(padded)
-    )
+    cosine = np.dot(vector, padded) / (np.linalg.norm(vector) * np.linalg.norm(padded))
     assert cosine == pytest.approx(1.0)
 
 
 def test_sface_preprocessing_is_rgb_without_scaling(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    embedder, session = _sface_session(
-        monkeypatch, tmp_path, np.ones(128, dtype=np.float32)
-    )
+    embedder, session = _sface_session(monkeypatch, tmp_path, np.ones(128, dtype=np.float32))
     crop = np.zeros((112, 112, 3), dtype=np.uint8)
     crop[:, :, 0] = 10  # B
     crop[:, :, 1] = 20  # G
@@ -747,9 +735,7 @@ def test_sface_rejects_bad_outputs(
         embedder.embed_blocking([np.zeros((112, 112, 3), dtype=np.uint8)])
 
 
-def test_sface_rejects_a_wrong_input_shape(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_sface_rejects_a_wrong_input_shape(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="expected"):
         _sface_session(
             monkeypatch,
@@ -759,12 +745,8 @@ def test_sface_rejects_a_wrong_input_shape(
         )
 
 
-def test_sface_rejects_a_wrong_crop_size(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    embedder, _session = _sface_session(
-        monkeypatch, tmp_path, np.ones(128, dtype=np.float32)
-    )
+def test_sface_rejects_a_wrong_crop_size(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    embedder, _session = _sface_session(monkeypatch, tmp_path, np.ones(128, dtype=np.float32))
 
     with pytest.raises(ValueError, match="112x112"):
         embedder.embed_blocking([np.zeros((96, 96, 3), dtype=np.uint8)])
@@ -772,7 +754,14 @@ def test_sface_rejects_a_wrong_crop_size(
 
 @pytest.mark.parametrize(
     "case",
-    ["sface", "asd-local", "ecapa-bundled", "faster-whisper-default", "faster-whisper-hebrew", "sherpa-fallback"],
+    [
+        "sface",
+        "asd-local",
+        "ecapa-bundled",
+        "faster-whisper-default",
+        "faster-whisper-hebrew",
+        "sherpa-fallback",
+    ],
 )
 def test_fetch_model_pins(case: str) -> None:
     """The one pin table: every fetch-model artifact pin lives here."""
@@ -819,9 +808,7 @@ def test_fetch_model_pins(case: str) -> None:
         _verify(artifact, bundled)  # raises unless size+sha256 match the pin
     elif case == "faster-whisper-default":
         default = [p for p in by_path if p.startswith("faster-whisper-large-v3-turbo-ct2/")]
-        hebrew = [
-            p for p in by_path if p.startswith("faster-whisper-large-v3-turbo-ct2-he/")
-        ]
+        hebrew = [p for p in by_path if p.startswith("faster-whisper-large-v3-turbo-ct2-he/")]
         assert len(default) == len(hebrew) == 5
         model = by_path["faster-whisper-large-v3-turbo-ct2/model.bin"]
         assert model.url == (
@@ -829,9 +816,7 @@ def test_fetch_model_pins(case: str) -> None:
             "resolve/4df90f75321148c3a29a9e2351b7ddf8f5b115a8/model.bin"
         )
         assert model.size_bytes == 1_617_884_929
-        assert model.sha256 == (
-            "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da"
-        )
+        assert model.sha256 == ("e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da")
         for name in ("tokenizer.json", "vocabulary.json"):
             assert (
                 by_path[f"faster-whisper-large-v3-turbo-ct2/{name}"].sha256
@@ -848,11 +833,7 @@ def test_fetch_model_pins(case: str) -> None:
             "db2a2265aa012c16c7db9edda3d699c99f984efdd3f2e22a72a8ce7e9720f3a2"
         )
     else:  # sherpa-fallback
-        paths = {
-            path
-            for path in by_path
-            if path.startswith("sherpa-onnx-whisper-small/")
-        }
+        paths = {path for path in by_path if path.startswith("sherpa-onnx-whisper-small/")}
         assert paths == {
             "sherpa-onnx-whisper-small/small-encoder.int8.onnx",
             "sherpa-onnx-whisper-small/small-decoder.int8.onnx",
@@ -1071,9 +1052,7 @@ def _sine(seconds: float, *, amplitude: float = 0.5, frequency: int = 440) -> np
         "energy-never-uses-silero",
     ],
 )
-def test_vad_backend_selection(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str
-) -> None:
+def test_vad_backend_selection(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str) -> None:
     from app.media import vad as vad_module
 
     model = tmp_path / "silero_vad.onnx"
@@ -1127,9 +1106,7 @@ def test_vad_backend_selection(
         assert vad_module.speech_intervals(np.zeros(16_000, dtype=np.float32)) == []
 
 
-def test_silero_rejects_non_16k_samples(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_silero_rejects_non_16k_samples(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from app.media import vad as vad_module
 
     with pytest.raises(ValueError, match="16000"):
@@ -1141,6 +1118,4 @@ def test_silero_rejects_non_16k_samples(
     monkeypatch.setattr(settings, "vad_model_path", tmp_path / "model.onnx")
     monkeypatch.setattr(vad_module, "silero_available", lambda: True)
     with pytest.raises(ValueError, match="16000"):
-        vad_module.speech_intervals(
-            np.zeros(8_000, dtype=np.float32), sample_rate=8_000
-        )
+        vad_module.speech_intervals(np.zeros(8_000, dtype=np.float32), sample_rate=8_000)

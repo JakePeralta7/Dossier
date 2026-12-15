@@ -20,9 +20,7 @@ TOKEN_CHARS = re.compile(r"[A-Za-z0-9_-]+")
 
 def tamper(token: str, index: int) -> str:
     """Flip one decoded byte, so the MAC really changes (padding bits do not)."""
-    raw = bytearray(
-        base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
-    )
+    raw = bytearray(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)))
     raw[index] ^= 0x01
     return base64.urlsafe_b64encode(bytes(raw)).rstrip(b"=").decode("ascii")
 
@@ -39,9 +37,7 @@ def test_minted_token_names_the_episode_and_expiry() -> None:
     assert "=" not in minted.value
     assert "/" not in minted.value and "\\" not in minted.value
 
-    verified = verify(
-        minted.value, episode_id=episode, now=NOW + timedelta(seconds=599)
-    )
+    verified = verify(minted.value, episode_id=episode, now=NOW + timedelta(seconds=599))
     assert verified.episode_id == episode
     assert verified.expires_at == minted.expires_at
     assert verified.nonce == minted.nonce
@@ -81,9 +77,7 @@ def test_a_tampered_mac_is_rejected() -> None:
 def test_an_expired_token_is_rejected_at_the_boundary() -> None:
     episode = new_uuid7()
     minted = mint(episode, ttl_s=60, now=NOW)
-    assert verify(
-        minted.value, episode_id=episode, now=minted.expires_at - timedelta(seconds=1)
-    )
+    assert verify(minted.value, episode_id=episode, now=minted.expires_at - timedelta(seconds=1))
     with pytest.raises(UnauthorizedError):
         verify(minted.value, episode_id=episode, now=minted.expires_at)
 

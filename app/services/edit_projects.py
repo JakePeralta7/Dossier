@@ -158,9 +158,7 @@ class EditProjectService(BaseService):
             total=await projects.count_revisions(project.id),
         )
 
-    async def revision(
-        self, episode_id: UUID, revision: int
-    ) -> EditProjectRevision:
+    async def revision(self, episode_id: UUID, revision: int) -> EditProjectRevision:
         """One revision's metadata; unknown episode, project or number is 404."""
 
         await self._uow.repository(Episode).require(episode_id)
@@ -199,9 +197,7 @@ class EditProjectService(BaseService):
         _, content = await self.read_revision(episode_id, revision)
         return content
 
-    async def resolve_export(
-        self, episode_id: UUID, revision: int, name: str
-    ) -> ExportDownload:
+    async def resolve_export(self, episode_id: UUID, revision: int, name: str) -> ExportDownload:
         """Resolve one export download through its sidecar marker, or 404.
 
         ``name`` must be a single path component and the revision must exist
@@ -260,9 +256,7 @@ class EditProjectService(BaseService):
             last_modified=head.last_modified,
         )
 
-    async def _read_row(
-        self, episode_id: UUID, row: EditProjectRevision
-    ) -> bytes:
+    async def _read_row(self, episode_id: UUID, row: EditProjectRevision) -> bytes:
         """Read, resolve and hash-check one revision's stored bytes."""
 
         prefix = await self._workspace_prefix(episode_id)
@@ -284,9 +278,7 @@ class EditProjectService(BaseService):
         except StorageNotFoundError as exc:
             raise NotFoundError("edit revision", row.revision) from exc
         try:
-            content = await anyio.to_thread.run_sync(
-                partial(_read_all, streamed.stream)
-            )
+            content = await anyio.to_thread.run_sync(partial(_read_all, streamed.stream))
         finally:
             with anyio.CancelScope(shield=True), suppress(Exception):
                 await anyio.to_thread.run_sync(streamed.stream.close)
@@ -364,14 +356,10 @@ class EditProjectService(BaseService):
         token = uuid4().hex
         staging_key = f"{prefix}/analysis/edit/.staging/{token}.fcproj"
         manifest_staging_key = (
-            f"{prefix}/analysis/edit/.staging/{token}.json"
-            if manifest_bytes is not None
-            else None
+            f"{prefix}/analysis/edit/.staging/{token}.json" if manifest_bytes is not None else None
         )
         try:
-            await store.put_stream(
-                staging_key, io.BytesIO(content), size_hint=len(content)
-            )
+            await store.put_stream(staging_key, io.BytesIO(content), size_hint=len(content))
             if manifest_bytes is not None and manifest_staging_key is not None:
                 await store.put_stream(
                     manifest_staging_key,
@@ -385,8 +373,7 @@ class EditProjectService(BaseService):
                 _require_expected_head(expected_head, current)
                 if current != head:
                     raise ConflictError(
-                        f"the edit project head moved to {current}; "
-                        f"expected {head}"
+                        f"the edit project head moved to {current}; expected {head}"
                     )
                 if locked_head is None:
                     project_row = await projects.add(
@@ -411,14 +398,10 @@ class EditProjectService(BaseService):
                 project_row.head_revision = revision
                 await self._uow.session.flush()
                 if manifest_staging_key is not None:
-                    await store.copy(
-                        manifest_staging_key, manifest_key(prefix, revision)
-                    )
+                    await store.copy(manifest_staging_key, manifest_key(prefix, revision))
                 return row
         except IntegrityError as exc:
-            raise ConflictError(
-                "a concurrent save already took this revision"
-            ) from exc
+            raise ConflictError("a concurrent save already took this revision") from exc
         finally:
             # Shielded staging cleanup: a cancellation must not strand the
             # only-copy staging objects, and a cleanup failure must not mask
@@ -442,8 +425,7 @@ def _validate_project(content: bytes, schema_version: int) -> None:
         raise InvalidOperationError("the project is empty")
     if len(content) > settings.edit_max_project_bytes:
         raise PayloadTooLargeError(
-            f"the project is {len(content)} bytes; the limit is "
-            f"{settings.edit_max_project_bytes}"
+            f"the project is {len(content)} bytes; the limit is {settings.edit_max_project_bytes}"
         )
     try:
         payload = json.loads(content)
@@ -456,13 +438,11 @@ def _validate_project(content: bytes, schema_version: int) -> None:
     stored = payload.get("schema_version")
     if stored != PROJECT_SCHEMA_VERSION:
         raise InvalidOperationError(
-            f"unsupported project schema_version {stored!r}; "
-            f"expected {PROJECT_SCHEMA_VERSION}"
+            f"unsupported project schema_version {stored!r}; expected {PROJECT_SCHEMA_VERSION}"
         )
     if schema_version != stored:
         raise InvalidOperationError(
-            f"schema_version {schema_version} does not match the project's "
-            f"{stored}"
+            f"schema_version {schema_version} does not match the project's {stored}"
         )
 
 
@@ -492,9 +472,7 @@ def _verify_bytes(content: bytes, sha256: str, revision: int) -> bytes:
     """Return ``content`` when it matches the row's sha256, else raise."""
 
     if hashlib.sha256(content).hexdigest() != sha256:
-        raise InvalidOperationError(
-            f"edit revision {revision} does not match its recorded sha256"
-        )
+        raise InvalidOperationError(f"edit revision {revision} does not match its recorded sha256")
     return content
 
 
@@ -571,12 +549,9 @@ def _require_expected_head(expected: int | None, current: int) -> None:
         return
     if expected is None:
         raise ConflictError(
-            f"the episode already has edit revisions (head {current}); "
-            "pass its head revision"
+            f"the episode already has edit revisions (head {current}); pass its head revision"
         )
-    raise ConflictError(
-        f"the edit project head is {current}; expected {expected}"
-    )
+    raise ConflictError(f"the edit project head is {current}; expected {expected}")
 
 
 def _manifest_bytes(manifest: Mapping[str, Any] | None) -> bytes | None:
@@ -585,13 +560,9 @@ def _manifest_bytes(manifest: Mapping[str, Any] | None) -> bytes | None:
     if not isinstance(manifest, Mapping):
         raise InvalidOperationError("the manifest must be a JSON object")
     try:
-        rendered = json.dumps(
-            dict(manifest), sort_keys=True, indent=2, ensure_ascii=False
-        )
+        rendered = json.dumps(dict(manifest), sort_keys=True, indent=2, ensure_ascii=False)
     except (TypeError, ValueError) as exc:
-        raise InvalidOperationError(
-            f"the manifest is not JSON-serializable: {exc}"
-        ) from exc
+        raise InvalidOperationError(f"the manifest is not JSON-serializable: {exc}") from exc
     return (rendered + "\n").encode("utf-8")
 
 
@@ -602,5 +573,3 @@ __all__ = [
     "ExportDownload",
     "ProjectSource",
 ]
-
-

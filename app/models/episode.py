@@ -44,22 +44,16 @@ class Episode(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
         ),
     )
 
-    show_id: Mapped[UUID] = mapped_column(
-        ForeignKey("show.id", ondelete="CASCADE"), nullable=False
-    )
+    show_id: Mapped[UUID] = mapped_column(ForeignKey("show.id", ondelete="CASCADE"), nullable=False)
     season_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("season.id", ondelete="SET NULL"), nullable=True
     )
     title: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
     source_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
     duration_s: Mapped[float | None] = mapped_column(Double, nullable=True)
-    status: Mapped[str] = mapped_column(
-        Text, nullable=False, server_default=text("'pending'")
-    )
+    status: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'pending'"))
     # POSIX path, relative to datasets_dir, for the writable episode directory.
-    workspace: Mapped[str] = mapped_column(
-        Text, nullable=False, server_default=text("''")
-    )
+    workspace: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
     # Transcript/SRT generation pointer for the object-store backend (Phase 2):
     # generation 0 with empty digests means "nothing published yet". Local mode
     # keeps the fixed analysis/transcript.json + analysis/captions.srt files and
@@ -67,17 +61,11 @@ class Episode(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
     transcript_generation: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default=text("0")
     )
-    transcript_sha256: Mapped[str] = mapped_column(
-        Text, nullable=False, server_default=text("''")
-    )
-    captions_sha256: Mapped[str] = mapped_column(
-        Text, nullable=False, server_default=text("''")
-    )
+    transcript_sha256: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
+    captions_sha256: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
 
     show: Mapped[Show] = relationship(back_populates="episodes", lazy="raise_on_sql")
-    season: Mapped[Season | None] = relationship(
-        back_populates="episodes", lazy="raise_on_sql"
-    )
+    season: Mapped[Season | None] = relationship(back_populates="episodes", lazy="raise_on_sql")
     sources: Mapped[list[Source]] = relationship(
         back_populates="episode",
         cascade="all, delete-orphan",

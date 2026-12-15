@@ -52,8 +52,7 @@ def _parse_entries(text: str) -> list[dict[str, Any]]:
         ) from exc
     if not isinstance(payload, list):
         raise InvalidOperationError(
-            "analysis/voiceprints.json must contain a top-level list; "
-            "run embed_voices first"
+            "analysis/voiceprints.json must contain a top-level list; run embed_voices first"
         )
     return [entry for entry in payload if isinstance(entry, dict)]
 

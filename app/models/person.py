@@ -37,9 +37,7 @@ class Person(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
         Index("ix_person_aliases", "aliases", postgresql_using="gin"),
     )
 
-    show_id: Mapped[UUID] = mapped_column(
-        ForeignKey("show.id", ondelete="CASCADE"), nullable=False
-    )
+    show_id: Mapped[UUID] = mapped_column(ForeignKey("show.id", ondelete="CASCADE"), nullable=False)
     name: Mapped[str] = mapped_column(CITEXT, nullable=False)
     role: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("''"))
     aliases: Mapped[list[str]] = mapped_column(

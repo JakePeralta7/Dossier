@@ -108,9 +108,7 @@ def workspace_prefix_for(workspace: str) -> str:
 
     normalized = workspace.strip().strip("/")
     if not normalized:
-        raise InvalidOperationError(
-            "the episode has no workspace; re-ingest it to create one"
-        )
+        raise InvalidOperationError("the episode has no workspace; re-ingest it to create one")
     try:
         validate_object_key(normalized)
     except StorageError as exc:
@@ -148,25 +146,15 @@ async def resolve_workspace_prefix(
     for source in sources:
         raw = source.path.replace("\\", "/")
         parts = raw.split("/")
-        if (
-            not parts
-            or raw.startswith("/")
-            or any(part in {"", ".", ".."} for part in parts)
-        ):
+        if not parts or raw.startswith("/") or any(part in {"", ".", ".."} for part in parts):
             continue
         dir_parts = parts[:-1]
         for depth in range(len(dir_parts), -1, -1):
             ancestor = "/".join(dir_parts[:depth])
-            candidate = (
-                f"{DATASETS_KEY_PREFIX}/{ancestor}"
-                if ancestor
-                else DATASETS_KEY_PREFIX
-            )
+            candidate = f"{DATASETS_KEY_PREFIX}/{ancestor}" if ancestor else DATASETS_KEY_PREFIX
             if await store.head(f"{candidate}/{SPEC_NAME}") is not None:
                 return candidate
-    raise InvalidOperationError(
-        "the episode has no workspace; re-ingest it to create one"
-    )
+    raise InvalidOperationError("the episode has no workspace; re-ingest it to create one")
 
 
 def object_key(prefix: str, *parts: str) -> str:
@@ -276,9 +264,7 @@ def export_marker_key(episode_id: object, revision: int, name: str) -> str:
     return object_key(EXPORTS_KEY_PREFIX, str(episode_id), str(revision), f"{name}.json")
 
 
-def export_media_key(
-    episode_id: object, revision: int, name: str, generation: str
-) -> str:
+def export_media_key(episode_id: object, revision: int, name: str, generation: str) -> str:
     """One export generation's media: ``exports/<ep>/<rev>/generations/<gen>/<name>``."""
 
     return object_key(
@@ -324,9 +310,7 @@ def _qc_base_key(prefix: str, revision: int, label: str | None) -> str:
     return object_key(prefix, *parts[1:])
 
 
-def qc_file_key(
-    prefix: str, revision: int, label: str | None, generation: str, name: str
-) -> str:
+def qc_file_key(prefix: str, revision: int, label: str | None, generation: str, name: str) -> str:
     """One still of a QC generation below its ``qc/<rev>[/<label>]`` base."""
 
     return object_key(_qc_base_key(prefix, revision, label), "generations", generation, name)

@@ -94,9 +94,7 @@ class MediaService(BaseService):
         store = self._store
         key = managed_source_key(source.path)
         if key is None:
-            raise InvalidOperationError(
-                f"source path is not a valid object key: {source.path}"
-            )
+            raise InvalidOperationError(f"source path is not a valid object key: {source.path}")
         try:
             head = await store.head(key)
         except StorageNotFoundError:
@@ -113,9 +111,7 @@ class MediaService(BaseService):
             last_modified=head.last_modified,
         )
 
-    async def _bucket_cache_handle(
-        self, episode: Episode, source: Source
-    ) -> MediaHandle | None:
+    async def _bucket_cache_handle(self, episode: Episode, source: Source) -> MediaHandle | None:
         """The bucket FLAC handle when its sidecar pair is valid, else None."""
 
         store = self._store

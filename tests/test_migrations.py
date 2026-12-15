@@ -54,9 +54,7 @@ def _ensure_database(name: str) -> None:
     url = make_url(TEST_DATABASE_URL)
     admin_url = url.set(drivername="postgresql", database="postgres")
     with psycopg.connect(admin_url.render_as_string(hide_password=False), autocommit=True) as conn:
-        exists = conn.execute(
-            "SELECT 1 FROM pg_database WHERE datname = %s", (name,)
-        ).fetchone()
+        exists = conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (name,)).fetchone()
         if not exists:
             from psycopg import sql
 
@@ -94,8 +92,7 @@ def test_head_tables_extensions_vectors_and_uuid() -> None:
 
         with engine.connect() as connection:
             extensions = {
-                row[0]
-                for row in connection.execute(text("SELECT extname FROM pg_extension"))
+                row[0] for row in connection.execute(text("SELECT extname FROM pg_extension"))
             }
             assert {"vector", "pg_trgm", "citext"} <= extensions
 
@@ -228,16 +225,14 @@ def test_job_params_shape_0012() -> None:
         with engine.connect() as connection:
             # job.params: JSONB, NOT NULL and defaulted so pre-0012 rows stay
             # valid after the upgrade.
-            job_params_type, job_params_nullable, job_params_default = (
-                connection.execute(
-                    text(
-                        "SELECT data_type, is_nullable, column_default "
-                        "FROM information_schema.columns "
-                        "WHERE table_schema = 'public' AND table_name = 'job' "
-                        "AND column_name = 'params'"
-                    )
-                ).one()
-            )
+            job_params_type, job_params_nullable, job_params_default = connection.execute(
+                text(
+                    "SELECT data_type, is_nullable, column_default "
+                    "FROM information_schema.columns "
+                    "WHERE table_schema = 'public' AND table_name = 'job' "
+                    "AND column_name = 'params'"
+                )
+            ).one()
             assert job_params_type == "jsonb"
             assert job_params_nullable == "NO"
             assert "'{}'::jsonb" in job_params_default
@@ -326,13 +321,13 @@ def test_edit_project_schema_0013() -> None:
                 "fk_edit_project_episode_id_episode",
                 "fk_edit_project_revision_project_id_edit_project",
             ):
-                assert connection.execute(
-                    text(
-                        "SELECT confdeltype FROM pg_constraint "
-                        "WHERE conname = :name"
-                    ),
-                    {"name": constraint},
-                ).scalar_one() == "c"
+                assert (
+                    connection.execute(
+                        text("SELECT confdeltype FROM pg_constraint WHERE conname = :name"),
+                        {"name": constraint},
+                    ).scalar_one()
+                    == "c"
+                )
 
             revision_indexes = {
                 row[0]
@@ -484,10 +479,7 @@ def test_storage_columns_removed_0017() -> None:
                 ("episode", "media_path"),
             }.isdisjoint(columns)
             storage_check = connection.execute(
-                text(
-                    "SELECT count(*) FROM pg_constraint "
-                    "WHERE conname = 'ck_episode_storage'"
-                )
+                text("SELECT count(*) FROM pg_constraint WHERE conname = 'ck_episode_storage'")
             ).scalar_one()
             assert storage_check == 0
     finally:
@@ -537,13 +529,13 @@ def test_speaker_audit_schema_0021() -> None:
                 "fk_episode_speaker_audit_episode_id_episode",
                 "fk_episode_speaker_audit_person_id_person",
             ):
-                assert connection.execute(
-                    text(
-                        "SELECT confdeltype FROM pg_constraint "
-                        "WHERE conname = :name"
-                    ),
-                    {"name": constraint},
-                ).scalar_one() == "c"
+                assert (
+                    connection.execute(
+                        text("SELECT confdeltype FROM pg_constraint WHERE conname = :name"),
+                        {"name": constraint},
+                    ).scalar_one()
+                    == "c"
+                )
 
             reason_check = connection.execute(
                 text(
@@ -623,10 +615,13 @@ def test_turn_speaker_evidence_schema_0022() -> None:
                 ("fk_turn_speaker_evidence_person_id_person", "n"),
                 ("fk_speaker_turn_resolved_person_id_person", "n"),
             ):
-                assert connection.execute(
-                    text("SELECT confdeltype FROM pg_constraint WHERE conname = :name"),
-                    {"name": constraint},
-                ).scalar_one() == expected
+                assert (
+                    connection.execute(
+                        text("SELECT confdeltype FROM pg_constraint WHERE conname = :name"),
+                        {"name": constraint},
+                    ).scalar_one()
+                    == expected
+                )
             kind_check = connection.execute(
                 text(
                     "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
@@ -636,6 +631,8 @@ def test_turn_speaker_evidence_schema_0022() -> None:
             assert "manual" in kind_check and "unattributed" in kind_check
     finally:
         engine.dispose()
+
+
 def test_face_auto_assign_suggest_only_0023() -> None:
     """0023 flips fitted face rows to suggest-only; downgrade restores true."""
     _ensure_database(MIGRATIONS_DB)
@@ -650,7 +647,7 @@ def test_face_auto_assign_suggest_only_0023() -> None:
                 text(
                     "INSERT INTO model (kind, name, version, path, metrics) VALUES "
                     "('face', 'sface', 'fitted', '', "
-                    "'{\"thresholds\": {\"face_floor\": 0.65, \"face_margin\": 0.06}}'::jsonb) "
+                    '\'{"thresholds": {"face_floor": 0.65, "face_margin": 0.06}}\'::jsonb) '
                     "RETURNING id"
                 )
             ).scalar_one()
@@ -658,14 +655,14 @@ def test_face_auto_assign_suggest_only_0023() -> None:
                 text(
                     "INSERT INTO model (kind, name, version, path, metrics) VALUES "
                     "('face', 'sface', 'unfitted', '', "
-                    "'{\"thresholds\": {\"match_floor\": 0.65}}'::jsonb)"
+                    '\'{"thresholds": {"match_floor": 0.65}}\'::jsonb)'
                 )
             )
             connection.execute(
                 text(
                     "INSERT INTO model (kind, name, version, path, metrics) VALUES "
                     "('voice', 'eres2net', 'v1', '', "
-                    "'{\"thresholds\": {\"face_floor\": 0.65}}'::jsonb)"
+                    '\'{"thresholds": {"face_floor": 0.65}}\'::jsonb)'
                 )
             )
     finally:
@@ -755,13 +752,13 @@ def test_season_schema_0018() -> None:
                 ("fk_season_show_id_show", "c"),
                 ("fk_episode_season_id_season", "n"),
             ):
-                assert connection.execute(
-                    text(
-                        "SELECT confdeltype FROM pg_constraint "
-                        "WHERE conname = :name"
-                    ),
-                    {"name": constraint},
-                ).scalar_one() == expected
+                assert (
+                    connection.execute(
+                        text("SELECT confdeltype FROM pg_constraint WHERE conname = :name"),
+                        {"name": constraint},
+                    ).scalar_one()
+                    == expected
+                )
 
             season_id_column = connection.execute(
                 text(
@@ -834,13 +831,13 @@ def test_face_identity_schema_0019() -> None:
                 "fk_face_identity_match_face_track_id_face_track",
                 "fk_face_identity_match_person_id_person",
             ):
-                assert connection.execute(
-                    text(
-                        "SELECT confdeltype FROM pg_constraint "
-                        "WHERE conname = :name"
-                    ),
-                    {"name": constraint},
-                ).scalar_one() == "c"
+                assert (
+                    connection.execute(
+                        text("SELECT confdeltype FROM pg_constraint WHERE conname = :name"),
+                        {"name": constraint},
+                    ).scalar_one()
+                    == "c"
+                )
 
             event_action_check = connection.execute(
                 text(
@@ -894,10 +891,7 @@ def test_transcript_pointer_columns_on_a_populated_database() -> None:
                 text("INSERT INTO show (name) VALUES ('pointer-show') RETURNING id")
             ).scalar_one()
             connection.execute(
-                text(
-                    "INSERT INTO episode (show_id, title) "
-                    "VALUES (:show_id, 'populated')"
-                ),
+                text("INSERT INTO episode (show_id, title) VALUES (:show_id, 'populated')"),
                 {"show_id": show_id},
             )
     finally:
@@ -935,9 +929,12 @@ def test_transcript_pointer_columns_on_a_populated_database() -> None:
             assert "transcript_sha256" not in columns
             assert "captions_sha256" not in columns
             # The populated row itself survives the downgrade.
-            assert connection.execute(
-                text("SELECT count(*) FROM episode WHERE title = 'populated'")
-            ).scalar_one() == 1
+            assert (
+                connection.execute(
+                    text("SELECT count(*) FROM episode WHERE title = 'populated'")
+                ).scalar_one()
+                == 1
+            )
     finally:
         engine.dispose()
 
@@ -990,10 +987,7 @@ def test_face_track_provenance_columns_on_a_populated_database() -> None:
     try:
         with engine.connect() as connection:
             row = connection.execute(
-                text(
-                    "SELECT embedding_model, embedding_dim, detections "
-                    "FROM face_track"
-                )
+                text("SELECT embedding_model, embedding_dim, detections FROM face_track")
             ).one()
             # No backfill: the pre-0016 row reads as legacy (all NULL).
             assert tuple(row) == (None, None, None)
@@ -1016,9 +1010,7 @@ def test_face_track_provenance_columns_on_a_populated_database() -> None:
             assert "embedding_model" not in columns
             assert "embedding_dim" not in columns
             assert "detections" not in columns
-            assert connection.execute(
-                text("SELECT count(*) FROM face_track")
-            ).scalar_one() == 1
+            assert connection.execute(text("SELECT count(*) FROM face_track")).scalar_one() == 1
     finally:
         engine.dispose()
 
@@ -1070,8 +1062,7 @@ def test_season_schema_on_a_populated_database() -> None:
             )
             season_id = connection.execute(
                 text(
-                    "INSERT INTO season (show_id, name) "
-                    "VALUES (:show_id, 'Season 1') RETURNING id"
+                    "INSERT INTO season (show_id, name) VALUES (:show_id, 'Season 1') RETURNING id"
                 ),
                 {"show_id": show_id},
             ).scalar_one()
@@ -1084,10 +1075,7 @@ def test_season_schema_on_a_populated_database() -> None:
         try:
             with engine.begin() as connection:
                 connection.execute(
-                    text(
-                        "INSERT INTO season (show_id, name) "
-                        "VALUES (:show_id, 'season 1')"
-                    ),
+                    text("INSERT INTO season (show_id, name) VALUES (:show_id, 'season 1')"),
                     {"show_id": show_id},
                 )
         except IntegrityError:
@@ -1123,9 +1111,12 @@ def test_season_schema_on_a_populated_database() -> None:
             }
             assert "season_id" not in columns
             # The populated row itself survives the downgrade.
-            assert connection.execute(
-                text("SELECT count(*) FROM episode WHERE title = 'populated'")
-            ).scalar_one() == 1
+            assert (
+                connection.execute(
+                    text("SELECT count(*) FROM episode WHERE title = 'populated'")
+                ).scalar_one()
+                == 1
+            )
     finally:
         engine.dispose()
 

@@ -99,9 +99,7 @@ class EpisodeDetailOut(EpisodeOut):
     already_existed: bool = False
 
     @classmethod
-    def from_row(
-        cls, row: Episode, *, already_existed: bool = False
-    ) -> EpisodeDetailOut:
+    def from_row(cls, row: Episode, *, already_existed: bool = False) -> EpisodeDetailOut:
         return cls(
             id=row.id,
             show_id=row.show_id,

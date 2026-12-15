@@ -61,9 +61,7 @@ class LockClient(Protocol):
 
     async def get(self, name: str) -> bytes | str | None: ...
 
-    async def eval(
-        self, script: str, numkeys: int, *keys_and_args: str | int
-    ) -> Any: ...
+    async def eval(self, script: str, numkeys: int, *keys_and_args: str | int) -> Any: ...
 
 
 @dataclass(slots=True)
@@ -88,17 +86,13 @@ class GpuLock:
         return value.decode() if isinstance(value, bytes) else str(value)
 
     async def acquire(self, job_id: str) -> bool:
-        acquired = await self.client.set(
-            self.key, job_id, nx=True, px=self.ttl_ms
-        )
+        acquired = await self.client.set(self.key, job_id, nx=True, px=self.ttl_ms)
         return bool(acquired)
 
     async def extend(self, job_id: str) -> bool:
         """Refresh the TTL only while this job still owns the lock."""
 
-        extended = await self.client.eval(
-            EXTEND_SCRIPT, 1, self.key, job_id, self.ttl_ms
-        )
+        extended = await self.client.eval(EXTEND_SCRIPT, 1, self.key, job_id, self.ttl_ms)
         return bool(extended)
 
     async def release(self, job_id: str) -> bool:
@@ -119,15 +113,12 @@ async def _heartbeat(lock: GpuLock, job_id: str, interval_s: float) -> None:
             extended = await lock.extend(job_id)
         except Exception:  # noqa: BLE001 - a heartbeat failure must not crash the task
             lock.lost = True
-            logger.exception(
-                "could not extend GPU lock %s; stopping the heartbeat", lock.key
-            )
+            logger.exception("could not extend GPU lock %s; stopping the heartbeat", lock.key)
             return
         if not extended:
             lock.lost = True
             logger.error(
-                "lost GPU lock %s for job %s; another job owns it, no longer "
-                "extending the lease",
+                "lost GPU lock %s for job %s; another job owns it, no longer extending the lease",
                 lock.key,
                 job_id,
             )
@@ -166,8 +157,7 @@ async def gpu_lock(
     if not await lock.acquire(job_id):
         holder = await lock.holder()
         raise GpuBusyError(
-            f"GPU {device} is busy: lock:gpu:{device} is held by "
-            f"{holder or 'another job'}"
+            f"GPU {device} is busy: lock:gpu:{device} is held by {holder or 'another job'}"
         )
 
     heartbeat = asyncio.create_task(

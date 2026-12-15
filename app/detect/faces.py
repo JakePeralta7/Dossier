@@ -1,4 +1,4 @@
-﻿"""YuNet face detection (OpenCV) with the plan's acceptance filters.
+"""YuNet face detection (OpenCV) with the plan's acceptance filters.
 
 OpenCV is imported lazily. The detector keeps one ``FaceDetectorYN`` instance and
 serialises calls with a lock because OpenCV's detector is not documented as
@@ -85,10 +85,7 @@ def _landmarks(values: np.ndarray) -> tuple[tuple[float, float], ...] | None:
     points = np.asarray(values, dtype=np.float32).reshape(-1)
     if points.size != 10 or not np.isfinite(points).all():
         return None
-    return tuple(
-        (float(points[index]), float(points[index + 1]))
-        for index in range(0, 10, 2)
-    )
+    return tuple((float(points[index]), float(points[index + 1])) for index in range(0, 10, 2))
 
 
 @register(FACE_DETECTORS, "yunet")
@@ -141,8 +138,7 @@ class YuNetDetector:
             factory = getattr(detector_yn, "create", None)
         if factory is None:
             raise RuntimeError(
-                "OpenCV does not expose FaceDetectorYN; install "
-                "opencv-python-headless >= 4.5.4"
+                "OpenCV does not expose FaceDetectorYN; install opencv-python-headless >= 4.5.4"
             )
 
         self._cv2: Any = cv2

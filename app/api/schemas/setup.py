@@ -118,9 +118,7 @@ class S3ConnectionRequest(APIModel):
     )
     s3_addressing_style: AddressingStyle = Field(
         default="path",
-        validation_alias=AliasChoices(
-            "s3_addressing_style", "addressing_style", "addressing"
-        ),
+        validation_alias=AliasChoices("s3_addressing_style", "addressing_style", "addressing"),
     )
     s3_access_key: str = Field(
         default="",

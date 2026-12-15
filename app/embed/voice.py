@@ -159,8 +159,7 @@ class _FeatureOnnxEmbedder:
         self.model_path = Path(model_path)
         if not self.model_path.is_file():
             raise RuntimeError(
-                f"{self._label} model file is missing: {self.model_path}; "
-                f"{self._missing_hint}"
+                f"{self._label} model file is missing: {self.model_path}; {self._missing_hint}"
             )
 
         try:
@@ -181,9 +180,7 @@ class _FeatureOnnxEmbedder:
                 providers=["CPUExecutionProvider"],
             )
         except Exception as exc:  # noqa: BLE001 - onnxruntime raises many types
-            raise RuntimeError(
-                f"onnxruntime could not load {self.model_path}: {exc}"
-            ) from exc
+            raise RuntimeError(f"onnxruntime could not load {self.model_path}: {exc}") from exc
 
         metadata = dict(self._session.get_modelmeta().custom_metadata_map or {})
         inputs = self._session.get_inputs()
@@ -202,9 +199,7 @@ class _FeatureOnnxEmbedder:
             )
         self.sample_rate = int(metadata.get("sample_rate", DEFAULT_SAMPLE_RATE))
         self.fbank_dim = int(metadata.get("fbank_dim") or _static_dim(input_shape, 2) or 80)
-        self.dimension = int(
-            metadata.get("output_dim") or _static_dim(output_shape, -1) or 192
-        )
+        self.dimension = int(metadata.get("output_dim") or _static_dim(output_shape, -1) or 192)
         if self.expected_dimension is not None and self.dimension != self.expected_dimension:
             raise RuntimeError(
                 f"{self._label} graph emits {self.dimension} dimensions, expected "
@@ -260,9 +255,7 @@ class _FeatureOnnxEmbedder:
                 waveform, sample_rate=self.sample_rate, n_mels=self.fbank_dim
             )
         else:
-            features = log_mel_fbank(
-                waveform, sample_rate=self.sample_rate, n_mels=self.fbank_dim
-            )
+            features = log_mel_fbank(waveform, sample_rate=self.sample_rate, n_mels=self.fbank_dim)
         if features.shape[0] == 0:
             raise ValueError("audio segment is shorter than one fbank frame")
         if self.mean_norm:
@@ -290,8 +283,7 @@ class _FeatureOnnxEmbedder:
             )
         if matrix.shape[1] != self.dimension:
             raise RuntimeError(
-                f"{self._label} returned {matrix.shape[1]} dimensions, "
-                f"expected {self.dimension}"
+                f"{self._label} returned {matrix.shape[1]} dimensions, expected {self.dimension}"
             )
         vectors: list[list[float]] = []
         for row in matrix:
@@ -322,9 +314,7 @@ class Eres2NetOnnxEmbedder(_FeatureOnnxEmbedder):
 
     _default_name = "eres2net-onnx"
     _label = "ERes2Net ONNX"
-    _missing_hint = (
-        "export the fine-tuned voice model with `dossier_training.run export-voice`"
-    )
+    _missing_hint = "export the fine-tuned voice model with `dossier_training.run export-voice`"
 
     def __init__(
         self,

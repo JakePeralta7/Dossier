@@ -111,8 +111,7 @@ def speech_intervals(
         else:
             if sample_rate != DEFAULT_SAMPLE_RATE:
                 raise ValueError(
-                    f"Silero VAD expects {DEFAULT_SAMPLE_RATE} Hz mono audio, "
-                    f"got {sample_rate}"
+                    f"Silero VAD expects {DEFAULT_SAMPLE_RATE} Hz mono audio, got {sample_rate}"
                 )
             try:
                 return _silero_intervals(samples, model_path, sample_rate=sample_rate)

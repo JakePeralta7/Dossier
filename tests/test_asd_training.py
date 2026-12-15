@@ -63,11 +63,7 @@ def _bundle(root: Path, *, name: str = "ep1") -> Path:
     (episode / "angles").mkdir(parents=True)
     (episode / "labels").mkdir()
     (episode / "episode.toml").write_text(
-        'kind = "bundle"\n'
-        "[[angles]]\n"
-        'key = "wide"\n'
-        'path = "angles/wide.mp4"\n'
-        'role = "program"\n',
+        'kind = "bundle"\n[[angles]]\nkey = "wide"\npath = "angles/wide.mp4"\nrole = "program"\n',
         encoding="utf-8",
     )
     (episode / "angles" / "wide.mp4").write_bytes(b"")
@@ -133,16 +129,12 @@ def test_frame_labels_use_half_open_confirmed_turns(tmp_path: Path) -> None:
 def test_split_episodes_is_disjoint_and_deterministic() -> None:
     keys = ["e1", "e2", "e3", "e4", "e5"]
 
-    train, validation = split_episodes(
-        keys, holdout_episodes=["e5"], holdout_fraction=0.5
-    )
+    train, validation = split_episodes(keys, holdout_episodes=["e5"], holdout_fraction=0.5)
     assert train == ["e1", "e2"]
     assert validation == ["e3", "e4", "e5"]
     assert set(train).isdisjoint(validation)
 
-    assert split_episodes(keys, holdout_fraction=0.5) == split_episodes(
-        keys, holdout_fraction=0.5
-    )
+    assert split_episodes(keys, holdout_fraction=0.5) == split_episodes(keys, holdout_fraction=0.5)
     train, validation = split_episodes(keys, holdout_episodes=["shows/s/show/e2"])
     assert train == ["e1", "e3", "e4", "e5"]
     assert validation == ["e2"]
@@ -306,12 +298,8 @@ def test_mfcc_and_crop_match_the_app_contract() -> None:
     assert features.dtype == np.float32
     from app.detect.asd import mfcc as app_mfcc
 
-    probe = np.sin(np.arange(16_000, dtype=np.float64) / 16_000.0 * 440.0).astype(
-        np.float32
-    )
-    np.testing.assert_allclose(
-        mfcc_module.mfcc(probe), app_mfcc(probe), atol=1e-4, rtol=1e-4
-    )
+    probe = np.sin(np.arange(16_000, dtype=np.float64) / 16_000.0 * 440.0).astype(np.float32)
+    np.testing.assert_allclose(mfcc_module.mfcc(probe), app_mfcc(probe), atol=1e-4, rtol=1e-4)
     crop = prepare_crop(np.zeros((112, 112), dtype=np.uint8))
     assert crop.shape == (112, 112)
     assert crop.dtype == np.float32
@@ -325,9 +313,7 @@ def test_vendored_light_asd_license_and_weights_exist() -> None:
 
 
 def test_train_params_defaults_and_validation() -> None:
-    params = train_worker._train_params(
-        {"holdout_episode": ["e1"], "epochs": 2, "lr": 0.001}
-    )
+    params = train_worker._train_params({"holdout_episode": ["e1"], "epochs": 2, "lr": 0.001})
     assert params["holdout_episodes"] == ["e1"]
     assert params["epochs"] == 2
     assert params["lr"] == pytest.approx(0.001)
@@ -375,9 +361,7 @@ def test_window_cache_keys_include_the_episode(monkeypatch: pytest.MonkeyPatch) 
     ]
     calls: list[str] = []
 
-    def fake_load_clip(
-        clip_obj: FaceClip, turns: object, window: ClipWindow
-    ) -> ClipData:
+    def fake_load_clip(clip_obj: FaceClip, turns: object, window: ClipWindow) -> ClipData:
         calls.append(clip_obj.episode)
         fill = 1.0 if clip_obj.episode == "ep-a" else 2.0
         return ClipData(
@@ -410,9 +394,7 @@ def test_export_rejects_a_path_filename(tmp_path: Path) -> None:
     checkpoint = tmp_path / "best.pt"
     checkpoint.write_bytes(b"not a checkpoint")
     with pytest.raises(ExportError, match="filename"):
-        export_checkpoint(
-            checkpoint, tmp_path / "models", filename="../x.pt", onnx=False
-        )
+        export_checkpoint(checkpoint, tmp_path / "models", filename="../x.pt", onnx=False)
 
 
 @requires_database
@@ -450,9 +432,7 @@ def test_register_artifact_is_idempotent_and_never_overwrites(tmp_path: Path) ->
         assert first == second
 
         with psycopg.connect(train_worker.database_dsn()) as conn, conn.cursor() as cursor:
-            cursor.execute(
-                "SELECT kind, path, metrics FROM model WHERE id = %s", (first,)
-            )
+            cursor.execute("SELECT kind, path, metrics FROM model WHERE id = %s", (first,))
             kind, path, metrics = cursor.fetchone()
         assert kind == "asd"
         assert path == str(artifact.resolve())
@@ -505,9 +485,7 @@ def test_asd_config_dict_carries_the_whole_training_config(tmp_path: Path) -> No
 
 
 @requires_database
-def test_register_artifact_recovers_from_a_concurrent_insert(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_register_artifact_recovers_from_a_concurrent_insert(tmp_path: Path, monkeypatch) -> None:
     import uuid
 
     import psycopg
@@ -580,22 +558,16 @@ def test_register_artifact_recovers_from_a_concurrent_insert(
         def __exit__(self, *exc):
             return self._connection.__exit__(*exc)
 
-    monkeypatch.setattr(
-        lineage, "_connect", lambda url: RacingConnection(real_connect(url))
-    )
+    monkeypatch.setattr(lineage, "_connect", lambda url: RacingConnection(real_connect(url)))
     try:
-        model_id = register_artifact(
-            artifact, name=name, version="v1", metrics={"val_f1": 0.1}
-        )
+        model_id = register_artifact(artifact, name=name, version="v1", metrics={"val_f1": 0.1})
         # The identical-bytes winner is reused rather than duplicated.
         assert str(model_id) == str(winner["id"])
 
         # A concurrent winner with different bytes is a conflict, not a reuse.
         other = tmp_path / "other.pt"
         other.write_bytes(b"different bytes")
-        winner.update(
-            {"sha": lineage.file_sha256(other), "id": None, "version": "v2"}
-        )
+        winner.update({"sha": lineage.file_sha256(other), "id": None, "version": "v2"})
         with pytest.raises(lineage.RegistrationConflict, match="already registered"):
             register_artifact(artifact, name=name, version="v2", metrics={"val_f1": 0.2})
     finally:
@@ -632,9 +604,7 @@ def test_onnx_export_is_primary_and_matches_eager(tmp_path: Path) -> None:
     assert result.parity_max_abs_diff is not None
     assert result.parity_max_abs_diff <= PARITY_TOLERANCE
 
-    session = onnxruntime.InferenceSession(
-        str(result.onnx), providers=["CPUExecutionProvider"]
-    )
+    session = onnxruntime.InferenceSession(str(result.onnx), providers=["CPUExecutionProvider"])
     names = [item.name for item in session.get_inputs()]
     # Dynamic time axes accept a length other than the export example.
     frames = 9
@@ -663,9 +633,7 @@ def test_torchscript_export_loads_in_the_app_scorer(tmp_path: Path) -> None:
     assert result.metrics["val_f1"] == 0.5
     loaded = torch.jit.load(str(result.torchscript), map_location="cpu")
     frames = 16 if not result.dynamic_time_axis else 8
-    output = loaded(
-        torch.zeros(1, frames * 4, 13), torch.zeros(1, frames, 1, 112, 112)
-    )
+    output = loaded(torch.zeros(1, frames * 4, 13), torch.zeros(1, frames, 1, 112, 112))
     assert tuple(output.shape) == (1, frames)
 
     scorer = LightAsdScorer(result.torchscript, device="cpu")

@@ -123,7 +123,9 @@ class FakeS3Client:
             self._check_bucket()
         return {"Status": "Enabled"} if self.versioning_enabled else {}
 
-    def put_object(self, *, Key: str, Body: Any = b"", IfNoneMatch: str | None = None, **_: Any) -> dict[str, Any]:
+    def put_object(
+        self, *, Key: str, Body: Any = b"", IfNoneMatch: str | None = None, **_: Any
+    ) -> dict[str, Any]:
         data = Body.read() if hasattr(Body, "read") else bytes(Body)
         with self._lock:
             self._check_bucket()
@@ -146,7 +148,8 @@ class FakeS3Client:
                 body = data[-count:] if count else b""
                 start = len(data) - len(body)
                 return {
-                    "Body": BytesIO(body), "ContentLength": len(body),
+                    "Body": BytesIO(body),
+                    "ContentLength": len(body),
                     "ContentRange": f"bytes {start}-{len(data) - 1}/{len(data)}",
                 }
             start_text, _, end_text = spec.partition("-")
@@ -154,9 +157,10 @@ class FakeS3Client:
             if start >= len(data):
                 raise FakeClientError("InvalidRange", 416, "range beyond EOF")
             end = min(end, len(data) - 1)
-            body = data[start:end + 1]
+            body = data[start : end + 1]
             return {
-                "Body": BytesIO(body), "ContentLength": len(body),
+                "Body": BytesIO(body),
+                "ContentLength": len(body),
                 "ContentRange": f"bytes {start}-{end}/{len(data)}",
             }
 
@@ -167,7 +171,8 @@ class FakeS3Client:
             if data is None:
                 raise FakeClientError("404", 404, "not found")
             return {
-                "ContentLength": len(data), "ETag": _etag(data),
+                "ContentLength": len(data),
+                "ETag": _etag(data),
                 "LastModified": self.last_modified[Key],
             }
 
@@ -197,31 +202,39 @@ class FakeS3Client:
         deleted, errors = [], []
         for item in Delete.get("Objects", []):
             if item["Key"] in self.bulk_error_keys:
-                errors.append(
-                    {"Key": item["Key"], "Code": "AccessDenied", "Message": "denied"}
-                )
+                errors.append({"Key": item["Key"], "Code": "AccessDenied", "Message": "denied"})
                 continue
             self.delete_object(Key=item["Key"])
             deleted.append({"Key": item["Key"]})
         return {"Deleted": deleted, "Errors": errors}
 
-    def list_objects_v2(self, *, Prefix: str = "", MaxKeys: int | None = None,
-                        ContinuationToken: str | None = None, **_: Any) -> dict[str, Any]:
+    def list_objects_v2(
+        self,
+        *,
+        Prefix: str = "",
+        MaxKeys: int | None = None,
+        ContinuationToken: str | None = None,
+        **_: Any,
+    ) -> dict[str, Any]:
         with self._lock:
             self._check_bucket()
             keys = sorted(
-                k for k in set(self.objects) | set(self.versions)
+                k
+                for k in set(self.objects) | set(self.versions)
                 if k.startswith(Prefix) and self._live(k) is not None
             )
             size = MaxKeys or 1000
             offset = int(ContinuationToken or 0)
-            page = keys[offset:offset + size]
+            page = keys[offset : offset + size]
             truncated = offset + size < len(keys)
             result: dict[str, Any] = {
                 "Contents": [
-                    {"Key": k, "Size": len(self._live(k) or b""),
-                     "ETag": _etag(self._live(k) or b""),
-                     "LastModified": self.last_modified.get(k)}
+                    {
+                        "Key": k,
+                        "Size": len(self._live(k) or b""),
+                        "ETag": _etag(self._live(k) or b""),
+                        "LastModified": self.last_modified.get(k),
+                    }
                     for k in page
                 ],
                 "IsTruncated": truncated,
@@ -240,7 +253,8 @@ class FakeS3Client:
                 entries = self.versions[key]
                 for index, (version_id, data) in enumerate(entries):
                     item = {
-                        "Key": key, "VersionId": version_id,
+                        "Key": key,
+                        "VersionId": version_id,
                         "IsLatest": index == len(entries) - 1,
                         "LastModified": self.last_modified.get(key),
                     }
@@ -264,16 +278,24 @@ class FakeS3Client:
             raise FakeClientError("NoSuchUpload", 404, "no such upload")
         return upload
 
-    def upload_part(self, *, Key: str, UploadId: str, PartNumber: int, Body: Any, **_: Any) -> dict[str, Any]:
+    def upload_part(
+        self, *, Key: str, UploadId: str, PartNumber: int, Body: Any, **_: Any
+    ) -> dict[str, Any]:
         data = Body.read() if hasattr(Body, "read") else bytes(Body)
         with self._lock:
             self._check_bucket()
             self._upload(Key, UploadId)["parts"][PartNumber] = data
         return {"ETag": _etag(data)}
 
-    def complete_multipart_upload(self, *, Key: str, UploadId: str,
-                                  MultipartUpload: dict[str, Any],
-                                  IfNoneMatch: str | None = None, **_: Any) -> dict[str, Any]:
+    def complete_multipart_upload(
+        self,
+        *,
+        Key: str,
+        UploadId: str,
+        MultipartUpload: dict[str, Any],
+        IfNoneMatch: str | None = None,
+        **_: Any,
+    ) -> dict[str, Any]:
         with self._lock:
             self._check_bucket()
             upload = self._upload(Key, UploadId)
@@ -289,8 +311,12 @@ class FakeS3Client:
             data = b"".join(upload["parts"][p["PartNumber"]] for p in ordered)
             del self.uploads[UploadId]
             self._store(Key, data)
-        return {"ETag": '"' + hashlib.md5(data, usedforsecurity=False).hexdigest()
-                + f"-{len(ordered)}" + '"'}
+        return {
+            "ETag": '"'
+            + hashlib.md5(data, usedforsecurity=False).hexdigest()
+            + f"-{len(ordered)}"
+            + '"'
+        }
 
     def abort_multipart_upload(self, *, Key: str, UploadId: str, **_: Any) -> dict[str, Any]:
         self.abort_calls.append((Key, UploadId))
@@ -509,7 +535,9 @@ def test_fake_versioning_off_delete_erases() -> None:
 def test_fake_run_passes_and_cleans_everything() -> None:
     fake = FakeS3Client()
     report = run_spike(
-        fake, bucket="spike-bucket", pagination_keys=5,
+        fake,
+        bucket="spike-bucket",
+        pagination_keys=5,
         secrets=(_ACCESS_SENTINEL, _SECRET_SENTINEL),
     )
 
@@ -534,9 +562,7 @@ def test_fake_run_records_conditional_absence_but_continues() -> None:
 
 def test_fake_unreachable_bucket_marks_rest_unverified_and_scrubs_secrets() -> None:
     fake = FakeS3Client(bucket_accessible=False, leak_secret_in_errors=_SECRET_SENTINEL)
-    report = run_spike(
-        fake, bucket="spike-bucket", pagination_keys=5, secrets=(_SECRET_SENTINEL,)
-    )
+    report = run_spike(fake, bucket="spike-bucket", pagination_keys=5, secrets=(_SECRET_SENTINEL,))
 
     assert _probe(report, "bucket_access")["status"] == FAIL
     assert _probe(report, "basic_put_get_head_delete")["status"] == UNVERIFIED
@@ -584,7 +610,9 @@ class _MultipartListingFailsFake(FakeS3Client):
 
 def test_cleanup_final_listing_failure_is_not_a_pass() -> None:
     report = run_spike(
-        _FinalListingFailsFake(), bucket="spike-bucket", prefix="spike-test/",
+        _FinalListingFailsFake(),
+        bucket="spike-bucket",
+        prefix="spike-test/",
         pagination_keys=5,
     )
 
@@ -592,9 +620,7 @@ def test_cleanup_final_listing_failure_is_not_a_pass() -> None:
     assert cleanup["status"] == FAIL
     assert cleanup["detail"]["confirmed_empty"] is False
     assert cleanup["detail"]["remaining_keys"] is None
-    assert any(
-        "verify listing (objects)" in error for error in cleanup["detail"]["errors"]
-    )
+    assert any("verify listing (objects)" in error for error in cleanup["detail"]["errors"])
     assert report["summary"][FAIL] == 1  # only cleanup failed
 
 
@@ -605,18 +631,14 @@ def test_tracked_upload_aborted_by_real_key_when_listing_fails() -> None:
     upload_id = str(fake.create_multipart_upload(Key=real_key)["UploadId"])
     fake.upload_part(Key=real_key, UploadId=upload_id, PartNumber=1, Body=b"part")
 
-    detail = cleanup_prefix(
-        fake, "bucket", "spike-test/", uploads={upload_id: real_key}
-    )
+    detail = cleanup_prefix(fake, "bucket", "spike-test/", uploads={upload_id: real_key})
 
     assert fake.abort_calls == [(real_key, upload_id)]
     assert detail["uploads_aborted"] == 1
     assert fake.uploads == {}
     # The abort worked, but emptiness is unconfirmed (listing still fails).
     assert detail["confirmed_empty"] is False
-    assert any(
-        "list multipart uploads" in error for error in detail["errors"]
-    )
+    assert any("list multipart uploads" in error for error in detail["errors"])
 
 
 def test_bulk_delete_per_key_errors_surfaced_and_counted() -> None:
@@ -628,9 +650,7 @@ def test_bulk_delete_per_key_errors_surfaced_and_counted() -> None:
     detail = cleanup_prefix(fake, "bucket", "spike-test/")
 
     assert detail["objects_deleted"] == 2  # one bulk + one individual retry
-    assert any(
-        "bulk delete spike-test/bad.txt" in error for error in detail["errors"]
-    )
+    assert any("bulk delete spike-test/bad.txt" in error for error in detail["errors"])
     assert fake.objects == {}
     assert detail["confirmed_empty"] is True
 
@@ -659,9 +679,7 @@ def real_s3() -> Any:
     try:
         yield client, config.bucket, prefix
     finally:
-        detail = cleanup_prefix(
-            client, config.bucket, prefix, secrets=config.secret_values
-        )
+        detail = cleanup_prefix(client, config.bucket, prefix, secrets=config.secret_values)
         assert detail["confirmed_empty"] is True, detail
 
 
@@ -709,19 +727,25 @@ def test_real_multipart_invisible_until_complete_and_abort_discards(real_s3: Any
     client, bucket, prefix = real_s3
     key = prefix + "multipart.bin"
     upload_id = client.create_multipart_upload(Bucket=bucket, Key=key)["UploadId"]
-    part = client.upload_part(Bucket=bucket, Key=key, UploadId=upload_id, PartNumber=1, Body=b"part-one")
+    part = client.upload_part(
+        Bucket=bucket, Key=key, UploadId=upload_id, PartNumber=1, Body=b"part-one"
+    )
     _assert_client_error(lambda: client.head_object(Bucket=bucket, Key=key))
     listed = _list_multipart_uploads(client, bucket, prefix)
     assert any(u["UploadId"] == upload_id for u in listed)
     client.complete_multipart_upload(
-        Bucket=bucket, Key=key, UploadId=upload_id,
+        Bucket=bucket,
+        Key=key,
+        UploadId=upload_id,
         MultipartUpload={"Parts": [{"PartNumber": 1, "ETag": part["ETag"]}]},
     )
     assert client.get_object(Bucket=bucket, Key=key)["Body"].read() == b"part-one"
 
     abort_key = prefix + "multipart-abort.bin"
     abort_id = client.create_multipart_upload(Bucket=bucket, Key=abort_key)["UploadId"]
-    client.upload_part(Bucket=bucket, Key=abort_key, UploadId=abort_id, PartNumber=1, Body=b"discard")
+    client.upload_part(
+        Bucket=bucket, Key=abort_key, UploadId=abort_id, PartNumber=1, Body=b"discard"
+    )
     client.abort_multipart_upload(Bucket=bucket, Key=abort_key, UploadId=abort_id)
     listed = _list_multipart_uploads(client, bucket, prefix)
     assert all(u["UploadId"] != abort_id for u in listed)
@@ -744,7 +768,9 @@ def test_real_range_beyond_eof_shape_is_documented(real_s3: Any) -> None:
     client.put_object(Bucket=bucket, Key=prefix + "range.bin", Body=b"0123456789ABCDEF")
     result = classify_range_beyond_eof(client, bucket, prefix + "range.bin")
     assert result["classification"] in {
-        "error_416_invalid_range", "empty_body", "clamped_body",
+        "error_416_invalid_range",
+        "empty_body",
+        "clamped_body",
     }
 
 
@@ -777,7 +803,8 @@ def test_real_conditional_write_under_concurrent_delete_is_coherent(real_s3: Any
         outcomes: dict[str, Any] = {}
 
         def _conditional(
-            _barrier: threading.Barrier = barrier, _key: str = key,
+            _barrier: threading.Barrier = barrier,
+            _key: str = key,
             _outcomes: dict[str, Any] = outcomes,
         ) -> None:
             try:
@@ -787,11 +814,14 @@ def test_real_conditional_write_under_concurrent_delete_is_coherent(real_s3: Any
             except Exception as exc:  # noqa: BLE001 - classified by assertion below
                 info = error_detail(exc)
                 _outcomes["conditional"] = (
-                    "error", info.get("code"), info.get("http_status"),
+                    "error",
+                    info.get("code"),
+                    info.get("http_status"),
                 )
 
         def _deleter(
-            _barrier: threading.Barrier = barrier, _key: str = key,
+            _barrier: threading.Barrier = barrier,
+            _key: str = key,
             _outcomes: dict[str, Any] = outcomes,
         ) -> None:
             try:
@@ -801,7 +831,9 @@ def test_real_conditional_write_under_concurrent_delete_is_coherent(real_s3: Any
             except Exception as exc:  # noqa: BLE001 - classified by assertion below
                 info = error_detail(exc)
                 _outcomes["delete"] = (
-                    "error", info.get("code"), info.get("http_status"),
+                    "error",
+                    info.get("code"),
+                    info.get("http_status"),
                 )
 
         threads = [threading.Thread(target=_conditional), threading.Thread(target=_deleter)]
@@ -863,10 +895,7 @@ def test_real_versioned_scratch_bucket_delete_marker_and_conditional(real_s3: An
         client.delete_object(Bucket=scratch, Key=key)
         _assert_client_error(lambda: client.head_object(Bucket=scratch, Key=key))
         entries = _list_versions(client, scratch, key)
-        markers = [
-            m for m in entries
-            if m.get("_kind") == "DeleteMarkers" and m.get("Key") == key
-        ]
+        markers = [m for m in entries if m.get("_kind") == "DeleteMarkers" and m.get("Key") == key]
         assert markers and any(m.get("IsLatest") for m in markers)
         # Current version is a delete marker = no live object: create wins.
         client.put_object(Bucket=scratch, Key=key, Body=b"version-2", IfNoneMatch="*")
@@ -874,7 +903,5 @@ def test_real_versioned_scratch_bucket_delete_marker_and_conditional(real_s3: An
     finally:
         # Paginated VersionId cleanup across every page, then assert empty.
         for entry in _list_versions(client, scratch, prefix):
-            client.delete_object(
-                Bucket=scratch, Key=entry["Key"], VersionId=entry["VersionId"]
-            )
+            client.delete_object(Bucket=scratch, Key=entry["Key"], VersionId=entry["VersionId"])
         assert _list_versions(client, scratch, prefix) == []
