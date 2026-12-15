@@ -5,7 +5,12 @@ import type { AnalysisJobKind } from "../../api/client";
 import { formatDateTime, jobKindLabel, jobStatusLabel } from "../../api/format";
 import type { Job } from "../../api/types";
 import { useDelayedLoading } from "../../components/useDelayedLoading";
-import { chainStageRows, chainStagesOf, isResumableChainRoot, latestChainRoot } from "./useEpisodeJobs";
+import {
+  chainStageRows,
+  chainStagesOf,
+  isResumableChainRoot,
+  latestChainRoot,
+} from "./useEpisodeJobs";
 
 const KINDS: {
   kind: AnalysisJobKind;

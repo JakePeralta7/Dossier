@@ -129,10 +129,9 @@ export function FaceClusterQueue({
             Auto-assign faces
           </Button>
           <p className="case-meta mt-1">
-            Fits the bar on confirmed clusters, then suggests assignments at
-            the fitted thresholds (applying them automatically is off until
-            precision is proven); suggestions stay in the queue below with
-            their scores in the sheet.
+            Fits the bar on confirmed clusters, then suggests assignments at the fitted thresholds
+            (applying them automatically is off until precision is proven); suggestions stay in the
+            queue below with their scores in the sheet.
           </p>
         </div>
       ) : null}
@@ -143,10 +142,7 @@ export function FaceClusterQueue({
             const top = proposal.candidates[0];
             if (!top) return null;
             return (
-              <div
-                key={proposal.person_id}
-                className="flex items-center justify-between gap-2"
-              >
+              <div key={proposal.person_id} className="flex items-center justify-between gap-2">
                 <span className="case-meta">
                   {proposal.person_name}: {faceClusterLabel(top.cluster_key)}
                   {top.mic_lift != null ? ` · mic lift ${top.mic_lift.toFixed(3)}` : ""}
@@ -163,6 +159,7 @@ export function FaceClusterQueue({
             );
           })}
         </div>
-      ) : null}    </div>
+      ) : null}{" "}
+    </div>
   );
 }

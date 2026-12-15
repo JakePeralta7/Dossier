@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { makeJob } from "../../test/fixtures";
 import type { Job } from "../../api/types";
+import { makeJob } from "../../test/fixtures";
 import {
   chainStageRows,
   chainStagesOf,
