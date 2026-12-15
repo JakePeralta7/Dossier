@@ -942,7 +942,12 @@ async def test_pre_setup_gating_allowlist(
 
     readyz = await client.get("/readyz")
     assert readyz.status_code == 503
-    assert readyz.json() == {"setup_complete": False}
+    assert readyz.headers["cache-control"] == "no-store"
+    assert readyz.json() == {
+        "status": "degraded",
+        "checks": {"setup": "not_configured"},
+        "setup_complete": False,
+    }
 
     # /ready was removed (only /readyz remains); it is not allowlisted
     # pre-setup, so the gate answers before routing.
@@ -973,6 +978,11 @@ async def test_readyz_ok_after_completion(
 
     readyz = await client.get("/readyz")
     assert readyz.status_code == 200
+    assert readyz.headers["cache-control"] == "no-store"
+    assert readyz.json() == {
+        "status": "ok",
+        "checks": {"database": "ok", "valkey": "ok"},
+    }
 
 
 async def test_readyz_complete_but_blank_s3_endpoint_is_503_secret_free(
@@ -998,7 +1008,10 @@ async def test_readyz_complete_but_blank_s3_endpoint_is_503_secret_free(
     response = await client.get("/readyz")
 
     assert response.status_code == 503, response.text
+    assert response.headers["cache-control"] == "no-store"
     assert response.json() == {
+        "status": "degraded",
+        "checks": {"setup": "ok", "s3": "not_configured"},
         "setup_complete": True,
         "s3_configured": False,
         "reason": "s3_not_configured",

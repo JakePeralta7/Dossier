@@ -32,16 +32,19 @@ export interface paths {
          * Readyz
          * @description Setup-aware readiness.
          *
-         *     Until first-run setup completes this answers 503
-         *     ``{"setup_complete": false}`` (a malformed persisted file reads as
-         *     not-ready here rather than raising). After setup it additionally
-         *     requires the *live* S3 config to be configured (endpoint + bucket +
-         *     both key files named - a local check, no network): a marker with a
-         *     blank/broken endpoint answers 503 with the secret-free
-         *     ``s3_not_configured`` reason instead of reporting ready while every
-         *     storage route fails. With S3 configured it runs the dependency checks.
-         *     ``/health`` stays pure liveness either way so container
-         *     healthchecks never flap during setup.
+         *     Until first-run setup completes this answers 503 with the canonical
+         *     ``{status, checks}`` shape (``checks.setup`` is ``not_configured``)
+         *     plus the legacy ``setup_complete: false`` field (a malformed persisted
+         *     file reads as not-ready here rather than raising). After setup it
+         *     additionally requires the *live* S3 config to be configured (endpoint
+         *     + bucket + both key files named - a local check, no network): a marker
+         *     with a blank/broken endpoint answers 503 with ``checks.setup`` ok and
+         *     ``checks.s3`` not_configured, the legacy ``setup_complete`` /
+         *     ``s3_configured`` / ``s3_not_configured`` reason fields, instead of
+         *     reporting ready while every storage route fails. With S3 configured
+         *     it runs the dependency checks. Every path carries
+         *     ``Cache-Control: no-store``. ``/health`` stays pure liveness either
+         *     way so container healthchecks never flap during setup.
          */
         get: operations["readyz_readyz_get"];
         put?: never;
@@ -3238,15 +3241,42 @@ export interface components {
         };
         /**
          * ReadyzIncompleteOut
-         * @description Pre-setup readiness body: the API is up but not yet configured.
+         * @description Pre-setup readiness body: canonical shape plus the legacy field.
+         *
+         *     The API is up but not yet configured; ``setup_complete`` is the frozen
+         *     legacy superset member, kept alongside ``status``/``checks``.
          */
         ReadyzIncompleteOut: {
+            /**
+             * Status
+             * @default degraded
+             * @constant
+             */
+            status: "degraded";
+            /**
+             * @default {
+             *       "setup": "not_configured"
+             *     }
+             */
+            checks: components["schemas"]["ReadyzSetupChecks"];
             /**
              * Setup Complete
              * @default false
              * @constant
              */
             setup_complete: false;
+        };
+        /**
+         * ReadyzSetupChecks
+         * @description Pre-setup ``checks``: only the setup leg is evaluated on this path.
+         */
+        ReadyzSetupChecks: {
+            /**
+             * Setup
+             * @default not_configured
+             * @enum {string}
+             */
+            setup: "ok" | "unavailable" | "not_configured";
         };
         /** ResourceOut */
         ResourceOut: {
@@ -4031,7 +4061,7 @@ export interface operations {
                     "application/json": components["schemas"]["ReadyOut"];
                 };
             };
-            /** @description Initial setup incomplete, or post-setup S3 configuration incomplete (secret-free ``s3_not_configured`` reason) */
+            /** @description Initial setup incomplete, or post-setup S3 configuration incomplete (secret-free ``s3_not_configured`` reason). Degraded dependency legs use the ``ReadyOut`` shape. All schemas are the canonical ``{status, checks}`` shape; the setup/S3 variants also carry their frozen legacy fields. */
             503: {
                 headers: {
                     [name: string]: unknown;

@@ -32,7 +32,7 @@
           "health"
         ],
         "summary": "Readyz",
-        "description": "Setup-aware readiness.\n\nUntil first-run setup completes this answers 503\n``{\"setup_complete\": false}`` (a malformed persisted file reads as\nnot-ready here rather than raising). After setup it additionally\nrequires the *live* S3 config to be configured (endpoint + bucket +\nboth key files named - a local check, no network): a marker with a\nblank/broken endpoint answers 503 with the secret-free\n``s3_not_configured`` reason instead of reporting ready while every\nstorage route fails. With S3 configured it runs the dependency checks.\n``/health`` stays pure liveness either way so container\nhealthchecks never flap during setup.",
+        "description": "Setup-aware readiness.\n\nUntil first-run setup completes this answers 503 with the canonical\n``{status, checks}`` shape (``checks.setup`` is ``not_configured``)\nplus the legacy ``setup_complete: false`` field (a malformed persisted\nfile reads as not-ready here rather than raising). After setup it\nadditionally requires the *live* S3 config to be configured (endpoint\n+ bucket + both key files named - a local check, no network): a marker\nwith a blank/broken endpoint answers 503 with ``checks.setup`` ok and\n``checks.s3`` not_configured, the legacy ``setup_complete`` /\n``s3_configured`` / ``s3_not_configured`` reason fields, instead of\nreporting ready while every storage route fails. With S3 configured\nit runs the dependency checks. Every path carries\n``Cache-Control: no-store``. ``/health`` stays pure liveness either\nway so container healthchecks never flap during setup.",
         "operationId": "readyz_readyz_get",
         "responses": {
           "200": {
@@ -46,7 +46,7 @@
             }
           },
           "503": {
-            "description": "Initial setup incomplete, or post-setup S3 configuration incomplete (secret-free ``s3_not_configured`` reason)",
+            "description": "Initial setup incomplete, or post-setup S3 configuration incomplete (secret-free ``s3_not_configured`` reason). Degraded dependency legs use the ``ReadyOut`` shape. All schemas are the canonical ``{status, checks}`` shape; the setup/S3 variants also carry their frozen legacy fields.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10479,6 +10479,18 @@
       },
       "ReadyzIncompleteOut": {
         "properties": {
+          "status": {
+            "type": "string",
+            "const": "degraded",
+            "title": "Status",
+            "default": "degraded"
+          },
+          "checks": {
+            "$ref": "#/components/schemas/ReadyzSetupChecks",
+            "default": {
+              "setup": "not_configured"
+            }
+          },
           "setup_complete": {
             "type": "boolean",
             "const": false,
@@ -10488,7 +10500,24 @@
         },
         "type": "object",
         "title": "ReadyzIncompleteOut",
-        "description": "Pre-setup readiness body: the API is up but not yet configured."
+        "description": "Pre-setup readiness body: canonical shape plus the legacy field.\n\nThe API is up but not yet configured; ``setup_complete`` is the frozen\nlegacy superset member, kept alongside ``status``/``checks``."
+      },
+      "ReadyzSetupChecks": {
+        "properties": {
+          "setup": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "unavailable",
+              "not_configured"
+            ],
+            "title": "Setup",
+            "default": "not_configured"
+          }
+        },
+        "type": "object",
+        "title": "ReadyzSetupChecks",
+        "description": "Pre-setup ``checks``: only the setup leg is evaluated on this path."
       },
       "ResourceOut": {
         "properties": {
