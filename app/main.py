@@ -28,7 +28,11 @@ from app.api.middleware import (
 from app.checks import freeze_registries, validate_backends
 from app.checks import run as run_checks
 from app.config import settings
-from app.core.logging import install_access_log_redaction, install_request_id_filter
+from app.core.logging import (
+    install_access_log_redaction,
+    install_json_logging,
+    install_request_id_filter,
+)
 from app.db.session import engine
 from app.queue import tasks as _tasks  # noqa: F401  (populate TASK_REGISTRY)
 from app.services.setup import ensure_token_when_incomplete
@@ -41,6 +45,10 @@ install_access_log_redaction()
 # Correlation ids land on log records (and the access line) via the same
 # install point; the middleware re-runs it per request for late handlers.
 install_request_id_filter()
+# DT8: JSON fleet vocabulary on the root handler plus every handler
+# uvicorn configured before this import; the middleware re-runs it per
+# request for handlers configured after import.
+install_json_logging()
 
 # The built SPA is copied to app/ui by the image build. Locally, point
 # DOSSIER_UI_DIR at web/dist to exercise the same mount.

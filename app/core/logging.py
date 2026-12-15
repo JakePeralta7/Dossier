@@ -12,26 +12,52 @@ Only the token filter is access-logger-only: application loggers never format
 request URLs, and the token is not otherwise logged.
 
 Request correlation (DT3, mirroring the gateway trace middleware):
-``request_id_var`` carries the current request's ``X-Request-ID`` for the
+`request_id_var` carries the current request's `X-Request-ID` for the
 duration of one request. :class:`RequestIdFilter` stamps it onto every log
-record it sees as ``record.request_id`` (``"`` outside a request, so a
+record it sees as `record.request_id` (`""` outside a request, so a
 percent-style formatter referencing the field can never KeyError). The filter
 is installed on the root logger/handlers (for application records) and on
-``uvicorn.access``; the access handlers' stock uvicorn formatter gains a
-trailing ``request_id=%(request_id)s`` field so the existing access line
-carries it until the DT8 JSON-log overhaul replaces the formatter wholesale.
+`uvicorn.access`. A stock uvicorn access handler that was never JSONified
+still gains a trailing `request_id=%(request_id)s` field (see
+:func:`install_request_id_filter`); once :func:`install_json_logging` has
+run, the JSON formatter supersedes that patch.
+
+JSON logs (DT8): :class:`JsonFormatter` emits one JSON object per line with
+the shared fleet field set (`timestamp` RFC 3339 UTC, `level`,
+`logger`, `service`, `version`, `message`, plus `request_id` only
+while a request id is bound, `exception`/`stack` when present, and
+`status_code` on uvicorn access records). :func:`install_json_logging`
+puts that formatter (and the redaction/correlation filters) on the root
+handler it creates on stdout plus every existing handler of the managed
+loggers the long-lived entry points configure (root, `uvicorn`,
+`uvicorn.access`, `arq`); it is idempotent and also re-run per request
+by `RequestIdMiddleware` so handlers configured after import are picked
+up. Entry points: the API (`app.main` import), the arq workers
+(`app.queue.settings` import and `on_startup`, after arq's own CLI
+`dictConfig` has run), and - in its own module, because the training
+environment never imports `app/` - `dossier_training.worker`.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+import sys
 from contextvars import ContextVar
+from datetime import UTC, datetime
+from typing import Any
 
 from uvicorn.logging import AccessFormatter
 
+from app import __version__
+
 ACCESS_LOGGER = "uvicorn.access"
 REDACTED = "[redacted]"
+
+#: Shared fleet log vocabulary: every JSON line carries `service` so a
+#: collector can route Dossier lines without parsing logger names.
+SERVICE_NAME = "dossier"
 
 #: Request id bound to the current context while a request is handled;
 #: ``None`` outside a request (set/reset by ``RequestIdMiddleware``).
@@ -92,8 +118,8 @@ class RequestIdFilter(logging.Filter):
 
     Always sets ``record.request_id`` — including the empty string outside a
     request — so a percent-style formatter field referencing it (the patched
-    uvicorn access formatter) can never raise ``KeyError``; a future JSON
-    formatter (DT8) can treat ``"`` as omitted. Mirrors the gateway filter,
+    uvicorn access formatter) can never raise ``KeyError``; the JSON
+    formatter treats ``"`` as omitted. Mirrors the gateway filter,
     whose ``trace_id`` is likewise always stamped.
     """
 
@@ -103,6 +129,70 @@ class RequestIdFilter(logging.Filter):
 
 
 _REQUEST_ID_FILTER = RequestIdFilter()
+
+_TOKEN_REDACTION_FILTER = TokenRedactionFilter()
+
+
+def _rfc3339_utc(epoch_seconds: float) -> str:
+    """RFC 3339 UTC timestamp for a log record's creation time.
+
+    Built from the explicit UTC tz (never local time), so the rendered
+    value is independent of the host timezone.
+    """
+    return (
+        datetime.fromtimestamp(epoch_seconds, tz=UTC)
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+
+
+class JsonFormatter(logging.Formatter):
+    """One JSON object per line, shared fleet field set (DT8).
+
+    `timestamp`/`level`/`logger`/`service`/`version`/`message`
+    are always present; `request_id` only while bound (the record attr
+    stamped by `RequestIdFilter`, else the DT3 contextvar),
+    `exception`/`stack` only with exc/stack info, and
+    `status_code` only on records carrying one (uvicorn access).
+    Token query values are redacted from the message and exception text
+    here as well as by `TokenRedactionFilter`, so a handler using
+    this formatter standalone can never leak a session token.
+    """
+
+    def __init__(self, *, service: str = SERVICE_NAME, version: str | None = None) -> None:
+        super().__init__()
+        self._service = service
+        self._version = __version__ if version is None else version
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload: dict[str, Any] = {
+            "timestamp": _rfc3339_utc(record.created),
+            "level": record.levelname,
+            "logger": record.name,
+            "service": self._service,
+            "version": self._version,
+            "message": redact_token(record.getMessage()),
+        }
+        request_id = getattr(record, "request_id", "") or request_id_var.get() or ""
+        if request_id:
+            payload["request_id"] = str(request_id)
+        status_code = getattr(record, "status_code", None)
+        if status_code is not None:
+            payload["status_code"] = status_code
+        if record.exc_info is not None and record.exc_info[0] is not None:
+            payload["exception"] = redact_token(self.formatException(record.exc_info))
+        if record.stack_info:
+            payload["stack"] = redact_token(record.stack_info)
+        return json.dumps(payload, ensure_ascii=False, default=str)
+
+
+_JSON_FORMATTER = JsonFormatter()
+
+#: Loggers the long-lived entry points configure themselves (uvicorn's
+#: dictConfig, arq's CLI dictConfig); their handlers must not stay plain.
+_MANAGED_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access", "arq")
+
+_JSON_HANDLER: logging.Handler | None = None
 
 
 def _patch_access_formatter(handler: logging.Handler) -> None:
@@ -156,3 +246,53 @@ def install_request_id_filter() -> RequestIdFilter:
             handler.addFilter(_REQUEST_ID_FILTER)
         _patch_access_formatter(handler)
     return _REQUEST_ID_FILTER
+
+
+def _jsonify_handler(handler: logging.Handler) -> None:
+    """Route one existing handler through the JSON formatter and filters."""
+    if type(handler).__module__.startswith("_pytest"):
+        # pytest's capture handler stores records for assertions; it is not
+        # a production output handler and must keep its own rendering.
+        return
+    if not isinstance(handler.formatter, JsonFormatter):
+        handler.setFormatter(_JSON_FORMATTER)
+    for flt in (_REQUEST_ID_FILTER, _TOKEN_REDACTION_FILTER):
+        if flt not in handler.filters:
+            handler.addFilter(flt)
+
+
+def install_json_logging() -> logging.Handler:
+    """Install JSON logging on the root handler and every managed handler.
+
+    Creates (once) a stdout handler on the root logger - the sink for
+    dossier.* and other propagating loggers, which uvicorn/arq leave
+    handler-less - and routes every existing handler of the root and the
+    managed loggers (uvicorn, uvicorn.access, arq) through JsonFormatter
+    with the token-redaction and request-id filters, so no plain-text
+    handler remains on an app-managed logger. The arq logger is made
+    non-propagating when it has its own handler, or its records would be
+    emitted twice (own handler plus root). Idempotent; safe to re-run per
+    request (middleware) and at worker startup (after arq's CLI
+    dictConfig, which runs after this module is imported).
+    """
+    global _JSON_HANDLER
+    install_access_log_redaction()
+    install_request_id_filter()
+    if _JSON_HANDLER is None:
+        handler: logging.Handler = logging.StreamHandler(sys.stdout)
+        handler.setFormatter(_JSON_FORMATTER)
+        handler.addFilter(_REQUEST_ID_FILTER)
+        handler.addFilter(_TOKEN_REDACTION_FILTER)
+        _JSON_HANDLER = handler
+    root = logging.getLogger()
+    if _JSON_HANDLER not in root.handlers:
+        root.addHandler(_JSON_HANDLER)
+    for handler in list(root.handlers):
+        _jsonify_handler(handler)
+    for name in _MANAGED_LOGGERS:
+        managed = logging.getLogger(name)
+        for handler in list(managed.handlers):
+            _jsonify_handler(handler)
+        if name == "arq" and managed.handlers:
+            managed.propagate = False
+    return _JSON_HANDLER

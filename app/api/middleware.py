@@ -39,7 +39,7 @@ import uuid
 from typing import Any
 
 from app.config import settings
-from app.core.logging import install_request_id_filter, request_id_var
+from app.core.logging import install_json_logging, request_id_var
 from app.services.setup import parse_host_header
 
 logger = logging.getLogger("dossier.api")
@@ -250,7 +250,10 @@ class RequestIdMiddleware:
             scope["state"] = state
         state["request_id"] = request_id
 
-        install_request_id_filter()
+        # Installs the RequestIdFilter and (re)routes every managed
+        # handler through the JSON formatter (DT8), picking up handlers
+        # configured after app import.
+        install_json_logging()
         token = request_id_var.set(request_id)
         response_started = False
 

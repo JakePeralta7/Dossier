@@ -204,6 +204,78 @@ separate: workers wait on the API's `service_healthy`, so a readiness flap durin
 would wedge the stack. Importing `app.main` opens no connections, so the OpenAPI export and
 container start do not require a running database.
 
+## Observability
+
+### JSON logs (DT8)
+
+Every long-lived Dossier process emits one JSON object per log line. The
+root/app handler and uvicorn's access handler write to stdout; uvicorn's own
+error handler keeps the stderr stream uvicorn configures for it. Docker's
+json-file driver captures both. The shared fleet field set is:
+`timestamp` (RFC 3339 UTC, millisecond precision, `Z` suffix),
+`level`, `logger`, `service` (`"dossier"`), `version`
+(`app.__version__` for the app processes, `dossier_training.__version__`
+for the train worker - each mirrors its own `pyproject.toml`), and
+`message`. `request_id` is present only while a request id is bound
+(the DT3 `X-Request-ID` contextvar in the API; workers and startup lines
+omit it), `exception`/`stack` appear only with traceback/stack info, and
+uvicorn access records additionally carry `status_code`. Example:
+
+    {"timestamp": "2026-12-15T12:00:00.123Z", "level": "INFO", "logger": "dossier.api", "service": "dossier", "version": "0.1.0", "message": "dossier 0.1.0 starting (env=prod)", "request_id": "9d2f..."}
+
+Editor session tokens stay out of the logs: the existing
+`TokenRedactionFilter` still rewrites `?token=...` query values on
+uvicorn access records, and the JSON formatter redacts them again as a
+second line of defense. There is no plain-text opt-out: no log-format knob
+existed before DT8 and none was added - JSON is always on.
+
+Wiring per long-lived entry point (`install_json_logging()` in
+`app/core/logging.py` - idempotent, and re-run per request by
+`RequestIdMiddleware`; the train worker uses its own mirror module,
+see below):
+
+| Process | Entry point | Wiring |
+| --- | --- | --- |
+| `api` | `uvicorn app.main:app` (image CMD, `python -m app`) | `app.main` import installs JSON on the root handler it creates plus every handler uvicorn configured before the import; the middleware re-runs the install per request for late handlers |
+| `worker`, `worker-gpu`, `filmcraft` (edit queue) | `arq app.queue.settings.WorkerSettings` | Install at `app.queue.settings` import and again in `on_startup` - arq's CLI applies its own plain `dictConfig` after importing the settings module, so only the startup hook can route `arq.*` through JSON; the install makes the `arq` logger non-propagating so its handler is the single output. Arq's own pre-startup lines ("Starting worker for ...") are emitted before `on_startup` runs and may be plain text; everything from startup on is JSON |
+| `train` (profile-gated) | `python -m dossier_training.worker` | `worker.main()` and `WorkerSettings.on_startup`. The training package has its own formatter module (`dossier_training/json_logging.py`): the train image contains no `app/` code and training never imports it, so the app formatter cannot be reused there |
+
+One-shot entry points are deliberately not JSON-wired: the `migrate`
+service (alembic upgrade + `app.checks --schema-only`), the `tools/*`
+CLIs, and the `dossier_training.run` CLI are short-lived commands whose
+stdout is their interface. Postgres and Valkey log lines are infra logs,
+not app JSON.
+
+### Log rotation
+
+`compose.yaml` defines one shared anchor - `x-logging`: `json-file`
+driver, `max-size: "10m"`, `max-file: "3"` - and every service carries
+it: `api`, `worker`, `worker-gpu`, `filmcraft`, the profile-gated
+`train`, `postgres`, `valkey`, and the one-shot `migrate` service
+(bounded rotation is harmless for a one-shot and keeps the rule "every
+service, no exceptions" mechanically checkable). The dev/test/storage
+overlays define no new services. `tests/test_ci_integrity.py` pins the
+anchor and asserts every service in `compose.yaml` carries it, so
+dropping rotation from a service - or adding a service without it - fails
+the suite. Validate with:
+
+```bash
+docker compose config >/dev/null
+docker compose --profile train config >/dev/null
+```
+
+### /metrics waiver (DP9) and collectors (D15)
+
+`/metrics` is **not** implemented for Dossier. The plan's condition was
+to add a minimal RED + process endpoint only if a Prometheus profile is
+adopted; fleet ruling DP9 ships no Prometheus profile, so that condition
+is unmet and this is a documented waiver, not an oversight. Revisit
+trigger: a Prometheus profile is adopted for the fleet - then add the
+minimal route-template-labelled RED metrics plus process metrics
+following the fleet pattern (route templates only, never raw paths or
+ids). No OTEL collector is deployed either (fleet ruling D15); the JSON
+logs above are collector-ready if that ruling changes.
+
 ## API errors
 
 Every failing API response has one frozen shape, `ErrorOut`

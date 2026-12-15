@@ -164,3 +164,24 @@ def test_agents_verification_block_names_the_ci_gates():
         "uv run python tools/export_openapi.py --check-types",
     ):
         assert f"{command}\n" in agents, f"AGENTS.md verification block is missing: {command}"
+
+
+def _compose() -> dict:
+    return yaml.safe_load((REPO_ROOT / "compose.yaml").read_text(encoding="utf-8"))
+
+
+def test_compose_log_rotation_is_bounded_on_every_service():
+    # DT8: every compose service (long-running api/workers/train/postgres/
+    # valkey, the profile-gated train service, and the one-shot migrate
+    # service, whose bounded anchor is harmless) carries the shared
+    # json-file rotation anchor. Mutation-sensitive by construction:
+    # dropping the anchor from any service, shrinking its bounds, or adding
+    # a service without it fails here.
+    compose = _compose()
+    anchor = compose["x-logging"]
+    assert anchor == {
+        "driver": "json-file",
+        "options": {"max-size": "10m", "max-file": "3"},
+    }
+    for name, service in compose["services"].items():
+        assert service.get("logging") == anchor, f"{name} missing bounded log rotation"

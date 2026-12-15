@@ -29,6 +29,7 @@ from app.checks import (
     run as run_checks,
 )
 from app.config import settings
+from app.core.logging import install_json_logging
 from app.core.redact import redact_paths
 from app.db.session import engine
 from app.edit.runner import FilmCraftRunner
@@ -38,6 +39,11 @@ from app.services.jobs import JobService
 from app.services.uow import open_uow
 
 logger = logging.getLogger("dossier.worker")
+
+# DT8 JSON logging: route the root sink through the JSON formatter now
+# (covers run_worker-style launches); on_startup re-runs it after arq's
+# CLI dictConfig, which is applied after this module is imported.
+install_json_logging()
 
 
 def _job_id(ctx: dict[Any, Any]) -> UUID | None:
@@ -148,6 +154,9 @@ async def on_startup(ctx: dict[str, Any]) -> None:
     model/repository/task registries here. Backend names are validated through
     ``app.checks.validate_backends()``, which is the M3b seam.
     """
+
+    # After arq's CLI dictConfig (DT8): re-route its handler to JSON.
+    install_json_logging()
 
     if settings.queue_name not in settings.queue_name_set:
         raise RuntimeError(

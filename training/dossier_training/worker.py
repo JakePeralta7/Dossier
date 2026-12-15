@@ -38,6 +38,7 @@ from arq.connections import RedisSettings
 from psycopg.types.json import Jsonb
 
 from .eval import AsdFrame, Segment, build_report, load_asd, load_rttm
+from .json_logging import install_json_logging
 from .lineage import artifact_lineage
 from .storage import (
     DATASETS_PREFIX,
@@ -1518,6 +1519,11 @@ async def train_voice(
         raise
 
 
+async def on_startup(_ctx: dict[str, Any]) -> None:
+    # After arq's CLI dictConfig when launched via the arq CLI (DT8).
+    install_json_logging()
+
+
 class WorkerSettings:
     """arq settings for the ``train`` queue."""
 
@@ -1526,6 +1532,7 @@ class WorkerSettings:
     redis_settings = RedisSettings.from_dsn(
         os.environ.get("DOSSIER_VALKEY_URL", DEFAULT_VALKEY_URL)
     )
+    on_startup = on_startup
     allow_abort_jobs = True
     max_jobs = 1
     keep_result = 0
@@ -1533,6 +1540,8 @@ class WorkerSettings:
 
 
 def main() -> None:
+    install_json_logging()
+
     from arq.worker import run_worker
 
     # arq types this argument as WorkerSettingsType (a structural protocol);
