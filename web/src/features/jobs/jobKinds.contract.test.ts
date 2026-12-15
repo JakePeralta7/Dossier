@@ -1,0 +1,197 @@
+import { describe, expect, it } from "vitest";
+import jobsPy from "../../../../app/api/schemas/jobs.py?raw";
+import tasksPy from "../../../../app/queue/tasks.py?raw";
+import type { AnalysisJobKind } from "../../api/client";
+import type { JobKind, JobStatus } from "../../api/types";
+import {
+  ANALYSIS_PANEL_KINDS,
+  type BackendJobStatus,
+  JOB_KIND_META,
+  JOB_STAGE_ORDER,
+  JOB_STATUS_META,
+  type JobKindId,
+  type JobKindMeta,
+  jobKindMeta,
+  jobStatusMeta,
+} from "./jobKinds";
+
+/**
+ * Contract between the backend task registry and the frontend presentation
+ * registry. The transport kind is an open string, so this parse is the only
+ * guard against drift: backend kinds come from the @register_task calls in
+ * app/queue/tasks.py and backend statuses from the JobStatus literal in
+ * app/api/schemas/jobs.py. Adding a backend kind without adding meta (or
+ * vice versa) fails here.
+ */
+
+type Equal<A, B> =
+  (<G>() => G extends A ? 1 : 2) extends <G>() => G extends B ? 1 : 2 ? true : false;
+type Expect<T extends true> = T;
+
+// Type-level pins: the hand-kept transport aliases must stay identical to
+// the registry-derived unions.
+type JobKindMatchesRegistry = Expect<Equal<JobKind, JobKindId>>;
+type JobStatusMatchesRegistry = Expect<Equal<JobStatus, BackendJobStatus>>;
+type AnalysisJobKindMatchesRegistry = Expect<
+  Equal<
+    AnalysisJobKind,
+    | "analyze_episode"
+    | "detect_faces"
+    | "diarize_episode"
+    | "embed_voices"
+    | "detect_asd"
+    | "transcribe"
+    | "filmcraft_render"
+    | "filmcraft_export"
+  >
+>;
+
+// Referenced by the pin test below so the aliases are actually evaluated.
+const registryTypePins: readonly [
+  JobKindMatchesRegistry,
+  JobStatusMatchesRegistry,
+  AnalysisJobKindMatchesRegistry,
+] = [true, true, true];
+
+function backendKinds(): string[] {
+  return [...tasksPy.matchAll(/@register_task\(\s*"([^"]+)"/g)].map((match) => match[1]);
+}
+
+function backendStatuses(): string[] {
+  const literal = /JobStatus\s*=\s*Literal\[([^\]]*)\]/.exec(jobsPy)?.[1] ?? "";
+  return [...literal.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+}
+
+describe("job kind registry contract", () => {
+  it("keeps the transport type aliases identical to the registry unions", () => {
+    expect(registryTypePins).toEqual([true, true, true]);
+  });
+
+  it("covers exactly the backend @register_task kinds", () => {
+    const kinds = backendKinds();
+    expect(new Set(kinds).size).toBe(kinds.length);
+    expect(Object.keys(JOB_KIND_META).sort()).toEqual([...kinds].sort());
+  });
+
+  it("gives every kind a non-empty label", () => {
+    for (const meta of Object.values(JOB_KIND_META)) {
+      expect(meta.label.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("keeps the canonical long labels for the kinds whose cards use short ones", () => {
+    expect(JOB_KIND_META.diarize_episode.label).toBe("Diarize episode");
+    expect(JOB_KIND_META.transcribe.label).toBe("Transcribe episode");
+    expect(JOB_KIND_META.detect_asd.label).toBe("Detect active speaker");
+  });
+
+  it("orders pipeline stages by contiguous stageOrder indices", () => {
+    const indices = JOB_STAGE_ORDER.map((kind) => (JOB_KIND_META[kind] as JobKindMeta).stageOrder);
+    expect(indices).toEqual(JOB_STAGE_ORDER.map((_, index) => index));
+    const staged = (Object.entries(JOB_KIND_META) as [JobKindId, JobKindMeta][])
+      .filter(([, meta]) => meta.stageOrder != null)
+      .sort((a, b) => (a[1].stageOrder ?? 0) - (b[1].stageOrder ?? 0))
+      .map(([kind]) => kind);
+    expect(JOB_STAGE_ORDER).toEqual(staged);
+    // The exact pre-registry canonical order, pinned against renumbering.
+    expect(JOB_STAGE_ORDER).toEqual([
+      "transcribe",
+      "diarize_episode",
+      "detect_faces",
+      "detect_asd",
+      "detect_asd_program",
+      "detect_asd_others",
+      "backfill_asd_tracks",
+      "embed_faces",
+      "embed_voices",
+      "analyze_episode",
+      "export_labels",
+      "filmcraft_build",
+      "filmcraft_render",
+      "filmcraft_export",
+      "export_pensieve",
+    ]);
+  });
+
+  it("marks exactly the UI-enqueueable kinds, each with label and icon", () => {
+    const enqueueable = (Object.entries(JOB_KIND_META) as [JobKindId, JobKindMeta][])
+      .filter(([, meta]) => meta.enqueueFrom === true)
+      .map(([kind]) => kind)
+      .sort();
+    expect(enqueueable).toEqual(
+      [
+        "analyze_episode",
+        "detect_asd",
+        "diarize_episode",
+        "detect_faces",
+        "embed_voices",
+        "filmcraft_export",
+        "filmcraft_render",
+        "transcribe",
+      ].sort(),
+    );
+    for (const kind of enqueueable) {
+      const meta = JOB_KIND_META[kind] as JobKindMeta;
+      expect(meta.label.length).toBeGreaterThan(0);
+      expect(meta.icon).toBeDefined();
+    }
+  });
+
+  it("keeps the AnalysisPanel cards (order, short labels, copy) intact", () => {
+    expect(ANALYSIS_PANEL_KINDS.map((entry) => entry.kind)).toEqual([
+      "analyze_episode",
+      "detect_faces",
+      "diarize_episode",
+      "embed_voices",
+      "transcribe",
+      "detect_asd",
+    ]);
+    expect(ANALYSIS_PANEL_KINDS.map((entry) => entry.label)).toEqual([
+      "Analyze episode",
+      "Detect faces",
+      "Diarize",
+      "Embed voices",
+      "Transcribe",
+      "Active speaker",
+    ]);
+    for (const entry of ANALYSIS_PANEL_KINDS) {
+      expect(JOB_KIND_META[entry.kind].enqueueFrom).toBe(true);
+      expect(entry.description.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("preserves the humanized unknown-kind fallback exactly", () => {
+    expect(jobKindMeta("mystery_kind").label).toBe("Mystery kind");
+    expect(jobKindMeta("").label).toBe("Job");
+    expect(jobKindMeta("detect_faces").label).toBe("Detect faces");
+  });
+});
+
+describe("job status registry contract", () => {
+  it("covers the backend statuses plus frontend-only pending", () => {
+    const statuses = backendStatuses();
+    expect(statuses).toHaveLength(5);
+    expect(Object.keys(JOB_STATUS_META).sort()).toEqual([...statuses, "pending"].sort());
+    for (const meta of Object.values(JOB_STATUS_META)) {
+      expect(meta.label.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("keeps the exact status labels", () => {
+    expect(
+      Object.fromEntries(Object.entries(JOB_STATUS_META).map(([k, m]) => [k, m.label])),
+    ).toEqual({
+      queued: "Queued",
+      running: "Running",
+      succeeded: "Done",
+      failed: "Failed",
+      cancelled: "Cancelled",
+      pending: "Pending",
+    });
+  });
+
+  it("falls back to Unknown for unknown statuses", () => {
+    expect(jobStatusMeta("paused").label).toBe("Unknown");
+    expect(jobStatusMeta("pending").label).toBe("Pending");
+  });
+});

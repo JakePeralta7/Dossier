@@ -1,35 +1,18 @@
-import { Badge, type BadgeVariant, Card, CardBody, CardHeader } from "@ui";
-import {
-  Ban,
-  ChevronRight,
-  CircleCheck,
-  CircleHelp,
-  CircleX,
-  Clock,
-  LoaderCircle,
-  RefreshCw,
-} from "lucide-react";
-import { formatDuration, jobKindLabel, jobStatusLabel } from "../../api/format";
+import { Badge, Card, CardBody, CardHeader } from "@ui";
+import { ChevronRight, RefreshCw } from "lucide-react";
+import { formatDuration } from "../../api/format";
 import type { Job } from "../../api/types";
+import { JOB_STAGE_ORDER, jobKindMeta, jobStatusMeta } from "../jobs/jobKinds";
 import { chainStageRows, chainStagesOf, latestChainRoot } from "./useEpisodeJobs";
 
 /**
- * Display label for a job kind. Known kinds keep the shared registry label
- * from jobKindLabel; unknown kinds are humanized from the raw kind string
- * (mystery_kind becomes "Mystery kind") instead of collapsing every unknown
- * to an indistinguishable "Job".
+ * Display label for a job kind. Known kinds keep the shared registry label;
+ * unknown kinds are humanized from the raw kind string (mystery_kind becomes
+ * "Mystery kind") instead of collapsing every unknown to an
+ * indistinguishable "Job". The fallback lives in jobKindMeta.
  */
 export function jobKindDisplayLabel(kind: string): string {
-  const known = jobKindLabel(kind);
-  if (known !== "Job") return known;
-  const words = kind
-    .split(/[_-]+/)
-    .map((word) => word.trim())
-    .filter(Boolean);
-  if (words.length === 0) return "Job";
-  const first = words[0];
-  const capitalized = first.charAt(0).toLocaleUpperCase() + first.slice(1);
-  return [capitalized, ...words.slice(1)].join(" ");
+  return jobKindMeta(kind).label;
 }
 
 function parseTimeMs(value: string | null | undefined): number | null {
@@ -83,27 +66,15 @@ export function jobProgressPercent(job: Pick<Job, "progress">): number | null {
   return Math.min(100, Math.max(0, progress * 100));
 }
 
-const STATUS_META: Record<
-  string,
-  { variant: BadgeVariant; Icon: typeof Clock; spinning?: boolean }
-> = {
-  queued: { variant: "info", Icon: Clock },
-  running: { variant: "warning", Icon: LoaderCircle, spinning: true },
-  succeeded: { variant: "success", Icon: CircleCheck },
-  failed: { variant: "danger", Icon: CircleX },
-  cancelled: { variant: "neutral", Icon: Ban },
-  pending: { variant: "neutral", Icon: Clock },
-};
-
 /**
  * Status pill with icon AND text, so status is never conveyed by color
  * alone. "pending" is the not-yet-started chain stage label; unknown
- * statuses render generically as "Unknown".
+ * statuses render generically as "Unknown". Meta lives in the jobs registry.
  */
 export function JobStatusPill({ status }: { status: string }) {
-  const meta = STATUS_META[status] ?? { variant: "neutral" as BadgeVariant, Icon: CircleHelp };
+  const meta = jobStatusMeta(status);
   const Icon = meta.Icon;
-  const label = status === "pending" ? "Pending" : jobStatusLabel(status);
+  const label = meta.label;
   return (
     <Badge variant={meta.variant}>
       <span className="inline-flex items-center gap-1">
@@ -186,29 +157,6 @@ export interface PipelineStage {
 }
 
 /**
- * Canonical episode-pipeline order for standalone job kinds. Only kinds
- * actually present in jobs become stages — this order never invents a
- * stage that has no recorded job.
- */
-const CANONICAL_STAGE_ORDER = [
-  "transcribe",
-  "diarize_episode",
-  "detect_faces",
-  "detect_asd",
-  "detect_asd_program",
-  "detect_asd_others",
-  "backfill_asd_tracks",
-  "embed_faces",
-  "embed_voices",
-  "analyze_episode",
-  "export_labels",
-  "filmcraft_build",
-  "filmcraft_render",
-  "filmcraft_export",
-  "export_pensieve",
-] as const;
-
-/**
  * Derive the at-a-glance pipeline stages for one episode from its jobs.
  *
  * With an analysis chain root (analyze_episode carrying
@@ -253,7 +201,7 @@ export function derivePipelineStages(jobs: Job[]): PipelineStage[] {
     if (!latestByKind.has(job.kind)) latestByKind.set(job.kind, job);
   }
   const canonicalIndex = new Map<string, number>(
-    CANONICAL_STAGE_ORDER.map((kind, index) => [kind, index]),
+    JOB_STAGE_ORDER.map((kind, index) => [kind, index]),
   );
   const encounterOrder = new Map<string, number>();
   let counter = 0;
@@ -263,8 +211,8 @@ export function derivePipelineStages(jobs: Job[]): PipelineStage[] {
   }
   return [...latestByKind.values()]
     .sort((a, b) => {
-      const rankA = canonicalIndex.get(a.kind) ?? CANONICAL_STAGE_ORDER.length;
-      const rankB = canonicalIndex.get(b.kind) ?? CANONICAL_STAGE_ORDER.length;
+      const rankA = canonicalIndex.get(a.kind) ?? JOB_STAGE_ORDER.length;
+      const rankB = canonicalIndex.get(b.kind) ?? JOB_STAGE_ORDER.length;
       if (rankA !== rankB) return rankA - rankB;
       return (encounterOrder.get(a.kind) ?? 0) - (encounterOrder.get(b.kind) ?? 0);
     })

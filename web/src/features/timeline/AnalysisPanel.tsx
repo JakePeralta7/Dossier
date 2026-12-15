@@ -1,10 +1,10 @@
 import { Button, Card, CardBody, CardHeader, Loading } from "@ui";
-import { Activity, FileText, Mic, ScanFace, Sparkles, Volume2 } from "lucide-react";
 import { useState } from "react";
 import type { AnalysisJobKind } from "../../api/client";
 import { formatDateTime } from "../../api/format";
 import type { Job } from "../../api/types";
 import { useDelayedLoading } from "../../components/useDelayedLoading";
+import { ANALYSIS_PANEL_KINDS } from "../jobs/jobKinds";
 import {
   formatJobDuration,
   JobProgress,
@@ -19,52 +19,6 @@ import {
   isResumableChainRoot,
   latestChainRoot,
 } from "./useEpisodeJobs";
-
-const KINDS: {
-  kind: AnalysisJobKind;
-  label: string;
-  description: string;
-  icon: typeof ScanFace;
-}[] = [
-  {
-    kind: "analyze_episode",
-    label: "Analyze episode",
-    description:
-      "Faces, speaker turns and voiceprints in one pass, plus face matching and active-speaker detection when configured. Review in Identity review when it finishes.",
-    icon: Sparkles,
-  },
-  {
-    kind: "detect_faces",
-    label: "Detect faces",
-    description: "Sample the angles, find and group faces, and save face thumbnails.",
-    icon: ScanFace,
-  },
-  {
-    kind: "diarize_episode",
-    label: "Diarize",
-    description: "Find who speaks when, using each microphone recording.",
-    icon: Mic,
-  },
-  {
-    kind: "embed_voices",
-    label: "Embed voices",
-    description: "Save a voice sample for each speaker.",
-    icon: Volume2,
-  },
-  {
-    kind: "transcribe",
-    label: "Transcribe",
-    description:
-      "Turn speech into the stored transcript and SRT captions, labelled by diarized speaker when available.",
-    icon: FileText,
-  },
-  {
-    kind: "detect_asd",
-    label: "Active speaker",
-    description: "Work out which face is speaking at each moment.",
-    icon: Activity,
-  },
-];
 
 export interface AnalysisPanelProps {
   jobs: Job[];
@@ -134,7 +88,7 @@ export function AnalysisPanel({
           <Loading label="Loading analysis…" />
         ) : (
           <div aria-busy={loading || undefined} className="grid gap-3 md:grid-cols-2">
-            {KINDS.map((entry) => {
+            {ANALYSIS_PANEL_KINDS.map((entry) => {
               const job = latest.get(entry.kind);
               const running = job?.status === "queued" || job?.status === "running";
               const Icon = entry.icon;

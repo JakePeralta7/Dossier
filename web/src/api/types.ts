@@ -6,6 +6,7 @@
  * part of OpenAPI and are declared by hand below; keep them in step with
  * `app/api/websocket.py` when it lands.
  */
+import type { JobKindId } from "../features/jobs/jobKinds";
 import type { components } from "./schema";
 
 type Schemas = components["schemas"];
@@ -104,17 +105,14 @@ export interface Page<T> {
 export type ApiErrorBody = Schemas["ErrorOut"];
 
 export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
-export type JobKind =
-  | "analyze_episode"
-  | "detect_faces"
-  | "diarize_episode"
-  | "detect_asd"
-  | "embed_voices"
-  | "embed_faces"
-  | "export_labels"
-  | "train_asd"
-  | "train_voice"
-  | "eval_run";
+/**
+ * Every backend job kind, aliased to the presentation registry keys
+ * (features/jobs/jobKinds) instead of a hand-kept subset — the registry
+ * contract test pins the key set to the backend registrations. The
+ * generated transport type stays an open string (JobOut.kind), so this
+ * widens no generated surface.
+ */
+export type JobKind = JobKindId;
 
 /**
  * One `/ws/jobs` frame. The server sends exactly this type and nothing else

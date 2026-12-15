@@ -1,3 +1,4 @@
+import type { AnalysisJobKind } from "../features/jobs/jobKinds";
 import { ApiError, errorMessage } from "./errors";
 import type {
   AutoAssignFit,
@@ -265,16 +266,11 @@ function setupRequest<T>(path: string, token: string, body: unknown, timeout?: n
   });
 }
 
-/** Job kinds the episode timelines can enqueue from the UI. */
-export type AnalysisJobKind =
-  | "analyze_episode"
-  | "detect_faces"
-  | "diarize_episode"
-  | "embed_voices"
-  | "detect_asd"
-  | "transcribe"
-  | "filmcraft_render"
-  | "filmcraft_export";
+/**
+ * Job kinds enqueueable from the UI, derived from the registry enqueueFrom
+ * flags (single source: features/jobs/jobKinds).
+ */
+export type { AnalysisJobKind };
 
 // Read (GET) methods thread an optional caller signal through to fetch;
 // mutations keep their signatures and inherit the composed timeout inside

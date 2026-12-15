@@ -1,4 +1,10 @@
 import type { Source } from "../api/types";
+import {
+  JOB_KIND_META,
+  JOB_STATUS_META,
+  type JobKindMeta,
+  type JobStatusMeta,
+} from "../features/jobs/jobKinds";
 
 const VIDEO_SUFFIXES = [".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".mts", ".mxf"];
 
@@ -80,45 +86,14 @@ export function speakerLabel(cluster: string): string {
   return "Unknown speaker";
 }
 
-/** Display labels for the backend job kinds (mirrors the queue registry). */
-const JOB_KIND_LABELS: Readonly<Record<string, string>> = {
-  analyze_episode: "Analyze episode",
-  detect_faces: "Detect faces",
-  diarize_episode: "Diarize episode",
-  embed_voices: "Embed voices",
-  embed_faces: "Embed faces",
-  detect_asd: "Detect active speaker",
-  detect_asd_program: "Detect active speaker (program)",
-  detect_asd_others: "Detect active speaker (others)",
-  backfill_asd_tracks: "Relink face tracks",
-  filmcraft_build: "Build edit project",
-  filmcraft_render: "Render edit stills",
-  filmcraft_export: "Export edited video",
-  transcribe: "Transcribe episode",
-  export_labels: "Export labels",
-  export_pensieve: "Export to Pensieve",
-  gc_resources: "Clean up unused resources",
-  gc_exports: "Clean up old exports",
-  reconcile_jobs: "Repair stuck jobs",
-  eval_run: "Evaluate model",
-  train_voice: "Train voice model",
-  train_asd: "Train active-speaker model",
-};
-
+/** Display label for a backend job kind; presentation meta lives in the jobs registry. */
 export function jobKindLabel(kind: string): string {
-  return JOB_KIND_LABELS[kind] ?? "Job";
+  return (JOB_KIND_META as Readonly<Record<string, JobKindMeta>>)[kind]?.label ?? "Job";
 }
 
-const JOB_STATUS_LABELS: Readonly<Record<string, string>> = {
-  queued: "Queued",
-  running: "Running",
-  succeeded: "Done",
-  failed: "Failed",
-  cancelled: "Cancelled",
-};
-
+/** Display label for a job status; presentation meta lives in the jobs registry. */
 export function jobStatusLabel(status: string): string {
-  return JOB_STATUS_LABELS[status] ?? "Unknown";
+  return (JOB_STATUS_META as Readonly<Record<string, JobStatusMeta>>)[status]?.label ?? "Unknown";
 }
 
 /** Display labels for episode source kinds. */
