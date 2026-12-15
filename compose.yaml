@@ -205,8 +205,11 @@ services:
   postgres:
     image: pgvector/pgvector:1.0.0-pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
     init: true
-    # The official entrypoint chowns its data dir and drops to the postgres
-    # user, so it keeps its default capabilities.
+    # Waiver (DT10): the official entrypoint chowns its data dir, then
+    # drops privileges to the postgres user (gosu/setpriv), which needs
+    # the default CHOWN/SETUID/SETGID capabilities - so postgres keeps
+    # its default capabilities, with no cap_drop and no read_only rootfs
+    # (its writes are confined to the pgdata volume).
     mem_limit: 2g
     cpus: 2
     logging: *logging
@@ -276,7 +279,7 @@ services:
     <<: *hardening
     logging: *logging
     read_only: true
-    tmpfs: ["/tmp"]
+    tmpfs: ["/tmp:size=256m,noexec,nosuid,nodev"]
     depends_on:
       postgres: { condition: service_healthy }
     restart: "no"
@@ -294,14 +297,17 @@ services:
     mem_limit: 2g
     cpus: 2
     # The runtime image runs as non-root with uv no-sync, so only /tmp is
-    # writable; uploads and datasets are named volumes.
+    # writable; uploads and datasets are named volumes. Sizing rationale
+    # for every tmpfs below is in docs/infra.md (Hardening).
     read_only: true
-    tmpfs: ["/tmp"]
+    tmpfs: ["/tmp:size=1g,noexec,nosuid,nodev"]
     depends_on:
       migrate: { condition: service_completed_successfully }
       postgres: { condition: service_healthy }
       valkey: { condition: service_healthy }
-    ports: ["${API_BIND_HOST:-127.0.0.1}:8000:8000"]
+    # DD1 (DT10): LAN-direct default bind; API_BIND_HOST=127.0.0.1 selects
+    # the loopback hardening profile (see docs/infra.md).
+    ports: ["${API_BIND_HOST:-0.0.0.0}:8000:8000"]
     volumes:
       - uploads:/data/uploads
       # Ephemeral scratch only (upload staging mirrors, thumbnail renders):
@@ -336,7 +342,7 @@ services:
     # Docker and left `running` for reconcile_jobs.
     stop_grace_period: 1m
     read_only: true
-    tmpfs: ["/tmp"]
+    tmpfs: ["/tmp:size=2g,noexec,nosuid,nodev"]
     depends_on:
       migrate: { condition: service_completed_successfully }
       api: { condition: service_healthy }
@@ -367,6 +373,12 @@ services:
     logging: *logging
     # Inference jobs checkpoint slowly; see docs/infra.md.
     stop_grace_period: 5m
+    # Same runtime shape as the cpu worker (identical image env: the uv
+    # cache lives under /tmp), so the rootfs is read-only with a
+    # size-bounded /tmp tmpfs; every writable path is a /data volume
+    # (workcache/uploads) or the tmpfs. See docs/infra.md.
+    read_only: true
+    tmpfs: ["/tmp:size=1g,noexec,nosuid,nodev"]
     depends_on:
       migrate: { condition: service_completed_successfully }
       api: { condition: service_healthy }
@@ -403,7 +415,7 @@ services:
     # kills the process group when Docker cancels the task.
     stop_grace_period: 1m
     read_only: true
-    tmpfs: ["/tmp"]
+    tmpfs: ["/tmp:size=1g,noexec,nosuid,nodev"]
     depends_on:
       migrate: { condition: service_completed_successfully }
       api: { condition: service_healthy }
@@ -436,6 +448,12 @@ services:
     <<: [*hardening, *gpu]
     logging: *logging
     stop_grace_period: 5m
+    # Read-only rootfs with a size-bounded /tmp tmpfs: the entrypoint's
+    # pgpass file, the training storage temp staging and torchrun's temp
+    # files are the only /tmp writes; datasets, runs, models and
+    # checkpoints all live on the /data volumes (see docs/infra.md).
+    read_only: true
+    tmpfs: ["/tmp:size=256m,noexec,nosuid,nodev"]
     depends_on:
       postgres: { condition: service_healthy }
       valkey: { condition: service_healthy }

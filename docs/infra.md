@@ -18,7 +18,8 @@ Compose is the only runtime. Dev and prod are both built images; the API serves 
 Every image is pinned by digest (`name:tag@sha256:...`); see [Image pinning](#image-pinning).
 
 Only `api` publishes a port: it is bound to
-`${API_BIND_HOST:-127.0.0.1}:8000` and serves the SPA, the API and the
+`${API_BIND_HOST:-0.0.0.0}:8000` (LAN-direct default, DD1 — see
+[Published bind](#published-bind-dd1)) and serves the SPA, the API and the
 browser editor (`/editor/`) on that one origin — there is no second
 editor container or port. Postgres and Valkey stay
 on the internal Compose network. `migrate` runs before `api`; both workers also depend on it.
@@ -326,7 +327,7 @@ check that never touches a dependency — the two must stay separate or workers,
 
 ## Hardening and limits
 
-The `api`, `worker`, `filmcraft` and `train` runtime images run as `dossier` (uid 10001). `/data/*` mount
+The `api`, `worker`, `worker-gpu`, `filmcraft` and `train` runtime images run as `dossier` (uid 10001). `/data/*` mount
 points exist in the image, so a fresh named volume inherits that ownership. Volumes created
 earlier (root-owned) need a one-time fix before switching. `docker compose ... config --images`
 lists the real image names (e.g. `dossier-api`, `dossier-worker`; all app images run as 10001).
@@ -356,10 +357,75 @@ user: they install and run through `uv` with `HOME` and caches under `/tmp`, and
 `/app`. Volumes created by the earlier root-running dev targets stay root-owned, so an upgraded dev
 environment must either `docker compose -f compose.yaml -f compose.dev.yaml down -v` or run the chown
 lines above once. The runtime services use
-`init: true`, `cap_drop: [ALL]`, `no-new-privileges`, and for `api`/`worker`/`filmcraft`/`migrate` a
-read-only root filesystem with a `/tmp` tmpfs. `postgres` keeps its default capabilities because its
-entrypoint chowns the data directory; `train` and `worker-gpu` keep a writable filesystem for
-model/training caches.
+`init: true`, `cap_drop: [ALL]`, `no-new-privileges`, and — since DT10 —
+every app service (`api`, `worker`, `worker-gpu`, `filmcraft`, `train`
+and the one-shot `migrate`) has a read-only root filesystem with a
+size-bounded, `noexec,nosuid,nodev` `/tmp` tmpfs. `postgres` keeps its
+default capabilities because its entrypoint chowns the data directory
+and then drops privileges to the `postgres` user (gosu/setpriv needs
+CHOWN/SETUID/SETGID); its writes stay on the `pgdata` volume. `valkey`
+also keeps a writable rootfs and default capabilities (appendonly
+writes land on its `valkeydata` volume). No other service publishes a
+port or needs capabilities: the GPU reaches `worker-gpu`/`train`
+through the device reservation, not a capability.
+
+Per-service dispositions (DT10; pinned by `tests/test_ci_integrity.py`):
+
+| Service | Rootfs | `/tmp` tmpfs | What writes `/tmp` (evidence) |
+|---|---|---|---|
+| `postgres` | writable (waiver: entrypoint chown + privilege drop) | — | nothing; data on `pgdata` |
+| `valkey` | writable | — | nothing; appendonly data on `valkeydata` |
+| `migrate` | read-only | `256m` | uv cache only (alembic writes nothing else) |
+| `api` | read-only | `1g` | uv cache; one pinned model download at a time (largest pinned artifact ≈211 MiB) and the streamed Pensieve model temp; thumbnail/manifest temps. Upload staging is on the `uploads` volume in Compose, not `/tmp` |
+| `worker` | read-only | `2g` | uv cache; transcribe scratch WAV (16 kHz mono ≈115 MB/h, up to `DOSSIER_WORKER_MAX_JOBS` concurrent jobs); startup model download |
+| `worker-gpu` | read-only | `1g` | same runtime shape as `worker`; Compose pins `DOSSIER_WORKER_MAX_JOBS=1` |
+| `filmcraft` | read-only | `1g` | `HOME`/XDG dirs, fontconfig cache, `FILMCRAFT_DATA_DIR`, uv cache (all under `/tmp` in the image env). Render/export staging is on the `workcache` volume, never `/tmp` |
+| `train` | read-only | `256m` | entrypoint pgpass file (`mktemp` under `/tmp`), training-storage temp staging of single small objects, torchrun temp files. Datasets, runs, models and checkpoints live on the `/data` volumes |
+
+All tmpfs mounts carry `noexec,nosuid,nodev`: `/tmp` holds data and
+caches only, never executed code (binaries run from the image layer).
+
+### Published bind (DD1)
+
+The one published port is the API's, and its default bind is
+LAN-direct: `${API_BIND_HOST:-0.0.0.0}:8000` in both `compose.yaml` and
+`compose.dev.yaml` (DT10 flipped the previous loopback default; the
+in-container uvicorn `--host 0.0.0.0` is unchanged, as is the Compose
+healthcheck, which probes `127.0.0.1` inside the container).
+
+**Trusted-LAN warning.** Any device that can reach the host on the LAN
+can reach the app. There is no per-user authentication (auth is
+deferred — see architecture.md): the gates that remain are the
+setup-token wizard before first configuration, the trusted-`Host`
+allowlist, and per-session editor capability tokens. Treat the LAN
+(or VPN) as the trust boundary; do not port-forward this bind.
+
+Loopback hardening profile — publish on the host's loopback only:
+
+```bash
+API_BIND_HOST=127.0.0.1 docker compose up -d   # PowerShell: $env:API_BIND_HOST='127.0.0.1'
+```
+
+Two factual implications of the app code, unchanged by the flip:
+
+- First-run setup stays loopback-only: the wizard requires a loopback
+  `Host` plus the per-boot one-time token logged host-side
+  (`setup_token=`), so setup is completed from the host itself
+  (`http://localhost:8000` still works under the `0.0.0.0` bind, which
+  includes loopback) or an SSH tunnel — a LAN browser cannot complete
+  setup even though it can reach the port.
+- LAN access by hostname/IP additionally needs that name in the
+  trusted-host allowlist (`DOSSIER_TRUSTED_HOSTS`, comma-separated, set
+  via a local Compose override's `environment:` — the base Compose
+  `x-app-env` deliberately does not pass it); loopback names
+  (`localhost`, `127.0.0.1`, `::1`) are always trusted, anything else
+  gets `400 InvalidHost`.
+
+Nothing else was widened: `postgres`, `valkey`, the workers and
+`migrate` publish no ports in the base/dev files, and
+`compose.test.yaml` still publishes Postgres on
+`127.0.0.1:${POSTGRES_TEST_PORT:-55432}` for host-side tests only.
+`compose.storage.yaml` changes volumes only, no binds.
 
 Documented limits (CPU services only):
 

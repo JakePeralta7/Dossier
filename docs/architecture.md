@@ -502,6 +502,26 @@ opens the translated browser project; `filmcraft:save` payloads go back as new r
 or port; `/host/` is only a redirect into the SPA editor route for old bookmarks. See
 [infra.md](infra.md#filmcraft-editor-served-by-the-api).
 
+## Container and bind posture
+
+Compose is the only runtime (see [infra.md](infra.md)). DT10 close-out:
+
+- Only `api` publishes a port. Its host bind defaults to LAN-direct
+  (`${API_BIND_HOST:-0.0.0.0}:8000`, DD1); `API_BIND_HOST=127.0.0.1`
+  selects the loopback hardening profile. Reachability is not
+  authentication: there is no per-user auth yet (see Deferred
+  decisions), and LAN access still passes the trusted-`Host` allowlist
+  and — during first-run setup — the loopback-only wizard gate.
+- Every app service (`api`, `worker`, `worker-gpu`, `filmcraft`,
+  `train`, one-shot `migrate`) runs a read-only rootfs with
+  `cap_drop: [ALL]` + `no-new-privileges` and a size-bounded
+  `noexec,nosuid,nodev` `/tmp` tmpfs; writable paths are the `/data`
+  volumes and that tmpfs. `postgres`/`valkey` are the documented
+  waivers (entrypoint chown/privilege-drop; appendonly data volume).
+  Per-service tmpfs sizes and the evidence behind them are tabled in
+  infra.md (Hardening / Published bind) and pinned statically by
+  `tests/test_ci_integrity.py`.
+
 ## Current state
 
 M0 through M8 are implemented. M0 installed the scaffold, security headers, DB base/mixins,
@@ -568,7 +588,10 @@ probes the bucket settings. See [storage.md](storage.md#persisted-operator-setti
 
 ## Deferred decisions
 
-Auth is deferred for v1 behind localhost/VPN; if the API is exposed, copy Plogger's Argon2 +
+Auth is deferred for v1. The published bind now defaults to LAN-direct
+(DD1, see Container and bind posture above), so LAN/VPN reachability is
+the trust boundary until auth lands — it is not a substitute for it. If
+the API is exposed beyond a trusted LAN, copy Plogger's Argon2 +
 server-side sessions + CSRF rather than inventing a second scheme. Single GPU (`gpu:0`) for v1.
 Face identity defaults to the bundled Apache-2.0 SFace backend; ArcFace is optional and
 non-commercial. Seats plus manual mapping remain the v1 path.

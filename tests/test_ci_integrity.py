@@ -185,3 +185,78 @@ def test_compose_log_rotation_is_bounded_on_every_service():
     }
     for name, service in compose["services"].items():
         assert service.get("logging") == anchor, f"{name} missing bounded log rotation"
+
+
+def _compose_overlay(name: str) -> dict:
+    return yaml.safe_load((REPO_ROOT / name).read_text(encoding="utf-8"))
+
+
+API_PORTS = ["${API_BIND_HOST:-0.0.0.0}:8000:8000"]
+
+
+def test_compose_api_bind_defaults_to_lan_direct():
+    # DD1 (DT10): the published app port defaults to the LAN-direct bind
+    # through the API_BIND_HOST env mechanism; the dev overlay repeats the
+    # same expression and must not silently restore the loopback default.
+    # Mutation-sensitive: flipping either default back to 127.0.0.1 fails.
+    compose = _compose()
+    assert compose["services"]["api"]["ports"] == API_PORTS
+    dev = _compose_overlay("compose.dev.yaml")
+    assert dev["services"]["api"]["ports"] == API_PORTS
+    # The flip is app-port-only: no other base service publishes a port...
+    for name, service in compose["services"].items():
+        if name != "api":
+            assert "ports" not in service, f"{name} unexpectedly publishes a port"
+    # ...and the test overlay's host-side Postgres publish (host pytest
+    # only) stays loopback-only.
+    test = _compose_overlay("compose.test.yaml")
+    assert test["services"]["postgres"]["ports"] == ["127.0.0.1:${POSTGRES_TEST_PORT:-55432}:5432"]
+
+
+EXPECTED_TMPFS = {
+    "migrate": "/tmp:size=256m,noexec,nosuid,nodev",
+    "api": "/tmp:size=1g,noexec,nosuid,nodev",
+    "worker": "/tmp:size=2g,noexec,nosuid,nodev",
+    "worker-gpu": "/tmp:size=1g,noexec,nosuid,nodev",
+    "filmcraft": "/tmp:size=1g,noexec,nosuid,nodev",
+    "train": "/tmp:size=256m,noexec,nosuid,nodev",
+}
+
+
+def test_compose_tmpfs_options_are_pinned():
+    # DT10: every service that writes /tmp carries the size-bounded
+    # noexec/nosuid/nodev tmpfs (sizes per the evidence in docs/infra.md);
+    # postgres/valkey write only their data volumes and mount no tmpfs.
+    # Mutation-sensitive: dropping the mount, a flag, or the size fails.
+    compose = _compose()
+    for name, expected in EXPECTED_TMPFS.items():
+        assert compose["services"][name].get("tmpfs") == [expected], name
+    for name in ("postgres", "valkey"):
+        assert "tmpfs" not in compose["services"][name], name
+
+
+def test_compose_read_only_and_capability_dispositions_are_pinned():
+    # DT10: read-only rootfs on every tmpfs service (incl. the one-shot
+    # migrate and the previously writable worker-gpu/train); postgres and
+    # valkey keep a writable rootfs over their data volumes.
+    compose = _compose()
+    for name, service in compose["services"].items():
+        if name in EXPECTED_TMPFS:
+            assert service.get("read_only") is True, name
+        else:
+            assert service.get("read_only") is not True, name
+    # Shared hardening anchor unchanged: cap_drop ALL + no-new-privileges.
+    assert compose["x-hardening"] == {
+        "init": True,
+        "cap_drop": ["ALL"],
+        "security_opt": ["no-new-privileges:true"],
+    }
+    # Postgres waiver stays documented in compose.yaml (entrypoint chown
+    # plus privilege drop needs the default capabilities).
+    compose_text = (REPO_ROOT / "compose.yaml").read_text(encoding="utf-8")
+    assert "default capabilities" in compose_text
+    assert "chowns" in compose_text
+    # The dev overlay keeps its writable-layer exception for dev targets.
+    dev = _compose_overlay("compose.dev.yaml")
+    for name in ("api", "worker", "worker-gpu", "train"):
+        assert dev["services"][name].get("read_only") is False, name

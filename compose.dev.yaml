@@ -7,7 +7,8 @@ services:
     # The dev target keeps a writable layer for uv, tests and caches; the
     # runtime image is read-only (compose.yaml).
     read_only: false
-    ports: ["${API_BIND_HOST:-127.0.0.1}:8000:8000"]
+    # DD1 (DT10): same LAN-direct default as compose.yaml.
+    ports: ["${API_BIND_HOST:-0.0.0.0}:8000:8000"]
 
   worker:
     build:
@@ -21,9 +22,12 @@ services:
       context: .
       dockerfile: docker/worker.Dockerfile
       target: dev-gpu
+    # Dev target keeps a writable layer, like api/worker above.
+    read_only: false
 
   train:
     build:
       context: .
       dockerfile: docker/train.Dockerfile
       target: dev
+    read_only: false
