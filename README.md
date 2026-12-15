@@ -37,8 +37,9 @@ Changing it later does not change an already-initialized database password; use 
 
 - UI: <http://localhost:8000/ui/> (the wizard until setup completes)
 - Health: <http://localhost:8000/health> (always 200, including during setup)
-- Readiness: <http://localhost:8000/readyz> (503 `{"setup_complete": false}` until setup
-  completes; afterwards also 503 until the live S3 config is configured, then the
+- Readiness: <http://localhost:8000/readyz> (503 with canonical `{status, checks}` plus
+  legacy `setup_complete: false` until setup completes; afterwards also 503 until the live
+  S3 config is configured, then the
   Postgres/Valkey dependency checks)
 
 Background knobs (backends, thresholds, pool sizes) are **environment variables**, not a

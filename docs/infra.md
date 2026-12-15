@@ -82,8 +82,9 @@ docker compose -f compose.yaml -f compose.dev.yaml up --build
 ```
 
 On first boot (no completion marker on the config volume) the API runs in **setup mode**:
-`/health` answers 200, `/readyz` answers 503 `{"setup_complete": false}`, every other API
-route answers 503 `setup_required`, and the SPA redirects to the wizard. Retrieve the
+`/health` answers 200, `/readyz` answers 503 with canonical `{status, checks}` plus legacy
+`setup_complete: false`, every other API route answers 503 `setup_required`, and the SPA
+redirects to the wizard. Retrieve the
 per-boot one-time token (minted in memory and logged once at boot; it dies with the
 process) from the API logs and open the wizard:
 
@@ -319,8 +320,10 @@ exposing or upgrading a non-empty production database, create the separate roles
 migration URL out of the API environment.
 
 Migrations never run in the API process. The API can start while Postgres is briefly unavailable;
-`/readyz` (503 `setup_complete: false` pre-setup, 503 `s3_not_configured` post-setup while
-the live S3 config is incomplete, then the Postgres/Valkey dependency checks) returns
+`/readyz` (503 with canonical `{status, checks}` plus legacy `setup_complete: false`
+pre-setup, 503 with canonical `{status, checks}` plus legacy `s3_configured: false` and
+`reason: "s3_not_configured"` post-setup while the live S3 config is incomplete, then the
+Postgres/Valkey dependency checks) returns
 503 with `database`/`valkey` state instead of crashing, while `/health` stays a pure liveness
 check that never touches a dependency — the two must stay separate or workers, which wait on
 `service_healthy`, wedge behind a setup-mode API.

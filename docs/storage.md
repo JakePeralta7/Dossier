@@ -176,8 +176,9 @@ Failure and setup semantics:
 ### First-run setup wizard (Phase 3b)
 
 On first boot (no completion marker) the API serves only the wizard UI,
-`GET /health` (always 200), `GET /readyz` (503 `{"setup_complete": false}`),
-and the setup routes; every other API route answers 503 `setup_required`
+`GET /health` (always 200), `GET /readyz` (503 with canonical `{status, checks}` plus
+legacy `setup_complete: false`), and the setup routes; every other API route answers
+503 `setup_required`
 and the jobs WebSocket is closed pre-setup (code 1013, retry later). The
 SPA redirects any non-Settings route to `/settings`, where the wizard
 lives. Routes:

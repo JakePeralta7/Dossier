@@ -82,15 +82,20 @@ Voiceprints and faceprints are biometric templates:
 - Encryption at rest for `pgdata`, the `config` volume, the bucket and backups is the
   operator's responsibility. Use full-disk/volume encryption or an encrypted filesystem;
   Dossier does not implement application level encryption.
-- Run behind localhost or a VPN for v1. There is no multi-tenant isolation. If the API is exposed
-  beyond that boundary, add authentication before exposure (copy Plogger's Argon2 + server-side
-  sessions + CSRF; do not invent a second scheme).
-- Only the `api` container publishes a port (loopback-bound by default; it
+- The `api` port defaults to a **LAN-direct bind**
+  (`${API_BIND_HOST:-0.0.0.0}:8000`, DD1): any device that can reach the host on the LAN
+  (or VPN) can reach the app. Treat the LAN as the trust boundary; do not port-forward
+  this bind. There is no per-user authentication or multi-tenant isolation yet. If the
+  API is exposed beyond a trusted LAN, add authentication before exposure (copy Plogger's
+  Argon2 + server-side sessions + CSRF; do not invent a second scheme). Set
+  `API_BIND_HOST=127.0.0.1` for the loopback hardening profile (publish on the host's
+  loopback only); see `docs/infra.md` (Published bind (DD1)).
+- Only the `api` container publishes a port (LAN-direct by default as above; it
   also serves the browser editor at `/editor/`). Postgres and Valkey stay
   on the internal network.
 - The pinned third-party editor JavaScript now runs same-origin with full
   Dossier origin reach, unlike the former credential-less confined container.
-  That exposure is bounded by the localhost/no-auth model above and the sha256
+  That exposure is bounded by the trusted-LAN/no-auth model above and the sha256
   pin on the editor build, and the iframe is deliberately unsandboxed because
   the bridge needs DOM and `postMessage` access to it.
 - The `migrate` service uses a DDL-capable role. `api` and both workers use a runtime role with no
