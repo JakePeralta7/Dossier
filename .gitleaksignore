@@ -1,0 +1,7 @@
+# Known false positive (generic-api-key): the TOKEN constant in
+# tests/test_logging.py is a synthetic fixture for the token-redaction
+# tests, introduced by the commit that added redaction (61ce572). It is
+# not credential material: real editor tokens are secrets.token_hex
+# output (app/edit/token.py) - hex-only and differently shaped.
+# Verified by inspection in DT4; mirrors Ampy3's .gitleaksignore precedent.
+61ce572cb642ba04a92ebcc02ad881b70a9bc8ea:tests/test_logging.py:generic-api-key:18

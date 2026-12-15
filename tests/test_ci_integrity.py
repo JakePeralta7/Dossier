@@ -5,6 +5,9 @@ that apply to Dossier's single ``ci.yml``: the top-level ``permissions``
 restriction must stay read-only, every job must carry a timeout, and the
 concurrency group must stay present so superseded runs cancel. The
 lockfile and pinned-audit guards keep the Wave 0 CI gates from drifting.
+Required backend gates, scanner jobs, and the AGENTS.md verification
+block are pinned by presence tests below so a gate cannot go missing
+silently.
 """
 
 from pathlib import Path
@@ -57,3 +60,54 @@ def test_ci_backend_checks_lockfile_before_install():
 def test_ci_dependency_audit_is_pinned():
     assert "dependency-audit" in _ci()["jobs"]
     assert "pip-audit==2.10.1" in _ci_text()
+
+
+def test_ci_ruff_format_gate_is_present():
+    assert "ruff format --check app tests tools" in _ci_text()
+
+
+def test_ci_ruff_check_covers_training():
+    assert "ruff check app tests tools migrations training" in _ci_text()
+
+
+def test_ci_training_mypy_gate_is_present():
+    assert "mypy training/dossier_training" in _ci_text()
+
+
+def test_ci_scanner_jobs_are_present():
+    jobs = _ci()["jobs"]
+    assert "osv" in jobs
+    assert "secret-scan" in jobs
+    assert "dependency-review" in jobs
+
+
+def test_ci_scanner_actions_are_pinned():
+    ci_text = _ci_text()
+    osv = "google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932"
+    assert osv in ci_text
+    gitleaks = (
+        "zricethezav/gitleaks:latest@sha256:"
+        "c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f"
+    )
+    assert gitleaks in ci_text
+    review = "actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec"
+    assert review in ci_text
+
+
+def test_ci_dependency_review_runs_on_pull_requests_only():
+    job = _ci()["jobs"]["dependency-review"]
+    assert job["if"] == "github.event_name == 'pull_request'"
+
+
+def test_agents_verification_block_names_the_ci_gates():
+    agents = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    for command in (
+        "uv run ruff check app tests tools migrations training",
+        "uv run ruff format --check app tests tools",
+        "uv run mypy app",
+        "uv run mypy training/dossier_training",
+        "uv run lint-imports",
+        "uv run python tools/export_openapi.py --check",
+        "uv run python tools/export_openapi.py --check-types",
+    ):
+        assert f"{command}\n" in agents, f"AGENTS.md verification block is missing: {command}"

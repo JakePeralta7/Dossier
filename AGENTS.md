@@ -60,10 +60,12 @@ repo's own `pyproject.toml` tool config):
 
 ```bash
 uv run ruff check app tests tools migrations training
+uv run ruff format --check app tests tools
 uv run mypy app
 uv run mypy training/dossier_training
 uv run lint-imports
 uv run python tools/export_openapi.py --check
+uv run python tools/export_openapi.py --check-types
 ```
 
 Tests always run against Postgres (never SQLite). From a host checkout,

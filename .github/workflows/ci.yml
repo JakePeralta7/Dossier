@@ -46,9 +46,13 @@ jobs:
       - name: Install (locked)
         run: uv sync --frozen --extra dev
       - name: Lint
-        run: uv run ruff check app tests tools migrations
+        run: uv run ruff check app tests tools migrations training
+      - name: Format check
+        run: uv run ruff format --check app tests tools
       - name: Type check
         run: uv run mypy app
+      - name: Type check (training)
+        run: uv run mypy training/dossier_training
       - name: Import contracts
         run: uv run lint-imports
       - name: Test
@@ -127,3 +131,44 @@ jobs:
         run: |
           uv export --frozen --no-dev --no-emit-project --format requirements-txt --hashes --output-file requirements.lock
           uvx pip-audit==2.10.1 --require-hashes --disable-pip --strict --progress-spinner off -r requirements.lock
+
+  osv:
+    name: OSV vulnerability scan (uv.lock + web lockfiles)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        with:
+          scan-args: |-
+            --recursive
+            ./
+
+  secret-scan:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan history for committed secrets
+        # Digest-pinned scanner; --redact keeps any finding out of the log.
+        # False positives verified by inspection live in .gitleaksignore.
+        run: |
+          docker run --rm -v "$PWD:/repo" \
+            zricethezav/gitleaks:latest@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            detect --source /repo --redact --verbose
+
+  dependency-review:
+    name: Dependency review
+    "if": github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
