@@ -57,6 +57,7 @@ from app.services.track_asd_math import _prepare_asd_frames as _prepare_asd_fram
 from app.services.track_asd_math import _smooth_asd_scores as _smooth_asd_scores
 from app.services.track_asd_math import _turn_asd_score as _turn_asd_score
 from app.services.track_audio import TrackAudio
+from app.services.track_audit import AUDIT_MIN_DETECTED_SPEECH_S as AUDIT_MIN_DETECTED_SPEECH_S
 from app.services.track_audit import TrackAudit
 from app.services.track_audit import _audit_reason as _audit_reason
 from app.services.track_diarize import TrackDiarize
@@ -110,11 +111,11 @@ Progress = Callable[[float, str], Awaitable[None]]
 
 # Speech seconds at or above which the speaker audit counts a person as
 # detected; below it a speaker is low-activity (or lost when expected
-# speech is above the floor and nothing was detected). This module-level
-# copy is a patch seam (tests monkeypatch it here); the audit stage reads
-# it through the ``_audit_min_detected_speech_s`` facade property. The
-# same value lives in app.services.track_audit for its direct callers.
-AUDIT_MIN_DETECTED_SPEECH_S = 10.0
+# speech is above the floor and nothing was detected). The value is
+# single-sourced from app.services.track_audit (imported above); this
+# module binding is the patch seam (tests monkeypatch it here), and the
+# audit stage reads it through the ``_audit_min_detected_speech_s``
+# facade property, which resolves this global at call time.
 
 
 class TrackService(BaseService):
