@@ -215,6 +215,11 @@ const CANONICAL_STAGE_ORDER = [
  * params.chain_stages), the stages are exactly that API-declared order;
  * each stage takes the status of its linked stage row
  * (params.chain_job_id), or "pending" when the row does not exist yet.
+ * Chain mode shows ONLY those declared stages: standalone recorded jobs
+ * outside the latest chain (a separately started transcribe job, or a
+ * detect_faces row not linked to the root) are excluded from the strip
+ * even though they exist; they remain visible in the AnalysisPanel step
+ * cards on the episode page.
  *
  * Without a chain root, the stages are the distinct kinds present in the
  * job list (jobs arrive newest-first, so the first row per kind is the
@@ -283,7 +288,7 @@ export function PipelineStages({ jobs, updating = false }: { jobs: Job[]; updati
     <Card variant="bordered" padding="none">
       <CardHeader
         title="Pipeline"
-        description="Stages recorded for this episode, in order. Stages with no recorded job are not shown."
+        description="Latest analysis chain (API-declared order) or recorded job stages for this episode. Chain stages whose job has not started yet show as Pending; standalone jobs outside the latest chain are not shown here."
         {...(updating ? { actions: <UpdatingIndicator updating={updating} /> } : {})}
       />
       <CardBody>

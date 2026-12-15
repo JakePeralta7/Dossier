@@ -68,6 +68,33 @@ describe("derivePipelineStages", () => {
     expect(stages[2].label).toBe("Mystery kind");
     expect(stages[0].job).toBeNull();
   });
+
+  it("excludes standalone jobs outside the latest chain in chain mode", () => {
+    const root = makeJob({
+      id: "root-1",
+      kind: "analyze_episode",
+      status: "running",
+      params: { chain_stages: ["detect_faces", "embed_voices"] },
+    });
+    const stages = derivePipelineStages([
+      root,
+      // Standalone rows (newest first): a separate transcribe job and an
+      // unlinked detect_faces job are recorded, but chain mode shows only
+      // the API-declared chain stages and their linked rows.
+      makeJob({ id: "standalone-transcribe", kind: "transcribe", status: "succeeded" }),
+      makeJob({ id: "standalone-faces", kind: "detect_faces", status: "failed", params: {} }),
+      makeJob({
+        id: "root-1-detect_faces",
+        kind: "detect_faces",
+        status: "succeeded",
+        params: { chain_job_id: "root-1" },
+      }),
+    ]);
+    expect(stages.map((stage) => stage.kind)).toEqual(["detect_faces", "embed_voices"]);
+    expect(stages.map((stage) => stage.status)).toEqual(["succeeded", "pending"]);
+    expect(stages[0].job?.id).toBe("root-1-detect_faces");
+    expect(stages.map((stage) => stage.kind)).not.toContain("transcribe");
+  });
 });
 
 describe("jobKindDisplayLabel", () => {

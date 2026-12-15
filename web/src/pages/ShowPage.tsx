@@ -463,7 +463,7 @@ export function ShowPage() {
                           />
                         </Field>
                         <p className="mt-1 text-xs text-fg-muted">
-                          Searches the episodes loaded on this page.
+                          Searches the first 100 episodes loaded on this page.
                         </p>
                       </div>
                       {episodeSearchTerm && visibleEpisodes.length === 0 ? (
