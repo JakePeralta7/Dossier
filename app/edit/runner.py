@@ -49,11 +49,14 @@ _VERSION_RE = re.compile(r"^filmcraft-cli\s+v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]
 logger = logging.getLogger("dossier.edit")
 
 _IS_WINDOWS = sys.platform == "win32"
-# POSIX-only names fetched dynamically: the Windows stubs omit them, and a
-# platform-gated ``# type: ignore`` would be unused (and thus an error) when
-# mypy runs on Linux. The Windows branch below never reaches these.
+# Platform-only names fetched dynamically: the opposite platform's stubs omit
+# them, and a platform-gated ``# type: ignore`` would be unused (and thus an
+# error) when mypy runs on the other platform. The Windows branch below never
+# reaches the POSIX names; on POSIX the Windows constant defaults to 0, which
+# is exactly the creationflags value previously passed there.
 _KILLPG = getattr(os, "killpg", None)
 _SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
+_CREATE_NEW_PROCESS_GROUP: int = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
 
 @dataclass(slots=True)
@@ -190,7 +193,7 @@ class FilmCraftRunner:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 start_new_session=not _IS_WINDOWS,
-                creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP if _IS_WINDOWS else 0),
+                creationflags=_CREATE_NEW_PROCESS_GROUP,
                 env=self._environment(),
             )
         except OSError as exc:
