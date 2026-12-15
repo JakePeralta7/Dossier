@@ -83,12 +83,12 @@ describe("EpisodeStatsPanel", () => {
 
     render(<EpisodeStatsPanel episodeId="ep-1" />);
 
-    expect(await screen.findByText("Ada")).toBeInTheDocument();
-    expect(screen.getByText("Ben")).toBeInTheDocument();
+    expect((await screen.findAllByText("Ada")).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Ben").length).toBeGreaterThan(0);
     expect(screen.getAllByText(/5:00 · 50\.0%/).length).toBeGreaterThan(0);
-    expect(screen.getByText("Lost")).toBeInTheDocument();
-    expect(screen.getByText("Not cleared")).toBeInTheDocument();
-    expect(screen.getByText(/no face/)).toBeInTheDocument();
+    expect(screen.getAllByText("Lost").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Not cleared").length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/no face/).length).toBeGreaterThan(0);
     // Ordered pair rows dedupe into a single talk-over line.
     expect(screen.getByText(/Ada × Ben: 2:00 overlapped · 3 talk-over events/)).toBeInTheDocument();
     expect(screen.getByText(/Coverage: 100\.0% of segments attributed/)).toBeInTheDocument();
@@ -100,6 +100,9 @@ describe("EpisodeStatsPanel", () => {
     expect(screen.getByText("Overlapped · raw unions")).toBeInTheDocument();
     expect(screen.getByText(/Seconds on raw unions/)).toBeInTheDocument();
     expect(screen.getByText(/Median response/)).toBeInTheDocument();
+    // Both the narrow-width card list and the md+ table render the same rows.
+    expect(screen.getByRole("table")).toBeInTheDocument();
+    expect(screen.getAllByText("Speaking").length).toBeGreaterThan(0);
     expect(getEpisodeStats).toHaveBeenCalledWith("ep-1", expect.any(AbortSignal));
   });
 

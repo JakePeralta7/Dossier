@@ -13,6 +13,8 @@
     "check:bundle": "node scripts/check-bundle.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "test:e2e:320": "playwright test --project=chromium-mobile-320",
     "check:tokens": "node ui-components/scripts/check-tokens.mjs src",
     "check:contrast": "node ui-components/scripts/check-contrast.mjs src/accent.css",
     "gen:api": "npm --prefix codegen run gen:api",
@@ -36,6 +38,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",
+    "@playwright/test": "1.66.0",
     "@tailwindcss/vite": "^4.3.5",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",

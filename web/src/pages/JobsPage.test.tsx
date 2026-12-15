@@ -358,3 +358,15 @@ describe("JobsPage analysis chain labels", () => {
     expect(screen.getByText("Detect active speaker (others)")).toBeInTheDocument();
   });
 });
+
+describe("JobsPage touch targets", () => {
+  it("applies the touch-target utility to filter, toggle and Cancel", async () => {
+    serveJobsApi([makeJob({ status: "running" })]);
+    renderJobsPage();
+
+    const filter = await screen.findByRole("button", { name: "Running" });
+    expect(filter).toHaveClass("touch-target");
+    expect(await screen.findByRole("button", { name: /created/ })).toHaveClass("touch-target");
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveClass("touch-target");
+  });
+});

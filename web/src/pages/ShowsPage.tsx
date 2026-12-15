@@ -64,7 +64,7 @@ export function ShowsPage() {
       breadcrumbs={<Breadcrumbs items={[{ label: "Shows" }]} />}
       icon={<Clapperboard className="text-fg-muted" size={22} />}
       actions={
-        <Button onClick={() => setOpen(true)}>
+        <Button className="touch-target" onClick={() => setOpen(true)}>
           <Plus size={16} /> New show
         </Button>
       }
@@ -78,7 +78,7 @@ export function ShowsPage() {
           title="No shows yet"
           icon={<Clapperboard size={28} />}
           action={
-            <Button onClick={() => setOpen(true)}>
+            <Button className="touch-target" onClick={() => setOpen(true)}>
               <Plus size={16} /> New show
             </Button>
           }
@@ -112,10 +112,10 @@ export function ShowsPage() {
         title="New show"
         footer={
           <>
-            <Button variant="secondary" onClick={() => setOpen(false)}>
+            <Button variant="secondary" className="touch-target" onClick={() => setOpen(false)}>
               Cancel
             </Button>
-            <Button onClick={() => void create()} loading={saving}>
+            <Button className="touch-target" onClick={() => void create()} loading={saving}>
               Create show
             </Button>
           </>

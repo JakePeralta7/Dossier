@@ -81,6 +81,59 @@ const KIND_LABEL: Record<ModelKind, string> = {
   asd: "ASD",
 };
 
+function runNameCell(model: Model, expanded: string | null) {
+  return (
+    <span className="inline-flex items-center gap-1.5 text-start">
+      {expanded === model.id ? (
+        <ChevronDown size={14} className="text-fg-subtle" />
+      ) : (
+        <ChevronRight size={14} className="text-fg-subtle" />
+      )}
+      <span className="min-w-0">
+        <span className="block truncate font-medium text-fg">{model.name}</span>
+        <span className="block text-xs text-fg-muted">v{model.version}</span>
+      </span>
+    </span>
+  );
+}
+
+function metricsCell(model: Model) {
+  const summary = summarize(model.metrics);
+  const hasMetrics = summary.der != null || summary.f1 != null || summary.asdF1 != null;
+  if (!hasMetrics) {
+    return <span className="text-xs text-fg-muted">No metrics</span>;
+  }
+  return (
+    <div className="space-y-1">
+      <div className="flex flex-wrap gap-1.5">
+        {summary.der != null ? (
+          <Badge variant="neutral" title="Diarization error rate">
+            DER {percent(summary.der)}
+          </Badge>
+        ) : null}
+        {summary.f1 != null ? (
+          <Badge
+            variant="info"
+            title={`Precision ${percent(summary.precision)} · Recall ${percent(summary.recall)}`}
+          >
+            ID F1 {percent(summary.f1)}
+          </Badge>
+        ) : null}
+        {summary.asdF1 != null ? (
+          <Badge variant="warning" title={`Average precision ${percent(summary.asdMap)}`}>
+            ASD F1 {percent(summary.asdF1)} · mAP {percent(summary.asdMap)}
+          </Badge>
+        ) : null}
+      </div>
+      {summary.worstFailure ? (
+        <p className="max-w-md truncate text-xs text-fg-muted" title={summary.worstFailure}>
+          {summary.worstFailure}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 export function ModelsPage() {
   const queryClient = useQueryClient();
   const [kind, setKind] = useState<KindFilter>("");
@@ -117,19 +170,7 @@ export function ModelsPage() {
         sortValue: (model) => `${model.name} ${model.version}`,
         filterable: true,
         filterValue: (model) => `${model.name} ${model.version}`,
-        cell: (model) => (
-          <span className="inline-flex items-center gap-1.5 text-start">
-            {expanded === model.id ? (
-              <ChevronDown size={14} className="text-fg-subtle" />
-            ) : (
-              <ChevronRight size={14} className="text-fg-subtle" />
-            )}
-            <span className="min-w-0">
-              <span className="block truncate font-medium text-fg">{model.name}</span>
-              <span className="block text-xs text-fg-muted">v{model.version}</span>
-            </span>
-          </span>
-        ),
+        cell: (model) => runNameCell(model, expanded),
       },
       {
         id: "kind",
@@ -141,42 +182,7 @@ export function ModelsPage() {
       {
         id: "metrics",
         header: "Metrics",
-        cell: (model) => {
-          const summary = summarize(model.metrics);
-          const hasMetrics = summary.der != null || summary.f1 != null || summary.asdF1 != null;
-          if (!hasMetrics) {
-            return <span className="text-xs text-fg-muted">No metrics</span>;
-          }
-          return (
-            <div className="space-y-1">
-              <div className="flex flex-wrap gap-1.5">
-                {summary.der != null ? (
-                  <Badge variant="neutral" title="Diarization error rate">
-                    DER {percent(summary.der)}
-                  </Badge>
-                ) : null}
-                {summary.f1 != null ? (
-                  <Badge
-                    variant="info"
-                    title={`Precision ${percent(summary.precision)} · Recall ${percent(summary.recall)}`}
-                  >
-                    ID F1 {percent(summary.f1)}
-                  </Badge>
-                ) : null}
-                {summary.asdF1 != null ? (
-                  <Badge variant="warning" title={`Average precision ${percent(summary.asdMap)}`}>
-                    ASD F1 {percent(summary.asdF1)} · mAP {percent(summary.asdMap)}
-                  </Badge>
-                ) : null}
-              </div>
-              {summary.worstFailure ? (
-                <p className="max-w-md truncate text-xs text-fg-muted" title={summary.worstFailure}>
-                  {summary.worstFailure}
-                </p>
-              ) : null}
-            </div>
-          );
-        },
+        cell: (model) => metricsCell(model),
       },
       {
         id: "created_at",
@@ -288,7 +294,7 @@ export function ModelsPage() {
       breadcrumbs={<Breadcrumbs items={[{ label: "Models" }]} />}
       icon={<Boxes className="text-fg-muted" size={22} />}
       actions={
-        <Button onClick={openNewRun}>
+        <Button onClick={openNewRun} className="touch-target">
           <Plus size={16} /> New run
         </Button>
       }
@@ -321,7 +327,7 @@ export function ModelsPage() {
               title="No model runs"
               icon={<Boxes size={28} />}
               action={
-                <Button onClick={openNewRun}>
+                <Button onClick={openNewRun} className="touch-target">
                   <Plus size={16} /> New run
                 </Button>
               }
@@ -341,6 +347,39 @@ export function ModelsPage() {
                   <p className="text-xs text-fg-muted">Artifact models/{model.path}</p>
                 ) : null
               }
+              renderCard={(model) => {
+                const isExpanded = expanded === model.id;
+                return (
+                  <div className="px-4 py-3">
+                    <button
+                      type="button"
+                      aria-expanded={isExpanded}
+                      onClick={() => toggle(model)}
+                      className="focus-ring touch-target flex w-full cursor-pointer items-center gap-1.5 rounded-sm text-start"
+                    >
+                      {isExpanded ? (
+                        <ChevronDown size={14} className="shrink-0 text-fg-subtle" />
+                      ) : (
+                        <ChevronRight size={14} className="shrink-0 text-fg-subtle" />
+                      )}
+                      <span className="min-w-0">
+                        <span className="block truncate font-medium text-fg">{model.name}</span>
+                        <span className="block text-xs text-fg-muted">v{model.version}</span>
+                      </span>
+                    </button>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <Badge variant={KIND_TONE[model.kind]}>{KIND_LABEL[model.kind]}</Badge>
+                      <span className="text-xs text-fg-muted">
+                        {new Date(model.created_at).toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="mt-2">{metricsCell(model)}</div>
+                    {isExpanded && model.path ? (
+                      <p className="mt-2 text-xs text-fg-muted">Artifact models/{model.path}</p>
+                    ) : null}
+                  </div>
+                );
+              }}
               pageSize={25}
             />
           )}
@@ -353,10 +392,15 @@ export function ModelsPage() {
         title="Start a run"
         footer={
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => closeDialog(false)} disabled={submitting}>
+            <Button
+              variant="ghost"
+              className="touch-target"
+              onClick={() => closeDialog(false)}
+              disabled={submitting}
+            >
               Cancel
             </Button>
-            <Button onClick={() => void submitRun()} loading={submitting}>
+            <Button className="touch-target" onClick={() => void submitRun()} loading={submitting}>
               Start run
             </Button>
           </div>

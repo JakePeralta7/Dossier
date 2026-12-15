@@ -550,7 +550,7 @@ describe("EpisodePage statistics", () => {
     await waitForEpisode();
 
     expect(await screen.findByText("Statistics")).toBeInTheDocument();
-    expect(await screen.findByText("Ada")).toBeInTheDocument();
+    expect((await screen.findAllByText("Ada")).length).toBeGreaterThan(0);
     expect(screen.getByText(/Coverage: 100\.0% of segments attributed/)).toBeInTheDocument();
   });
 });

@@ -120,6 +120,7 @@ export function JobsPage() {
           <Button
             key={filter.value}
             size="sm"
+            className="touch-target"
             variant={status === filter.value ? "primary" : "ghost"}
             onClick={() => setStatus(filter.value)}
           >
@@ -140,11 +141,17 @@ export function JobsPage() {
             />
           </Field>
         </div>
-        <Button type="submit" variant="secondary" size="sm">
+        <Button type="submit" variant="secondary" size="sm" className="touch-target">
           Filter
         </Button>
         {episodeInput || episodeFilter ? (
-          <Button type="button" variant="ghost" size="sm" onClick={clearEpisodeFilter}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="touch-target"
+            onClick={clearEpisodeFilter}
+          >
             Clear
           </Button>
         ) : null}
@@ -181,7 +188,7 @@ export function JobsPage() {
                             aria-expanded={isExpanded}
                             aria-controls={isExpanded ? detailId : undefined}
                             aria-label={`${jobKindLabel(job.kind)}, created ${formatDateTime(job.created_at) ?? "—"}`}
-                            className="focus-ring flex cursor-pointer items-center gap-2 rounded-sm text-start"
+                            className="focus-ring touch-target flex cursor-pointer items-center gap-2 rounded-sm text-start"
                             onClick={() => toggleJob(job)}
                           >
                             {isExpanded ? (
@@ -218,6 +225,7 @@ export function JobsPage() {
                           <Button
                             variant="ghost"
                             size="sm"
+                            className="touch-target"
                             loading={cancelling === job.id}
                             onClick={() => void cancel(job)}
                           >

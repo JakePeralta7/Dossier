@@ -188,6 +188,8 @@ exports/
 web/node_modules/
 web/codegen/node_modules/
 web/dist/
+web/test-results/
+web/playwright-report/
 app/ui/
 .env
 .env.migrate

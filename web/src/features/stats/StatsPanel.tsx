@@ -39,6 +39,78 @@ function auditBadge(person: PersonStats) {
   return null;
 }
 
+function clearanceBadges(person: PersonStats) {
+  return (
+    <>
+      {person.cleared === true ? <Badge variant="neutral">Cleared</Badge> : null}
+      {person.cleared === false ? (
+        <>
+          <Badge variant="warning">Not cleared</Badge>{" "}
+          <span className="text-xs text-fg-muted">
+            {(person.clearance_missing ?? []).join(", ")}
+          </span>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+function speakingCell(person: PersonStats) {
+  return (
+    <>
+      {fmtSeconds(person.speaking_s)} · {fmtPct(person.speaking_share_pct)}
+    </>
+  );
+}
+
+function turnsCell(person: PersonStats) {
+  return (
+    <>
+      {person.turn_count}
+      <span className="block text-xs text-fg-muted">
+        longest {fmtSeconds(person.longest_monologue_s)}
+      </span>
+    </>
+  );
+}
+
+function wordsCell(person: PersonStats, maxWords: number) {
+  return (
+    <>
+      {person.words.toLocaleString()}
+      <span className="block text-xs text-fg-muted">{Math.round(person.words_per_minute)}/min</span>
+      <ShareBar pct={(person.words / maxWords) * 100} />
+    </>
+  );
+}
+
+function screenCell(person: PersonStats) {
+  return (
+    <>
+      {fmtSeconds(person.screen_s)} · {fmtPct(person.screen_pct_runtime)}
+      <ShareBar pct={person.screen_pct_runtime} />
+      <span className="block text-xs text-fg-muted">
+        speaking while visible {fmtPct(person.speaking_visible_share_pct)}
+      </span>
+    </>
+  );
+}
+
+function interruptionsCell(person: PersonStats) {
+  return (
+    <>
+      {person.interruptions}
+      <span className="block text-xs text-fg-muted">
+        of {person.interruption_attempts} attempts ·{" "}
+        {fmtPct(person.successful_interruption_rate * 100)}
+      </span>
+      <span className="block text-xs text-fg-muted">
+        Per victim pair · bleed-inflated upper bound — compare Words/min
+      </span>
+    </>
+  );
+}
+
 function PersonStatsTable({
   persons,
   showAppearances = false,
@@ -48,107 +120,137 @@ function PersonStatsTable({
 }) {
   const maxWords = Math.max(1, ...persons.map((person) => person.words));
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-sm">
-        <thead>
-          <tr>
-            <th className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-fg-muted">
-              Person
-            </th>
-            <th className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-fg-muted">
-              Speaking
-              <span className="block font-normal normal-case tracking-normal">
-                share of attributed speaking (unions overlap) — compare Words/min
-              </span>
-            </th>
-            <th className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-fg-muted">
-              Turns
-            </th>
-            <th className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-fg-muted">
-              Median turn
-            </th>
-            <th className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-fg-muted">
-              Words
-            </th>
-            <th className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-fg-muted">
-              Screen
-            </th>
-            <th className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-fg-muted">
-              Interruptions
-            </th>
-            <th className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-fg-muted">
-              Backchannels
-            </th>
-            {showAppearances ? (
-              <th className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-fg-muted">
-                Episodes
-              </th>
-            ) : null}
-          </tr>
-        </thead>
-        <tbody>
-          {persons.map((person) => (
-            <tr key={person.person_id}>
-              <td className="border-t border-border px-3 py-2">
-                <span className="font-medium text-fg">{person.person_name}</span>{" "}
-                {auditBadge(person)}
-                {person.cleared === true ? <Badge variant="neutral">Cleared</Badge> : null}
-                {person.cleared === false ? (
-                  <>
-                    <Badge variant="warning">Not cleared</Badge>{" "}
-                    <span className="text-xs text-fg-muted">
-                      {(person.clearance_missing ?? []).join(", ")}
-                    </span>
-                  </>
-                ) : null}
-              </td>
-              <td className="border-t border-border px-3 py-2 text-fg">
-                {fmtSeconds(person.speaking_s)} · {fmtPct(person.speaking_share_pct)}
-              </td>
-              <td className="border-t border-border px-3 py-2 text-fg">
-                {person.turn_count}
-                <span className="block text-xs text-fg-muted">
-                  longest {fmtSeconds(person.longest_monologue_s)}
-                </span>
-              </td>
-              <td className="border-t border-border px-3 py-2 text-fg">
-                {fmtSeconds(person.median_turn_s)}
-              </td>
-              <td className="border-t border-border px-3 py-2 text-fg">
-                {person.words.toLocaleString()}
-                <span className="block text-xs text-fg-muted">
-                  {Math.round(person.words_per_minute)}/min
-                </span>
-                <ShareBar pct={(person.words / maxWords) * 100} />
-              </td>
-              <td className="border-t border-border px-3 py-2 text-fg">
-                {fmtSeconds(person.screen_s)} · {fmtPct(person.screen_pct_runtime)}
-                <ShareBar pct={person.screen_pct_runtime} />
-                <span className="block text-xs text-fg-muted">
-                  speaking while visible {fmtPct(person.speaking_visible_share_pct)}
-                </span>
-              </td>
-              <td className="border-t border-border px-3 py-2 text-fg">
-                {person.interruptions}
-                <span className="block text-xs text-fg-muted">
-                  of {person.interruption_attempts} attempts ·{" "}
-                  {fmtPct(person.successful_interruption_rate * 100)}
-                </span>
-                <span className="block text-xs text-fg-muted">
-                  Per victim pair · bleed-inflated upper bound — compare Words/min
-                </span>
-              </td>
-              <td className="border-t border-border px-3 py-2 text-fg">{person.backchannels}</td>
+    <>
+      <ul className="divide-y divide-border md:hidden">
+        {persons.map((person) => (
+          <li key={person.person_id} className="min-w-0 space-y-2 px-3 py-3">
+            <p className="flex flex-wrap items-center gap-2">
+              <span className="font-medium text-fg">{person.person_name}</span> {auditBadge(person)}
+              {clearanceBadges(person)}
+            </p>
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
+              <div className="min-w-0">
+                <dt className="text-xs font-medium uppercase tracking-wide text-fg-muted">
+                  Speaking
+                </dt>
+                <dd className="text-fg">{speakingCell(person)}</dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-xs font-medium uppercase tracking-wide text-fg-muted">Turns</dt>
+                <dd className="text-fg">{turnsCell(person)}</dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-xs font-medium uppercase tracking-wide text-fg-muted">
+                  Median turn
+                </dt>
+                <dd className="text-fg">{fmtSeconds(person.median_turn_s)}</dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-xs font-medium uppercase tracking-wide text-fg-muted">Words</dt>
+                <dd className="text-fg">{wordsCell(person, maxWords)}</dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-xs font-medium uppercase tracking-wide text-fg-muted">
+                  Screen
+                </dt>
+                <dd className="text-fg">{screenCell(person)}</dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-xs font-medium uppercase tracking-wide text-fg-muted">
+                  Interruptions
+                </dt>
+                <dd className="text-fg">{interruptionsCell(person)}</dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-xs font-medium uppercase tracking-wide text-fg-muted">
+                  Backchannels
+                </dt>
+                <dd className="text-fg">{person.backchannels}</dd>
+              </div>
               {showAppearances ? (
-                <td className="border-t border-border px-3 py-2 text-fg">
-                  {person.appearances_speaking} speaking · {person.appearances_visible} visible
-                </td>
+                <div className="min-w-0">
+                  <dt className="text-xs font-medium uppercase tracking-wide text-fg-muted">
+                    Episodes
+                  </dt>
+                  <dd className="text-fg">
+                    {person.appearances_speaking} speaking · {person.appearances_visible} visible
+                  </dd>
+                </div>
+              ) : null}
+            </dl>
+          </li>
+        ))}
+      </ul>
+      <div className="hidden overflow-x-auto md:block">
+        <table className="w-full text-sm">
+          <thead>
+            <tr>
+              <th className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-fg-muted">
+                Person
+              </th>
+              <th className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-fg-muted">
+                Speaking
+                <span className="block font-normal normal-case tracking-normal">
+                  share of attributed speaking (unions overlap) — compare Words/min
+                </span>
+              </th>
+              <th className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-fg-muted">
+                Turns
+              </th>
+              <th className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-fg-muted">
+                Median turn
+              </th>
+              <th className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-fg-muted">
+                Words
+              </th>
+              <th className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-fg-muted">
+                Screen
+              </th>
+              <th className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-fg-muted">
+                Interruptions
+              </th>
+              <th className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-fg-muted">
+                Backchannels
+              </th>
+              {showAppearances ? (
+                <th className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-fg-muted">
+                  Episodes
+                </th>
               ) : null}
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody>
+            {persons.map((person) => (
+              <tr key={person.person_id}>
+                <td className="border-t border-border px-3 py-2">
+                  <span className="font-medium text-fg">{person.person_name}</span>{" "}
+                  {auditBadge(person)}
+                  {clearanceBadges(person)}
+                </td>
+                <td className="border-t border-border px-3 py-2 text-fg">{speakingCell(person)}</td>
+                <td className="border-t border-border px-3 py-2 text-fg">{turnsCell(person)}</td>
+                <td className="border-t border-border px-3 py-2 text-fg">
+                  {fmtSeconds(person.median_turn_s)}
+                </td>
+                <td className="border-t border-border px-3 py-2 text-fg">
+                  {wordsCell(person, maxWords)}
+                </td>
+                <td className="border-t border-border px-3 py-2 text-fg">{screenCell(person)}</td>
+                <td className="border-t border-border px-3 py-2 text-fg">
+                  {interruptionsCell(person)}
+                </td>
+                <td className="border-t border-border px-3 py-2 text-fg">{person.backchannels}</td>
+                {showAppearances ? (
+                  <td className="border-t border-border px-3 py-2 text-fg">
+                    {person.appearances_speaking} speaking · {person.appearances_visible} visible
+                  </td>
+                ) : null}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
   );
 }
 

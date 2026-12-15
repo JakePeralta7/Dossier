@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 import type { Model, TrainingRunCreate } from "../api/types";
+import { expectNoSeriousAxeViolations } from "../test/axe";
 import { EPISODE_ID, makeJob } from "../test/fixtures";
 import { renderWithQuery as render } from "../test/query";
 import { server } from "../test/server";
@@ -142,7 +143,7 @@ describe("ModelsPage start-a-run dialog", () => {
 
     await user.click(within(dialog).getByRole("button", { name: "Start run" }));
 
-    expect(await screen.findByText("voice-eval")).toBeInTheDocument();
+    expect((await screen.findAllByText("voice-eval")).length).toBeGreaterThan(0);
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
@@ -164,7 +165,7 @@ describe("ModelsPage start-a-run dialog", () => {
     const user = userEvent.setup();
     const state = serveModelsApi({ runs: [makeModel()] });
     render(<ModelsPage />);
-    await screen.findByText("voice-base");
+    await screen.findAllByText("voice-base");
 
     const dialog = await openNewRunDialog(user);
     await user.selectOptions(within(dialog).getByLabelText("Kind"), "asd");
@@ -174,7 +175,7 @@ describe("ModelsPage start-a-run dialog", () => {
 
     await user.click(within(dialog).getByRole("button", { name: "Start run" }));
 
-    expect(await screen.findByText("asd-train")).toBeInTheDocument();
+    expect((await screen.findAllByText("asd-train")).length).toBeGreaterThan(0);
     expect(state.posts).toHaveLength(1);
     expect(state.posts[0]).toEqual({
       kind: "asd",
@@ -190,12 +191,12 @@ describe("ModelsPage start-a-run dialog", () => {
     const user = userEvent.setup();
     const state = serveModelsApi({ runs: [makeModel()] });
     render(<ModelsPage />);
-    await screen.findByText("voice-base");
+    await screen.findAllByText("voice-base");
 
     // Active filter is voice; the dialog Kind is changed to asd before submit,
     // so a reload under the unchanged voice filter would hide the new run.
     await user.selectOptions(screen.getByLabelText("Kind"), "voice");
-    expect(screen.getByText("voice-base")).toBeInTheDocument();
+    expect(screen.getAllByText("voice-base").length).toBeGreaterThan(0);
     expect(screen.queryByText("asd-filtered")).not.toBeInTheDocument();
 
     const dialog = await openNewRunDialog(user);
@@ -205,7 +206,7 @@ describe("ModelsPage start-a-run dialog", () => {
 
     await user.click(within(dialog).getByRole("button", { name: "Start run" }));
 
-    expect(await screen.findByText("asd-filtered")).toBeInTheDocument();
+    expect((await screen.findAllByText("asd-filtered")).length).toBeGreaterThan(0);
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
@@ -247,7 +248,7 @@ describe("ModelsPage kind badge", () => {
     });
     render(<ModelsPage />);
 
-    expect(await screen.findByText("voice-run")).toBeInTheDocument();
+    expect((await screen.findAllByText("voice-run")).length).toBeGreaterThan(0);
     expect(screen.getAllByText("Voice").length).toBeGreaterThan(0);
     expect(screen.queryByText("voice", { exact: true })).not.toBeInTheDocument();
   });
@@ -261,11 +262,36 @@ describe("ModelsPage expanded run row", () => {
     });
     render(<ModelsPage />);
 
-    await user.click(await screen.findByText("voice-base"));
+    await screen.findAllByText("voice-base");
+    await user.click(within(screen.getByRole("list")).getByRole("button", { name: /voice-base/ }));
 
-    expect(await screen.findByText("Artifact models/voice/v1")).toBeInTheDocument();
+    expect((await screen.findAllByText("Artifact models/voice/v1")).length).toBeGreaterThan(0);
     expect(screen.queryByText(new RegExp(MODEL_ID))).not.toBeInTheDocument();
     expect(screen.queryByText(/secret_metric/)).not.toBeInTheDocument();
     expect(screen.queryByText(/normalized/)).not.toBeInTheDocument();
+  });
+});
+
+describe("ModelsPage responsive card", () => {
+  it("renders a touch-target card toggle operable from the keyboard", async () => {
+    const user = userEvent.setup();
+    serveModelsApi({ runs: [makeModel()] });
+    const { container } = render(<ModelsPage />);
+    await screen.findAllByText("voice-base");
+
+    const newRun = screen.getAllByRole("button", { name: "New run" })[0];
+    expect(newRun).toBeDefined();
+    expect(newRun?.className).toContain("touch-target");
+
+    const toggle = within(screen.getByRole("list")).getByRole("button", {
+      name: /voice-base/,
+    });
+    expect(toggle).toHaveClass("touch-target");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    toggle.focus();
+    await user.keyboard("{Enter}");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect((await screen.findAllByText("Artifact models/voice/v1")).length).toBeGreaterThan(0);
+    await expectNoSeriousAxeViolations(container);
   });
 });
