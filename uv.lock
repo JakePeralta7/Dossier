@@ -274,6 +274,7 @@ dev = [
     { name = "polyfactory" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
+    { name = "pyyaml" },
     { name = "ruff" },
 ]
 worker = [
@@ -323,6 +324,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.4" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1.5,<2" },
     { name = "python-multipart", specifier = ">=0.0.20" },
+    { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6,<7" },
     { name = "redis", specifier = ">=5,<6" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.17" },
     { name = "sherpa-onnx", marker = "extra == 'worker'", specifier = ">=1.12,<2" },
