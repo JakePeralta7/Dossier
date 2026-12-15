@@ -147,3 +147,13 @@ async def _get_store_bytes(store: ObjectStore, key: str) -> bytes:
     finally:
         with anyio.CancelScope(shield=True), suppress(Exception):
             await anyio.to_thread.run_sync(streamed.stream.close)
+
+
+async def _get_store_text(store: ObjectStore, key: str) -> str:
+    """Read one small object as UTF-8 text (streams closed shielded)."""
+
+    return (await _get_store_bytes(store, key)).decode("utf-8")
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
