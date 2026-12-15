@@ -671,8 +671,10 @@ without the config volume silently reopens first-run setup against a populated b
 wizard probes and warns instead of overwriting — completing it re-points the app at that
 bucket). The `workcache` volume is derived/ephemeral scratch and is never backed up.
 
-The `pg_dump`/`pg_restore` procedure above is verified manually. Automated backups (pgBackRest,
-restic) are deferred; do not assume a scheduler exists.
+The `pg_dump`/`pg_restore` procedure above was re-proved end to end by the DT9
+scratch restore drill (throwaway containers, boot + `/readyz` + spot queries
+against the restored database; see `docs/architecture.md` §Restore drill).
+Automated backups (pgBackRest, restic) are deferred; do not assume a scheduler exists.
 
 HNSW indexes are built after bulk loads when possible. `maintenance_work_mem` and
 `max_parallel_maintenance_workers` are operator knobs, not application settings.

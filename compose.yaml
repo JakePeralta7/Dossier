@@ -217,6 +217,14 @@ services:
       # initializing an empty pgdata: an existing database keeps its password
       # (change it with ALTER ROLE, not by editing the file).
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      # DT9: explicit connection ceiling for the pool budget in
+      # docs/architecture.md (worst case 62 of 200). POSTGRES_INITDB_ARGS
+      # applies only when an empty pgdata is first initialised; an existing
+      # volume keeps its current max_connections (the image default of 100
+      # when unset) until an operator runs
+      # ALTER SYSTEM SET max_connections = 200; plus a postgres restart, or
+      # recreates the volume from a backup. No live database was changed.
+      POSTGRES_INITDB_ARGS: "-c max_connections=200"
     secrets: *db-secrets
     volumes:
       # Postgres 18+ images keep versioned data under /var/lib/postgresql.
