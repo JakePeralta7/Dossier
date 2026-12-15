@@ -52,8 +52,23 @@ import { uploadForm } from "./upload";
 
 export { ApiError };
 
-async function parseBody(response: Response): Promise<unknown> {
-  const text = await response.text();
+/** Per-request fetch timeout: no central-client call may hang past this (estate default, cf. gateway/Dispatch). */
+export const API_FETCH_TIMEOUT_MS = 30_000;
+
+/**
+ * Setup calls that can legitimately run long server-side (the S3 probe,
+ * whose boto read timeout alone is 60s, and download-models/complete,
+ * which run the inline model download) get a long allowance instead of
+ * 30s; the wizard polls status concurrently while they run.
+ */
+const API_SETUP_TIMEOUT_MS = 600_000;
+
+/** RequestInit plus the per-call timeout override (estate FetchOptions shape). */
+interface ClientRequestInit extends RequestInit {
+  timeout?: number;
+}
+
+function parseBodyText(text: string): unknown {
   if (!text) return null;
   try {
     return JSON.parse(text) as unknown;
@@ -62,20 +77,84 @@ async function parseBody(response: Response): Promise<unknown> {
   }
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(path, {
-    ...init,
-    headers: { Accept: "application/json", ...init.headers },
-  });
-  const body = await parseBody(response);
-  if (!response.ok) {
-    throw new ApiError(
-      response.status,
-      errorMessage(body, `Request failed (${response.status})`),
-      body,
-    );
+async function request<T>(path: string, init: ClientRequestInit = {}): Promise<T> {
+  const { timeout = API_FETCH_TIMEOUT_MS, signal: callerSignal, ...rest } = init;
+  const controller = new AbortController();
+  const abortFromCaller = () => controller.abort(callerSignal?.reason);
+  if (callerSignal?.aborted) {
+    controller.abort(callerSignal.reason);
+  } else {
+    callerSignal?.addEventListener("abort", abortFromCaller, { once: true });
   }
-  return body as T;
+  let timedOut = false;
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeout);
+
+  // One classification for failures at either stage (fetch settlement or
+  // body read while the timer is still armed): timeouts and network
+  // failures become status-0 ApiErrors carrying the original error as
+  // cause; caller cancellations rethrow the caller's reason unchanged.
+  // Classification must wrap the body read too (Task 10 lesson): a body
+  // that drips past the deadline aborts as timeout, never as success or
+  // a generic parse failure.
+  function throwClassified(error: unknown): never {
+    if (timedOut) {
+      throw new ApiError(
+        0,
+        `Request timed out after ${Math.round(timeout / 1000)}s. Try again.`,
+        undefined,
+        error,
+        "timeout_error",
+      );
+    }
+    if (callerSignal?.aborted) {
+      throw error;
+    }
+    throw new ApiError(0, "The request failed: network error.", undefined, error, "network_error");
+  }
+
+  try {
+    let response: Response;
+    try {
+      response = await fetch(path, {
+        ...rest,
+        // Explicit posture (DT1: header-token auth, no cookies are set or
+        // read, so no CSRF machinery applies). "same-origin" is the ambient
+        // fetch default made explicit; it sends no ambient credentials
+        // cross-origin and changes no current behaviour.
+        credentials: "same-origin",
+        headers: { Accept: "application/json", ...rest.headers },
+        signal: controller.signal,
+      });
+    } catch (error) {
+      throwClassified(error);
+    }
+
+    if (response.status === 204) {
+      return undefined as T;
+    }
+
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (error) {
+      throwClassified(error);
+    }
+    const body = parseBodyText(text);
+    if (!response.ok) {
+      throw new ApiError(
+        response.status,
+        errorMessage(body, `Request failed (${response.status})`),
+        body,
+      );
+    }
+    return body as T;
+  } finally {
+    clearTimeout(timeoutId);
+    callerSignal?.removeEventListener("abort", abortFromCaller);
+  }
 }
 
 function jsonRequest<T>(path: string, method: string, body: unknown): Promise<T> {
@@ -177,11 +256,12 @@ function isReadyBody(body: unknown): body is Ready {
   return typeof entries.database === "string" && typeof entries.valkey === "string";
 }
 
-function setupRequest<T>(path: string, token: string, body: unknown): Promise<T> {
+function setupRequest<T>(path: string, token: string, body: unknown, timeout?: number): Promise<T> {
   return request<T>(path, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Setup-Token": token },
     body: JSON.stringify(body),
+    timeout,
   });
 }
 
@@ -196,14 +276,17 @@ export type AnalysisJobKind =
   | "filmcraft_render"
   | "filmcraft_export";
 
+// Read (GET) methods thread an optional caller signal through to fetch;
+// mutations keep their signatures and inherit the composed timeout inside
+// request() (gateway/Plogger convention).
 export const api = {
-  health: () => request<Health>("/health"),
+  health: (signal?: AbortSignal) => request<Health>("/health", { signal }),
   // `/readyz` answers 503 with a checks body when degraded; that payload is
   // meaningful health data, so return it instead of throwing. Bodies without
   // checks (setup incomplete, S3 not configured) still reject.
-  readyz: async (): Promise<Ready> => {
+  readyz: async (signal?: AbortSignal): Promise<Ready> => {
     try {
-      return await request<Ready>("/readyz");
+      return await request<Ready>("/readyz", { signal });
     } catch (err) {
       if (err instanceof ApiError && isReadyBody(err.body)) return err.body;
       throw err;
@@ -212,24 +295,38 @@ export const api = {
 
   // First-run setup wizard. Status needs no token; the POSTs send the
   // X-Setup-Token header. Secret values are write-only over the API.
-  setupStatus: () => request<SetupStatus>("/setup/status"),
-  s3Settings: () => request<SetupStatus>("/api/settings/s3"),
-  operatorSettings: () => request<OperatorSettings>("/api/settings/operator"),
-  downloadModels: () => request<SetupStatus>("/api/settings/download-models", { method: "POST" }),
+  setupStatus: (signal?: AbortSignal) => request<SetupStatus>("/setup/status", { signal }),
+  s3Settings: (signal?: AbortSignal) => request<SetupStatus>("/api/settings/s3", { signal }),
+  operatorSettings: (signal?: AbortSignal) =>
+    request<OperatorSettings>("/api/settings/operator", { signal }),
+  downloadModels: () =>
+    request<SetupStatus>("/api/settings/download-models", {
+      method: "POST",
+      timeout: API_SETUP_TIMEOUT_MS,
+    }),
   testS3Setup: (input: Omit<SetupS3Input, "force">, token: string) =>
-    setupRequest<S3ConnectionTest>("/setup/test-s3", token, input),
+    setupRequest<S3ConnectionTest>("/setup/test-s3", token, input, API_SETUP_TIMEOUT_MS),
   completeSetup: (input: SetupS3Input, token: string) =>
-    setupRequest<SetupStatus & { ok: boolean }>("/setup/complete", token, input),
+    setupRequest<SetupStatus & { ok: boolean }>(
+      "/setup/complete",
+      token,
+      input,
+      API_SETUP_TIMEOUT_MS,
+    ),
 
-  listShows: (limit = 100, offset = 0) =>
-    request<Page<Show>>(`/api/shows?limit=${limit}&offset=${offset}`),
+  listShows: (limit = 100, offset = 0, signal?: AbortSignal) =>
+    request<Page<Show>>(`/api/shows?limit=${limit}&offset=${offset}`, { signal }),
   createShow: (name: string, language = "he") =>
     jsonRequest<Show>("/api/shows", "POST", { name, language }),
-  getShow: (showId: string) => request<ShowDetail>(`/api/shows/${showId}`),
+  getShow: (showId: string, signal?: AbortSignal) =>
+    request<ShowDetail>(`/api/shows/${showId}`, { signal }),
 
-  listEpisodes: (showId: string, limit = 100, offset = 0) =>
-    request<Page<Episode>>(`/api/shows/${showId}/episodes?limit=${limit}&offset=${offset}`),
-  listSeasons: (showId: string) => request<Season[]>(`/api/shows/${showId}/seasons`),
+  listEpisodes: (showId: string, limit = 100, offset = 0, signal?: AbortSignal) =>
+    request<Page<Episode>>(`/api/shows/${showId}/episodes?limit=${limit}&offset=${offset}`, {
+      signal,
+    }),
+  listSeasons: (showId: string, signal?: AbortSignal) =>
+    request<Season[]>(`/api/shows/${showId}/seasons`, { signal }),
   createSeason: (showId: string, name: string) =>
     jsonRequest<Season>(`/api/shows/${showId}/seasons`, "POST", { name }),
   renameSeason: (showId: string, seasonId: string, name: string) =>
@@ -262,7 +359,8 @@ export const api = {
       signal: input.signal,
     });
   },
-  getEpisode: (episodeId: string) => request<EpisodeDetail>(`/api/episodes/${episodeId}`),
+  getEpisode: (episodeId: string, signal?: AbortSignal) =>
+    request<EpisodeDetail>(`/api/episodes/${episodeId}`, { signal }),
   deleteEpisode: (episodeId: string) =>
     request<void>(`/api/episodes/${episodeId}`, { method: "DELETE" }),
   ingestEpisode: (episodeId: string) =>
@@ -271,8 +369,10 @@ export const api = {
   // session streams the episode's masters; there is no encode to wait for.
   createEditSession: (episodeId: string) =>
     request<EditSession>(`/api/episodes/${episodeId}/edit/session`, { method: "POST" }),
-  listEditRevisions: (episodeId: string, limit = 5) =>
-    request<Page<EditRevision>>(`/api/episodes/${episodeId}/edit/revisions?limit=${limit}`),
+  listEditRevisions: (episodeId: string, limit = 5, signal?: AbortSignal) =>
+    request<Page<EditRevision>>(`/api/episodes/${episodeId}/edit/revisions?limit=${limit}`, {
+      signal,
+    }),
   // Queues a fresh FilmCraft project build (a new revision on success); this
   // is how the first edit revision is bootstrapped from the UI.
   buildEditProject: (episodeId: string) =>
@@ -280,43 +380,57 @@ export const api = {
 
   // The desktop bundle's size before it is downloaded. The capability travels
   // in the header (never the URL): a query string lands in access logs.
-  getEditBundle: (episodeId: string, token: string) =>
+  getEditBundle: (episodeId: string, token: string, signal?: AbortSignal) =>
     request<EditBundle>(`/api/episodes/${episodeId}/edit/bundle`, {
       headers: { "X-Dossier-Edit-Token": token },
+      signal,
     }),
 
   mediaUrl: (episodeId: string, sourceId: string) => `/api/episodes/${episodeId}/media/${sourceId}`,
 
-  listTracks: (episodeId: string, limit = 500, offset = 0) =>
-    request<Page<FaceTrack>>(`/api/episodes/${episodeId}/tracks?limit=${limit}&offset=${offset}`),
-  listTurns: (episodeId: string, limit = 500, offset = 0) =>
-    request<Page<SpeakerTurn>>(`/api/episodes/${episodeId}/turns?limit=${limit}&offset=${offset}`),
-  listSpeakerAudit: (episodeId: string, limit = 500, offset = 0) =>
+  listTracks: (episodeId: string, limit = 500, offset = 0, signal?: AbortSignal) =>
+    request<Page<FaceTrack>>(`/api/episodes/${episodeId}/tracks?limit=${limit}&offset=${offset}`, {
+      signal,
+    }),
+  listTurns: (episodeId: string, limit = 500, offset = 0, signal?: AbortSignal) =>
+    request<Page<SpeakerTurn>>(`/api/episodes/${episodeId}/turns?limit=${limit}&offset=${offset}`, {
+      signal,
+    }),
+  listSpeakerAudit: (episodeId: string, limit = 500, offset = 0, signal?: AbortSignal) =>
     request<Page<SpeakerAudit>>(
       `/api/episodes/${episodeId}/speaker-audit?limit=${limit}&offset=${offset}`,
+      { signal },
     ),
-  getEpisodeStats: (episodeId: string) => request<EpisodeStats>(`/api/episodes/${episodeId}/stats`),
-  getSeasonStats: (showId: string, seasonId: string) =>
-    request<RollupStats>(`/api/shows/${showId}/seasons/${seasonId}/stats`),
-  getShowStats: (showId: string) => request<RollupStats>(`/api/shows/${showId}/stats`),
+  getEpisodeStats: (episodeId: string, signal?: AbortSignal) =>
+    request<EpisodeStats>(`/api/episodes/${episodeId}/stats`, { signal }),
+  getSeasonStats: (showId: string, seasonId: string, signal?: AbortSignal) =>
+    request<RollupStats>(`/api/shows/${showId}/seasons/${seasonId}/stats`, { signal }),
+  getShowStats: (showId: string, signal?: AbortSignal) =>
+    request<RollupStats>(`/api/shows/${showId}/stats`, { signal }),
   runSpeakerResolution: (episodeId: string) =>
     request<SpeakerResolution>(`/api/episodes/${episodeId}/speaker-resolution`, { method: "POST" }),
-  listUnattributedTurns: (episodeId: string, limit = 500, offset = 0) =>
+  listUnattributedTurns: (episodeId: string, limit = 500, offset = 0, signal?: AbortSignal) =>
     request<Page<UnattributedTurn>>(
       `/api/episodes/${episodeId}/unattributed-turns?limit=${limit}&offset=${offset}`,
+      { signal },
     ),
   assignTurnSpeaker: (episodeId: string, turnId: string, personId: string) =>
     request<TurnSpeakerOverride>(`/api/episodes/${episodeId}/turns/${turnId}/speaker-override`, {
       method: "POST",
       body: JSON.stringify({ person_id: personId }),
     }),
-  listAllTracks: async (episodeId: string, pageSize = 500): Promise<FaceTrack[]> => {
+  listAllTracks: async (
+    episodeId: string,
+    pageSize = 500,
+    signal?: AbortSignal,
+  ): Promise<FaceTrack[]> => {
     const tracks: FaceTrack[] = [];
     let total = Number.POSITIVE_INFINITY;
     let offset = 0;
     for (;;) {
       const page = await request<Page<FaceTrack>>(
         `/api/episodes/${episodeId}/tracks?limit=${pageSize}&offset=${offset}`,
+        { signal },
       );
       if (offset === 0) total = page.total;
       tracks.push(...page.items);
@@ -325,13 +439,18 @@ export const api = {
     }
     return tracks;
   },
-  listAllTurns: async (episodeId: string, pageSize = 500): Promise<SpeakerTurn[]> => {
+  listAllTurns: async (
+    episodeId: string,
+    pageSize = 500,
+    signal?: AbortSignal,
+  ): Promise<SpeakerTurn[]> => {
     const turns: SpeakerTurn[] = [];
     let total = Number.POSITIVE_INFINITY;
     let offset = 0;
     for (;;) {
       const page = await request<Page<SpeakerTurn>>(
         `/api/episodes/${episodeId}/turns?limit=${pageSize}&offset=${offset}`,
+        { signal },
       );
       if (offset === 0) total = page.total;
       turns.push(...page.items);
@@ -341,8 +460,8 @@ export const api = {
     return turns;
   },
   faceThumbUrl: (trackId: string) => `/api/face-tracks/${trackId}/thumb`,
-  listFaceClusters: (episodeId: string) =>
-    request<FaceClusters>(`/api/episodes/${episodeId}/face-clusters`),
+  listFaceClusters: (episodeId: string, signal?: AbortSignal) =>
+    request<FaceClusters>(`/api/episodes/${episodeId}/face-clusters`, { signal }),
   assignFaceCluster: (episodeId: string, clusterKey: string, input: FaceClusterAssignInput) =>
     jsonRequest<FaceCluster>(
       `/api/episodes/${episodeId}/face-clusters/${encodeURIComponent(clusterKey)}/assign`,
@@ -372,8 +491,8 @@ export const api = {
       "POST",
       { person_id: personId },
     ),
-  getSeedProposals: (episodeId: string) =>
-    request<SeedProposals>(`/api/episodes/${episodeId}/face-clusters/seed-proposals`),
+  getSeedProposals: (episodeId: string, signal?: AbortSignal) =>
+    request<SeedProposals>(`/api/episodes/${episodeId}/face-clusters/seed-proposals`, { signal }),
   fitFaceAutoAssign: (episodeId: string) =>
     jsonRequest<AutoAssignFit>(
       `/api/episodes/${episodeId}/face-clusters/auto-assign/fit`,
@@ -394,16 +513,17 @@ export const api = {
       "PUT",
       input,
     ),
-  getTranscript: (episodeId: string) =>
-    request<Transcript>(`/api/episodes/${episodeId}/transcript`),
+  getTranscript: (episodeId: string, signal?: AbortSignal) =>
+    request<Transcript>(`/api/episodes/${episodeId}/transcript`, { signal }),
   captionsUrl: (episodeId: string) => `/api/episodes/${episodeId}/captions.srt`,
 
-  listPeople: (showId: string, search = "", limit = 500) => {
+  listPeople: (showId: string, search = "", limit = 500, signal?: AbortSignal) => {
     const query = new URLSearchParams({ show_id: showId, limit: String(limit) });
     if (search) query.set("search", search);
-    return request<Page<Person>>(`/api/people?${query.toString()}`);
+    return request<Page<Person>>(`/api/people?${query.toString()}`, { signal });
   },
-  getPerson: (personId: string) => request<PersonDetail>(`/api/people/${personId}`),
+  getPerson: (personId: string, signal?: AbortSignal) =>
+    request<PersonDetail>(`/api/people/${personId}`, { signal }),
   createPerson: (input: {
     show_id: string;
     name: string;
@@ -422,13 +542,13 @@ export const api = {
   ) => jsonRequest<Person>(`/api/people/${personId}`, "PATCH", input),
   deletePerson: (personId: string) =>
     request<void>(`/api/people/${personId}`, { method: "DELETE" }),
-  listVoiceprints: (personId: string) =>
-    request<Voiceprint[]>(`/api/people/${personId}/voiceprints`),
+  listVoiceprints: (personId: string, signal?: AbortSignal) =>
+    request<Voiceprint[]>(`/api/people/${personId}/voiceprints`, { signal }),
 
-  listMatches: (episodeId: string) =>
-    request<MatchOverview[]>(`/api/episodes/${episodeId}/matches`),
-  getIdentitySuggestions: (episodeId: string) =>
-    request<IdentitySuggestions>(`/api/episodes/${episodeId}/matches/suggestions`),
+  listMatches: (episodeId: string, signal?: AbortSignal) =>
+    request<MatchOverview[]>(`/api/episodes/${episodeId}/matches`, { signal }),
+  getIdentitySuggestions: (episodeId: string, signal?: AbortSignal) =>
+    request<IdentitySuggestions>(`/api/episodes/${episodeId}/matches/suggestions`, { signal }),
   mergeClusters: (episodeId: string, fromCluster: string, intoCluster: string) =>
     jsonRequest<{ from_cluster: string; into_cluster: string; moved_turns: number }>(
       `/api/episodes/${episodeId}/clusters/merge`,
@@ -445,8 +565,8 @@ export const api = {
   },
   upsertMatch: (episodeId: string, input: MatchUpsertInput) =>
     jsonRequest<PersonMatch>(`/api/episodes/${episodeId}/match`, "POST", input),
-  getCarryoverPreview: (episodeId: string) =>
-    request<CarryoverPreview>(`/api/episodes/${episodeId}/matches/carryover-preview`),
+  getCarryoverPreview: (episodeId: string, signal?: AbortSignal) =>
+    request<CarryoverPreview>(`/api/episodes/${episodeId}/matches/carryover-preview`, { signal }),
   confirmCarryover: (episodeId: string, input: CarryoverConfirmInput) =>
     jsonRequest<CarryoverConfirm>(
       `/api/episodes/${episodeId}/matches/carryover-confirm`,
@@ -468,13 +588,16 @@ export const api = {
   listResources: (
     showId: string,
     { kind, includeArchived = false, limit = 100, offset = 0 }: ListResourcesParams = {},
+    signal?: AbortSignal,
   ) => {
     const query = new URLSearchParams();
     if (kind) query.set("kind", kind);
     if (includeArchived) query.set("include_archived", "true");
     query.set("limit", String(limit));
     query.set("offset", String(offset));
-    return request<Page<Resource>>(`/api/shows/${showId}/resources?${query.toString()}`);
+    return request<Page<Resource>>(`/api/shows/${showId}/resources?${query.toString()}`, {
+      signal,
+    });
   },
   createResource: (
     showId: string,
@@ -528,14 +651,17 @@ export const api = {
   resourceThumbUrl: (showId: string, resourceId: string) =>
     `/api/shows/${showId}/resources/${resourceId}/thumb`,
 
-  listJobs: ({ episodeId, status, kind, limit = 100, offset = 0 }: ListJobsParams = {}) => {
+  listJobs: (
+    { episodeId, status, kind, limit = 100, offset = 0 }: ListJobsParams = {},
+    signal?: AbortSignal,
+  ) => {
     const query = new URLSearchParams();
     if (episodeId) query.set("episode_id", episodeId);
     if (status) query.set("status", status);
     if (kind) query.set("kind", kind);
     query.set("limit", String(limit));
     query.set("offset", String(offset));
-    return request<Page<Job>>(`/api/jobs?${query.toString()}`);
+    return request<Page<Job>>(`/api/jobs?${query.toString()}`, { signal });
   },
   cancelJob: (jobId: string) => jsonRequest<Job>(`/api/jobs/${jobId}/cancel`, "POST", {}),
   enqueueJob: (kind: AnalysisJobKind, episodeId: string, params: Record<string, unknown> = {}) =>
@@ -545,15 +671,16 @@ export const api = {
       params,
     }),
 
-  listTrainingRuns: (kind?: ModelKind, limit = 100, offset = 0) => {
+  listTrainingRuns: (kind?: ModelKind, limit = 100, offset = 0, signal?: AbortSignal) => {
     const query = new URLSearchParams({
       limit: String(limit),
       offset: String(offset),
     });
     if (kind) query.set("kind", kind);
-    return request<Page<Model>>(`/api/training/runs?${query.toString()}`);
+    return request<Page<Model>>(`/api/training/runs?${query.toString()}`, { signal });
   },
   createTrainingRun: (input: TrainingRunCreate) =>
     jsonRequest<TrainingRun>("/api/training/runs", "POST", input),
-  getTrainingRun: (runId: string) => request<Model>(`/api/training/runs/${runId}`),
+  getTrainingRun: (runId: string, signal?: AbortSignal) =>
+    request<Model>(`/api/training/runs/${runId}`, { signal }),
 };

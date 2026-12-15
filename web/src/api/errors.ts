@@ -1,15 +1,51 @@
 import type { ApiErrorBody } from "./types";
 
-/** A failed API response carrying its HTTP status and decoded error envelope. */
+/**
+ * A failed API response carrying its HTTP status and decoded error envelope.
+ *
+ * Additive dual-read (DT5): code, detail and fields are derived from the
+ * house {code, detail, fields?} envelope when the body carries one, so
+ * existing constructions (status/body/message) keep working unchanged.
+ * Client-side failures (timeout/network, status 0) pass an explicit code;
+ * their detail holds that machine code while message stays the plain
+ * operator sentence consumers display.
+ */
 export class ApiError extends Error {
   status: number;
   body: unknown;
+  /** Machine code from the envelope (body.code), or a client-side code such as timeout_error. */
+  code?: string;
+  /** Raw envelope detail (or message) when present; the client-side code for status-0 failures. */
+  detail?: string;
+  /** Per-field validation messages from the envelope, when present. */
+  fields?: Record<string, string>;
+  /**
+   * Original failure behind a client-side (status 0) error: the fetch or
+   * body-read rejection. Undefined for HTTP responses.
+   */
+  declare cause?: unknown;
 
-  constructor(status: number, message: string, body: unknown) {
+  constructor(status: number, message: string, body: unknown, cause?: unknown, code?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.body = body;
+    if (body && typeof body === "object") {
+      const record = body as Record<string, unknown>;
+      if (typeof record.code === "string" && record.code) this.code = record.code;
+      if (typeof record.detail === "string") this.detail = record.detail;
+      else if (typeof record.message === "string") this.detail = record.message;
+      if (record.fields && typeof record.fields === "object" && !Array.isArray(record.fields)) {
+        this.fields = record.fields as Record<string, string>;
+      }
+    }
+    if (code !== undefined) {
+      this.code = code;
+      this.detail = code;
+    }
+    if (cause !== undefined) {
+      this.cause = cause;
+    }
   }
 }
 

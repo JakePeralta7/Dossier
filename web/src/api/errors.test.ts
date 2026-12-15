@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { errorMessage, operatorMessage } from "./errors";
+import { ApiError, errorMessage, operatorMessage } from "./errors";
 
 // This file is the keeper for operator wording: downstream tests assert only
 // jargon absence + key verbs, never the exact mapped sentences.
@@ -116,5 +116,44 @@ describe("errorMessage", () => {
     expect(errorMessage({ detail: "job not found" }, "fallback")).toBe("job not found");
     expect(errorMessage({}, "fallback")).toBe("fallback");
     expect(errorMessage(null, "fallback")).toBe("fallback");
+  });
+});
+
+describe("ApiError dual-read fields", () => {
+  it("derives code/detail/fields from the house envelope additively", () => {
+    const body = {
+      code: "ValidationError",
+      detail: "request validation failed",
+      fields: { name: "is required" },
+    };
+    const error = new ApiError(422, "is required", body);
+    expect(error.status).toBe(422);
+    expect(error.message).toBe("is required");
+    expect(error.body).toBe(body);
+    expect(error.code).toBe("ValidationError");
+    expect(error.detail).toBe("request validation failed");
+    expect(error.fields).toEqual({ name: "is required" });
+    expect(error.cause).toBeUndefined();
+  });
+
+  it("leaves code/detail/fields undefined for a non-envelope body", () => {
+    const error = new ApiError(500, "Request failed (500)", "boom");
+    expect(error.code).toBeUndefined();
+    expect(error.detail).toBeUndefined();
+    expect(error.fields).toBeUndefined();
+  });
+
+  it("explicit client-side code wins and records the cause", () => {
+    const cause = new Error("aborted");
+    const error = new ApiError(
+      0,
+      "Request timed out after 30s. Try again.",
+      undefined,
+      cause,
+      "timeout_error",
+    );
+    expect(error.code).toBe("timeout_error");
+    expect(error.detail).toBe("timeout_error");
+    expect(error.cause).toBe(cause);
   });
 });

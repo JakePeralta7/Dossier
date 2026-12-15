@@ -1,8 +1,8 @@
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EPISODE_ID, makeSeason, SHOW_ID } from "../test/fixtures";
 import { server } from "../test/server";
-import { ApiError, api } from "./client";
+import { API_FETCH_TIMEOUT_MS, ApiError, api } from "./client";
 
 describe("api.readyz", () => {
   it("returns the ok payload from the root /readyz path", async () => {
@@ -143,7 +143,7 @@ describe("api.deleteEpisode", () => {
       }),
     );
 
-    await expect(api.deleteEpisode(EPISODE_ID)).resolves.toBeNull();
+    await expect(api.deleteEpisode(EPISODE_ID)).resolves.toBeUndefined();
     expect(method).toBe("DELETE");
     expect(path).toBe(`/api/episodes/${EPISODE_ID}`);
   });
@@ -179,5 +179,285 @@ describe("api seasons", () => {
     );
     await expect(api.listSeasons(SHOW_ID)).resolves.toEqual([season]);
     expect(path).toBe(`/api/shows/${SHOW_ID}/seasons`);
+  });
+});
+
+describe("api client F2 contract (fake fetch)", () => {
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  function fakeResponse(status: number, body: string): Response {
+    return {
+      status,
+      ok: status >= 200 && status < 300,
+      statusText: status === 500 ? "Internal Server Error" : "OK",
+      text: () => Promise.resolve(body),
+    } as unknown as Response;
+  }
+
+  // A fetch that never settles until its signal aborts, rejecting with the
+  // signal reason exactly like platform fetch.
+  function pendingUntilAbort(init?: RequestInit): Promise<Response> {
+    return new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      if (!signal) return;
+      if (signal.aborted) {
+        reject(signal.reason);
+        return;
+      }
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  }
+
+  // Headers resolve immediately; the body read stays pending until abort.
+  function responseWithPendingBody(init?: RequestInit): Response {
+    const signal = init?.signal;
+    return {
+      status: 200,
+      ok: true,
+      text: () =>
+        new Promise<string>((_resolve, reject) => {
+          if (!signal) return;
+          if (signal.aborted) {
+            reject(signal.reason);
+            return;
+          }
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+    } as unknown as Response;
+  }
+
+  // A body that would only complete at 60s (a slow drip past any 30s deadline).
+  function dripResponse(init?: RequestInit): Response {
+    const signal = init?.signal;
+    return {
+      status: 200,
+      ok: true,
+      text: () =>
+        new Promise<string>((resolve, reject) => {
+          const timer = setTimeout(() => resolve(JSON.stringify({ status: "ok" })), 60_000);
+          const onAbort = () => {
+            clearTimeout(timer);
+            reject(signal?.reason);
+          };
+          if (signal?.aborted) {
+            onAbort();
+            return;
+          }
+          signal?.addEventListener("abort", onAbort, { once: true });
+        }),
+    } as unknown as Response;
+  }
+
+  function lastInit(): RequestInit {
+    return fetchMock.mock.calls.at(-1)?.[1] as RequestInit;
+  }
+
+  it("resolves parsed JSON with a composed internal signal and explicit credentials", async () => {
+    const caller = new AbortController();
+    fetchMock.mockResolvedValue(fakeResponse(200, JSON.stringify({ status: "ok" })));
+
+    await expect(api.health(caller.signal)).resolves.toEqual({ status: "ok" });
+    const init = lastInit();
+    expect(init.credentials).toBe("same-origin");
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    expect(init.signal).not.toBe(caller.signal);
+    expect(init.signal?.aborted).toBe(false);
+    expect((init.headers as Record<string, string>).Accept).toBe("application/json");
+  });
+
+  it("resolves a 200 with an empty body as null without parsing", async () => {
+    fetchMock.mockResolvedValue(fakeResponse(200, ""));
+    await expect(api.health()).resolves.toBeNull();
+  });
+
+  it.each([
+    [
+      "deleteSeason",
+      () => api.deleteSeason(SHOW_ID, "season-1"),
+      `/api/shows/${SHOW_ID}/seasons/season-1`,
+    ],
+    ["deleteEpisode", () => api.deleteEpisode(EPISODE_ID), `/api/episodes/${EPISODE_ID}`],
+    ["deletePerson", () => api.deletePerson("person-1"), "/api/people/person-1"],
+  ])("%s resolves undefined on 204 without reading the body", async (_name, call, path) => {
+    const text = vi.fn(() => Promise.reject(new Error("204 body must not be read")));
+    fetchMock.mockResolvedValue({ status: 204, ok: true, text } as unknown as Response);
+
+    await expect(call()).resolves.toBeUndefined();
+    expect(text).not.toHaveBeenCalled();
+    const [url, init] = fetchMock.mock.calls.at(-1) as unknown as [string, RequestInit];
+    expect(url).toBe(path);
+    expect(init.method).toBe("DELETE");
+    expect(init.credentials).toBe("same-origin");
+  });
+
+  it("dual-reads the house {code, detail} shape into ApiError code/detail", async () => {
+    const body = { code: "StorageError", detail: "object storage is unavailable" };
+    fetchMock.mockResolvedValue(fakeResponse(500, JSON.stringify(body)));
+
+    const error = await api.getEpisode(EPISODE_ID).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ApiError);
+    const apiError = error as ApiError;
+    expect(apiError.status).toBe(500);
+    expect(apiError.code).toBe("StorageError");
+    expect(apiError.detail).toBe("object storage is unavailable");
+    expect(apiError.message).toBe("object storage is unavailable");
+    expect(apiError.fields).toBeUndefined();
+    expect(apiError.body).toEqual(body);
+  });
+
+  it("dual-reads flattened fields, keeping fields precedence for the message", async () => {
+    const body = {
+      code: "ValidationError",
+      detail: "request validation failed",
+      fields: { name: "is required", title: "is too short" },
+    };
+    fetchMock.mockResolvedValue(fakeResponse(422, JSON.stringify(body)));
+
+    const error = await api.getEpisode(EPISODE_ID).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ApiError);
+    const apiError = error as ApiError;
+    expect(apiError.status).toBe(422);
+    expect(apiError.code).toBe("ValidationError");
+    expect(apiError.detail).toBe("request validation failed");
+    expect(apiError.fields).toEqual(body.fields);
+    expect(apiError.message).toBe("is required; is too short");
+    expect(apiError.body).toEqual(body);
+  });
+
+  it("falls back to the status-carrying message for non-JSON error bodies", async () => {
+    fetchMock.mockResolvedValue(fakeResponse(500, "boom"));
+
+    const error = await api.getEpisode(EPISODE_ID).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ApiError);
+    const apiError = error as ApiError;
+    expect(apiError.status).toBe(500);
+    expect(apiError.message).toBe("Request failed (500)");
+    expect(apiError.body).toBe("boom");
+    expect(apiError.code).toBeUndefined();
+  });
+
+  it("classifies network failure as a status-0 network_error ApiError with cause", async () => {
+    const failure = new TypeError("Failed to fetch");
+    fetchMock.mockRejectedValue(failure);
+
+    const error = await api.health().catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ApiError);
+    const apiError = error as ApiError;
+    expect(apiError.status).toBe(0);
+    expect(apiError.code).toBe("network_error");
+    expect(apiError.detail).toBe("network_error");
+    expect(apiError.cause).toBe(failure);
+  });
+
+  it("times out before headers as timeout_error with the abort as cause", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) => pendingUntilAbort(init));
+
+    const captured = api.health().catch((caught: unknown) => caught);
+    await vi.advanceTimersByTimeAsync(API_FETCH_TIMEOUT_MS);
+    const error = await captured;
+
+    expect(API_FETCH_TIMEOUT_MS).toBe(30_000);
+    expect(error).toBeInstanceOf(ApiError);
+    const apiError = error as ApiError;
+    expect(apiError.status).toBe(0);
+    expect(apiError.code).toBe("timeout_error");
+    expect(apiError.detail).toBe("timeout_error");
+    expect((apiError.cause as { name?: unknown })?.name).toBe("AbortError");
+  });
+
+  it("times out during the body read as timeout_error, not a raw abort", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) =>
+      Promise.resolve(responseWithPendingBody(init)),
+    );
+
+    const captured = api.health().catch((caught: unknown) => caught);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(API_FETCH_TIMEOUT_MS);
+    const error = await captured;
+
+    expect(error).toBeInstanceOf(ApiError);
+    const apiError = error as ApiError;
+    expect(apiError.code).toBe("timeout_error");
+    expect((apiError.cause as { name?: unknown })?.name).toBe("AbortError");
+  });
+
+  it("aborts a slow-drip body past the deadline as timeout, never success", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) =>
+      Promise.resolve(dripResponse(init)),
+    );
+
+    const captured = api.health().catch((caught: unknown) => caught);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(API_FETCH_TIMEOUT_MS);
+    const error = await captured;
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).code).toBe("timeout_error");
+    expect((error as Error).message).toBe("Request timed out after 30s. Try again.");
+  });
+
+  it("classifies network failure during the body read as network_error", async () => {
+    const failure = new TypeError("body stream failed");
+    fetchMock.mockResolvedValue({
+      status: 200,
+      ok: true,
+      text: () => Promise.reject(failure),
+    } as unknown as Response);
+
+    const error = await api.health().catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ApiError);
+    const apiError = error as ApiError;
+    expect(apiError.code).toBe("network_error");
+    expect(apiError.cause).toBe(failure);
+  });
+
+  it("rethrows the caller abort reason unchanged, distinct from timeout", async () => {
+    const caller = new AbortController();
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) => pendingUntilAbort(init));
+
+    const reason = new Error("cancelled by caller");
+    const request = api.health(caller.signal);
+    caller.abort(reason);
+
+    await expect(request).rejects.toBe(reason);
+    expect(lastInit().signal).not.toBe(caller.signal);
+    expect((lastInit().signal as AbortSignal).aborted).toBe(true);
+  });
+
+  it("rejects with the reason when the caller signal is already aborted", async () => {
+    const caller = new AbortController();
+    const reason = new Error("already cancelled");
+    caller.abort(reason);
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) => pendingUntilAbort(init));
+
+    await expect(api.health(caller.signal)).rejects.toBe(reason);
+  });
+
+  it("rethrows the caller reason on abort during the body read", async () => {
+    const caller = new AbortController();
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) =>
+      Promise.resolve(responseWithPendingBody(init)),
+    );
+
+    const reason = new Error("cancelled while reading body");
+    const request = api.health(caller.signal);
+    await new Promise<void>((resolve) => {
+      setTimeout(() => resolve(), 0);
+    });
+    caller.abort(reason);
+
+    await expect(request).rejects.toBe(reason);
   });
 });
