@@ -216,7 +216,7 @@ def test_compose_api_bind_defaults_to_lan_direct():
 EXPECTED_TMPFS = {
     "migrate": "/tmp:size=256m,noexec,nosuid,nodev",
     "api": "/tmp:size=1g,noexec,nosuid,nodev",
-    "worker": "/tmp:size=2g,noexec,nosuid,nodev",
+    "worker": "/tmp:size=3g,noexec,nosuid,nodev",
     "worker-gpu": "/tmp:size=1g,noexec,nosuid,nodev",
     "filmcraft": "/tmp:size=1g,noexec,nosuid,nodev",
     "train": "/tmp:size=256m,noexec,nosuid,nodev",
