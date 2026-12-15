@@ -1,0 +1,9 @@
+# CODEOWNERS -- single-owner visibility for high-blast paths (Wave 6 governance).
+# Template: ecosystem hub templates/CODEOWNERS. Owner is the repo git remote owner.
+* @JakePeralta7
+
+# High-blast paths: review required (same owner).
+/.github/workflows/ @JakePeralta7
+/uv.lock @JakePeralta7
+/.gitmodules @JakePeralta7
+/compose.yaml @JakePeralta7
