@@ -370,3 +370,49 @@ describe("JobsPage touch targets", () => {
     expect(screen.getByRole("button", { name: "Cancel" })).toHaveClass("touch-target");
   });
 });
+
+describe("JobsPage legibility", () => {
+  it("shows duration in the expanded detail from started/finished", async () => {
+    const user = userEvent.setup();
+    serveJobsApi([
+      makeJob({
+        id: "job-1",
+        kind: "detect_faces",
+        status: "succeeded",
+        progress: 1,
+        started_at: STARTED_AT,
+        finished_at: FINISHED_AT,
+      }),
+    ]);
+    renderJobsPage();
+    await user.click(await screen.findByText("Detect faces"));
+    expect(screen.getByText(/Duration: 1:00/)).toBeInTheDocument();
+  });
+
+  it("humanizes an unknown kind and renders indeterminate progress", async () => {
+    serveJobsApi([
+      makeJob({
+        id: "job-mystery",
+        kind: "mystery_kind",
+        status: "running",
+        progress: Number.NaN,
+      }),
+    ]);
+    renderJobsPage();
+    expect(await screen.findByText("Mystery kind")).toBeInTheDocument();
+    expect(screen.getByText("Progress unknown")).toBeInTheDocument();
+    const bar = screen.getByRole("progressbar", { name: "Mystery kind progress" });
+    expect(bar).not.toHaveAttribute("aria-valuenow");
+  });
+
+  it("offers a clear-filters empty state when a status filter matches nothing", async () => {
+    const user = userEvent.setup();
+    serveJobsApi([makeJob({ id: "job-1", kind: "detect_faces", status: "succeeded" })]);
+    renderJobsPage();
+    expect(await screen.findByText("Detect faces")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Failed" }));
+    expect(await screen.findByText("No jobs match these filters")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(await screen.findByText("Detect faces")).toBeInTheDocument();
+  });
+});

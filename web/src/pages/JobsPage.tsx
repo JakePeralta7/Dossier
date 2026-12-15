@@ -1,6 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Badge,
   Breadcrumbs,
   Button,
   Card,
@@ -18,17 +17,18 @@ import { type FormEvent, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import { operatorMessage } from "../api/errors";
-import { formatDateTime, isEpisodeUuid, jobKindLabel, jobStatusLabel } from "../api/format";
+import { formatDateTime, isEpisodeUuid, jobStatusLabel } from "../api/format";
 import { QUERY_KEYS } from "../api/query-keys";
 import type { Job, JobStatus, Page } from "../api/types";
-
-const STATUS_VARIANT: Record<JobStatus, "neutral" | "info" | "success" | "warning" | "danger"> = {
-  queued: "info",
-  running: "warning",
-  succeeded: "success",
-  failed: "danger",
-  cancelled: "neutral",
-};
+import {
+  formatJobDuration,
+  formatRelativeTime,
+  JobProgress,
+  JobStatusPill,
+  jobKindDisplayLabel,
+  jobProgressPercent,
+  UpdatingIndicator,
+} from "../features/timeline/jobPresentation";
 
 const STATUS_FILTERS: Array<{ label: string; value: JobStatus | "" }> = [
   { label: "All", value: "" },
@@ -91,6 +91,11 @@ export function JobsPage() {
     setEpisodeInput("");
     setEpisodeFilter("");
     setEpisodeError(null);
+  };
+
+  const clearAllFilters = () => {
+    setStatus("");
+    clearEpisodeFilter();
   };
 
   const toggleJob = (job: Job) => {
@@ -163,21 +168,43 @@ export function JobsPage() {
           description={`${total} job${total === 1 ? "" : "s"} · CPU jobs run on worker, GPU jobs acquire a per-device lock before starting.`}
         />
         <CardBody>
+          {jobsQuery.isFetching && !loading && jobs.length > 0 ? (
+            <div className="mb-3">
+              <UpdatingIndicator updating={true} />
+            </div>
+          ) : null}
           {loading ? (
             <Loading label="Loading jobs…" />
           ) : error ? (
             <ErrorState error={error} onRetry={() => void jobsQuery.refetch()} />
           ) : jobs.length === 0 ? (
-            <EmptyState
-              title="No jobs"
-              description="Run detection, diarization, exports or training (train worker required) from an episode or the models page."
-              icon={<ListChecks size={28} />}
-            />
+            status || episodeFilter ? (
+              <EmptyState
+                title="No jobs match these filters"
+                description="No recorded jobs match this status or episode. Clear the filters, or start a job from an episode page."
+                icon={<ListChecks size={28} />}
+                action={
+                  <Button type="button" variant="secondary" size="sm" onClick={clearAllFilters}>
+                    Clear filters
+                  </Button>
+                }
+              />
+            ) : (
+              <EmptyState
+                title="No jobs"
+                description="Run detection, diarization, exports or training (train worker required) from an episode or the models page. New jobs appear here automatically while this page is open."
+                icon={<ListChecks size={28} />}
+              />
+            )
           ) : (
             <ul className="divide-y divide-border">
               {jobs.map((job) => {
                 const isExpanded = expandedId === job.id;
                 const detailId = `job-detail-${job.id}`;
+                const kindLabel = jobKindDisplayLabel(job.kind);
+                const percent = jobProgressPercent(job);
+                const duration = formatJobDuration(job);
+                const createdRelative = formatRelativeTime(job.created_at);
                 return (
                   <li key={job.id} className="py-4 first:pt-0 last:pb-0">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -187,7 +214,7 @@ export function JobsPage() {
                             type="button"
                             aria-expanded={isExpanded}
                             aria-controls={isExpanded ? detailId : undefined}
-                            aria-label={`${jobKindLabel(job.kind)}, created ${formatDateTime(job.created_at) ?? "—"}`}
+                            aria-label={`${kindLabel}, created ${formatDateTime(job.created_at) ?? "—"}`}
                             className="focus-ring touch-target flex cursor-pointer items-center gap-2 rounded-sm text-start"
                             onClick={() => toggleJob(job)}
                           >
@@ -196,14 +223,13 @@ export function JobsPage() {
                             ) : (
                               <ChevronRight size={14} className="text-fg-subtle" />
                             )}
-                            <span className="font-medium text-fg">{jobKindLabel(job.kind)}</span>
+                            <span className="font-medium text-fg">{kindLabel}</span>
                           </button>
-                          <Badge variant={STATUS_VARIANT[job.status]}>
-                            {jobStatusLabel(job.status)}
-                          </Badge>
+                          <JobStatusPill status={job.status} />
                         </div>
                         <p className="mt-1 text-xs text-fg-muted">
                           {formatDateTime(job.created_at) ?? "—"}
+                          {createdRelative ? <> · {createdRelative}</> : null}
                           {job.episode_id ? (
                             <>
                               {" · "}
@@ -219,7 +245,7 @@ export function JobsPage() {
                       </div>
                       <div className="flex items-center gap-2">
                         <span className="text-xs tabular-nums text-fg-muted">
-                          {Math.round(job.progress * 100)}%
+                          {percent != null ? `${Math.round(percent)}%` : "Progress unknown"}
                         </span>
                         {job.status === "queued" || job.status === "running" ? (
                           <Button
@@ -234,19 +260,15 @@ export function JobsPage() {
                         ) : null}
                       </div>
                     </div>
-                    <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-bg-muted">
-                      <div
-                        className={`h-full rounded-full ${
-                          job.status === "failed" ? "bg-danger" : "bg-accent-500"
-                        }`}
-                        style={{ width: `${Math.max(2, job.progress * 100)}%` }}
-                      />
+                    <div className="mt-2">
+                      <JobProgress job={job} label={`${kindLabel} progress`} />
                     </div>
                     {isExpanded ? (
                       <div id={detailId} className="mt-3 space-y-2">
                         <div className="space-y-1 text-xs text-fg-muted">
                           <p>Started: {formatDateTime(job.started_at) ?? "—"}</p>
                           <p>Finished: {formatDateTime(job.finished_at) ?? "—"}</p>
+                          {duration ? <p>Duration: {duration}</p> : null}
                         </div>
                         {job.status === "failed" && job.message ? (
                           <p className="break-words text-xs text-fg-muted">
