@@ -11,7 +11,7 @@ import {
   PageLayout,
 } from "@ui";
 import { Mic, ScanFace } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import {
   api,
@@ -24,15 +24,13 @@ import { operatorMessage } from "../api/errors";
 import { jobStatusLabel } from "../api/format";
 import { QUERY_KEYS } from "../api/query-keys";
 import type {
-  CarryoverPreview,
   EpisodeDetail,
   FaceCluster,
   FaceClusters,
   FaceTrack,
-  IdentitySuggestions,
   MatchOverview,
-  Person,
-  SeedProposal,
+  Page,
+  SpeakerTurn,
   Voiceprint,
 } from "../api/types";
 import { CarryoverPanel } from "../features/review/CarryoverPanel";
@@ -89,39 +87,18 @@ interface LoadOptions {
 
 export function MappingPage() {
   const { id = "" } = useParams<{ id: string }>();
-  // Latest episode id, for the stale-response guard in load(): a
-  // continuation whose captured id no longer matches must not touch state,
-  // or navigating A→B with a slow A would let A overwrite B (and A's
-  // `finally` clear B's loading state).
-  const currentIdRef = useRef(id);
-  currentIdRef.current = id;
-  const [episode, setEpisode] = useState<EpisodeDetail | null>(null);
-  const [showName, setShowName] = useState("");
-  const [subjects, setSubjects] = useState<Subject[]>([]);
-  const [rows, setRows] = useState<MatchOverview[]>([]);
-  // The roster is loaded with the case file and consumed by the identity panel.
-  const [people, setPeople] = useState<Person[]>([]);
-  const [tracks, setTracks] = useState<FaceTrack[]>([]);
+  // All server state below is rendered directly from useQuery data (keyed by
+  // episode/show id, so navigating A->B cannot leak state across episodes and
+  // superseded fetches are signal-cancelled). Local state is only genuine UI
+  // state: drafts, selection, dismissals, announcements, save-slot flags.
   const [drafts, setDrafts] = useState<Record<string, ReviewDraft>>({});
-  // Advisory identity suggestions; a failed read only marks them unavailable.
-  const [suggestions, setSuggestions] = useState<IdentitySuggestions | null>(null);
-  const [suggestionsUnavailable, setSuggestionsUnavailable] = useState(false);
   // Dismissals live for the page session (not localStorage), keyed by cluster
   // and reset when the episode changes.
   const [dismissedClusters, setDismissedClusters] = useState<Set<string>>(new Set());
-  // Voiceprints are fetched lazily by the voice exhibit and cached per person.
-  const [voiceprintsByPerson, setVoiceprintsByPerson] = useState<
-    Record<string, Voiceprint[] | undefined>
-  >({});
   const [selectedCluster, setSelectedCluster] = useState<string | null>(null);
-  const [faceOverview, setFaceOverview] = useState<FaceClusters | null>(null);
-  const [faceUnavailable, setFaceUnavailable] = useState(false);
   const [selectedFaceKey, setSelectedFaceKey] = useState<string | null>(null);
-  const [seedProposals, setSeedProposals] = useState<SeedProposal[] | null>(null);
   const [savingFace, setSavingFace] = useState(false);
-  // Advisory carry-over preview: a failed read leaves the case file usable
-  // and simply shows no panel, exactly like suggestions and face clusters.
-  const [carryoverPreview, setCarryoverPreview] = useState<CarryoverPreview | null>(null);
+  // Carry-over confirm failures are page-local; the preview read itself is a query.
   const [carryoverError, setCarryoverError] = useState<string | null>(null);
   const [savingCarryover, setSavingCarryover] = useState(false);
   const [faceError, setFaceError] = useState<{
@@ -138,11 +115,9 @@ export function MappingPage() {
   } | null>(null);
   const [mergeOpen, setMergeOpen] = useState(false);
   const [splitOpen, setSplitOpen] = useState(false);
-  const [loading, setLoading] = useState(true);
   // Bumped by write-triggered (quiet) reloads so the self-fetching
   // audit/unattributed sections refetch attribution after a confirmation.
   const [attributionRefreshKey, setAttributionRefreshKey] = useState(0);
-  const [error, setError] = useState<unknown>(null);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   // One polite live region announces write outcomes; the inline messages stay
@@ -161,9 +136,9 @@ export function MappingPage() {
   };
   const { jobs, refresh: refreshJobs } = useEpisodeJobs(id);
   const queryClient = useQueryClient();
-  // Case-file reads are TanStack queries keyed by episode/show; load() below
-  // refetches them through the same cache (fetchQuery, staleTime 0) so the
-  // draft/selection reconciliation runs on fresh server data after writes.
+  // Case-file reads: every query result is rendered below. Subjects are a
+  // pure derivation (useMemo over buildSubjects); only drafts/selection are
+  // reconciled into local state when the core data signature changes.
   const episodeQuery = useQuery({
     queryKey: QUERY_KEYS.episodes.detail(id),
     queryFn: ({ signal }) => api.getEpisode(id, signal),
@@ -175,59 +150,167 @@ export function MappingPage() {
     queryFn: ({ signal }) => api.getShow(showIdForReads, signal),
     enabled: Boolean(showIdForReads),
   });
-  void showQuery;
   const matchesQuery = useQuery({
     queryKey: QUERY_KEYS.episodes.matches(id),
     queryFn: ({ signal }) => api.listMatches(id, signal),
     enabled: Boolean(id),
   });
-  void matchesQuery;
   const peopleQuery = useQuery({
     queryKey: QUERY_KEYS.people.list(showIdForReads),
     queryFn: ({ signal }) => api.listPeople(showIdForReads, "", 500, signal),
     enabled: Boolean(showIdForReads),
   });
-  void peopleQuery;
   const tracksQuery = useQuery({
     queryKey: QUERY_KEYS.episodes.trackPage(id),
     queryFn: ({ signal }) => api.listTracks(id, 500, 0, signal),
     enabled: Boolean(id),
   });
-  void tracksQuery;
   const turnsQuery = useQuery({
     queryKey: QUERY_KEYS.episodes.turns(id),
     queryFn: ({ signal }) => api.listAllTurns(id, 500, signal),
     enabled: Boolean(id),
   });
-  void turnsQuery;
+  // Advisory reads settle into their own state: a failed suggestions/face/
+  // seed/carryover read must not blank the case file or block stamping.
   const suggestionsQuery = useQuery({
     queryKey: QUERY_KEYS.episodes.identitySuggestions(id),
     queryFn: ({ signal }) => api.getIdentitySuggestions(id, signal),
     enabled: Boolean(id),
     retry: false,
   });
-  void suggestionsQuery;
   const faceClustersQuery = useQuery({
     queryKey: QUERY_KEYS.episodes.faceClusters(id),
     queryFn: ({ signal }) => api.listFaceClusters(id, signal),
     enabled: Boolean(id),
     retry: false,
   });
-  void faceClustersQuery;
   const seedQuery = useQuery({
     queryKey: QUERY_KEYS.episodes.seedProposals(id),
     queryFn: ({ signal }) => api.getSeedProposals(id, signal),
     enabled: Boolean(id),
     retry: false,
   });
-  void seedQuery;
   const carryoverQuery = useQuery({
     queryKey: QUERY_KEYS.episodes.carryoverPreview(id),
     queryFn: ({ signal }) => api.getCarryoverPreview(id, signal),
     enabled: Boolean(id),
     retry: false,
   });
-  void carryoverQuery;
+
+  const episode = episodeQuery.data ?? null;
+  const showName = showQuery.data?.name ?? "";
+  const rows = matchesQuery.data ?? [];
+  const people = peopleQuery.data?.items ?? [];
+  const tracks = tracksQuery.data?.items ?? [];
+  const turns = turnsQuery.data ?? [];
+  const subjects = useMemo(
+    () => (episode ? buildSubjects({ episode, matches: rows, tracks, turns }) : ([] as Subject[])),
+    [episode, rows, tracks, turns],
+  );
+  const suggestions = suggestionsQuery.data ?? null;
+  const suggestionsUnavailable = suggestionsQuery.isError;
+  const faceOverview = faceClustersQuery.data ?? null;
+  const faceUnavailable = faceClustersQuery.isError;
+  const faceClusters = faceOverview?.clusters ?? [];
+  const seedProposals = seedQuery.data?.proposals ?? null;
+  const carryoverPreview = carryoverQuery.data ?? null;
+  const coreLoading =
+    episodeQuery.isPending ||
+    matchesQuery.isPending ||
+    tracksQuery.isPending ||
+    turnsQuery.isPending ||
+    (Boolean(showIdForReads) && (showQuery.isPending || peopleQuery.isPending));
+  const coreError =
+    episodeQuery.error ??
+    showQuery.error ??
+    matchesQuery.error ??
+    peopleQuery.error ??
+    tracksQuery.error ??
+    turnsQuery.error;
+
+  // --- Draft/selection reconciliation (pure transform over query data) ---
+  // load() records its options here before refetching; when the core data
+  // signature changes, this transform derives the next drafts (fresh from
+  // filed rows + mic prefills, merging preserved dirty drafts when asked)
+  // and the next selections. Render-phase adjustment per React guidance.
+  const pendingOptionsRef = useRef<LoadOptions>({});
+  const prevCoreSigRef = useRef<string | null>(null);
+  const prevRowsRef = useRef<MatchOverview[]>([]);
+  const prevFaceTracksRef = useRef<Map<string, string[]>>(new Map());
+  const coreReady = Boolean(
+    episodeQuery.data &&
+      showQuery.data &&
+      matchesQuery.data &&
+      peopleQuery.data &&
+      tracksQuery.data &&
+      turnsQuery.data,
+  );
+  const coreSig = coreReady
+    ? [
+        episodeQuery.dataUpdatedAt,
+        showQuery.dataUpdatedAt,
+        matchesQuery.dataUpdatedAt,
+        peopleQuery.dataUpdatedAt,
+        tracksQuery.dataUpdatedAt,
+        turnsQuery.dataUpdatedAt,
+      ].join(":")
+    : null;
+  if (coreSig !== null && prevCoreSigRef.current !== coreSig) {
+    prevCoreSigRef.current = coreSig;
+    const options = pendingOptionsRef.current;
+    pendingOptionsRef.current = {};
+    const rowByClusterLoaded = new Map(rows.map((row) => [row.cluster, row]));
+    const nextDrafts: Record<string, ReviewDraft> = {};
+    for (const subject of subjects) {
+      const row = rowByClusterLoaded.get(subject.cluster);
+      const draft = row ? draftFromRow(row) : { ...EMPTY_DRAFT };
+      // Dedicated-mic prefill: a draft-only suggestion from a unique
+      // normalised name/alias/mic-title match, only while the filed match
+      // has no person yet. Never auto-confirmed.
+      if (!draft.personId && !row?.person_id) {
+        let prefilled = micPrefillsRef.current.get(subject.cluster);
+        if (!prefilled) {
+          const found = micPrefillPersonId(subject.micKey, people);
+          if (found) {
+            micPrefillsRef.current.set(subject.cluster, found);
+            prefilled = found;
+          }
+        }
+        if (prefilled) draft.personId = prefilled;
+      }
+      nextDrafts[subject.cluster] = draft;
+    }
+    if (options.preserveDrafts) {
+      // A stamp/withdraw/merge reload must not silently discard edits the
+      // user has pending on other subjects, including clusters that have
+      // turns but no match row yet (they are absent from nextDrafts).
+      const previousRows = new Map(prevRowsRef.current.map((row) => [row.cluster, row]));
+      const liveClusters = new Set(subjects.map((subject) => subject.cluster));
+      for (const [cluster, draft] of Object.entries(drafts)) {
+        if (!liveClusters.has(cluster)) continue;
+        const row = previousRows.get(cluster);
+        const edited =
+          draft.personId !== (row?.person_id ?? "") ||
+          draft.faceTrackId !== (row?.face_track_id ?? "");
+        if (edited) nextDrafts[cluster] = draft;
+      }
+    }
+    setDrafts(nextDrafts);
+    setSelectedCluster((current) => nextSelectedCluster(subjects, current, options.after));
+    setSelectedFaceKey((current) =>
+      resolveFaceSelection({
+        explicitKey: options.faceKeyAfter,
+        currentKey: current,
+        previousTracksByKey: prevFaceTracksRef.current,
+        freshClusters: faceClusters,
+      }),
+    );
+    if (options.quiet) setAttributionRefreshKey((key) => key + 1);
+    prevRowsRef.current = rows;
+    prevFaceTracksRef.current = new Map(
+      faceClusters.map((cluster) => [cluster.key, cluster.track_ids] as const),
+    );
+  }
 
   const exportMut = useMutation({ mutationFn: () => api.exportEpisode(id) });
   const enrollVoiceMut = useMutation({
@@ -259,216 +342,78 @@ export function MappingPage() {
       api.setFaceTrackExcluded(id, vars.trackId, vars.excluded),
   });
 
-  // Resolves to the subjects just loaded (undefined when the load failed
-  // or there is no episode), so write handlers can name a subject from
-  // fresh state instead of the stale closure.
+  // Refresh the case file after a write (or on retry / job completion):
+  // record the reconciliation options, snapshot the previous face-cluster
+  // membership (keys are recomputed server-side per read, so selection is
+  // re-derived from tracks, never retained by key string alone), then
+  // refetch every case-file query. The render-phase transform above consumes
+  // the options when the fresh data lands. Resolves to the subjects just
+  // loaded (undefined when there is no episode), so write handlers can name
+  // a subject from fresh data instead of a stale closure.
   const load = async (options: LoadOptions = {}): Promise<Subject[] | undefined> => {
-    if (!id) {
-      setLoading(false);
-      return undefined;
-    }
-    const requestedId = id;
-    const isCurrent = () => currentIdRef.current === requestedId;
-    if (!options.quiet) setLoading(true);
-    setError(null);
-    // Snapshot the previous clusters' membership before any await: keys are
-    // recomputed server-side per read, so selection is re-derived from
-    // tracks, never retained by key string alone.
-    const previousTracksByKey = new Map(
-      (faceOverview?.clusters ?? []).map((cluster) => [cluster.key, cluster.track_ids] as const),
+    if (!id) return undefined;
+    pendingOptionsRef.current = options;
+    const cachedFace = queryClient.getQueryData<FaceClusters>(QUERY_KEYS.episodes.faceClusters(id));
+    prevFaceTracksRef.current = new Map(
+      (cachedFace?.clusters ?? []).map((cluster) => [cluster.key, cluster.track_ids] as const),
     );
-    try {
-      const detail = await queryClient.fetchQuery({
-        queryKey: QUERY_KEYS.episodes.detail(id),
-        queryFn: ({ signal }) => api.getEpisode(id, signal),
-        staleTime: 0,
-      });
-      const settled = <T,>(promise: Promise<T>) =>
-        promise.then(
-          (value) => ({ ok: true as const, value }),
-          () => ({ ok: false as const }),
-        );
-      const [
-        show,
-        matches,
-        peoplePage,
-        trackPage,
-        turns,
-        suggestionResult,
-        faceResult,
-        proposalResult,
-        carryoverResult,
-      ] = await Promise.all([
-        queryClient.fetchQuery({
-          queryKey: QUERY_KEYS.shows.detail(detail.show_id),
-          queryFn: ({ signal }) => api.getShow(detail.show_id, signal),
-          staleTime: 0,
-        }),
-        queryClient.fetchQuery({
-          queryKey: QUERY_KEYS.episodes.matches(id),
-          queryFn: ({ signal }) => api.listMatches(id, signal),
-          staleTime: 0,
-        }),
-        queryClient.fetchQuery({
-          queryKey: QUERY_KEYS.people.list(detail.show_id),
-          queryFn: ({ signal }) => api.listPeople(detail.show_id, "", 500, signal),
-          staleTime: 0,
-        }),
-        queryClient.fetchQuery({
-          queryKey: QUERY_KEYS.episodes.trackPage(id),
-          queryFn: ({ signal }) => api.listTracks(id, 500, 0, signal),
-          staleTime: 0,
-        }),
-        queryClient.fetchQuery({
-          queryKey: QUERY_KEYS.episodes.turns(id),
-          queryFn: ({ signal }) => api.listAllTurns(id, 500, signal),
-          staleTime: 0,
-        }),
-        // Suggestions are advisory: a failed read must not blank the case
-        // file or block stamping, so it settles into its own state.
-        settled(
-          queryClient.fetchQuery({
-            queryKey: QUERY_KEYS.episodes.identitySuggestions(id),
-            queryFn: ({ signal }) => api.getIdentitySuggestions(id, signal),
-            staleTime: 0,
-            retry: false,
-          }),
-        ),
-        // Face clusters are advisory in the same way: a failed read leaves
-        // the subject review usable, with the face rail marked unavailable.
-        settled(
-          queryClient.fetchQuery({
-            queryKey: QUERY_KEYS.episodes.faceClusters(id),
-            queryFn: ({ signal }) => api.listFaceClusters(id, signal),
-            staleTime: 0,
-            retry: false,
-          }),
-        ),
-        settled(
-          queryClient.fetchQuery({
-            queryKey: QUERY_KEYS.episodes.seedProposals(id),
-            queryFn: ({ signal }) => api.getSeedProposals(id, signal),
-            staleTime: 0,
-            retry: false,
-          }),
-        ),
-        settled(
-          queryClient.fetchQuery({
-            queryKey: QUERY_KEYS.episodes.carryoverPreview(id),
-            queryFn: ({ signal }) => api.getCarryoverPreview(id, signal),
-            staleTime: 0,
-            retry: false,
-          }),
-        ),
-      ]);
-
-      if (!isCurrent()) return undefined;
-      const nextSubjects = buildSubjects({
-        episode: detail,
-        matches,
-        tracks: trackPage.items,
-        turns,
-      });
-      const rowByClusterLoaded = new Map(matches.map((row) => [row.cluster, row]));
-      const nextDrafts: Record<string, ReviewDraft> = {};
-      for (const subject of nextSubjects) {
-        const row = rowByClusterLoaded.get(subject.cluster);
-        const draft = row ? draftFromRow(row) : { ...EMPTY_DRAFT };
-        // Dedicated-mic prefill: a draft-only suggestion from a unique
-        // normalised name/alias/mic-title match, only while the filed match
-        // has no person yet. Never auto-confirmed.
-        if (!draft.personId && !row?.person_id) {
-          let prefilled = micPrefillsRef.current.get(subject.cluster);
-          if (!prefilled) {
-            const found = micPrefillPersonId(subject.micKey, peoplePage.items);
-            if (found) {
-              micPrefillsRef.current.set(subject.cluster, found);
-              prefilled = found;
-            }
-          }
-          if (prefilled) draft.personId = prefilled;
-        }
-        nextDrafts[subject.cluster] = draft;
-      }
-      const nextFaceClusters = faceResult.ok ? faceResult.value.clusters : [];
-
-      setEpisode(detail);
-      setShowName(show.name);
-      setRows(matches);
-      setPeople(peoplePage.items);
-      setTracks(trackPage.items);
-      setSubjects(nextSubjects);
-      if (suggestionResult.ok) {
-        setSuggestions(suggestionResult.value);
-        setSuggestionsUnavailable(false);
-      } else {
-        setSuggestions(null);
-        setSuggestionsUnavailable(true);
-      }
-      if (faceResult.ok) {
-        setFaceOverview(faceResult.value);
-        setFaceUnavailable(false);
-      } else {
-        setFaceOverview(null);
-        setFaceUnavailable(true);
-      }
-      setSeedProposals(proposalResult.ok ? proposalResult.value.proposals : null);
-      setCarryoverPreview(carryoverResult.ok ? carryoverResult.value : null);
-      setSelectedFaceKey((current) =>
-        resolveFaceSelection({
-          explicitKey: options.faceKeyAfter,
-          currentKey: current,
-          previousTracksByKey,
-          freshClusters: nextFaceClusters,
-        }),
-      );
-      setDrafts((currentDrafts) => {
-        if (!options.preserveDrafts) return nextDrafts;
-        // A stamp/withdraw/merge reload must not silently discard edits the
-        // user has pending on other subjects, including clusters that have
-        // turns but no match row yet (they are absent from `nextDrafts`).
-        const preserved = { ...nextDrafts };
-        const previousRows = new Map(rows.map((row) => [row.cluster, row]));
-        const liveClusters = new Set(nextSubjects.map((subject) => subject.cluster));
-        for (const [cluster, draft] of Object.entries(currentDrafts)) {
-          if (!liveClusters.has(cluster)) continue;
-          const row = previousRows.get(cluster);
-          const edited =
-            draft.personId !== (row?.person_id ?? "") ||
-            draft.faceTrackId !== (row?.face_track_id ?? "");
-          if (edited) preserved[cluster] = draft;
-        }
-        return preserved;
-      });
-      setSelectedCluster((current) => nextSelectedCluster(nextSubjects, current, options.after));
-      if (options.quiet) setAttributionRefreshKey((key) => key + 1);
-      return nextSubjects;
-    } catch (err) {
-      if (isCurrent()) setError(err);
-      return undefined;
-    } finally {
-      if (isCurrent()) setLoading(false);
+    const showId =
+      queryClient.getQueryData<EpisodeDetail>(QUERY_KEYS.episodes.detail(id))?.show_id ??
+      showIdForReads;
+    const keys: Array<readonly unknown[]> = [
+      QUERY_KEYS.episodes.detail(id),
+      QUERY_KEYS.episodes.matches(id),
+      QUERY_KEYS.episodes.trackPage(id),
+      QUERY_KEYS.episodes.turns(id),
+      QUERY_KEYS.episodes.identitySuggestions(id),
+      QUERY_KEYS.episodes.faceClusters(id),
+      QUERY_KEYS.episodes.seedProposals(id),
+      QUERY_KEYS.episodes.carryoverPreview(id),
+    ];
+    if (showId) {
+      keys.push(QUERY_KEYS.shows.detail(showId), QUERY_KEYS.people.list(showId));
     }
+    await Promise.all(
+      keys.map((queryKey) => queryClient.refetchQueries({ queryKey, exact: true })),
+    );
+    const ep = queryClient.getQueryData<EpisodeDetail>(QUERY_KEYS.episodes.detail(id));
+    if (!ep) return undefined;
+    return buildSubjects({
+      episode: ep,
+      matches: queryClient.getQueryData<MatchOverview[]>(QUERY_KEYS.episodes.matches(id)) ?? [],
+      tracks:
+        queryClient.getQueryData<Page<FaceTrack>>(QUERY_KEYS.episodes.trackPage(id))?.items ?? [],
+      turns: queryClient.getQueryData<SpeakerTurn[]>(QUERY_KEYS.episodes.turns(id)) ?? [],
+    });
   };
 
   useEffect(() => {
-    // A new episode is a new review session: dismissals never leak across it.
+    // A new episode is a new review session: dismissals never leak across it,
+    // and the next core-data arrival re-derives drafts/selection from scratch.
     setDismissedClusters(new Set());
     micPrefillsRef.current = new Map();
     setSelectedFaceKey(null);
     setFaceError(null);
-    setCarryoverPreview(null);
     setCarryoverError(null);
-    void load();
+    pendingOptionsRef.current = {};
+    prevCoreSigRef.current = null;
+    prevRowsRef.current = [];
+    prevFaceTracksRef.current = new Map();
   }, [id]);
 
   const completedJobs = jobs
     .filter((job) => job.status === "succeeded")
     .map((job) => job.id)
     .join(",");
+  const prevCompletedRef = useRef("");
   useEffect(() => {
-    if (completedJobs) void load();
-    // Reload the case file when an analysis job finishes while this page is open.
+    // Reload the case file when an analysis job finishes while this page is
+    // open. The first sighting only primes the ref, so mount does not
+    // double-fetch reads the queries are already performing.
+    if (prevCompletedRef.current === completedJobs) return;
+    const first = prevCompletedRef.current === "";
+    prevCompletedRef.current = completedJobs;
+    if (!first && completedJobs) void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [completedJobs]);
 
@@ -511,9 +456,12 @@ export function MappingPage() {
     setSelectedFaceKey(key);
   };
 
-  const handleVoiceprintsChange = useCallback((personId: string, prints: Voiceprint[]) => {
-    setVoiceprintsByPerson((current) => ({ ...current, [personId]: prints }));
-  }, []);
+  const handleVoiceprintsChange = useCallback(
+    (personId: string, prints: Voiceprint[]) => {
+      queryClient.setQueryData<Voiceprint[]>(QUERY_KEYS.people.voiceprints(personId), prints);
+    },
+    [queryClient],
+  );
 
   const rowByCluster = new Map(rows.map((row) => [row.cluster, row]));
   const dirtySubjects = subjects.filter((subject) => {
@@ -524,7 +472,6 @@ export function MappingPage() {
     );
   });
   const clearedCount = subjects.filter(clearedSubject).length;
-  const faceClusters = faceOverview?.clusters ?? [];
   // Faces count people with face evidence (filed subjects plus confirmed
   // face-cluster assignments), each person once.
   const faceCount = personsWithFaceEvidence(subjects, faceClusters).size;
@@ -537,7 +484,7 @@ export function MappingPage() {
     const personId = draft.personId || subject.personId || "";
     if (!personId || countedVoicePersons.has(personId)) continue;
     countedVoicePersons.add(personId);
-    const cached = voiceprintsByPerson[personId];
+    const cached = queryClient.getQueryData<Voiceprint[]>(QUERY_KEYS.people.voiceprints(personId));
     const hasVoice =
       cached !== undefined
         ? cached.length > 0
@@ -569,9 +516,13 @@ export function MappingPage() {
   // Only the selected draft person's cache is shown; a fetch that has not
   // resolved yet falls back to the committed row's voiceprint so the gate
   // does not flicker on first render.
-  const selectedVoiceprints = selectedDraft.personId
-    ? voiceprintsByPerson[selectedDraft.personId]
-    : undefined;
+  const selectedVoiceprintsQuery = useQuery({
+    queryKey: QUERY_KEYS.people.voiceprints(selectedDraft.personId),
+    queryFn: ({ signal }) => api.listVoiceprints(selectedDraft.personId, signal),
+    enabled: Boolean(selectedDraft.personId),
+    retry: false,
+  });
+  const selectedVoiceprints = selectedDraft.personId ? selectedVoiceprintsQuery.data : undefined;
   const voiceOnFile = selectedDraft.personId
     ? selectedVoiceprints !== undefined
       ? selectedVoiceprints.length > 0
@@ -616,21 +567,23 @@ export function MappingPage() {
       if (!voiceOnFile) {
         await enrollVoiceMut.mutateAsync({ personId, cluster });
         try {
-          const prints = await queryClient.fetchQuery({
+          await queryClient.refetchQueries({
             queryKey: QUERY_KEYS.people.voiceprints(personId),
-            queryFn: ({ signal }) => api.listVoiceprints(personId, signal),
-            staleTime: 0,
+            exact: true,
+            type: "all",
           });
+          const prints = queryClient.getQueryData<Voiceprint[]>(
+            QUERY_KEYS.people.voiceprints(personId),
+          );
+          if (!prints) throw new Error("Voiceprint refresh returned no data.");
           handleVoiceprintsChange(personId, prints);
         } catch {
           // The enrollment itself succeeded, so a failed refresh must not
           // abort the confirmation. Drop the cached list; the reload below
           // reads the voiceprint flag from the match overview instead.
-          setVoiceprintsByPerson((current) => {
-            if (!(personId in current)) return current;
-            const next = { ...current };
-            delete next[personId];
-            return next;
+          queryClient.removeQueries({
+            queryKey: QUERY_KEYS.people.voiceprints(personId),
+            exact: true,
           });
         }
       }
@@ -980,10 +933,10 @@ export function MappingPage() {
       >
         {announcement ? <span key={announcement.nonce}>{announcement.message}</span> : null}
       </div>
-      {loading ? (
+      {coreLoading ? (
         <Loading label="Loading case file…" />
-      ) : error ? (
-        <ErrorState error={error} onRetry={() => void load()} />
+      ) : coreError ? (
+        <ErrorState error={coreError} onRetry={() => void load()} />
       ) : !episode ? null : (
         <div className="space-y-4">
           {exportError ? <Alert variant="danger">{exportError}</Alert> : null}
@@ -1059,14 +1012,14 @@ export function MappingPage() {
                 <div className="min-w-0 space-y-4 lg:col-span-1">
                   {subjects.length > 0 ? (
                     <SubjectQueue
-                      loading={loading}
+                      loading={coreLoading}
                       subjects={subjects}
                       selectedCluster={selectedFace ? null : selectedCluster}
                       onSelect={selectSubject}
                     />
                   ) : null}
                   <FaceClusterQueue
-                    loading={loading}
+                    loading={coreLoading}
                     clusters={faceClusters}
                     selectedKey={selectedFaceKey}
                     onSelect={selectFaceCluster}
@@ -1132,7 +1085,11 @@ export function MappingPage() {
                       saving={savingAny}
                       stampError={selectedError}
                       onPersonChange={(personId) => updateDraft(selected.cluster, { personId })}
-                      onPeopleChange={setPeople}
+                      onPeopleChange={() =>
+                        void queryClient.invalidateQueries({
+                          queryKey: QUERY_KEYS.people.list(episode.show_id),
+                        })
+                      }
                       onDismissSuggestions={() =>
                         setDismissedClusters((current) => new Set(current).add(selected.cluster))
                       }
