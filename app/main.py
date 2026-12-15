@@ -20,11 +20,15 @@ from app import models as _models  # noqa: F401  (populate MODEL_REGISTRY)
 from app import repositories as _repositories  # noqa: F401  (populate REPOSITORY_REGISTRY)
 from app.api import api_router
 from app.api.errors import install_error_handlers
-from app.api.middleware import SetupGateMiddleware, TrustedHostMiddleware
+from app.api.middleware import (
+    RequestIdMiddleware,
+    SetupGateMiddleware,
+    TrustedHostMiddleware,
+)
 from app.checks import freeze_registries, validate_backends
 from app.checks import run as run_checks
 from app.config import settings
-from app.core.logging import install_access_log_redaction
+from app.core.logging import install_access_log_redaction, install_request_id_filter
 from app.db.session import engine
 from app.queue import tasks as _tasks  # noqa: F401  (populate TASK_REGISTRY)
 from app.services.setup import ensure_token_when_incomplete
@@ -34,6 +38,9 @@ logger = logging.getLogger("dossier.api")
 # Session tokens also travel in the ``token`` query parameter because media
 # elements cannot send a header; uvicorn's access log must not record them.
 install_access_log_redaction()
+# Correlation ids land on log records (and the access line) via the same
+# install point; the middleware re-runs it per request for late handlers.
+install_request_id_filter()
 
 # The built SPA is copied to app/ui by the image build. Locally, point
 # DOSSIER_UI_DIR at web/dist to exercise the same mount.
@@ -168,6 +175,12 @@ async def security_headers(request: Request, call_next: RequestResponseEndpoint)
         response.headers.setdefault("Cache-Control", "no-store")
     return response
 
+
+# Registered after the security-headers middleware above so it stays the
+# outermost user middleware: every response produced inside it - gate
+# rejections, error-handler responses, /health and /readyz - carries
+# X-Request-ID (the trusted-host/setup pair added above stays inside it).
+app.add_middleware(RequestIdMiddleware)
 
 app.include_router(api_router)
 

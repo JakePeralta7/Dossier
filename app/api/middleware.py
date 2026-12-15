@@ -1,6 +1,13 @@
-"""Pure-ASGI host/gating middleware (HTTP + WebSocket aware).
+"""Pure-ASGI host/gating/correlation middleware (HTTP + WebSocket aware).
 
-Two guards, outermost first (see ``app.main``):
+Three layers, outermost first (see ``app.main``):
+
+- :class:`RequestIdMiddleware` - ``X-Request-ID`` correlation. Resolves a
+  validated inbound id (or generates a UUID), binds it in
+  ``app.core.logging.request_id_var`` for the request, and stamps it on
+  every HTTP response start, so gate/error/health responses carry it too.
+  WebSocket scopes get the contextvar/state binding only (there is no
+  ``http.response.start`` to stamp); lifespan scopes pass through.
 
 - :class:`TrustedHostMiddleware` - the post-setup DNS-rebinding defense.
   A ``Host`` outside ``settings.trusted_host_set`` (configured hosts plus
@@ -16,7 +23,7 @@ Two guards, outermost first (see ``app.main``):
   setup completes, ``/setup/*`` answers 404 (lockout; re-setup is a
   host-side operation with no endpoint).
 
-Both read ``setup_complete`` live from disk per request (``Settings``
+The host/gate pair read ``setup_complete`` live from disk per request (``Settings``
 property), so completing the wizard in this process opens the gate
 without a restart. A malformed persisted file fails closed as 503.
 Error bodies are fixed strings - secret-free by construction.
@@ -24,13 +31,61 @@ Error bodies are fixed strings - secret-free by construction.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
+import re
+import uuid
 from typing import Any
 
 from app.config import settings
+from app.core.logging import install_request_id_filter, request_id_var
 from app.services.setup import parse_host_header
 
+logger = logging.getLogger("dossier.api")
+
 _ALLOWLIST_EXACT = frozenset({"/health", "/readyz"})
+
+#: Inbound ``X-Request-ID`` acceptance bound. The gateway echoes any
+#: non-blank inbound id; DT3 deliberately tightens that: only ids of at
+#: most 128 chars matching ``[A-Za-z0-9][A-Za-z0-9\-._]*`` are echoed
+#: (UUIDs, ULIDs, hex and hyphenated correlation ids all qualify).
+#: Anything else — oversized, embedded spaces, control characters,
+#: non-ASCII, leading punctuation — is never reflected; a generated
+#: UUID replaces it. Surrounding whitespace is stripped first (the
+#: gateway's ``strip()``), so quoted padding does not invalidate an id.
+MAX_REQUEST_ID_LENGTH = 128
+_REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9\-._]{0,127}")
+
+#: Body sent when a downstream exception escapes before any response
+#: started; the house ``InternalError`` envelope from ``app.api.errors``.
+_UNHANDLED_EXCEPTION_BODY = b'{"code": "InternalError", "detail": "internal server error"}'
+
+
+def _resolve_request_id(raw: str | None) -> str:
+    """Echo ``raw`` when it is a valid inbound id, else generate a UUID.
+
+    Generation mirrors the gateway's request-id precedent:
+    ``str(uuid.uuid4())`` (canonical hyphenated form).
+    """
+
+    candidate = (raw or "").strip()
+    if (
+        candidate
+        and len(candidate) <= MAX_REQUEST_ID_LENGTH
+        and _REQUEST_ID_PATTERN.fullmatch(candidate)
+    ):
+        return candidate
+    return str(uuid.uuid4())
+
+
+def _request_id_from_scope(scope: dict[str, Any]) -> str | None:
+    """First ``X-Request-ID`` header value (latin-1 decoded), if present."""
+
+    for name, value in scope.get("headers") or []:
+        if bytes(name).lower() == b"x-request-id":
+            return bytes(value).decode("latin-1")
+    return None
 
 
 def _is_setup_path(path: str) -> bool:
@@ -161,4 +216,93 @@ class SetupGateMiddleware:
         await self.app(scope, receive, send)
 
 
-__all__ = ["SetupGateMiddleware", "TrustedHostMiddleware"]
+class RequestIdMiddleware:
+    """Echo-or-generate ``X-Request-ID`` on every HTTP response.
+
+    Pure ASGI (not ``BaseHTTPMiddleware``) so the contextvar is visible to
+    the whole downstream handling and responses are not buffered, mirroring
+    the gateway trace middleware. Registered last in ``app.main`` so it
+    stays outermost: responses produced by the trusted-host/setup gates,
+    the security-headers middleware, error handlers and the health
+    endpoints all carry the header. The header is stamped by rewriting
+    ``http.response.start`` (any downstream ``x-request-id`` is replaced,
+    never duplicated); body/streaming messages pass through untouched.
+
+    An unhandled exception downstream has no response yet: a plain 500 in
+    the house envelope is sent here (Starlette's outer
+    ``ServerErrorMiddleware`` sees the response has started and does not
+    send a second one) and the exception still propagates. Cancellation
+    is never synthesized into a response. The contextvar is reset in
+    ``finally`` either way, so ids never leak across requests.
+
+    WebSocket scopes bind the contextvar/state but stamp no header (no
+    ``http.response.start`` exists to stamp, and no 500 is synthesized);
+    lifespan and other scopes pass through untouched.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        scope_type = scope.get("type")
+        if scope_type not in {"http", "websocket"}:
+            await self.app(scope, receive, send)
+            return
+
+        request_id = _resolve_request_id(_request_id_from_scope(scope))
+        state = scope.get("state")
+        if not isinstance(state, dict):
+            state = {}
+            scope["state"] = state
+        state["request_id"] = request_id
+
+        install_request_id_filter()
+        token = request_id_var.set(request_id)
+        response_started = False
+
+        async def send_with_request_id(message: Any) -> None:
+            nonlocal response_started
+            if scope_type == "http" and message.get("type") == "http.response.start":
+                response_started = True
+                headers = [
+                    (name, value)
+                    for name, value in message.get("headers") or []
+                    if bytes(name).lower() != b"x-request-id"
+                ]
+                headers.append((b"x-request-id", request_id.encode("latin-1")))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_with_request_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            if scope_type == "http" and not response_started:
+                logger.exception(
+                    "unhandled exception during request handling method=%s path=%s",
+                    scope.get("method", ""),
+                    scope.get("path", ""),
+                )
+                await send_with_request_id(
+                    {
+                        "type": "http.response.start",
+                        "status": 500,
+                        "headers": [
+                            (b"content-type", b"application/json"),
+                            (
+                                b"content-length",
+                                str(len(_UNHANDLED_EXCEPTION_BODY)).encode("ascii"),
+                            ),
+                        ],
+                    }
+                )
+                await send_with_request_id(
+                    {"type": "http.response.body", "body": _UNHANDLED_EXCEPTION_BODY}
+                )
+            raise
+        finally:
+            request_id_var.reset(token)
+
+
+__all__ = ["RequestIdMiddleware", "SetupGateMiddleware", "TrustedHostMiddleware"]
