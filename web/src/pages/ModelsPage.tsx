@@ -1,3 +1,4 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
   Badge,
@@ -18,9 +19,10 @@ import {
   Textarea,
 } from "@ui";
 import { Boxes, ChevronDown, ChevronRight, Plus } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { api } from "../api/client";
 import { isEpisodeUuid } from "../api/format";
+import { QUERY_KEYS } from "../api/query-keys";
 import type { Model, ModelKind, TrainingRunCreate } from "../api/types";
 
 type KindFilter = "" | ModelKind;
@@ -80,12 +82,19 @@ const KIND_LABEL: Record<ModelKind, string> = {
 };
 
 export function ModelsPage() {
-  const [runs, setRuns] = useState<Model[]>([]);
+  const queryClient = useQueryClient();
   const [kind, setKind] = useState<KindFilter>("");
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<unknown>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [reload, setReload] = useState(0);
+  const runsQuery = useQuery({
+    queryKey: QUERY_KEYS.models.runs(kind || undefined),
+    queryFn: ({ signal }) => api.listTrainingRuns(kind || undefined, 100, 0, signal),
+  });
+  const runs = runsQuery.data?.items ?? [];
+  const loading = runsQuery.isPending;
+  const error = runsQuery.error;
+  const createRun = useMutation({
+    mutationFn: (payload: TrainingRunCreate) => api.createTrainingRun(payload),
+  });
   const [dialogOpen, setDialogOpen] = useState(false);
   const [runKind, setRunKind] = useState<ModelKind>("voice");
   const [runTask, setRunTask] = useState<RunTask>("eval");
@@ -98,26 +107,6 @@ export function ModelsPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [announcement, setAnnouncement] = useState("");
-
-  useEffect(() => {
-    let active = true;
-    const load = async () => {
-      setLoading(true);
-      setError(null);
-      try {
-        const page = await api.listTrainingRuns(kind || undefined);
-        if (active) setRuns(page.items);
-      } catch (err) {
-        if (active) setError(err);
-      } finally {
-        if (active) setLoading(false);
-      }
-    };
-    void load();
-    return () => {
-      active = false;
-    };
-  }, [kind, reload]);
 
   const columns = useMemo<Column<Model>[]>(
     () => [
@@ -280,11 +269,11 @@ export function ModelsPage() {
 
     setSubmitting(true);
     try {
-      const result = await api.createTrainingRun(payload);
+      const result = await createRun.mutateAsync(payload);
       setDialogOpen(false);
       setAnnouncement(`Run started: ${result.model.name} v${result.model.version}.`);
       setKind(result.model.kind);
-      setReload((current) => current + 1);
+      await queryClient.invalidateQueries({ queryKey: QUERY_KEYS.models.all() });
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "Could not start the run.");
     } finally {
@@ -311,24 +300,22 @@ export function ModelsPage() {
         <CardHeader
           title="Models"
           description="Eval runs store DER and identification metrics from the held-out episode; the train profile writes them."
-          actions={
-            <div className="w-40">
-              <SelectField
-                id="run-kind"
-                label="Kind"
-                value={kind}
-                onChange={(value) => setKind(value as KindFilter)}
-                options={[
-                  { value: "", label: "All kinds" },
-                  { value: "voice", label: KIND_LABEL.voice },
-                  { value: "face", label: KIND_LABEL.face },
-                  { value: "asd", label: KIND_LABEL.asd },
-                ]}
-              />
-            </div>
-          }
         />
         <CardBody>
+          <div className="mb-4 w-40">
+            <SelectField
+              id="run-kind"
+              label="Kind"
+              value={kind}
+              onChange={(value) => setKind(value as KindFilter)}
+              options={[
+                { value: "", label: "All kinds" },
+                { value: "voice", label: KIND_LABEL.voice },
+                { value: "face", label: KIND_LABEL.face },
+                { value: "asd", label: KIND_LABEL.asd },
+              ]}
+            />
+          </div>
           {!loading && !error && runs.length === 0 ? (
             <EmptyState
               title="No model runs"
@@ -346,7 +333,7 @@ export function ModelsPage() {
               keyExtractor={(model) => model.id}
               loading={loading}
               error={error}
-              onRetry={() => setReload((current) => current + 1)}
+              onRetry={() => void runsQuery.refetch()}
               onRowClick={toggle}
               isRowExpanded={(model) => expanded === model.id}
               renderExpandedRow={(model) =>

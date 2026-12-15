@@ -1,6 +1,7 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../api/client";
+import { renderWithQuery as render } from "../../test/query";
 import { UnattributedTurnsSection } from "./UnattributedTurns";
 
 vi.mock("../../api/client", () => ({

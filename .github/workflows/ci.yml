@@ -154,6 +154,9 @@ jobs:
       - name: Build
         run: pnpm run build
         working-directory: web
+      - name: Bundle budget
+        run: pnpm run check:bundle
+        working-directory: web
 
   dependency-audit:
     name: Dependency audit

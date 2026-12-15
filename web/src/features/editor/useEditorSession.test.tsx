@@ -1,9 +1,10 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { ApiError, api } from "../../api/client";
 import type { EditSession } from "../../api/types";
 import { EPISODE_ID, makeEditSession } from "../../test/fixtures";
+import { renderWithQuery as render } from "../../test/query";
 import {
   type FilmCraftEditorApi,
   type FilmCraftImportResult,

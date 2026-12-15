@@ -1,7 +1,9 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button, cn, Dialog } from "@ui";
 import { User } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../../api/client";
+import { QUERY_KEYS } from "../../api/query-keys";
 import type { Subject } from "./types";
 
 export interface MergeDialogProps {
@@ -48,8 +50,12 @@ export function MergeDialog({
   onOpenChange,
   onMerged,
 }: MergeDialogProps) {
+  const queryClient = useQueryClient();
   const [target, setTarget] = useState("");
   const [merging, setMerging] = useState(false);
+  const mergeMut = useMutation({
+    mutationFn: (intoCluster: string) => api.mergeClusters(episodeId, currentCluster, intoCluster),
+  });
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -69,7 +75,8 @@ export function MergeDialog({
     setMerging(true);
     setError(null);
     try {
-      await api.mergeClusters(episodeId, currentCluster, target);
+      await mergeMut.mutateAsync(target);
+      await queryClient.invalidateQueries({ queryKey: QUERY_KEYS.episodes.matches(episodeId) });
       onMerged(target);
       onOpenChange(false);
     } catch (err) {

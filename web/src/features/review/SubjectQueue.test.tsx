@@ -1,9 +1,10 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Combobox } from "@ui";
 import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { makeSubject } from "../../test/fixtures";
+import { renderWithQuery as render } from "../../test/query";
 import { SubjectQueue } from "./SubjectQueue";
 import { SHORTCUTS_STORAGE_KEY } from "./shortcuts";
 

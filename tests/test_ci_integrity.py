@@ -70,6 +70,16 @@ def test_ci_ruff_check_covers_training():
     assert "ruff check app tests tools migrations training" in _ci_text()
 
 
+def test_ci_web_bundle_budget_gate_is_present_and_after_build():
+    steps = _ci()["jobs"]["frontend"]["steps"]
+    names = [step.get("name") for step in steps]
+    assert "Bundle budget" in names
+    assert names.index("Bundle budget") > names.index("Build")
+    bundle_step = next(step for step in steps if step.get("name") == "Bundle budget")
+    assert bundle_step["run"] == "pnpm run check:bundle"
+    assert bundle_step["working-directory"] == "web"
+
+
 def test_ci_training_mypy_gate_is_present():
     assert "mypy training/dossier_training" in _ci_text()
 

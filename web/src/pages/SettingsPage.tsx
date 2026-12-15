@@ -1,3 +1,4 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
   Breadcrumbs,
@@ -18,9 +19,10 @@ import {
   SetupStep,
 } from "@ui";
 import { Cog } from "lucide-react";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { api, type SetupS3Input } from "../api/client";
 import { ApiError } from "../api/errors";
+import { QUERY_KEYS } from "../api/query-keys";
 import type { ModelsState, OperatorSettings, S3AddressingStyle, SetupStatus } from "../api/types";
 import { formatBytes } from "../features/resources/kinds";
 
@@ -163,12 +165,28 @@ function SetupWizard({ status }: { status: SetupStatus }) {
 
   const input = (): SetupS3Input => ({ ...baseInput(), force });
 
+  const testMut = useMutation({
+    mutationFn: (vars: { input: Omit<SetupS3Input, "force">; token: string }) =>
+      api.testS3Setup(vars.input, vars.token),
+  });
+  const completeMut = useMutation({
+    mutationFn: (vars: { input: SetupS3Input; token: string }) =>
+      api.completeSetup(vars.input, vars.token),
+  });
+  const pollQuery = useQuery({
+    queryKey: QUERY_KEYS.setup.status(),
+    queryFn: ({ signal }) => api.setupStatus(signal),
+    enabled: polling && !done,
+    refetchInterval: polling && !done ? MODELS_POLL_MS : false,
+    retry: false,
+  });
+
   const testConnection = async () => {
     setTesting(true);
     setFormError(null);
     setTestMessage(null);
     try {
-      const result = await api.testS3Setup(baseInput(), setupToken.trim());
+      const result = await testMut.mutateAsync({ input: baseInput(), token: setupToken.trim() });
       if (result.ok) {
         setTestMessage("Connection succeeded: the bucket answered a read-only check.");
       } else {
@@ -185,45 +203,31 @@ function SetupWizard({ status }: { status: SetupStatus }) {
   // Poll while a completion attempt is in flight (or a download was already
   // running when the page loaded). The polled status is the source of truth
   // for model progress, failure and completion; the long-running
-  // completeSetup promise alone is not.
+  // completeSetup promise alone is not. The poll is the shared setup-status
+  // query with a 2s refetchInterval while active.
   useEffect(() => {
-    if (!polling || done) return;
-    let alive = true;
-    const tick = async () => {
-      try {
-        const next = await api.setupStatus();
-        if (!alive) return;
-        latestStatusRef.current = next;
-        setLiveStatus(next);
-        if (next.setup_complete) {
-          setDone(true);
-          setPolling(false);
-        } else if (next.models_state === "failed") {
-          setPolling(false);
-        } else if (
-          (next.models_state === "not_started" || next.models_state === "partial") &&
-          !completingRef.current
-        ) {
-          setPolling(false);
-        }
-      } catch (err) {
-        // /setup/* locks out (404) once setup completes.
-        if (alive && err instanceof ApiError && err.status === 404) {
-          setDone(true);
-          setPolling(false);
-        }
-        // Transient poll failures keep polling.
+    const next = pollQuery.data;
+    if (next) {
+      latestStatusRef.current = next;
+      setLiveStatus(next);
+      if (next.setup_complete) {
+        setDone(true);
+        setPolling(false);
+      } else if (next.models_state === "failed") {
+        setPolling(false);
+      } else if (
+        (next.models_state === "not_started" || next.models_state === "partial") &&
+        !completingRef.current
+      ) {
+        setPolling(false);
       }
-    };
-    void tick();
-    const timer = setInterval(() => {
-      void tick();
-    }, MODELS_POLL_MS);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, [polling, done]);
+    } else if (pollQuery.error instanceof ApiError && pollQuery.error.status === 404) {
+      // /setup/* locks out (404) once setup completes.
+      setDone(true);
+      setPolling(false);
+    }
+    // Transient poll failures keep polling (refetchInterval continues).
+  }, [pollQuery.data, pollQuery.error]);
 
   const submitComplete = async (attemptInput: SetupS3Input, attemptToken: string) => {
     lastAttemptRef.current = { input: attemptInput, token: attemptToken };
@@ -233,7 +237,7 @@ function SetupWizard({ status }: { status: SetupStatus }) {
     setFormError(null);
     setTestMessage(null);
     try {
-      const result = await api.completeSetup(attemptInput, attemptToken);
+      const result = await completeMut.mutateAsync({ input: attemptInput, token: attemptToken });
       latestStatusRef.current = result;
       setLiveStatus(result);
       if (result.models_state === "failed") {
@@ -501,11 +505,13 @@ function ModelArtifacts({
   status: SetupStatus;
   onStatus: (next: SetupStatus) => void;
 }) {
+  const queryClient = useQueryClient();
   const [requesting, setRequesting] = useState(false);
   const [polling, setPolling] = useState(false);
   const [directError, setDirectError] = useState<string | null>(null);
   const requestingRef = useRef(false);
   const latestRef = useRef<SetupStatus>(status);
+  const downloadMut = useMutation({ mutationFn: () => api.downloadModels() });
 
   const modelsState = modelsStateOf(status);
   const downloading = modelsState === "downloading" || requesting;
@@ -517,37 +523,29 @@ function ModelArtifacts({
   const artifactCount =
     (status.models_total ?? 0) > 0 ? status.models_total : (status.models_done ?? 0);
 
+  const pollQuery = useQuery({
+    queryKey: QUERY_KEYS.setup.s3(),
+    queryFn: ({ signal }) => api.s3Settings(signal),
+    enabled: shouldPoll,
+    refetchInterval: shouldPoll ? MODELS_POLL_MS : false,
+  });
+  const syncedRef = useRef<SetupStatus | null>(null);
   useEffect(() => {
-    if (!shouldPoll) return;
-    let alive = true;
-    const tick = async () => {
-      try {
-        const next = await api.s3Settings();
-        if (!alive) return;
-        latestRef.current = next;
-        onStatus(next);
-        if (
-          next.models_state === "complete" ||
-          next.models_state === "failed" ||
-          next.models_state === "partial"
-        ) {
-          setPolling(false);
-        } else if (next.models_state === "not_started" && !requestingRef.current) {
-          setPolling(false);
-        }
-      } catch {
-        // Transient poll failures keep polling.
-      }
-    };
-    void tick();
-    const timer = setInterval(() => {
-      void tick();
-    }, MODELS_POLL_MS);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, [shouldPoll, onStatus]);
+    const next = pollQuery.data;
+    if (!next || syncedRef.current === next) return;
+    syncedRef.current = next;
+    latestRef.current = next;
+    onStatus(next);
+    if (
+      next.models_state === "complete" ||
+      next.models_state === "failed" ||
+      next.models_state === "partial"
+    ) {
+      setPolling(false);
+    } else if (next.models_state === "not_started" && !requestingRef.current) {
+      setPolling(false);
+    }
+  }, [pollQuery.data, onStatus]);
 
   const startDownload = async () => {
     requestingRef.current = true;
@@ -555,7 +553,8 @@ function ModelArtifacts({
     setPolling(true);
     setDirectError(null);
     try {
-      const result = await api.downloadModels();
+      const result = await downloadMut.mutateAsync();
+      queryClient.setQueryData<SetupStatus>(QUERY_KEYS.setup.s3(), result);
       latestRef.current = result;
       onStatus(result);
       if (
@@ -700,66 +699,50 @@ function pathLimitRows(facts: OperatorSettings): SettingRow[] {
 }
 
 export function SettingsPage() {
-  const [status, setStatus] = useState<SetupStatus | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [operator, setOperator] = useState<OperatorSettings | null>(null);
-  const [operatorError, setOperatorError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    const load = async () => {
-      try {
-        const setup = await api.setupStatus();
-        if (!setup.setup_complete) {
-          if (alive) setStatus(setup);
-          return;
-        }
-        // /setup/* locks out after completion; fall through to the
-        // post-setup facts surface below.
-      } catch (err) {
-        // 404 from /setup/status means setup already completed.
-        if (!(err instanceof ApiError && err.status === 404)) {
-          if (alive) setLoadError(errorText(err, "Could not load setup status."));
-          return;
-        }
-      }
-      try {
-        const facts = await api.s3Settings();
-        if (alive) setStatus(facts);
-      } catch (err) {
-        if (alive) setLoadError(errorText(err, "Could not load storage settings."));
-      }
-    };
-    void load().finally(() => {
-      if (alive) setLoading(false);
-    });
-    return () => {
-      alive = false;
-    };
-  }, []);
+  const queryClient = useQueryClient();
+  const setupQuery = useQuery({
+    queryKey: QUERY_KEYS.setup.status(),
+    queryFn: ({ signal }) => api.setupStatus(signal),
+    retry: false,
+  });
+  const setup404 = setupQuery.error instanceof ApiError && setupQuery.error.status === 404;
+  const needsS3 = setupQuery.data?.setup_complete === true || setup404;
+  const s3Query = useQuery({
+    queryKey: QUERY_KEYS.setup.s3(),
+    queryFn: ({ signal }) => api.s3Settings(signal),
+    enabled: needsS3,
+    retry: false,
+  });
+  const status: SetupStatus | null = needsS3 ? (s3Query.data ?? null) : (setupQuery.data ?? null);
+  const loading = setupQuery.isPending || (needsS3 && s3Query.isPending);
+  const loadError: string | null =
+    setupQuery.error && !setup404
+      ? errorText(setupQuery.error, "Could not load setup status.")
+      : s3Query.error
+        ? errorText(s3Query.error, "Could not load storage settings.")
+        : null;
+  const setStatus = useCallback(
+    (next: SetupStatus) => {
+      queryClient.setQueryData<SetupStatus>(QUERY_KEYS.setup.s3(), next);
+    },
+    [queryClient],
+  );
 
   // Operator facts load independently of the S3 facts above: a failure here
   // surfaces as its own inline error and never blanks the S3 card. Gate on a
   // loaded, setup-complete status: when the initial load failed (status is
   // null) the operator fetch must not fire a second, stacked alert.
   const showOperator = !loading && status?.setup_complete === true;
-  useEffect(() => {
-    if (!showOperator) return;
-    let alive = true;
-    const load = async () => {
-      try {
-        const facts = await api.operatorSettings();
-        if (alive) setOperator(facts);
-      } catch (err) {
-        if (alive) setOperatorError(errorText(err, "Could not load operator settings."));
-      }
-    };
-    void load();
-    return () => {
-      alive = false;
-    };
-  }, [showOperator]);
+  const operatorQuery = useQuery({
+    queryKey: QUERY_KEYS.setup.operator(),
+    queryFn: ({ signal }) => api.operatorSettings(signal),
+    enabled: showOperator,
+    retry: false,
+  });
+  const operator: OperatorSettings | null = operatorQuery.data ?? null;
+  const operatorError: string | null = operatorQuery.error
+    ? errorText(operatorQuery.error, "Could not load operator settings.")
+    : null;
 
   if (loading) {
     return (

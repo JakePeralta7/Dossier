@@ -1,3 +1,4 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Badge,
   Breadcrumbs,
@@ -13,12 +14,13 @@ import {
   PageLayout,
 } from "@ui";
 import { ChevronDown, ChevronRight, ListChecks, X } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import { operatorMessage } from "../api/errors";
 import { formatDateTime, isEpisodeUuid, jobKindLabel, jobStatusLabel } from "../api/format";
-import type { Job, JobStatus } from "../api/types";
+import { QUERY_KEYS } from "../api/query-keys";
+import type { Job, JobStatus, Page } from "../api/types";
 
 const STATUS_VARIANT: Record<JobStatus, "neutral" | "info" | "success" | "warning" | "danger"> = {
   queued: "info",
@@ -38,45 +40,41 @@ const STATUS_FILTERS: Array<{ label: string; value: JobStatus | "" }> = [
 ];
 
 export function JobsPage() {
-  const [jobs, setJobs] = useState<Job[]>([]);
-  const [total, setTotal] = useState(0);
+  const queryClient = useQueryClient();
   const [status, setStatus] = useState<JobStatus | "">("");
   const [episodeInput, setEpisodeInput] = useState("");
   const [episodeFilter, setEpisodeFilter] = useState("");
   const [episodeError, setEpisodeError] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<unknown>(null);
   const [cancelling, setCancelling] = useState<string | null>(null);
-
-  const load = async (quiet = false) => {
-    if (!quiet) setLoading(true);
-    setError(null);
-    try {
-      const page = await api.listJobs({
-        episodeId: episodeFilter || undefined,
-        status: status || undefined,
-        limit: 100,
-      });
-      setJobs(page.items);
-      setTotal(page.total);
-    } catch (err) {
-      setError(err);
-    } finally {
-      if (!quiet) setLoading(false);
-    }
+  const filters = {
+    episodeId: episodeFilter || undefined,
+    status: status || undefined,
+    limit: 100,
   };
-
-  useEffect(() => {
-    void load();
-  }, [status, episodeFilter]);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      void load(true);
-    }, 4000);
-    return () => window.clearInterval(timer);
-  }, [status, episodeFilter]);
+  const jobsQuery = useQuery({
+    queryKey: QUERY_KEYS.jobs.list(filters),
+    queryFn: ({ signal }) => api.listJobs(filters, signal),
+    refetchInterval: 4000,
+  });
+  const jobs = jobsQuery.data?.items ?? [];
+  const total = jobsQuery.data?.total ?? 0;
+  const loading = jobsQuery.isPending;
+  const error = jobsQuery.error;
+  const cancelJob = useMutation({
+    mutationFn: (jobId: string) => api.cancelJob(jobId),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<Page<Job>>(QUERY_KEYS.jobs.list(filters), (current) =>
+        current
+          ? {
+              ...current,
+              items: current.items.map((item) => (item.id === updated.id ? updated : item)),
+            }
+          : current,
+      );
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.jobs.all() });
+    },
+  });
 
   const applyEpisodeFilter = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -102,10 +100,9 @@ export function JobsPage() {
   const cancel = async (job: Job) => {
     setCancelling(job.id);
     try {
-      const updated = await api.cancelJob(job.id);
-      setJobs((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+      await cancelJob.mutateAsync(job.id);
     } catch {
-      await load(true);
+      await jobsQuery.refetch();
     } finally {
       setCancelling(null);
     }
@@ -162,7 +159,7 @@ export function JobsPage() {
           {loading ? (
             <Loading label="Loading jobs…" />
           ) : error ? (
-            <ErrorState error={error} onRetry={() => void load()} />
+            <ErrorState error={error} onRetry={() => void jobsQuery.refetch()} />
           ) : jobs.length === 0 ? (
             <EmptyState
               title="No jobs"

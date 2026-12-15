@@ -1,4 +1,5 @@
-:root {
+:root,
+.light {
   --accent-50: 36 60% 96%;
   --accent-100: 36 65% 90%;
   --accent-500: 36 77% 31%;

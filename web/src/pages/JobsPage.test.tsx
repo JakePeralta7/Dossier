@@ -1,10 +1,11 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import type { Job } from "../api/types";
 import { EPISODE_ID, makeJob } from "../test/fixtures";
+import { renderWithQuery as render } from "../test/query";
 import { server } from "../test/server";
 import { JobsPage } from "./JobsPage";
 

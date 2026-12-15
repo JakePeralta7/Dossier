@@ -1,3 +1,4 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Badge,
   Breadcrumbs,
@@ -19,7 +20,8 @@ import { KeyRound, ScanFace, UserPlus, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api } from "../api/client";
-import type { Person, PersonDetail, Seat, ShowDetail } from "../api/types";
+import { QUERY_KEYS } from "../api/query-keys";
+import type { Page, Person, PersonDetail, Seat } from "../api/types";
 
 function hasConsent(person: Person): boolean {
   const consent = person.consent as Record<string, unknown>;
@@ -96,11 +98,30 @@ function SeatEditor({
 }
 export function PeoplePage() {
   const { id = "" } = useParams<{ id: string }>();
-  const [show, setShow] = useState<ShowDetail | null>(null);
-  const [people, setPeople] = useState<Person[]>([]);
-  const [selected, setSelected] = useState<PersonDetail | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<unknown>(null);
+  const queryClient = useQueryClient();
+  const showQuery = useQuery({
+    queryKey: QUERY_KEYS.shows.detail(id),
+    queryFn: ({ signal }) => api.getShow(id, signal),
+    enabled: Boolean(id),
+  });
+  const peopleQuery = useQuery({
+    queryKey: QUERY_KEYS.people.list(id),
+    queryFn: ({ signal }) => api.listPeople(id, "", 500, signal),
+    enabled: Boolean(id),
+  });
+  const show = showQuery.data ?? null;
+  const people = peopleQuery.data?.items ?? [];
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedQuery = useQuery({
+    queryKey: QUERY_KEYS.people.detail(selectedId ?? ""),
+    queryFn: ({ signal }) => api.getPerson(selectedId as string, signal),
+    enabled: Boolean(selectedId),
+    retry: false,
+  });
+  const selected: PersonDetail | null =
+    selectedId && selectedQuery.data?.id === selectedId ? selectedQuery.data : null;
+  const loading = showQuery.isPending || peopleQuery.isPending;
+  const error = showQuery.error ?? peopleQuery.error;
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [role, setRole] = useState("");
@@ -114,30 +135,41 @@ export function PeoplePage() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const load = async () => {
-    if (!id) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const [showData, page] = await Promise.all([api.getShow(id), api.listPeople(id)]);
-      setShow(showData);
-      setPeople(page.items);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setLoading(false);
-    }
+    await Promise.all([showQuery.refetch(), peopleQuery.refetch()]);
   };
+  const updatePersonMut = useMutation({
+    mutationFn: (vars: {
+      personId: string;
+      input: {
+        name?: string;
+        role?: string;
+        aliases?: string[];
+        consent?: Record<string, unknown>;
+      };
+    }) => api.updatePerson(vars.personId, vars.input),
+  });
+  const createPersonMut = useMutation({
+    mutationFn: (input: {
+      show_id: string;
+      name: string;
+      role?: string;
+      aliases?: string[];
+      consent?: Record<string, unknown>;
+    }) => api.createPerson(input),
+  });
+  const deletePersonMut = useMutation({
+    mutationFn: (personId: string) => api.deletePerson(personId),
+  });
+  const setSeatMut = useMutation({
+    mutationFn: (vars: {
+      personId: string;
+      cameraKey: string;
+      input: { cx: number; cy: number; confidence: number };
+    }) => api.setPersonSeat(vars.personId, vars.cameraKey, vars.input),
+  });
 
-  useEffect(() => {
-    void load();
-  }, [id]);
-
-  const openPerson = async (personId: string) => {
-    try {
-      setSelected(await api.getPerson(personId));
-    } catch {
-      setSelected(null);
-    }
+  const openPerson = (personId: string) => {
+    setSelectedId(personId);
   };
 
   const openCreate = () => {
@@ -183,28 +215,42 @@ export function PeoplePage() {
       if (editing) {
         // Consent is not sent from the edit dialog: the roster row's
         // Grant/Revoke action stays the only consent path for existing people.
-        const person = await api.updatePerson(editing.id, {
-          name: trimmed,
-          role: role.trim(),
-          aliases: parsedAliases,
+        const person = await updatePersonMut.mutateAsync({
+          personId: editing.id,
+          input: { name: trimmed, role: role.trim(), aliases: parsedAliases },
         });
-        setPeople((current) =>
+        queryClient.setQueryData<Page<Person>>(QUERY_KEYS.people.list(id), (current) =>
           current
-            .map((item) => (item.id === person.id ? person : item))
-            .sort((a, b) => a.name.localeCompare(b.name)),
+            ? {
+                ...current,
+                items: current.items
+                  .map((item) => (item.id === person.id ? person : item))
+                  .sort((a, b) => a.name.localeCompare(b.name)),
+              }
+            : current,
         );
         if (selected?.id === person.id) {
-          setSelected({ ...selected, ...person });
+          queryClient.setQueryData<PersonDetail>(QUERY_KEYS.people.detail(person.id), (current) =>
+            current ? { ...current, ...person } : current,
+          );
         }
       } else {
-        const person = await api.createPerson({
+        const person = await createPersonMut.mutateAsync({
           show_id: id,
           name: trimmed,
           role: role.trim(),
           aliases: parsedAliases,
           consent: granted ? { granted: true } : {},
         });
-        setPeople((current) => [...current, person].sort((a, b) => a.name.localeCompare(b.name)));
+        queryClient.setQueryData<Page<Person>>(QUERY_KEYS.people.list(id), (current) =>
+          current
+            ? {
+                ...current,
+                items: [...current.items, person].sort((a, b) => a.name.localeCompare(b.name)),
+                total: current.total + 1,
+              }
+            : current,
+        );
       }
       setName("");
       setRole("");
@@ -243,11 +289,19 @@ export function PeoplePage() {
     setDeleting(true);
     setDeleteError(null);
     try {
-      await api.deletePerson(target.id);
-      setPeople((current) => current.filter((person) => person.id !== target.id));
+      await deletePersonMut.mutateAsync(target.id);
+      queryClient.setQueryData<Page<Person>>(QUERY_KEYS.people.list(id), (current) =>
+        current
+          ? {
+              ...current,
+              items: current.items.filter((person) => person.id !== target.id),
+              total: Math.max(0, current.total - 1),
+            }
+          : current,
+      );
       setDeleteTarget(null);
       if (selected?.id === target.id) {
-        setSelected(null);
+        setSelectedId(null);
       }
     } catch (err) {
       setDeleteError(err instanceof Error ? err.message : "Could not delete the person.");
@@ -257,19 +311,30 @@ export function PeoplePage() {
   };
 
   const toggleConsent = async (person: Person) => {
-    const next = await api.updatePerson(person.id, {
-      consent: hasConsent(person) ? {} : { granted: true },
+    const next = await updatePersonMut.mutateAsync({
+      personId: person.id,
+      input: { consent: hasConsent(person) ? {} : { granted: true } },
     });
-    setPeople((current) => current.map((item) => (item.id === next.id ? next : item)));
+    queryClient.setQueryData<Page<Person>>(QUERY_KEYS.people.list(id), (current) =>
+      current
+        ? { ...current, items: current.items.map((item) => (item.id === next.id ? next : item)) }
+        : current,
+    );
     if (selected?.id === next.id) {
-      setSelected({ ...selected, ...next });
+      queryClient.setQueryData<PersonDetail>(QUERY_KEYS.people.detail(next.id), (current) =>
+        current ? { ...current, ...next } : current,
+      );
     }
   };
 
   const saveSeat = async (cameraKey: string, cx: number, cy: number, confidence: number) => {
     if (!selected) return;
-    await api.setPersonSeat(selected.id, cameraKey, { cx, cy, confidence });
-    setSelected(await api.getPerson(selected.id));
+    await setSeatMut.mutateAsync({
+      personId: selected.id,
+      cameraKey,
+      input: { cx, cy, confidence },
+    });
+    await queryClient.invalidateQueries({ queryKey: QUERY_KEYS.people.detail(selected.id) });
   };
 
   return (
@@ -321,7 +386,7 @@ export function PeoplePage() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <button
                         type="button"
-                        onClick={() => void openPerson(person.id)}
+                        onClick={() => openPerson(person.id)}
                         className="focus-ring min-w-0 rounded-sm text-left hover:text-accent-500"
                       >
                         <span className="block truncate font-medium text-fg">{person.name}</span>
@@ -330,7 +395,7 @@ export function PeoplePage() {
                           {person.aliases.length > 0 ? ` · ${person.aliases.join(", ")}` : ""}
                         </span>
                       </button>
-                      <div className="flex items-center gap-2">
+                      <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
                         <Badge variant={hasConsent(person) ? "success" : "danger"}>
                           {hasConsent(person) ? "consent granted" : "no consent"}
                         </Badge>
@@ -442,7 +507,9 @@ export function PeoplePage() {
                             </span>
                             <SeatEditor
                               seat={seat}
-                              onSave={(cx, cy) => saveSeat(seat.camera_key, cx, cy, seat.confidence)}
+                              onSave={(cx, cy) =>
+                                saveSeat(seat.camera_key, cx, cy, seat.confidence)
+                              }
                             />
                           </li>
                         ))}

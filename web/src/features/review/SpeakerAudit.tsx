@@ -1,6 +1,7 @@
+import { useQuery } from "@tanstack/react-query";
 import { Badge } from "@ui";
-import { useEffect, useState } from "react";
 import { api } from "../../api/client";
+import { QUERY_KEYS } from "../../api/query-keys";
 import type { SpeakerAudit } from "../../api/types";
 
 function seconds(value: number): string {
@@ -28,25 +29,14 @@ export function SpeakerAuditSection({
   /** Bump after an in-session confirmation to refetch attribution. */
   refreshKey?: number;
 }) {
-  const [rows, setRows] = useState<SpeakerAudit[]>([]);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    setRows([]);
-    setFailed(false);
-    api
-      .listSpeakerAudit(episodeId)
-      .then((page) => {
-        if (!cancelled) setRows(page.items);
-      })
-      .catch(() => {
-        if (!cancelled) setFailed(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [episodeId, refreshKey]);
+  const auditQuery = useQuery({
+    queryKey: [...QUERY_KEYS.episodes.speakerAudit(episodeId), refreshKey],
+    queryFn: ({ signal }) => api.listSpeakerAudit(episodeId, 500, 0, signal),
+    enabled: Boolean(episodeId),
+    retry: false,
+  });
+  const rows: SpeakerAudit[] = auditQuery.data?.items ?? [];
+  const failed = auditQuery.isError;
 
   return (
     <section aria-label="Speaker audit" className="rounded-sm border border-border bg-bg-muted p-3">

@@ -1,8 +1,10 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button } from "@ui";
 import { Pause, Play } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api/client";
 import { formatDuration, formatTimestamp } from "../../api/format";
+import { QUERY_KEYS } from "../../api/query-keys";
 import type { Source, SpeakerTurn, Voiceprint } from "../../api/types";
 import { clipRange, latestVoiceprint, presenceBins } from "./review";
 
@@ -70,18 +72,20 @@ export function VoiceEvidence({
   voiceprints,
   onVoiceprintsChange,
 }: VoiceEvidenceProps) {
+  const queryClient = useQueryClient();
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  // One request per person, shared by StrictMode's double effect run.
-  const inFlight = useRef(new Map<string, Promise<Voiceprint[]>>());
   const personRef = useRef(personId);
   const [playing, setPlaying] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [audioError, setAudioError] = useState<string | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
-  const [retryTick, setRetryTick] = useState(0);
   const [enrolling, setEnrolling] = useState(false);
   const [enrollError, setEnrollError] = useState<string | null>(null);
   const [enrollNote, setEnrollNote] = useState<string | null>(null);
+  const enrollMut = useMutation({
+    mutationFn: (vars: { personId: string; episodeId: string; cluster: string }) =>
+      api.enrollVoice(vars.personId, vars.episodeId, vars.cluster),
+  });
 
   const clip = useMemo(() => clipRange(turns, CLIP_SECONDS), [turns]);
   const bins = useMemo(
@@ -112,32 +116,28 @@ export function VoiceEvidence({
     setAudioError(null);
   }, [cluster, streamId]);
 
-  // Load this person's voiceprints once; the parent caches them by person id.
+  // Load this person's voiceprints once (query cache keyed by person); the
+  // parent cache (voiceprints prop) short-circuits the fetch when present.
+  const voiceprintsQuery = useQuery({
+    queryKey: QUERY_KEYS.people.voiceprints(personId),
+    queryFn: ({ signal }) => api.listVoiceprints(personId, signal),
+    enabled: Boolean(personId) && voiceprints === undefined,
+    retry: false,
+  });
   useEffect(() => {
-    if (!personId || voiceprints !== undefined) return;
-    let ignore = false;
-    setFetchError(null);
-    let request = inFlight.current.get(personId);
-    if (!request) {
-      request = api.listVoiceprints(personId);
-      inFlight.current.set(personId, request);
+    if (voiceprintsQuery.data && voiceprints === undefined && personId) {
+      onVoiceprintsChange(personId, voiceprintsQuery.data);
     }
-    request
-      .then((prints) => {
-        inFlight.current.delete(personId);
-        if (!ignore) onVoiceprintsChange(personId, prints);
-      })
-      .catch((error: unknown) => {
-        inFlight.current.delete(personId);
-        if (!ignore) {
-          setFetchError(error instanceof Error ? error.message : "Could not load voiceprints.");
-        }
-      });
-    return () => {
-      ignore = true;
-    };
-    // retryTick re-runs the fetch after a failure.
-  }, [personId, voiceprints, onVoiceprintsChange, retryTick]);
+  }, [voiceprintsQuery.data, voiceprints, personId, onVoiceprintsChange]);
+  useEffect(() => {
+    if (voiceprintsQuery.error) {
+      setFetchError(
+        voiceprintsQuery.error instanceof Error
+          ? voiceprintsQuery.error.message
+          : "Could not load voiceprints.",
+      );
+    }
+  }, [voiceprintsQuery.error, personId]);
 
   // Local enrollment messages belong to one person only.
   useEffect(() => {
@@ -197,10 +197,14 @@ export function VoiceEvidence({
     setEnrollError(null);
     setEnrollNote(null);
     try {
-      const created = await api.enrollVoice(target, episodeId, cluster);
+      const created = await enrollMut.mutateAsync({ personId: target, episodeId, cluster });
       if (personRef.current === target) setEnrollNote("Enrolled this episode.");
       try {
-        const prints = await api.listVoiceprints(target);
+        const prints = await queryClient.fetchQuery({
+          queryKey: QUERY_KEYS.people.voiceprints(target),
+          queryFn: ({ signal }) => api.listVoiceprints(target, signal),
+          staleTime: 0,
+        });
         onVoiceprintsChange(target, prints);
       } catch {
         // The enrollment succeeded; keep the created sample as the cache
@@ -308,7 +312,10 @@ export function VoiceEvidence({
               <Button
                 size="xs"
                 variant="secondary"
-                onClick={() => setRetryTick((tick) => tick + 1)}
+                onClick={() => {
+                  setFetchError(null);
+                  void voiceprintsQuery.refetch();
+                }}
               >
                 Retry
               </Button>

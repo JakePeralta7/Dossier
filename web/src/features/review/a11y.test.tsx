@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ReactRouterUiProvider } from "@ui/adapters/react-router";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -14,6 +14,7 @@ import {
   makeTurn,
   SHOW_ID,
 } from "../../test/fixtures";
+import { renderWithQuery as render } from "../../test/query";
 import { CLEARED_MATCH, serveReviewApi } from "../../test/review-api";
 import { FaceClusterMergeDialog } from "./FaceClusterSheet";
 import { IdentityPanel } from "./IdentityPanel";

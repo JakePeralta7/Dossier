@@ -1,6 +1,7 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../api/client";
+import { renderWithQuery as render } from "../../test/query";
 import { SpeakerAuditSection } from "./SpeakerAudit";
 
 vi.mock("../../api/client", () => ({
@@ -54,7 +55,7 @@ describe("SpeakerAuditSection", () => {
     expect(screen.getByText("Low activity")).toBeInTheDocument();
     expect(screen.getByText(/1,200 s expected/)).toBeInTheDocument();
     expect(screen.getByText("Ok Person")).toBeInTheDocument();
-    expect(listSpeakerAudit).toHaveBeenCalledWith("ep-1");
+    expect(listSpeakerAudit).toHaveBeenCalledWith("ep-1", 500, 0, expect.any(AbortSignal));
   });
 
   it("shows an unavailable note when the read fails", async () => {
@@ -62,9 +63,7 @@ describe("SpeakerAuditSection", () => {
 
     render(<SpeakerAuditSection episodeId="ep-1" />);
 
-    await waitFor(() =>
-      expect(screen.getByText("Speaker audit unavailable")).toBeInTheDocument(),
-    );
+    await waitFor(() => expect(screen.getByText("Speaker audit unavailable")).toBeInTheDocument());
   });
 
   it("refetches when the refresh key changes (post-confirmation)", async () => {

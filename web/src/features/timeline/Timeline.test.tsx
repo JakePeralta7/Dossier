@@ -1,7 +1,8 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { makeSource, makeTrack, makeTurn } from "../../test/fixtures";
+import { renderWithQuery as render } from "../../test/query";
 import { Timeline } from "./Timeline";
 
 const source = makeSource({ id: "source-mic", key: "host" });

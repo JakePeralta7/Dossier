@@ -1,10 +1,11 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ReactRouterUiProvider } from "@ui/adapters/react-router";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../api/client";
 import { EPISODE_ID, makeEpisode } from "../../test/fixtures";
+import { renderWithQuery as render } from "../../test/query";
 import { EditorPage } from "./EditorPage";
 import type { UseEditorSessionResult } from "./useEditorSession";
 

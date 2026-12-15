@@ -1,10 +1,11 @@
-import { render, screen } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ReactRouterUiProvider } from "@ui/adapters/react-router";
 import { HttpResponse, http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import type { OperatorSettings, SetupStatus } from "../api/types";
+import { renderWithQuery as render } from "../test/query";
 import { server } from "../test/server";
 import { SettingsPage } from "./SettingsPage";
 
@@ -107,7 +108,7 @@ describe("SettingsPage operator facts", () => {
     renderSettings();
 
     expect(await screen.findByText("Object storage (S3)")).toBeVisible();
-    expect(screen.getByText("media-bucket")).toBeVisible();
+    expect(await screen.findByText("media-bucket")).toBeVisible();
     // Complete model state is unchanged: count shown, no download button.
     expect(screen.getByText("19 artifacts in bucket")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Download models" })).not.toBeInTheDocument();
@@ -164,7 +165,7 @@ describe("SettingsPage operator facts", () => {
     renderSettings();
 
     expect(await screen.findByText("Object storage (S3)")).toBeVisible();
-    expect(screen.getByText("media-bucket")).toBeVisible();
+    expect(await screen.findByText("media-bucket")).toBeVisible();
     expect(await screen.findByText("operator unavailable")).toBeVisible();
     expect(screen.queryByText("Language & speech")).not.toBeInTheDocument();
     expect(screen.queryByText("Matching thresholds")).not.toBeInTheDocument();

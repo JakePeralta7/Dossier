@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import {
   Badge,
   Breadcrumbs,
@@ -11,11 +12,11 @@ import {
   StatCard,
 } from "@ui";
 import { Activity, Clapperboard, ListChecks, Users } from "lucide-react";
-import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { api } from "../api/client";
+import { api, type ListJobsParams } from "../api/client";
 import { operatorMessage } from "../api/errors";
 import { formatDuration, jobKindLabel } from "../api/format";
+import { QUERY_KEYS } from "../api/query-keys";
 import type { Episode, Job, Page, Ready, Show } from "../api/types";
 
 const CHECK_SUBJECTS: ReadonlyArray<readonly [keyof Ready["checks"], string]> = [
@@ -52,22 +53,15 @@ interface DashboardData {
 }
 
 export function DashboardPage() {
-  const [data, setData] = useState<DashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<unknown>(null);
-  const [ready, setReady] = useState<Ready | null>(null);
-  const [readyUnavailable, setReadyUnavailable] = useState(false);
-
-  const load = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const shows = await api.listShows(100);
+  const dashboardQuery = useQuery({
+    queryKey: QUERY_KEYS.dashboard(),
+    queryFn: async ({ signal }): Promise<DashboardData> => {
+      const shows = await api.listShows(100, 0, signal);
       const perShow = await Promise.all(
         shows.items.map(async (show) => ({
           show,
-          episodes: await api.listEpisodes(show.id, 5),
-          people: await api.listPeople(show.id, "", 1),
+          episodes: await api.listEpisodes(show.id, 5, 0, signal),
+          people: await api.listPeople(show.id, "", 1, signal),
         })),
       );
       const episodes = perShow
@@ -76,35 +70,23 @@ export function DashboardPage() {
         .slice(0, 6);
       const episodeTotal = perShow.reduce((sum, entry) => sum + entry.episodes.total, 0);
       const peopleTotal = perShow.reduce((sum, entry) => sum + entry.people.total, 0);
-      const jobs = await api.listJobs({ status: "running", limit: 6 });
-      setData({ shows, episodes, episodeTotal, peopleTotal, jobs });
-    } catch (err) {
-      setError(err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    void load();
-  }, []);
-
+      const jobParams: ListJobsParams = { status: "running", limit: 6 };
+      const jobs = await api.listJobs(jobParams, signal);
+      return { shows, episodes, episodeTotal, peopleTotal, jobs };
+    },
+  });
   // Health is a single best-effort fetch on load, independent of the
   // dashboard data: its failure only degrades the status line.
-  useEffect(() => {
-    let alive = true;
-    api
-      .readyz()
-      .then((result) => {
-        if (alive) setReady(result);
-      })
-      .catch(() => {
-        if (alive) setReadyUnavailable(true);
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
+  const readyQuery = useQuery({
+    queryKey: QUERY_KEYS.readyz(),
+    queryFn: ({ signal }) => api.readyz(signal),
+    retry: false,
+  });
+  const data = dashboardQuery.data ?? null;
+  const loading = dashboardQuery.isPending;
+  const error = dashboardQuery.error;
+  const ready = readyQuery.data ?? null;
+  const readyUnavailable = readyQuery.isError;
 
   if (loading) {
     return (
@@ -117,7 +99,7 @@ export function DashboardPage() {
   if (error || !data) {
     return (
       <PageLayout title="Dashboard" breadcrumbs={<Breadcrumbs items={[{ label: "Dashboard" }]} />}>
-        <ErrorState error={error} onRetry={() => void load()} />
+        <ErrorState error={error} onRetry={() => void dashboardQuery.refetch()} />
       </PageLayout>
     );
   }

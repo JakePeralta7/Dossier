@@ -1,3 +1,4 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type BadgeVariant,
   Breadcrumbs,
@@ -27,7 +28,8 @@ import {
   sourceDetail,
   sourceKindLabel,
 } from "../api/format";
-import type { EpisodeDetail, FaceTrack, Season, Source, SpeakerTurn } from "../api/types";
+import { QUERY_KEYS } from "../api/query-keys";
+import type { EpisodeDetail, Season, Source } from "../api/types";
 import { EpisodeStatsPanel } from "../features/stats/StatsPanel";
 import { AnalysisPanel } from "../features/timeline/AnalysisPanel";
 import { FaceGallery } from "../features/timeline/FaceGallery";
@@ -45,20 +47,33 @@ const EPISODE_TONES: Record<string, BadgeVariant> = {
 export function EpisodePage() {
   const { id = "" } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  // Latest episode id, for stale-response guards in load/loadAnalysis: a
-  // continuation whose captured id no longer matches must not touch state,
-  // or navigating A→B with a slow A would let A overwrite B (and A's
-  // `finally` clear B's loading state).
-  const currentIdRef = useRef(id);
-  currentIdRef.current = id;
-  const [episode, setEpisode] = useState<EpisodeDetail | null>(null);
+  const queryClient = useQueryClient();
+  // TanStack keys the episode id, so navigating A->B cannot let a slow A
+  // overwrite B: each id has its own cache entry and the query signal
+  // cancels the superseded fetch.
+  const episodeQuery = useQuery({
+    queryKey: QUERY_KEYS.episodes.detail(id),
+    queryFn: ({ signal }) => api.getEpisode(id, signal),
+    enabled: Boolean(id),
+  });
+  const episode: EpisodeDetail | null = episodeQuery.data ?? null;
   const [selectedId, setSelectedId] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<unknown>(null);
-  const [tracks, setTracks] = useState<FaceTrack[]>([]);
-  const [turns, setTurns] = useState<SpeakerTurn[]>([]);
-  const [analysisError, setAnalysisError] = useState<unknown>(null);
-  const [analysisLoading, setAnalysisLoading] = useState(true);
+  const tracksQuery = useQuery({
+    queryKey: QUERY_KEYS.episodes.tracks(id),
+    queryFn: ({ signal }) => api.listAllTracks(id, 500, signal),
+    enabled: Boolean(id),
+  });
+  const turnsQuery = useQuery({
+    queryKey: QUERY_KEYS.episodes.turns(id),
+    queryFn: ({ signal }) => api.listAllTurns(id, 500, signal),
+    enabled: Boolean(id),
+  });
+  const tracks = tracksQuery.data ?? [];
+  const turns = turnsQuery.data ?? [];
+  const analysisError = tracksQuery.error ?? turnsQuery.error;
+  const analysisLoading = tracksQuery.isPending || turnsQuery.isPending;
+  const loading = episodeQuery.isPending;
+  const error = episodeQuery.error;
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const mediaRef = useRef<HTMLMediaElement | null>(null);
@@ -75,86 +90,59 @@ export function EpisodePage() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [seasons, setSeasons] = useState<Season[]>([]);
+  const seasonsQuery = useQuery({
+    queryKey: QUERY_KEYS.shows.seasons(episode?.show_id ?? ""),
+    queryFn: ({ signal }) => api.listSeasons(episode?.show_id as string, signal),
+    enabled: Boolean(episode?.show_id),
+    retry: false,
+  });
+  const seasons: Season[] = seasonsQuery.data ?? [];
   const [movingSeason, setMovingSeason] = useState(false);
   const [seasonError, setSeasonError] = useState<string | null>(null);
   const [sourceKindBusyId, setSourceKindBusyId] = useState<string | null>(null);
   const [sourceKindError, setSourceKindError] = useState<string | null>(null);
 
   const load = async () => {
-    if (!id) return;
-    const requestedId = id;
-    const isCurrent = () => currentIdRef.current === requestedId;
-    setLoading(true);
-    setError(null);
-    try {
-      const detail = await api.getEpisode(requestedId);
-      if (!isCurrent()) return;
-      setEpisode(detail);
-      setDuration(detail.duration_s ?? 0);
-      setSelectedId((current) => {
-        if (detail.sources.some((source) => source.id === current)) return current;
-        return (
-          (detail.sources.find((source) => source.kind === "angle") ?? detail.sources[0])?.id ?? ""
-        );
-      });
-    } catch (err) {
-      if (isCurrent()) setError(err);
-    } finally {
-      if (isCurrent()) setLoading(false);
-    }
+    await episodeQuery.refetch();
   };
-
-  const loadAnalysis = async () => {
-    if (!id) return;
-    const requestedId = id;
-    const isCurrent = () => currentIdRef.current === requestedId;
-    setAnalysisLoading(true);
-    try {
-      const [allTracks, allTurns] = await Promise.all([
-        api.listAllTracks(requestedId),
-        api.listAllTurns(requestedId),
-      ]);
-      if (!isCurrent()) return;
-      setTracks(allTracks);
-      setTurns(allTurns);
-      setAnalysisError(null);
-    } catch (err) {
-      if (isCurrent()) setAnalysisError(err);
-    } finally {
-      if (isCurrent()) setAnalysisLoading(false);
-    }
-  };
-
   useEffect(() => {
-    void load();
-    void loadAnalysis();
-  }, [id]);
+    if (!episode) return;
+    setDuration(episode.duration_s ?? 0);
+    setSelectedId((current) => {
+      if (episode.sources.some((source) => source.id === current)) return current;
+      return (
+        (episode.sources.find((source) => source.kind === "angle") ?? episode.sources[0])?.id ?? ""
+      );
+    });
+  }, [episode?.id]);
 
-  useEffect(() => {
-    const showId = episode?.show_id;
-    if (!showId) return;
-    let alive = true;
-    api
-      .listSeasons(showId)
-      .then((list) => {
-        if (alive) setSeasons(list);
-      })
-      .catch(() => {
-        if (alive) setSeasons([]);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [episode?.show_id]);
+  const exportMut = useMutation({ mutationFn: () => api.exportEpisode(id) });
+  const buildMut = useMutation({ mutationFn: () => api.buildEditProject(id) });
+  const ingestMut = useMutation({ mutationFn: () => api.ingestEpisode(id) });
+  const assignSeasonMut = useMutation({
+    mutationFn: (seasonId: string | null) => api.assignSeason(id, seasonId),
+  });
+  const setSourceKindMut = useMutation({
+    mutationFn: (vars: { sourceId: string; kind: "mic" | "mixed" }) =>
+      api.setSourceKind(id, vars.sourceId, vars.kind),
+  });
+  const deleteMut = useMutation({ mutationFn: () => api.deleteEpisode(id) });
 
   const completedJobs = jobs
     .filter((job) => job.status === "succeeded")
     .map((job) => job.id)
     .join(",");
+  const seenCompletedRef = useRef("");
   useEffect(() => {
-    if (completedJobs) void loadAnalysis();
-  }, [completedJobs]);
+    if (!completedJobs) return;
+    if (seenCompletedRef.current === completedJobs) return;
+    const first = seenCompletedRef.current === "";
+    seenCompletedRef.current = completedJobs;
+    if (first) return;
+    void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.episodes.tracks(id) });
+    void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.episodes.turns(id) });
+    void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.episodes.stats(id) });
+  }, [completedJobs, id, queryClient]);
 
   useEffect(() => {
     setCurrentTime(0);
@@ -185,7 +173,7 @@ export function EpisodePage() {
     setExporting(true);
     setExportError(null);
     try {
-      await api.exportEpisode(id);
+      await exportMut.mutateAsync();
       await refreshJobs();
     } catch (err) {
       setExportError(err instanceof Error ? err.message : "Could not start the export.");
@@ -199,7 +187,7 @@ export function EpisodePage() {
     setBuildNote(null);
     setBuildError(null);
     try {
-      await api.buildEditProject(id);
+      await buildMut.mutateAsync();
       setBuildNote("Edit project build queued.");
       await refreshJobs();
     } catch (err) {
@@ -224,8 +212,8 @@ export function EpisodePage() {
     setSaving(true);
     setFormError(null);
     try {
-      const updated = await api.ingestEpisode(id);
-      setEpisode(updated);
+      const updated = await ingestMut.mutateAsync();
+      queryClient.setQueryData<EpisodeDetail>(QUERY_KEYS.episodes.detail(id), updated);
       setSelectedId(updated.sources[0]?.id ?? "");
       setOpen(false);
       try {
@@ -259,8 +247,8 @@ export function EpisodePage() {
     setMovingSeason(true);
     setSeasonError(null);
     try {
-      const updated = await api.assignSeason(episode.id, seasonId);
-      setEpisode(updated);
+      const updated = await assignSeasonMut.mutateAsync(seasonId);
+      queryClient.setQueryData<EpisodeDetail>(QUERY_KEYS.episodes.detail(id), updated);
     } catch (err) {
       setSeasonError(err instanceof Error ? err.message : "Could not update the season.");
     } finally {
@@ -273,7 +261,7 @@ export function EpisodePage() {
     setSourceKindBusyId(source.id);
     setSourceKindError(null);
     try {
-      await api.setSourceKind(episode.id, source.id, kind);
+      await setSourceKindMut.mutateAsync({ sourceId: source.id, kind });
       await load();
     } catch (err) {
       setSourceKindError(err instanceof Error ? err.message : "Could not update the source role.");
@@ -288,7 +276,7 @@ export function EpisodePage() {
     setDeleting(true);
     setDeleteError(null);
     try {
-      await api.deleteEpisode(id);
+      await deleteMut.mutateAsync();
       setDeleteOpen(false);
       void navigate(`/shows/${showId}`);
     } catch (err) {
@@ -334,8 +322,8 @@ export function EpisodePage() {
         />
       }
       actions={
-        <div className="flex flex-col items-end gap-1">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-col items-stretch gap-1 sm:items-end">
+          <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
             {canReingest ? (
               <Button variant="secondary" onClick={() => setOpen(true)}>
                 Re-ingest

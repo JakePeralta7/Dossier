@@ -1,7 +1,8 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeResource, SHOW_ID } from "../../test/fixtures";
+import { renderWithQuery as render } from "../../test/query";
 import { installMockXhr, serveResourcesApi } from "../../test/resources-api";
 import { ResourcesPanel } from "./ResourcesPanel";
 

@@ -1,7 +1,9 @@
+import { useQuery } from "@tanstack/react-query";
 import { Breadcrumbs, ErrorBoundary, Loading } from "@ui";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense } from "react";
 import { Navigate, Outlet, Route, Routes, useLocation, useParams } from "react-router-dom";
 import { api } from "./api/client";
+import { QUERY_KEYS } from "./api/query-keys";
 import { AppShell } from "./components/AppShell";
 import { DashboardPage } from "./pages/DashboardPage";
 import { EpisodePage } from "./pages/EpisodePage";
@@ -49,22 +51,13 @@ function EditorLoadingFallback() {
  */
 function SetupGuard() {
   const location = useLocation();
-  const [incomplete, setIncomplete] = useState(false);
-
-  useEffect(() => {
-    let alive = true;
-    api
-      .setupStatus()
-      .then((status) => {
-        if (alive && !status.setup_complete) setIncomplete(true);
-      })
-      .catch(() => {
-        // Completed (404 lockout) or status unavailable: do not redirect.
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
+  const { data: status } = useQuery({
+    queryKey: QUERY_KEYS.setup.status(),
+    queryFn: ({ signal }) => api.setupStatus(signal),
+  });
+  // Completed (404 lockout) or status unavailable: data stays undefined and we
+  // do not redirect.
+  const incomplete = status ? !status.setup_complete : false;
 
   if (incomplete && location.pathname !== "/settings") {
     return <Navigate to="/settings" replace />;

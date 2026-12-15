@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ReactRouterUiProvider } from "@ui/adapters/react-router";
 import { HttpResponse, http } from "msw";
@@ -27,6 +27,7 @@ import {
   makeTurn,
   PERSON_ID,
 } from "../test/fixtures";
+import { renderWithQuery as render } from "../test/query";
 import { CLEARED_MATCH, serveReviewApi } from "../test/review-api";
 import { server } from "../test/server";
 import { MappingPage } from "./MappingPage";

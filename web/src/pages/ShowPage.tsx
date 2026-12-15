@@ -1,3 +1,4 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type BadgeVariant,
   Breadcrumbs,
@@ -25,7 +26,8 @@ import { type ChangeEvent, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/client";
 import { formatDuration } from "../api/format";
-import type { Episode, OperatorSettings, Season, ShowDetail } from "../api/types";
+import { QUERY_KEYS } from "../api/query-keys";
+import type { Episode, Season } from "../api/types";
 import { ResourcesPanel } from "../features/resources/ResourcesPanel";
 import { ShowStatsPanel } from "../features/stats/StatsPanel";
 
@@ -39,12 +41,28 @@ const EPISODE_TONES: Record<string, BadgeVariant> = {
 export function ShowPage() {
   const { id = "" } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const [show, setShow] = useState<ShowDetail | null>(null);
-  const [episodes, setEpisodes] = useState<Episode[]>([]);
-  const [seasons, setSeasons] = useState<Season[]>([]);
-  const [episodeTotal, setEpisodeTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<unknown>(null);
+  const queryClient = useQueryClient();
+  const showQuery = useQuery({
+    queryKey: QUERY_KEYS.shows.detail(id),
+    queryFn: ({ signal }) => api.getShow(id, signal),
+    enabled: Boolean(id),
+  });
+  const episodesQuery = useQuery({
+    queryKey: QUERY_KEYS.shows.episodes(id),
+    queryFn: ({ signal }) => api.listEpisodes(id, 100, 0, signal),
+    enabled: Boolean(id),
+  });
+  const seasonsQuery = useQuery({
+    queryKey: QUERY_KEYS.shows.seasons(id),
+    queryFn: ({ signal }) => api.listSeasons(id, signal),
+    enabled: Boolean(id),
+  });
+  const show = showQuery.data ?? null;
+  const episodes = episodesQuery.data?.items ?? [];
+  const seasons = seasonsQuery.data ?? [];
+  const episodeTotal = episodesQuery.data?.total ?? 0;
+  const loading = showQuery.isPending || episodesQuery.isPending || seasonsQuery.isPending;
+  const error = showQuery.error ?? episodesQuery.error ?? seasonsQuery.error;
 
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
@@ -66,7 +84,13 @@ export function ShowPage() {
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const uploadAbortRef = useRef<AbortController | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
-  const [uploadCap, setUploadCap] = useState<OperatorSettings | null>(null);
+  const uploadCapQuery = useQuery({
+    queryKey: QUERY_KEYS.setup.operator(),
+    queryFn: ({ signal }) => api.operatorSettings(signal),
+    enabled: open,
+    retry: false,
+  });
+  const uploadCap = uploadCapQuery.data ?? null;
 
   const [exporting, setExporting] = useState(false);
   const [exportNote, setExportNote] = useState<string | null>(null);
@@ -78,29 +102,21 @@ export function ShowPage() {
   const folderInputRef = useRef<HTMLInputElement>(null);
 
   const load = async () => {
-    if (!id) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const [detail, page, seasonList] = await Promise.all([
-        api.getShow(id),
-        api.listEpisodes(id),
-        api.listSeasons(id),
-      ]);
-      setShow(detail);
-      setEpisodes(page.items);
-      setEpisodeTotal(page.total);
-      setSeasons(seasonList);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setLoading(false);
-    }
+    await Promise.all([showQuery.refetch(), episodesQuery.refetch(), seasonsQuery.refetch()]);
   };
-
-  useEffect(() => {
-    void load();
-  }, [id]);
+  const createSeasonMut = useMutation({
+    mutationFn: (name: string) => api.createSeason(id, name),
+  });
+  const renameSeasonMut = useMutation({
+    mutationFn: (vars: { seasonId: string; name: string }) =>
+      api.renameSeason(id, vars.seasonId, vars.name),
+  });
+  const deleteSeasonMut = useMutation({
+    mutationFn: (seasonId: string) => api.deleteSeason(id, seasonId),
+  });
+  const exportPensieveMut = useMutation({
+    mutationFn: () => api.exportShowPensieve(id),
+  });
 
   useEffect(() => {
     folderInputRef.current?.setAttribute("webkitdirectory", "");
@@ -111,7 +127,7 @@ export function ShowPage() {
     setExportNote(null);
     setExporting(true);
     try {
-      await api.exportShowPensieve(id);
+      await exportPensieveMut.mutateAsync();
       setExportNote("Pensieve export queued.");
     } catch (err) {
       setExportNote(err instanceof Error ? err.message : "Export failed.");
@@ -132,24 +148,8 @@ export function ShowPage() {
     }
   };
 
-  // Upload-cap hint is best-effort: fetched when the dialog opens, hidden on
-  // any failure, and never blocks choosing files.
-  useEffect(() => {
-    if (!open) return;
-    let alive = true;
-    api
-      .operatorSettings()
-      .then((facts) => {
-        if (alive) setUploadCap(facts);
-      })
-      .catch(() => {
-        if (alive) setUploadCap(null);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [open]);
-
+  // Upload-cap hint is best-effort: fetched when the dialog opens (query
+  // above), hidden on any failure, and never blocks choosing files.
   const chooseFiles = (event: ChangeEvent<HTMLInputElement>) => {
     const picked = Array.from(event.target.files ?? []);
     // The operator cap is what ingest enforces after parsing; Starlette's
@@ -197,11 +197,13 @@ export function ShowPage() {
     try {
       let seasonId = uploadSeason;
       if (uploadSeason === "__new__") {
-        const created = await api.createSeason(id, uploadNewSeasonName.trim());
+        const created = await createSeasonMut.mutateAsync(uploadNewSeasonName.trim());
         seasonId = created.id;
         // Keep the created season selected so a retry after an upload
         // failure uploads directly instead of re-creating it (409 trap).
-        setSeasons((current) => [...current, created]);
+        queryClient.setQueryData<Season[]>(QUERY_KEYS.shows.seasons(id), (current) =>
+          current ? [...current, created] : current,
+        );
         setUploadSeason(created.id);
         setUploadNewSeasonName("");
       }
@@ -262,7 +264,7 @@ export function ShowPage() {
     setCreatingSeason(true);
     setNewSeasonError(null);
     try {
-      await api.createSeason(id, name);
+      await createSeasonMut.mutateAsync(name);
       setNewSeasonOpen(false);
       setNewSeasonName("");
       await load();
@@ -297,7 +299,7 @@ export function ShowPage() {
     setRenaming(true);
     setRenameError(null);
     try {
-      await api.renameSeason(id, seasonToRename.id, name);
+      await renameSeasonMut.mutateAsync({ seasonId: seasonToRename.id, name });
       setSeasonToRename(null);
       setRenameName("");
       await load();
@@ -320,7 +322,7 @@ export function ShowPage() {
     setDeletingSeason(true);
     setDeleteSeasonError(null);
     try {
-      await api.deleteSeason(id, seasonToDelete.id);
+      await deleteSeasonMut.mutateAsync(seasonToDelete.id);
       setSeasonToDelete(null);
       await load();
     } catch (err) {
@@ -342,13 +344,13 @@ export function ShowPage() {
   const episodeRow = (episode: Episode) => (
     <div
       key={episode.id}
-      className="flex items-center justify-between gap-3 rounded-lg border border-border px-4 py-3 transition-colors hover:border-accent-500"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border px-4 py-3 transition-colors hover:border-accent-500"
     >
       <Link to={`/episodes/${episode.id}`} className="min-w-0 flex-1">
         <p className="truncate font-medium text-fg">{episode.title || "Untitled episode"}</p>
         <p className="text-xs text-fg-muted">{formatDuration(episode.duration_s)}</p>
       </Link>
-      <div className="flex shrink-0 items-center gap-3">
+      <div className="flex min-w-0 flex-wrap items-center justify-end gap-3">
         <StatusBadge status={episode.status} toneMap={EPISODE_TONES} />
         <Button asChild variant="secondary" size="sm">
           <Link to={`/episodes/${episode.id}/editor`}>
@@ -368,7 +370,7 @@ export function ShowPage() {
         <Breadcrumbs items={[{ label: "Shows", to: "/shows" }, { label: show?.name ?? "Show" }]} />
       }
       actions={
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:flex-wrap sm:items-center">
           <Button variant="secondary" onClick={() => void exportToPensieve()} loading={exporting}>
             <Download size={16} /> Export to Pensieve
           </Button>
@@ -407,7 +409,7 @@ export function ShowPage() {
                 <CardHeader
                   title="Episodes"
                   actions={
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-col items-end gap-2 sm:flex-row sm:items-center">
                       <span className="text-sm text-fg-muted">{episodeTotal} total</span>
                       <Button variant="secondary" size="sm" onClick={openNewSeason}>
                         <Plus size={15} /> New season
@@ -438,7 +440,7 @@ export function ShowPage() {
                                 {season.episode_count === 1 ? "" : "s"})
                               </span>
                             </h3>
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <Button
                                 variant="ghost"
                                 size="sm"
@@ -485,18 +487,15 @@ export function ShowPage() {
               </Card>
 
               <Card variant="bordered" padding="none">
-                <CardHeader
-                  title="Roster"
-                  description="People, voiceprints, seats and consent."
-                  actions={
-                    <Link
-                      className="text-sm text-accent-600 hover:underline"
-                      to={`/shows/${id}/people`}
-                    >
-                      Open roster
-                    </Link>
-                  }
-                />
+                <CardHeader title="Roster" description="People, voiceprints, seats and consent." />
+                <CardBody>
+                  <Link
+                    className="text-sm text-accent-600 hover:underline"
+                    to={`/shows/${id}/people`}
+                  >
+                    Open roster
+                  </Link>
+                </CardBody>
               </Card>
             </div>
           </TabPanel>

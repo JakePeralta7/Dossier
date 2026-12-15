@@ -1,3 +1,4 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Breadcrumbs,
   Button,
@@ -11,36 +12,26 @@ import {
   PageLayout,
 } from "@ui";
 import { Clapperboard, Plus } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
-import type { Show } from "../api/types";
+import { QUERY_KEYS } from "../api/query-keys";
+import type { Page, Show } from "../api/types";
 
 export function ShowsPage() {
-  const [shows, setShows] = useState<Show[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<unknown>(null);
+  const queryClient = useQueryClient();
+  const showsQuery = useQuery({
+    queryKey: QUERY_KEYS.shows.list(100, 0),
+    queryFn: ({ signal }) => api.listShows(100, 0, signal),
+  });
+  const shows = showsQuery.data?.items ?? [];
+  const loading = showsQuery.isPending;
+  const error = showsQuery.error;
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-
-  const load = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const page = await api.listShows();
-      setShows(page.items);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    void load();
-  }, []);
+  const createShow = useMutation({ mutationFn: (trimmed: string) => api.createShow(trimmed) });
 
   const create = async () => {
     const trimmed = name.trim();
@@ -51,8 +42,13 @@ export function ShowsPage() {
     setSaving(true);
     setFormError(null);
     try {
-      const show = await api.createShow(trimmed);
-      setShows((current) => [show, ...current]);
+      const show = await createShow.mutateAsync(trimmed);
+      queryClient.setQueryData<Page<Show>>(QUERY_KEYS.shows.list(100, 0), (current) =>
+        current
+          ? { ...current, items: [show, ...current.items], total: current.total + 1 }
+          : current,
+      );
+      await queryClient.invalidateQueries({ queryKey: QUERY_KEYS.shows.all() });
       setName("");
       setOpen(false);
     } catch (err) {
@@ -76,7 +72,7 @@ export function ShowsPage() {
       {loading ? (
         <Loading label="Loading shows…" />
       ) : error ? (
-        <ErrorState error={error} onRetry={() => void load()} />
+        <ErrorState error={error} onRetry={() => void showsQuery.refetch()} />
       ) : shows.length === 0 ? (
         <EmptyState
           title="No shows yet"

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../api/client";
 import {
@@ -7,6 +7,7 @@ import {
   makeRollupStats,
   makeSeason,
 } from "../../test/fixtures";
+import { renderWithQuery as render } from "../../test/query";
 import { EpisodeStatsPanel, ShowStatsPanel } from "./StatsPanel";
 
 vi.mock("../../api/client", () => ({
@@ -99,7 +100,7 @@ describe("EpisodeStatsPanel", () => {
     expect(screen.getByText("Overlapped · raw unions")).toBeInTheDocument();
     expect(screen.getByText(/Seconds on raw unions/)).toBeInTheDocument();
     expect(screen.getByText(/Median response/)).toBeInTheDocument();
-    expect(getEpisodeStats).toHaveBeenCalledWith("ep-1");
+    expect(getEpisodeStats).toHaveBeenCalledWith("ep-1", expect.any(AbortSignal));
   });
 
   it("shows honest zeros with an explanation when there is no attributed speech", async () => {
@@ -183,11 +184,11 @@ describe("ShowStatsPanel", () => {
     render(<ShowStatsPanel showId="show-1" seasons={[season]} />);
 
     expect(await screen.findByText("Show statistics")).toBeInTheDocument();
-    expect(screen.getAllByText(/2 speaking · 1 visible/).length).toBeGreaterThan(0);
-    expect(screen.getByText(/2, 3 \(mean 2\.5\)/)).toBeInTheDocument();
-    expect(screen.getAllByText("Overlapped · raw unions").length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(/2 speaking · 1 visible/)).length).toBeGreaterThan(0);
+    expect(await screen.findByText(/2, 3 \(mean 2\.5\)/)).toBeInTheDocument();
+    expect((await screen.findAllByText("Overlapped · raw unions")).length).toBeGreaterThan(0);
     expect(await screen.findByText("Season 1 statistics")).toBeInTheDocument();
-    expect(getSeasonStats).toHaveBeenCalledWith("show-1", "season-1");
+    expect(getSeasonStats).toHaveBeenCalledWith("show-1", "season-1", expect.any(AbortSignal));
   });
 
   it("keeps the show rollup when a season read fails", async () => {

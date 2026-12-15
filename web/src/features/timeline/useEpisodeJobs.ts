@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback } from "react";
 import { type AnalysisJobKind, api } from "../../api/client";
+import { QUERY_KEYS } from "../../api/query-keys";
 import type { Job } from "../../api/types";
 
 const POLL_MS = 2500;
@@ -52,36 +54,32 @@ export interface EpisodeJobsState {
 
 /** Poll the jobs endpoint for one episode and enqueue analysis kinds. */
 export function useEpisodeJobs(episodeId: string): EpisodeJobsState {
-  const [jobs, setJobs] = useState<Job[]>([]);
-  const [error, setError] = useState<unknown>(null);
-
+  const queryClient = useQueryClient();
+  const jobsQuery = useQuery({
+    queryKey: QUERY_KEYS.episodes.jobs(episodeId),
+    queryFn: ({ signal }) => api.listJobs({ episodeId, limit: 100 }, signal),
+    enabled: Boolean(episodeId),
+    refetchInterval: POLL_MS,
+  });
+  const jobs = jobsQuery.data?.items ?? [];
   const refresh = useCallback(async () => {
-    if (!episodeId) return;
-    try {
-      const page = await api.listJobs({ episodeId, limit: 100 });
-      setJobs(page.items);
-      setError(null);
-    } catch (err) {
-      setError(err);
-    }
-  }, [episodeId]);
+    await jobsQuery.refetch();
+  }, [jobsQuery]);
 
-  useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(() => {
-      void refresh();
-    }, POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [refresh]);
+  const enqueueMut = useMutation({
+    mutationFn: (vars: { kind: AnalysisJobKind; params: Record<string, unknown> }) =>
+      api.enqueueJob(vars.kind, episodeId, vars.params),
+  });
 
   const enqueue = useCallback(
     async (kind: AnalysisJobKind, params: Record<string, unknown> = {}) => {
-      const job = await api.enqueueJob(kind, episodeId, params);
-      await refresh();
+      const job = await enqueueMut.mutateAsync({ kind, params });
+      await queryClient.invalidateQueries({ queryKey: QUERY_KEYS.episodes.jobs(episodeId) });
+      await queryClient.invalidateQueries({ queryKey: QUERY_KEYS.jobs.all() });
       return job;
     },
-    [episodeId, refresh],
+    [episodeId, enqueueMut, queryClient],
   );
 
-  return { jobs, error, refresh, enqueue };
+  return { jobs, error: jobsQuery.error, refresh, enqueue };
 }

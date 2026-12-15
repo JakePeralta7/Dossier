@@ -1,8 +1,10 @@
+import { useQuery } from "@tanstack/react-query";
 import { Button, Card, CardBody, CardHeader, cn, EmptyState, Loading } from "@ui";
 import { ChevronDown, ChevronRight, Download } from "lucide-react";
 import { useState } from "react";
 import { ApiError, api } from "../../api/client";
 import { formatTimestamp, speakerLabel } from "../../api/format";
+import { QUERY_KEYS } from "../../api/query-keys";
 import type { Transcript } from "../../api/types";
 import { useDelayedLoading } from "../../components/useDelayedLoading";
 
@@ -28,38 +30,34 @@ const MAX_RENDERED_ROWS = 200;
  */
 export function TranscriptPanel({ episodeId, onSeek, onRunTranscription }: TranscriptPanelProps) {
   const [open, setOpen] = useState(false);
-  const [transcript, setTranscript] = useState<Transcript | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // Lazy on first expand: the query is enabled only while open, and the
+  // 30s cache keeps a reopen from refetching a loaded transcript.
+  const transcriptQuery = useQuery({
+    queryKey: QUERY_KEYS.episodes.transcript(episodeId),
+    queryFn: ({ signal }) => api.getTranscript(episodeId, signal),
+    enabled: open,
+    retry: false,
+  });
+  const transcript: Transcript | null = transcriptQuery.data ?? null;
+  const loading = transcriptQuery.isFetching;
   // A 404 means transcription simply has not run for this episode yet; that
   // is an empty state, not a failure (and the backend detail would leak a
   // Python UUID repr if shown verbatim).
-  const [missing, setMissing] = useState(false);
+  const missing = transcriptQuery.error instanceof ApiError && transcriptQuery.error.status === 404;
+  const error =
+    transcriptQuery.error && !missing
+      ? transcriptQuery.error instanceof Error
+        ? transcriptQuery.error.message
+        : "Could not load the transcript."
+      : null;
   const showSpinner = useDelayedLoading(loading);
 
   const load = async () => {
-    setLoading(true);
-    setError(null);
-    setMissing(false);
-    try {
-      setTranscript(await api.getTranscript(episodeId));
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
-        setMissing(true);
-      } else {
-        setError(err instanceof Error ? err.message : "Could not load the transcript.");
-      }
-    } finally {
-      setLoading(false);
-    }
+    await transcriptQuery.refetch();
   };
 
   const toggle = () => {
-    const next = !open;
-    setOpen(next);
-    if (next && transcript === null && !loading) {
-      void load();
-    }
+    setOpen((next) => !next);
   };
 
   const segments = transcript?.segments ?? [];

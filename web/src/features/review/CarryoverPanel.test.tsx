@@ -1,7 +1,8 @@
-import { render, screen, within } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { makeCarryoverPreview, makePerson, PERSON_ID } from "../../test/fixtures";
+import { renderWithQuery as render } from "../../test/query";
 import { CarryoverPanel } from "./CarryoverPanel";
 
 const DANA_ID = "55555555-5555-4555-8555-555555555555";

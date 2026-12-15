@@ -1,8 +1,9 @@
-import { render, screen } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it } from "vitest";
 import { expectNoSeriousAxeViolations } from "../../test/axe";
 import { makeResource, SHOW_ID } from "../../test/fixtures";
+import { renderWithQuery as render } from "../../test/query";
 import { serveResourcesApi } from "../../test/resources-api";
 import { ResourcesPanel } from "./ResourcesPanel";
 

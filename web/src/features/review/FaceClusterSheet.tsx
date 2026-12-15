@@ -1,3 +1,4 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
   Badge,
@@ -15,6 +16,7 @@ import { Combine, ImageOff, Split } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { api } from "../../api/client";
 import { formatTimestamp } from "../../api/format";
+import { QUERY_KEYS } from "../../api/query-keys";
 import type {
   FaceCluster,
   FaceClusterSuggestion,
@@ -95,9 +97,13 @@ export function FaceClusterMergeDialog({
   onOpenChange,
   onMerged,
 }: FaceClusterMergeDialogProps) {
+  const queryClient = useQueryClient();
   const [target, setTarget] = useState("");
   const [merging, setMerging] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mergeMut = useMutation({
+    mutationFn: (intoKey: string) => api.mergeFaceClusters(episodeId, currentKey, intoKey),
+  });
 
   useEffect(() => {
     if (open) {
@@ -116,7 +122,10 @@ export function FaceClusterMergeDialog({
     setMerging(true);
     setError(null);
     try {
-      const result = await api.mergeFaceClusters(episodeId, currentKey, target);
+      const result = await mergeMut.mutateAsync(target);
+      await queryClient.invalidateQueries({
+        queryKey: QUERY_KEYS.episodes.faceClusters(episodeId),
+      });
       onMerged(result.key);
       onOpenChange(false);
     } catch (err) {
@@ -226,8 +235,12 @@ export function FaceClusterSplitDialog({
   onOpenChange,
   onSplit,
 }: FaceClusterSplitDialogProps) {
+  const queryClient = useQueryClient();
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [splitting, setSplitting] = useState(false);
+  const splitMut = useMutation({
+    mutationFn: (trackIds: string[]) => api.splitFaceCluster(episodeId, cluster.key, trackIds),
+  });
   const [error, setError] = useState<string | null>(null);
   const idPrefix = useId().replace(/:/g, "");
 
@@ -263,7 +276,10 @@ export function FaceClusterSplitDialog({
     setSplitting(true);
     setError(null);
     try {
-      const result = await api.splitFaceCluster(episodeId, cluster.key, selectedTrackIds);
+      const result = await splitMut.mutateAsync(selectedTrackIds);
+      await queryClient.invalidateQueries({
+        queryKey: QUERY_KEYS.episodes.faceClusters(episodeId),
+      });
       onSplit(result.key);
       onOpenChange(false);
     } catch (err) {
@@ -505,17 +521,14 @@ export function FaceClusterSheet({
               {cluster.assignment_method === "auto" && cluster.auto_score != null ? (
                 <p className="text-xs text-fg-muted">
                   Auto-assigned · score {cluster.auto_score.toFixed(3)}
-                  {cluster.auto_margin != null
-                    ? ` · margin ${cluster.auto_margin.toFixed(3)}`
-                    : ""}
-                  {cluster.mic_lift != null
-                    ? ` · mic lift ${cluster.mic_lift.toFixed(3)}`
-                    : ""}
+                  {cluster.auto_margin != null ? ` · margin ${cluster.auto_margin.toFixed(3)}` : ""}
+                  {cluster.mic_lift != null ? ` · mic lift ${cluster.mic_lift.toFixed(3)}` : ""}
                   {` · ASD votes ${cluster.asd_votes ?? 0}`}
                 </p>
               ) : cluster.assignment_method === "enrol" ? (
                 <p className="text-xs text-fg-muted">Enrolled as exemplar (seed).</p>
-              ) : null}              <div className="flex flex-wrap gap-2">
+              ) : null}{" "}
+              <div className="flex flex-wrap gap-2">
                 <Button
                   onClick={() => onStampAssignment(personId.trim())}
                   disabled={!canStamp}
@@ -529,7 +542,8 @@ export function FaceClusterSheet({
                   disabled={!personId.trim() || saving}
                 >
                   Enrol exemplar
-                </Button>                {cluster.person_id ? (
+                </Button>{" "}
+                {cluster.person_id ? (
                   <Button
                     variant="secondary"
                     size="sm"

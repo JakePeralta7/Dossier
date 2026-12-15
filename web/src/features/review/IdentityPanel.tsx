@@ -1,8 +1,10 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Badge, Button, Combobox, type ComboboxOption, Dialog, Field, Input } from "@ui";
 import { Combine, Split, UserPlus, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../../api/client";
 import { operatorMessage } from "../../api/errors";
+import { QUERY_KEYS } from "../../api/query-keys";
 import type { IdentityCandidate, IdentitySuggestions, Person } from "../../api/types";
 import { draftStatusFor, suggestionForCluster } from "./review";
 import type { ReviewDraft, Subject } from "./types";
@@ -209,6 +211,15 @@ export function IdentityPanel({
   const [role, setRole] = useState("");
   const [saving, setSaving] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const createPersonMut = useMutation({
+    mutationFn: (input: {
+      show_id: string;
+      name: string;
+      role?: string;
+      consent?: Record<string, unknown>;
+    }) => api.createPerson(input),
+  });
 
   const selectedPerson = people.find((person) => person.id === draft.personId) ?? null;
   const state = draftStatusFor(subject, draft.personId, dirty);
@@ -242,12 +253,13 @@ export function IdentityPanel({
     setSaving(true);
     setCreateError(null);
     try {
-      const person = await api.createPerson({
+      const person = await createPersonMut.mutateAsync({
         show_id: showId,
         name: trimmed,
         role: role.trim(),
         consent: { granted: true },
       });
+      await queryClient.invalidateQueries({ queryKey: QUERY_KEYS.people.list(showId) });
       onPeopleChange(
         [...people.filter((item) => item.id !== person.id), person].sort((left, right) =>
           left.name.localeCompare(right.name),

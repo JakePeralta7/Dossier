@@ -1,3 +1,4 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
   Breadcrumbs,
@@ -12,9 +13,16 @@ import {
 import { Mic, ScanFace } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
-import { api, type CarryoverSelectionInput } from "../api/client";
+import {
+  api,
+  type CarryoverConfirmInput,
+  type CarryoverSelectionInput,
+  type FaceClusterAssignInput,
+  type MatchUpsertInput,
+} from "../api/client";
 import { operatorMessage } from "../api/errors";
 import { jobStatusLabel } from "../api/format";
+import { QUERY_KEYS } from "../api/query-keys";
 import type {
   CarryoverPreview,
   EpisodeDetail,
@@ -152,6 +160,104 @@ export function MappingPage() {
     }));
   };
   const { jobs, refresh: refreshJobs } = useEpisodeJobs(id);
+  const queryClient = useQueryClient();
+  // Case-file reads are TanStack queries keyed by episode/show; load() below
+  // refetches them through the same cache (fetchQuery, staleTime 0) so the
+  // draft/selection reconciliation runs on fresh server data after writes.
+  const episodeQuery = useQuery({
+    queryKey: QUERY_KEYS.episodes.detail(id),
+    queryFn: ({ signal }) => api.getEpisode(id, signal),
+    enabled: Boolean(id),
+  });
+  const showIdForReads = episodeQuery.data?.show_id ?? "";
+  const showQuery = useQuery({
+    queryKey: QUERY_KEYS.shows.detail(showIdForReads),
+    queryFn: ({ signal }) => api.getShow(showIdForReads, signal),
+    enabled: Boolean(showIdForReads),
+  });
+  void showQuery;
+  const matchesQuery = useQuery({
+    queryKey: QUERY_KEYS.episodes.matches(id),
+    queryFn: ({ signal }) => api.listMatches(id, signal),
+    enabled: Boolean(id),
+  });
+  void matchesQuery;
+  const peopleQuery = useQuery({
+    queryKey: QUERY_KEYS.people.list(showIdForReads),
+    queryFn: ({ signal }) => api.listPeople(showIdForReads, "", 500, signal),
+    enabled: Boolean(showIdForReads),
+  });
+  void peopleQuery;
+  const tracksQuery = useQuery({
+    queryKey: QUERY_KEYS.episodes.trackPage(id),
+    queryFn: ({ signal }) => api.listTracks(id, 500, 0, signal),
+    enabled: Boolean(id),
+  });
+  void tracksQuery;
+  const turnsQuery = useQuery({
+    queryKey: QUERY_KEYS.episodes.turns(id),
+    queryFn: ({ signal }) => api.listAllTurns(id, 500, signal),
+    enabled: Boolean(id),
+  });
+  void turnsQuery;
+  const suggestionsQuery = useQuery({
+    queryKey: QUERY_KEYS.episodes.identitySuggestions(id),
+    queryFn: ({ signal }) => api.getIdentitySuggestions(id, signal),
+    enabled: Boolean(id),
+    retry: false,
+  });
+  void suggestionsQuery;
+  const faceClustersQuery = useQuery({
+    queryKey: QUERY_KEYS.episodes.faceClusters(id),
+    queryFn: ({ signal }) => api.listFaceClusters(id, signal),
+    enabled: Boolean(id),
+    retry: false,
+  });
+  void faceClustersQuery;
+  const seedQuery = useQuery({
+    queryKey: QUERY_KEYS.episodes.seedProposals(id),
+    queryFn: ({ signal }) => api.getSeedProposals(id, signal),
+    enabled: Boolean(id),
+    retry: false,
+  });
+  void seedQuery;
+  const carryoverQuery = useQuery({
+    queryKey: QUERY_KEYS.episodes.carryoverPreview(id),
+    queryFn: ({ signal }) => api.getCarryoverPreview(id, signal),
+    enabled: Boolean(id),
+    retry: false,
+  });
+  void carryoverQuery;
+
+  const exportMut = useMutation({ mutationFn: () => api.exportEpisode(id) });
+  const enrollVoiceMut = useMutation({
+    mutationFn: (vars: { personId: string; cluster: string }) =>
+      api.enrollVoice(vars.personId, id, vars.cluster),
+  });
+  const upsertMatchMut = useMutation({
+    mutationFn: (input: MatchUpsertInput) => api.upsertMatch(id, input),
+  });
+  const confirmCarryoverMut = useMutation({
+    mutationFn: (input: CarryoverConfirmInput) => api.confirmCarryover(id, input),
+  });
+  const mergeFaceMut = useMutation({
+    mutationFn: (vars: { fromKey: string; intoKey: string }) =>
+      api.mergeFaceClusters(id, vars.fromKey, vars.intoKey),
+  });
+  const assignFaceMut = useMutation({
+    mutationFn: (vars: { clusterKey: string; input: FaceClusterAssignInput }) =>
+      api.assignFaceCluster(id, vars.clusterKey, vars.input),
+  });
+  const enrolFaceMut = useMutation({
+    mutationFn: (vars: { clusterKey: string; personId: string }) =>
+      api.enrolFaceExemplar(id, vars.clusterKey, vars.personId),
+  });
+  const fitFaceMut = useMutation({ mutationFn: () => api.fitFaceAutoAssign(id) });
+  const runFaceMut = useMutation({ mutationFn: () => api.runFaceAutoAssign(id) });
+  const excludeTrackMut = useMutation({
+    mutationFn: (vars: { trackId: string; excluded: boolean }) =>
+      api.setFaceTrackExcluded(id, vars.trackId, vars.excluded),
+  });
 
   // Resolves to the subjects just loaded (undefined when the load failed
   // or there is no episode), so write handlers can name a subject from
@@ -172,7 +278,16 @@ export function MappingPage() {
       (faceOverview?.clusters ?? []).map((cluster) => [cluster.key, cluster.track_ids] as const),
     );
     try {
-      const detail = await api.getEpisode(id);
+      const detail = await queryClient.fetchQuery({
+        queryKey: QUERY_KEYS.episodes.detail(id),
+        queryFn: ({ signal }) => api.getEpisode(id, signal),
+        staleTime: 0,
+      });
+      const settled = <T,>(promise: Promise<T>) =>
+        promise.then(
+          (value) => ({ ok: true as const, value }),
+          () => ({ ok: false as const }),
+        );
       const [
         show,
         matches,
@@ -184,30 +299,66 @@ export function MappingPage() {
         proposalResult,
         carryoverResult,
       ] = await Promise.all([
-        api.getShow(detail.show_id),
-        api.listMatches(id),
-        api.listPeople(detail.show_id),
-        api.listTracks(id),
-        api.listAllTurns(id),
+        queryClient.fetchQuery({
+          queryKey: QUERY_KEYS.shows.detail(detail.show_id),
+          queryFn: ({ signal }) => api.getShow(detail.show_id, signal),
+          staleTime: 0,
+        }),
+        queryClient.fetchQuery({
+          queryKey: QUERY_KEYS.episodes.matches(id),
+          queryFn: ({ signal }) => api.listMatches(id, signal),
+          staleTime: 0,
+        }),
+        queryClient.fetchQuery({
+          queryKey: QUERY_KEYS.people.list(detail.show_id),
+          queryFn: ({ signal }) => api.listPeople(detail.show_id, "", 500, signal),
+          staleTime: 0,
+        }),
+        queryClient.fetchQuery({
+          queryKey: QUERY_KEYS.episodes.trackPage(id),
+          queryFn: ({ signal }) => api.listTracks(id, 500, 0, signal),
+          staleTime: 0,
+        }),
+        queryClient.fetchQuery({
+          queryKey: QUERY_KEYS.episodes.turns(id),
+          queryFn: ({ signal }) => api.listAllTurns(id, 500, signal),
+          staleTime: 0,
+        }),
         // Suggestions are advisory: a failed read must not blank the case
         // file or block stamping, so it settles into its own state.
-        api.getIdentitySuggestions(id).then(
-          (value) => ({ ok: true as const, value }),
-          () => ({ ok: false as const }),
+        settled(
+          queryClient.fetchQuery({
+            queryKey: QUERY_KEYS.episodes.identitySuggestions(id),
+            queryFn: ({ signal }) => api.getIdentitySuggestions(id, signal),
+            staleTime: 0,
+            retry: false,
+          }),
         ),
         // Face clusters are advisory in the same way: a failed read leaves
         // the subject review usable, with the face rail marked unavailable.
-        api.listFaceClusters(id).then(
-          (value) => ({ ok: true as const, value }),
-          () => ({ ok: false as const }),
+        settled(
+          queryClient.fetchQuery({
+            queryKey: QUERY_KEYS.episodes.faceClusters(id),
+            queryFn: ({ signal }) => api.listFaceClusters(id, signal),
+            staleTime: 0,
+            retry: false,
+          }),
         ),
-        api.getSeedProposals(id).then(
-          (value) => ({ ok: true as const, value }),
-          () => ({ ok: false as const }),
+        settled(
+          queryClient.fetchQuery({
+            queryKey: QUERY_KEYS.episodes.seedProposals(id),
+            queryFn: ({ signal }) => api.getSeedProposals(id, signal),
+            staleTime: 0,
+            retry: false,
+          }),
         ),
-        api.getCarryoverPreview(id).then(
-          (value) => ({ ok: true as const, value }),
-          () => ({ ok: false as const }),
+        settled(
+          queryClient.fetchQuery({
+            queryKey: QUERY_KEYS.episodes.carryoverPreview(id),
+            queryFn: ({ signal }) => api.getCarryoverPreview(id, signal),
+            staleTime: 0,
+            retry: false,
+          }),
         ),
       ]);
 
@@ -325,7 +476,7 @@ export function MappingPage() {
     setExporting(true);
     setExportError(null);
     try {
-      await api.exportEpisode(id);
+      await exportMut.mutateAsync();
       await refreshJobs();
       announce("Label export started.");
     } catch (err) {
@@ -463,9 +614,13 @@ export function MappingPage() {
       // Voice evidence is created before the match is confirmed: a failed
       // enrollment must abort the confirmation.
       if (!voiceOnFile) {
-        await api.enrollVoice(personId, id, cluster);
+        await enrollVoiceMut.mutateAsync({ personId, cluster });
         try {
-          const prints = await api.listVoiceprints(personId);
+          const prints = await queryClient.fetchQuery({
+            queryKey: QUERY_KEYS.people.voiceprints(personId),
+            queryFn: ({ signal }) => api.listVoiceprints(personId, signal),
+            staleTime: 0,
+          });
           handleVoiceprintsChange(personId, prints);
         } catch {
           // The enrollment itself succeeded, so a failed refresh must not
@@ -479,7 +634,7 @@ export function MappingPage() {
           });
         }
       }
-      await api.upsertMatch(id, {
+      await upsertMatchMut.mutateAsync({
         cluster,
         person_id: personId,
         face_track_id: faceTrackId || null,
@@ -503,7 +658,7 @@ export function MappingPage() {
     setSavingCluster(cluster);
     setStampError(null);
     try {
-      await api.upsertMatch(id, {
+      await upsertMatchMut.mutateAsync({
         cluster,
         person_id: selected.personId,
         face_track_id: selected.faceTrackId,
@@ -525,7 +680,7 @@ export function MappingPage() {
     setSavingCarryover(true);
     setCarryoverError(null);
     try {
-      const result = await api.confirmCarryover(id, { attested: true, selections });
+      const result = await confirmCarryoverMut.mutateAsync({ attested: true, selections });
       const templateName = carryoverPreview?.template_episode_title ?? "the previous episode";
       await load({ preserveDrafts: true, quiet: true });
       announce(
@@ -588,7 +743,7 @@ export function MappingPage() {
     setSavingFace(true);
     setFaceError(null);
     try {
-      const result = await api.mergeFaceClusters(id, fromKey, intoKey);
+      const result = await mergeFaceMut.mutateAsync({ fromKey, intoKey });
       await load({
         preserveDrafts: true,
         quiet: true,
@@ -613,9 +768,9 @@ export function MappingPage() {
     setSavingFace(true);
     setFaceError(null);
     try {
-      const result = await api.assignFaceCluster(id, key, {
-        person_id: personId,
-        confirmed: true,
+      const result = await assignFaceMut.mutateAsync({
+        clusterKey: key,
+        input: { person_id: personId, confirmed: true },
       });
       await load({
         preserveDrafts: true,
@@ -639,9 +794,9 @@ export function MappingPage() {
     setSavingFace(true);
     setFaceError(null);
     try {
-      const result = await api.assignFaceCluster(id, key, {
-        person_id: null,
-        confirmed: false,
+      const result = await assignFaceMut.mutateAsync({
+        clusterKey: key,
+        input: { person_id: null, confirmed: false },
       });
       await load({
         preserveDrafts: true,
@@ -668,7 +823,7 @@ export function MappingPage() {
     setSavingFace(true);
     setFaceError(null);
     try {
-      const result = await api.enrolFaceExemplar(id, key, personId);
+      const result = await enrolFaceMut.mutateAsync({ clusterKey: key, personId });
       await load({
         preserveDrafts: true,
         quiet: true,
@@ -696,7 +851,7 @@ export function MappingPage() {
     setSavingFace(true);
     setFaceError(null);
     try {
-      const result = await api.enrolFaceExemplar(id, clusterKey, personId);
+      const result = await enrolFaceMut.mutateAsync({ clusterKey, personId });
       await load({
         preserveDrafts: true,
         quiet: true,
@@ -717,7 +872,7 @@ export function MappingPage() {
     setSavingFace(true);
     setFaceError(null);
     try {
-      const fit = await api.fitFaceAutoAssign(id);
+      const fit = await fitFaceMut.mutateAsync();
       if (!fit.enabled) {
         await load({
           preserveDrafts: true,
@@ -727,7 +882,7 @@ export function MappingPage() {
         announce("Auto-assign is disabled on the face model; fit updated, nothing assigned.");
         return;
       }
-      const run = await api.runFaceAutoAssign(id);
+      const run = await runFaceMut.mutateAsync();
       await load({
         preserveDrafts: true,
         quiet: true,
@@ -758,7 +913,7 @@ export function MappingPage() {
     setSavingFace(true);
     setFaceError(null);
     try {
-      const overview = await api.setFaceTrackExcluded(id, trackId, excluded);
+      const overview = await excludeTrackMut.mutateAsync({ trackId, excluded });
       // Land on the cluster that still holds this sheet's remaining tracks
       // (keys are recomputed server-side, so match by membership, not key).
       // No remainder (sole track excluded) passes the explicit null sentinel

@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -12,6 +12,7 @@ import {
   PERSON_ID,
   SHOW_ID,
 } from "../../test/fixtures";
+import { renderWithQuery as render } from "../../test/query";
 import { IdentityPanel, type IdentityPanelProps } from "./IdentityPanel";
 
 function renderPanel(overrides: Partial<IdentityPanelProps> = {}) {

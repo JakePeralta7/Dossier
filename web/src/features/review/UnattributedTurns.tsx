@@ -1,6 +1,8 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Badge } from "@ui";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api } from "../../api/client";
+import { QUERY_KEYS } from "../../api/query-keys";
 import type { UnattributedTurn } from "../../api/types";
 
 function clock(seconds: number): string {
@@ -28,52 +30,39 @@ export function UnattributedTurnsSection({
   episodeId: string;
   refreshKey?: number;
 }) {
-  const [rows, setRows] = useState<UnattributedTurn[]>([]);
-  const [failed, setFailed] = useState(false);
+  const queryClient = useQueryClient();
+  const turnsQuery = useQuery({
+    queryKey: [...QUERY_KEYS.episodes.unattributedTurns(episodeId), refreshKey],
+    queryFn: ({ signal }) => api.listUnattributedTurns(episodeId, 500, 0, signal),
+    enabled: Boolean(episodeId),
+    retry: false,
+  });
+  const rows: UnattributedTurn[] = turnsQuery.data?.items ?? [];
+  const failed = turnsQuery.isError;
   const [assigningTurnId, setAssigningTurnId] = useState<string | null>(null);
   const [assignError, setAssignError] = useState<string | null>(null);
-
+  const assignMut = useMutation({
+    mutationFn: (vars: { turnId: string; personId: string }) =>
+      api.assignTurnSpeaker(episodeId, vars.turnId, vars.personId),
+  });
+  const rerunMut = useMutation({
+    mutationFn: () => api.runSpeakerResolution(episodeId),
+  });
   const load = () => {
-    api
-      .listUnattributedTurns(episodeId)
-      .then((page) => {
-        setRows(page.items);
-        setFailed(false);
-      })
-      .catch(() => {
-        setFailed(true);
-      });
+    void queryClient.invalidateQueries({
+      queryKey: QUERY_KEYS.episodes.unattributedTurns(episodeId),
+    });
   };
-
-  useEffect(() => {
-    let cancelled = false;
-    setRows([]);
-    setFailed(false);
-    setAssignError(null);
-    api
-      .listUnattributedTurns(episodeId)
-      .then((page) => {
-        if (!cancelled) setRows(page.items);
-      })
-      .catch(() => {
-        if (!cancelled) setFailed(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [episodeId, refreshKey]);
 
   const assign = async (turnId: string, personId: string) => {
     if (assigningTurnId) return;
     setAssigningTurnId(turnId);
     setAssignError(null);
     try {
-      await api.assignTurnSpeaker(episodeId, turnId, personId);
+      await assignMut.mutateAsync({ turnId, personId });
       load();
     } catch (err) {
-      setAssignError(
-        err instanceof Error ? err.message : "Could not assign this turn.",
-      );
+      setAssignError(err instanceof Error ? err.message : "Could not assign this turn.");
     } finally {
       setAssigningTurnId(null);
     }
@@ -82,12 +71,10 @@ export function UnattributedTurnsSection({
   const rerun = async () => {
     setAssignError(null);
     try {
-      await api.runSpeakerResolution(episodeId);
+      await rerunMut.mutateAsync();
       load();
     } catch (err) {
-      setAssignError(
-        err instanceof Error ? err.message : "Could not re-run resolution.",
-      );
+      setAssignError(err instanceof Error ? err.message : "Could not re-run resolution.");
     }
   };
 
@@ -107,12 +94,10 @@ export function UnattributedTurnsSection({
         </button>
       </div>
       <p className="mt-1 text-xs text-fg-muted">
-        Turns no evidence kind could attribute. Assign one to apply a manual
-        override that re-resolution preserves.
+        Turns no evidence kind could attribute. Assign one to apply a manual override that
+        re-resolution preserves.
       </p>
-      {assignError ? (
-        <p className="mt-2 text-sm text-danger-700">{assignError}</p>
-      ) : null}
+      {assignError ? <p className="mt-2 text-sm text-danger-700">{assignError}</p> : null}
       {failed ? (
         <p className="mt-2 text-sm text-fg-muted">Unattributed turns unavailable</p>
       ) : rows.length === 0 ? (
@@ -146,9 +131,7 @@ export function UnattributedTurnsSection({
                   ))}
                 </div>
               ) : (
-                <p className="mt-1 text-xs text-fg-muted">
-                  No candidates from the evidence trail.
-                </p>
+                <p className="mt-1 text-xs text-fg-muted">No candidates from the evidence trail.</p>
               )}
             </li>
           ))}

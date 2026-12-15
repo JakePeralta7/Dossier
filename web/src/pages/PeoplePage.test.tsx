@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ReactRouterUiProvider } from "@ui/adapters/react-router";
 import { HttpResponse, http } from "msw";
@@ -14,6 +14,7 @@ import {
   PERSON_ID,
   SHOW_ID,
 } from "../test/fixtures";
+import { renderWithQuery as render } from "../test/query";
 import { server } from "../test/server";
 import { PeoplePage } from "./PeoplePage";
 

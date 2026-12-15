@@ -1,3 +1,4 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
   Button,
@@ -12,8 +13,9 @@ import {
   Tabs,
 } from "@ui";
 import { Plus } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { api } from "../../api/client";
+import { QUERY_KEYS } from "../../api/query-keys";
 import type { Resource, ResourceKind } from "../../api/types";
 import { ALL_RESOURCE_ACCEPT, inferKind, kindLabel, RESOURCE_KINDS } from "./kinds";
 import { ResourceCard } from "./ResourceCard";
@@ -33,51 +35,43 @@ const CATALOG_LIMIT = 500;
  * path.
  */
 export function ResourcesPanel({ showId }: { showId: string }) {
+  const queryClient = useQueryClient();
   const [kind, setKind] = useState<ResourceKind>("font");
   const [includeArchived, setIncludeArchived] = useState(false);
-  const [resources, setResources] = useState<Resource[]>([]);
-  // Total catalog size ignoring the archived filter, so a catalog whose
-  // resources are all archived never reads as an empty catalog.
-  const [catalogTotal, setCatalogTotal] = useState<number | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<unknown>(null);
   const [announcement, setAnnouncement] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
   const [upload, setUpload] = useState<ResourceUploadState | null>(null);
   const [editTarget, setEditTarget] = useState<Resource | null>(null);
   const [archiveTarget, setArchiveTarget] = useState<Resource | null>(null);
   const [restoringId, setRestoringId] = useState<string | null>(null);
-  const requestSeq = useRef(0);
-
-  const load = useCallback(async () => {
-    const seq = ++requestSeq.current;
-    setLoading(true);
-    setError(null);
-    try {
-      const pagePromise = api.listResources(showId, {
-        includeArchived,
-        limit: CATALOG_LIMIT,
-      });
-      // When archived resources are hidden, a one-item unfiltered request
-      // supplies the catalog total the empty state is judged on.
-      const catalogPromise = includeArchived
-        ? pagePromise
-        : api.listResources(showId, { includeArchived: true, limit: 1 });
-      const [page, catalogPage] = await Promise.all([pagePromise, catalogPromise]);
-      if (seq === requestSeq.current) {
-        setResources(page.items);
-        setCatalogTotal(catalogPage.total);
-      }
-    } catch (err) {
-      if (seq === requestSeq.current) setError(err);
-    } finally {
-      if (seq === requestSeq.current) setLoading(false);
-    }
-  }, [showId, includeArchived]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const resourcesQuery = useQuery({
+    queryKey: QUERY_KEYS.shows.resources(showId, {
+      includeArchived,
+      limit: CATALOG_LIMIT,
+    }),
+    queryFn: ({ signal }) =>
+      api.listResources(showId, { includeArchived, limit: CATALOG_LIMIT }, signal),
+    enabled: Boolean(showId),
+  });
+  // When archived resources are hidden, a one-item unfiltered request
+  // supplies the catalog total the empty state is judged on.
+  const catalogQuery = useQuery({
+    queryKey: QUERY_KEYS.shows.resources(showId, { includeArchived: true, limit: 1 }),
+    queryFn: ({ signal }) => api.listResources(showId, { includeArchived: true, limit: 1 }, signal),
+    enabled: Boolean(showId) && !includeArchived,
+  });
+  const resources = resourcesQuery.data?.items ?? [];
+  const catalogTotal: number | null = includeArchived
+    ? (resourcesQuery.data?.total ?? null)
+    : (catalogQuery.data?.total ?? null);
+  const loading = resourcesQuery.isPending;
+  const error = resourcesQuery.error ?? catalogQuery.error;
+  const restoreMut = useMutation({
+    mutationFn: (resourceId: string) => api.restoreResource(showId, resourceId),
+  });
+  const load = async () => {
+    await queryClient.invalidateQueries({ queryKey: ["shows", showId, "resources"] });
+  };
 
   const counts = useMemo(() => {
     const next: Record<string, number> = {};
@@ -103,7 +97,7 @@ export function ResourcesPanel({ showId }: { showId: string }) {
     setActionError(null);
     setRestoringId(resource.id);
     try {
-      const saved = await api.restoreResource(showId, resource.id);
+      const saved = await restoreMut.mutateAsync(resource.id);
       await load();
       setAnnouncement(`Resource “${saved.name}” restored.`);
     } catch (err) {

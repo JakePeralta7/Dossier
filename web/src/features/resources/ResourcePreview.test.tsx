@@ -1,6 +1,7 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeResource, RESOURCE_ID, SHOW_ID } from "../../test/fixtures";
+import { renderWithQuery as render } from "../../test/query";
 import { ResourceCard } from "./ResourceCard";
 import { ResourcePreview } from "./ResourcePreview";
 

@@ -1,8 +1,9 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import { EPISODE_ID, makeSubject, makeTurn } from "../../test/fixtures";
+import { renderWithQuery as render } from "../../test/query";
 import { server } from "../../test/server";
 import { SplitDialog, type SplitDialogProps } from "./SplitDialog";
 

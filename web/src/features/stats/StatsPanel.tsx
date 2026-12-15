@@ -1,8 +1,9 @@
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { Badge, Card, CardBody, CardHeader, EmptyState, Loading } from "@ui";
 import { BarChart3 } from "lucide-react";
-import { useEffect, useState } from "react";
 import { api } from "../../api/client";
 import { formatTimestamp } from "../../api/format";
+import { QUERY_KEYS } from "../../api/query-keys";
 import type {
   CoverageStats,
   EpisodeStats,
@@ -228,25 +229,13 @@ function latencyText(stats: EpisodeStats | RollupStats): string {
  * of the episode page so a stats failure never blocks playback.
  */
 export function EpisodeStatsPanel({ episodeId }: { episodeId: string }) {
-  const [stats, setStats] = useState<EpisodeStats | null>(null);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    setStats(null);
-    setFailed(false);
-    api
-      .getEpisodeStats(episodeId)
-      .then((result) => {
-        if (!cancelled) setStats(result);
-      })
-      .catch(() => {
-        if (!cancelled) setFailed(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [episodeId]);
+  const statsQuery = useQuery({
+    queryKey: QUERY_KEYS.episodes.stats(episodeId),
+    queryFn: ({ signal }) => api.getEpisodeStats(episodeId, signal),
+    enabled: Boolean(episodeId),
+  });
+  const stats: EpisodeStats | null = statsQuery.data ?? null;
+  const failed = statsQuery.isError;
 
   const pairs = stats ? unorderedPairs(stats.pairwise) : [];
 
@@ -386,43 +375,28 @@ function RollupSection({
  * Shares are recomputed by the API from pooled totals.
  */
 export function ShowStatsPanel({ showId, seasons }: { showId: string; seasons: Season[] }) {
-  const [showStats, setShowStats] = useState<RollupStats | null>(null);
-  const [showFailed, setShowFailed] = useState(false);
-  const [seasonStats, setSeasonStats] = useState<Record<string, RollupStats>>({});
-  const [seasonFailed, setSeasonFailed] = useState<Record<string, boolean>>({});
-
-  useEffect(() => {
-    let cancelled = false;
-    setShowStats(null);
-    setShowFailed(false);
-    setSeasonStats({});
-    setSeasonFailed({});
-    api
-      .getShowStats(showId)
-      .then((result) => {
-        if (!cancelled) setShowStats(result);
-      })
-      .catch(() => {
-        if (!cancelled) setShowFailed(true);
-      });
-    for (const season of seasons) {
-      api
-        .getSeasonStats(showId, season.id)
-        .then((result) => {
-          if (!cancelled) {
-            setSeasonStats((current) => ({ ...current, [season.id]: result }));
-          }
-        })
-        .catch(() => {
-          if (!cancelled) {
-            setSeasonFailed((current) => ({ ...current, [season.id]: true }));
-          }
-        });
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [showId, seasons]);
+  const showStatsQuery = useQuery({
+    queryKey: QUERY_KEYS.shows.stats(showId),
+    queryFn: ({ signal }) => api.getShowStats(showId, signal),
+    enabled: Boolean(showId),
+  });
+  const showStats: RollupStats | null = showStatsQuery.data ?? null;
+  const showFailed = showStatsQuery.isError;
+  const seasonQueries = useQueries({
+    queries: seasons.map((season) => ({
+      queryKey: QUERY_KEYS.shows.seasonStats(showId, season.id),
+      queryFn: ({ signal }: { signal: AbortSignal }) =>
+        api.getSeasonStats(showId, season.id, signal),
+      enabled: Boolean(showId),
+    })),
+  });
+  const seasonStats: Record<string, RollupStats> = {};
+  const seasonFailed: Record<string, boolean> = {};
+  seasons.forEach((season, index) => {
+    const q = seasonQueries[index];
+    if (q?.data) seasonStats[season.id] = q.data;
+    if (q?.isError) seasonFailed[season.id] = true;
+  });
 
   return (
     <div className="space-y-4">

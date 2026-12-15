@@ -1,6 +1,7 @@
+import { useMutation } from "@tanstack/react-query";
 import { Alert, Button, Dialog, Field, FileDropZone, Input, Meter, Select } from "@ui";
 import { useEffect, useRef, useState } from "react";
-import { api } from "../../api/client";
+import { api, type CreateResourceInput, type ReplaceResourceInput } from "../../api/client";
 import type { Resource, ResourceKind } from "../../api/types";
 import { acceptForKind, acceptHintForKind, kindLabel, RESOURCE_KINDS } from "./kinds";
 
@@ -106,6 +107,17 @@ export function ResourceUploadDialog({
   const [progress, setProgress] = useState<number | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
+  const createMut = useMutation({
+    mutationFn: (vars: { input: CreateResourceInput; onProgress?: (p: number) => void }) =>
+      api.createResource(showId, vars.input, vars.onProgress),
+  });
+  const replaceMut = useMutation({
+    mutationFn: (vars: {
+      resourceId: string;
+      input: ReplaceResourceInput;
+      onProgress?: (p: number) => void;
+    }) => api.replaceResource(showId, vars.resourceId, vars.input, vars.onProgress),
+  });
 
   useEffect(() => {
     if (!state) return;
@@ -166,19 +178,17 @@ export function ResourceUploadDialog({
     setProgress(null);
     try {
       if (state.mode === "create") {
-        const saved = await api.createResource(
-          showId,
-          { kind, name: name.trim(), metadata, file, signal: controller.signal },
-          setProgress,
-        );
+        const saved = await createMut.mutateAsync({
+          input: { kind, name: name.trim(), metadata, file, signal: controller.signal },
+          onProgress: setProgress,
+        });
         onSaved(saved, `Resource “${saved.name}” added.`);
       } else {
-        const saved = await api.replaceResource(
-          showId,
-          state.resource.id,
-          { metadata, file, signal: controller.signal },
-          setProgress,
-        );
+        const saved = await replaceMut.mutateAsync({
+          resourceId: state.resource.id,
+          input: { metadata, file, signal: controller.signal },
+          onProgress: setProgress,
+        });
         onSaved(saved, `Resource “${saved.name}” replaced; the previous file is archived.`);
       }
     } catch (error) {
@@ -299,6 +309,11 @@ export function ResourceEditDialog({
     setBusy(false);
   }, [resource]);
 
+  const updateMut = useMutation({
+    mutationFn: (input: { name?: string; metadata?: Record<string, unknown> }) =>
+      api.updateResource(showId, resource?.id ?? "", input),
+  });
+
   const submit = async () => {
     if (!resource || busy) return;
     setFormError(null);
@@ -316,7 +331,7 @@ export function ResourceEditDialog({
     }
     setBusy(true);
     try {
-      const saved = await api.updateResource(showId, resource.id, input);
+      const saved = await updateMut.mutateAsync(input);
       onSaved(saved, `Resource “${saved.name}” updated.`);
     } catch (error) {
       setFormError(error instanceof Error ? error.message : "The update failed.");
@@ -379,12 +394,16 @@ export function ResourceArchiveDialog({
     setBusy(false);
   }, [resource]);
 
+  const archiveMut = useMutation({
+    mutationFn: () => api.archiveResource(showId, resource?.id ?? ""),
+  });
+
   const submit = async () => {
     if (!resource || busy) return;
     setBusy(true);
     setFormError(null);
     try {
-      const saved = await api.archiveResource(showId, resource.id);
+      const saved = await archiveMut.mutateAsync();
       onArchived(saved);
     } catch (error) {
       setFormError(error instanceof Error ? error.message : "The archive failed.");

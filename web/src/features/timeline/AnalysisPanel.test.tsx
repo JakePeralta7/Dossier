@@ -1,8 +1,9 @@
-import { render, screen, within } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { AnalysisJobKind } from "../../api/client";
 import { makeJob } from "../../test/fixtures";
+import { renderWithQuery as render } from "../../test/query";
 import { AnalysisPanel, type AnalysisPanelProps } from "./AnalysisPanel";
 
 const SUB_STEPS: [string, AnalysisJobKind][] = [
@@ -220,9 +221,7 @@ describe("AnalysisPanel analysis chain", () => {
     const card = analyzeCard();
     expect(within(card).getByRole("button", { name: "Run" })).toBeInTheDocument();
     expect(within(card).queryByRole("button", { name: "Resume" })).not.toBeInTheDocument();
-    expect(
-      within(card).getByRole("list", { name: "Analysis stages" }),
-    ).toBeInTheDocument();
+    expect(within(card).getByRole("list", { name: "Analysis stages" })).toBeInTheDocument();
   });
 
   it("never treats a legacy failed analyze row as a resumable chain", () => {

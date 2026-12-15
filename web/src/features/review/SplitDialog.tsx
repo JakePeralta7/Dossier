@@ -1,7 +1,9 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button, CheckboxField, Dialog, Field, Input } from "@ui";
 import { useEffect, useId, useState } from "react";
 import { api } from "../../api/client";
 import { formatDuration, formatTimestamp } from "../../api/format";
+import { QUERY_KEYS } from "../../api/query-keys";
 import type { Subject } from "./types";
 
 export interface SplitDialogProps {
@@ -28,7 +30,12 @@ export function SplitDialog({ open, episodeId, subject, onOpenChange, onSplit }:
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [revealedCount, setRevealedCount] = useState(PAGE_SIZE);
   const [newClusterName, setNewClusterName] = useState("");
+  const queryClient = useQueryClient();
   const [splitting, setSplitting] = useState(false);
+  const splitMut = useMutation({
+    mutationFn: (vars: { turnIds: string[]; newCluster?: string }) =>
+      api.splitCluster(episodeId, subject.cluster, vars.turnIds, vars.newCluster),
+  });
   const [error, setError] = useState<string | null>(null);
   const idPrefix = useId().replace(/:/g, "");
 
@@ -63,12 +70,11 @@ export function SplitDialog({ open, episodeId, subject, onOpenChange, onSplit }:
     setSplitting(true);
     setError(null);
     try {
-      const result = await api.splitCluster(
-        episodeId,
-        subject.cluster,
-        selectedTurnIds,
-        newClusterName.trim() || undefined,
-      );
+      const result = await splitMut.mutateAsync({
+        turnIds: selectedTurnIds,
+        newCluster: newClusterName.trim() || undefined,
+      });
+      await queryClient.invalidateQueries({ queryKey: QUERY_KEYS.episodes.matches(episodeId) });
       onSplit(result.cluster);
       onOpenChange(false);
     } catch (err) {

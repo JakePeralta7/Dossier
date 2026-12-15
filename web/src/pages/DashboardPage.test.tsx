@@ -1,10 +1,11 @@
-import { render, screen } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 import { ReactRouterUiProvider } from "@ui/adapters/react-router";
 import { HttpResponse, http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import type { Job } from "../api/types";
 import { makeEpisode, makeJob, makeShow } from "../test/fixtures";
+import { renderWithQuery as render } from "../test/query";
 import { server } from "../test/server";
 import { DashboardPage } from "./DashboardPage";
 

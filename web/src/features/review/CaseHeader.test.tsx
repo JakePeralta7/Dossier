@@ -1,6 +1,7 @@
-import { render, screen } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { makeEpisode, makeSubject } from "../../test/fixtures";
+import { renderWithQuery as render } from "../../test/query";
 import { CaseHeader } from "./CaseHeader";
 
 const baseProps = {

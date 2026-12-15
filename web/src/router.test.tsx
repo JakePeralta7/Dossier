@@ -1,10 +1,11 @@
-import { render, screen } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 import { ReactRouterUiProvider } from "@ui/adapters/react-router";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api/client";
 import { AppRoutes } from "./router";
 import { EPISODE_ID } from "./test/fixtures";
+import { renderWithQuery as render } from "./test/query";
 
 // Simulate a stale-tab chunk-load failure after a redeploy: importing the
 // lazy editor module rejects instead of resolving.

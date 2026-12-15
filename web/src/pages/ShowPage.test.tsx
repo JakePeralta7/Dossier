@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ReactRouterUiProvider } from "@ui/adapters/react-router";
 import { HttpResponse, http } from "msw";
@@ -15,6 +15,7 @@ import {
   SEASON2_ID,
   SHOW_ID,
 } from "../test/fixtures";
+import { renderWithQuery as render } from "../test/query";
 import { serveShowResourcesApi } from "../test/resources-api";
 import { server, useFetchFormDataSerializer } from "../test/server";
 import { ShowPage } from "./ShowPage";

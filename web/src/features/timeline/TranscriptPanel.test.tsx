@@ -1,9 +1,10 @@
-import { render, screen } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import type { Transcript } from "../../api/types";
 import { EPISODE_ID } from "../../test/fixtures";
+import { renderWithQuery as render } from "../../test/query";
 import { server } from "../../test/server";
 import { TranscriptPanel } from "./TranscriptPanel";
 
