@@ -14,9 +14,11 @@ import {
   Field,
   Input,
   Loading,
+  Meter,
   PageLayout,
+  Spinner,
 } from "@ui";
-import { KeyRound, ScanFace, UserPlus, Users } from "lucide-react";
+import { KeyRound, ScanFace, ShieldCheck, ShieldX, UserPlus, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api } from "../api/client";
@@ -26,6 +28,41 @@ import type { Page, Person, PersonDetail, Seat } from "../api/types";
 function hasConsent(person: Person): boolean {
   const consent = person.consent as Record<string, unknown>;
   return consent.granted === true || consent.status === "granted";
+}
+
+/** Initials avatar text (decorative; the name beside it is the label). */
+function personInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  return parts
+    .slice(0, 2)
+    .map((part) => part.charAt(0))
+    .join("")
+    .toUpperCase();
+}
+
+function PersonAvatar({ name }: { name: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent-500 text-sm font-semibold text-accent-fg"
+    >
+      {personInitials(name)}
+    </span>
+  );
+}
+
+/** Seat confidence as visible text (never the bar alone), clamped to 0-100%. */
+function seatConfidenceLabel(confidence: number): string {
+  const clamped = Number.isFinite(confidence) ? Math.min(1, Math.max(0, confidence)) : 0;
+  const pct = Math.round(clamped * 100);
+  const band = clamped >= 0.9 ? "High" : clamped >= 0.7 ? "Medium" : "Low";
+  return `${pct}% · ${band} confidence`;
+}
+
+function seatConfidencePct(confidence: number): number {
+  if (!Number.isFinite(confidence)) return 0;
+  return Math.round(Math.min(1, Math.max(0, confidence)) * 100);
 }
 
 function SeatEditor({
@@ -71,6 +108,9 @@ function SeatEditor({
     "w-16 rounded-sm border border-border bg-bg-surface px-1 py-0.5 text-xs text-fg";
   return (
     <span className="flex flex-wrap items-center gap-1">
+      <span aria-hidden="true" className="text-fg-muted">
+        x
+      </span>
       <input
         aria-label={"Seat centre x for " + seat.camera_key}
         className={inputClass}
@@ -78,6 +118,9 @@ function SeatEditor({
         value={cx}
         onChange={(event) => setCx(event.target.value)}
       />
+      <span aria-hidden="true" className="text-fg-muted">
+        y
+      </span>
       <input
         aria-label={"Seat centre y for " + seat.camera_key}
         className={inputClass}
@@ -384,24 +427,52 @@ export function PeoplePage() {
                 {people.map((person) => (
                   <li key={person.id} className="py-3 first:pt-0 last:pb-0">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => openPerson(person.id)}
-                        className="focus-ring min-w-0 rounded-sm text-left hover:text-accent-500"
-                      >
-                        <span className="block truncate font-medium text-fg">{person.name}</span>
-                        <span className="block truncate text-xs text-fg-muted">
-                          {person.role || "No role"}
-                          {person.aliases.length > 0 ? ` · ${person.aliases.join(", ")}` : ""}
-                        </span>
-                      </button>
+                      <span className="flex min-w-0 flex-1 items-center gap-3">
+                        <PersonAvatar name={person.name} />
+                        <button
+                          type="button"
+                          onClick={() => openPerson(person.id)}
+                          aria-current={selectedId === person.id ? "true" : undefined}
+                          className="focus-ring min-w-0 rounded-sm text-left hover:text-accent-500"
+                        >
+                          <span className="block break-words font-medium text-fg">
+                            {person.name}
+                          </span>
+                          <span className="block text-xs text-fg-muted">
+                            {person.role || "No role"}
+                          </span>
+                          {person.aliases.length > 0 ? (
+                            <span className="block break-words text-xs text-fg-muted">
+                              Also known as {person.aliases.join(", ")}
+                            </span>
+                          ) : null}
+                        </button>
+                      </span>
                       <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-                        <Badge variant={hasConsent(person) ? "success" : "danger"}>
-                          {hasConsent(person) ? "consent granted" : "no consent"}
-                        </Badge>
+                        <span className="inline-flex items-center gap-1">
+                          {hasConsent(person) ? (
+                            <ShieldCheck
+                              size={14}
+                              aria-hidden="true"
+                              className="text-success-700"
+                            />
+                          ) : (
+                            <ShieldX size={14} aria-hidden="true" className="text-danger-700" />
+                          )}
+                          <Badge variant={hasConsent(person) ? "success" : "danger"}>
+                            {hasConsent(person) ? "consent granted" : "no consent"}
+                          </Badge>
+                        </span>
                         <Button
                           variant="ghost"
                           size="sm"
+                          startIcon={
+                            hasConsent(person) ? (
+                              <ShieldX size={14} aria-hidden="true" />
+                            ) : (
+                              <ShieldCheck size={14} aria-hidden="true" />
+                            )
+                          }
                           onClick={() => void toggleConsent(person)}
                         >
                           {hasConsent(person) ? "Revoke" : "Grant"}
@@ -427,14 +498,53 @@ export function PeoplePage() {
           <Card variant="bordered" padding="none">
             <CardHeader title={selected ? selected.name : "Person detail"} />
             <CardBody>
-              {!selected ? (
+              {selectedId && selectedQuery.isPending ? (
+                <p
+                  role="status"
+                  aria-busy="true"
+                  className="flex items-center gap-2 text-sm text-fg-muted"
+                >
+                  <Spinner /> Loading person details…
+                </p>
+              ) : selectedId && selectedQuery.isError ? (
+                <div className="space-y-3">
+                  <p role="alert" className="text-sm text-danger-700">
+                    Could not load this person. Check the show is reachable, then try again.
+                  </p>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void selectedQuery.refetch()}
+                  >
+                    Retry
+                  </Button>
+                </div>
+              ) : !selected ? (
                 <EmptyState
                   title="Nothing selected"
-                  description="Choose someone from the roster."
+                  description="Choose someone from the roster to see their voiceprints, faceprints, seats and microphones."
                   icon={<Users size={26} />}
                 />
               ) : (
                 <dl className="space-y-3 text-sm">
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-fg-muted">Role</dt>
+                    <dd className="text-right text-fg">{selected.role || "No role"}</dd>
+                  </div>
+                  {selected.aliases.length > 0 ? (
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-fg-muted">Aliases</dt>
+                      <dd className="min-w-0 break-words text-right text-fg">
+                        {selected.aliases.join(", ")}
+                      </dd>
+                    </div>
+                  ) : null}
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-fg-muted">Consent</dt>
+                    <dd className="text-fg">
+                      {hasConsent(selected) ? "Consent granted" : "No consent"}
+                    </dd>
+                  </div>
                   <div className="flex justify-between gap-3">
                     <dt className="text-fg-muted">Voiceprints</dt>
                     <dd className="text-fg">{selected.voiceprints.length}</dd>
@@ -500,11 +610,20 @@ export function PeoplePage() {
                     <div className="border-t border-border pt-3">
                       <ul className="space-y-1">
                         {selected.seats.slice(0, 6).map((seat) => (
-                          <li key={seat.camera_key} className="text-xs">
-                            <span className="flex items-center justify-between gap-3">
-                              <span className="text-fg-muted">{seat.camera_key}</span>
-                              <span className="text-fg">{seat.confidence.toFixed(2)}</span>
+                          <li key={seat.camera_key} className="space-y-1 text-xs">
+                            <span className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                              <span className="min-w-0 break-all text-fg-muted">
+                                {seat.camera_key}
+                              </span>
+                              <span className="text-fg">
+                                {seatConfidenceLabel(seat.confidence)}
+                              </span>
                             </span>
+                            <Meter
+                              value={seatConfidencePct(seat.confidence)}
+                              max={100}
+                              ariaLabel={`Seat confidence for ${seat.camera_key}: ${seatConfidenceLabel(seat.confidence)}`}
+                            />
                             <SeatEditor
                               seat={seat}
                               onSave={(cx, cy) =>
