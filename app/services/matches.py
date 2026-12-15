@@ -10,80 +10,33 @@ database failure.
 from __future__ import annotations
 
 import logging
-import math
-import re
-import statistics
-from collections import defaultdict
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import replace
 from pathlib import Path
-from typing import Any, cast
-from uuid import UUID, uuid4
+from typing import Any
+from uuid import UUID
 
-import numpy as np
-from sqlalchemy.exc import DBAPIError, IntegrityError
-
-from app.checks import expected_embedding_dimension
 from app.config import settings
-from app.core.exceptions import (
-    ConflictError,
-    InvalidOperationError,
-    NotFoundError,
-)
 from app.models.episode import Episode
-from app.models.face_identity_match import FaceIdentityMatch
 from app.models.face_track import FaceTrack
 from app.models.faceprint import Faceprint
 from app.models.match_event import MatchEvent
-from app.models.person import Person
 from app.models.person_match import PersonMatch
 from app.models.seat import Seat
-from app.models.source import Source
 from app.models.speaker_turn import SpeakerTurn
 from app.models.voiceprint import Voiceprint
-from app.repositories.episode import EpisodeRepository, SourceRepository
-from app.repositories.match_event import MatchEventRepository
-from app.repositories.person import (
-    FaceprintRepository,
-    MicRepository,
-    PersonRepository,
-    SeatRepository,
-    VoiceprintRepository,
-)
-from app.repositories.track import (
-    FaceIdentityMatchRepository,
-    PersonMatchRepository,
-    SpeakerTurnRepository,
-)
 from app.repositories.unit_of_work import UnitOfWork
 from app.services.base import BaseService
 from app.services.face_clusters import (
     FaceClusterTrack,
-    cannot_link,
 )
-from app.services.face_scoring import (
-    ASD_CORROBORATION_FLOOR,
-    asd_vote_counts,
-    centroid,
-    corroboration_boosts,
-    cosine,
-    decide,
-    fit_floor_margin,
-    mic_lift,
-    precision_recall_at_gate,
-    rank_persons,
-)
-from app.services.identity import face_provenance_accepted
 from app.services.labels import LabelExportResult, LabelService, Progress
+from app.services.match_auto import MatchAuto
 from app.services.match_dtos import (
     AutoAssignFit,
-    AutoAssignResultRow,
     AutoAssignRun,
     CarryoverConfirmResult,
     CarryoverPreview,
-    CarryoverPreviewRow,
     CarryoverSelection,
-    CarryoverTier,
     DerivedSeat,
     DerivedSeatRemoved,
     DeriveSeatsResult,
@@ -92,22 +45,18 @@ from app.services.match_dtos import (
     FaceClustersOverview,
     FaceClusterSuggestion,
     MatchOverview,
-    SeedCandidate,
     SeedProposal,
     SplitResult,
 )
-from app.services.match_reads import MatchReads, _FaceGrouping, _float_or_none
+from app.services.match_enroll import MatchEnroll
+from app.services.match_face import MatchFace
+from app.services.match_mic import MatchMic
+from app.services.match_reads import MatchReads, _FaceGrouping
 from app.services.match_reads import (
     missing_evidence as missing_evidence,
 )
-from app.services.paths import resolve_workspace_prefix
-from app.services.thresholds import (
-    record_auto_assign_calibration,
-    resolve_auto_assign_thresholds,
-)
-from app.services.voiceprints import (
-    load_voiceprint_entries_from_store,
-)
+from app.services.match_seats import MatchSeats
+from app.services.match_write import MatchWrite
 from app.storage import datasets_store
 from app.storage.base import ObjectStore
 
@@ -143,40 +92,34 @@ class MatchService(BaseService):
         self._datasets_dir = Path(settings.datasets_dir if datasets_dir is None else datasets_dir)
         self._store = datasets_store(settings, injected=store)
         self._reads = MatchReads(uow)
+        self._write = MatchWrite(self)
+        self._mic = MatchMic(self)
+        self._face = MatchFace(self)
+        self._auto = MatchAuto(self)
+        self._seats = MatchSeats(self)
+        self._enroll_stage = MatchEnroll(self)
+
+    # -- patched-constant seams -------------------------------------------
+    @property
+    def _face_print_dedupe_cosine(self) -> float:
+        return FACE_PRINT_DEDUPE_COSINE
+
+    @property
+    def _show_episode_page_size(self) -> int:
+        return _SHOW_EPISODE_PAGE_SIZE
+
+    @property
+    def _show_episode_max_pages(self) -> int:
+        return _SHOW_EPISODE_MAX_PAGES
 
     async def _refresh_speaker_audit(self, episode_id: UUID) -> None:
-        # Post-commit speaker-audit recompute after any attribution
-        # change. The hook does audio work (per-mic VAD) outside the
-        # confirmation transaction; when no hook is wired (direct
-        # service construction in tests/tasks) rows simply stay until
-        # the next diarize or wired confirmation. A failure here must
-        # not fail the confirmation that already committed: log it and
-        # let the next trigger recompute idempotently.
-        if self._audit_recomputer is None:
-            return
-        try:
-            await self._audit_recomputer(episode_id)
-        except Exception:
-            logger.exception("speaker audit recompute failed for episode %s", episode_id)
+        return await self._write._refresh_speaker_audit(episode_id)
 
     async def _refresh_speaker_resolution(self, episode_id: UUID) -> None:
-        # Post-commit resolution recompute after any attribution change
-        # (voice matches move the mic step; face assignments move the
-        # face-voice/ASD steps). Same boundary as the audit hook: a
-        # failure logs and leaves the previous materialised attribution
-        # in place for the next trigger to recompute idempotently.
-        if self._resolution_recomputer is None:
-            return
-        try:
-            await self._resolution_recomputer(episode_id)
-        except Exception:
-            logger.exception("speaker resolution recompute failed for episode %s", episode_id)
+        return await self._write._refresh_speaker_resolution(episode_id)
 
     async def _refresh_attribution(self, episode_id: UUID) -> None:
-        await self._refresh_speaker_audit(episode_id)
-        await self._refresh_speaker_resolution(episode_id)
-
-    # ------------------------------------------------------------------ reads
+        return await self._write._refresh_attribution(episode_id)
 
     async def require_episode(self, episode_id: UUID) -> Episode:
         return await self._reads.require_episode(episode_id)
@@ -190,136 +133,8 @@ class MatchService(BaseService):
     async def require_cleared(self, episode_id: UUID) -> None:
         await self._reads.require_cleared(episode_id)
 
-    # ------------------------------------------------------- carry-over reads
-
     async def preview_carryover(self, episode_id: UUID) -> CarryoverPreview:
-        """Propose mic carry-over from the latest prior episode; never writes.
-
-        Rows exist only for this episode's unconfirmed ``mic:<key>`` clusters
-        (diarizer ``S<n>`` clusters abstain entirely). The template is the
-        latest prior episode of the same show by creation order, joined by
-        exact mic key from its confirmed mic matches. Voiceprint scores are
-        not consulted anywhere in this preview.
-        """
-
-        episode = await self.require_episode(episode_id)
-        template = await self._carryover_template(episode)
-        if template is None:
-            return CarryoverPreview(
-                episode_id=episode_id,
-                template_episode_id=None,
-                template_episode_title=None,
-                rows=(),
-            )
-        template_title = template.title.strip() or None
-        overview_rows = await self.overview(episode_id)
-        mic_rows = [
-            row for row in overview_rows if row.cluster.startswith("mic:") and not row.confirmed
-        ]
-        if not mic_rows:
-            return CarryoverPreview(
-                episode_id=episode_id,
-                template_episode_id=template.id,
-                template_episode_title=template_title,
-                rows=(),
-            )
-
-        people = await self._uow.repo(PersonRepository).list_by_show(episode.show_id)
-        mics_by_person: dict[UUID, list[str]] = defaultdict(list)
-        for mic in await self._uow.repo(MicRepository).list_for_show(episode.show_id):
-            mics_by_person[mic.person_id].append(mic.track_title)
-
-        # Template proposals: confirmed mic matches of the template episode,
-        # restricted to people who still belong to this show. A match naming
-        # a departed or foreign person proposes nobody.
-        template_matches = await self._uow.repo(PersonMatchRepository).list_for_episode(template.id)
-        template_people = {
-            person.id: person
-            for person in await self._uow.repo(PersonRepository).list_by_ids(
-                {match.person_id for match in template_matches if match.person_id is not None}
-            )
-        }
-        template_by_cluster: dict[str, Person] = {}
-        for match in template_matches:
-            if not (match.confirmed and match.cluster.startswith("mic:")):
-                continue
-            if match.person_id is None:
-                continue
-            person = template_people.get(match.person_id)
-            if person is None or person.show_id != episode.show_id:
-                continue
-            template_by_cluster[match.cluster] = person
-
-        def _mic_sources(rows: Sequence[Source]) -> dict[str, Source]:
-            return {source.key: source for source in rows if source.kind == "mic"}
-
-        current_sources = _mic_sources(
-            await self._uow.repo(SourceRepository).list_for_episode(episode_id)
-        )
-        template_sources = _mic_sources(
-            await self._uow.repo(SourceRepository).list_for_episode(template.id)
-        )
-        # Stream-index fallback, only consulted when the exact key has no
-        # template match (a renamed mic). First source per index wins, in
-        # the repository's deterministic (kind, key, id) order.
-        template_by_index: dict[int, Person] = {}
-        for source in template_sources.values():
-            if source.stream_index is None:
-                continue
-            person = template_by_cluster.get(f"mic:{source.key}")
-            if person is not None and source.stream_index not in template_by_index:
-                template_by_index[source.stream_index] = person
-
-        rows: list[CarryoverPreviewRow] = []
-        for row in mic_rows:
-            mic_key = row.cluster.removeprefix("mic:")
-            source_at_key: Source | None = current_sources.get(mic_key)
-            exact = template_by_cluster.get(row.cluster)
-            indexed: Person | None = None
-            if (
-                exact is None
-                and source_at_key is not None
-                and source_at_key.stream_index is not None
-            ):
-                indexed = template_by_index.get(source_at_key.stream_index)
-            title = _carryover_title_person(mic_key, people, mics_by_person)
-            tier, proposed, reason = _carryover_tier(
-                exact=exact, indexed=indexed, title=title, mic_key=mic_key
-            )
-            rows.append(
-                CarryoverPreviewRow(
-                    cluster=row.cluster,
-                    mic_key=mic_key,
-                    stream_index=(
-                        source_at_key.stream_index if source_at_key is not None else None
-                    ),
-                    container=(
-                        _container_basename(source_at_key.path)
-                        if source_at_key is not None
-                        else None
-                    ),
-                    proposed_person_id=proposed.id if proposed else None,
-                    proposed_person_name=proposed.name if proposed else None,
-                    template_person_id=exact.id if exact else None,
-                    template_person_name=exact.name if exact else None,
-                    title_person_id=title.id if title else None,
-                    title_person_name=title.name if title else None,
-                    tier=tier,
-                    reason=reason,
-                    precheckable=tier == "agree",
-                    turn_count=row.turn_count,
-                    duration_s=row.duration_s,
-                    template_episode_id=template.id,
-                )
-            )
-        return CarryoverPreview(
-            episode_id=episode_id,
-            template_episode_id=template.id,
-            template_episode_title=template_title,
-            rows=tuple(rows),
-        )
-
-    # ------------------------------------------------------ carry-over writes
+        return await self._mic.preview_carryover(episode_id)
 
     async def confirm_carryover(
         self,
@@ -328,129 +143,7 @@ class MatchService(BaseService):
         *,
         attested: bool,
     ) -> CarryoverConfirmResult:
-        """Confirm selected mic pairs in one transaction, or write nothing.
-
-        The operator must explicitly attest that cast and mic seating match
-        the template episode. Every selection is validated before any row is
-        written (episode lock, known dedicated-mic cluster, same-show
-        person, no already-confirmed cluster, one person per batch), so a
-        refused batch is atomic. Confirmed rows carry a distinct
-        ``carryover:<template_episode_id>`` method, never ``human``;
-        provenance lands in one MatchEvent per cluster and attribution is
-        refreshed once after commit, exactly like :meth:`upsert`.
-        """
-
-        if not attested:
-            raise InvalidOperationError(
-                "confirming carried-over mic mappings requires attesting "
-                "that the cast and mic seating match the template episode"
-            )
-        if not selections:
-            raise InvalidOperationError("select at least one mic mapping to confirm")
-        names: list[str] = []
-        seen_persons: set[UUID] = set()
-        for selection in selections:
-            name = selection.cluster.strip()
-            if not name:
-                raise InvalidOperationError("cluster must not be empty")
-            if name in names:
-                raise InvalidOperationError(f"cluster {name!r} is selected more than once")
-            names.append(name)
-            if selection.person_id in seen_persons:
-                raise InvalidOperationError(
-                    "each person may be selected only once in a carry-over batch"
-                )
-            seen_persons.add(selection.person_id)
-
-        matches_repo = self._uow.repo(PersonMatchRepository)
-        confirmed_matches: list[PersonMatch] = []
-        try:
-            async with self._uow.transaction():
-                episode = await self._lock_episode(episode_id)
-                template = await self._carryover_template(episode)
-                if template is None:
-                    raise InvalidOperationError(
-                        "this show has no earlier episode to carry mic mappings over from"
-                    )
-                # Validate the whole batch before writing a single row.
-                existing_by_cluster: dict[str, PersonMatch | None] = {}
-                person_by_cluster: dict[str, Person] = {}
-                for name, selection in zip(names, selections, strict=True):
-                    if not name.startswith("mic:"):
-                        raise InvalidOperationError(
-                            f"carry-over applies only to dedicated mic clusters, not {name!r}"
-                        )
-                    await self._require_known_cluster(episode_id, name)
-                    existing = await matches_repo.for_cluster(episode_id, name)
-                    if existing is not None and existing.confirmed:
-                        raise InvalidOperationError(f"cluster {name!r} is already confirmed")
-                    existing_by_cluster[name] = existing
-                    person = await self._uow.repository(Person).require(selection.person_id)
-                    if person.show_id != episode.show_id:
-                        raise InvalidOperationError("the person belongs to a different show")
-                    person_by_cluster[name] = person
-                sources_by_key = {
-                    source.key: source
-                    for source in await self._uow.repo(SourceRepository).list_for_episode(
-                        episode_id
-                    )
-                    if source.kind == "mic"
-                }
-                method = f"carryover:{template.id}"
-                for name in names:
-                    person = person_by_cluster[name]
-                    existing = existing_by_cluster[name]
-                    before = _match_snapshot(existing)
-                    match = existing
-                    if match is None:
-                        match = await matches_repo.add(
-                            PersonMatch(episode_id=episode_id, cluster=name)
-                        )
-                    match.person_id = person.id
-                    # A legacy face track on the row is face evidence, not
-                    # part of the mic mapping: carry-over never clears it.
-                    match.confirmed = True
-                    match.method = method
-                    match.score = 1.0
-                    match.margin = 1.0
-                    await self._uow.session.flush()
-                    await self._uow.session.refresh(match)
-                    source = sources_by_key.get(name.removeprefix("mic:"))
-                    await self._record_event(
-                        episode_id=episode_id,
-                        cluster=match.cluster,
-                        action="confirm",
-                        person_id=match.person_id,
-                        face_track_id=match.face_track_id,
-                        payload={
-                            "before": before,
-                            "after": _match_snapshot(match),
-                            "carryover_from": str(template.id),
-                            "slot": {
-                                "key": name.removeprefix("mic:"),
-                                "stream_index": (
-                                    source.stream_index if source is not None else None
-                                ),
-                                "container": (
-                                    _container_basename(source.path) if source is not None else None
-                                ),
-                            },
-                        },
-                    )
-                    confirmed_matches.append(match)
-        except DBAPIError as exc:
-            if not _is_retryable(exc):
-                raise
-            raise ConflictError(
-                "the mic mappings were updated concurrently; retry the operation"
-            ) from exc
-        await self._refresh_attribution(episode_id)
-        return CarryoverConfirmResult(
-            template_episode_id=template.id,
-            matches=tuple(confirmed_matches),
-        )
-
-    # ------------------------------------------------------------------ writes
+        return await self._mic.confirm_carryover(episode_id, selections, attested=attested)
 
     async def upsert(
         self,
@@ -461,228 +154,19 @@ class MatchService(BaseService):
         face_track_id: UUID | None = None,
         confirmed: bool = False,
     ) -> PersonMatch:
-        """Create or replace the match row for one cluster.
-
-        Assignments are replaced as a whole: ``person_id=None`` clears the
-        person, ``face_track_id=None`` clears the face track, and confirming
-        records the human decision (``method="human"``, score and margin 1.0).
-        """
-
-        name = cluster.strip()
-        if not name:
-            raise InvalidOperationError("cluster must not be empty")
-
-        matches = self._uow.repo(PersonMatchRepository)
-        try:
-            async with self._uow.transaction():
-                # Lock first, then read: a concurrent stamp or merge for this
-                # episode cannot change the row between our read and write.
-                episode = await self._lock_episode(episode_id)
-                await self._require_known_cluster(episode_id, name)
-                existing = await matches.for_cluster(episode_id, name)
-
-                person = None
-                if person_id is not None:
-                    person = await self._uow.repository(Person).require(person_id)
-                    if person.show_id != episode.show_id:
-                        raise InvalidOperationError("the person belongs to a different show")
-
-                track = None
-                if face_track_id is not None:
-                    track = await self._uow.repository(FaceTrack).require(face_track_id)
-                    if track.episode_id != episode_id:
-                        raise InvalidOperationError("the face track belongs to a different episode")
-
-                if confirmed and person is None:
-                    raise InvalidOperationError(
-                        "a match must name a person before it can be confirmed"
-                    )
-
-                before = _match_snapshot(existing)
-                match = existing
-                if match is None:
-                    match = await matches.add(PersonMatch(episode_id=episode_id, cluster=name))
-                match.person_id = person.id if person is not None else None
-                match.face_track_id = track.id if track is not None else None
-                match.confirmed = bool(confirmed)
-                if confirmed:
-                    match.method = "human"
-                    match.score = 1.0
-                    match.margin = 1.0
-                await self._uow.session.flush()
-                await self._uow.session.refresh(match)
-                if (
-                    confirmed
-                    and settings.face_embed_backend
-                    and match.person_id is not None
-                    and track is not None
-                    and track.embedding is not None
-                ):
-                    await self._sync_faceprint(
-                        person_id=match.person_id,
-                        episode_id=episode_id,
-                        track=track,
-                    )
-                await self._record_event(
-                    episode_id=episode_id,
-                    cluster=match.cluster,
-                    action="confirm" if confirmed else "assign",
-                    person_id=match.person_id,
-                    face_track_id=match.face_track_id,
-                    payload={
-                        "before": before,
-                        "after": _match_snapshot(match),
-                    },
-                )
-        except DBAPIError as exc:
-            if not _is_retryable(exc):
-                raise
-            raise ConflictError(
-                f"cluster {name!r} was updated concurrently; retry the operation"
-            ) from exc
-        await self._refresh_attribution(episode_id)
-        return match
+        return await self._mic.upsert(
+            episode_id,
+            cluster,
+            person_id=person_id,
+            face_track_id=face_track_id,
+            confirmed=confirmed,
+        )
 
     async def merge_clusters(self, episode_id: UUID, from_cluster: str, into_cluster: str) -> int:
-        """Move every turn from one diarization cluster into another.
-
-        This is the human repair for a split speaker. Both clusters must already
-        exist in the episode; a confirmed match whose person differs from the
-        target is refused rather than silently overwritten.
-        """
-
-        source = from_cluster.strip()
-        target = into_cluster.strip()
-        if not source or not target:
-            raise InvalidOperationError("both clusters are required")
-        if source == target:
-            raise InvalidOperationError("choose two different clusters")
-
-        turns_repo = self._uow.repo(SpeakerTurnRepository)
-        matches_repo = self._uow.repo(PersonMatchRepository)
-        moved = 0
-        try:
-            async with self._uow.transaction():
-                await self._lock_episode(episode_id)
-                turns = await turns_repo.list_for_episode(episode_id)
-                matches = await matches_repo.list_for_episode(episode_id)
-                known = {turn.cluster for turn in turns} | {match.cluster for match in matches}
-                # A duplicate merge that lost the race finds the source gone
-                # after waiting for the lock; that is a retryable conflict.
-                if source not in known:
-                    raise ConflictError(
-                        f"cluster {source!r} no longer exists in this episode; retry the operation"
-                    )
-                if target not in known:
-                    raise InvalidOperationError(
-                        f"cluster {target!r} has no speaker turns in this episode"
-                    )
-
-                source_match = next((match for match in matches if match.cluster == source), None)
-                target_match = next((match for match in matches if match.cluster == target), None)
-                if (
-                    source_match is not None
-                    and target_match is not None
-                    and source_match.person_id is not None
-                    and target_match.person_id is not None
-                    and source_match.person_id != target_match.person_id
-                ):
-                    raise InvalidOperationError(
-                        "the clusters are already mapped to different people; "
-                        "clear one match before merging"
-                    )
-
-                before = {
-                    "source": _match_snapshot(source_match),
-                    "target": _match_snapshot(target_match),
-                }
-                moved_turn_ids = [turn.id for turn in turns if turn.cluster == source]
-                for turn in turns:
-                    if turn.cluster == source:
-                        turn.cluster = target
-                if source_match is not None:
-                    if target_match is None:
-                        source_match.cluster = target
-                        target_match = source_match
-                    else:
-                        if target_match.person_id is None:
-                            target_match.person_id = source_match.person_id
-                            target_match.face_track_id = source_match.face_track_id
-                            target_match.confirmed = source_match.confirmed
-                            target_match.method = source_match.method
-                            target_match.score = source_match.score
-                            target_match.margin = source_match.margin
-                        await self._uow.session.delete(source_match)
-                await self._uow.session.flush()
-                await self._record_event(
-                    episode_id=episode_id,
-                    cluster=target,
-                    action="merge",
-                    person_id=(target_match.person_id if target_match is not None else None),
-                    face_track_id=(
-                        target_match.face_track_id if target_match is not None else None
-                    ),
-                    from_cluster=source,
-                    payload={
-                        "moved_turn_ids": [str(turn_id) for turn_id in moved_turn_ids],
-                        "moved": len(moved_turn_ids),
-                        "before": before,
-                        "after": _match_snapshot(target_match),
-                    },
-                )
-                moved = len(moved_turn_ids)
-        except DBAPIError as exc:
-            if not _is_retryable(exc):
-                raise
-            raise ConflictError(
-                f"merge of {source!r} into {target!r} was updated concurrently; retry the operation"
-            ) from exc
-        logger.info(
-            "merged cluster %s into %s for episode %s (%d turns)",
-            source,
-            target,
-            episode_id,
-            moved,
-        )
-        await self._refresh_attribution(episode_id)
-        return moved
+        return await self._mic.merge_clusters(episode_id, from_cluster, into_cluster)
 
     async def unconfirm(self, episode_id: UUID, cluster: str) -> PersonMatch:
-        """Keep the assignment as a suggestion but stop exporting it."""
-
-        name = cluster.strip()
-        if not name:
-            raise InvalidOperationError("cluster must not be empty")
-        matches = self._uow.repo(PersonMatchRepository)
-        try:
-            async with self._uow.transaction():
-                await self._lock_episode(episode_id)
-                existing = await matches.for_cluster(episode_id, name)
-                if existing is None:
-                    raise NotFoundError("match", f"{episode_id}/{name}")
-                before = _match_snapshot(existing)
-                existing.confirmed = False
-                await self._uow.session.flush()
-                await self._uow.session.refresh(existing)
-                await self._record_event(
-                    episode_id=episode_id,
-                    cluster=name,
-                    action="unconfirm",
-                    person_id=existing.person_id,
-                    face_track_id=existing.face_track_id,
-                    payload={
-                        "before": before,
-                        "after": _match_snapshot(existing),
-                    },
-                )
-        except DBAPIError as exc:
-            if not _is_retryable(exc):
-                raise
-            raise ConflictError(
-                f"cluster {name!r} was updated concurrently; retry the operation"
-            ) from exc
-        await self._refresh_attribution(episode_id)
-        return existing
+        return await self._mic.unconfirm(episode_id, cluster)
 
     async def split_cluster(
         self,
@@ -691,117 +175,7 @@ class MatchService(BaseService):
         turn_ids: list[UUID],
         new_cluster: str | None = None,
     ) -> SplitResult:
-        """Move selected turns of one cluster into a new cluster.
-
-        Every turn must belong to ``cluster``. The new cluster gets a
-        deterministic free name (``<cluster>:s<n>``) unless one is supplied and
-        keeps an unconfirmed match with no person or face so the reviewer must
-        identify it again.
-        """
-
-        source = cluster.strip()
-        if not source:
-            raise InvalidOperationError("cluster must not be empty")
-        requested = new_cluster.strip() if new_cluster is not None else None
-        if new_cluster is not None and not requested:
-            raise InvalidOperationError("new cluster must not be empty")
-        ordered = list(dict.fromkeys(turn_ids))
-        if not ordered:
-            raise InvalidOperationError("choose at least one turn to split")
-
-        turns_repo = self._uow.repo(SpeakerTurnRepository)
-        matches_repo = self._uow.repo(PersonMatchRepository)
-        try:
-            async with self._uow.transaction():
-                await self._lock_episode(episode_id)
-                turns = await turns_repo.list_for_episode(episode_id)
-                matches = await matches_repo.list_for_episode(episode_id)
-                known = {turn.cluster for turn in turns} | {match.cluster for match in matches}
-                # A merge that won the race removed the source while this split
-                # waited for the lock: retry against the new layout.
-                if source not in known:
-                    raise ConflictError(
-                        f"cluster {source!r} no longer exists in this episode; retry the operation"
-                    )
-
-                by_id = {turn.id: turn for turn in turns}
-                selected: list[SpeakerTurn] = []
-                for turn_id in ordered:
-                    turn = by_id.get(turn_id)
-                    if turn is None or turn.cluster != source:
-                        raise InvalidOperationError(
-                            f"turn {turn_id} does not belong to cluster {source!r}"
-                        )
-                    selected.append(turn)
-
-                target = requested
-                if target is None:
-                    index = 1
-                    while f"{source}:s{index}" in known:
-                        index += 1
-                    target = f"{source}:s{index}"
-                elif target == source:
-                    raise InvalidOperationError("choose a different cluster name")
-                elif target in known:
-                    # Never reuse a cluster that already has turns or a match:
-                    # resetting its match would discard a human identification.
-                    raise InvalidOperationError(
-                        f"cluster {target!r} already exists in this episode"
-                    )
-
-                source_match = next((match for match in matches if match.cluster == source), None)
-                before = {
-                    "source": _match_snapshot(source_match),
-                    "target": None,
-                }
-                selected_ids = {turn.id for turn in selected}
-                emptied = not any(
-                    turn.cluster == source and turn.id not in selected_ids for turn in turns
-                )
-                if emptied and source_match is not None and source_match.confirmed:
-                    raise InvalidOperationError(
-                        f"cluster {source!r} is confirmed and would be emptied; "
-                        "merge it into another cluster instead"
-                    )
-
-                for turn in selected:
-                    turn.cluster = target
-                target_match = await matches_repo.add(
-                    PersonMatch(episode_id=episode_id, cluster=target)
-                )
-                await self._uow.session.flush()
-                await self._uow.session.refresh(target_match)
-                source_outcome = None
-                if source_match is not None:
-                    if emptied:
-                        await matches_repo.delete(source_match)
-                        source_outcome = "deleted"
-                    else:
-                        source_outcome = "kept"
-                await self._record_event(
-                    episode_id=episode_id,
-                    cluster=target,
-                    action="split",
-                    from_cluster=source,
-                    payload={
-                        "moved_turn_ids": [str(turn.id) for turn in selected],
-                        "moved": len(selected),
-                        "source_match": source_outcome,
-                        "before": before,
-                        "after": _match_snapshot(target_match),
-                    },
-                )
-                result = SplitResult(cluster=target, moved=len(selected))
-        except DBAPIError as exc:
-            if not _is_retryable(exc):
-                raise
-            raise ConflictError(
-                f"split of {source!r} was updated concurrently; retry the operation"
-            ) from exc
-        await self._refresh_attribution(episode_id)
-        return result
-
-    # ---------------------------------------------------------- face clusters
+        return await self._mic.split_cluster(episode_id, cluster, turn_ids, new_cluster)
 
     async def face_clusters(self, episode_id: UUID) -> FaceClustersOverview:
         return await self._reads.face_clusters(episode_id)
@@ -814,1030 +188,69 @@ class MatchService(BaseService):
         person_id: UUID | None = None,
         confirmed: bool = False,
     ) -> FaceClusterOverview:
-        """Attach one face cluster to a person (or clear it), per track.
-
-        Every member track gets the same assignment row outcome, so the
-        attachment travels with the track if the grouping later changes.
-        Confirming also syncs a faceprint sample from the cluster's best
-        track, exactly like a confirmed voice match with a face track does.
-        """
-
-        key = cluster_key.strip()
-        if not key:
-            raise InvalidOperationError("face cluster key must not be empty")
-        assignments = self._uow.repo(FaceIdentityMatchRepository)
-        try:
-            async with self._uow.transaction():
-                episode = await self._lock_episode(episode_id)
-                grouping = await self._face_grouping(episode)
-                group = self._group_by_key(grouping, key)
-
-                person = None
-                if person_id is not None:
-                    person = await self._uow.repository(Person).require(person_id)
-                    if person.show_id != episode.show_id:
-                        raise InvalidOperationError("the person belongs to a different show")
-                if confirmed and person is None:
-                    raise InvalidOperationError(
-                        "a face cluster must name a person before it can be confirmed"
-                    )
-
-                before = {
-                    str(track.id): _face_assignment_snapshot(grouping.assignments.get(track.id))
-                    for track in group
-                }
-                for track in group:
-                    row = grouping.assignments.get(track.id)
-                    if row is None:
-                        row = await assignments.add(
-                            FaceIdentityMatch(episode_id=episode_id, face_track_id=track.id)
-                        )
-                        grouping.assignments[track.id] = row
-                    row.person_id = person.id if person is not None else None
-                    row.confirmed = bool(confirmed)
-                await self._uow.session.flush()
-
-                representative = grouping.track_rows[self._representative(group).id]
-                if (
-                    confirmed
-                    and person is not None
-                    and settings.face_embed_backend
-                    and representative.embedding is not None
-                ):
-                    await self._sync_faceprint(
-                        person_id=person.id,
-                        episode_id=episode_id,
-                        track=representative,
-                    )
-                await self._record_event(
-                    episode_id=episode_id,
-                    cluster=key,
-                    action="face_confirm" if confirmed else "face_assign",
-                    person_id=person.id if person is not None else None,
-                    face_track_id=representative.id,
-                    payload={
-                        "before": before,
-                        "after": {
-                            "person_id": str(person.id) if person else None,
-                            "confirmed": bool(confirmed),
-                        },
-                    },
-                )
-                refreshed = await self._face_grouping(episode)
-                await self._apply_derived_seats(episode, refreshed)
-                result = self._cluster_overview(refreshed, self._group_by_key(refreshed, key))
-        except DBAPIError as exc:
-            if not _is_retryable(exc):
-                raise
-            raise ConflictError(
-                f"face cluster {key!r} was updated concurrently; retry the operation"
-            ) from exc
-
-        await self._refresh_speaker_resolution(episode_id)
-        return result
+        return await self._face.assign_face_cluster(
+            episode_id, cluster_key, person_id=person_id, confirmed=confirmed
+        )
 
     async def enrol_face_exemplar(
         self, episode_id: UUID, cluster_key: str, *, person_id: UUID
     ) -> EnrollExemplarResult:
-        """Enrol one cluster as a person's face exemplar (seed).
-
-        The operator asserts this cluster is the person: every member track
-        is confirmed to them and a faceprint is synced from the cluster's
-        representative track through the same pooled embedding
-        ``embed_faces`` produced and the same dedupe rule a manual confirm
-        uses (one sample per person/model/episode; a stored sample at
-        cosine >= 0.90 is the same face). Re-enrolling the same
-        cluster/person therefore creates no duplicate faceprint. A cluster
-        without a provenance-accepted embedding cannot enrol: run
-        ``embed_faces`` first. Auto-assigned clusters are never enrolled by
-        this path, so a seed can never trivially re-match itself.
-        """
-
-        key = cluster_key.strip()
-        if not key:
-            raise InvalidOperationError("face cluster key must not be empty")
-        if not settings.face_embed_backend:
-            raise InvalidOperationError(
-                "face identity is not enabled; set DOSSIER_FACE_EMBED_BACKEND "
-                "and DOSSIER_FACE_EMBED_MODEL_PATH to enrol an exemplar"
-            )
-        assignments = self._uow.repo(FaceIdentityMatchRepository)
-        faceprints = self._uow.repo(FaceprintRepository)
-        try:
-            async with self._uow.transaction():
-                episode = await self._lock_episode(episode_id)
-                grouping = await self._face_grouping(episode)
-                group = self._group_by_key(grouping, key)
-                person = await self._uow.repository(Person).require(person_id)
-                if person.show_id != episode.show_id:
-                    raise InvalidOperationError("the person belongs to a different show")
-                representative = grouping.track_rows[self._representative(group).id]
-                if representative.embedding is None or not face_provenance_accepted(
-                    representative.embedding_model,
-                    settings.face_embed_backend,
-                    getattr(representative, "embedding_dim", None),
-                ):
-                    raise InvalidOperationError(
-                        f"face cluster {key!r} has no usable face embedding; run embed_faces first"
-                    )
-                before = {
-                    str(track.id): _face_assignment_snapshot(grouping.assignments.get(track.id))
-                    for track in group
-                }
-                model_name = str(settings.face_embed_backend or "arcface")
-                existing_ids = {
-                    row.id
-                    for row in await faceprints.list_for_scope(person.id, model_name, episode_id)
-                }
-                print_row = await self._sync_faceprint(
-                    person_id=person.id, episode_id=episode_id, track=representative
-                )
-                if print_row is None:
-                    raise InvalidOperationError(
-                        f"face cluster {key!r} has no usable face embedding; run embed_faces first"
-                    )
-                created = print_row.id not in existing_ids
-                for track in group:
-                    row = grouping.assignments.get(track.id)
-                    if row is None:
-                        row = await assignments.add(
-                            FaceIdentityMatch(episode_id=episode_id, face_track_id=track.id)
-                        )
-                        grouping.assignments[track.id] = row
-                    row.person_id = person.id
-                    row.confirmed = True
-                await self._uow.session.flush()
-                await self._record_event(
-                    episode_id=episode_id,
-                    cluster=key,
-                    action="face_confirm",
-                    person_id=person.id,
-                    face_track_id=representative.id,
-                    payload={
-                        "before": before,
-                        "after": {"person_id": str(person.id), "confirmed": True},
-                        "enrol_exemplar": True,
-                        "faceprint_id": str(print_row.id),
-                        "faceprint_created": created,
-                        "deduped": not created,
-                    },
-                )
-                refreshed = await self._face_grouping(episode)
-                await self._apply_derived_seats(episode, refreshed)
-                result = EnrollExemplarResult(
-                    cluster=self._cluster_overview(refreshed, self._group_by_key(refreshed, key)),
-                    faceprint_id=print_row.id,
-                    faceprint_created=created,
-                    deduped=not created,
-                )
-        except DBAPIError as exc:
-            if not _is_retryable(exc):
-                raise
-            raise ConflictError(
-                f"face cluster {key!r} was updated concurrently; retry the operation"
-            ) from exc
-
-        await self._refresh_speaker_resolution(episode_id)
-        return result
+        return await self._face.enrol_face_exemplar(episode_id, cluster_key, person_id=person_id)
 
     async def _mic_cluster_by_person(self, episode_id: UUID) -> dict[UUID, str]:
-        matches = await self._uow.repo(PersonMatchRepository).list_for_episode(episode_id)
-        by_person: dict[UUID, str] = {}
-        for match in matches:
-            if match.confirmed and match.person_id is not None and match.cluster.startswith("mic:"):
-                by_person.setdefault(match.person_id, match.cluster)
-        return by_person
+        return await self._face._mic_cluster_by_person(episode_id)
 
     async def seed_proposals(self, episode_id: UUID) -> list[SeedProposal]:
-        """Rank seed clusters per person by per-camera mic-timing lift.
-
-        The proposal is advisory: it ranks clusters by how often their
-        per-frame detections fall inside the person's confirmed mic turns,
-        normalised against every track on the same camera. On lav-bleed
-        episodes every mic is hot most of the time and lifts sit near
-        zero, so the ranking carries little information; the operator
-        still confirms (or picks another cluster) via enrolment.
-        """
-
-        episode = await self.require_episode(episode_id)
-        grouping = await self._face_grouping(episode)
-        turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(episode_id)
-        mic_by_person = await self._mic_cluster_by_person(episode_id)
-        people = await self._uow.repo(PersonRepository).list_by_show(episode.show_id)
-        all_tracks = [track for _key, group in grouping.groups for track in group]
-        baseline = _samples_by_camera(all_tracks)
-        intervals_by_mic: dict[str, list[tuple[float, float]]] = defaultdict(list)
-        for turn in turns:
-            intervals_by_mic[turn.cluster].append(
-                (float(cast(Any, turn.start_s)), float(cast(Any, turn.end_s)))
-            )
-        overviews = {key: self._cluster_overview(grouping, group) for key, group in grouping.groups}
-        proposals: list[SeedProposal] = []
-        for person in people:
-            mic_cluster = mic_by_person.get(person.id)
-            candidates: list[SeedCandidate] = []
-            if mic_cluster is not None:
-                intervals = intervals_by_mic.get(mic_cluster, [])
-                for key, group in grouping.groups:
-                    samples = _samples_by_camera(group)
-                    lift = mic_lift(samples, baseline, intervals)
-                    total = sum(len(values) for values in samples.values())
-                    overview = overviews[key]
-                    candidates.append(
-                        SeedCandidate(
-                            cluster_key=key,
-                            mic_lift=round(lift, 4) if lift is not None else None,
-                            samples=total,
-                            assigned_person_id=overview.person_id,
-                            assigned_person_name=overview.person_name,
-                        )
-                    )
-                candidates.sort(
-                    key=lambda c: (
-                        -(c.mic_lift if c.mic_lift is not None else -1.0),
-                        -c.samples,
-                        c.cluster_key,
-                    )
-                )
-                candidates = candidates[:3]
-            proposals.append(
-                SeedProposal(
-                    person_id=person.id,
-                    person_name=str(person.name),
-                    mic_cluster=mic_cluster,
-                    candidates=tuple(candidates),
-                )
-            )
-        proposals.sort(key=lambda p: (p.person_name, str(p.person_id)))
-        return proposals
+        return await self._face.seed_proposals(episode_id)
 
     async def _enrolled_centroids(
         self, show_id: UUID
     ) -> dict[UUID, tuple[str, tuple[float, ...] | None]]:
-        """Per-person faceprint centroids for the configured embed model."""
-        backend = settings.face_embed_backend
-        if not backend:
-            return {}
-        rows = await self._uow.repo(FaceprintRepository).list_for_show(show_id, backend)
-        by_person: dict[UUID, tuple[str, list[list[float]]]] = {}
-        for person_id, person_name, embedding in rows:
-            _name, samples = by_person.setdefault(person_id, (str(person_name), []))
-            samples.append(embedding)
-        return {
-            person_id: (name, centroid(samples)) for person_id, (name, samples) in by_person.items()
-        }
+        return await self._face._enrolled_centroids(show_id)
 
     async def fit_auto_assign_thresholds(self, episode_id: UUID) -> AutoAssignFit:
-        """Fit floor+margin on labelled clusters and store them on the model.
-
-        Genuine examples are out-of-sample scores only: a confirmed
-        cluster against its person's faceprints excluding any print synced
-        from that cluster's representative track (cosine >= 0.999 to the
-        representative embedding), plus centroid cosines between distinct
-        confirmed clusters of the same person. Impostor examples are every
-        confirmed cluster scored against every other enrolled person. The
-        bar itself is the midpoint rule in
-        :func:`app.services.face_scoring.fit_floor_margin`. Fitted values
-        are recorded under ``face_floor``/``face_margin`` in the face
-        model's ``metrics["thresholds"]`` (see
-        :func:`app.services.thresholds.record_auto_assign_calibration`);
-        the ``match_floor`` keys the clustering bars read are untouched.
-        """
-
-        episode = await self.require_episode(episode_id)
-        grouping = await self._face_grouping(episode)
-        persons = await self._enrolled_centroids(episode.show_id)
-        overviews = [self._cluster_overview(grouping, group) for _k, group in grouping.groups]
-        group_by_key = dict(grouping.groups)
-
-        def _operator_confirmed(ov: FaceClusterOverview) -> bool:
-            # Auto-assigned clusters are not labels: counting them would
-            # let the fit reinforce its own previous decisions.
-            if not ov.confirmed or ov.person_id is None:
-                return False
-            info = grouping.auto_info.get(ov.key)
-            return not (
-                info is not None and info.method == "auto" and info.person_id == ov.person_id
-            )
-
-        confirmed = [ov for ov in overviews if _operator_confirmed(ov)]
-        auto_excluded_n = sum(
-            1
-            for ov in overviews
-            if ov.confirmed and ov.person_id is not None and not _operator_confirmed(ov)
-        )
-        genuine_raw_n = 0
-        # Distinct genuine relationships, keyed by unordered cluster-pair
-        # identity. The print (leave-one-out) path and the cross-centroid
-        # path score the SAME relationship for a pair of clusters, so they
-        # are deduplicated here: raw candidate count is reported alongside
-        # the distinct count, and the cross-centroid score represents the
-        # pair when both paths fire.
-        genuine_by_pair: dict[tuple[str, ...], float] = {}
-        margin_by_pair: dict[tuple[str, ...], float] = {}
-
-        def record_pair(
-            pair_key: tuple[str, ...], score: float, margin: float, *, prefer: bool
-        ) -> None:
-            nonlocal genuine_raw_n
-            genuine_raw_n += 1
-            if prefer or pair_key not in genuine_by_pair:
-                genuine_by_pair[pair_key] = score
-                margin_by_pair[pair_key] = margin
-
-        impostors: list[float] = []
-        impostor_max_by_key: dict[str, float] = {}
-        centroid_by_key: dict[str, tuple[float, ...]] = {}
-        prints = self._uow.repo(FaceprintRepository)
-        person_clusters: dict[UUID, list[str]] = defaultdict(list)
-        for overview in confirmed:
-            assert overview.person_id is not None
-            person_clusters[overview.person_id].append(overview.key)
-        for overview in confirmed:
-            assert overview.person_id is not None
-            group = group_by_key[overview.key]
-            if any(track.embedding is None for track in group):
-                continue
-            centre = centroid([track.embedding for track in group])
-            if centre is None:
-                continue
-            centroid_by_key[overview.key] = centre
-            worst_impostor = -1.0
-            for person_id, (_name, person_centre) in persons.items():
-                if person_id == overview.person_id or person_centre is None:
-                    continue
-                score = cosine(centre, person_centre)
-                if score is None:
-                    continue
-                impostors.append(score)
-                worst_impostor = max(worst_impostor, score)
-            impostor_max_by_key[overview.key] = worst_impostor
-            representative = self._representative(group)
-            rep_embedding = representative.embedding
-            remaining = []
-            for row in await prints.list_for_person(overview.person_id):
-                sim = cosine(row.embedding, rep_embedding)
-                if sim is not None and sim >= 0.999:
-                    continue
-                remaining.append(row)
-            if remaining:
-                # Score each remaining print against its own source cluster
-                # (the confirmed cluster whose representative it derives
-                # from), so every genuine key stays a two-cluster pair.
-                # Prints from no cluster here (other episodes) form one
-                # external bucket keyed by their ids.
-                by_source: dict[str, list[Faceprint]] = {}
-                for row in remaining:
-                    source_key: str | None = None
-                    for other_key in person_clusters[overview.person_id]:
-                        other_rep = self._representative(group_by_key[other_key]).embedding
-                        other_sim = cosine(row.embedding, other_rep)
-                        if other_sim is not None and other_sim >= 0.999:
-                            source_key = other_key
-                            break
-                    by_source.setdefault(source_key or "external", []).append(row)
-                for source_key, source_rows in sorted(by_source.items()):
-                    own_centre = centroid([list(r.embedding) for r in source_rows])
-                    own = cosine(centre, own_centre)
-                    if own is None:
-                        continue
-                    pair_key: tuple[str, ...]
-                    if source_key == "external":
-                        pair_key = (
-                            overview.key,
-                            "prints:" + ",".join(sorted(str(r.id) for r in source_rows)),
-                        )
-                    else:
-                        pair_key = tuple(sorted((overview.key, source_key)))
-                    record_pair(pair_key, own, own - worst_impostor, prefer=False)
-        for keys in person_clusters.values():
-            for index, left in enumerate(keys):
-                for right in keys[index + 1 :]:
-                    if left not in centroid_by_key or right not in centroid_by_key:
-                        continue
-                    pair = cosine(centroid_by_key[left], centroid_by_key[right])
-                    if pair is None:
-                        continue
-                    pair_margin = pair - max(
-                        impostor_max_by_key.get(left, -1.0),
-                        impostor_max_by_key.get(right, -1.0),
-                    )
-                    record_pair(tuple(sorted((left, right))), pair, pair_margin, prefer=True)
-        genuine_keys = sorted(genuine_by_pair)
-        genuine = [genuine_by_pair[key] for key in genuine_keys]
-        genuine_margins = [margin_by_pair[key] for key in genuine_keys]
-        try:
-            floor, margin = fit_floor_margin(genuine, impostors, genuine_margins)
-        except ValueError as exc:
-            raise InvalidOperationError(str(exc)) from exc
-        precision, recall, separable = precision_recall_at_gate(
-            genuine, genuine_margins, impostors, floor, margin
-        )
-        # An overlapping fit must never enable auto-assign: inseparable
-        # fits store enabled=False explicitly. Separable fits preserve
-        # any existing kill-switch flag (None = preserve, see recorder).
-        enabled_arg: bool | None = None if separable else False
-        calibration: dict[str, Any] = {
-            "method": "midpoint fit on distinct genuine cluster pairs vs impostor centroid cosines",
-            "episode_id": str(episode_id),
-            "genuine_n": genuine_raw_n,
-            "genuine_distinct_n": len(genuine),
-            "impostor_n": len(impostors),
-            "genuine_min": round(min(genuine), 4) if genuine else None,
-            "impostor_max": round(max(impostors), 4) if impostors else None,
-            "genuine_margin_min": round(min(genuine_margins), 4) if genuine_margins else None,
-            "fit_precision": round(precision, 4),
-            "fit_recall": round(recall, 4),
-            "separable": separable,
-            "preliminary": True,
-            "operator_labelled_only": True,
-            "auto_clusters_excluded_n": auto_excluded_n,
-            "caveat": "preliminary same-episode fit; precision unmeasured "
-            "until an independent golden check",
-        }
-        async with self._uow.transaction():
-            model = await record_auto_assign_calibration(
-                self._uow,
-                floor=floor,
-                margin=margin,
-                enabled=enabled_arg,
-                calibration=calibration,
-            )
-        stored = model.metrics.get("thresholds")
-        stored_enabled = stored.get("auto_assign_enabled") if isinstance(stored, dict) else None
-        return AutoAssignFit(
-            floor=floor,
-            margin=margin,
-            model_id=model.id,
-            genuine_n=genuine_raw_n,
-            genuine_distinct_n=len(genuine),
-            impostor_n=len(impostors),
-            genuine_min=min(genuine) if genuine else None,
-            impostor_max=max(impostors) if impostors else None,
-            genuine_margin_min=min(genuine_margins) if genuine_margins else None,
-            fit_precision=precision,
-            fit_recall=recall,
-            separable=separable,
-            enabled=stored_enabled if isinstance(stored_enabled, bool) else False,
-        )
+        return await self._auto.fit_auto_assign_thresholds(episode_id)
 
     async def auto_assign_faces(self, episode_id: UUID) -> AutoAssignRun:
-        """Score every unassigned cluster and assign at the fitted bar.
-
-        The embedding centroid score and margin gate the decision (see
-        :mod:`app.services.face_scoring`); mic lift and ASD votes only
-        lower the effective floor within the boost cap. Passing clusters
-        get confirmed ``face_identity_match`` rows and a ``face_confirm``
-        audit event carrying the full provenance payload (score, margin,
-        runner-up, boosts, corroboration). No faceprint is synced from an
-        auto-assignment: enrolment stays an operator act, so a wrong auto
-        match cannot pollute a centroid. With the per-model kill switch
-        off, nothing is written and every passing cluster reports
-        ``suggest_only``. Revocation is the ordinary manual withdraw in
-        the same review UI.
-        """
-
-        assignments = self._uow.repo(FaceIdentityMatchRepository)
-        try:
-            async with self._uow.transaction():
-                episode = await self._lock_episode(episode_id)
-                grouping = await self._face_grouping(episode)
-                gate = await resolve_auto_assign_thresholds(self._uow, None)
-                persons = await self._enrolled_centroids(episode.show_id)
-                turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(episode_id)
-                mic_by_person = await self._mic_cluster_by_person(episode_id)
-                turn_tuples = [
-                    (
-                        turn.cluster,
-                        turn.face_track_id,
-                        float(cast(Any, turn.asd_score)) if turn.asd_score is not None else None,
-                    )
-                    for turn in turns
-                ]
-                intervals_by_mic: dict[str, list[tuple[float, float]]] = defaultdict(list)
-                for turn in turns:
-                    intervals_by_mic[turn.cluster].append(
-                        (float(cast(Any, turn.start_s)), float(cast(Any, turn.end_s)))
-                    )
-                all_tracks = [track for _key, group in grouping.groups for track in group]
-                baseline = _samples_by_camera(all_tracks)
-                results: list[AutoAssignResultRow] = []
-                for key, group in grouping.groups:
-                    overview = self._cluster_overview(grouping, group)
-                    if overview.mixed:
-                        results.append(
-                            AutoAssignResultRow(
-                                cluster_key=key,
-                                route="skipped_mixed",
-                                reason="cluster tracks point at different people",
-                            )
-                        )
-                        continue
-                    if overview.person_id is not None:
-                        results.append(
-                            AutoAssignResultRow(
-                                cluster_key=key,
-                                route="skipped_assigned",
-                                person_id=overview.person_id,
-                                person_name=overview.person_name,
-                                reason="cluster already assigned",
-                            )
-                        )
-                        continue
-                    if not persons:
-                        results.append(
-                            AutoAssignResultRow(
-                                cluster_key=key,
-                                route="unscored",
-                                reason="no enrolled faceprints for this show",
-                            )
-                        )
-                        continue
-                    if any(track.embedding is None for track in group):
-                        results.append(
-                            AutoAssignResultRow(
-                                cluster_key=key,
-                                route="unscored",
-                                reason="cluster embedding not ready; run embed_faces",
-                            )
-                        )
-                        continue
-                    centre = centroid([track.embedding for track in group])
-                    ranked = rank_persons(centre, persons)
-                    if centre is None or not ranked:
-                        results.append(
-                            AutoAssignResultRow(
-                                cluster_key=key,
-                                route="unscored",
-                                reason="cluster embedding not ready; run embed_faces",
-                            )
-                        )
-                        continue
-                    best = ranked[0]
-                    runner = ranked[1] if len(ranked) > 1 else None
-                    margin = 1.0 if runner is None else best.score - runner.score
-                    mic_cluster = mic_by_person.get(best.person_id)
-                    lift: float | None = None
-                    if mic_cluster is not None:
-                        lift = mic_lift(
-                            _samples_by_camera(group),
-                            baseline,
-                            intervals_by_mic.get(mic_cluster, []),
-                        )
-                    votes, _linked, asd_available = asd_vote_counts(
-                        turn_tuples, {track.id for track in group}, mic_cluster
-                    )
-                    mic_boost, asd_boost, total_boost = corroboration_boosts(lift, votes)
-                    effective_floor = gate.floor - total_boost
-                    base = AutoAssignResultRow(
-                        cluster_key=key,
-                        route="queued",
-                        person_id=best.person_id,
-                        person_name=best.person_name,
-                        score=round(best.score, 4),
-                        margin=round(margin, 4),
-                        runner_up_person_id=runner.person_id if runner else None,
-                        runner_up_person_name=runner.person_name if runner else None,
-                        runner_up_score=round(runner.score, 4) if runner else None,
-                        mic_lift=round(lift, 4) if lift is not None else None,
-                        asd_votes=votes,
-                        asd_available=asd_available,
-                        effective_floor=round(effective_floor, 4),
-                    )
-                    if not decide(best.score, margin, gate.floor, gate.margin, total_boost):
-                        if best.score < effective_floor:
-                            reason = (
-                                f"score {best.score:.3f} below effective floor "
-                                f"{effective_floor:.3f} (fitted floor {gate.floor:.3f})"
-                            )
-                        else:
-                            reason = f"margin {margin:.3f} below bar {gate.margin:.3f}"
-                        results.append(replace(base, reason=reason))
-                        continue
-                    if not gate.enabled:
-                        results.append(
-                            replace(
-                                base,
-                                route="suggest_only",
-                                reason="auto-assign disabled on the face model; suggestion only",
-                            )
-                        )
-                        continue
-                    before = {
-                        str(track.id): _face_assignment_snapshot(grouping.assignments.get(track.id))
-                        for track in group
-                    }
-                    for track in group:
-                        row = grouping.assignments.get(track.id)
-                        if row is None:
-                            row = await assignments.add(
-                                FaceIdentityMatch(episode_id=episode_id, face_track_id=track.id)
-                            )
-                            grouping.assignments[track.id] = row
-                        row.person_id = best.person_id
-                        row.confirmed = True
-                    await self._uow.session.flush()
-                    await self._record_event(
-                        episode_id=episode_id,
-                        cluster=key,
-                        action="face_confirm",
-                        person_id=best.person_id,
-                        face_track_id=self._representative(group).id,
-                        payload={
-                            "before": before,
-                            "after": {
-                                "person_id": str(best.person_id),
-                                "confirmed": True,
-                            },
-                            "provenance": "auto",
-                            "score": round(best.score, 4),
-                            "margin": round(margin, 4),
-                            "runner_up_person_id": str(runner.person_id) if runner else None,
-                            "runner_up_person_name": runner.person_name if runner else None,
-                            "runner_up_score": round(runner.score, 4) if runner else None,
-                            "face_floor": gate.floor,
-                            "face_margin": gate.margin,
-                            "effective_floor": round(effective_floor, 4),
-                            "mic_lift": round(lift, 4) if lift is not None else None,
-                            "mic_boost": round(mic_boost, 4),
-                            "asd_votes": votes,
-                            "asd_available": asd_available,
-                            "asd_boost": round(asd_boost, 4),
-                            "asd_floor": ASD_CORROBORATION_FLOOR,
-                            "threshold_source": gate.source,
-                        },
-                    )
-                    results.append(
-                        replace(
-                            base,
-                            route="auto_assigned",
-                            reason="score and margin clear the fitted bar",
-                        )
-                    )
-                refreshed = await self._face_grouping(episode)
-                await self._apply_derived_seats(episode, refreshed)
-                result = AutoAssignRun(
-                    enabled=gate.enabled,
-                    floor=gate.floor,
-                    margin=gate.margin,
-                    threshold_source=gate.source,
-                    results=tuple(results),
-                )
-        except DBAPIError as exc:
-            if not _is_retryable(exc):
-                raise
-            raise ConflictError(
-                "face clusters were updated concurrently; retry the operation"
-            ) from exc
-
-        if any(row.route == "auto_assigned" for row in result.results):
-            await self._refresh_speaker_resolution(episode_id)
-        return result
+        return await self._auto.auto_assign_faces(episode_id)
 
     def _desired_seats_from_grouping(
         self, grouping: _FaceGrouping
     ) -> dict[tuple[UUID, str], tuple[float, float, float, int]]:
-        """Desired derived seats from one episode grouping's confirmed clusters."""
-
-        samples: dict[tuple[UUID, str], list[tuple[float, float]]] = defaultdict(list)
-        for _key, group in grouping.groups:
-            overview = self._cluster_overview(grouping, group)
-            if not overview.confirmed or overview.person_id is None:
-                continue
-            for track in group:
-                row = grouping.track_rows[track.id]
-                samples[(overview.person_id, track.source_key)].extend(_detection_points(row))
-        desired: dict[tuple[UUID, str], tuple[float, float, float, int]] = {}
-        for key, points in samples.items():
-            if not points:
-                continue
-            cx = statistics.median(p[0] for p in points)
-            cy = statistics.median(p[1] for p in points)
-            within = sum(1 for px, py in points if math.hypot(px - cx, py - cy) <= 0.15) / len(
-                points
-            )
-            confidence = round(min(1.0, max(0.0, within * min(1.0, len(points) / 50.0))), 4)
-            desired[key] = (float(cx), float(cy), float(confidence), len(points))
-        return desired
+        return self._seats._desired_seats_from_grouping(grouping)
 
     async def _all_show_episodes(self, show_id: UUID) -> list[Episode]:
-        """Every episode of a show via bounded offset pagination.
-
-        `EpisodeRepository.list_for_show` orders by (created_at desc,
-        id desc) — a total order — so pages are stable. The loop is
-        hard-capped and RAISES beyond the cap instead of silently
-        truncating: a truncated union could delete seats another
-        episode still derives. Duplicate ids across pages are dropped;
-        a repository that keeps returning the same page stalls the
-        offset and exits through the same loud cap, never an infinite
-        loop. Other callers keep the repository default page size.
-        """
-
-        repo = self._uow.repo(EpisodeRepository)
-        episodes: list[Episode] = []
-        seen: set[UUID] = set()
-        for _page in range(_SHOW_EPISODE_MAX_PAGES):
-            batch = await repo.list_for_show(
-                show_id, limit=_SHOW_EPISODE_PAGE_SIZE, offset=len(episodes)
-            )
-            for episode in batch:
-                if episode.id not in seen:
-                    seen.add(episode.id)
-                    episodes.append(episode)
-            if len(batch) < _SHOW_EPISODE_PAGE_SIZE:
-                return episodes
-        raise InvalidOperationError(
-            f"show {show_id} exceeds the "
-            f"{_SHOW_EPISODE_PAGE_SIZE * _SHOW_EPISODE_MAX_PAGES}-episode "
-            "seat-cascade cap; refusing to reconcile seats against a "
-            "truncated episode list"
-        )
+        return await self._seats._all_show_episodes(show_id)
 
     async def _apply_derived_seats(
         self, episode: Episode, grouping: _FaceGrouping
     ) -> tuple[tuple[DerivedSeat, ...], tuple[DerivedSeatRemoved, ...]]:
-        """Reconcile derived seats with confirmed assignments (lock held).
-
-        Desired seats are the UNION over every episode of the show:
-        the seat PK is (person, camera) with no episode dimension, so a
-        seat must survive while ANY episode's current confirmed
-        assignment still derives it (a per-episode desired set would
-        delete other episodes' live seats on every cascade here). Cost
-        is accepted linear in show size: one grouping per episode per
-        cascade. Locking note: the union read runs under the TRIGGER
-        episode's lock only (a show-scoped lock would invert lock
-        ordering against paths that lock the episode first, for a
-        self-healing transient): a derivation committed by another
-        episode after this snapshot can still be deleted here, but
-        the next cascade re-derives it, and the error direction is a
-        transiently missing seat (program fallback in the rough cut),
-        never a seat persisting for a revoked assignment. Derived
-        rows desired by no episode are deleted (revocation/
-        reassignment cascade), desired derived rows are upserted, and
-        manual rows are never touched: an operator adjustment
-        survives both re-derivation and cascade, and wins over a
-        derived seat for the same (person, camera). Callers own the
-        transaction and episode lock.
-        """
-
-        seats_repo = self._uow.repo(SeatRepository)
-        desired = self._desired_seats_from_grouping(grouping)
-        episodes = await self._all_show_episodes(episode.show_id)
-        for other in episodes:
-            if other.id == episode.id:
-                continue
-            other_grouping = await self._face_grouping(other)
-            for key, value in self._desired_seats_from_grouping(other_grouping).items():
-                desired.setdefault(key, value)
-        existing = {
-            (seat.person_id, seat.camera_key): seat
-            for seat in await seats_repo.list_for_show(episode.show_id)
-        }
-        written: list[DerivedSeat] = []
-        removed: list[DerivedSeatRemoved] = []
-        for (person_id, camera_key), seat in sorted(
-            existing.items(), key=lambda item: (str(item[0][0]), item[0][1])
-        ):
-            if seat.origin == "manual":
-                continue
-            if (person_id, camera_key) not in desired:
-                await seats_repo.delete(seat)
-                removed.append(
-                    DerivedSeatRemoved(
-                        person_id=person_id,
-                        person_name=grouping.people_names.get(person_id, ""),
-                        camera_key=camera_key,
-                    )
-                )
-        for (person_id, camera_key), (cx, cy, confidence, count) in sorted(
-            desired.items(), key=lambda item: (str(item[0][0]), item[0][1])
-        ):
-            current = existing.get((person_id, camera_key))
-            if current is not None and current.origin == "manual":
-                continue
-            if current is None:
-                await seats_repo.add(
-                    Seat(
-                        person_id=person_id,
-                        camera_key=camera_key,
-                        cx=cx,
-                        cy=cy,
-                        confidence=confidence,
-                        origin="derived",
-                    )
-                )
-                created = True
-            else:
-                assert current is not None
-                current.cx = cx
-                current.cy = cy
-                current.confidence = confidence
-                created = False
-            written.append(
-                DerivedSeat(
-                    person_id=person_id,
-                    person_name=grouping.people_names.get(person_id, ""),
-                    camera_key=camera_key,
-                    cx=cx,
-                    cy=cy,
-                    confidence=confidence,
-                    samples=count,
-                    created=created,
-                )
-            )
-        await self._uow.session.flush()
-        written.sort(key=lambda s: (s.person_name, s.camera_key))
-        removed.sort(key=lambda s: (s.person_name, s.camera_key))
-        return tuple(written), tuple(removed)
+        return await self._seats._apply_derived_seats(episode, grouping)
 
     async def derive_seats(self, episode_id: UUID) -> DeriveSeatsResult:
-        """Reconcile one seat per (person, camera) from confirmed clusters.
-
-        Centres are medians over pooled per-detection face-box centres of
-        the person's confirmed clusters on that camera (falling back to
-        the representative track centre when a track carries no
-        detections), so a sparse stray track cannot drag a seat. Confidence
-        is the fraction of pooled detections within 0.15 (normalised) of
-        the median, scaled by coverage ``min(1, n/50)``. Derived seats
-        whose source assignments changed or disappeared are deleted;
-        manual seats are never deleted or overwritten. Derivation is
-        idempotent and is the write path that replaces the unreachable
-        manual seat creation. The same reconciliation runs inside the
-        assignment write paths (stamp/withdraw/enrol/auto-assign/
-        exclude), so a revoked assignment's derived seat does not linger
-        for the rough-cut builder to read.
-        """
-
-        try:
-            async with self._uow.transaction():
-                episode = await self._lock_episode(episode_id)
-                grouping = await self._face_grouping(episode)
-                seats, removed = await self._apply_derived_seats(episode, grouping)
-                return DeriveSeatsResult(seats=seats, removed=removed)
-        except DBAPIError as exc:
-            if not _is_retryable(exc):
-                raise
-            raise ConflictError(
-                "face clusters were updated concurrently; retry the operation"
-            ) from exc
+        return await self._seats.derive_seats(episode_id)
 
     async def merge_face_clusters(
         self, episode_id: UUID, from_key: str, into_key: str
     ) -> FaceClusterOverview:
-        """Must-link two face clusters (grouping only; assignments unchanged).
-
-        Refused when the clusters are hard cannot-linked (tracks of one
-        source detected in the same frame): an operator merge cannot make
-        two co-visible faces one identity.
-        """
-
-        source_key = from_key.strip()
-        target_key = into_key.strip()
-        if not source_key or not target_key:
-            raise InvalidOperationError("both face clusters are required")
-        if source_key == target_key:
-            raise InvalidOperationError("choose two different face clusters")
-        try:
-            async with self._uow.transaction():
-                episode = await self._lock_episode(episode_id)
-                grouping = await self._face_grouping(episode)
-                source_group = self._group_by_key(grouping, source_key)
-                target_group = self._group_by_key(grouping, target_key)
-                if any(cannot_link(left, right) for left in source_group for right in target_group):
-                    raise InvalidOperationError(
-                        "these face clusters share a frame; they cannot be one face"
-                    )
-                label = next(
-                    (track.operator_cluster for track in target_group if track.operator_cluster),
-                    f"op-{uuid4().hex[:12]}",
-                )
-                for track in (*source_group, *target_group):
-                    grouping.track_rows[track.id].operator_cluster = label
-                await self._uow.session.flush()
-                await self._record_event(
-                    episode_id=episode_id,
-                    cluster=target_key,
-                    action="face_merge",
-                    face_track_id=self._representative(target_group).id,
-                    from_cluster=source_key,
-                    payload={
-                        "track_ids": [str(track.id) for track in (*source_group, *target_group)]
-                    },
-                )
-                refreshed = await self._face_grouping(episode)
-                merged = self._group_containing(refreshed, self._representative(target_group).id)
-                result = self._cluster_overview(refreshed, merged)
-        except DBAPIError as exc:
-            if not _is_retryable(exc):
-                raise
-            raise ConflictError(
-                "the face clusters were updated concurrently; retry the operation"
-            ) from exc
-
-        await self._refresh_speaker_resolution(episode_id)
-        return result
+        return await self._face.merge_face_clusters(episode_id, from_key, into_key)
 
     async def split_face_cluster(
         self, episode_id: UUID, cluster_key: str, track_ids: list[UUID]
     ) -> FaceClusterOverview:
-        """Split selected tracks out of a face cluster into their own group.
-
-        Both sides receive fresh operator labels, so the split persists as a
-        cannot-link between them across re-clusterings.
-        """
-
-        key = cluster_key.strip()
-        if not key:
-            raise InvalidOperationError("face cluster key must not be empty")
-        ordered = list(dict.fromkeys(track_ids))
-        if not ordered:
-            raise InvalidOperationError("choose at least one track to split out")
-        try:
-            async with self._uow.transaction():
-                episode = await self._lock_episode(episode_id)
-                grouping = await self._face_grouping(episode)
-                group = self._group_by_key(grouping, key)
-                group_ids = {track.id for track in group}
-                if not set(ordered) < group_ids:
-                    raise InvalidOperationError(
-                        "choose a proper subset of the cluster's tracks to split out"
-                    )
-                subset_label = f"op-{uuid4().hex[:12]}"
-                remainder_label = f"op-{uuid4().hex[:12]}"
-                for track in group:
-                    grouping.track_rows[track.id].operator_cluster = (
-                        subset_label if track.id in set(ordered) else remainder_label
-                    )
-                await self._uow.session.flush()
-                await self._record_event(
-                    episode_id=episode_id,
-                    cluster=key,
-                    action="face_split",
-                    face_track_id=ordered[0],
-                    payload={"track_ids": [str(track_id) for track_id in ordered]},
-                )
-                refreshed = await self._face_grouping(episode)
-                subset = self._group_containing(refreshed, ordered[0])
-                result = self._cluster_overview(refreshed, subset)
-        except DBAPIError as exc:
-            if not _is_retryable(exc):
-                raise
-            raise ConflictError(
-                "the face cluster was updated concurrently; retry the operation"
-            ) from exc
-
-        await self._refresh_speaker_resolution(episode_id)
-        return result
+        return await self._face.split_face_cluster(episode_id, cluster_key, track_ids)
 
     async def set_face_track_excluded(
         self, episode_id: UUID, face_track_id: UUID, excluded: bool
     ) -> FaceClustersOverview:
-        """Exclude (phantom) or re-include one face track in this episode."""
-
-        try:
-            async with self._uow.transaction():
-                episode = await self._lock_episode(episode_id)
-                track = await self._uow.repository(FaceTrack).require(face_track_id)
-                if track.episode_id != episode_id:
-                    raise InvalidOperationError("the face track belongs to a different episode")
-                track.excluded = bool(excluded)
-                if excluded:
-                    row = await self._uow.repo(FaceIdentityMatchRepository).for_track(face_track_id)
-                    if row is not None:
-                        await self._uow.session.delete(row)
-                await self._uow.session.flush()
-                await self._record_event(
-                    episode_id=episode_id,
-                    cluster=track.cluster,
-                    action="face_exclude" if excluded else "face_include",
-                    face_track_id=track.id,
-                    payload={},
-                )
-                grouping = await self._face_grouping(episode)
-                await self._apply_derived_seats(episode, grouping)
-                result = self._face_overview(grouping)
-        except DBAPIError as exc:
-            if not _is_retryable(exc):
-                raise
-            raise ConflictError(
-                "the face track was updated concurrently; retry the operation"
-            ) from exc
-
-        await self._refresh_speaker_resolution(episode_id)
-        return result
+        return await self._face.set_face_track_excluded(episode_id, face_track_id, excluded)
 
     def _group_by_key(self, grouping: _FaceGrouping, key: str) -> tuple[FaceClusterTrack, ...]:
-        for group_key, group in grouping.groups:
-            if group_key == key:
-                return group
-        raise InvalidOperationError(f"face cluster {key!r} does not exist")
+        return self._write._group_by_key(grouping, key)
 
     @staticmethod
     def _group_containing(grouping: _FaceGrouping, track_id: UUID) -> tuple[FaceClusterTrack, ...]:
-        for _key, group in grouping.groups:
-            if any(track.id == track_id for track in group):
-                return group
-        raise InvalidOperationError("face track is not in any face cluster")
+        return MatchWrite._group_containing(grouping, track_id)
 
     @staticmethod
     def _representative(group: tuple[FaceClusterTrack, ...]) -> FaceClusterTrack:
@@ -1867,8 +280,6 @@ class MatchService(BaseService):
     ) -> tuple[FaceClusterSuggestion, ...]:
         return self._reads._face_suggestions(groups, seats, turns, people_names, t_min=t_min)
 
-    # ------------------------------------------------------------------ enrollment
-
     async def enroll(
         self,
         person_id: UUID,
@@ -1877,73 +288,7 @@ class MatchService(BaseService):
         *,
         progress: Progress | None = None,
     ) -> Voiceprint:
-        """Store one unit-normalised voiceprint for ``(person, episode)``.
-
-        The M3c ``analysis/voiceprints.json`` is the source; a missing file, an
-        absent cluster or a bad vector is a 422 that names ``embed_voices``.
-        The sample-per-episode rule replaces the person's previous row from the
-        same episode.
-        """
-
-        report = progress or _noop_progress
-        episode = await self.require_episode(episode_id)
-        person = await self._uow.repository(Person).require(person_id)
-        if person.show_id != episode.show_id:
-            raise InvalidOperationError("the person belongs to a different show")
-
-        name = cluster.strip()
-        if not name:
-            raise InvalidOperationError("cluster must not be empty")
-        await self._require_known_cluster(episode_id, name)
-
-        entries = await self._voiceprint_entries(episode_id)
-        entry = next((item for item in entries if item.get("cluster") == name), None)
-        if entry is None:
-            raise InvalidOperationError(
-                f"no voiceprint for cluster {name!r}; run embed_voices first"
-            )
-
-        expected_dim = expected_embedding_dimension("voice")
-        dimension = entry.get("dim")
-        if not isinstance(dimension, int) or dimension != expected_dim:
-            raise InvalidOperationError(
-                f"voiceprint for cluster {name!r} has dimension {dimension!r}, "
-                f"expected {expected_dim}; re-run embed_voices"
-            )
-
-        model = entry.get("model")
-        if not isinstance(model, str) or model != settings.voice_backend:
-            raise InvalidOperationError(
-                f"voiceprint for cluster {name!r} was made by {model!r}, not "
-                f"the configured voice backend {settings.voice_backend!r}; "
-                "re-run embed_voices"
-            )
-
-        vector = _normalised_vector(entry.get("vector"), name)
-        if len(vector) != expected_dim:
-            raise InvalidOperationError(
-                f"voiceprint for cluster {name!r} has {len(vector)} dimensions, "
-                f"expected {expected_dim}; re-run embed_voices"
-            )
-        quality = _quality(entry.get("quality"))
-
-        await report(0.5, f"storing voiceprint for {name}")
-        voiceprints = self._uow.repo(VoiceprintRepository)
-        async with self._uow.transaction():
-            await voiceprints.delete_for_episode(person.id, episode.id)
-            row = await voiceprints.add(
-                Voiceprint(
-                    person_id=person.id,
-                    model=model,
-                    embedding=vector,
-                    quality=quality,
-                    episode_id=episode.id,
-                )
-            )
-        await report(1.0, "voiceprint enrolled")
-        return row
-
-    # ------------------------------------------------------------------ export
+        return await self._enroll_stage.enroll(person_id, episode_id, cluster, progress=progress)
 
     async def export_labels(
         self, episode_id: UUID, *, progress: Progress | None = None
@@ -1959,90 +304,17 @@ class MatchService(BaseService):
         service = LabelService(self._uow, store=self._store)
         return await service.export(episode_id, progress=progress)
 
-    # ------------------------------------------------------------------ helpers
-
     async def _lock_episode(self, episode_id: UUID) -> Episode:
-        """Take the per-episode write lock before reading match rows."""
-
-        return await self._uow.repo(EpisodeRepository).lock(episode_id)
+        return await self._write._lock_episode(episode_id)
 
     async def _carryover_template(self, episode: Episode) -> Episode | None:
-        """The latest earlier episode of this show by creation order, if any.
-
-        Ordering is ``(created_at, id)`` -- the rollup order -- so episodes
-        stamped inside one transaction still have a deterministic predecessor.
-        The episode itself is excluded: a template is always a prior episode.
-        """
-
-        episodes = await self._uow.repo(EpisodeRepository).list_all_for_rollup(episode.show_id)
-        own_key = (episode.created_at, episode.id)
-        priors = [item for item in episodes if (item.created_at, item.id) < own_key]
-        return priors[-1] if priors else None
+        return await self._write._carryover_template(episode)
 
     async def _sync_faceprint(
         self, *, person_id: UUID, episode_id: UUID, track: FaceTrack
     ) -> Faceprint | None:
-        """Keep one face sample per ``(person, model, episode)``.
-
-        A stored sample at cosine similarity >= ``FACE_PRINT_DEDUPE_COSINE`` is
-        the same face: it is updated only when the new quality is strictly
-        higher, otherwise left untouched. With no such sample the vector is
-        appended. Faceprints are internal and never exported.
-
-        Provenance gate (mirrors ``IdentityService`` via
-        :func:`app.services.identity.face_provenance_accepted`): a track
-        whose stored ``embedding_model`` is set and differs from the
-        configured backend, a legacy ``None`` model while the configured
-        backend is not ``sface``, or a set ``embedding_dim`` that differs
-        from the configured backend's raw width is never enrolled. Skipping
-        is logged with the track id only; confirmation itself still stands.
-        """
-
-        if not face_provenance_accepted(
-            track.embedding_model,
-            settings.face_embed_backend,
-            getattr(track, "embedding_dim", None),
-        ):
-            logger.warning(
-                "not storing a faceprint for track %s: embedding provenance mismatch",
-                track.id,
-            )
-            return None
-        model = str(settings.face_embed_backend or "arcface")
-        vector = np.asarray(track.embedding, dtype=np.float32)
-        norm = float(np.linalg.norm(vector))
-        if norm == 0.0:
-            # A broken model artifact must not block a human confirmation.
-            logger.warning("not storing a faceprint for track %s: zero embedding", track.id)
-            return None
-        vector = vector / norm
-        quality = float(track.quality)
-
-        faceprints = self._uow.repo(FaceprintRepository)
-        best: Faceprint | None = None
-        best_similarity = -1.0
-        for row in await faceprints.list_for_scope(person_id, model, episode_id):
-            candidate = np.asarray(row.embedding, dtype=np.float32)
-            candidate_norm = float(np.linalg.norm(candidate))
-            similarity = (
-                float(np.dot(vector, candidate)) / candidate_norm if candidate_norm > 0.0 else 0.0
-            )
-            if similarity > best_similarity:
-                best = row
-                best_similarity = similarity
-        if best is not None and best_similarity >= FACE_PRINT_DEDUPE_COSINE:
-            if quality > float(best.quality):
-                best.embedding = vector.tolist()
-                best.quality = quality
-            return best
-        return await faceprints.add(
-            Faceprint(
-                person_id=person_id,
-                model=model,
-                embedding=vector.tolist(),
-                quality=quality,
-                episode_id=episode_id,
-            )
+        return await self._write._sync_faceprint(
+            person_id=person_id, episode_id=episode_id, track=track
         )
 
     async def _record_event(
@@ -2056,285 +328,21 @@ class MatchService(BaseService):
         from_cluster: str | None = None,
         payload: dict[str, Any] | None = None,
     ) -> MatchEvent:
-        """Append one audit row in the caller's transaction.
-
-        The payload only carries ids, cluster names, booleans, scores and moved
-        turn ids: never embeddings, voiceprints or face images.
-        """
-
-        return await self._uow.repo(MatchEventRepository).add(
-            MatchEvent(
-                episode_id=episode_id,
-                cluster=cluster,
-                action=action,
-                person_id=person_id,
-                face_track_id=face_track_id,
-                from_cluster=from_cluster,
-                payload=payload or {},
-            )
+        return await self._write._record_event(
+            episode_id=episode_id,
+            cluster=cluster,
+            action=action,
+            person_id=person_id,
+            face_track_id=face_track_id,
+            from_cluster=from_cluster,
+            payload=payload,
         )
 
     async def _require_known_cluster(self, episode_id: UUID, cluster: str) -> None:
-        turns = await self._uow.repo(SpeakerTurnRepository).list_for_episode(episode_id)
-        matches = await self._uow.repo(PersonMatchRepository).list_for_episode(episode_id)
-        known = {turn.cluster for turn in turns}
-        known.update(match.cluster for match in matches)
-        if cluster not in known:
-            raise InvalidOperationError(f"cluster {cluster!r} has no speaker turns in this episode")
+        return await self._write._require_known_cluster(episode_id, cluster)
 
     async def _voiceprint_entries(self, episode_id: UUID) -> list[dict[str, Any]]:
-        episode = await self.require_episode(episode_id)
-        sources = await self._uow.repo(SourceRepository).list_for_episode(episode_id)
-        prefix = await resolve_workspace_prefix(self._store, episode, sources)
-        entries = await load_voiceprint_entries_from_store(self._store, prefix)
-        if entries is None:
-            raise InvalidOperationError(
-                "analysis/voiceprints.json is missing; run embed_voices first"
-            )
-        return entries
-
-
-def _face_assignment_snapshot(
-    row: FaceIdentityMatch | None,
-) -> dict[str, Any] | None:
-    """A small, non-biometric snapshot of one face assignment row."""
-
-    if row is None:
-        return None
-    return {
-        "person_id": str(row.person_id) if row.person_id is not None else None,
-        "confirmed": bool(row.confirmed),
-    }
-
-
-def _match_snapshot(match: PersonMatch | None) -> dict[str, Any] | None:
-    """A small, non-biometric snapshot of one match row for the audit payload."""
-
-    if match is None:
-        return None
-    return {
-        "cluster": match.cluster,
-        "person_id": str(match.person_id) if match.person_id is not None else None,
-        "face_track_id": (str(match.face_track_id) if match.face_track_id is not None else None),
-        "score": float(match.score),
-        "margin": float(match.margin),
-        "method": match.method,
-        "confirmed": bool(match.confirmed),
-    }
-
-
-def _normalise_mic_label(value: str) -> str:
-    """Mirror the frontend mic-title normaliser: casefold, keep alphanumerics."""
-
-    return "".join(char for char in value.casefold() if char.isalnum())
-
-
-def _is_generic_mic_key(mic_key: str) -> bool:
-    """True when a mic key names an audio slot rather than a speaker.
-
-    Mirrors the bundle's generic-title filter (``app/media/bundle.py``) on
-    the stored, slugified key, plus the ``audio<n>`` stream-index fallback
-    itself: such a key follows the patched input, so a carry-over through
-    it is a slot guess and never pre-checked.
-    """
-
-    lowered = mic_key.casefold()
-    if re.fullmatch(r"audio\d+", lowered):
-        return True
-    if re.fullmatch(r"track[-_ ]?\d+", lowered):
-        return True
-    normalised = _normalise_mic_label(mic_key)
-    if normalised in {
-        "soundhandler",
-        "audiohandler",
-        "videohandler",
-        "coremediaaudio",
-        "coremediavideo",
-        "mediahandler",
-        "ffmpeg",
-        "untitled",
-        "audio",
-        "sound",
-        "video",
-    }:
-        return True
-    if re.fullmatch(r"track\d+", normalised):
-        return True
-    return normalised.startswith("lavf")
-
-
-def _container_basename(path: str | None) -> str | None:
-    """The container file name a source path points at, separators aside."""
-
-    if not path:
-        return None
-    cleaned = path.split("?", 1)[0].strip().rstrip("/")
-    name = cleaned.replace("\\", "/").rsplit("/", 1)[-1]
-    return name or None
-
-
-def _carryover_title_person(
-    mic_key: str,
-    people: Sequence[Person],
-    mics_by_person: dict[UUID, list[str]],
-) -> Person | None:
-    """The unique roster member the mic key names, mirroring the frontend.
-
-    Server-side mirror of ``micPrefillPersonId``: a normalised match against
-    person name, aliases and Mic track titles; zero or several matches --
-    including one person matched through two labels counting once --
-    propose nobody unless exactly one person matches.
-    """
-
-    needle = _normalise_mic_label(mic_key)
-    if not needle:
-        return None
-    matches = [
-        person
-        for person in people
-        if any(
-            _normalise_mic_label(label) == needle
-            for label in [
-                person.name,
-                *(person.aliases or []),
-                *mics_by_person.get(person.id, []),
-            ]
-        )
-    ]
-    return matches[0] if len(matches) == 1 else None
-
-
-def _carryover_tier(
-    *,
-    exact: Person | None,
-    indexed: Person | None,
-    title: Person | None,
-    mic_key: str,
-) -> tuple[CarryoverTier, Person | None, str]:
-    """Classify one row's proposals; only ``agree`` may be pre-checked."""
-
-    semantic = not _is_generic_mic_key(mic_key)
-    if exact is not None and title is not None:
-        if exact.id != title.id:
-            return (
-                "conflict",
-                exact,
-                f"Template names {exact.name} but the mic title names {title.name}.",
-            )
-        if semantic:
-            return (
-                "agree",
-                exact,
-                "Template episode and mic title agree on this semantic mic key.",
-            )
-        return (
-            "slot_only",
-            exact,
-            "Generic mic key: this follows the audio slot, not a stable "
-            "mic name, even though template and title agree.",
-        )
-    if exact is not None:
-        if semantic:
-            return (
-                "template_only",
-                exact,
-                "Template episode confirms this mic key; the mic title names no one.",
-            )
-        return (
-            "slot_only",
-            exact,
-            "Generic mic key: this follows the audio slot, not a stable mic name.",
-        )
-    if indexed is not None:
-        if title is not None and title.id != indexed.id:
-            return (
-                "conflict",
-                indexed,
-                f"The same stream index named {indexed.name} in the template "
-                f"episode, but the mic title names {title.name}.",
-            )
-        return (
-            "slot_only",
-            indexed,
-            "No template match for this mic key; the same stream index was "
-            "a different mic in the template episode.",
-        )
-    if title is not None:
-        return (
-            "title_only",
-            title,
-            f"Mic title names {title.name}; the template episode has no match for this mic.",
-        )
-    return (
-        "none",
-        None,
-        "No template or title proposal for this mic.",
-    )
-
-
-_RETRYABLE_SQLSTATES = {"40P01", "40001"}
-
-
-def _is_retryable(exc: DBAPIError) -> bool:
-    """True for unique violations, deadlocks and serialization failures."""
-
-    if isinstance(exc, IntegrityError):
-        return True
-    return getattr(exc.orig, "sqlstate", None) in _RETRYABLE_SQLSTATES
-
-
-def _normalised_vector(raw: Any, cluster: str) -> list[float]:
-    if not isinstance(raw, list) or not raw:
-        raise InvalidOperationError(
-            f"voiceprint for cluster {cluster!r} has no vector; run embed_voices first"
-        )
-    try:
-        vector = [float(value) for value in raw]
-    except (TypeError, ValueError) as exc:
-        raise InvalidOperationError(
-            f"voiceprint for cluster {cluster!r} contains a non-numeric value; re-run embed_voices"
-        ) from exc
-    norm = math.sqrt(sum(value * value for value in vector))
-    if not math.isfinite(norm) or norm == 0.0:
-        raise InvalidOperationError(
-            f"voiceprint for cluster {cluster!r} is a zero vector; re-run embed_voices"
-        )
-    return [value / norm for value in vector]
-
-
-def _samples_by_camera(
-    tracks: Sequence[FaceClusterTrack],
-) -> dict[str, list[float]]:
-    """Detection timestamps of tracks grouped by camera source key."""
-    by_camera: dict[str, list[float]] = defaultdict(list)
-    for track in tracks:
-        by_camera[track.source_key].extend(sorted(track.timestamps))
-    return by_camera
-
-
-def _detection_points(row: FaceTrack) -> list[tuple[float, float]]:
-    """Per-detection box centres of a track, else its representative centre."""
-    points: list[tuple[float, float]] = []
-    for detection in row.detections or []:
-        if not isinstance(detection, dict):
-            continue
-        cx = _float_or_none(detection.get("cx"))
-        cy = _float_or_none(detection.get("cy"))
-        if cx is not None and cy is not None:
-            points.append((cx, cy))
-    if points:
-        return points
-    return [(float(cast(Any, row.cx)), float(cast(Any, row.cy)))]
-
-
-def _quality(raw: Any) -> float:
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        return 0.0
-    return min(1.0, max(0.0, float(raw)))
-
-
-async def _noop_progress(_value: float, _message: str) -> None:
-    return None
+        return await self._write._voiceprint_entries(episode_id)
 
 
 __all__ = [
