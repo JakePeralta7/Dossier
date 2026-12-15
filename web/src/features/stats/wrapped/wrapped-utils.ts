@@ -162,7 +162,7 @@ export function buildSummaryText(input: WrappedSummaryInput): string {
     `Runtime ${formatHumanDuration(input.runtimeS)} \u00b7 speaking ${formatHumanDuration(input.speechS)} \u00b7 silence ${formatHumanDuration(input.silenceS)}.`,
   );
   const [talkative, fastest, monologue] = computeSuperlatives(input.persons);
-  if (talkative && talkative.winners.length > 0) {
+  if (talkative && !talkative.isZero && talkative.winners.length > 0) {
     lines.push(
       `Most talkative: ${winnerNames(talkative.winners)} (${talkative.valueText} of speaking).`,
     );

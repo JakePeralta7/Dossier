@@ -143,6 +143,32 @@ describe("wrapped-utils", () => {
     expect(text).toContain("12.5%");
     expect(text).toContain("fastest Ben at 210/min");
   });
+
+  it("omits a most-talkative winner for an all-zero cast", () => {
+    const stats = makeEpisodeStats({
+      persons: [
+        makePersonStats({
+          person_id: "z",
+          person_name: "Zed",
+          speaking_s: 0,
+          words: 0,
+          words_per_minute: 0,
+          longest_monologue_s: 0,
+        }),
+      ],
+    });
+    const text = buildSummaryText({
+      scopeLabel: "This episode",
+      runtimeS: stats.runtime_s,
+      speechS: stats.speech_s,
+      silenceS: stats.silence_s,
+      overlappedPctRuntime: stats.overlapped_pct_runtime,
+      persons: stats.persons,
+      coverage: stats.coverage,
+    });
+    expect(text).not.toContain("Most talkative");
+    expect(text).not.toContain("Zed");
+  });
 });
 
 describe("WrappedStats (episode scope)", () => {
@@ -233,5 +259,37 @@ describe("WrappedStats (show scope)", () => {
     await waitFor(() => expect(screen.getByText("Pilot")).toBeTruthy());
     expect(screen.getByText(/speaking 40m 0s/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Go to Episode face-off" })).toBeTruthy();
+  });
+
+  it("reports failure instead of 'no stats yet' when every episode-stats fetch fails", async () => {
+    listEpisodes.mockResolvedValue({
+      items: [makeEpisode({ id: "ep-1", title: "Pilot" })] as Episode[],
+      total: 1,
+      limit: 100,
+      offset: 0,
+    });
+    getEpisodeStats.mockRejectedValue(new Error("boom"));
+    render(<WrappedStats stats={makeRollupStats()} scopeLabel="The whole show" showId="show-1" />);
+    expect(await screen.findByText(/Episode stats could not be loaded for 1 episode/)).toBeTruthy();
+    expect(screen.queryByText(/No episode-level stats yet/)).toBeNull();
+  });
+
+  it("reports failure instead of 'no stats yet' when the episode list itself fails", async () => {
+    listEpisodes.mockRejectedValue(new Error("boom"));
+    render(<WrappedStats stats={makeRollupStats()} scopeLabel="The whole show" showId="show-1" />);
+    expect(await screen.findByText(/Episode list unavailable/)).toBeTruthy();
+    expect(screen.queryByText(/No episode-level stats yet/)).toBeNull();
+  });
+
+  it("discloses truncation when the show has more episodes than were loaded", async () => {
+    listEpisodes.mockResolvedValue({
+      items: [makeEpisode({ id: "ep-1", title: "Pilot" })] as Episode[],
+      total: 140,
+      limit: 100,
+      offset: 0,
+    });
+    getEpisodeStats.mockResolvedValue(makeEpisodeStats({ runtime_s: 3600 }));
+    render(<WrappedStats stats={makeRollupStats()} scopeLabel="The whole show" showId="show-1" />);
+    expect(await screen.findByText(/Showing the first 1 of 140 episodes/)).toBeTruthy();
   });
 });

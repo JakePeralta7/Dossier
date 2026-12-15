@@ -172,6 +172,12 @@ function useEpisodeFaceOff(showId: string | undefined): {
   rows: EpisodeFaceOffRow[];
   loading: boolean;
   failedCount: number;
+  /** The episode list itself failed (distinct from per-episode stats failures). */
+  listFailed: boolean;
+  /** Total episodes on the show per the list response, when known. */
+  totalEpisodes: number | undefined;
+  /** Episodes actually loaded into the face-off (capped at the page size). */
+  loadedCount: number;
 } {
   const episodesQuery = useQuery({
     queryKey: QUERY_KEYS.shows.episodes(showId ?? ""),
@@ -206,6 +212,9 @@ function useEpisodeFaceOff(showId: string | undefined): {
     rows,
     loading: episodesQuery.isPending || statsQueries.some((q) => q.isPending),
     failedCount,
+    listFailed: episodesQuery.isError,
+    totalEpisodes: episodesQuery.data?.total,
+    loadedCount: episodes.length,
   };
 }
 
@@ -627,6 +636,16 @@ export function WrappedStats({ stats, scopeLabel, showId }: WrappedStatsProps) {
                 </h3>
                 {faceOff.loading && faceOff.rows.length === 0 ? (
                   <p className="text-sm text-fg-muted">Loading episode stats…</p>
+                ) : faceOff.rows.length === 0 && faceOff.listFailed ? (
+                  <p role="alert" className="text-sm text-danger-700">
+                    Episode list unavailable — the face-off could not be loaded. Reload the page to
+                    try again.
+                  </p>
+                ) : faceOff.rows.length === 0 && faceOff.failedCount > 0 ? (
+                  <p role="alert" className="text-sm text-danger-700">
+                    Episode stats could not be loaded for {faceOff.failedCount} episode(s). Reload
+                    the page to try again.
+                  </p>
                 ) : faceOff.rows.length === 0 ? (
                   <p className="text-sm text-fg-muted">
                     No episode-level stats yet — analyze an episode and the face-off appears here.
@@ -643,6 +662,9 @@ export function WrappedStats({ stats, scopeLabel, showId }: WrappedStatsProps) {
                       own runtime.
                       {faceOff.failedCount > 0
                         ? ` ${faceOff.failedCount} episode(s) could not be loaded and are left out.`
+                        : ""}
+                      {faceOff.totalEpisodes != null && faceOff.totalEpisodes > faceOff.loadedCount
+                        ? ` Showing the first ${faceOff.loadedCount} of ${faceOff.totalEpisodes} episodes.`
                         : ""}
                     </p>
                   </>
