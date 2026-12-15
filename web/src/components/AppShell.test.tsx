@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ReactRouterUiProvider } from "@ui/adapters/react-router";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -44,12 +44,14 @@ function renderShellWithBoom() {
 }
 
 describe("navSectionForPath", () => {
-  it("resolves exact, nested, episode and unknown paths from the shell items", () => {
+  it("resolves exact, nested, episode and unknown paths from route metadata", () => {
     expect(navSectionForPath("/")?.label).toBe("Dashboard");
     expect(navSectionForPath("/shows")?.label).toBe("Shows");
     expect(navSectionForPath("/shows/abc-123")?.label).toBe("Shows");
     expect(navSectionForPath("/shows/abc-123/people")?.label).toBe("Shows");
+    expect(navSectionForPath("/shows/abc-123/unknown")?.label).toBe("Shows");
     expect(navSectionForPath("/episodes/abc-123")?.label).toBe("Shows");
+    expect(navSectionForPath("/episodes/abc-123/mapping")?.label).toBe("Shows");
     expect(navSectionForPath("/jobs")?.label).toBe("Jobs");
     expect(navSectionForPath("/unknown-deep/path")?.label).toBeUndefined();
   });
@@ -129,6 +131,35 @@ describe("AppShell", () => {
       }
     });
     await user.click(screen.getByRole("button", { name: "Close menu" }));
+  });
+
+  it("generates the nav and command palette in route metadata order", async () => {
+    const user = userEvent.setup();
+    const { container } = renderShell("/");
+    const nav = container.querySelector('nav[aria-label="Main navigation"]');
+    expect(nav).not.toBeNull();
+    const links = [...(nav?.querySelectorAll("a") ?? [])];
+    expect(links.map((link) => [link.getAttribute("href"), link.textContent?.trim()])).toEqual([
+      ["/", "Dashboard"],
+      ["/shows", "Shows"],
+      ["/jobs", "Jobs"],
+      ["/models", "Models"],
+      ["/settings", "Settings"],
+    ]);
+
+    await user.keyboard("{Control>}k{/Control}");
+    const listbox = await screen.findByRole("listbox", { name: "Commands" });
+    const options = within(listbox).getAllByRole("option");
+    expect(options.map((option) => option.lastElementChild?.textContent)).toEqual([
+      "Dashboard",
+      "Shows",
+      "Jobs",
+      "Models",
+      "Settings",
+    ]);
+    // Non-dashboard palette rows carry their nav section as parentLabel.
+    expect(options[0].textContent).toBe("Dashboard");
+    expect(options[1].textContent).toContain("Shows");
   });
 
   it("provides a Dossier home brand link and the skip-link/main landmarks", () => {

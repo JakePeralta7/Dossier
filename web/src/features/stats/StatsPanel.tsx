@@ -1,6 +1,7 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { Badge, Card, CardBody, CardHeader, EmptyState, Loading } from "@ui";
 import { BarChart3 } from "lucide-react";
+import { lazy, Suspense } from "react";
 import { api } from "../../api/client";
 import { formatTimestamp } from "../../api/format";
 import { QUERY_KEYS } from "../../api/query-keys";
@@ -12,7 +13,12 @@ import type {
   RollupStats,
   Season,
 } from "../../api/types";
-import { WrappedStats } from "./wrapped/WrappedStats";
+
+// Wrapped is its own lazy slice inside the stats panels: the episode/show
+// stats tables render without waiting for the larger animated Wrapped UI.
+const WrappedStats = lazy(() =>
+  import("./wrapped/WrappedStats").then((module) => ({ default: module.WrappedStats })),
+);
 
 /** Seconds as a timestamp (0 renders 0:00, never a blank). */
 function fmtSeconds(value: number): string {
@@ -355,7 +361,9 @@ export function EpisodeStatsPanel({ episodeId }: { episodeId: string }) {
             <Loading label="Loading statistics…" />
           ) : (
             <div className="space-y-4">
-              <WrappedStats stats={stats} scopeLabel="This episode" />
+              <Suspense fallback={<Loading label="Loading wrapped summary…" />}>
+                <WrappedStats stats={stats} scopeLabel="This episode" />
+              </Suspense>
               <SummaryStrip
                 items={[
                   { label: "Runtime", value: fmtSeconds(stats.runtime_s) },
@@ -505,7 +513,9 @@ export function ShowStatsPanel({ showId, seasons }: { showId: string; seasons: S
   return (
     <div className="space-y-4">
       {showStats ? (
-        <WrappedStats stats={showStats} scopeLabel="The whole show" showId={showId} />
+        <Suspense fallback={<Loading label="Loading wrapped summary…" />}>
+          <WrappedStats stats={showStats} scopeLabel="The whole show" showId={showId} />
+        </Suspense>
       ) : null}
       <RollupSection title="Show statistics" stats={showStats} failed={showFailed} />
       {seasons.map((season) => (

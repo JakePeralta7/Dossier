@@ -31,15 +31,26 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import { type ChangeEvent, useEffect, useRef, useState } from "react";
+import { type ChangeEvent, lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/client";
 import { formatDateTime, formatDuration } from "../api/format";
 import { QUERY_KEYS } from "../api/query-keys";
 import type { Episode, Season } from "../api/types";
-import { ResourcesPanel } from "../features/resources/ResourcesPanel";
-import { ShowStatsPanel } from "../features/stats/StatsPanel";
 import { formatRelativeTime } from "../features/timeline/jobPresentation";
+
+// Tab panels load on first open, after the ShowPage route chunk itself: the
+// resources and stats surfaces stay out of the show page's initial chunk.
+const ResourcesPanel = lazy(() =>
+  import("../features/resources/ResourcesPanel").then((module) => ({
+    default: module.ResourcesPanel,
+  })),
+);
+const ShowStatsPanel = lazy(() =>
+  import("../features/stats/StatsPanel").then((module) => ({
+    default: module.ShowStatsPanel,
+  })),
+);
 
 const EPISODE_TONES: Record<string, BadgeVariant> = {
   pending: "neutral",
@@ -558,10 +569,14 @@ export function ShowPage() {
             </div>
           </TabPanel>
           <TabPanel id="resources" keepMounted={false}>
-            <ResourcesPanel showId={id} />
+            <Suspense fallback={<Loading label="Loading resources…" />}>
+              <ResourcesPanel showId={id} />
+            </Suspense>
           </TabPanel>
           <TabPanel id="stats" keepMounted={false}>
-            <ShowStatsPanel showId={id} seasons={seasons} />
+            <Suspense fallback={<Loading label="Loading statistics…" />}>
+              <ShowStatsPanel showId={id} seasons={seasons} />
+            </Suspense>
           </TabPanel>
         </Tabs>
       )}

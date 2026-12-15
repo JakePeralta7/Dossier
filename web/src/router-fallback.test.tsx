@@ -3,7 +3,8 @@ import { ReactRouterUiProvider } from "@ui/adapters/react-router";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api/client";
-import { AppRoutes, EditorLoadingFallback } from "./router";
+import { routeFeatures } from "./core/features";
+import { AppRoutes, EditorLoadingFallback, RouteLoadingFallback } from "./router";
 import { EPISODE_ID } from "./test/fixtures";
 import { renderWithQuery as render } from "./test/query";
 
@@ -25,6 +26,16 @@ beforeEach(() => {
     models_done: 0,
     models_current: null,
     models_error_code: null,
+  });
+});
+
+describe("RouteLoadingFallback", () => {
+  it("shows a status fallback for a lazily loaded shell route", () => {
+    const models = routeFeatures.find((feature) => feature.id === "models");
+    expect(models).toBeDefined();
+    if (!models) return;
+    render(<RouteLoadingFallback feature={models} />);
+    expect(screen.getByRole("status")).toHaveTextContent(/loading page/i);
   });
 });
 

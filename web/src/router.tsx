@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Breadcrumbs, Button, ErrorBoundary, Loading, Skeleton } from "@ui";
 import { RefreshCw, TriangleExclamationPoint } from "lucide-react";
-import { lazy, Suspense, useState } from "react";
+import { type ComponentType, type LazyExoticComponent, lazy, Suspense, useState } from "react";
 import {
   Navigate,
   Outlet,
@@ -14,21 +14,22 @@ import {
 import { api } from "./api/client";
 import { QUERY_KEYS } from "./api/query-keys";
 import { AppShell } from "./components/AppShell";
-import { DashboardPage } from "./pages/DashboardPage";
-import { EpisodePage } from "./pages/EpisodePage";
-import { JobsPage } from "./pages/JobsPage";
-import { MappingPage } from "./pages/MappingPage";
-import { ModelsPage } from "./pages/ModelsPage";
-import { PeoplePage } from "./pages/PeoplePage";
-import { SettingsPage } from "./pages/SettingsPage";
-import { ShowPage } from "./pages/ShowPage";
-import { ShowsPage } from "./pages/ShowsPage";
+import { routeFeatures } from "./core/features";
+import type { RouteFeature } from "./core/registry";
 
-// Lazy so the editor bridge code stays out of the main bundle; the route
-// renders full-viewport outside AppShell.
-const EditorPage = lazy(() =>
-  import("./features/editor/EditorPage").then((module) => ({ default: module.EditorPage })),
+// React.lazy at module top level: every route descriptor becomes one stable
+// lazy component, so route re-renders never remount a loaded page.
+const lazyPages = new Map<string, LazyExoticComponent<ComponentType>>(
+  routeFeatures.map((feature) => [feature.id, lazy(feature.loader)]),
 );
+
+function pageFor(feature: RouteFeature): LazyExoticComponent<ComponentType> {
+  const page = lazyPages.get(feature.id);
+  if (!page) {
+    throw new Error(`No lazy page registered for route feature "${feature.id}"`);
+  }
+  return page;
+}
 
 /**
  * Loading state for the lazy editor chunk, with the same trail the loaded
@@ -69,15 +70,58 @@ export function EditorLoadingFallback() {
   );
 }
 
+/** Generic Suspense fallback for lazily loaded shell routes. */
+export function RouteLoadingFallback({ feature }: { feature: RouteFeature }) {
+  if (feature.id === "editor") {
+    return <EditorLoadingFallback />;
+  }
+  return (
+    <div className="flex min-h-75 items-center justify-center p-8">
+      <Loading label="Loading page…" />
+    </div>
+  );
+}
+
+const DEFAULT_FAILURE_MESSAGE = "This page could not finish loading. Try again, or go back.";
+const DEFAULT_ESCAPE_LABEL = "Back to dashboard";
+const DEFAULT_ESCAPE_TO = "/";
+
+function resolveEscape(
+  feature: RouteFeature,
+  params: Readonly<Record<string, string | undefined>>,
+): { label: string; to: string } | null {
+  const label = feature.failure?.escapeLabel ?? DEFAULT_ESCAPE_LABEL;
+  const template = feature.failure?.escapeTo ?? DEFAULT_ESCAPE_TO;
+  let missing = false;
+  const to = template.replace(/:([A-Za-z0-9_]+)/g, (_match, key: string) => {
+    const value = params[key];
+    if (!value) {
+      missing = true;
+      return "";
+    }
+    return encodeURIComponent(value);
+  });
+  return missing ? null : { label, to };
+}
+
+export interface RouteBoundaryProps {
+  feature: RouteFeature;
+  page: LazyExoticComponent<ComponentType>;
+}
+
 /**
- * Error surface for the lazy editor route. "Try again" retries the render by
- * advancing the ErrorBoundary reset key; "Back to episode" escapes a chunk
- * that keeps failing after a deploy instead of looping on the retry.
+ * Generalized error + loading boundary for every lazily loaded route (the
+ * former EditorRouteBoundary): an alert with the route's copy, "Try again"
+ * that advances the ErrorBoundary reset key, and an escape link back to the
+ * feature's parent route (path params interpolated from the matched route;
+ * omitted when a needed param is absent).
  */
-export function EditorRouteBoundary() {
-  const { id } = useParams<{ id: string }>();
+export function RouteBoundary({ feature, page: Page }: RouteBoundaryProps) {
+  const params = useParams();
   const navigate = useNavigate();
   const [attempt, setAttempt] = useState(0);
+  const escapeTarget = resolveEscape(feature, params);
+  const message = feature.failure?.message ?? DEFAULT_FAILURE_MESSAGE;
   const fallback = (
     <div role="alert" className="flex min-h-75 items-center justify-center p-8">
       <div className="w-full max-w-md rounded-lg border border-border bg-bg-surface p-6 text-center shadow-sm">
@@ -85,9 +129,7 @@ export function EditorRouteBoundary() {
           <TriangleExclamationPoint size={24} className="text-danger-500" aria-hidden />
         </div>
         <h2 className="mb-2 text-lg font-semibold text-fg">Couldn't load this page</h2>
-        <p className="mb-4 text-sm text-fg-muted">
-          This page could not finish loading. Try again, or go back to the episode.
-        </p>
+        <p className="mb-4 text-sm text-fg-muted">{message}</p>
         <div className="flex flex-wrap items-center justify-center gap-2">
           <Button
             variant="primary"
@@ -97,13 +139,13 @@ export function EditorRouteBoundary() {
           >
             Try again
           </Button>
-          {id ? (
+          {escapeTarget ? (
             <Button
               variant="secondary"
               className="touch-target"
-              onClick={() => navigate(`/episodes/${id}`)}
+              onClick={() => navigate(escapeTarget.to)}
             >
-              Back to episode
+              {escapeTarget.label}
             </Button>
           ) : null}
         </div>
@@ -112,8 +154,8 @@ export function EditorRouteBoundary() {
   );
   return (
     <ErrorBoundary resetKeys={[attempt]} fallback={fallback}>
-      <Suspense fallback={<EditorLoadingFallback />}>
-        <EditorPage />
+      <Suspense fallback={<RouteLoadingFallback feature={feature} />}>
+        <Page />
       </Suspense>
     </ErrorBoundary>
   );
@@ -142,21 +184,33 @@ function SetupGuard() {
   return <Outlet />;
 }
 
+function routerPath(feature: RouteFeature): string {
+  return feature.path === "/" ? "" : feature.path.replace(/^\//, "");
+}
+
+function routeElement(feature: RouteFeature) {
+  // Key by feature id so a route change always gets a fresh boundary/error
+  // state instead of reconciling one route's failure into another route.
+  return <RouteBoundary key={feature.id} feature={feature} page={pageFor(feature)} />;
+}
+
 export function AppRoutes() {
+  const shellNone = routeFeatures.filter((feature) => feature.shell === "none");
+  const shellApp = routeFeatures.filter((feature) => feature.shell === "app");
   return (
     <Routes>
       <Route element={<SetupGuard />}>
-        <Route path="episodes/:id/editor" element={<EditorRouteBoundary />} />
+        {shellNone.map((feature) => (
+          <Route key={feature.id} path={routerPath(feature)} element={routeElement(feature)} />
+        ))}
         <Route element={<AppShell />}>
-          <Route index element={<DashboardPage />} />
-          <Route path="shows" element={<ShowsPage />} />
-          <Route path="shows/:id" element={<ShowPage />} />
-          <Route path="shows/:id/people" element={<PeoplePage />} />
-          <Route path="episodes/:id" element={<EpisodePage />} />
-          <Route path="episodes/:id/mapping" element={<MappingPage />} />
-          <Route path="jobs" element={<JobsPage />} />
-          <Route path="models" element={<ModelsPage />} />
-          <Route path="settings" element={<SettingsPage />} />
+          {shellApp.map((feature) =>
+            feature.path === "/" ? (
+              <Route key={feature.id} index element={routeElement(feature)} />
+            ) : (
+              <Route key={feature.id} path={routerPath(feature)} element={routeElement(feature)} />
+            ),
+          )}
         </Route>
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

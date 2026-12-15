@@ -111,8 +111,8 @@ describe("ShowPage tabs", () => {
     await user.click(screen.getByRole("tab", { name: "Stats" }));
 
     expect(await screen.findByText("Show statistics")).toBeInTheDocument();
-    expect(screen.getAllByText("Ada").length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/2 speaking · 1 visible/).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("Ada")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(/2 speaking · 1 visible/)).length).toBeGreaterThan(0);
     expect(await screen.findByText("Season 1 statistics")).toBeInTheDocument();
   });
 

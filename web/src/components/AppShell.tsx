@@ -7,36 +7,28 @@ import {
   useTheme,
 } from "@ui";
 import { Toaster } from "@ui/adapters/sonner";
-import {
-  Boxes,
-  Clapperboard,
-  Cog,
-  ExternalLink,
-  LayoutDashboard,
-  ListChecks,
-  Moon,
-  Sun,
-} from "lucide-react";
+import { ExternalLink, Moon, Sun } from "lucide-react";
 import { useLayoutEffect } from "react";
 import { Link, Outlet, useLocation } from "react-router-dom";
+import { routeFeatures } from "../core/features";
+import { navFeatures, resolveNavSectionFeature } from "../core/registry";
 import "./app-shell.css";
 import { useRouteChrome } from "./useRouteChrome";
 
-const items: NavItem[] = [
-  { path: "/", label: "Dashboard", icon: LayoutDashboard },
-  { path: "/shows", label: "Shows", icon: Clapperboard },
-  { path: "/jobs", label: "Jobs", icon: ListChecks },
-  { path: "/models", label: "Models", icon: Boxes },
-  { path: "/settings", label: "Settings", icon: Cog },
-];
-
-const paletteItems: PaletteItem[] = [
-  { to: "/", label: "Dashboard", icon: LayoutDashboard },
-  { to: "/shows", label: "Shows", icon: Clapperboard, parentLabel: "Shows" },
-  { to: "/jobs", label: "Jobs", icon: ListChecks, parentLabel: "Jobs" },
-  { to: "/models", label: "Models", icon: Boxes, parentLabel: "Models" },
-  { to: "/settings", label: "Settings", icon: Cog, parentLabel: "Settings" },
-];
+// Shell nav and command palette are generated from the route descriptors' nav
+// metadata (order/label/icon/paletteParent); nothing is hard-coded per path.
+const navRoutes = navFeatures(routeFeatures);
+const items: NavItem[] = navRoutes.map((feature) => ({
+  path: feature.path,
+  label: feature.nav.label,
+  icon: feature.nav.icon,
+}));
+const paletteItems: PaletteItem[] = navRoutes.map((feature) => ({
+  to: feature.path,
+  label: feature.nav.label,
+  icon: feature.nav.icon,
+  ...(feature.nav.paletteParent ? { parentLabel: feature.nav.paletteParent } : {}),
+}));
 
 const footerLinks: NavFooterLink[] = [
   {
@@ -48,25 +40,18 @@ const footerLinks: NavFooterLink[] = [
 ];
 
 /**
- * The nav section a pathname belongs to, derived only from the shell's own
- * item list. Detail routes have no exact nav item, so the longest non-root
- * prefix wins; episode routes sit under Shows in the route hierarchy
- * (shows -> episode -> editor, as in the editor breadcrumb trail), so they
- * resolve to Shows instead of leaving the nav with no current section.
+ * The nav section a pathname belongs to, derived only from route descriptor
+ * metadata: matched routes use their nav.section or declared navSection
+ * (detail routes), and unknown nested paths fall back to the longest non-root
+ * nav prefix. Episodes resolve to Shows because their descriptors declare
+ * navSection: "shows" - there is no episodes special case here.
  */
 export function navSectionForPath(pathname: string): NavItem | undefined {
-  if (pathname === "/") {
-    return items[0];
+  const section = resolveNavSectionFeature(routeFeatures, pathname);
+  if (!section?.nav) {
+    return undefined;
   }
-  if (pathname.startsWith("/episodes/")) {
-    return items.find((item) => item.path === "/shows");
-  }
-  return items
-    .filter(
-      (item) =>
-        item.path !== "/" && (pathname === item.path || pathname.startsWith(`${item.path}/`)),
-    )
-    .sort((a, b) => b.path.length - a.path.length)[0];
+  return items.find((item) => item.path === section.path);
 }
 
 const NAV_SECTION_ATTRIBUTE = "data-nav-section";

@@ -16,6 +16,7 @@ function Page({ title, to }: { title: string; to: string }) {
     <>
       <h1>{title}</h1>
       <Link to={to}>Continue</Link>
+      <Link to="/deferred">Deferred</Link>
     </>
   );
 }
@@ -27,6 +28,21 @@ function AsyncTitle() {
     return () => clearTimeout(timer);
   }, []);
   return <h1>{title}</h1>;
+}
+
+function DeferredHeading() {
+  const [title, setTitle] = useState<string | null>(null);
+  useEffect(() => {
+    const timer = setTimeout(() => setTitle("Deferred"), 0);
+    return () => clearTimeout(timer);
+  }, []);
+  if (!title) return <p>Loading page</p>;
+  return (
+    <>
+      <h1>{title}</h1>
+      <Link to="/">Home</Link>
+    </>
+  );
 }
 
 function renderApp(initial: string) {
@@ -47,6 +63,7 @@ function renderApp(initial: string) {
             }
           />
           <Route path="/async" element={<AsyncTitle />} />
+          <Route path="/deferred" element={<DeferredHeading />} />
         </Routes>
       </MemoryRouter>
     </StrictMode>,
@@ -80,5 +97,21 @@ describe("useRouteChrome", () => {
   it("follows the heading when its text changes after the route renders", async () => {
     renderApp("/async");
     await waitFor(() => expect(document.title).toBe("Loaded · Dossier"));
+  });
+
+  it("waits for a lazy route's heading on first mount without stealing focus", async () => {
+    renderApp("/deferred");
+    expect(await screen.findByRole("heading", { name: "Deferred" })).toBeVisible();
+    await waitFor(() => expect(document.title).toBe("Deferred · Dossier"));
+    expect(screen.getByRole("heading", { name: "Deferred" })).not.toHaveFocus();
+  });
+
+  it("sets the title and focuses a lazy route's heading once it appears after navigation", async () => {
+    const user = userEvent.setup();
+    renderApp("/");
+    await user.click(screen.getByRole("link", { name: "Deferred" }));
+    expect(await screen.findByRole("heading", { name: "Deferred" })).toBeVisible();
+    await waitFor(() => expect(document.title).toBe("Deferred · Dossier"));
+    expect(screen.getByRole("heading", { name: "Deferred" })).toHaveFocus();
   });
 });
