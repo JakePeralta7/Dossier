@@ -88,8 +88,16 @@ function useNavSectionCurrent(pathname: string): void {
 
     const clearMarks = () => {
       for (const el of marked.splice(0)) {
-        el.removeAttribute("aria-current");
-        el.removeAttribute(NAV_SECTION_ATTRIBUTE);
+        // Only remove this hook's own marks: on a detail -> exact navigation
+        // React's commit has already set aria-current="page" on the same
+        // anchor before this cleanup runs, and removing it would strip the
+        // exact-page marker (and its [aria-current] styling) entirely.
+        if (el.getAttribute("aria-current") === "true") {
+          el.removeAttribute("aria-current");
+        }
+        if (el.getAttribute(NAV_SECTION_ATTRIBUTE) === "true") {
+          el.removeAttribute(NAV_SECTION_ATTRIBUTE);
+        }
       }
     };
 

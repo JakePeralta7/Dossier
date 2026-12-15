@@ -89,6 +89,33 @@ describe("AppShell", () => {
     expect(screen.getByRole("link", { name: "Dashboard" })).not.toHaveAttribute("aria-current");
   });
 
+  it("keeps aria-current=page when navigating from a detail route to its exact section", async () => {
+    const user = userEvent.setup();
+    renderShell("/shows/abc-123/people");
+    const shows = screen.getByRole("link", { name: "Shows" });
+    expect(shows).toHaveAttribute("aria-current", "true");
+    expect(shows).toHaveAttribute("data-nav-section", "true");
+
+    await user.click(shows);
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Shows" })).toHaveAttribute("aria-current", "page"),
+    );
+    expect(screen.getByRole("link", { name: "Shows" })).not.toHaveAttribute("data-nav-section");
+  });
+
+  it("keeps aria-current=page when navigating from an episode route to Shows", async () => {
+    const user = userEvent.setup();
+    renderShell("/episodes/abc-123");
+    const shows = screen.getByRole("link", { name: "Shows" });
+    expect(shows).toHaveAttribute("aria-current", "true");
+
+    await user.click(shows);
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Shows" })).toHaveAttribute("aria-current", "page"),
+    );
+    expect(screen.getByRole("link", { name: "Shows" })).not.toHaveAttribute("data-nav-section");
+  });
+
   it("marks the mobile drawer copy of the section link as current", async () => {
     const user = userEvent.setup();
     renderShell("/shows/abc-123");

@@ -65,6 +65,8 @@ describe("editor route error surface", () => {
     expect(await screen.findByRole("heading", { name: /couldn't load this page/i })).toBeVisible();
     expect(screen.getByText(/could not finish loading/i)).toBeVisible();
     expect(screen.getByRole("button", { name: /try again/i })).toBeVisible();
+    expect(screen.getByRole("button", { name: /try again/i })).toHaveClass("touch-target");
     expect(screen.getByRole("button", { name: /back to episode/i })).toBeVisible();
+    expect(screen.getByRole("button", { name: /back to episode/i })).toHaveClass("touch-target");
   });
 });

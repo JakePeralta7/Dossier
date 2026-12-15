@@ -91,13 +91,18 @@ export function EditorRouteBoundary() {
         <div className="flex flex-wrap items-center justify-center gap-2">
           <Button
             variant="primary"
+            className="touch-target"
             onClick={() => setAttempt((value) => value + 1)}
             startIcon={<RefreshCw size={14} aria-hidden />}
           >
             Try again
           </Button>
           {id ? (
-            <Button variant="secondary" onClick={() => navigate(`/episodes/${id}`)}>
+            <Button
+              variant="secondary"
+              className="touch-target"
+              onClick={() => navigate(`/episodes/${id}`)}
+            >
               Back to episode
             </Button>
           ) : null}
