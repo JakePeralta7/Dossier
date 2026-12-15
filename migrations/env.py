@@ -125,11 +125,17 @@ def run_migrations_online() -> None:
     from sqlalchemy import create_engine
     from sqlalchemy.pool import NullPool
 
+    from app.db.migration_lock import migration_lock
+
     url = _sync_url().replace("%", "%%")
     config.set_main_option("sqlalchemy.url", url)
     connectable = create_engine(config.get_main_option("sqlalchemy.url"), poolclass=NullPool)
     try:
-        with connectable.connect() as connection:
+        # DT9 (T58 pattern): serialise the whole run -- every entry point
+        # (the Compose migrate service, a manual operator upgrade, the test
+        # suite) funnels through here. The lock connection is dedicated and
+        # pinned; offline mode needs none because it never opens a session.
+        with migration_lock(_sync_url()), connectable.connect() as connection:
             _configure(connection=connection)
             with context.begin_transaction():
                 context.run_migrations()
