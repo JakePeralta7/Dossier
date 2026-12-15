@@ -105,8 +105,8 @@ export function CarryoverPanel({ preview, people, saving, error, onConfirm }: Ca
 
   const rowDetail = (row: CarryoverPreviewRow) => {
     const proposals = [
-      row.template_person_name ? "Template: " + row.template_person_name : null,
-      row.title_person_name ? "Title: " + row.title_person_name : null,
+      row.template_person_name ? `Template: ${row.template_person_name}` : null,
+      row.title_person_name ? `Title: ${row.title_person_name}` : null,
     ].filter((part): part is string => part !== null);
     return proposals.length > 0 ? proposals.join(" · ") : "No proposal";
   };
@@ -114,7 +114,7 @@ export function CarryoverPanel({ preview, people, saving, error, onConfirm }: Ca
   return (
     <Card variant="bordered" padding="none">
       <CardHeader
-        title={"Carry over mic mapping from " + templateName}
+        title={`Carry over mic mapping from ${templateName}`}
         description="Latest prior episode in this show; only rows where template and mic title agree are pre-checked."
       />
       <CardBody>
@@ -129,8 +129,8 @@ export function CarryoverPanel({ preview, people, saving, error, onConfirm }: Ca
                   className="flex items-start gap-3 rounded-sm border border-border bg-bg-muted p-3"
                 >
                   <CheckboxField
-                    id={idPrefix + "-include-" + row.cluster}
-                    label={"Include " + row.mic_key + " mic"}
+                    id={`${idPrefix}-include-${row.cluster}`}
+                    label={`Include ${row.mic_key} mic`}
                     checked={selected.has(row.cluster)}
                     onChange={(checked) => toggle(row.cluster, checked)}
                   />
@@ -141,8 +141,8 @@ export function CarryoverPanel({ preview, people, saving, error, onConfirm }: Ca
                     </p>
                     <p className="text-xs text-fg-muted">
                       {rowDetail(row)}
-                      {row.stream_index != null ? " · stream " + row.stream_index : ""}
-                      {row.container ? " · " + row.container : ""}
+                      {row.stream_index != null ? ` · stream ${row.stream_index}` : ""}
+                      {row.container ? ` · ${row.container}` : ""}
                     </p>
                     <p className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
                       <Badge variant={tier.variant}>{tier.label}</Badge>
@@ -152,7 +152,7 @@ export function CarryoverPanel({ preview, people, saving, error, onConfirm }: Ca
                       {row.turn_count} turns · {formatDuration(row.duration_s)} speaking
                     </p>
                     <Combobox
-                      label={"Person for " + row.mic_key + " mic"}
+                      label={`Person for ${row.mic_key} mic`}
                       options={options}
                       value={personByCluster[row.cluster] ?? ""}
                       disabled={saving}
@@ -173,8 +173,8 @@ export function CarryoverPanel({ preview, people, saving, error, onConfirm }: Ca
             </p>
           ) : null}
           <CheckboxField
-            id={idPrefix + "-attest"}
-            label={"Same cast and mic seating as " + templateName + "?"}
+            id={`${idPrefix}-attest`}
+            label={`Same cast and mic seating as ${templateName}?`}
             checked={attested}
             onChange={setAttested}
           />
