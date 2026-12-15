@@ -10,7 +10,13 @@ import type {
 } from "../../api/types";
 import { FaceEvidence } from "./FaceEvidence";
 import { IdentityPanel } from "./IdentityPanel";
-import { draftStatusFor, micSourceFor, subjectMicLabel } from "./review";
+import {
+  draftStatusFor,
+  matchMethodLabel,
+  matchStrengthLabel,
+  micSourceFor,
+  subjectMicLabel,
+} from "./review";
 import { StampAction } from "./StampAction";
 import type { ReviewDraft, Subject } from "./types";
 import { VoiceEvidence } from "./VoiceEvidence";
@@ -83,6 +89,8 @@ export function SubjectSheet({
   onVoiceprintsChange,
 }: SubjectSheetProps) {
   const micSource = micSourceFor(sources, subject.cluster);
+  const strength = matchStrengthLabel(subject.score, subject.margin);
+  const methodLabel = matchMethodLabel(subject.method);
   const status = draftStatusFor(subject, draft.personId, dirty);
   const micLabel = subjectMicLabel(subject);
   const draftPersonId = draft.personId.trim();
@@ -207,6 +215,10 @@ export function SubjectSheet({
                 <dd>{formatDuration(subject.durationS)}</dd>
               </div>
               <div>
+                <dt className="case-meta">Match strength</dt>
+                <dd className="min-w-0 break-words">{strength ?? "No score recorded"}</dd>
+              </div>
+              <div>
                 <dt className="case-meta">Score</dt>
                 <dd>{metric(subject.score)}</dd>
               </div>
@@ -216,7 +228,11 @@ export function SubjectSheet({
               </div>
               <div>
                 <dt className="case-meta">Method</dt>
-                <dd>{subject.method || "none"}</dd>
+                <dd className="min-w-0 break-words">{methodLabel ?? "none"}</dd>
+              </div>
+              <div>
+                <dt className="case-meta">Confirmation</dt>
+                <dd>{subject.confirmed ? "Confirmed" : "Not confirmed"}</dd>
               </div>
             </dl>
           </CardBody>

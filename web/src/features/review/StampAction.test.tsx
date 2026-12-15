@@ -52,6 +52,7 @@ describe("StampAction face evidence", () => {
       faceReady: true,
     });
     expect(screen.getByRole("button", { name: "Stamp identity" })).toBeDisabled();
+    expect(screen.getByText(/To stamp: choose a person/)).toBeInTheDocument();
     expect(noIdentity.onStamp).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Stamp identity" }));
     expect(noIdentity.onStamp).not.toHaveBeenCalled();

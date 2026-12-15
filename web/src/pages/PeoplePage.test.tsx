@@ -203,4 +203,20 @@ describe("PeoplePage", () => {
     expect(screen.getByText("cam-main")).toBeInTheDocument();
     expect(screen.getByText("Host mic")).toBeInTheDocument();
   });
+
+  it("shows aliases legibly and seat confidence as text with a meter", async () => {
+    const user = userEvent.setup();
+    servePeopleApi({
+      people: [makePerson({ aliases: ["Mo", "Levy"] })],
+      detail: makePersonDetail({
+        seats: [{ camera_key: "cam-main", cx: 0.4, cy: 0.6, confidence: 0.95 }],
+      }),
+    });
+    renderPeoplePage();
+
+    expect(await screen.findByText(/Also known as Mo, Levy/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Moran/ }));
+    expect(await screen.findByText(/95% · High confidence/)).toBeInTheDocument();
+    expect(screen.getByRole("meter", { name: /Seat confidence for cam-main/ })).toBeInTheDocument();
+  });
 });

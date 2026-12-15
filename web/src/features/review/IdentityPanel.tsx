@@ -6,7 +6,7 @@ import { api } from "../../api/client";
 import { operatorMessage } from "../../api/errors";
 import { QUERY_KEYS } from "../../api/query-keys";
 import type { IdentityCandidate, IdentitySuggestions, Person } from "../../api/types";
-import { draftStatusFor, suggestionForCluster } from "./review";
+import { draftStatusFor, matchStrengthLabel, suggestionForCluster } from "./review";
 import type { ReviewDraft, Subject } from "./types";
 
 export interface IdentityPanelProps {
@@ -73,11 +73,20 @@ function VoiceCandidateRow({
   subjectCode: string;
   onUse: (personId: string) => void;
 }) {
+  // The backend stamps the shared top-1/top-2 margin on every candidate and
+  // sets accepted only on the top candidate, so the strength band (which
+  // reads that margin) is meaningful only there — never on a runner-up.
+  const strength = candidate.accepted
+    ? matchStrengthLabel(candidate.score, candidate.margin)
+    : null;
   return (
     <li className="flex items-center justify-between gap-2">
       <div className="min-w-0">
         <p className="truncate text-sm text-fg">{candidate.person_name}</p>
-        <p className="case-meta">score {metric(candidate.score)}</p>
+        <p className="case-meta">
+          score {metric(candidate.score)} · margin {metric(candidate.margin)}
+          {strength ? ` · ${strength}` : ""}
+        </p>
       </div>
       <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
         {candidate.accepted ? <Badge variant="success">Threshold met</Badge> : null}
