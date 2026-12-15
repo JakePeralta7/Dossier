@@ -243,6 +243,30 @@ describe("EpisodePage header actions", () => {
     expect(screen.getByRole("button", { name: /export labels/i })).toBeEnabled();
   });
 
+  it("shows a pipeline strip derived from recorded jobs only", async () => {
+    serveEpisodeApi({
+      jobs: [
+        makeJob({ kind: "transcribe", status: "succeeded", episode_id: EPISODE_ID }),
+        makeJob({
+          id: "job-faces",
+          kind: "detect_faces",
+          status: "running",
+          progress: 0.5,
+          episode_id: EPISODE_ID,
+        }),
+      ],
+    });
+    renderEpisodePage();
+    await waitForEpisode();
+
+    const strip = await screen.findByRole("list", { name: "Pipeline stages" });
+    expect(within(strip).getByText("Transcribe episode")).toBeInTheDocument();
+    expect(within(strip).getByText("Detect faces")).toBeInTheDocument();
+    expect(within(strip).getByText("Done")).toBeInTheDocument();
+    expect(within(strip).getByText("Running")).toBeInTheDocument();
+    expect(within(strip).queryByText("Analyze episode")).not.toBeInTheDocument();
+  });
+
   it("queues an edit project build from the header actions", async () => {
     const user = userEvent.setup();
     const state = serveEpisodeApi();

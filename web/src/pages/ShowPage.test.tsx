@@ -219,6 +219,31 @@ describe("ShowPage seasons", () => {
     expect(screen.getByRole("heading", { name: /Needs season \(1 episode\)/ })).toBeVisible();
   });
 
+  it("filters episodes by title client-side and restores them on clear", async () => {
+    const user = userEvent.setup();
+    serveShowResourcesApi({
+      seasons: [season7, season8],
+      episodes: [alpha(), gamma(), beta(), delta()],
+    });
+    renderShowPage();
+    await screen.findByText("Alpha");
+
+    const search = screen.getByLabelText("Search episodes");
+    await user.type(search, "alp");
+    expect(screen.getByText("Alpha")).toBeVisible();
+    expect(screen.queryByText("Beta")).not.toBeInTheDocument();
+    expect(screen.queryByText("Gamma")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Season 8" })).not.toBeInTheDocument();
+
+    await user.clear(search);
+    expect(screen.getByText("Beta")).toBeVisible();
+
+    await user.type(search, "zzz");
+    expect(await screen.findByText(/No episodes match/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(screen.getByText("Beta")).toBeVisible();
+  });
+
   it("hides the Needs season group when every episode is seasoned", async () => {
     serveShowResourcesApi({ seasons: [season7, season8], episodes: [alpha(), gamma()] });
     renderShowPage();

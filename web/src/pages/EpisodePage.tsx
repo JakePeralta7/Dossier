@@ -33,6 +33,7 @@ import type { EpisodeDetail, Season, Source } from "../api/types";
 import { EpisodeStatsPanel } from "../features/stats/StatsPanel";
 import { AnalysisPanel } from "../features/timeline/AnalysisPanel";
 import { FaceGallery } from "../features/timeline/FaceGallery";
+import { PipelineStages } from "../features/timeline/jobPresentation";
 import { Timeline } from "../features/timeline/Timeline";
 import { TranscriptPanel } from "../features/timeline/TranscriptPanel";
 import { useEpisodeJobs } from "../features/timeline/useEpisodeJobs";
@@ -77,7 +78,7 @@ export function EpisodePage() {
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const mediaRef = useRef<HTMLMediaElement | null>(null);
-  const { jobs, enqueue, refresh: refreshJobs } = useEpisodeJobs(id);
+  const { jobs, enqueue, refresh: refreshJobs, updating } = useEpisodeJobs(id);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [buildingProject, setBuildingProject] = useState(false);
@@ -291,7 +292,7 @@ export function EpisodePage() {
       title={episode?.title || "Episode"}
       subtitle={
         episode ? (
-          <span className="inline-flex items-center gap-2">
+          <span className="inline-flex flex-wrap items-center gap-2">
             <StatusBadge status={episode.status} toneMap={EPISODE_TONES} />
             <span>{formatDuration(episode.duration_s)}</span>
             <span>·</span>
@@ -499,8 +500,10 @@ export function EpisodePage() {
           </div>
 
           <div className="mt-4 space-y-4">
+            <PipelineStages jobs={jobs} updating={updating} />
             <AnalysisPanel
               loading={analysisLoading}
+              updating={updating}
               jobs={jobs}
               outputs={{
                 detect_faces: tracks.length > 0,
