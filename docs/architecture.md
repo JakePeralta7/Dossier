@@ -145,9 +145,11 @@ all pool knobs explicitly (no SQLAlchemy defaults on the production path):
 `pool_size=5`, `max_overflow=10`, `pool_recycle=1800s`,
 `pool_timeout=30s`, `pool_pre_ping=True` (settings defaults in
 `app/config.py`, forwarded by `compose.yaml`). Worst case per app-engine
-process is 5 + 10 = 15 connections; the migration lock connection is a
-checkout inside that budget for app processes and one of the two
-transient connections counted below for the `migrate` service.
+process is 5 + 10 = 15 connections; app processes never take the
+migration advisory lock (only the `migrate` service, an operator run
+or the test suite do, via `migrations/env.py`), whose lock connection
+is one of the two transient connections counted below for the
+`migrate` service.
 `tests/test_db_pools.py` pins these kwargs and the arithmetic.
 Postgres `max_connections=200` is set explicitly in `compose.yaml`
 (`POSTGRES_INITDB_ARGS`); that applies only to a freshly initialised
@@ -300,12 +302,22 @@ M3b seam for resolving configured backend names. The import-linter queue contrac
 
 `/health` is liveness only and never touches a dependency (always 200, including during
 first-run setup, so container healthchecks never flap). `/readyz` is the setup-aware
-readiness probe: 503 `{"setup_complete": false}` until setup completes, then 503 with a
-secret-free `s3_not_configured` reason while the live S3 config is incomplete (a local
-check, no network), then it runs the dependency checks:
-`SELECT 1` through the async engine and `PING` through a short-lived
-`redis.asyncio` client, returns 200 when both answer, and 503 with per-dependency
-`ok`/`unavailable` state otherwise. Only `/health` and `/readyz` pass the setup gate.
+readiness probe and every path returns the canonical fleet shape
+`{status, checks}` with `Cache-Control: no-store` (200 only when ready,
+otherwise 503; DD2 below). Until setup completes it answers 503 degraded
+with `checks.setup` = `not_configured` plus the frozen legacy top-level
+`setup_complete: false`. After setup, while the live S3 config is
+incomplete (a local check, no network), it answers 503 degraded with
+`checks.setup` = `ok` and `checks.s3` = `not_configured`, plus the frozen
+legacy `setup_complete: true`, `s3_configured: false` and the secret-free
+closed-literal `reason: "s3_not_configured"`. With S3 configured it runs
+the dependency checks - `SELECT 1` through the async engine and `PING`
+through a short-lived `redis.asyncio` client - under one 2s total bound
+(`asyncio.wait_for` over the gathered legs): 200 when both answer `ok`,
+503 with per-dependency `ok`/`unavailable` state in
+`checks.database`/`checks.valkey` otherwise (a leg that finished before
+the bound keeps its result; request cancellation propagates into both
+legs). Only `/health` and `/readyz` pass the setup gate.
 Liveness and readiness must stay
 separate: workers wait on the API's `service_healthy`, so a readiness flap during setup
 would wedge the stack. Importing `app.main` opens no connections, so the OpenAPI export and
@@ -328,7 +340,7 @@ for the train worker - each mirrors its own `pyproject.toml`), and
 omit it), `exception`/`stack` appear only with traceback/stack info, and
 uvicorn access records additionally carry `status_code`. Example:
 
-    {"timestamp": "2026-12-15T12:00:00.123Z", "level": "INFO", "logger": "dossier.api", "service": "dossier", "version": "0.1.0", "message": "dossier 0.1.0 starting (env=prod)", "request_id": "9d2f..."}
+    {"timestamp": "2026-12-15T12:00:00.123Z", "level": "INFO", "logger": "dossier.api", "service": "dossier", "version": "0.1.0", "message": "dossier 0.1.0 starting (env=prod)"}
 
 Editor session tokens stay out of the logs: the existing
 `TokenRedactionFilter` still rewrites `?token=...` query values on
@@ -522,6 +534,49 @@ Compose is the only runtime (see [infra.md](infra.md)). DT10 close-out:
   infra.md (Hardening / Published bind) and pinned statically by
   `tests/test_ci_integrity.py`.
 
+## Decision records
+
+### DD1 - LAN-direct published bind (2026-12-15)
+
+- **Context.** The onboarding plan proposed keeping the loopback-default
+  bind (`${API_BIND_HOST:-127.0.0.1}:8000`) with a documented LAN
+  override. The user ruled the opposite at the DT10 gate: follow the
+  estate LAN-direct ruling (D1) for Dossier too.
+- **Decision.** `api` is the only published port and defaults to
+  `${API_BIND_HOST:-0.0.0.0}:8000` in `compose.yaml` and
+  `compose.dev.yaml` (DT10 landed the flip; the in-container uvicorn
+  bind and the Compose healthcheck are unchanged).
+  `API_BIND_HOST=127.0.0.1` remains the documented loopback hardening
+  profile.
+- **Consequences.** Any LAN/VPN device that can reach the host can
+  reach the app, and Dossier has no per-user authentication yet - the
+  remaining gates are the loopback-only setup-token wizard, the
+  trusted-`Host` allowlist and per-session editor capability tokens.
+  Treat the LAN as the trust boundary: do not port-forward this bind.
+  Full warning and override procedure: `docs/infra.md` (Published bind
+  (DD1)).
+- **Date.** 2026-12-15 (user ruling superseding the loopback proposal;
+  landed in DT10, commits `7cf8d5d` + `65124a6`).
+
+### DD2 - `/readyz` additive-superset shape (2026-12-15)
+
+- **Context.** DT1 found the pre-setup and S3-not-configured bodies
+  (`{setup_complete...}` / `{s3_configured, reason}`) were not the fleet
+  canonical `{status, checks}` shape, while existing consumers (the web
+  client's `isReadyBody`/`readyz()` and pinned tests) depended on the
+  legacy fields.
+- **Decision.** Every `/readyz` path returns canonical `{status, checks}`
+  with `Cache-Control: no-store` and HTTP 200 only when ready (503
+  otherwise); setup and S3 state are legs inside `checks`
+  (`checks.setup`, `checks.s3`), and the legacy top-level fields
+  (`setup_complete`; `s3_configured` + `reason`) stay as a frozen
+  superset on those paths (see Readiness above). `/health` is untouched.
+- **Consequences.** Legacy consumers keep reading the same fields; new
+  consumers read one shape everywhere. Removing the frozen fields is a
+  future breaking change needing its own consumer census and an
+  estate-wide flip, not a cleanup. Landed in DT2 (`3c85208`).
+- **Date.** 2026-12-15 (ruled during DT2).
+
 ## Current state
 
 M0 through M8 are implemented. M0 installed the scaffold, security headers, DB base/mixins,
@@ -581,7 +636,8 @@ Background knobs arrive as environment variables (host shell / Compose interpola
 `x-app-env`, with `app/config.py` defaults). The operator S3 settings persist in
 `settings.json` on the `config` volume (env vars override the file when set), written by the
 first-run setup wizard: with no completion marker the API boots into setup mode — `/health`
-200, `/readyz` 503 `{"setup_complete": false}`, every other API route 503 `setup_required` —
+200, `/readyz` 503 degraded (canonical `checks.setup` = `not_configured`,
+legacy `setup_complete: false` frozen), every other API route 503 `setup_required` —
 and the wizard (loopback `Host` + per-boot one-time token logged as `setup_token=` in the
 API logs) collects and
 probes the bucket settings. See [storage.md](storage.md#persisted-operator-settings-settingsjson).

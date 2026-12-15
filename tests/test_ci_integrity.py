@@ -166,6 +166,24 @@ def test_agents_verification_block_names_the_ci_gates():
         assert f"{command}\n" in agents, f"AGENTS.md verification block is missing: {command}"
 
 
+def test_agents_verification_block_names_the_frontend_lockfile_and_scanner_gates():
+    # DT12 governance close-out: AGENTS.md must name every CI gate, not
+    # only the backend seven pinned above. The OSV and dependency-review
+    # jobs have no pinned local equivalent and are listed as CI-only.
+    agents = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    for command in (
+        "uv lock --check",
+        "pnpm run lint",
+        "pnpm run check:icons",
+        "pnpm run check:bundle",
+        "pip-audit==2.10.1",
+        "zricethezav/gitleaks:latest@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f",
+        "osv-scanner-action",
+        "dependency-review",
+    ):
+        assert command in agents, f"AGENTS.md verification block is missing: {command}"
+
+
 def _compose() -> dict:
     return yaml.safe_load((REPO_ROOT / "compose.yaml").read_text(encoding="utf-8"))
 

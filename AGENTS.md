@@ -46,9 +46,12 @@ pnpm install --frozen-lockfile   # package manager is pnpm (see packageManager)
 pnpm run dev
 pnpm run build     # tsc -b && vite build
 pnpm run typecheck
+pnpm run lint
 pnpm run test      # vitest run
 pnpm run check:tokens
 pnpm run check:contrast
+pnpm run check:icons
+pnpm run check:bundle   # bundle budget, after build (as in CI)
 pnpm run gen:api   # regenerates schema.d.ts from the exported OpenAPI
 pnpm run check:api
 ```
@@ -59,6 +62,7 @@ Run these before committing backend changes (all verified against the
 repo's own `pyproject.toml` tool config):
 
 ```bash
+uv lock --check
 uv run ruff check app tests tools migrations training
 uv run ruff format --check app tests tools
 uv run mypy app
@@ -72,6 +76,12 @@ uv run python tools/export_openapi.py --check-types
 git show origin/main:web/src/api/openapi.json > base-openapi.json
 docker run --rm -v "$PWD:/work" -w /work tufin/oasdiff:v1.45.0@sha256:735f2507ec8d680b28d4d156b1d6597165b7100bbad077c01e3c2bc8f39c4831 breaking --fail-on WARN base-openapi.json web/src/api/openapi.json
 rm -f base-openapi.json
+# Dependency audit (CI dependency-audit job, same pinned tool locally):
+uv export --frozen --no-dev --no-emit-project --format requirements-txt --hashes --output-file requirements.lock
+uvx pip-audit==2.10.1 --require-hashes --disable-pip --strict --progress-spinner off -r requirements.lock
+rm -f requirements.lock
+# Secret scan (CI secret-scan job; digest-pinned image, POSIX shell):
+docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f detect --source /repo --redact --verbose
 ```
 
 Tests always run against Postgres (never SQLite). From a host checkout,
@@ -83,8 +93,25 @@ docker compose -f compose.yaml -f compose.dev.yaml -f compose.test.yaml up -d po
 uv run pytest -q
 ```
 
-Frontend checks (from `web/`): `pnpm run typecheck`, `pnpm run check:tokens`,
-`pnpm run check:contrast`, `pnpm run build`.
+Frontend checks (from `web/`, identical to the CI frontend job):
+`pnpm run typecheck`, `pnpm run lint`, `pnpm run check:tokens`,
+`pnpm run check:contrast`, `pnpm run check:icons`, `pnpm run test`,
+`pnpm run build`, `pnpm run check:bundle`.
+
+CI also runs two jobs with no pinned local equivalent, listed here so
+this block names every CI gate: `osv` (the SHA-pinned osv-scanner-action
+scanning the lockfiles recursively) and `dependency-review`
+(pull-request only; compares dependency changes against the PR base).
+Both are CI-only by construction; the dependency-audit and secret-scan
+jobs above carry their exact pinned commands locally.
+
+Local-only commands (in Commands above, never CI gates): the dev servers
+(`uv run python -m app`, `pnpm run dev`) and the codegen helpers
+(`pnpm run gen:api` / `pnpm run check:api`, which need a one-time
+`npm ci` in `web/codegen/`; CI proves the same freshness with
+`export_openapi.py --check-types` instead). CI installs backend
+dependencies with `uv sync --frozen --extra dev` after `uv lock --check`;
+the unfrozen `uv sync --extra dev` in Commands is the local dev setup.
 
 ## Conventions
 
