@@ -21,11 +21,14 @@ import {
   clipRange,
   draftPersonHasFace,
   draftStatusFor,
+  faceAssignmentMethodLabel,
   faceCandidates,
   faceClusterLabel,
   faceClusterStatus,
   isDraftDirty,
   latestVoiceprint,
+  matchMethodLabel,
+  matchStrengthLabel,
   micPrefillPersonId,
   micSourceFor,
   missingEvidence,
@@ -748,5 +751,51 @@ describe("faceClusterLabel and faceClusterStatus", () => {
     expect(
       faceClusterStatus(makeFaceCluster({ person_id: PERSON_ID, confirmed: true, mixed: true })),
     ).toEqual({ label: "Mixed assignment", variant: "warning" });
+  });
+});
+
+describe("matchStrengthLabel", () => {
+  it("returns null when no score was recorded", () => {
+    expect(matchStrengthLabel(0, 0)).toBeNull();
+    expect(matchStrengthLabel(0)).toBeNull();
+    expect(matchStrengthLabel(Number.NaN, 0)).toBeNull();
+  });
+
+  it("bands strong, likely, possible and weak from score and margin", () => {
+    expect(matchStrengthLabel(0.9, 0.2)).toBe("Strong match");
+    // A high score with a tiny margin over the runner-up is only possible:
+    // the gap, not the score alone, decides closeness.
+    expect(matchStrengthLabel(0.9, 0.02)).toBe("Possible match");
+    expect(matchStrengthLabel(0.8, 0.12)).toBe("Likely match");
+    expect(matchStrengthLabel(0.6, 0.01)).toBe("Possible match");
+    expect(matchStrengthLabel(0.3, 0.01)).toBe("Weak match");
+  });
+
+  it("bands on the score alone when no margin was recorded", () => {
+    expect(matchStrengthLabel(0.95)).toBe("Strong match");
+    expect(matchStrengthLabel(0.75)).toBe("Likely match");
+    expect(matchStrengthLabel(0.55)).toBe("Possible match");
+    expect(matchStrengthLabel(0.2)).toBe("Weak match");
+  });
+});
+
+describe("matchMethodLabel and faceAssignmentMethodLabel", () => {
+  it("humanizes the methods the API already sends", () => {
+    expect(matchMethodLabel("voice")).toBe("Voice match");
+    expect(matchMethodLabel("face")).toBe("Face match");
+    expect(matchMethodLabel("human")).toBe("Manual confirmation");
+    expect(matchMethodLabel("manual")).toBe("Manual confirmation");
+    expect(matchMethodLabel("auto")).toBe("Automatic match");
+    expect(matchMethodLabel("carryover:abc-123")).toBe("Carried over from previous episode");
+    expect(matchMethodLabel("")).toBeNull();
+    expect(matchMethodLabel(null)).toBeNull();
+    expect(matchMethodLabel("something-new")).toBe("something-new");
+  });
+
+  it("labels face assignment methods, keeping auto-assigned wording", () => {
+    expect(faceAssignmentMethodLabel("auto")).toBe("Auto-assigned");
+    expect(faceAssignmentMethodLabel("enrol")).toBe("Enrolled as exemplar");
+    expect(faceAssignmentMethodLabel("human")).toBe("Manual confirmation");
+    expect(faceAssignmentMethodLabel("")).toBeNull();
   });
 });

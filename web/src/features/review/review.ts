@@ -390,6 +390,50 @@ export function faceClusterStatus(cluster: FaceCluster): { label: string; varian
   return { label: "Unidentified", variant: "neutral" };
 }
 
+/**
+ * Plain-language strength for a recorded match score/margin pair, shown next
+ * to the numbers so a score is never colour- or number-only. Returns null
+ * when no score was recorded (an unmatched cluster carries 0/0), so callers
+ * show nothing rather than claiming a weak match. These bands are purely
+ * descriptive: whether a match is accepted stays with the backend
+ * thresholds, never with this label.
+ */
+export function matchStrengthLabel(score: number, margin?: number | null): string | null {
+  if (!Number.isFinite(score)) return null;
+  const gap = margin == null || !Number.isFinite(margin) ? undefined : margin;
+  if (score === 0 && (gap === undefined || gap === 0)) return null;
+  if (score >= 0.85 && (gap === undefined || gap >= 0.1)) return "Strong match";
+  if (score >= 0.7 && (gap === undefined || gap >= 0.05)) return "Likely match";
+  if (score >= 0.5) return "Possible match";
+  return "Weak match";
+}
+
+/**
+ * Human label for a match method already present on the page's API
+ * responses (voice, face, human, auto, carryover:<episode id>).
+ * Unknown values pass through unchanged so no provenance is hidden.
+ */
+export function matchMethodLabel(method: string | null | undefined): string | null {
+  const raw = (method ?? "").trim();
+  if (!raw) return null;
+  const normalised = raw.toLowerCase();
+  if (normalised === "voice") return "Voice match";
+  if (normalised === "face") return "Face match";
+  if (normalised === "human" || normalised === "manual") return "Manual confirmation";
+  if (normalised === "auto") return "Automatic match";
+  if (normalised.startsWith("carryover:")) return "Carried over from previous episode";
+  if (normalised === "enrol") return "Enrolled as exemplar";
+  return raw;
+}
+
+/** Human label for a face cluster's assignment_method (auto, enrol, ...). */
+export function faceAssignmentMethodLabel(method: string | null | undefined): string | null {
+  const raw = (method ?? "").trim();
+  if (!raw) return null;
+  if (raw.toLowerCase() === "auto") return "Auto-assigned";
+  return matchMethodLabel(raw);
+}
+
 /** The mic source feeding a `mic:<key>` cluster, if the episode has one. */
 export function micSourceFor(sources: Source[], cluster: string): Source | null {
   if (!cluster.startsWith("mic:")) return null;

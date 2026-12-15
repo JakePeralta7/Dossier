@@ -12,7 +12,7 @@ import {
   cn,
   Dialog,
 } from "@ui";
-import { Combine, ImageOff, Split } from "lucide-react";
+import { Check, Combine, ImageOff, Split, X } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { api } from "../../api/client";
 import { formatTimestamp } from "../../api/format";
@@ -25,7 +25,12 @@ import type {
   Person,
   Source,
 } from "../../api/types";
-import { faceClusterLabel, faceClusterStatus } from "./review";
+import {
+  faceAssignmentMethodLabel,
+  faceClusterLabel,
+  faceClusterStatus,
+  matchStrengthLabel,
+} from "./review";
 
 function metric(value: number | null | undefined): string | null {
   return value !== null && value !== undefined && Number.isFinite(value) ? value.toFixed(3) : null;
@@ -520,19 +525,28 @@ export function FaceClusterSheet({
               </p>
               {cluster.assignment_method === "auto" && cluster.auto_score != null ? (
                 <p className="text-xs text-fg-muted">
-                  Auto-assigned · score {cluster.auto_score.toFixed(3)}
+                  Auto-assigned
+                  {matchStrengthLabel(cluster.auto_score, cluster.auto_margin)
+                    ? ` · ${matchStrengthLabel(cluster.auto_score, cluster.auto_margin)}`
+                    : ""}{" "}
+                  · score {cluster.auto_score.toFixed(3)}
                   {cluster.auto_margin != null ? ` · margin ${cluster.auto_margin.toFixed(3)}` : ""}
                   {cluster.mic_lift != null ? ` · mic lift ${cluster.mic_lift.toFixed(3)}` : ""}
                   {` · ASD votes ${cluster.asd_votes ?? 0}`}
                 </p>
               ) : cluster.assignment_method === "enrol" ? (
                 <p className="text-xs text-fg-muted">Enrolled as exemplar (seed).</p>
+              ) : faceAssignmentMethodLabel(cluster.assignment_method) ? (
+                <p className="text-xs text-fg-muted">
+                  {faceAssignmentMethodLabel(cluster.assignment_method)}.
+                </p>
               ) : null}{" "}
               <div className="flex flex-wrap gap-2">
                 <Button
                   onClick={() => onStampAssignment(personId.trim())}
                   disabled={!canStamp}
                   loading={saving}
+                  startIcon={<Check size={16} aria-hidden="true" />}
                 >
                   Stamp assignment
                 </Button>
@@ -547,6 +561,7 @@ export function FaceClusterSheet({
                   <Button
                     variant="secondary"
                     size="sm"
+                    startIcon={<X size={14} aria-hidden="true" />}
                     onClick={onWithdrawAssignment}
                     disabled={saving}
                   >
@@ -583,7 +598,7 @@ export function FaceClusterSheet({
             <div className="space-y-4">
               {orderedCameras.map((angleKey) => (
                 <div key={angleKey} className="space-y-2">
-                  <p className="case-meta">{angleKey}</p>
+                  <p className="case-meta break-words">{angleKey}</p>
                   <fieldset
                     aria-label={`Tracks from ${angleKey}`}
                     className="grid min-w-0 grid-cols-3 gap-2 sm:grid-cols-4"

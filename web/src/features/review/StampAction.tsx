@@ -1,6 +1,6 @@
 import { Alert, Badge, Button, Stamp } from "@ui";
 import { Check, Clock3, X } from "lucide-react";
-import { useRef } from "react";
+import { useId, useRef } from "react";
 import { clearedSubject, draftPersonHasFace } from "./review";
 import type { ReviewDraft, Subject } from "./types";
 
@@ -110,6 +110,14 @@ export function StampAction({
   const voice = voiceOnFile || canEnroll;
   const canStamp = identity && voice && !saving;
   const showVerdict = cleared && !dirty;
+  const hintId = useId();
+  const missingHints: string[] = [];
+  if (!identity) missingHints.push("choose a person");
+  if (!voiceOnFile && !canEnroll) missingHints.push("enroll a voiceprint or use a dedicated mic");
+  const stampHint =
+    !canStamp && !saving && missingHints.length > 0
+      ? `To stamp: ${missingHints.join(" and ")}.`
+      : null;
 
   const animate =
     cleared &&
@@ -157,6 +165,7 @@ export function StampAction({
           <Button
             variant="secondary"
             size="sm"
+            startIcon={<X size={14} aria-hidden="true" />}
             onClick={onWithdraw}
             disabled={saving}
             loading={saving}
@@ -165,14 +174,33 @@ export function StampAction({
           </Button>
         </div>
       ) : (
-        <div className="flex flex-wrap items-center gap-2">
-          <Button onClick={stamp} disabled={!canStamp} loading={saving}>
-            {dirty && subject.confirmed ? "Re-confirm changes" : "Stamp identity"}
-          </Button>
-          {subject.confirmed && !dirty ? (
-            <Button variant="secondary" size="sm" onClick={onWithdraw} disabled={saving}>
-              Withdraw
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              onClick={stamp}
+              disabled={!canStamp}
+              loading={saving}
+              startIcon={<Check size={16} aria-hidden="true" />}
+              aria-describedby={stampHint ? hintId : undefined}
+            >
+              {dirty && subject.confirmed ? "Re-confirm changes" : "Stamp identity"}
             </Button>
+            {subject.confirmed && !dirty ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                startIcon={<X size={14} aria-hidden="true" />}
+                onClick={onWithdraw}
+                disabled={saving}
+              >
+                Withdraw
+              </Button>
+            ) : null}
+          </div>
+          {stampHint ? (
+            <p id={hintId} className="text-xs text-fg-muted">
+              {stampHint}
+            </p>
           ) : null}
         </div>
       )}

@@ -4,7 +4,12 @@ import { useState } from "react";
 import { api } from "../../api/client";
 import type { FaceCluster, SeedProposal } from "../../api/types";
 import { useDelayedLoading } from "../../components/useDelayedLoading";
-import { faceClusterLabel, faceClusterStatus } from "./review";
+import {
+  faceAssignmentMethodLabel,
+  faceClusterLabel,
+  faceClusterStatus,
+  matchStrengthLabel,
+} from "./review";
 
 export interface FaceClusterQueueProps {
   clusters: FaceCluster[];
@@ -64,7 +69,12 @@ export function FaceClusterQueue({
     <div aria-busy={loading || undefined} className="space-y-2">
       <h3 className="text-sm font-medium text-fg">Face clusters</h3>
       {unavailable ? (
-        <p className="case-meta">Face clusters unavailable</p>
+        <>
+          <p className="case-meta">Face clusters unavailable</p>
+          <p className="text-sm text-fg-muted">
+            Voice review still works. Reload the page to retry face clusters.
+          </p>
+        </>
       ) : loading ? (
         showSpinner ? (
           <p
@@ -76,7 +86,12 @@ export function FaceClusterQueue({
           </p>
         ) : null
       ) : clusters.length === 0 ? (
-        <p className="case-meta">No face clusters yet.</p>
+        <>
+          <p className="case-meta">No face clusters yet.</p>
+          <p className="text-sm text-fg-muted">
+            Face clusters appear after face detection runs on the episode.
+          </p>
+        </>
       ) : (
         <div
           role="listbox"
@@ -87,6 +102,12 @@ export function FaceClusterQueue({
             const selected = cluster.key === selectedKey;
             const status = faceClusterStatus(cluster);
             const label = faceClusterLabel(cluster.key);
+            const methodLabel = faceAssignmentMethodLabel(cluster.assignment_method);
+            const strength =
+              cluster.auto_score != null
+                ? matchStrengthLabel(cluster.auto_score, cluster.auto_margin)
+                : null;
+            const strengthText = [methodLabel, strength].filter(Boolean).join(" · ");
             return (
               <button
                 key={cluster.key}
@@ -111,6 +132,9 @@ export function FaceClusterQueue({
                       {countLabel(cluster.source_keys.length, "camera", "cameras")}
                     </span>
                   </span>
+                  {strengthText ? (
+                    <span className="mt-1 block text-xs text-fg-muted">{strengthText}</span>
+                  ) : null}
                 </span>
               </button>
             );

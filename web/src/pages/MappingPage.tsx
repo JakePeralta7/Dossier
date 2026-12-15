@@ -1040,7 +1040,7 @@ export function MappingPage() {
               <CardBody>
                 <EmptyState
                   title="No subjects yet"
-                  description="Run diarization on the episode to create subjects."
+                  description="Run diarization on the episode to create subjects, then reload this page. Face clusters appear after face detection runs."
                   icon={<Mic size={28} />}
                 />
               </CardBody>
@@ -1166,7 +1166,8 @@ export function MappingPage() {
                     <Card variant="bordered" padding="none">
                       <CardBody>
                         <p className="text-sm text-fg-muted">
-                          Select a subject or a face cluster to review it.
+                          Select a subject or a face cluster from the queue to review it. On a
+                          narrow screen, use the queue strip above this panel.
                         </p>
                       </CardBody>
                     </Card>

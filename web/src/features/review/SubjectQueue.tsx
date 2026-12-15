@@ -4,7 +4,7 @@ import { type KeyboardEvent, useId, useRef, useState } from "react";
 import { api } from "../../api/client";
 import { formatDuration } from "../../api/format";
 import { useDelayedLoading } from "../../components/useDelayedLoading";
-import { draftStatusFor, subjectMicLabel } from "./review";
+import { draftStatusFor, matchMethodLabel, matchStrengthLabel, subjectMicLabel } from "./review";
 import { persistShortcuts, readShortcutsEnabled } from "./shortcuts";
 import type { Subject } from "./types";
 
@@ -174,6 +174,10 @@ export function SubjectQueue({
             <Spinner /> Loading subjects…
           </p>
         ) : null
+      ) : subjects.length === 0 ? (
+        <p className="text-sm text-fg-muted">
+          No subjects yet. Run analysis on the episode, then reload this page to review them.
+        </p>
       ) : (
         <div
           ref={queueRef}
@@ -188,6 +192,9 @@ export function SubjectQueue({
             const selected = subject.cluster === selectedCluster;
             const status = statusFor(subject);
             const micLabel = subjectMicLabel(subject);
+            const strength = matchStrengthLabel(subject.score, subject.margin);
+            const methodLabel = matchMethodLabel(subject.method);
+            const strengthText = [strength, methodLabel].filter(Boolean).join(" · ");
             return (
               <button
                 key={subject.cluster}
@@ -236,6 +243,11 @@ export function SubjectQueue({
                     <Badge variant={status.variant}>{status.label}</Badge>
                     <span className="case-meta">{formatDuration(subject.durationS)}</span>
                   </span>
+                  {strengthText ? (
+                    <span className="mt-1 block text-xs text-fg-muted">
+                      {strengthText} · score {subject.score.toFixed(3)}
+                    </span>
+                  ) : null}
                 </span>
               </button>
             );
