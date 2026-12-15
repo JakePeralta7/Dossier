@@ -242,3 +242,28 @@ describe("AnalysisPanel analysis chain", () => {
     expect(within(card).queryByRole("list", { name: "Analysis stages" })).not.toBeInTheDocument();
   });
 });
+
+describe("AnalysisPanel job legibility", () => {
+  it("shows the started-to-finished duration beside the status pill", () => {
+    const [label, kind] = SUB_STEPS[0];
+    const card = renderPanel({
+      jobs: [
+        makeJob({
+          kind,
+          status: "succeeded",
+          progress: 1,
+          started_at: "2026-01-01T00:01:00Z",
+          finished_at: "2026-01-01T00:02:00Z",
+        }),
+      ],
+    });
+    const step = card(label);
+    expect(within(step).getByText("Done")).toBeInTheDocument();
+    expect(within(step).getByText(/Took 1:00/)).toBeInTheDocument();
+  });
+
+  it("shows a subtle Updating indicator only while updating", () => {
+    renderPanel({ updating: true });
+    expect(screen.getByText(/Updating/)).toBeInTheDocument();
+  });
+});

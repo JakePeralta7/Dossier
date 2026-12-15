@@ -1,10 +1,18 @@
-import { Button, Card, CardBody, CardHeader, cn, Loading } from "@ui";
+import { Button, Card, CardBody, CardHeader, Loading } from "@ui";
 import { Activity, FileText, Mic, ScanFace, Sparkles, Volume2 } from "lucide-react";
 import { useState } from "react";
 import type { AnalysisJobKind } from "../../api/client";
-import { formatDateTime, jobKindLabel, jobStatusLabel } from "../../api/format";
+import { formatDateTime } from "../../api/format";
 import type { Job } from "../../api/types";
 import { useDelayedLoading } from "../../components/useDelayedLoading";
+import {
+  formatJobDuration,
+  JobProgress,
+  JobStatusPill,
+  jobKindDisplayLabel,
+  jobProgressPercent,
+  UpdatingIndicator,
+} from "./jobPresentation";
 import {
   chainStageRows,
   chainStagesOf,
@@ -71,6 +79,8 @@ export interface AnalysisPanelProps {
   outputs?: Partial<Record<AnalysisJobKind, boolean>>;
   /** Tracks/turns still fetching: delayed spinner, never a premature empty line. */
   loading?: boolean;
+  /** A background jobs refetch is in flight; shows a subtle Updating… line. */
+  updating?: boolean;
 }
 
 export function AnalysisPanel({
@@ -78,6 +88,7 @@ export function AnalysisPanel({
   onEnqueue,
   outputs = {},
   loading = false,
+  updating = false,
 }: AnalysisPanelProps) {
   const showSpinner = useDelayedLoading(loading);
   const [busy, setBusy] = useState<AnalysisJobKind | null>(null);
@@ -114,6 +125,11 @@ export function AnalysisPanel({
     <Card variant="bordered" padding="none">
       <CardHeader title="Analysis" description="Run a step to update the timeline." />
       <CardBody>
+        {updating && !loading ? (
+          <div className="mb-3">
+            <UpdatingIndicator updating={updating} />
+          </div>
+        ) : null}
         {showSpinner ? (
           <Loading label="Loading analysis…" />
         ) : (
@@ -135,6 +151,8 @@ export function AnalysisPanel({
               const showDone =
                 hasOutputs && !running && job?.status !== "failed" && job?.status !== "succeeded";
               const jobTime = job ? formatJobTime(job) : null;
+              const jobDuration = job ? formatJobDuration(job) : null;
+              const jobPercent = job ? jobProgressPercent(job) : null;
               return (
                 <div key={entry.kind} className="rounded-lg border border-border bg-bg-inset p-3">
                   <div className="flex items-start justify-between gap-3">
@@ -165,25 +183,20 @@ export function AnalysisPanel({
                       {analyzeJob && analyzeTime ? <span> · {analyzeTime}</span> : null}
                     </p>
                   ) : job ? (
-                    <div className="mt-3 space-y-1">
-                      <div className="flex items-center justify-between text-caption text-fg-muted">
-                        <span className={statusClass(job.status)}>
-                          {jobStatusLabel(job.status)}
+                    <div className="mt-3 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-caption text-fg-muted">
+                        <JobStatusPill status={job.status} />
+                        <span className="flex flex-wrap items-center gap-2">
+                          {jobDuration ? <span>Took {jobDuration}</span> : null}
+                          {jobTime ? <span className="text-fg-subtle">{jobTime}</span> : null}
+                          <span>
+                            {jobPercent != null ? `${Math.round(jobPercent)}%` : "Progress unknown"}
+                          </span>
                         </span>
-                        {jobTime ? <span className="text-fg-subtle">{jobTime}</span> : null}
-                        <span>{Math.round(job.progress * 100)}%</span>
                       </div>
-                      <div className="h-1.5 overflow-hidden rounded-full bg-bg-muted">
-                        <div
-                          className={cn(
-                            "h-full rounded-full transition-[width]",
-                            job.status === "failed" ? "bg-danger-500" : "bg-accent-500",
-                          )}
-                          style={{ width: `${Math.max(0, Math.min(100, job.progress * 100))}%` }}
-                        />
-                      </div>
+                      <JobProgress job={job} />
                       {job.status === "failed" && job.message ? (
-                        <p className="truncate text-caption text-fg-subtle">{job.message}</p>
+                        <p className="break-words text-caption text-fg-subtle">{job.message}</p>
                       ) : null}
                     </div>
                   ) : loading ? null : (
@@ -196,10 +209,14 @@ export function AnalysisPanel({
                         return (
                           <li
                             key={kind}
-                            className="flex items-center justify-between text-caption text-fg-muted"
+                            className="flex flex-wrap items-center justify-between gap-2 text-caption text-fg-muted"
                           >
-                            <span>{jobKindLabel(kind)}</span>
-                            <span>{row ? jobStatusLabel(row.status) : "Pending"}</span>
+                            <span>{jobKindDisplayLabel(kind)}</span>
+                            {row ? (
+                              <JobStatusPill status={row.status} />
+                            ) : (
+                              <JobStatusPill status="pending" />
+                            )}
                           </li>
                         );
                       })}
@@ -222,11 +239,4 @@ export function AnalysisPanel({
 
 function formatJobTime(job: Job): string | null {
   return formatDateTime(job.finished_at ?? job.started_at ?? job.created_at);
-}
-
-function statusClass(status: Job["status"]): string {
-  if (status === "failed") return "font-medium text-danger-700";
-  if (status === "succeeded") return "font-medium text-success-700";
-  if (status === "running") return "font-medium text-accent-700";
-  return "text-fg-muted";
 }

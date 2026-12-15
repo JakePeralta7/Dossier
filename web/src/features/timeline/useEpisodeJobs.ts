@@ -48,6 +48,12 @@ export function chainStageRows(jobs: Job[], root: Job): Job[] {
 export interface EpisodeJobsState {
   jobs: Job[];
   error: unknown;
+  /**
+   * True while a background refetch (the poll below) is in flight after the
+   * first load settled — drives a subtle "Updating…" affordance without a
+   * spinner storm.
+   */
+  updating: boolean;
   refresh: () => Promise<void>;
   enqueue: (kind: AnalysisJobKind, params?: Record<string, unknown>) => Promise<Job>;
 }
@@ -81,5 +87,11 @@ export function useEpisodeJobs(episodeId: string): EpisodeJobsState {
     [episodeId, enqueueMut, queryClient],
   );
 
-  return { jobs, error: jobsQuery.error, refresh, enqueue };
+  return {
+    jobs,
+    error: jobsQuery.error,
+    updating: jobsQuery.isFetching && !jobsQuery.isPending,
+    refresh,
+    enqueue,
+  };
 }
