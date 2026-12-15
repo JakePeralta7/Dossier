@@ -214,6 +214,24 @@ describe("WrappedStats (episode scope)", () => {
     expect((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("gives segment buttons the shared focus ring and 44px touch targets, and Back/Next touch targets", () => {
+    render(<WrappedStats stats={twoPersonEpisode()} scopeLabel="This episode" />);
+    // jsdom cannot measure layout, so assert the class-level treatments:
+    // focus-ring is the shared treatment; min-h-11 gives the segment buttons
+    // a 44px hit area (visual bar unchanged) and Back/Next use the shared
+    // touch-target utility (also 44px). No segment button may remove the outline.
+    const segments = screen.getAllByRole("button", { name: /^Go to / });
+    expect(segments).toHaveLength(5);
+    for (const segment of segments) {
+      expect(segment).toHaveClass("min-h-11");
+      expect(segment).toHaveClass("focus-ring");
+      // ui-token-allow: outline-none
+      expect(segment.className).not.toContain("outline-none");
+    }
+    expect(screen.getByRole("button", { name: "Back" })).toHaveClass("touch-target");
+    expect(screen.getByRole("button", { name: "Next" })).toHaveClass("touch-target");
+  });
+
   it("copies the TL;DR summary through the clipboard API", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });

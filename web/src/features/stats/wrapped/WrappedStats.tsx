@@ -397,10 +397,10 @@ export function WrappedStats({ stats, scopeLabel, showId }: WrappedStatsProps) {
               onClick={() => goToStep(index)}
               aria-current={index === activeStep ? "step" : undefined}
               aria-label={`Go to ${s.label}`}
-              className="group min-w-0 flex-1 rounded-full p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
+              className="group flex min-h-11 min-w-0 flex-1 items-center rounded-full p-1 focus-ring"
             >
               <span
-                className="block h-1.5 overflow-hidden rounded-full bg-bg-muted"
+                className="block h-1.5 w-full overflow-hidden rounded-full bg-bg-muted"
                 aria-hidden="true"
               >
                 <span
@@ -422,6 +422,7 @@ export function WrappedStats({ stats, scopeLabel, showId }: WrappedStatsProps) {
               size="sm"
               onClick={() => goToStep(activeStep - 1)}
               disabled={activeStep === 0}
+              className="touch-target"
               aria-keyshortcuts="ArrowLeft"
               startIcon={<ChevronLeft size={16} aria-hidden="true" />}
             >
@@ -433,6 +434,7 @@ export function WrappedStats({ stats, scopeLabel, showId }: WrappedStatsProps) {
               size="sm"
               onClick={() => goToStep(activeStep + 1)}
               disabled={activeStep === steps.length - 1}
+              className="touch-target"
               aria-keyshortcuts="ArrowRight"
               endIcon={<ChevronRight size={16} aria-hidden="true" />}
             >
