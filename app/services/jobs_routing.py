@@ -21,6 +21,7 @@ from app.queue.registry import TASK_REGISTRY
 from app.repositories.job import JobRepository
 
 if TYPE_CHECKING:
+    from app.core.plugin_registry import PluginSpec
     from app.queue.client import JobQueue
 
 from typing import TYPE_CHECKING
@@ -38,6 +39,24 @@ if TYPE_CHECKING:
     from app.services.jobs import JobService
 
 logger = logging.getLogger("dossier.jobs")
+
+
+def _catalog_task_spec(kind: str) -> PluginSpec | None:
+    """Best-effort plugin-catalog spec for kind (None means fall back).
+
+    The composition catalog is built lazily on first use; importing it here
+    (inside the call, after _ensure_tasks) avoids an import cycle with
+    app.queue.tasks/app.services. Any failure or missing spec returns None
+    and routing follows the pre-existing logic exactly.
+    """
+
+    try:
+        from app.composition import get_task_spec
+
+        return get_task_spec(kind)
+    except Exception:  # noqa: BLE001 - catalog trouble must never change routing
+        logger.debug("plugin catalog unavailable for %s; using legacy routing", kind)
+        return None
 
 
 class JobsRouting:
@@ -164,6 +183,23 @@ class JobsRouting:
         spec = TASK_REGISTRY.try_get(kind)
         if spec is None:
             return effective_settings.queue_name
+        # Plugin-catalog consultation: the catalog spec's routing resources
+        # are used only when they provably match the live TaskSpec fields
+        # and device tables; on any mismatch (or a missing spec) the
+        # pre-existing logic below decides, unchanged.
+        effective_queue = spec.queue
+        catalog_spec = _catalog_task_spec(kind)
+        if catalog_spec is not None:
+            _res = catalog_spec.resources
+            if (
+                _res.queue == spec.queue
+                and _res.timeout_s == spec.timeout_s
+                and _res.keep_result_s == spec.keep_result_s
+                and catalog_spec.retry.max_tries == spec.max_tries
+                and _res.device_setting == _DEVICE_KINDS.get(kind)
+                and (_res.device_policy == "unconditional") == (kind in _UNCONDITIONAL_DEVICE_KINDS)
+            ):
+                effective_queue = _res.queue or spec.queue
         if kind == "transcribe":
             # An explicit CUDA device on the faster-whisper backend goes to
             # the GPU worker; everything else stays on the cpu queue. A
@@ -184,11 +220,11 @@ class JobsRouting:
             device = str(getattr(effective_settings, unconditional_field, "cpu")).strip().lower()
             return "gpu:0" if device != "cpu" else "cpu"
         if not effective_settings.route_by_device:
-            return spec.queue
+            return effective_queue
         device_field = _DEVICE_KINDS.get(kind)
         if device_field is not None:
             device = str(getattr(effective_settings, device_field, "cpu")).strip().lower()
             return "gpu:0" if device != "cpu" else "cpu"
-        if spec.queue.startswith("gpu"):
+        if effective_queue.startswith("gpu"):
             return "cpu"
-        return spec.queue
+        return effective_queue

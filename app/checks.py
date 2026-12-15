@@ -322,6 +322,37 @@ def validate_backends() -> list[str]:
         except Exception as exc:  # noqa: BLE001 - never hide a broken registry
             errors.append(f"{label} backend: {type(exc).__name__}: {exc}")
 
+    # Plugin-catalog consultation (composition root): build the spec
+    # catalogs from the live registries and confirm every configured name
+    # that resolves in its registry also resolves in its provider catalog.
+    # A name missing from both already produced the historical error above,
+    # so only a catalog/registry mismatch appends a new one; outcomes for
+    # valid and typo configurations are identical to the registry check.
+    _catalog_names = {
+        "face": "face-detectors",
+        "diarizer": "diarizers",
+        "asd": "asd-backends",
+        "voice": "voice-embedders",
+        "face-embed": "face-embedders",
+        "asr": "transcribers",
+    }
+    try:
+        from app.composition import build_catalogs
+
+        _built_catalogs = build_catalogs()
+    except Exception as exc:  # noqa: BLE001 - startup must report, not crash
+        errors.append(f"cannot build plugin catalogs: {type(exc).__name__}: {exc}")
+        _built_catalogs = {}
+    for label, key, registry in selections:
+        if key is None or key not in registry:
+            continue
+        catalog = _built_catalogs.get(_catalog_names[label])
+        if catalog is not None and catalog.try_get(key) is None:
+            errors.append(
+                f"{label} backend: plugin catalog {_catalog_names[label]!r} "
+                f"has no entry {key!r} registered in its registry"
+            )
+
     if not errors:
         kinds = ["voice"] + (["face"] if settings.face_embed_backend else [])
         for kind in kinds:
@@ -348,7 +379,15 @@ def _backend_registries() -> dict[str, Registry[str, type]]:
 
 
 def freeze_registries() -> None:
-    """Freeze model, repository, task and backend dispatch after validation."""
+    """Freeze model, repository, task and backend dispatch after validation.
+
+    This is the single auditable freeze moment for the spec-carrying plugin
+    catalogs too: app.composition.build_catalogs() derives them from the
+    live registries (importing app.queue.tasks above already populated
+    TASK_REGISTRY) immediately before they are frozen here. Reached by the
+    API lifespan (app.main) and the worker on_startup (app.queue.settings),
+    which both call this function.
+    """
 
     import app.queue.tasks  # noqa: F401  (populate TASK_REGISTRY)
     from app.queue.registry import TASK_REGISTRY
@@ -358,6 +397,9 @@ def freeze_registries() -> None:
     TASK_REGISTRY.freeze()
     for registry in _backend_registries().values():
         registry.freeze()
+    from app.composition import freeze_catalogs
+
+    freeze_catalogs()
 
 
 def validate_tasks() -> list[str]:
