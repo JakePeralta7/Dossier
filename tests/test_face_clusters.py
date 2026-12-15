@@ -30,7 +30,13 @@ from app.repositories.track import (
     PersonMatchRepository,
 )
 from app.services.episodes import EpisodeService
-from app.services.face_clusters import FaceClusterTrack, compute_face_clusters
+from app.services.face_clusters import (
+    FaceClusterTrack,
+    cannot_link,
+    compute_face_clusters,
+    pair_scores,
+    unit_vector,
+)
 from app.services.labels import _clearance_rows, _faces_labels
 from app.services.matches import MatchService
 from app.services.people import PersonService
@@ -183,9 +189,8 @@ def test_operator_chunklet_conflict_is_surfaced_not_merged() -> None:
         operator_cluster=second.operator_cluster,
     )
     result = compute_face_clusters([first, second], t_avg=0.8, t_min=0.65, margin=0.06)
-    assert result.conflicts == ((first.id, second.id),) or result.conflicts == (
-        (second.id, first.id),
-    )
+    # Canonical member order (same source, earlier start first) pins the pair.
+    assert result.conflicts == ((first.id, second.id),)
     assert len(result.groups) == 2
 
 
@@ -199,6 +204,88 @@ def test_min_pair_guard_blocks_average_only_merge() -> None:
     result = compute_face_clusters([a, b, c], t_avg=0.5, t_min=0.65, margin=0.0)
     assert {a.id, b.id} in _groups(result)
     assert {c.id} in _groups(result)
+
+
+def test_compute_face_clusters_empty_single_and_unscoreable() -> None:
+    empty = compute_face_clusters([], t_avg=0.8, t_min=0.65, margin=0.06)
+    assert empty.groups == ()
+    assert empty.conflicts == ()
+    solo = _track(embedding=_emb((0, 1.0)))
+    assert _groups(compute_face_clusters([solo], t_avg=0.8, t_min=0.65, margin=0.06)) == [{solo.id}]
+    # No embedding, a zero embedding, or mismatched widths are unscoreable:
+    # none of them may auto-merge even across different sources.
+    plain = _track(source_key="a", embedding=None)
+    plain_pair = _track(source_key="b", embedding=None)
+    zero = _track(source_key="c", embedding=(0.0,) * 512)
+    narrow = _track(source_key="d", embedding=(1.0, 0.0))
+    wide = _track(source_key="e", embedding=_emb((0, 1.0)))
+    result = compute_face_clusters(
+        [plain, plain_pair, zero, narrow, wide], t_avg=0.8, t_min=0.65, margin=0.06
+    )
+    assert len(result.groups) == 5
+    assert all(len(group) == 1 for group in result.groups)
+
+
+def test_cannot_link_rules_and_legacy_hull_fallback() -> None:
+    from dataclasses import replace
+
+    emb = _emb((0, 1.0))
+    shared_a = _track(embedding=emb)
+    shared_b = replace(_track(embedding=emb), source_id=shared_a.source_id)
+    assert cannot_link(shared_a, shared_b) is True
+    # Different sources never cannot-link, even at a shared timestamp.
+    assert cannot_link(shared_a, _track(embedding=emb)) is False
+    disjoint_ts = replace(shared_b, timestamps=frozenset({9.0}))
+    assert cannot_link(shared_a, disjoint_ts) is False
+    # Legacy rows without timestamps fall back to hull overlap, endpoints
+    # inclusive: touching hulls still cannot link.
+    legacy_a = replace(shared_a, timestamps=frozenset(), start_s=0.0, end_s=10.0)
+    legacy_overlap = replace(shared_b, timestamps=frozenset(), start_s=5.0, end_s=15.0)
+    legacy_touching = replace(shared_b, timestamps=frozenset(), start_s=10.0, end_s=20.0)
+    legacy_disjoint = replace(shared_b, timestamps=frozenset(), start_s=20.0, end_s=30.0)
+    assert cannot_link(legacy_a, legacy_overlap) is True
+    assert cannot_link(legacy_a, legacy_touching) is True
+    assert cannot_link(legacy_a, legacy_disjoint) is False
+    # The same fallback gates merging: overlapping legacy hulls stay apart,
+    # disjoint ones merge on identical embeddings.
+    blocked = compute_face_clusters([legacy_a, legacy_overlap], t_avg=0.8, t_min=0.65, margin=0.06)
+    assert len(blocked.groups) == 2
+    merged = compute_face_clusters([legacy_a, legacy_disjoint], t_avg=0.8, t_min=0.65, margin=0.06)
+    assert _groups(merged) == [{legacy_a.id, legacy_disjoint.id}]
+
+
+def test_pair_scores_and_unit_vector_edges() -> None:
+    assert unit_vector(None) is None
+    assert unit_vector(()) is None
+    assert unit_vector((0.0, 0.0)) is None
+    assert unit_vector((float("nan"), 1.0)) is None
+    assert unit_vector((float("inf"), 1.0)) is None
+    assert unit_vector((3.0, 4.0)) == pytest.approx((0.6, 0.8))
+    x_axis = _track(embedding=_emb((0, 1.0)))
+    y_axis = _track(source_key="other", embedding=_emb((1, 1.0)))
+    assert pair_scores([], [x_axis]) is None
+    assert pair_scores([_track(embedding=None)], [x_axis]) is None
+    assert pair_scores([x_axis], [_track(embedding=(1.0, 0.0))]) is None
+    assert pair_scores([x_axis], [x_axis]) == pytest.approx((1.0, 1.0))
+    # Average and minimum over every cross pair, hand computed: 1.0 and 0.0.
+    assert pair_scores([x_axis], [x_axis, y_axis]) == pytest.approx((0.5, 0.0))
+
+
+def test_compute_face_clusters_is_order_independent() -> None:
+    tracks = [
+        _track(source_key="cam-a", embedding=_emb((0, 1.0))),
+        _track(source_key="cam-b", embedding=_emb((0, 1.0), (1, 0.05))),
+        _track(source_key="cam-c", embedding=_emb((1, 1.0))),
+    ]
+    forward = compute_face_clusters(tracks, t_avg=0.8, t_min=0.65, margin=0.06)
+    reversed_result = compute_face_clusters(
+        list(reversed(tracks)), t_avg=0.8, t_min=0.65, margin=0.06
+    )
+    assert {frozenset(group) for group in _groups(forward)} == {
+        frozenset(group) for group in _groups(reversed_result)
+    }
+    assert {tracks[0].id, tracks[1].id} in _groups(forward)
+    assert {tracks[2].id} in _groups(forward)
 
 
 # ------------------------------------------------------------------ service

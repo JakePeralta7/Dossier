@@ -4212,6 +4212,200 @@ async def test_detect_asd_others_merge_reads_program_publish_landed_mid_score(
                 await cleanup.commit()
 
 
+async def test_detect_asd_publish_loser_unions_winner_entries_read_inside_lock(
+    engine: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two real connections, paused INSIDE the publish: program publisher A
+    holds the episode lock at its gated read while others publisher B
+    reaches its own lock attempt. B (the lock loser) must read A's entries
+    inside the lock and union its own over them: neither scope's work is
+    lost and the joint payload claims the all fingerprint. A read moved
+    before the lock would snapshot B's empty carry set and clobber A."""
+
+    import asyncio
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from app.models.show import Show
+    from app.repositories.episode import EpisodeRepository
+    from app.services.tracks import (
+        _ASD_PARTIAL_FILENAMES,
+        _asd_resume_fingerprint,
+        _SourceRef,
+    )
+
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    store = FakeObjectStore()
+    datasets = tmp_path / "datasets"
+    prefix = "ws-publish-race"
+    duration_s = 60.0
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    loser_at_lock = asyncio.Event()
+    lock_calls: list[UUID] = []
+    original_gated = TrackService._read_gated_asd_entries
+    original_lock = EpisodeRepository.lock
+
+    async def pausing_gated(self: TrackService, **kwargs: Any) -> Any:
+        entered.set()
+        await release.wait()
+        return await original_gated(self, **kwargs)
+
+    async def tracking_lock(self: EpisodeRepository, episode_id: UUID) -> Episode:
+        lock_calls.append(episode_id)
+        if len(lock_calls) == 2:
+            loser_at_lock.set()
+        return await original_lock(self, episode_id)
+
+    monkeypatch.setattr(TrackService, "_read_gated_asd_entries", pausing_gated)
+    monkeypatch.setattr(EpisodeRepository, "lock", tracking_lock)
+    show_id: Any = None
+    episode_id: Any = None
+    angle_refs: list[_SourceRef] = []
+    track_refs: list[_TrackRef] = []
+    program_track_id: Any = None
+    other_track_id: Any = None
+    try:
+        async with maker() as setup:
+            show = Show(name=f"ASD publish race {new_uuid7().hex[:8]}", language="he")
+            setup.add(show)
+            await setup.flush()
+            episode = Episode(show_id=show.id, title="ASD publish race")
+            setup.add(episode)
+            await setup.flush()
+            program_source = Source(
+                episode_id=episode.id,
+                kind="angle",
+                key="cam0",
+                path="angles/cam0.mp4",
+                role="program",
+            )
+            other_source = Source(
+                episode_id=episode.id,
+                kind="angle",
+                key="cam1",
+                path="angles/cam1.mp4",
+                role="angle",
+            )
+            setup.add_all([program_source, other_source])
+            await setup.flush()
+            program_track = FaceTrack(
+                episode_id=episode.id,
+                source_id=program_source.id,
+                start_s=0.0,
+                end_s=1.0,
+                cx=0.5,
+                cy=0.4,
+                w=0.2,
+                h=0.2,
+                cluster="cam0:c1",
+                quality=0.7,
+            )
+            other_track = FaceTrack(
+                episode_id=episode.id,
+                source_id=other_source.id,
+                start_s=0.0,
+                end_s=1.0,
+                cx=0.5,
+                cy=0.4,
+                w=0.2,
+                h=0.2,
+                cluster="cam1:c1",
+                quality=0.7,
+            )
+            setup.add_all([program_track, other_track])
+            await setup.commit()
+            show_id, episode_id = show.id, episode.id
+            program_track_id, other_track_id = program_track.id, other_track.id
+            angle_refs = [_SourceRef.of(program_source), _SourceRef.of(other_source)]
+            track_refs = [_TrackRef.of(program_track), _TrackRef.of(other_track)]
+        program_id = angle_refs[0].id
+
+        def entry(source_id: UUID, track_id: UUID, scores: list[float]) -> dict[str, Any]:
+            return {
+                "source_id": str(source_id),
+                "track_id": str(track_id),
+                "start_s": 0.0,
+                "end_s": len(scores) / 25,
+                "fps": 25,
+                "frame_scores": scores,
+            }
+
+        async def publish_program() -> None:
+            async with maker() as session:
+                await TrackService(
+                    UnitOfWork(session), datasets_dir=datasets, store=store
+                )._publish_asd_union(
+                    episode_id,
+                    root=tmp_path / "scratch",
+                    prefix=prefix,
+                    angles=angle_refs,
+                    program_id=program_id,
+                    track_refs=track_refs,
+                    new_frame_entries=[entry(program_id, program_track_id, [0.2, 0.8])],
+                    new_scores={str(program_track_id): 0.5},
+                    writer_scope="program",
+                    writer_fingerprint=_asd_resume_fingerprint(
+                        [track_refs[0]], duration_s=duration_s, scope="program"
+                    ),
+                    duration_s=duration_s,
+                    partial_filename=_ASD_PARTIAL_FILENAMES["program"],
+                )
+
+        async def publish_others() -> None:
+            async with maker() as session:
+                await TrackService(
+                    UnitOfWork(session), datasets_dir=datasets, store=store
+                )._publish_asd_union(
+                    episode_id,
+                    root=tmp_path / "scratch",
+                    prefix=prefix,
+                    angles=angle_refs,
+                    program_id=program_id,
+                    track_refs=track_refs,
+                    new_frame_entries=[entry(angle_refs[1].id, other_track_id, [0.4])],
+                    new_scores={str(other_track_id): 0.4},
+                    writer_scope="others",
+                    writer_fingerprint=_asd_resume_fingerprint(
+                        [track_refs[1]], duration_s=duration_s, scope="others"
+                    ),
+                    duration_s=duration_s,
+                    partial_filename=_ASD_PARTIAL_FILENAMES["others"],
+                )
+
+        task_a = asyncio.create_task(publish_program())
+        await asyncio.wait_for(entered.wait(), timeout=10)
+        task_b = asyncio.create_task(publish_others())
+        # Event, not a sleep: B has reached its lock attempt while A is
+        # still paused inside its publish holding the episode lock.
+        await asyncio.wait_for(loser_at_lock.wait(), timeout=10)
+        release.set()
+        await asyncio.wait_for(asyncio.gather(task_a, task_b), timeout=30)
+    finally:
+        release.set()
+        async with maker() as cleanup:
+            stored_show = await cleanup.get(Show, show_id) if show_id else None
+            if stored_show is not None:
+                await cleanup.delete(stored_show)
+                await cleanup.commit()
+
+    payload = json.loads(store.objects[analysis_key(prefix, "asd.json")])
+    assert [item["track_id"] for item in payload["tracks"]] == [
+        str(program_track_id),
+        str(other_track_id),
+    ]
+    assert payload["tracks"][0]["frame_scores"] == [0.2, 0.8]
+    assert payload["scores"] == [
+        {"track_id": str(program_track_id), "score": pytest.approx(0.5)},
+        {"track_id": str(other_track_id), "score": pytest.approx(0.4)},
+    ]
+    assert payload["fingerprint"] == _asd_resume_fingerprint(
+        track_refs, duration_s=duration_s, scope="all"
+    )
+
+
 async def test_detect_asd_others_then_program_preserves_both_entry_sets(
     uow: UnitOfWork,
     tmp_path: Path,

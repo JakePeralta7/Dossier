@@ -10,6 +10,7 @@ outputs with the first.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import threading
 from collections.abc import Sequence
@@ -590,6 +591,28 @@ async def test_concurrent_runs_never_corrupt_the_outputs(
         srt = _captions_text(store, 1)
         assert "from the fast run" in srt
         assert "from the slow run" not in srt
+        # The loser never reaches a generation key: no gen-2 objects, no
+        # staging leftovers, the loser's bytes in no stored object, and
+        # the pointer still names the winner's generation-1 digests.
+        assert transcript_key(PREFIX, 2) not in store.objects
+        assert captions_key(PREFIX, 2) not in store.objects
+        assert store.staging_keys() == []
+        assert all(
+            "from the slow run" not in obj.decode("utf-8", errors="ignore")
+            for obj in store.objects.values()
+        )
+        async with maker() as check:
+            row = await check.get(Episode, episode_id)
+            assert row is not None
+            assert row.transcript_generation == 1
+            assert (
+                row.transcript_sha256
+                == hashlib.sha256(store.objects[transcript_key(PREFIX, 1)]).hexdigest()
+            )
+            assert (
+                row.captions_sha256
+                == hashlib.sha256(store.objects[captions_key(PREFIX, 1)]).hexdigest()
+            )
     finally:
         async with maker() as cleanup:
             stored = await cleanup.get(Show, show_id)

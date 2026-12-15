@@ -29,6 +29,7 @@ from app.services.shows import ShowService
 from app.services.stats import (
     StatsService,
     backchannel_counts,
+    clip_intervals,
     interruption_counts,
     intersection_seconds,
     join_segments,
@@ -176,6 +177,46 @@ def test_silence_helpers() -> None:
     assert longest_pause(merged) == 20.0
     assert intersection_seconds([(0.0, 10.0)], [(5.0, 20.0)]) == 5.0
     assert math.isclose(longest_pause([]), 0.0)
+
+
+def test_clip_intervals_edges() -> None:
+    # Partial overlaps clip to the window; fully-outside, boundary-touching
+    # (no duration), zero-length and inverted intervals drop out. Order is
+    # preserved and nothing is merged.
+    assert clip_intervals([], 0.0, 10.0) == []
+    assert clip_intervals(
+        [(-5.0, 5.0), (5.0, 10.0), (10.0, 20.0), (20.0, 20.0), (15.0, 10.0), (-3.0, -1.0)],
+        0.0,
+        10.0,
+    ) == [(0.0, 5.0), (5.0, 10.0)]
+    assert clip_intervals([(0.0, 10.0)], 0.0, 10.0) == [(0.0, 10.0)]
+
+
+def test_join_segments_edge_inputs() -> None:
+    assert join_segments([], 0.3) == []
+    # Unsorted, overlapping and contained intervals merge to their hull;
+    # zero-length, inverted and non-finite intervals are dropped.
+    assert join_segments(
+        [(5.0, 6.0), (0.0, 10.0), (2.0, 3.0), (20.0, 20.0), (9.0, 8.0), (math.inf, 30.0)],
+        0.3,
+    ) == [(0.0, 10.0)]
+    # A zero gap still joins intervals that merely touch.
+    assert join_segments([(1.0, 2.0), (0.0, 1.0)], 0.0) == [(0.0, 2.0)]
+
+
+def test_interval_helpers_empty_and_singleton_inputs() -> None:
+    ada, ben = _pid(), _pid()
+    # Touching intervals union without double counting; degenerate and
+    # non-finite intervals contribute nothing.
+    assert union_seconds([(0.0, 1.0), (1.0, 2.0), (3.0, 3.0), (5.0, 4.0), (math.nan, 9.0)]) == 2.0
+    assert pairwise_overlap({}, {}) == {}
+    assert pairwise_overlap({ada: [(0.0, 5.0)]}, {ada: [(0.0, 5.0)]}) == {}
+    assert overlapped_seconds({}) == 0.0
+    assert overlapped_seconds({ada: [], ben: []}) == 0.0
+    assert response_latencies([]) == []
+    assert response_latencies([(0.0, 1.0, ada)]) == []
+    assert response_latencies([(0.0, 1.0, ada), (2.0, 3.0, ada)]) == []
+    assert longest_pause([(0.0, 5.0)]) == 0.0
 
 
 # --------------------------------------------------------------- fixtures

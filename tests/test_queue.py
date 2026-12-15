@@ -1204,12 +1204,13 @@ async def test_reconciler_reenqueues_stale_queued_from_stored_params(
     assert [entry["job_id"] for entry in queue.enqueued] == [job.id]
 
 
-async def test_reconciler_leaves_live_queued_row(patched_uow: UnitOfWork) -> None:
+@pytest.mark.parametrize("live_status", ["deferred", "queued"])
+async def test_reconciler_leaves_live_queued_row(patched_uow: UnitOfWork, live_status: str) -> None:
     service = JobService(patched_uow)
     job = await service.create("gc_resources")
     job.enqueued_at = datetime.now(UTC) - timedelta(minutes=10)
     await patched_uow.session.flush()
-    queue = FakeJobQueue(status="deferred")
+    queue = FakeJobQueue(status=live_status)
 
     counts = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
 
@@ -1400,6 +1401,81 @@ async def test_reconciler_leaves_fresh_running(patched_uow: UnitOfWork) -> None:
     assert queue.enqueued == []
     await patched_uow.session.refresh(job)
     assert job.status == "running"
+
+
+async def test_reconciler_stale_threshold_boundary(patched_uow: UnitOfWork) -> None:
+    """The stale cutoff is inclusive: exactly stale_after_s old is repaired,
+    one second younger is left alone (injected clock, no wall time)."""
+
+    service = JobService(patched_uow)
+    stale = await service.create("gc_resources")
+    fresh = await service.create("gc_exports")
+    now = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+    stale.enqueued_at = now - timedelta(seconds=300)
+    fresh.enqueued_at = now - timedelta(seconds=299)
+    await patched_uow.session.flush()
+    queue = FakeJobQueue(status="not_found")
+
+    counts = await service.reconcile_jobs(queue, now=now)  # type: ignore[arg-type]
+
+    assert counts["queued_seen"] == 1
+    assert counts["reenqueued"] == 1
+    assert [entry["job_id"] for entry in queue.enqueued] == [stale.id]
+    await patched_uow.session.refresh(fresh)
+    assert fresh.status == "queued"
+    assert fresh.enqueued_at == now - timedelta(seconds=299)
+
+
+async def test_reconciler_fails_running_row_when_arq_reports_complete(
+    patched_uow: UnitOfWork,
+) -> None:
+    """Running row whose arq job reports "complete" (not just "not_found")
+    is failed once, like a vanished job, and never touched again."""
+
+    service = JobService(patched_uow)
+    job = await service.create("gc_resources")
+    assert await service.mark_running(job.id)
+    queue = FakeJobQueue(status="complete")
+
+    counts = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
+
+    assert counts["running_failed"] == 1
+    assert counts["reenqueued"] == 0
+    await patched_uow.session.refresh(job)
+    assert job.status == "failed"
+    assert job.message.startswith("reconciler:")
+
+    again = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
+    assert again["running_failed"] == 0
+
+
+async def test_reconciler_fails_stranded_running_row_without_params(
+    patched_uow: UnitOfWork,
+) -> None:
+    """Stranded running row (in-progress key only, idle queue) whose params
+    cannot be reconstructed fails visibly instead of being requeued to a
+    guaranteed TypeError."""
+
+    service = JobService(patched_uow)
+    job = await service.create(
+        "detect_faces", params={"episode_id": "01a251e0-0000-7000-8000-0000000000aa"}
+    )
+    job.params = {}
+    assert await service.mark_running(job.id)
+    job.started_at = datetime.now(UTC) - timedelta(minutes=10)
+    await patched_uow.session.flush()
+    queue = FakeJobQueue(status="in_progress", ongoing=0)
+
+    counts = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
+
+    assert counts["running_failed"] == 1
+    assert counts["reenqueued"] == 0
+    assert queue.discarded == []
+    assert queue.enqueued == []
+    await patched_uow.session.refresh(job)
+    assert job.status == "failed"
+    assert job.message.startswith("reconciler: cannot reconstruct parameters")
+    assert "episode_id" in job.message
 
 
 @pytest.mark.parametrize("kind", ["gc_resources", "gc_exports"])
@@ -2124,6 +2200,98 @@ async def test_pump_cancels_child_of_cancelled_root(
     assert queue.aborted == [{"job_id": child.id, "queue": "cpu"}]
 
 
+async def test_pump_enqueues_unstamped_live_queued_stage(
+    patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live queued stage row that was never stamped enqueued (worker died
+    mid-advance): the pump enqueues exactly that row, once."""
+
+    monkeypatch.setattr(settings, "face_embed_backend", None)
+    episode_id = await _chain_episode(patched_uow)
+    service = JobService(patched_uow)
+    root = await service.create_analysis_chain(FakeJobQueue(), episode_id)
+    stage = await _stage_by_kind(patched_uow, root.id, "detect_faces")
+    stage.enqueued_at = None
+    await patched_uow.session.flush()
+
+    queue = FakeJobQueue()
+    counts = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
+
+    assert counts["chain_pumped"] >= 1
+    assert [e["kind"] for e in queue.enqueued] == ["detect_faces"]
+    assert queue.enqueued[0]["job_id"] == stage.id
+    await patched_uow.session.refresh(stage)
+    assert stage.status == "queued"
+    assert stage.enqueued_at is not None
+    await patched_uow.session.refresh(root)
+    assert root.status == "running"
+
+
+async def test_pump_completes_root_when_final_stage_succeeded_without_advance(
+    patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Missed final epilogue: every stage row succeeded but the root is
+    still running. The pump completes the root instead of inventing a
+    next stage."""
+
+    monkeypatch.setattr(settings, "face_embed_backend", None)
+    monkeypatch.setattr(settings, "include_asd", False)
+    episode_id = await _chain_episode(patched_uow)
+    service = JobService(patched_uow)
+    queue = FakeJobQueue()
+    root = await service.create_analysis_chain(queue, episode_id)
+    stages = list(root.params["chain_stages"])
+    for kind in stages[:-1]:
+        stage = await _succeed_stage(
+            service, patched_uow, await _stage_by_kind(patched_uow, root.id, kind)
+        )
+        root = await service.advance_chain(queue, root=root, finished=stage)
+    last = await _succeed_stage(
+        service, patched_uow, await _stage_by_kind(patched_uow, root.id, stages[-1])
+    )
+    _ = last  # no advance_chain call: the missed epilogue
+
+    pump_queue = FakeJobQueue()
+    counts = await service.reconcile_jobs(pump_queue)  # type: ignore[arg-type]
+
+    assert counts["chain_pumped"] >= 1
+    assert pump_queue.enqueued == []
+    await patched_uow.session.refresh(root)
+    assert root.status == "succeeded"
+    assert root.progress == pytest.approx(1.0)
+    assert root.finished_at is not None
+    assert "analysis complete" in root.message
+
+
+async def test_pump_fails_root_on_cancelled_stage_row(
+    patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancelled (not failed) stage row fails the root through the pump:
+    the chain stops with a "stage cancelled" reason and nothing enqueues."""
+
+    monkeypatch.setattr(settings, "face_embed_backend", None)
+    episode_id = await _chain_episode(patched_uow)
+    service = JobService(patched_uow)
+    root = await service.create_analysis_chain(FakeJobQueue(), episode_id)
+    stage = await _stage_by_kind(patched_uow, root.id, "detect_faces")
+    assert await service.mark_running(stage.id)
+    assert await service.mark_cancelled(stage.id)
+
+    queue = FakeJobQueue()
+    counts = await service.reconcile_jobs(queue)  # type: ignore[arg-type]
+
+    assert counts["chain_failed"] == 1
+    assert queue.enqueued == []
+    await patched_uow.session.refresh(root)
+    assert root.status == "failed"
+    stages = root.params["chain_stages"]
+    assert f"stage 1/{len(stages)} detect_faces failed: stage cancelled" in root.message
+    from app.repositories.job import JobRepository
+
+    rows = await patched_uow.repo(JobRepository).by_chain(root.id)
+    assert [r.kind for r in rows] == ["detect_faces"]
+
+
 async def test_reconciler_never_reenqueues_or_fails_root(
     patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2690,6 +2858,73 @@ async def test_resume_failed_first_stage(
     assert f"stage 1/{len(stages)} detect_faces resumed" in resumed.message
     assert [e["kind"] for e in queue.enqueued] == ["detect_faces"]
     assert queue.enqueued[0]["job_id"] == stage.id
+
+
+async def test_resume_skips_failed_best_effort_stage_and_preserves_it(
+    patched_uow: UnitOfWork, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Resume walks past a failed best-effort stage: embed_faces stays
+    failed (recorded, chain continued past it) while only the later fatal
+    diarize stage is reset and re-enqueued."""
+
+    _identity_on(monkeypatch, tmp_path)
+    monkeypatch.setattr(settings, "include_asd", False)
+    episode_id = await _chain_episode(patched_uow)
+    service = JobService(patched_uow)
+    queue = FakeJobQueue()
+    root = await service.create_analysis_chain(queue, episode_id)
+    detect = await _succeed_stage(
+        service, patched_uow, await _stage_by_kind(patched_uow, root.id, "detect_faces")
+    )
+    root = await service.advance_chain(queue, root=root, finished=detect)
+    embed = await _stage_by_kind(patched_uow, root.id, "embed_faces")
+    await _fail_stage(service, embed, "RuntimeError: embed boom")
+    root = await service.advance_chain(
+        queue, root=root, finished=embed, failed=True, error="RuntimeError: embed boom"
+    )
+    assert root.status == "running"
+    assert "embed_faces failed: RuntimeError: embed boom (continuing)" in root.message
+    diarize = await _stage_by_kind(patched_uow, root.id, "diarize_episode")
+    await _fail_stage(service, diarize, "RuntimeError: boom")
+    root = await service.advance_chain(
+        queue, root=root, finished=diarize, failed=True, error="RuntimeError: boom"
+    )
+    assert root.status == "failed"
+    embed_snapshot = (embed.id, embed.status, embed.message)
+    detect_snapshot = (detect.id, detect.status)
+    diarize_id = diarize.id
+    queue.enqueued.clear()
+
+    resumed = await service.resume_analysis_chain(queue, root.id)
+
+    assert resumed.id == root.id
+    assert resumed.status == "running"
+    assert resumed.progress == pytest.approx(0.40)
+    assert "diarize_episode resumed" in resumed.message
+    assert "embed_faces failed: RuntimeError: embed boom (continuing)" in resumed.message
+    assert [e["kind"] for e in queue.enqueued] == ["diarize_episode"]
+    assert queue.enqueued[0]["job_id"] == diarize_id
+    embed_after = await _stage_by_kind(patched_uow, root.id, "embed_faces")
+    assert (embed_after.id, embed_after.status, embed_after.message) == embed_snapshot
+    assert embed_after.status == "failed"
+    detect_after = await _stage_by_kind(patched_uow, root.id, "detect_faces")
+    assert (detect_after.id, detect_after.status) == detect_snapshot
+
+
+async def test_resume_non_chain_root_refused(patched_uow: UnitOfWork) -> None:
+    """A plain (non-chain) job id is refused outright: nothing enqueues
+    and the row is untouched."""
+
+    service = JobService(patched_uow)
+    job = await service.create("gc_resources")
+
+    queue = FakeJobQueue()
+    with pytest.raises(ConflictError):
+        await service.resume_analysis_chain(queue, job.id)
+
+    assert queue.enqueued == []
+    await patched_uow.session.refresh(job)
+    assert job.status == "queued"
 
 
 async def test_create_analysis_chain_concurrent_creators_converge(
