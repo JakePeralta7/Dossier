@@ -23,8 +23,6 @@ from app.repositories.job import JobRepository
 if TYPE_CHECKING:
     from app.queue.client import JobQueue
 
-from typing import TYPE_CHECKING
-
 from app.services.jobs_validation import (
     _DEVICE_KINDS,
     _UNCONDITIONAL_DEVICE_KINDS,

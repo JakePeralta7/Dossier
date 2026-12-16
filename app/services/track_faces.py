@@ -179,6 +179,7 @@ class TrackFaces:
                     logger.warning("no frames sampled from %s", source.path)
                     continue
                 detections = await detector.detect(frames)
+                # Patch target: TrackFaces._cluster_source (stage class).
                 drafts.extend(self._cluster_source(source, frames, detections, every_s=every_s))
                 await report(
                     0.05 + 0.7 * (index + 1) / len(target_refs),

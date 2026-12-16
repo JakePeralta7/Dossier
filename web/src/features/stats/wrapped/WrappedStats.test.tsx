@@ -222,6 +222,12 @@ describe("WrappedStats (episode scope)", () => {
         (section) => section.id,
       ),
     ).toEqual(["hero", "overlap", "faceoff", "coverage"]);
+    // Empty showId omits face-off exactly like an absent one (truthiness gate).
+    expect(
+      resolveWidgetSlots(WRAPPED_SECTION_SLOTS, { hasPersons: true, showId: "" }).map(
+        (section) => section.id,
+      ),
+    ).toEqual(["hero", "cast", "superlatives", "overlap", "coverage"]);
   });
 
   it("declares a11y contracts and keeps labelled progressbar semantics", () => {

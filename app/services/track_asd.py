@@ -627,6 +627,7 @@ class TrackAsd:
                 if tid in done
             ]
             if scope == "others":
+                # Patch target: TrackAsd._publish_asd_union (stage class).
                 await self._publish_asd_union(
                     episode_key,
                     root=root,
@@ -642,6 +643,7 @@ class TrackAsd:
                     partial_filename=partial_filename,
                 )
             else:
+                # Patch target: TrackAsd._publish_asd_union (stage class).
                 await self._publish_asd_union(
                     episode_key,
                     root=root,

@@ -102,6 +102,7 @@ class Provenance:
     on. output_dimension is the ORM Vector width for embedders. frontend
     names the feature front end where one is documented (embedding
     backends), else None.
+    Not the face class raw output_dimension; see app.embed.face.FACE_EMBED_OUTPUT_DIMENSIONS.
     """
 
     fingerprint_version: str | None = None

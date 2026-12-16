@@ -155,6 +155,7 @@ class TrackDiarize:
                 )
             turns = _mark_overlaps(turns)
         else:
+            # Patch target: TrackDiarize._diarization_source (stage class).
             source = self._diarization_source(source_refs)
             await self._uow.end_read_transaction()
             diarizer = self._host._make_diarizer()

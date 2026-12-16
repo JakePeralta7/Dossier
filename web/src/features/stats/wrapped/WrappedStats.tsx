@@ -543,7 +543,7 @@ export const WRAPPED_SECTION_SLOTS: readonly WrappedSectionSlot[] = [
     id: "faceoff",
     label: "Episode face-off",
     order: 50,
-    when: (presence) => presence.showId != null,
+    when: (presence) => Boolean(presence.showId),
     a11y: { ...WRAPPED_SECTION_A11Y, liveRegion: "assertive" },
     render: (ctx) => {
       const { showId, sectionRing, setSectionRef } = ctx;
