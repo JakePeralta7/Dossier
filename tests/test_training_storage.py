@@ -692,6 +692,168 @@ def test_training_sync_legacy_import_is_safe_and_never_overrides(
     assert train_worker.models_root() == Path("/env/legacy-models")
 
 
+def test_training_sync_legacy_import_rejects_style_variants_and_app_loads(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    training_legacy_db: Any,
+) -> None:
+    from app.config import Settings
+    from app.core.settings_sync import read_snapshot_sync
+
+    for style in ("PATH", "Virtual", " virtual "):
+        config_dir = tmp_path / f"config-{style.strip() or 'blank'}-{len(style)}"
+        config_dir.mkdir(parents=True, exist_ok=True)
+        (config_dir / "settings.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "s3_endpoint_url": "https://legacy.example.test:9000",
+                    "s3_bucket": "legacy-bucket",
+                    "s3_addressing_style": style,
+                }
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(config_dir))
+        # Clear imported rows between variant iterations (fixture only cleans at teardown).
+        engine = create_engine(TEST_DATABASE_URL, poolclass=NullPool)
+        try:
+            with engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "DELETE FROM settings_values WHERE key IN "
+                        "('s3_endpoint_url', 's3_bucket', 's3_addressing_style')"
+                    )
+                )
+        finally:
+            engine.dispose()
+
+        resolved = resolve_s3_settings()
+        assert resolved["endpoint_url"] == "https://legacy.example.test:9000"
+        assert resolved["bucket"] == "legacy-bucket"
+        assert resolved["addressing_style"] == "path"
+        # Invalid style variant is never persisted raw; the app snapshot loads cleanly.
+        snapshot = read_snapshot_sync(Settings(_env_file=None))
+        assert "s3_addressing_style" not in snapshot.values
+        assert snapshot.values["s3_bucket"] == "legacy-bucket"
+
+    # A valid style imports normalized and remains loadable through the app model.
+    config_dir = tmp_path / "config-valid-style"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    (config_dir / "settings.json").write_text(
+        json.dumps({"schema_version": 1, "s3_addressing_style": "virtual"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(config_dir))
+    assert resolve_s3_settings()["addressing_style"] == "virtual"
+    snapshot = read_snapshot_sync(Settings(_env_file=None))
+    assert snapshot.values["s3_addressing_style"] == "virtual"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "oversized",
+        "non_regular",
+        "malformed",
+        "wrong_schema",
+        "non_string_marker",
+    ],
+)
+def test_training_sync_legacy_import_mirrors_app_file_guards(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    training_legacy_db: Any,
+    case: str,
+) -> None:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    path = config_dir / "settings.json"
+    if case == "oversized":
+        payload = json.dumps({"schema_version": 1, "s3_bucket": "bucket"})
+        path.write_text(payload + (" " * (1024 * 1024 + 1 - len(payload))), encoding="utf-8")
+    elif case == "non_regular":
+        path.mkdir()
+    elif case == "malformed":
+        path.write_text("{not-json", encoding="utf-8")
+    elif case == "wrong_schema":
+        path.write_text(json.dumps({"schema_version": 0, "s3_bucket": "bucket"}), encoding="utf-8")
+    else:
+        path.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "setup_completed_at": 123,
+                    "s3_bucket": "bucket",
+                }
+            ),
+            encoding="utf-8",
+        )
+    monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(config_dir))
+    monkeypatch.delenv("DOSSIER_S3_BUCKET", raising=False)
+
+    resolved = resolve_s3_settings()
+    assert resolved["bucket"] == ""
+    engine = create_engine(TEST_DATABASE_URL, poolclass=NullPool)
+    try:
+        with engine.connect() as connection:
+            bucket = connection.execute(
+                text("SELECT value FROM settings_values WHERE key = 's3_bucket'")
+            ).fetchone()
+            marker = connection.execute(
+                text("SELECT setup_completed_at FROM settings_state WHERE id = 1")
+            ).scalar_one()
+            assert bucket is None
+            assert marker is None or marker.year == 2026  # baseline marker untouched
+    finally:
+        engine.dispose()
+
+
+def test_training_imported_values_validate_through_app_snapshot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    training_legacy_db: Any,
+) -> None:
+    from app.config import Settings
+    from app.core.settings_sync import read_snapshot_sync
+
+    config_dir = tmp_path / "config"
+    secrets_dir = config_dir / "secrets"
+    secrets_dir.mkdir(parents=True)
+    (secrets_dir / "s3_access_key").write_text("AKID-APP-LOAD\n", encoding="utf-8")
+    (secrets_dir / "s3_secret_key").write_text("SECRET-APP-LOAD\n", encoding="utf-8")
+    (config_dir / "settings.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "s3_endpoint_url": "  https://legacy.example.test:9000  ",
+                "s3_bucket": "  legacy-bucket  ",
+                "s3_region": "   ",
+                "s3_addressing_style": "",
+                "datasets_dir": "/legacy/datasets",
+                "models_dir": "/legacy/models",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DOSSIER_CONFIG_DIR", str(config_dir))
+
+    resolved = resolve_s3_settings()
+    assert resolved["endpoint_url"] == "https://legacy.example.test:9000"
+    assert resolved["bucket"] == "legacy-bucket"
+    assert resolved["region"] == "us-east-1"
+    assert resolved["addressing_style"] == "path"
+    snapshot = read_snapshot_sync(Settings(_env_file=None))
+    assert snapshot.values["s3_endpoint_url"] == "https://legacy.example.test:9000"
+    assert snapshot.values["s3_bucket"] == "legacy-bucket"
+    assert snapshot.values["s3_region"] == "us-east-1"
+    assert snapshot.values["s3_addressing_style"] == "path"
+    assert snapshot.values["datasets_dir"] == Path("/legacy/datasets")
+    assert snapshot.values["models_dir"] == Path("/legacy/models")
+    assert snapshot.secrets["s3_access_key"] == "AKID-APP-LOAD"
+    assert snapshot.secrets["s3_secret_key"] == "SECRET-APP-LOAD"
+
+
 def test_training_sync_legacy_import_missing_key_fails_closed_atomically(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

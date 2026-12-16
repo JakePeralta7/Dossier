@@ -135,53 +135,102 @@ def _read_legacy_secret_file(path: Path) -> str | None:
     return value or None
 
 
+def _read_legacy_settings_document(
+    settings_path: Path, problems: list[str]
+) -> dict[str, Any] | None:
+    """Mirror app legacy settings.json guards (regular file, 1 MiB, schema, marker type)."""
+
+    try:
+        stat = settings_path.stat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        problems.append("legacy settings file settings.json cannot be read")
+        return None
+    if not settings_path.is_file():
+        problems.append("legacy settings file settings.json is not a regular file")
+        return None
+    if stat.st_size > 1024 * 1024:
+        problems.append("legacy settings file settings.json is too large")
+        return None
+    try:
+        text = settings_path.read_text(encoding="utf-8")
+    except OSError, UnicodeDecodeError:
+        problems.append("legacy settings file settings.json cannot be read")
+        return None
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        problems.append("legacy settings file settings.json is not valid JSON")
+        return None
+    if not isinstance(parsed, dict):
+        problems.append("legacy settings file settings.json must contain a JSON object")
+        return None
+    version = parsed.get("schema_version")
+    if not (isinstance(version, int) and not isinstance(version, bool) and version >= 1):
+        problems.append("legacy settings file settings.json has an unsupported schema_version")
+        return None
+    marker = parsed.get("setup_completed_at")
+    if marker is not None and not isinstance(marker, str):
+        problems.append("legacy settings file settings.json has an invalid setup_completed_at")
+        return None
+    return parsed
+
+
+def _normalize_training_value(name: str, value: Any) -> str | None:
+    """Validate/normalize a legacy value exactly like app Settings validators.
+
+    Returns the JSON-serializable normalized value, or None when the value
+    would be rejected by ``Settings`` (caller skips it names-only).
+    """
+
+    if not isinstance(value, str):
+        return None
+    if name == "s3_endpoint_url":
+        return value.strip()
+    if name == "s3_bucket":
+        return value.strip()
+    if name == "s3_region":
+        return value if value.strip() else "us-east-1"
+    if name == "s3_addressing_style":
+        if not value.strip():
+            return "path"
+        if value in {"path", "virtual", "auto"}:
+            return value
+        return None
+    if name in {"datasets_dir", "models_dir"}:
+        try:
+            return str(Path(value))
+        except TypeError, ValueError:
+            return None
+    return None
+
+
 def _collect_training_legacy_sources() -> tuple[
-    dict[str, str], dict[str, str], str | None, list[str]
+    dict[str, Any], dict[str, str], str | None, list[str]
 ]:
     """Read legacy settings.json/env/secret files for training-owned fields."""
 
     config_dir = _legacy_config_dir()
-    raw: dict[str, Any] = {}
     problems: list[str] = []
     marker: str | None = None
     settings_path = config_dir / "settings.json"
-    try:
-        text = settings_path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        text = ""
-    except OSError, UnicodeDecodeError:
-        problems.append("legacy settings file settings.json cannot be read")
-        text = ""
-    if text:
-        try:
-            parsed = json.loads(text)
-        except json.JSONDecodeError:
-            problems.append("legacy settings file settings.json is not valid JSON")
-            parsed = None
-        if isinstance(parsed, dict):
-            version = parsed.get("schema_version")
-            if isinstance(version, int) and not isinstance(version, bool) and version >= 1:
-                raw = parsed
-                legacy_marker = parsed.get("setup_completed_at")
-                if isinstance(legacy_marker, str) and legacy_marker.strip():
-                    marker = legacy_marker.strip()
-            else:
-                problems.append(
-                    "legacy settings file settings.json has an unsupported schema_version"
-                )
-        elif parsed is not None:
-            problems.append("legacy settings file settings.json must contain a JSON object")
+    document = _read_legacy_settings_document(settings_path, problems)
+    raw: dict[str, Any] = document if document is not None else {}
+    if document is not None:
+        legacy_marker = document.get("setup_completed_at")
+        if isinstance(legacy_marker, str) and legacy_marker.strip():
+            marker = legacy_marker.strip()
 
-    values: dict[str, str] = {}
+    values: dict[str, Any] = {}
     for field_name in _TRAINING_LEGACY_FIELDS:
-        candidate = raw.get(field_name)
-        if isinstance(candidate, str) and candidate.strip():
-            values[field_name] = candidate.strip()
+        if field_name in raw:
+            values[field_name] = raw[field_name]
     env = os.environ
     for field_name in _TRAINING_LEGACY_FIELDS:
         env_value = env.get(f"DOSSIER_{field_name.upper()}")
         if isinstance(env_value, str) and env_value.strip():
-            values[field_name] = env_value.strip()
+            values[field_name] = env_value
 
     paths: dict[str, list[Path]] = {
         "s3_access_key": [config_dir / "secrets" / "s3_access_key"],
@@ -209,15 +258,6 @@ def _collect_training_legacy_sources() -> tuple[
         if value:
             secrets[secret_name] = value
     return values, secrets, marker, problems
-
-
-def _valid_training_value(name: str, value: str) -> bool:
-    text = value.strip()
-    if not text:
-        return False
-    if name == "s3_addressing_style":
-        return text.lower() in {"path", "virtual", "auto"}
-    return True
 
 
 def _coerce_legacy_marker(value: str | None) -> datetime | None:
@@ -273,10 +313,11 @@ def _ensure_training_legacy_imported_sync() -> None:
             for name, value in sorted(values.items()):
                 if name in existing_values:
                     continue
-                if not _valid_training_value(name, value):
+                normalized = _normalize_training_value(name, value)
+                if normalized is None:
                     logger.warning("legacy setting %s is invalid; skipped", name)
                     continue
-                accepted_values[name] = value
+                accepted_values[name] = normalized
             new_secrets = {
                 name: value
                 for name, value in secrets.items()
