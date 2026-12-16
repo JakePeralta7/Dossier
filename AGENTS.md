@@ -85,13 +85,26 @@ rm -f requirements.lock
 docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f detect --source /repo --redact --verbose
 ```
 
-Tests always run against Postgres (never SQLite). From a host checkout,
-publish the test database and point the suite at it:
+Tests always run against Postgres (never SQLite). From a host checkout, run
+the test database in a separate disposable Compose project and point the
+suite at it:
 
 ```bash
-docker compose -f compose.yaml -f compose.dev.yaml -f compose.test.yaml up -d postgres
-# PowerShell: $env:DOSSIER_TEST_DATABASE_URL='postgresql+psycopg://dossier:devpassword@127.0.0.1:55432/dossier_test'
+# Always pass -p dossier-test: compose.yaml pins `name: dossier`, so without
+# -p this reuses the live project's postgres container and its shared
+# `pgdata` volume (the naive route recreates the live container; the volume
+# and its data are preserved, and test data stays confined to the isolated
+# `dossier_test` database — never the live `dossier` database). With
+# -p dossier-test you get a throwaway project with its own project-scoped
+# `pgdata` volume on a distinct host port; on that fresh volume the
+# entrypoint runs init.sql + test-init.sql, creating `dossier_test`.
+export POSTGRES_TEST_PORT=55433
+docker compose -p dossier-test -f compose.yaml -f compose.dev.yaml -f compose.test.yaml up -d postgres
+export DOSSIER_TEST_DATABASE_URL='postgresql+psycopg://dossier:devpassword@127.0.0.1:55433/dossier_test'
+# PowerShell: $env:POSTGRES_TEST_PORT='55433'; $env:DOSSIER_TEST_DATABASE_URL='postgresql+psycopg://dossier:devpassword@127.0.0.1:55433/dossier_test'
 uv run pytest -q
+# Tear down the disposable database and its volume when done:
+docker compose -p dossier-test -f compose.yaml -f compose.dev.yaml -f compose.test.yaml down -v
 ```
 
 Frontend checks (from `web/`, identical to the CI frontend job):

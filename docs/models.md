@@ -1,7 +1,10 @@
 # Detection and embedding models
 
-Dossier does not commit model weights. The worker image installs the inference
-libraries (`opencv-python-headless`, `sherpa-onnx`, CPU `onnxruntime`) through
+Dossier does not commit fetched model weights (the pinned local exports
+bundled under `app/model_assets/` are the documented exception — see
+"Active speaker artifact" and "ECAPA-TDNN speaker backend" below). The
+worker image installs the inference libraries
+(`opencv-python-headless`, `sherpa-onnx`, CPU `onnxruntime`) through
 the `worker` optional-dependency group, plus `faster-whisper` through the
 `asr` group; the API image installs neither. Model files live under
 `DOSSIER_MODELS_DIR` (default `/data/models` — under the `workcache` volume in Compose, where
@@ -53,8 +56,13 @@ local/manual artifact and verifies those bytes.
 A release asset built once is the distribution path; the local export is the
 fallback. Do not regenerate the file with a different torch/onnx toolchain and
 expect the same bytes: the same checkpoint can export to a different size and
-hash. Keep the artifact out of git and out of the worker image (it lives in the
-bucket under `models/` and materializes into the worker's download cache).
+hash. The pinned export is the exception to the usual keep-weights-out-of-git
+rule: `asd.onnx` and its `asd.onnx.data` sidecar are tracked in git under
+`app/model_assets/` (see `THIRD_PARTY_NOTICES.md`) and copied/verified from
+there into the bucket's `models/` prefix and the worker's download cache.
+Treat that tracked pair as the pinned artifact — do not replace it with a
+differently-exported file. Its weights licence remains **inferred** MIT
+(see the licence audit below), not separately verified.
 
 `DOSSIER_INCLUDE_ASD` (default `true`) makes `analyze_episode` run ASD without
 any API parameter; pass `include_asd=false` to the queue task to override it for

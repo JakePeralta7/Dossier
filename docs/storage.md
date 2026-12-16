@@ -265,7 +265,7 @@ How to run it (boto3 is a base app dependency since Phase 1; the spike still
 runs standalone):
 
 ```bash
-export DOSSIER_S3_ENDPOINT_URL=https://truenas.elad.net:9000
+export DOSSIER_S3_ENDPOINT_URL=https://s3.example.test:9000
 export DOSSIER_S3_BUCKET=<bucket>
 export DOSSIER_S3_REGION=us-east-1
 export DOSSIER_S3_ACCESS_KEY_FILE=/path/to/access-key.txt
@@ -289,7 +289,7 @@ endpoint env, mirroring the real-model ASR pattern.
 **Status on 2026-12-10: the configured endpoint has NOT been tested.** This
 host had no `DOSSIER_S3_*` env set and no local credential file
 (gitignored), so no credentials were
-available for `https://truenas.elad.net:9000` or any other endpoint. Every
+available for `https://s3.example.test:9000` or any other endpoint. Every
 "configured endpoint" cell below is therefore **UNVERIFIED** — the deliverable
 of this phase is the harness, the gated tests, and this record. Do not
 transfer the local-mock results to a real provider.

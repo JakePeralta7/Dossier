@@ -57,6 +57,17 @@ Model weights bundled in `app/model_assets/`:
 | `ecapa.onnx` (SpeechBrain ECAPA-TDNN export of `speechbrain/spkrec-ecapa-voxceleb` @ `0f99f2d0ebe89ac095bcc5903c4dd8f72b367286`) | Apache-2.0 | Weights licence per the upstream model card; SpeechBrain code is Apache-2.0. The exporter (`training/dossier_training/voice/ecapa.py`) converts the sha256-pinned upstream checkpoint using the vendored Apache-2.0 3D-Speaker ECAPA-TDNN implementation (see `training/dossier_training/voice/vendor/3d_speaker/NOTICE.md`). |
 | `asd.onnx` and `asd.onnx.data` (pinned local export of the vendored Light-ASD checkpoint) | MIT (code/checkpoint); weights inferred MIT | The vendored Light-ASD `LICENSE` (`training/dossier_training/asd/vendor/light_asd/`) covers the checkpoint the export was made from; no separate weights licence was verified. See the licence audit in `docs/models.md`. |
 
+Fetched face model weights with verified licences:
+
+The following weights are fetched into the `models` volume/bucket by
+`tools/fetch_models.py` (never committed or baked into an image). Licence
+statuses below match the licence audit in `docs/models.md`:
+
+| Model | Code/runtime licence | Weights licence | Status |
+|---|---|---|---|
+| YuNet face detection (OpenCV Zoo, 2023mar ONNX, `face_detection_yunet_2023mar.onnx`) | MIT | MIT | **Verified** - bundled default detector; see the licence audit in `docs/models.md`. |
+| SFace face recognition (OpenCV Zoo, 2021dec ONNX, `face_recognition_sface_2021dec.onnx`) | Apache-2.0 | Apache-2.0 | **Verified** - bundled default face embedder; see the licence audit in `docs/models.md`. |
+
 Fetched model weights with unverified licences:
 
 The following weights are fetched into the `models` volume/bucket by
