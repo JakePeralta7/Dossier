@@ -103,6 +103,13 @@ describe("route registry contract", () => {
     expect(resolveNavSectionFeature(routeFeatures, "/episodes/abc")?.id).toBe("shows");
     expect(resolveNavSectionFeature(routeFeatures, "/episodes/abc/mapping")?.id).toBe("shows");
     expect(resolveNavSectionFeature(routeFeatures, "/episodes/abc/editor")?.id).toBe("shows");
+    // Unknown nested episode paths match no declared route, yet still
+    // resolve to the shows section (helper parity; router wildcard redirects).
+    expect(resolveNavSectionFeature(routeFeatures, "/episodes/abc/not-a-real-tab")?.id).toBe(
+      "shows",
+    );
+    expect(resolveNavSectionFeature(routeFeatures, "/episodes/abc/editor/extra")?.id).toBe("shows");
+    expect(resolveNavSectionFeature(routeFeatures, "/episodes")?.id).toBe("shows");
     expect(resolveNavSectionFeature(routeFeatures, "/jobs")?.id).toBe("jobs");
     expect(resolveNavSectionFeature(routeFeatures, "/unknown/path")).toBeUndefined();
   });

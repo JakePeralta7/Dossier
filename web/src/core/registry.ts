@@ -259,7 +259,7 @@ export function resolveNavSectionFeature(
   if (target === "/") {
     return features.find((feature) => feature.nav !== undefined && feature.path === "/");
   }
-  return features
+  const navPrefix = features
     .filter(
       (feature) =>
         feature.nav !== undefined &&
@@ -267,4 +267,25 @@ export function resolveNavSectionFeature(
         (target === feature.path || target.startsWith(`${feature.path}/`)),
     )
     .sort((a, b) => b.path.length - a.path.length)[0];
+  if (navPrefix) return navPrefix;
+  // Unknown nested episode paths (e.g. /episodes/abc/unknown) match no
+  // declared route and no nav path, but the declared episode detail routes
+  // under /episodes belong to the shows nav section; resolve to that owner
+  // section for helper parity. The router wildcard still redirects the
+  // unknown path itself — this only picks the highlighted nav section.
+  const firstSegment = pathSegments(target)[0];
+  if (firstSegment) {
+    const owner = features.find(
+      (feature) =>
+        feature.navSection !== undefined && pathSegments(feature.path)[0] === firstSegment,
+    );
+    const ownerSection = owner?.navSection
+      ? features.find((feature) => feature.nav?.section === owner.navSection)
+      : undefined;
+    if (ownerSection) return ownerSection;
+  }
+  if (target === "/episodes" || target.startsWith("/episodes/")) {
+    return features.find((feature) => feature.nav?.section === "shows");
+  }
+  return undefined;
 }

@@ -4,7 +4,7 @@ import {
   JOB_STATUS_META,
   type JobKindMeta,
   type JobStatusMeta,
-} from "../features/jobs/jobKinds";
+} from "../core/jobKinds";
 
 const VIDEO_SUFFIXES = [".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".mts", ".mxf"];
 

@@ -286,9 +286,17 @@ describe("WrappedStats (episode scope)", () => {
     expect(segments).toHaveLength(5);
     for (const segment of segments) {
       expect(segment).toHaveClass("min-h-11");
+      expect(segment).toHaveClass("items-center");
       expect(segment).toHaveClass("focus-ring");
       // ui-token-allow: outline-none
       expect(segment.className).not.toContain("outline-none");
+      // Inner bar track: the visible segment bar inside the 44px button is
+      // full-width (w-full) at h-1.5 — pinning it keeps the visual bar from
+      // quietly growing/shrinking independent of the touch target.
+      const bar = segment.querySelector("span");
+      expect(bar).not.toBeNull();
+      expect(bar).toHaveClass("w-full");
+      expect(bar).toHaveClass("h-1.5");
     }
     expect(screen.getByRole("button", { name: "Back" })).toHaveClass("touch-target");
     expect(screen.getByRole("button", { name: "Next" })).toHaveClass("touch-target");

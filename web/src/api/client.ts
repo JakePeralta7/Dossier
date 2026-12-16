@@ -1,4 +1,4 @@
-import type { AnalysisJobKind } from "../features/jobs/jobKinds";
+import type { AnalysisJobKind } from "../core/jobKinds";
 import { ApiError, errorMessage } from "./errors";
 import type {
   AutoAssignFit,
@@ -268,7 +268,7 @@ function setupRequest<T>(path: string, token: string, body: unknown, timeout?: n
 
 /**
  * Job kinds enqueueable from the UI, derived from the registry enqueueFrom
- * flags (single source: features/jobs/jobKinds).
+ * flags (single source: core/jobKinds).
  */
 export type { AnalysisJobKind };
 

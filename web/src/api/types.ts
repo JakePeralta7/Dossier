@@ -6,7 +6,7 @@
  * part of OpenAPI and are declared by hand below; keep them in step with
  * `app/api/websocket.py` when it lands.
  */
-import type { JobKindId } from "../features/jobs/jobKinds";
+import type { JobKindId } from "../core/jobKinds";
 import type { components } from "./schema";
 
 type Schemas = components["schemas"];
@@ -107,7 +107,7 @@ export type ApiErrorBody = Schemas["ErrorOut"];
 export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 /**
  * Every backend job kind, aliased to the presentation registry keys
- * (features/jobs/jobKinds) instead of a hand-kept subset — the registry
+ * (core/jobKinds) instead of a hand-kept subset — the registry
  * contract test pins the key set to the backend registrations. The
  * generated transport type stays an open string (JobOut.kind), so this
  * widens no generated surface.

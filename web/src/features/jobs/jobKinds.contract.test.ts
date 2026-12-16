@@ -13,7 +13,7 @@ import {
   type JobKindMeta,
   jobKindMeta,
   jobStatusMeta,
-} from "./jobKinds";
+} from "../../core/jobKinds";
 
 /**
  * Contract between the backend task registry and the frontend presentation
@@ -76,6 +76,9 @@ describe("job kind registry contract", () => {
   it("gives every kind a non-empty label", () => {
     for (const meta of Object.values(JOB_KIND_META)) {
       expect(meta.label.length).toBeGreaterThan(0);
+      // Dead meta dropped: no kind carries a cancellable flag (JobsPage
+      // shows Cancel by status, and the backend TaskSpec has no such field).
+      expect(meta).not.toHaveProperty("cancellable");
     }
   });
 
@@ -164,6 +167,19 @@ describe("job kind registry contract", () => {
     expect(jobKindMeta("mystery_kind").label).toBe("Mystery kind");
     expect(jobKindMeta("").label).toBe("Job");
     expect(jobKindMeta("detect_faces").label).toBe("Detect faces");
+    // Separator-only kinds (underscores/spaces/hyphens only) humanize to
+    // nothing, so they keep the generic "Job" label exactly like "".
+    expect(jobKindMeta("___").label).toBe("Job");
+    expect(jobKindMeta("   ").label).toBe("Job");
+    expect(jobKindMeta("_- -_").label).toBe("Job");
+    // Hyphenated (and mixed-separator) unknown kinds humanize word-by-word
+    // exactly like underscored ones.
+    expect(jobKindMeta("mystery-kind").label).toBe("Mystery kind");
+    expect(jobKindMeta("mystery-kind-chain").label).toBe("Mystery kind chain");
+    expect(jobKindMeta("mystery_kind-x").label).toBe("Mystery kind x");
+    // Fallback meta carries label only — the dead cancellable flag is gone.
+    expect(Object.keys(jobKindMeta("___"))).toEqual(["label"]);
+    expect(Object.keys(jobKindMeta("mystery-kind"))).toEqual(["label"]);
   });
 });
 
