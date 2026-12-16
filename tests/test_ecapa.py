@@ -2,7 +2,11 @@
 
 The backend tests use a tiny synthetic ONNX graph (the repo pattern from
 ``test_voice_training``) when onnx/onnxruntime are installed and skip
-otherwise. The export round-trip builds a tiny vendored ECAPA-TDNN and skips
+otherwise. The dimension/frontend construction gates are additionally
+pinned against a fake ``onnxruntime`` module (see
+``_install_fake_onnxruntime``) so they run in the base env too, where
+the real-graph tests skip (CI syncs ``--extra dev`` only; neither
+``onnx`` nor ``onnxruntime`` is in it). The export round-trip builds a tiny vendored ECAPA-TDNN and skips
 without torch. The bundled-graph metadata test uses onnx's own reader when
 available (skips in the base env); the ECAPA catalog pin lives in the shared
 fetch-model pin table in ``test_backends.py``.
@@ -156,6 +160,232 @@ def test_feature_onnx_embedder_batches_grouped_by_feature_length() -> None:
         expected = np.array([tag, 1.0, 1.0, 1.0], dtype=np.float32)
         expected = expected / np.linalg.norm(expected)
         assert np.allclose(vector, expected, rtol=1e-6, atol=1e-7)
+
+
+# --- ONNX graph-gate coverage without onnx/onnxruntime installed ----------
+# The real-graph tests above build a tiny .onnx with the ``onnx`` package and
+# skip in the base env (CI syncs --extra dev only; neither ``onnx`` nor
+# ``onnxruntime`` is in it, and the worker extra carries onnxruntime but not
+# ``onnx``, so those tests stay skipped there too). ``_FeatureOnnxEmbedder``
+# only touches a small onnxruntime surface at construction (``SessionOptions``,
+# ``InferenceSession`` -> ``get_modelmeta().custom_metadata_map``,
+# ``get_inputs``/``get_outputs``), so the dimension/frontend gates can be
+# pinned with a fake module instead — the same ``sys.modules`` stubbing
+# pattern as ``tests/test_backends.py`` (LightAsdScorer) and
+# ``tests/test_training_storage.py`` (fake_boto3). ``monkeypatch.setitem``
+# removes/restores the entry at teardown, so the fake never leaks into other
+# tests; in an env with the real module installed it replaces it for the
+# duration of the test, so these tests exercise the gate instead of skipping.
+
+
+def _install_fake_onnxruntime(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    metadata: dict[str, str],
+    output_dim: int = 192,
+    run_dim: int | None = None,
+) -> None:
+    """Stub ``onnxruntime`` in ``sys.modules`` with a scripted fake session.
+
+    ``metadata`` becomes the graph's ``custom_metadata_map``. The fake
+    session reports input ``feature`` ``(1, 300, 80)`` and output
+    ``embedding`` ``(1, output_dim)``; ``run`` returns ones of width
+    ``run_dim`` (defaulting to ``output_dim``) so the runtime-width gate in
+    ``_run_batch`` can be exercised independently of the metadata claim.
+    """
+    import sys
+    import types
+
+    class FakeSessionOptions:
+        intra_op_num_threads = 0
+        inter_op_num_threads = 0
+
+    class FakeModelMeta:
+        def __init__(self, custom_metadata_map: dict[str, str]) -> None:
+            self.custom_metadata_map = custom_metadata_map
+
+    class FakeNode:
+        def __init__(self, name: str, shape: list[int | str]) -> None:
+            self.name = name
+            self.shape = shape
+
+    class FakeSession:
+        def __init__(
+            self, _path: str, *, sess_options: object = None, providers: object = None
+        ) -> None:
+            self.sess_options = sess_options
+            self.providers = providers
+
+        def get_modelmeta(self) -> FakeModelMeta:
+            return FakeModelMeta(dict(metadata))
+
+        def get_inputs(self) -> list[FakeNode]:
+            return [FakeNode("feature", [1, 300, 80])]
+
+        def get_outputs(self) -> list[FakeNode]:
+            return [FakeNode("embedding", [1, output_dim])]
+
+        def run(self, _outputs: object, inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
+            batch = int(inputs["feature"].shape[0])
+            width = output_dim if run_dim is None else run_dim
+            return [np.ones((batch, width), dtype=np.float32)]
+
+    def make_session(
+        path: str, *, sess_options: object = None, providers: object = None
+    ) -> FakeSession:
+        return FakeSession(path, sess_options=sess_options, providers=providers)
+
+    module = types.ModuleType("onnxruntime")
+    module.SessionOptions = FakeSessionOptions  # type: ignore[attr-defined]
+    module.InferenceSession = make_session  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "onnxruntime", module)
+
+
+def _fake_graph_metadata(**overrides: str) -> dict[str, str]:
+    metadata = {
+        "model_type": "ecapa-tdnn",
+        "sample_rate": "16000",
+        "normalize": "true",
+        "output_dim": "192",
+        "fbank_dim": "80",
+        "mean_norm": "true",
+        "input_frames": "300",
+        "frontend": "speechbrain-fbank",
+    }
+    metadata.update(overrides)
+    return metadata
+
+
+def _onnx_embedder_class(backend: str) -> type:
+    from app.embed.voice import EcapaOnnxEmbedder, Eres2NetOnnxEmbedder
+
+    return {"ecapa-onnx": EcapaOnnxEmbedder, "eres2net-onnx": Eres2NetOnnxEmbedder}[backend]
+
+
+@pytest.mark.parametrize(
+    ("backend", "frontend", "emitted"),
+    [
+        ("ecapa-onnx", "speechbrain-fbank", 128),
+        ("eres2net-onnx", "kaldi-fbank", 512),
+    ],
+)
+def test_onnx_gate_rejects_dimension_mismatch_without_real_onnx(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+    frontend: str,
+    emitted: int,
+) -> None:
+    # Pins the expected_dimension gate in _FeatureOnnxEmbedder.__init__
+    # (voice.py) plus expected_dimension=192 on both ONNX subclasses.
+    _install_fake_onnxruntime(
+        monkeypatch,
+        metadata=_fake_graph_metadata(frontend=frontend, output_dim=str(emitted)),
+        output_dim=emitted,
+    )
+    model = tmp_path / "graph.onnx"
+    model.write_bytes(b"fake graph; the fake session never reads it")
+
+    with pytest.raises(RuntimeError, match=f"emits {emitted} dimensions, expected 192"):
+        _onnx_embedder_class(backend)(model)
+
+
+@pytest.mark.parametrize(
+    ("backend", "frontend", "expected"),
+    [
+        ("ecapa-onnx", "kaldi-fbank", "speechbrain-fbank"),
+        ("eres2net-onnx", "speechbrain-fbank", "kaldi-fbank"),
+    ],
+)
+def test_onnx_gate_rejects_frontend_mismatch_without_real_onnx(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+    frontend: str,
+    expected: str,
+) -> None:
+    # Pins the expected_frontend gate in _FeatureOnnxEmbedder.__init__
+    # (voice.py) plus each subclass's expected_frontend.
+    _install_fake_onnxruntime(
+        monkeypatch,
+        metadata=_fake_graph_metadata(frontend=frontend),
+    )
+    model = tmp_path / "graph.onnx"
+    model.write_bytes(b"fake graph; the fake session never reads it")
+
+    with pytest.raises(RuntimeError, match=f"frontend '{frontend}', expected '{expected}'"):
+        _onnx_embedder_class(backend)(model)
+
+
+def test_onnx_gate_rejects_unknown_frontend_without_real_onnx(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An unrecognised frontend is rejected before the per-class
+    # expected_frontend comparison is reached.
+    _install_fake_onnxruntime(
+        monkeypatch,
+        metadata=_fake_graph_metadata(frontend="bogus-fbank"),
+    )
+    model = tmp_path / "graph.onnx"
+    model.write_bytes(b"fake graph; the fake session never reads it")
+
+    from app.embed.voice import EcapaOnnxEmbedder
+
+    with pytest.raises(RuntimeError, match="unknown frontend 'bogus-fbank'"):
+        EcapaOnnxEmbedder(model)
+
+
+@pytest.mark.parametrize(
+    ("backend", "frontend"),
+    [
+        ("ecapa-onnx", "speechbrain-fbank"),
+        ("eres2net-onnx", "kaldi-fbank"),
+    ],
+)
+def test_onnx_gate_accepts_matching_metadata_without_real_onnx(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+    frontend: str,
+) -> None:
+    # Guard against a vacuous fake: correct metadata constructs and the
+    # metadata fields land on the instance unchanged.
+    _install_fake_onnxruntime(
+        monkeypatch,
+        metadata=_fake_graph_metadata(frontend=frontend),
+    )
+    model = tmp_path / "graph.onnx"
+    model.write_bytes(b"fake graph; the fake session never reads it")
+
+    embedder = _onnx_embedder_class(backend)(model)
+    assert embedder.dimension == 192
+    assert embedder.frontend == frontend
+    assert embedder.sample_rate == 16_000
+    assert embedder.fbank_dim == 80
+    assert embedder.input_frames == 300
+    assert embedder.mean_norm is True
+
+
+def test_ecapa_onnx_gate_rejects_runtime_width_mismatch_without_real_onnx(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Metadata and declared output shape claim 192, so construction passes;
+    # the fake session then returns 128-wide rows at run time, which
+    # _run_batch must reject (voice.py runtime dimension check).
+    _install_fake_onnxruntime(
+        monkeypatch,
+        metadata=_fake_graph_metadata(),
+        run_dim=128,
+    )
+    model = tmp_path / "graph.onnx"
+    model.write_bytes(b"fake graph; the fake session never reads it")
+
+    from app.embed.voice import EcapaOnnxEmbedder
+
+    embedder = EcapaOnnxEmbedder(model)
+    assert embedder.dimension == 192
+    with pytest.raises(RuntimeError, match="returned 128 dimensions, expected 192"):
+        embedder.embed_blocking([np.zeros(16_000, dtype=np.float32)])
 
 
 def test_ecapa_onnx_batched_embedding_matches_per_sample(tmp_path: Path) -> None:
