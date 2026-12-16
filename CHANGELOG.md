@@ -45,6 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Documentation/governance: README LAN-direct bind warning with the loopback override,
+  `SECURITY.md` private reporting route, bug-report template requiring synthetic
+  fixtures only, completed `THIRD_PARTY_NOTICES.md`, and check lists consolidated
+  into the single `AGENTS.md` Verification source.
+
 - Compose: worker tmpfs sized from the transcribe worst case (DT10 fix
   round 1).
 - Frontend: completed-jobs query primed on the null sentinel and

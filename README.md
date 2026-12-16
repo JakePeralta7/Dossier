@@ -5,9 +5,23 @@ a human map them, measure the result, and only then fine-tune.
 
 Dossier is a self-hosted FastAPI + Postgres/pgvector + Valkey service with a React SPA built into
 the API image. It produces a seeded roster, calibrated thresholds, and ONNX weights for
-[Pensieve](https://github.com/JakePeralta7/Pensieve); it is not an editor.
+[Pensieve](https://github.com/JakePeralta7/Pensieve). It also serves the FilmCraft browser
+editor at `/editor/` and runs FilmCraft CLI build jobs; see
+[docs/infra.md](docs/infra.md#filmcraft-editor-served-by-the-api).
 
 ## Run
+
+> **Warning — LAN-direct bind, no per-user authentication.** The `api` port defaults to a
+> LAN-direct bind (`${API_BIND_HOST:-0.0.0.0}:8000`, DD1): any device that can reach the host
+> on the LAN (or VPN) can reach the app, and Dossier has no per-user authentication yet.
+> Treat the LAN as the trust boundary and do not port-forward this bind. To publish on the
+> host's loopback only instead, set `API_BIND_HOST=127.0.0.1` before bringing the stack up:
+>
+> ```bash
+> API_BIND_HOST=127.0.0.1 docker compose up -d   # PowerShell: $env:API_BIND_HOST='127.0.0.1'
+> ```
+>
+> See [docs/infra.md (Published bind (DD1))](docs/infra.md#published-bind-dd1).
 
 There is no env file. Create the Postgres password secret, bring the stack up, and the API
 boots in first-run setup mode; the setup wizard collects the S3 settings (endpoint, bucket,
@@ -79,39 +93,15 @@ cd web && pnpm install && pnpm run build           # writes web/dist
 DOSSIER_UI_DIR=web/dist uv run uvicorn app.main:app --port 8000
 ```
 
-Checks:
+Checks: run the command list in [AGENTS.md Verification](AGENTS.md#verification) —
+that block is the single source of truth for local checks and mirrors the CI gates; do
+not maintain a second copy here.
 
-```bash
-uv run alembic upgrade head
-uv run alembic check
-uv run python -m app.checks --schema-only
-uv run pytest -q
-uv run ruff check app tests tools migrations
-uv run mypy app
-uv run lint-imports
-uv run python tools/export_openapi.py --check
-uv run python tools/export_openapi.py --check-types   # needs a global openapi-typescript
-cd web && pnpm run typecheck && pnpm run build && pnpm run check:tokens && pnpm run check:contrast
-```
-
-Tests always run against Postgres. From a host checkout, publish the database
-with the test override and export the host URL:
-
-```bash
-docker compose -f compose.yaml -f compose.dev.yaml -f compose.test.yaml up -d postgres
-$env:DOSSIER_TEST_DATABASE_URL='postgresql+psycopg://dossier:devpassword@127.0.0.1:55432/dossier_test'
-uv run pytest -q
-```
-
-Inside Compose, pass the test URL explicitly: app containers do not receive
-`DOSSIER_TEST_DATABASE_URL`, and the `tests/conftest.py` default only matches the default dev
-password:
-
-```bash
-docker compose -f compose.yaml -f compose.dev.yaml exec \
-  -e DOSSIER_TEST_DATABASE_URL=postgresql+psycopg://dossier:devpassword@postgres:5432/dossier_test \
-  api uv run pytest
-```
+Tests always run against Postgres (never SQLite): [AGENTS.md Verification](AGENTS.md#verification)
+gives the disposable test-database route (the test override publishes Postgres and creates
+`dossier_test`; export `DOSSIER_TEST_DATABASE_URL` on the host, or pass it explicitly inside
+Compose — app containers do not receive it, and the `tests/conftest.py` default only matches
+the default dev password).
 
 ## Status
 
@@ -119,18 +109,25 @@ All milestones are implemented end to end:
 
 - **Scaffold and infrastructure** — Compose topology, Docker images, pgvector/Postgres 19,
   Valkey/arq, `/health` and `/readyz`, security headers, SPA mount and CI-style checks.
-- **Data foundation** — 14 typed ORM models, repositories, UnitOfWork, services, registries,
+- **Data foundation** — 22 typed ORM models (22 tables), repositories, UnitOfWork, services,
+  registries,
   Alembic revisions (including biometric FK indexes and null-safe job idempotency).
 - **Ingest and playback** — bundle discovery, ffprobe, hashing, dedupe, dataset storage, range
   media streaming, multi-track speaker detection, and show/episode pages. Uploaded masters
   are PUT into the bucket at creation.
 - **Detection** — YuNet face tracks and thumbnails, per-mic VAD + sherpa diarization,
   ERes2Net voiceprints, Light-ASD scoring, GPU locks, jobs, `/ws/jobs`, and the episode timeline.
+- **Speech recognition** — the `transcribe` task produces `analysis/transcript.json` and
+  `analysis/captions.srt` (faster-whisper default, Hebrew snapshot for Hebrew shows, sherpa
+  fallback; see [docs/models.md](docs/models.md#speech-recognition)).
 - **Mapping and labels** — cluster ↔ person ↔ face-track mapping, confirmation, voiceprint
   enrollment, and confirmed-only RTTM/JSON label export. The review page supports inline person
   creation and cluster merges.
 - **Evaluation and training** — DER, ID precision/recall/F1, ASD F1/mAP, a train-profile worker,
   vendored Light-ASD and 3D-Speaker recipes, voice threshold calibration, and a metrics page.
+- **Editor (FilmCraft)** — browser editor served by the API at `/editor/` on the same origin
+  as the SPA, plus a `filmcraft` CLI worker for build jobs on the `edit` queue (see
+  [docs/infra.md](docs/infra.md#filmcraft-editor-served-by-the-api)).
 - **Pensieve export** — `show.db.seed` (people/seats/mics only), `thresholds.toml`, and weights;
   the seed is verified by importing it with Pensieve.
 
@@ -144,4 +141,7 @@ extending the data layer.
 
 ## License
 
-MIT. Third-party model and dataset licences are documented in `docs/data-governance.md`.
+MIT. Third-party notices are collected in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md);
+model licences (including per-model verified/unverified status) are audited in
+[docs/models.md](docs/models.md#license-audit), and the data rules in
+[docs/data-governance.md](docs/data-governance.md).

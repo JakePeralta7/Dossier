@@ -750,26 +750,10 @@ HNSW indexes are built after bulk loads when possible. `maintenance_work_mem` an
 
 ## Verification
 
-```bash
-uv run python -c "import app.main"
-uv run alembic upgrade head
-uv run alembic check
-uv run python -m app.checks --schema-only
-uv run pytest -q
-uv run ruff check app tests tools migrations
-uv run mypy app
-uv run lint-imports
-uv run python tools/export_openapi.py --check
-cd web && pnpm run typecheck && pnpm run build && pnpm run check:tokens && pnpm run check:contrast
-cd web && pnpm run gen:api && pnpm run check:api
-docker compose -f compose.yaml -f compose.dev.yaml config
-docker compose -f compose.yaml -f compose.dev.yaml -f compose.test.yaml config
-docker compose -f compose.yaml -f compose.dev.yaml -f compose.storage.yaml config
-docker compose -f compose.yaml -f compose.dev.yaml build
-docker run --rm dossier-api id -u      # must not print 0
-docker run --rm dossier-worker id -u   # must not print 0
-docker run --rm dossier-filmcraft id -u  # must not print 0
-```
+The check list lives in one place only: the Verification section of
+[AGENTS.md](../AGENTS.md#verification), which is the single source of truth for the
+local commands and mirrors every CI gate. Run that list; do not maintain a second copy
+here.
 
 With the stack up, the editor served by the API is a quick smoke test (no browser needed):
 

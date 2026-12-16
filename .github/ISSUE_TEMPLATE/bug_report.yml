@@ -1,0 +1,46 @@
+name: Bug report
+description: Report a defect. Synthetic fixtures only - never attach masters, biometric data or secrets.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Synthetic fixtures only.** Do not attach podcast masters or other show media,
+        biometric samples/templates (voiceprints, faceprints, embeddings), database dumps,
+        or config files/secrets. Reproduce with generated media and synthetic identities,
+        and use invented hostnames (e.g. `example.test`). For a security vulnerability,
+        do not use this form - see `SECURITY.md` in the repository root.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What is broken, in one or two sentences.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce (synthetic fixtures only)
+      description: Numbered steps using generated/synthetic media and identities only. Say explicitly if you could not reproduce it and what you observed instead.
+      placeholder: "1. ..."
+    validations:
+      required: true
+  - type: textarea
+    id: expected-actual
+    attributes:
+      label: Expected vs. actual behaviour
+    validations:
+      required: true
+  - type: input
+    id: revision
+    attributes:
+      label: Revision / environment
+      description: Commit SHA, Compose files used, backend settings, and host OS/Docker version. This repository has no tagged releases, so give a commit SHA.
+  - type: checkboxes
+    id: data-attestation
+    attributes:
+      label: Data attestation
+      options:
+        - label: I used synthetic fixtures only - no masters, show media, biometric samples/templates, dumps or secrets are attached or quoted in this report.
+          required: true

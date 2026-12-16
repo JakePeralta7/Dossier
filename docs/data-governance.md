@@ -125,8 +125,11 @@ Voiceprints and faceprints are biometric templates:
     (the training loaders shell out to it and `filmcraft-cli` spawns it internally;
     the API/worker decode paths use PyAV's bundled FFmpeg libraries in-process) and
     does not redistribute that binary.
-- The Pensieve handoff includes `THIRD_PARTY_NOTICES.md` with exactly this list. It makes no
-  new claims; update this section first if an upstream licence changes.
+- `THIRD_PARTY_NOTICES.md` (repo root) collects the third-party notices for the
+  components Dossier ships or fetches and is included in the Pensieve handoff; it
+  makes no new claims beyond this section and the per-model audit in
+  [docs/models.md](models.md#license-audit) (verified / inferred / unverified status
+  per model). Update this section first if an upstream licence changes.
 - InsightFace pretrained models are **non-commercial**. Do not ship them in a commercial build.
   SFace is the default face-identity backend; enable ArcFace only if the licence is acceptable
   for the deployment.

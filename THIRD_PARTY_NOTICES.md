@@ -55,3 +55,16 @@ Model weights bundled in `app/model_assets/`:
 | Model | Licence | Notes |
 |---|---|---|
 | `ecapa.onnx` (SpeechBrain ECAPA-TDNN export of `speechbrain/spkrec-ecapa-voxceleb` @ `0f99f2d0ebe89ac095bcc5903c4dd8f72b367286`) | Apache-2.0 | Weights licence per the upstream model card; SpeechBrain code is Apache-2.0. The exporter (`training/dossier_training/voice/ecapa.py`) converts the sha256-pinned upstream checkpoint using the vendored Apache-2.0 3D-Speaker ECAPA-TDNN implementation (see `training/dossier_training/voice/vendor/3d_speaker/NOTICE.md`). |
+| `asd.onnx` and `asd.onnx.data` (pinned local export of the vendored Light-ASD checkpoint) | MIT (code/checkpoint); weights inferred MIT | The vendored Light-ASD `LICENSE` (`training/dossier_training/asd/vendor/light_asd/`) covers the checkpoint the export was made from; no separate weights licence was verified. See the licence audit in `docs/models.md`. |
+
+Fetched model weights with unverified licences:
+
+The following weights are fetched into the `models` volume/bucket by
+`tools/fetch_models.py` (never committed or baked into an image). Their
+pretrained-weights licences have not been verified; see the licence audit in
+`docs/models.md`:
+
+| Model | Code/runtime licence | Weights licence | Status |
+|---|---|---|---|
+| pyannote segmentation 3.0 via sherpa-onnx (`sherpa-onnx-pyannote-segmentation-3-0/model.onnx`) | Apache-2.0 (sherpa-onnx) | Upstream pyannote terms, not checked | **Unverified** - verify before any redistribution. |
+| ERes2Net speaker embeddings, 192-d (3D-Speaker via sherpa-onnx, `3dspeaker_speech_eres2net_sv_zh-cn_16k-common.onnx`) | Apache-2.0 | Not independently verified | **Unverified** - keep out of git/images until checked; verify before any redistribution. |
