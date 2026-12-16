@@ -322,11 +322,13 @@ def test_trusted_hosts_parsing_defaults_and_persisted_exclusion(
 
     monkeypatch.setenv("DOSSIER_TRUSTED_HOSTS", "env-host.example.com,other.local")
     from_env = Settings(config_dir=tmp_path)
-    assert "env-host.example.com" in from_env.trusted_host_set
+    assert "env-host.example.com" not in from_env.trusted_host_set
+    explicit_hosts = Settings(config_dir=tmp_path, trusted_hosts="env-host.example.com,other.local")
+    assert "env-host.example.com" in explicit_hosts.trusted_host_set
     monkeypatch.delenv("DOSSIER_TRUSTED_HOSTS")
 
-    # The archived file is ignored by Settings entirely (PostgreSQL is the
-    # only persisted layer); the legacy importer also excludes trusted hosts.
+    # Settings never reads the archived file directly (PostgreSQL is the live
+    # layer); the one-time legacy importer can migrate trusted hosts once.
     (tmp_path / "settings.json").write_text(
         json.dumps(
             {
@@ -343,7 +345,7 @@ def test_trusted_hosts_parsing_defaults_and_persisted_exclusion(
     from app.core.settings_legacy import gather_legacy_sources
 
     sources = gather_legacy_sources(from_file)
-    assert "trusted_hosts" not in sources.values
+    assert sources.values["trusted_hosts"] == ["evil.example.com"]
     assert sources.values["s3_bucket"] == "kept"
 
 

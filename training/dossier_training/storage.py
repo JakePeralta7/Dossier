@@ -104,6 +104,29 @@ def _json_value(value: Any) -> Any:
     return value
 
 
+def read_persisted_value(key: str) -> Any | None:
+    """Read one persisted non-secret settings value from PostgreSQL.
+
+    Training paths/settings are UI-owned in PostgreSQL; ``DOSSIER_*``
+    environment variables are not a live source. Raises a secret-free
+    TrainingStorageError when the store is unavailable.
+    """
+
+    try:
+        with psycopg.connect(_database_dsn(), connect_timeout=10) as connection:
+            row = connection.execute(
+                "SELECT value FROM settings_values WHERE key = %s", (key,)
+            ).fetchone()
+    except psycopg.Error:
+        raise TrainingStorageError("settings store is unavailable") from None
+    if row is None:
+        return None
+    value = _json_value(row[0])
+    if isinstance(value, str) and not value.strip():
+        return None
+    return value
+
+
 def resolve_s3_settings(config_dir: Path | str | None = None) -> dict[str, Any]:
     """Effective S3 settings from PostgreSQL (bootstrap DSN + settings key).
 
@@ -604,6 +627,7 @@ __all__ = [
     "create_store_from_env",
     "materialize_prefix",
     "materialized_relative",
+    "read_persisted_value",
     "resolve_label_generations",
     "resolve_s3_settings",
 ]

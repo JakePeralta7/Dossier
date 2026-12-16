@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from app.config import (
+    BOOTSTRAP_ONLY_FIELDS,
     DEFAULT_CONFIG_DIR,
     PERSISTED_ALL_FIELDS,
     PERSISTED_FIELDS,
@@ -31,6 +32,7 @@ from app.core.settings_runtime import (
     PersistedSnapshot,
     apply_snapshot_to_settings,
     reset_runtime_settings_state,
+    serialize_persisted_values,
     validate_persisted_values,
 )
 from app.storage import resolve_s3_config
@@ -225,25 +227,33 @@ def test_voice_asnorm_and_qmf_settings_default_off(
     with pytest.raises(ValueError, match="voice_qmf_k"):
         Settings(_env_file=None, voice_qmf_k=-0.1)
 
+    # Persisted runtime fields ignore live environment variables.
     monkeypatch.setenv("DOSSIER_VOICE_ASNORM", "true")
     monkeypatch.setenv("DOSSIER_VOICE_QMF_K", "0.25")
     from_env = Settings(_env_file=None)
-    assert from_env.voice_asnorm is True
-    assert from_env.voice_qmf_k == pytest.approx(0.25)
+    assert from_env.voice_asnorm is False
+    assert from_env.voice_qmf_k == 0.0
 
 
 def test_asd_env_overrides(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    # Model paths stay bootstrap env-only; persisted runtime fields ignore env.
+    # ASD model paths and tuning are persisted UI fields now: env is ignored
+    # (legacy import is the only env reader).
     monkeypatch.setenv("DOSSIER_ASD_MODEL_PATH", str(tmp_path / "env.onnx"))
     monkeypatch.setenv("DOSSIER_INCLUDE_ASD", "false")
     monkeypatch.setenv("DOSSIER_ASD_DEVICE", "cuda:0")
 
     settings = Settings(_env_file=None)
 
-    assert settings.asd_model_path == tmp_path / "env.onnx"
+    assert settings.asd_model_path != tmp_path / "env.onnx"
     assert settings.include_asd is True
     assert settings.asd_device == "cpu"
-    explicit = Settings(_env_file=None, include_asd=False, asd_device="cuda:0")
+    explicit = Settings(
+        _env_file=None,
+        asd_model_path=tmp_path / "init.onnx",
+        include_asd=False,
+        asd_device="cuda:0",
+    )
+    assert explicit.asd_model_path == tmp_path / "init.onnx"
     assert explicit.include_asd is False
     assert explicit.asd_device == "cuda:0"
 
@@ -282,7 +292,37 @@ def _write_legacy(config_dir: Path, payload: dict[str, object]) -> Path:
     return path
 
 
-def test_persisted_field_sets_cover_the_curated_runtime_contract() -> None:
+def test_persisted_field_sets_cover_every_ui_owned_field() -> None:
+    all_fields = set(Settings.model_fields)
+    assert all_fields == PERSISTED_ALL_FIELDS | BOOTSTRAP_ONLY_FIELDS
+    assert PERSISTED_ALL_FIELDS.isdisjoint(BOOTSTRAP_ONLY_FIELDS)
+    assert PERSISTED_FIELDS.isdisjoint(PERSISTED_SECRET_FIELDS)
+    assert {
+        "s3_access_key",
+        "s3_secret_key",
+        "oidc_client_secret",
+    } == PERSISTED_SECRET_FIELDS
+    assert {
+        "env",
+        "config_dir",
+        "settings_key",
+        "database_url",
+        "database_password_file",
+        "migration_database_url",
+        "db_echo",
+        "db_pool_size",
+        "db_max_overflow",
+        "db_pool_recycle_s",
+        "db_pool_timeout_s",
+        "api_host",
+        "api_port",
+        "ui_dir",
+        "filmcraft_ui_dir",
+        "valkey_url",
+        "editor_token_secret",
+    } == BOOTSTRAP_ONLY_FIELDS
+    # Full UI-owned coverage: S3/OIDC/operator + trusted hosts, queue/worker
+    # tuning, CLI settings, all model/data/cache paths and residual tuning.
     assert {
         "s3_endpoint_url",
         "s3_bucket",
@@ -299,29 +339,127 @@ def test_persisted_field_sets_cover_the_curated_runtime_contract() -> None:
         "asr_language",
         "upload_max_files",
         "export_max_bytes",
-    } <= PERSISTED_FIELDS
-    assert {
-        "s3_access_key",
-        "s3_secret_key",
-        "oidc_client_secret",
-    } == PERSISTED_SECRET_FIELDS
-    assert PERSISTED_FIELDS.isdisjoint(PERSISTED_SECRET_FIELDS)
-    # Bootstrap-only fields are excluded from the persisted layer.
-    assert {
-        "database_url",
-        "valkey_url",
-        "config_dir",
         "trusted_hosts",
-        "models_dir",
-        "datasets_dir",
-        "editor_token_secret",
-        "settings_key",
         "queue_name",
-        "ui_dir",
+        "queue_names",
+        "route_by_device",
+        "worker_max_jobs",
+        "job_cancel_timeout_s",
+        "jobs_ws_poll_s",
+        "jobs_ws_limit",
+        "lock_ttl_ms",
+        "lock_heartbeat_s",
         "filmcraft_cli_path",
-    }.isdisjoint(PERSISTED_ALL_FIELDS)
+        "filmcraft_expected_version",
+        "datasets_dir",
+        "upload_dir",
+        "models_dir",
+        "exports_dir",
+        "resources_dir",
+        "storage_cache_dir",
+        "face_model_path",
+        "diarization_segmentation_model",
+        "diarization_embedding_model",
+        "voice_model_path",
+        "asd_model_path",
+        "face_embed_model_path",
+        "vad_model_path",
+        "asr_model_path",
+        "asr_hebrew_model_path",
+        "asr_sherpa_encoder",
+        "asr_sherpa_decoder",
+        "asr_sherpa_tokens",
+        "voice_crosstalk_gate_db",
+        "voice_asnorm",
+        "voice_qmf_k",
+        "face_embed_samples",
+        "face_blur_min_variance",
+        "face_min_aspect",
+        "face_max_aspect",
+        "vad_energy_margin_db",
+        "vad_energy_fixed_db",
+    } <= PERSISTED_FIELDS
     assert not hasattr(Settings(_env_file=None), "s3_access_key_file")
     assert not hasattr(Settings(_env_file=None), "s3_secret_key_file")
+
+
+def test_expanded_persisted_values_validate_and_serialize_paths() -> None:
+    normalized = validate_persisted_values(
+        {
+            "trusted_hosts": "nas.example.test, app.example.test:8000",
+            "queue_name": "gpu:0",
+            "queue_names": "cpu,gpu:0",
+            "route_by_device": "true",
+            "worker_max_jobs": "6",
+            "job_cancel_timeout_s": "1.5",
+            "jobs_ws_poll_s": "0.5",
+            "jobs_ws_limit": "25",
+            "lock_ttl_ms": "120000",
+            "lock_heartbeat_s": "30",
+            "filmcraft_cli_path": "/opt/filmcraft-cli",
+            "filmcraft_expected_version": "1.2.3",
+            "datasets_dir": "/srv/datasets",
+            "upload_dir": "/srv/uploads",
+            "models_dir": "/srv/models",
+            "exports_dir": "/srv/exports",
+            "resources_dir": "/srv/resources",
+            "storage_cache_dir": "/srv/workcache",
+            "face_model_path": "/srv/models/face.onnx",
+            "diarization_segmentation_model": "/srv/models/seg.onnx",
+            "diarization_embedding_model": "/srv/models/embed.onnx",
+            "voice_model_path": "/srv/models/voice.onnx",
+            "asd_model_path": "/srv/models/asd.onnx",
+            "face_embed_model_path": "/srv/models/sface.onnx",
+            "vad_model_path": "/srv/models/vad.onnx",
+            "asr_model_path": "/srv/models/asr",
+            "asr_hebrew_model_path": "/srv/models/asr-he",
+            "asr_sherpa_encoder": "/srv/models/enc.onnx",
+            "asr_sherpa_decoder": "/srv/models/dec.onnx",
+            "asr_sherpa_tokens": "/srv/models/tokens.txt",
+            "voice_crosstalk_gate_db": "6.0",
+            "voice_asnorm": "true",
+            "voice_qmf_k": "0.2",
+            "face_embed_samples": "4",
+            "face_blur_min_variance": "12.5",
+            "face_min_aspect": "0.5",
+            "face_max_aspect": "3.0",
+            "vad_energy_margin_db": "7.5",
+            "vad_energy_fixed_db": "-35",
+        }
+    )
+    assert normalized["trusted_hosts"] == ["nas.example.test", "app.example.test:8000"]
+    assert isinstance(normalized["datasets_dir"], Path)
+    assert isinstance(normalized["face_model_path"], Path)
+    assert normalized["route_by_device"] is True
+    assert normalized["worker_max_jobs"] == 6
+    assert normalized["jobs_ws_poll_s"] == pytest.approx(0.5)
+    assert normalized["lock_ttl_ms"] == 120_000
+    assert normalized["lock_heartbeat_s"] == pytest.approx(30.0)
+    assert normalized["voice_asnorm"] is True
+    assert normalized["voice_qmf_k"] == pytest.approx(0.2)
+    assert normalized["vad_energy_fixed_db"] == pytest.approx(-35.0)
+    serialized = serialize_persisted_values(normalized)
+    assert serialized["datasets_dir"] == str(Path("/srv/datasets"))
+    assert serialized["face_model_path"] == str(Path("/srv/models/face.onnx"))
+    assert serialized["trusted_hosts"] == ["nas.example.test", "app.example.test:8000"]
+    assert all(not isinstance(value, Path) for value in serialized.values())
+    round_tripped = validate_persisted_values(serialized)
+    assert round_tripped["datasets_dir"] == Path("/srv/datasets")
+    assert round_tripped["face_model_path"] == Path("/srv/models/face.onnx")
+    assert round_tripped["trusted_hosts"] == normalized["trusted_hosts"]
+
+    # Existing bounds/cross-field validators still reject invalid writes with
+    # field-keyed errors and no submitted value echo.
+    with pytest.raises(SettingsValidationError) as bad_bounds:
+        validate_persisted_values({"export_max_bytes": "0"})
+    assert "export_max_bytes" in bad_bounds.value.fields
+    with pytest.raises(SettingsValidationError) as bad_lease:
+        validate_persisted_values({"lock_ttl_ms": "1000", "lock_heartbeat_s": "1.0"})
+    assert "lock_heartbeat_s" in bad_lease.value.fields
+    with pytest.raises(SettingsValidationError):
+        validate_persisted_values(
+            {"trusted_hosts": ["ok.example.test"], "queue_name": "__ok__", "unknown_key": 1}
+        )
 
 
 def test_persisted_fields_ignore_env_and_accept_init_kwargs(
@@ -358,6 +496,27 @@ def test_persisted_fields_ignore_env_and_accept_init_kwargs(
     assert explicit.s3_addressing_style == "auto"
     assert explicit.match_floor == pytest.approx(0.75)
     assert explicit.oidc_client_secret.get_secret_value() == "init-secret"
+
+
+def test_every_persisted_field_ignores_live_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_operator_env(monkeypatch)
+    baseline = Settings(_env_file=None, config_dir=tmp_path)
+    for name in sorted(PERSISTED_FIELDS):
+        monkeypatch.setenv(f"DOSSIER_{name.upper()}", "SENTINEL-ENV-VALUE")
+    # Legacy pre-file-path env names are inert too.
+    monkeypatch.setenv("DOSSIER_S3_ACCESS_KEY_FILE", "/tmp/legacy-access")
+    monkeypatch.setenv("DOSSIER_S3_SECRET_KEY_FILE", "/tmp/legacy-secret")
+    monkeypatch.setenv("DOSSIER_S3_ACCESS_KEY_ID", "legacy-id")
+    monkeypatch.setenv("DOSSIER_S3_SECRET_ACCESS_KEY", "legacy-secret-value")
+
+    settings = Settings(_env_file=None, config_dir=tmp_path)
+
+    for name in sorted(PERSISTED_FIELDS):
+        assert getattr(settings, name) == getattr(baseline, name), name
+    assert settings.s3_access_key.get_secret_value() == ""
+    assert settings.s3_secret_key.get_secret_value() == ""
 
 
 def test_blank_config_dir_env_is_the_default_never_cwd(

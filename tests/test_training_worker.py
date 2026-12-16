@@ -125,7 +125,7 @@ async def test_eval_run_evaluates_and_stores_metrics(
         f"SPEAKER ep 1 2.000000 2.000000 <NA> <NA> {person_b} <NA> <NA>\n"
     )
     _write_bundle(root, reference)
-    monkeypatch.setenv("DOSSIER_DATASETS_DIR", str(datasets))
+    monkeypatch.setattr(train_worker, "datasets_root", lambda: datasets)
 
     from dossier_training.storage import TrainingObjectStore
     from tests.test_training_storage import FakeS3Client

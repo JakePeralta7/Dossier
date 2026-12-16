@@ -32,6 +32,7 @@ from app.core.settings_runtime import (
     legacy_import_attempted,
     mark_legacy_import_attempted,
     remember_snapshot,
+    serialize_persisted_values,
     validate_persisted_values,
 )
 from app.repositories.settings import (
@@ -230,7 +231,7 @@ class SettingsStoreService(BaseService):
             elif sources.setup_completed_at and state.setup_completed_at is not None:
                 skipped.append("setup_completed_at")
 
-            for name, value in new_values.items():
+            for name, value in serialize_persisted_values(new_values).items():
                 await values_repo.upsert(name, value, actor=actor)
             for name, plaintext in new_secrets.items():
                 ciphertext = encrypt_secret(cfg.settings_key, plaintext)
@@ -332,7 +333,7 @@ class SettingsStoreService(BaseService):
             state = await state_repo.ensure_locked()
             if expected_revision is not None and int(state.revision) != expected_revision:
                 raise SettingsConflictError()
-            for name, value in normalized_values.items():
+            for name, value in serialize_persisted_values(normalized_values).items():
                 await values_repo.upsert(name, value, actor=actor)
             for name, value in secret_updates.items():
                 if value is None:

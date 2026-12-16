@@ -13,10 +13,12 @@ Nothing here logs secret values, ciphertexts or key material.
 from __future__ import annotations
 
 import hashlib
+import re
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from pydantic import SecretStr, ValidationError
@@ -121,9 +123,22 @@ def validate_persisted_values(values: Mapping[str, Any]) -> dict[str, Any]:
     except ValidationError as exc:
         fields: dict[str, str] = {}
         for error in exc.errors():
-            loc = ".".join(str(part) for part in error.get("loc", ())) or "settings"
+            loc_parts = [str(part) for part in error.get("loc", ())]
             error_type = str(error.get("type", "invalid"))
-            fields.setdefault(loc, f"invalid value ({error_type})")
+            if loc_parts:
+                loc = ".".join(loc_parts)
+                fields.setdefault(loc, f"invalid value ({error_type})")
+                continue
+            message = str(error.get("msg", ""))
+            matched = sorted(
+                {
+                    match.lower()
+                    for match in re.findall(r"DOSSIER_([A-Z0-9_]+)", message)
+                    if match.lower() in PERSISTED_FIELDS
+                }
+            )
+            for field_name in matched or ["settings"]:
+                fields.setdefault(field_name, f"invalid value ({error_type})")
         raise SettingsValidationError(fields) from None
     normalized: dict[str, Any] = {}
     for name in sorted(values):
@@ -132,6 +147,25 @@ def validate_persisted_values(values: Mapping[str, Any]) -> dict[str, Any]:
             value = list(value)
         normalized[name] = value
     return normalized
+
+
+def serialize_persisted_values(values: Mapping[str, Any]) -> dict[str, Any]:
+    """Convert validated runtime values to JSON-safe PostgreSQL values.
+
+    Path fields serialize as strings; lists/scalars remain JSON-native. Numbers,
+    booleans, strings and nullable values are unchanged.
+    """
+
+    serialized: dict[str, Any] = {}
+    for name in sorted(values):
+        value = values[name]
+        if isinstance(value, Path):
+            serialized[name] = str(value)
+        elif isinstance(value, list):
+            serialized[name] = [str(item) if isinstance(item, Path) else item for item in value]
+        else:
+            serialized[name] = value
+    return serialized
 
 
 def apply_snapshot_to_settings(
@@ -209,5 +243,6 @@ __all__ = [
     "mark_legacy_import_attempted",
     "remember_snapshot",
     "reset_runtime_settings_state",
+    "serialize_persisted_values",
     "validate_persisted_values",
 ]

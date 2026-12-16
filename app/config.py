@@ -17,6 +17,9 @@ and for ``tools/export_openapi.py`` to run, and an absent or incomplete S3
 configuration imports cleanly in setup mode (see ``setup_complete`` on
 :class:`Settings`; live S3 completeness is ``app.storage.resolve_s3_config``).
 
+Every Settings field except the explicit BOOTSTRAP_ONLY_FIELDS allowlist is
+persisted (paths stored as JSON strings and validated back into Paths).
+
 The old ``<config_dir>/settings.json`` file (schema version 1+) and
 ``<config_dir>/secrets/*`` files are read-only legacy sources during the
 one-time import; they are never written or read afterwards and are left
@@ -89,77 +92,29 @@ PERSISTED_SETTINGS_SCHEMA_VERSION = 1
 PERSISTED_SETTINGS_FILENAME = "settings.json"
 DEFAULT_CONFIG_DIR = Path("/config")
 
-#: Runtime settings persisted in PostgreSQL (the UI-owned settings contract).
-#: Everything else (database/queue/path bootstrap, model paths, trusted hosts,
-#: signing keys, ...) stays bootstrap-only env/init/default configuration.
-PERSISTED_FIELDS: frozenset[str] = frozenset(
+#: Explicit bootstrap-only allowlist (strict env allowlist per user correction
+#: 2026-12-16): these fields are never stored in PostgreSQL and remain
+#: environment/init/default driven because they are needed before settings can
+#: load or are cryptographic/process bootstrap material.
+BOOTSTRAP_ONLY_FIELDS: frozenset[str] = frozenset(
     {
-        # Existing S3 operator settings.
-        "s3_endpoint_url",
-        "s3_bucket",
-        "s3_region",
-        "s3_addressing_style",
-        # Optional OIDC auth configuration (secret stored separately).
-        "oidc_enabled",
-        "oidc_issuer_url",
-        "oidc_client_id",
-        "oidc_redirect_uri",
-        "oidc_allowed_groups",
-        "cookie_secure",
-        # Operator/runtime settings.
-        "face_backend",
-        "face_embed_backend",
-        "diarizer_backend",
-        "asd_backend",
-        "asd_device",
-        "vad_backend",
-        "voice_backend",
-        "asr_backend",
-        "asr_language",
-        "asr_device",
-        "match_floor",
-        "match_margin",
-        "face_match_floor",
-        "face_match_margin",
-        "asd_floor",
-        "asd_ratio",
-        "asd_hold_s",
-        "asd_min_run_s",
-        "face_score_floor",
-        "face_sample_every_s",
-        "face_max_frames",
-        "face_max_coverage_frames",
-        "face_min_width",
-        "face_max_cy",
-        "voice_window_s",
-        "voice_min_window_s",
-        "voice_max_windows",
-        "voice_join_gap_s",
-        "asd_smoothing_frames",
-        "asd_aggregation",
-        "asd_competition",
-        "asd_tracked_crops",
-        "include_asd",
-        "asr_max_chars_per_cue",
-        "asr_cps",
-        "upload_max_files",
-        "upload_max_bytes",
-        "storage_cache_max_bytes",
-        "storage_presigned_url_ttl_s",
-        "resources_max_bytes",
-        "resources_max_per_show",
-        "resources_gc_grace_days",
-        "exports_retention_days",
-        "audio_cache",
-        "editor_token_ttl_s",
-        "edit_max_project_bytes",
-        "captions_font_size",
-        "captions_margin",
-        "captions_color",
-        "render_still_timeout_s",
-        "render_max_stills",
-        "export_timeout_s",
-        "export_max_bytes",
+        "env",
+        "config_dir",
+        "settings_key",
+        "database_url",
+        "database_password_file",
+        "migration_database_url",
+        "db_echo",
+        "db_pool_size",
+        "db_max_overflow",
+        "db_pool_recycle_s",
+        "db_pool_timeout_s",
+        "api_host",
+        "api_port",
+        "ui_dir",
+        "filmcraft_ui_dir",
+        "valkey_url",
+        "editor_token_secret",
     }
 )
 
@@ -172,8 +127,10 @@ PERSISTED_SECRET_FIELDS: frozenset[str] = frozenset(
     }
 )
 
-#: Every persisted key, secret or not.
-PERSISTED_ALL_FIELDS: frozenset[str] = PERSISTED_FIELDS | PERSISTED_SECRET_FIELDS
+# Derived after the Settings class is declared: EVERY Settings field except
+# the explicit bootstrap-only allowlist and secret fields is UI-owned/persisted.
+PERSISTED_FIELDS: frozenset[str] = frozenset()
+PERSISTED_ALL_FIELDS: frozenset[str] = PERSISTED_SECRET_FIELDS
 
 
 def persisted_settings_path(config_dir: Path | str) -> Path:
@@ -318,10 +275,9 @@ class Settings(BaseSettings):
     ui_dir: Path | None = None
     filmcraft_ui_dir: Path | None = None
     # Host-header allowlist (post-setup DNS-rebinding defense, Nextcloud
-    # ``trusted_domains`` pattern). Env ``DOSSIER_TRUSTED_HOSTS`` is
-    # comma-separated; bootstrap-only like the database DSN, so it is
-    # deliberately absent from ``PERSISTED_FIELDS`` (the wizard can never
-    # widen it). ``testserver``/``test`` are the Starlette TestClient /
+    # ``trusted_domains`` pattern). Env ``DOSSIER_TRUSTED_HOSTS`` is a legacy
+    # import source (comma-separated) only; the persisted PostgreSQL value
+    # is the live configuration. ``testserver``/``test`` are the Starlette TestClient /
     # httpx in-process transport hostnames: they never occur on a real
     # network path - a rebinding browser page cannot make a victim resolve
     # those names to loopback through public DNS - so listing them by
@@ -931,5 +887,15 @@ class Settings(BaseSettings):
     # slow or metered network mount.
     audio_cache: bool = True
 
+
+# Derive the persisted runtime field set from the Settings model so every
+# future UI-owned field is captured automatically; only the explicit
+# bootstrap allowlist and encrypted secret fields are excluded.
+PERSISTED_FIELDS = frozenset(
+    name
+    for name in Settings.model_fields
+    if name not in BOOTSTRAP_ONLY_FIELDS and name not in PERSISTED_SECRET_FIELDS
+)
+PERSISTED_ALL_FIELDS = PERSISTED_FIELDS | PERSISTED_SECRET_FIELDS
 
 settings = Settings()

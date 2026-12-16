@@ -264,6 +264,82 @@ async def test_legacy_import_is_atomic_once_names_only_and_never_overrides(
     assert snapshot.values["s3_bucket"] == "legacy-bucket"
 
 
+async def test_legacy_import_covers_expanded_ui_fields_and_paths(
+    uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _reset_store(uow)
+    (tmp_path / "settings.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "trusted_hosts": ["file.example.test"],
+                "datasets_dir": "/data/legacy-datasets",
+                "face_model_path": "/models/legacy-face.onnx",
+                "queue_names": "cpu",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DOSSIER_TRUSTED_HOSTS", "env.example.test,env2.example.test")
+    monkeypatch.setenv("DOSSIER_QUEUE_NAME", "gpu:0")
+    monkeypatch.setenv("DOSSIER_WORKER_MAX_JOBS", "3")
+    monkeypatch.setenv("DOSSIER_JOB_CANCEL_TIMEOUT_S", "1.5")
+    monkeypatch.setenv("DOSSIER_JOBS_WS_POLL_S", "0.5")
+    monkeypatch.setenv("DOSSIER_JOBS_WS_LIMIT", "25")
+    monkeypatch.setenv("DOSSIER_LOCK_TTL_MS", "250000")
+    monkeypatch.setenv("DOSSIER_LOCK_HEARTBEAT_S", "50")
+    monkeypatch.setenv("DOSSIER_FILMCRAFT_CLI_PATH", "/opt/legacy-cli")
+    monkeypatch.setenv("DOSSIER_FILMCRAFT_EXPECTED_VERSION", "9.9.9")
+    monkeypatch.setenv("DOSSIER_VOICE_ASNORM", "true")
+    monkeypatch.setenv("DOSSIER_VOICE_QMF_K", "0.2")
+    monkeypatch.setenv("DOSSIER_VAD_ENERGY_FIXED_DB", "-40")
+    monkeypatch.setenv("DOSSIER_ASR_LANGUAGE", "he")
+    monkeypatch.setenv("DOSSIER_UPLOAD_DIR", "/data/legacy-uploads")
+    monkeypatch.setenv("DOSSIER_EXPORT_MAX_BYTES", "0")  # invalid bound
+
+    cfg = _cfg(tmp_path)
+    service = SettingsStoreService(uow, config=cfg)
+    result = await service.import_legacy_if_needed(cfg, apply_after=True)
+
+    assert cfg.trusted_hosts == ["env.example.test", "env2.example.test"]
+    assert cfg.queue_name == "gpu:0"
+    assert cfg.queue_names == "cpu"
+    assert cfg.worker_max_jobs == 3
+    assert cfg.job_cancel_timeout_s == pytest.approx(1.5)
+    assert cfg.jobs_ws_poll_s == pytest.approx(0.5)
+    assert cfg.jobs_ws_limit == 25
+    assert cfg.lock_ttl_ms == 250_000
+    assert cfg.lock_heartbeat_s == pytest.approx(50.0)
+    assert cfg.filmcraft_cli_path == Path("/opt/legacy-cli")
+    assert cfg.filmcraft_expected_version == "9.9.9"
+    assert cfg.voice_asnorm is True
+    assert cfg.voice_qmf_k == pytest.approx(0.2)
+    assert cfg.vad_energy_fixed_db == pytest.approx(-40.0)
+    assert cfg.asr_language == "he"
+    assert cfg.datasets_dir == Path("/data/legacy-datasets")
+    assert cfg.face_model_path == Path("/models/legacy-face.onnx")
+    assert cfg.upload_dir == Path("/data/legacy-uploads")
+    assert "export_max_bytes" not in result.imported_settings
+    assert any("export_max_bytes" in problem for problem in result.problems)
+    assert all(problem.strip() != "0" for problem in result.problems)
+    assert cfg.export_max_bytes == 32 * 1024**3
+
+    # Path fields are stored as JSON strings in PostgreSQL.
+    rows = (
+        await uow.session.execute(
+            text(
+                "SELECT key, value FROM settings_values "
+                "WHERE key IN ('datasets_dir', 'face_model_path', 'upload_dir', 'trusted_hosts')"
+            )
+        )
+    ).all()
+    stored = {str(row[0]): row[1] for row in rows}
+    assert stored["datasets_dir"] == str(Path("/data/legacy-datasets"))
+    assert stored["face_model_path"] == str(Path("/models/legacy-face.onnx"))
+    assert stored["upload_dir"] == str(Path("/data/legacy-uploads"))
+    assert stored["trusted_hosts"] == ["env.example.test", "env2.example.test"]
+
+
 async def test_legacy_import_skips_existing_db_values_and_defers_without_key(
     uow: UnitOfWork, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

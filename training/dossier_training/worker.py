@@ -20,7 +20,6 @@ Run it with::
     docker compose --profile train up train
 """
 
-
 from __future__ import annotations
 
 import asyncio
@@ -49,14 +48,13 @@ from .storage import (
     create_store_from_env,
     materialize_prefix,
     materialized_relative,
+    read_persisted_value,
     resolve_label_generations,
 )
 
 logger = logging.getLogger("dossier.train")
 
-DEFAULT_DATABASE_URL = (
-    "postgresql+psycopg://dossier:dossier@localhost:5432/dossier"
-)
+DEFAULT_DATABASE_URL = "postgresql+psycopg://dossier:dossier@localhost:5432/dossier"
 DEFAULT_VALKEY_URL = "redis://localhost:6379/0"
 DEFAULT_DATASETS_DIR = Path("/data/datasets")
 DEFAULT_MODELS_DIR = Path("/data/models")
@@ -107,11 +105,13 @@ def database_dsn() -> str:
 
 
 def datasets_root() -> Path:
-    return Path(os.environ.get("DOSSIER_DATASETS_DIR", str(DEFAULT_DATASETS_DIR)))
+    value = read_persisted_value("datasets_dir")
+    return Path(str(value)) if value is not None else DEFAULT_DATASETS_DIR
 
 
 def models_root() -> Path:
-    return Path(os.environ.get("DOSSIER_MODELS_DIR", str(DEFAULT_MODELS_DIR)))
+    value = read_persisted_value("models_dir")
+    return Path(str(value)) if value is not None else DEFAULT_MODELS_DIR
 
 
 def runs_root() -> Path:
@@ -205,7 +205,7 @@ def _finalize_metric_paths(
         if isinstance(value, str):
             try:
                 candidate = Path(value).resolve()
-            except (OSError, RuntimeError, ValueError):
+            except OSError, RuntimeError, ValueError:
                 return value
             for root, prefix in resolved:
                 try:
@@ -273,11 +273,7 @@ def _materialize_episodes(store: TrainingObjectStore, scratch: Path) -> int:
 
     entries = store.list_objects(f"{DATASETS_PREFIX}/")
     prefixes = sorted(
-        {
-            key[: -len(f"/{SPEC_NAME}")]
-            for key, _size in entries
-            if key.endswith(f"/{SPEC_NAME}")
-        }
+        {key[: -len(f"/{SPEC_NAME}")] for key, _size in entries if key.endswith(f"/{SPEC_NAME}")}
     )
 
     def _selected(key: str) -> bool:
@@ -294,9 +290,7 @@ def _materialize_episodes(store: TrainingObjectStore, scratch: Path) -> int:
     for key, size in entries:
         if not _selected(key):
             continue
-        relative = materialized_relative(
-            key, f"{DATASETS_PREFIX}/", generations
-        )
+        relative = materialized_relative(key, f"{DATASETS_PREFIX}/", generations)
         if relative is None:
             continue
         selected.append((key, relative))
@@ -380,9 +374,7 @@ def _upload_models_or_cleanup(
         raise WorkerError(f"model upload failed: {exc}") from exc
 
 
-def build_hypothesis(
-    turns: Sequence[TurnRow], matches: Sequence[MatchRow]
-) -> Hypothesis:
+def build_hypothesis(turns: Sequence[TurnRow], matches: Sequence[MatchRow]) -> Hypothesis:
     """Build hypothesis segments and the cluster mapping from DB rows.
 
     Segment order is deterministic ``(start_s, cluster)``; the mapping includes
@@ -409,9 +401,7 @@ def build_hypothesis(
     return Hypothesis(segments=segments, mapping=mapping)
 
 
-def derive_dataset_dir(
-    root: Path, source_paths: Sequence[str]
-) -> Path | None:
+def derive_dataset_dir(root: Path, source_paths: Sequence[str]) -> Path | None:
     """The nearest ancestor of a source with an ``episode.toml`` manifest."""
 
     base = Path(root).resolve()
@@ -511,10 +501,7 @@ def _source_paths(conn: psycopg.Connection[Any], episode_id: UUID) -> list[str]:
         )
         # Dict rows under the worker's own connections; tolerate plain
         # tuple rows from a caller-supplied connection.
-        return [
-            str(row["path"] if isinstance(row, dict) else row[0])
-            for row in cursor.fetchall()
-        ]
+        return [str(row["path"] if isinstance(row, dict) else row[0]) for row in cursor.fetchall()]
 
 
 def _hypothesis_rows(
@@ -550,9 +537,7 @@ def _hypothesis_rows(
         matches = [
             MatchRow(
                 cluster=str(row["cluster"]),
-                person_id=(
-                    None if row["person_id"] is None else str(row["person_id"])
-                ),
+                person_id=(None if row["person_id"] is None else str(row["person_id"])),
             )
             for row in cursor.fetchall()
         ]
@@ -600,9 +585,7 @@ def _episode_workspace_prefix(
     """One episode's bucket workspace prefix (recorded value or HEAD walk)."""
 
     with conn.cursor() as cursor:
-        cursor.execute(
-            "SELECT workspace FROM episode WHERE id = %s", (episode_id,)
-        )
+        cursor.execute("SELECT workspace FROM episode WHERE id = %s", (episode_id,))
         row = cursor.fetchone()
     workspace = ""
     if row is not None:
@@ -655,9 +638,7 @@ def _resolve_eval_root(
     elif episode_id is not None:
         prefix = _episode_workspace_prefix(conn, episode_id, store)
     else:
-        raise WorkerError(
-            "eval_run needs an episode_id or params.dataset_dir to find labels"
-        )
+        raise WorkerError("eval_run needs an episode_id or params.dataset_dir to find labels")
 
     scratch = _make_scratch()
     try:
@@ -668,8 +649,10 @@ def _resolve_eval_root(
             store,
             prefix,
             scratch,
-            include=lambda key: key.endswith("episode.toml")
-            or ("/labels/" in key and key.endswith(f"/{LABELS_NAME}")),
+            include=lambda key: (
+                key.endswith("episode.toml")
+                or ("/labels/" in key and key.endswith(f"/{LABELS_NAME}"))
+            ),
         )
     except TrainingStorageError as exc:
         _remove_scratch(scratch)
@@ -751,8 +734,7 @@ def evaluate_and_store(
         metrics = evaluate(conn, model_id, episode_id, params, store=store)
         with conn.cursor() as cursor:
             cursor.execute(
-                "UPDATE model SET metrics = COALESCE(metrics, '{}'::jsonb) || %s "
-                "WHERE id = %s",
+                "UPDATE model SET metrics = COALESCE(metrics, '{}'::jsonb) || %s WHERE id = %s",
                 (Jsonb(metrics), model_id),
             )
             if cursor.rowcount == 0:
@@ -771,9 +753,7 @@ def _uuid_or_none(value: Any) -> UUID | None:
 
 def _model_row(conn: psycopg.Connection[Any], model_id: UUID) -> dict[str, Any]:
     with conn.cursor() as cursor:
-        cursor.execute(
-            "SELECT kind, name, version FROM model WHERE id = %s", (model_id,)
-        )
+        cursor.execute("SELECT kind, name, version FROM model WHERE id = %s", (model_id,))
         row = cursor.fetchone()
     if row is None:
         raise WorkerError(f"model {model_id} was not found")
@@ -857,9 +837,7 @@ def _string_list(value: Any, label: str) -> list[str]:
         return []
     if isinstance(value, str):
         return [value]
-    if not isinstance(value, list) or not all(
-        isinstance(item, str) and item for item in value
-    ):
+    if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
         raise WorkerError(f"params.{label} must be a string or a list of strings")
     return list(value)
 
@@ -883,15 +861,8 @@ def _single_segment_run_name(value: str) -> str:
 
     if value == "":
         return value
-    if (
-        value in {".", ".."}
-        or "/" in value
-        or "\\" in value
-        or Path(value).name != value
-    ):
-        raise WorkerError(
-            "params.run_name must be a single path segment (no separators or '..')"
-        )
+    if value in {".", ".."} or "/" in value or "\\" in value or Path(value).name != value:
+        raise WorkerError("params.run_name must be a single path segment (no separators or '..')")
     return value
 
 
@@ -936,9 +907,7 @@ def _train_params(params: Mapping[str, Any]) -> dict[str, Any]:
         "min_frames": _int(params.get("min_frames", 1), "min_frames"),
         "num_workers": _int(params.get("num_workers", 0), "num_workers", positive=False),
         "seed": _int(params.get("seed", 0), "seed", positive=False),
-        "limit_windows": _int(
-            params.get("limit_windows", 0), "limit_windows", positive=False
-        ),
+        "limit_windows": _int(params.get("limit_windows", 0), "limit_windows", positive=False),
         "filename": filename,
         "onnx": bool(params.get("onnx", True)),
         "models_dir": params.get("models_dir"),
@@ -979,21 +948,15 @@ def train_asd_and_store(
     with _connect() as conn:
         row = _model_row(conn, model_id)
     if row["kind"] != "asd":
-        raise WorkerError(
-            f"model {model_id} has kind {row['kind']!r}; train_asd needs kind 'asd'"
-        )
+        raise WorkerError(f"model {model_id} has kind {row['kind']!r}; train_asd needs kind 'asd'")
 
     clean = _train_params(params)
     resolved_store = _training_store(store)
     cleanups: list[Path] = []
     try:
-        datasets = _resolve_training_datasets(
-            resolved_store, clean["datasets_dir"], cleanups
-        )
+        datasets = _resolve_training_datasets(resolved_store, clean["datasets_dir"], cleanups)
         runs = _resolve_dir(clean["runs_dir"], "runs_dir", runs_root(), runs_root())
-        models = _resolve_dir(
-            clean["models_dir"], "models_dir", models_root(), models_root()
-        )
+        models = _resolve_dir(clean["models_dir"], "models_dir", models_root(), models_root())
         runs_stage = _make_scratch()
         cleanups.append(runs_stage)
         runs = runs_stage / "runs"
@@ -1132,9 +1095,7 @@ def _voice_train_params(params: Mapping[str, Any]) -> dict[str, Any]:
     aug_prob = _number(params.get("aug_prob", 0.0), "aug_prob")
     if aug_prob > 1.0:
         raise WorkerError("params.aug_prob must be at most 1")
-    precision_floor = _number(
-        params.get("precision_floor", 0.8), "precision_floor"
-    )
+    precision_floor = _number(params.get("precision_floor", 0.8), "precision_floor")
     if precision_floor > 1.0:
         raise WorkerError("params.precision_floor must be at most 1")
     return {
@@ -1198,13 +1159,9 @@ def train_voice_and_store(
     resolved_store = _training_store(store)
     cleanups: list[Path] = []
     try:
-        datasets = _resolve_training_datasets(
-            resolved_store, clean["datasets_dir"], cleanups
-        )
+        datasets = _resolve_training_datasets(resolved_store, clean["datasets_dir"], cleanups)
         runs = _resolve_dir(clean["runs_dir"], "runs_dir", runs_root(), runs_root())
-        models = _resolve_dir(
-            clean["models_dir"], "models_dir", models_root(), models_root()
-        )
+        models = _resolve_dir(clean["models_dir"], "models_dir", models_root(), models_root())
         runs_stage = _make_scratch()
         cleanups.append(runs_stage)
         runs = runs_stage / "runs"
@@ -1411,9 +1368,7 @@ async def eval_run(
             run_params,
         )
         if job_id is not None:
-            await asyncio.to_thread(
-                set_job_status, job_id, "succeeded", "eval report stored"
-            )
+            await asyncio.to_thread(set_job_status, job_id, "succeeded", "eval report stored")
         return metrics
     except Exception as exc:
         if job_id is not None:
@@ -1446,12 +1401,8 @@ async def train_asd(
     run_params = dict(params or {})
     try:
         if job_id is not None:
-            await asyncio.to_thread(
-                set_job_status, job_id, "running", "fine-tuning ASD"
-            )
-        metrics = await asyncio.to_thread(
-            train_asd_and_store, UUID(str(model_id)), run_params
-        )
+            await asyncio.to_thread(set_job_status, job_id, "running", "fine-tuning ASD")
+        metrics = await asyncio.to_thread(train_asd_and_store, UUID(str(model_id)), run_params)
         if job_id is not None:
             await asyncio.to_thread(
                 set_job_status,
@@ -1494,9 +1445,7 @@ async def train_voice(
             await asyncio.to_thread(
                 set_job_status, job_id, "running", "fine-tuning voice embeddings"
             )
-        metrics = await asyncio.to_thread(
-            train_voice_and_store, UUID(str(model_id)), run_params
-        )
+        metrics = await asyncio.to_thread(train_voice_and_store, UUID(str(model_id)), run_params)
         if job_id is not None:
             await asyncio.to_thread(
                 set_job_status,

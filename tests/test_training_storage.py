@@ -633,6 +633,22 @@ def test_training_reader_uses_postgres_values_and_secrets(
     assert resolved["secret_key"] == "SECRET-DB"
 
 
+def test_training_worker_roots_read_postgres_and_ignore_env(
+    monkeypatch: pytest.MonkeyPatch, training_db: Any
+) -> None:
+    monkeypatch.setenv("DOSSIER_DATASETS_DIR", "/env/datasets")
+    monkeypatch.setenv("DOSSIER_MODELS_DIR", "/env/models")
+    training_db(
+        {
+            "datasets_dir": "/pg/datasets",
+            "models_dir": "/pg/models",
+        }
+    )
+
+    assert train_worker.datasets_root() == Path("/pg/datasets")
+    assert train_worker.models_root() == Path("/pg/models")
+
+
 def test_training_reader_missing_settings_key_fails_closed(
     monkeypatch: pytest.MonkeyPatch, training_db: Any
 ) -> None:
